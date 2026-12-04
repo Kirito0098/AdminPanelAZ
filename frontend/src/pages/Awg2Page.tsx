@@ -1,4 +1,4 @@
-import { Download, Eye, Shield } from 'lucide-react'
+import { Download, Eye, Route, Shield } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getAwg2Health, getAwg2Status } from '@/api/client'
@@ -8,6 +8,7 @@ import BackupTab from '@/components/awg2/BackupTab'
 import Awg2HelpStub from '@/components/awg2/Awg2HelpStub'
 import Awg2InstallPrompt from '@/components/awg2/Awg2InstallPrompt'
 import ObfuscationTab from '@/components/awg2/ObfuscationTab'
+import RoutesTab from '@/components/awg2/RoutesTab'
 import { formatAwg2NodeLabel, type Awg2Tab } from '@/components/awg2/utils'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
@@ -98,6 +99,10 @@ export default function Awg2Page() {
                 <Download className="h-4 w-4" />
                 Бэкап
               </TabsTrigger>
+              <TabsTrigger value="routes" className="gap-1.5">
+                <Route className="h-4 w-4" />
+                Маршруты
+              </TabsTrigger>
               <TabsTrigger value="help" className="gap-1.5">
                 <Shield className="h-4 w-4" />
                 Справка
@@ -114,6 +119,10 @@ export default function Awg2Page() {
 
           <TabsContent value="backup" className="mt-0 focus-visible:outline-none">
             <BackupTab />
+          </TabsContent>
+
+          <TabsContent value="routes" className="mt-0 focus-visible:outline-none">
+            <RoutesTab health={health} />
           </TabsContent>
 
           <TabsContent value="help" className="mt-0 focus-visible:outline-none">

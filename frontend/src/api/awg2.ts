@@ -5,6 +5,7 @@ import {
 import { openTicketEventSource, type StreamHandle } from './streamTicket'
 import type {
   Awg2HealthResponse,
+  Awg2RoutesRefreshResponse,
   Awg2StatusResponse,
   Awg2ObfuscationResponse,
   Awg2InstallStreamEvent,
@@ -70,6 +71,13 @@ export function openAwg2InstallStream(
         }
       }
     },
+  })
+}
+
+export async function refreshAwg2ClientRoutes(payload: { dry_run?: boolean }) {
+  return apiFetch<Awg2RoutesRefreshResponse>('/awg2/clients/routes/refresh', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   })
 }
 

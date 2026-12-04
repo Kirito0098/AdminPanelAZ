@@ -520,6 +520,10 @@ class NodeAdapter(ABC):
     @abstractmethod
     def get_awg2_client_stats(self, client_name: str) -> dict: ...
 
+    def awg2_refresh_client_routes(self, *, dry_run: bool = False) -> dict:
+        """Refresh client AllowedIPs from the current CIDR list (local overlay only)."""
+        raise RuntimeError("Обновление маршрутов AWG2 доступно только на локальном узле")
+
     @abstractmethod
     def awg2_iter_install_stream(
         self,
@@ -1158,6 +1162,11 @@ class LocalNodeAdapter(NodeAdapter):
 
     def get_awg2_health(self) -> dict:
         return self._awg2.get_health()
+
+    def awg2_refresh_client_routes(self, *, dry_run: bool = False) -> dict:
+        from app.services.awg2_routes import refresh_client_routes
+
+        return refresh_client_routes(dry_run=dry_run)
 
     def get_awg2_status(self) -> dict:
         return self._awg2.get_status()

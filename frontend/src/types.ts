@@ -2336,6 +2336,39 @@ export interface Awg2ObfuscationResponse {
   node_host?: string | null
 }
 
+export interface Awg2RouteClientResult {
+  name: string
+  tunnel?: string
+  path?: string
+  changed: boolean
+  added: string[]
+  removed: string[]
+  exported?: boolean
+  error?: string | null
+}
+
+export interface Awg2RoutesRefreshResponse {
+  dry_run: boolean
+  routes: string[]
+  clients: Awg2RouteClientResult[]
+  summary: {
+    total: number
+    updated: number
+    unchanged: number
+    failed: number
+    routes?: number
+  }
+  ha?: {
+    attempted?: boolean
+    queued?: boolean
+    task_id?: string | null
+    errors?: Array<{ node_name?: string | null; error?: string | null }>
+  } | null
+  node_id?: number | null
+  node_name?: string | null
+  node_host?: string | null
+}
+
 export interface WarperStatusResponse {
   status: Record<string, unknown>
   node_id?: number | null

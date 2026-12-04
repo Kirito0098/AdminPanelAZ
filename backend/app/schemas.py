@@ -2763,6 +2763,11 @@ class Awg2ObfuscationApply(BaseModel):
     fp: Literal["chrome", "firefox", "safari"] | None = None
 
 
+class Awg2RoutesRefresh(BaseModel):
+    dry_run: bool = False
+    only: list[str] | None = Field(default=None, max_length=200)
+
+
 class StreamTicketRequest(BaseModel):
     stream: Literal[
         "monitoring", "warper_update", "awg2_install", "server_monitor", "notifications"

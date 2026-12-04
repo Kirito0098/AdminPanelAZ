@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_admin
 from app.database import SessionLocal, get_db
 from app.models import User
-from app.schemas import Awg2ObfuscationApply
+from app.schemas import Awg2ObfuscationApply, Awg2RoutesRefresh
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
@@ -91,6 +91,26 @@ def awg2_status(db: Session = Depends(get_db), _: User = Depends(require_admin))
     except Awg2NotInstalledError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {**data, **_node_meta(node)}
+
+
+@router.post("/clients/routes/refresh")
+def awg2_refresh_client_routes(
+    payload: Awg2RoutesRefresh,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    node = get_active_node(db)
+    if not getattr(node, "is_local", False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Обновление маршрутов AWG2 доступно только на локальном узле",
+        )
+    try:
+        result = get_active_adapter(db).awg2_refresh_client_routes(dry_run=payload.dry_run)
+    except Exception as exc:  # noqa: BLE001
+        raise _map_awg2_exc(exc) from exc
+    ha = None if payload.dry_run else _enqueue_ha_awg2_from_active(db, username=admin.username)
+    return {**result, **_node_meta(node), "ha": ha}
 
 
 @router.post("/backup")

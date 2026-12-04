@@ -18,6 +18,7 @@ deployment would need a DB-level lock.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,6 +30,24 @@ from app.services.openvpn_multihome import maybe_ensure_openvpn_multihome
 from app.services.openvpn_profile_repair import recreate_openvpn_profiles
 
 ProgressCallback = Callable[[int, str, str | None], None]
+
+logger = logging.getLogger(__name__)
+
+
+def _refresh_awg2_routes_after_doall(adapter: Any) -> dict[str, Any] | None:
+    """Update AZ-AWG2 client routes after a successful doall (best-effort, never raises)."""
+    try:
+        from app.services.awg2 import is_awg2_installed
+
+        if not is_awg2_installed():
+            return None
+        refresh = getattr(adapter, "awg2_refresh_client_routes", None)
+        if refresh is None:
+            return None
+        return refresh()
+    except Exception:  # noqa: BLE001 - routes refresh must not fail the apply
+        logger.warning("awg2 routes refresh after doall failed", exc_info=True)
+        return {"error": "не удалось обновить маршруты AWG2"}
 
 APPLY_BUSY_MESSAGE = "Применение конфигурации уже выполняется"
 # Default key: callers that cannot name the node still share one slot.
@@ -147,6 +166,9 @@ def apply_routing_changes(
                 progress(*_STEP_PROGRESS["doall"], None)
             # ``ips_only`` skips the ~100 MB hosts download: CIDR routes never read those lists.
             result["doall_output"] = adapter.apply_config_changes(ips_only=ips_only)
+            awg2_routes = _refresh_awg2_routes_after_doall(adapter)
+            if awg2_routes is not None:
+                result["awg2_routes"] = awg2_routes
 
         if recreate_profiles:
             if progress:
@@ -181,4 +203,14 @@ def format_apply_output(result: dict[str, Any]) -> str:
         _step_text(result.get("profiles")),
         _step_text(result.get("openvpn_multihome")),
     ]
+    awg2_routes = result.get("awg2_routes")
+    if isinstance(awg2_routes, dict):
+        if awg2_routes.get("error"):
+            parts.append(f"AWG2: {awg2_routes['error']}")
+        else:
+            summary = awg2_routes.get("summary") or {}
+            parts.append(
+                "AWG2 маршруты: обновлено "
+                f"{summary.get('updated', 0)} из {summary.get('total', 0)} профилей"
+            )
     return "\n".join(part for part in parts if part).strip()

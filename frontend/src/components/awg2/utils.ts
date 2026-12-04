@@ -1,7 +1,7 @@
 import { nodeNameWithHost } from '@/lib/nodeLabels'
 import type { Awg2HealthResponse, Awg2StatusResponse, Node } from '@/types'
 
-export type Awg2Tab = 'obfuscation' | 'backup' | 'help'
+export type Awg2Tab = 'obfuscation' | 'backup' | 'routes' | 'help'
 
 export function awg2StatusMeta(health: Awg2HealthResponse | null) {
   if (!health) {
