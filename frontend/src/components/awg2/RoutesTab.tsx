@@ -41,6 +41,7 @@ export default function RoutesTab({ health }: RoutesTabProps) {
   const installed = Boolean(health?.installed)
 
   const [result, setResult] = useState<Awg2RoutesRefreshResponse | null>(null)
+  const [appliedSummary, setAppliedSummary] = useState<Awg2RoutesRefreshResponse['summary'] | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -57,6 +58,7 @@ export default function RoutesTab({ health }: RoutesTabProps) {
         const updated = Number(data.summary?.updated ?? 0)
         const total = Number(data.summary?.total ?? 0)
         if (dryRun) {
+          setAppliedSummary(null)
           success(
             updated > 0
               ? `Требуют обновления ${updated} из ${total} профилей`
@@ -64,9 +66,14 @@ export default function RoutesTab({ health }: RoutesTabProps) {
           )
         } else {
           success(`AWG2: обновлено ${updated} из ${total} профилей`)
+          setAppliedSummary(data.summary)
           if (Number(data.summary?.failed ?? 0) > 0) {
             notifyError(`Не удалось обновить профилей: ${data.summary?.failed}`)
           }
+          // Перечитываем фактическое состояние профилей без записи: таблица и
+          // сводка показывают уже применённый результат, а не «будет обновлено».
+          const fresh = await refreshAwg2ClientRoutes({ dry_run: true })
+          setResult(fresh)
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Не удалось пересчитать маршруты AWG2'
@@ -147,7 +154,22 @@ export default function RoutesTab({ health }: RoutesTabProps) {
         </SettingsAlert>
       )}
 
-      {summary && (
+      {appliedSummary && (
+        <SettingsAlert variant={Number(appliedSummary.failed ?? 0) > 0 ? 'warning' : 'info'} title="Готово">
+          Обновлено: {appliedSummary.updated} из {appliedSummary.total}, без изменений:{' '}
+          {appliedSummary.unchanged}, ошибок: {appliedSummary.failed}.
+          {summary && (
+            <>
+              {' '}
+              Сейчас требуют повторного обновления: {summary.updated}
+              {' '}
+              из {summary.total}.
+            </>
+          )}
+        </SettingsAlert>
+      )}
+
+      {!appliedSummary && summary && (
         <SettingsAlert variant={failed > 0 ? 'warning' : 'info'} title={result?.dry_run ? 'Предпросмотр' : 'Готово'}>
           {result?.dry_run ? 'Файлы профилей не изменялись. ' : ''}
           Профилей: {summary.total}, обновлено: {summary.updated}, без изменений: {summary.unchanged}, ошибок:{' '}
