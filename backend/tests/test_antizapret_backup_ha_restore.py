@@ -79,7 +79,7 @@ def test_restore_backup_for_ha_replica_skips_client_sh_7(tmp_path, monkeypatch):
     assert result.get("ha_replica") is True
 
 
-def test_restore_backup_for_ha_replica_prunes_stale_provider_config(tmp_path, monkeypatch):
+def test_restore_backup_for_ha_replica_prunes_stale_provider_config_and_banned_clients(tmp_path, monkeypatch):
     install_dir = tmp_path / "antizapret"
     replica_config = install_dir / "config"
     replica_config.mkdir(parents=True)
@@ -88,6 +88,9 @@ def test_restore_backup_for_ha_replica_prunes_stale_provider_config(tmp_path, mo
     (replica_config / "include-hosts.txt").write_text("old\n", encoding="utf-8")
     (replica_config / "custom-ips.txt").write_text("1.1.1.0/24\n", encoding="utf-8")
     (replica_config / "warper-include-ips.txt").write_text("2.2.2.0/24\n", encoding="utf-8")
+    # Stale bans from an earlier life of the replica: the archive has no banned_clients,
+    # so restoring must not leave one behind either.
+    (replica_config / "banned_clients").write_text("old-client\n", encoding="utf-8")
 
     payload = tmp_path / "payload"
     (payload / "easyrsa3" / "pki").mkdir(parents=True)
@@ -117,9 +120,7 @@ def test_restore_backup_for_ha_replica_prunes_stale_provider_config(tmp_path, mo
     assert (replica_config / "include-hosts.txt").read_text(encoding="utf-8") == "new\n"
     assert (replica_config / "custom-ips.txt").read_text(encoding="utf-8") == "1.1.1.0/24\n"
     assert (replica_config / "warper-include-ips.txt").read_text(encoding="utf-8") == "2.2.2.0/24\n"
-    banned = replica_config / "banned_clients"
-    assert banned.is_file()
-    assert banned.read_text(encoding="utf-8") == ""
+    assert not (replica_config / "banned_clients").exists()
 
 
 def test_extract_archive_uses_temp_dir_not_root(tmp_path, monkeypatch):

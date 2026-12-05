@@ -229,18 +229,22 @@ class AntizapretBackupService:
 
         A reused replica may keep provider include files from an older panel; Verify counts
         them as drift, so drop ``AP-*-include-ips.txt`` files the primary does not have.
-        Everything else in config/ is left untouched.
+        ``banned_clients`` is optional on the primary: the archive carries it only when it
+        exists there, so the replica must have it only in that case as well. A missing file
+        already means "no bans" for the runtime, so an invented empty one is pure Verify
+        drift.
         """
         replica_config = self.install_dir / "config"
         replica_config.mkdir(parents=True, exist_ok=True)
-        if primary_config_dir.is_dir():
-            primary_names = {item.name for item in primary_config_dir.iterdir() if item.is_file()}
-            for path in replica_config.glob("AP-*-include-ips.txt"):
-                if path.is_file() and path.name not in primary_names:
-                    path.unlink(missing_ok=True)
+        if not primary_config_dir.is_dir():
+            return
+        primary_names = {item.name for item in primary_config_dir.iterdir() if item.is_file()}
+        for path in replica_config.glob("AP-*-include-ips.txt"):
+            if path.is_file() and path.name not in primary_names:
+                path.unlink(missing_ok=True)
         banned = replica_config / "banned_clients"
-        if not banned.exists():
-            banned.touch()
+        if "banned_clients" not in primary_names and (banned.is_file() or banned.is_symlink()):
+            banned.unlink(missing_ok=True)
 
     def _cleanup_extract_artifacts(self, extract_root: Path, archive_name: str) -> None:
         resolved = extract_root.resolve()
