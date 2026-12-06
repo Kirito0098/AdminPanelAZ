@@ -35,7 +35,7 @@ def create_user_from_existing(
     existing = db.query(User).filter(User.username == payload.username).first()
     if existing is not None:
         if existing.provision_state == "pending_deletion":
-            raise pending_deletion_conflict(db, existing, actor, what="Имя пользователя")
+            raise pending_deletion_conflict(existing, actor, what="Имя пользователя")
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Пользователь уже существует")
 
     ids = list(dict.fromkeys(payload.config_ids))  # stable unique

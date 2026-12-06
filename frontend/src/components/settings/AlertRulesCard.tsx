@@ -61,15 +61,13 @@ function FormField({
   label,
   htmlFor,
   children,
-  className,
 }: {
   label: string
   htmlFor?: string
   children: ReactNode
-  className?: string
 }) {
   return (
-    <div className={cn('space-y-2', className)}>
+    <div className="space-y-2">
       <Label htmlFor={htmlFor} className="text-sm">
         {label}
       </Label>

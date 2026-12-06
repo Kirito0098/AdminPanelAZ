@@ -16,7 +16,7 @@ export interface SelfServiceLimitsValues {
   windowMinutes: string
 }
 
-export interface ParsedSelfServiceLimits {
+interface ParsedSelfServiceLimits {
   quota: number | null
   rateMax: number | null
   windowMinutes: number | null

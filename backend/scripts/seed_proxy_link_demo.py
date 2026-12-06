@@ -101,7 +101,7 @@ def seed(db) -> None:
             print(f"  id={n.id} {n.node_kind} {n.name} linked={n.linked_vpn_node_id}")
         return
 
-    key_hash, key_enc = store_api_key("", DEMO_API_KEY)
+    key_hash, key_enc = store_api_key(DEMO_API_KEY)
 
     def add_node(*, name: str, kind: str, host: str, port: int, linked: int | None = None, dest: str | None = None) -> Node:
         node = Node(

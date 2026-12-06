@@ -28,7 +28,6 @@ def _duration_seconds(
     *,
     ended_at: datetime | None,
     last_seen_at: datetime | None,
-    is_active: bool,
 ) -> int | None:
     if not connected_since_ts or connected_since_ts <= 0:
         if ended_at and last_seen_at:
@@ -174,7 +173,6 @@ def fetch_client_sessions(
                 int(row.connected_since_ts or 0),
                 ended_at=row.ended_at,
                 last_seen_at=row.last_seen_at,
-                is_active=bool(row.is_active),
             ),
             "bytes_received": rx,
             "bytes_sent": tx,

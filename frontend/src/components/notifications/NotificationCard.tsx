@@ -9,12 +9,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { formatDate } from '@/lib/datetime'
+import { formatDate, formatRelative } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { NotificationItem } from '@/api/notifications'
 import { CATEGORY_ICON, categoryLabel } from './labels'
 import { pathForNotification } from './paths'
-import { SNOOZE_PRESETS, formatRelative, isSnoozed, type SnoozePreset } from './time'
+import { SNOOZE_PRESETS, isSnoozed, type SnoozePreset } from './time'
 
 interface NotificationCardProps {
   item: NotificationItem

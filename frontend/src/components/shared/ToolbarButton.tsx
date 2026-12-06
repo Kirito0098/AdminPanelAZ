@@ -11,7 +11,6 @@ interface ToolbarButtonProps {
   variant?: ButtonProps['variant']
   size?: ButtonProps['size']
   className?: string
-  type?: 'button' | 'submit' | 'reset'
 }
 
 export default function ToolbarButton({
@@ -23,13 +22,12 @@ export default function ToolbarButton({
   variant = 'outline',
   size,
   className,
-  type = 'button',
 }: ToolbarButtonProps) {
   const showIconOnly = !shortLabel
 
   return (
     <Button
-      type={type}
+      type="button"
       variant={variant}
       size={size}
       className={cn('gap-2 touch-manipulation', showIconOnly && 'max-md:min-h-[44px] max-md:min-w-[44px]', className)}

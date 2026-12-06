@@ -288,7 +288,6 @@ type AddressBlockProps = {
   geoLabel: string | null
   viaProxy?: boolean
   proxyResolved?: boolean
-  size?: 'sm' | 'md'
 }
 
 function AddressBlock({
@@ -296,14 +295,13 @@ function AddressBlock({
   geoLabel,
   viaProxy,
   proxyResolved,
-  size = 'md',
 }: AddressBlockProps) {
   return (
     <div className="min-w-0">
       <div
         className={cn(
           'flex flex-wrap items-center gap-1.5 font-mono leading-snug text-foreground',
-          size === 'md' ? 'text-sm' : 'text-xs',
+          'text-sm',
         )}
       >
         <span>{address}</span>
@@ -325,10 +323,10 @@ function AddressBlock({
         <div
           className={cn(
             'mt-1 inline-flex items-start gap-1.5 leading-snug text-foreground/75',
-            size === 'md' ? 'text-xs' : 'text-[11px]',
+            'text-xs',
           )}
         >
-          <MapPin size={size === 'md' ? 13 : 11} className="mt-0.5 shrink-0 opacity-80" />
+          <MapPin size={13} className="mt-0.5 shrink-0 opacity-80" />
           <span>{geoLabel}</span>
         </div>
       )}

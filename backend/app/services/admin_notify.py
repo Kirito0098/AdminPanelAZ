@@ -725,7 +725,6 @@ class AdminNotifyService:
             if pref_key not in PERSONAL_OWNER_NOTIFY_KEYS:
                 notify_users = [u for u in notify_users if u.role == UserRole.admin]
             notify_users = filter_notify_recipients(
-                db,
                 notify_users,
                 lambda key, default="": _get_setting(db, key, default),
             )
@@ -1774,7 +1773,6 @@ def build_notify_event_preview_text(event_key: str, *, actor_username: str = "ad
 
 
 def send_notify_event_preview(
-    db: Session,
     *,
     event_key: str,
     telegram_id: str,

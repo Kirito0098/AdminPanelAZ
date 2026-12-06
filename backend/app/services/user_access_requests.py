@@ -623,7 +623,7 @@ def _notify_admins_cap_reached(db: Session, *, pending_count: int, cap: int) -> 
     )
     admins = [admin for admin in admins if admin.has_tg_notify_event("access_request")]
     admins = filter_notify_recipients(
-        db, admins, lambda key, default="": _get_setting(db, key, default)
+        admins, lambda key, default="": _get_setting(db, key, default)
     )
     if not admins:
         return
@@ -649,7 +649,7 @@ def _notify_admins_new_request(db: Session, request: UserAccessRequest) -> None:
     )
     admins = [admin for admin in admins if admin.has_tg_notify_event("access_request")]
     admins = filter_notify_recipients(
-        db, admins, lambda key, default="": _get_setting(db, key, default)
+        admins, lambda key, default="": _get_setting(db, key, default)
     )
     if not admins:
         return
@@ -986,8 +986,6 @@ def _create_user_for_request(
     db: Session,
     request: UserAccessRequest,
     plan: dict[str, Any],
-    *,
-    actor_username: str,
 ) -> User:
     """Создать пользователя по заявке new_user (вход в панель выключен, пароль случайный)."""
     requested = (plan.get("username") or "").strip()
@@ -1186,7 +1184,7 @@ def approve_request(
                     db, request, plan, actor=admin
                 )
             else:
-                user = _create_user_for_request(db, request, plan, actor_username=admin.username)
+                user = _create_user_for_request(db, request, plan)
         except Exception:
             # Заявка уже переведена в approved — без отката она навсегда осталась бы
             # «одобренной» без абонента, а админ видел бы 500 и не смог повторить.
@@ -1220,7 +1218,7 @@ def approve_request(
         maybe_send_delivery_after_task(user_id=user.id, created_count=len(plan["config_ids"]))
     elif request.request_type in (REQUEST_TYPE_NEW_USER, REQUEST_TYPE_ADD_CONFIG):
         assert user is not None
-        deliver_approved_request(db, request=request, user=user, plan=plan, actor=admin)
+        deliver_approved_request(db, request=request, user=user, actor=admin)
     return request
 
 
@@ -1376,7 +1374,6 @@ def deliver_approved_request(
     *,
     request: UserAccessRequest,
     user: User,
-    plan: dict[str, Any] | None = None,
     actor: User | None = None,
 ) -> tuple[User, Any]:
     """Оформление одобренной заявки: портал + задача provision (new_user/add_config).

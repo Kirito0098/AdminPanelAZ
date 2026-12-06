@@ -94,7 +94,6 @@ def get_vpn_network_settings(
     uvicorn_warnings = build_uvicorn_publish_warnings(
         domain=domain,
         backend_port=ctx["backend_port"],
-        ssl_cert_suggestions=suggestions,
         https_public_port=env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443",
     )
     access_path_value = env.get_env_value("ACCESS_PATH", "")
@@ -125,7 +124,6 @@ def get_vpn_network_settings(
             panel_domain=domain,
             publish_mode=ctx.get("active_publish_mode"),
             ssl_cert=ssl_cert,
-            backend_port=ctx["backend_port"],
             https_public_port=int(env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443"),
         )
         portal_ready = portal_status.get("portal_ready")

@@ -32,11 +32,6 @@ export function unwrapErrorPayload(payload: unknown): unknown {
   return payload
 }
 
-/** @deprecated Prefer getAccessToken — kept as alias for existing API modules. */
-export function getToken(): string | null {
-  return getAccessToken()
-}
-
 export function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
   if (typeof detail === 'object' && detail && 'code' in detail) {
     const code = (detail as { code?: unknown }).code
@@ -132,14 +127,14 @@ export async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise
 }
 
-export interface ApiRequestContext {
+interface ApiRequestContext {
   /** Base URL, no trailing slash. */
   base: string
   path: string
   options: RequestInit
 }
 
-export interface UnauthorizedContext extends ApiRequestContext {
+interface UnauthorizedContext extends ApiRequestContext {
   /** The token the rejected request carried; a caller may spot a renewal made by another request. */
   sentToken: string | null
   body: string
@@ -150,7 +145,7 @@ export interface UnauthorizedContext extends ApiRequestContext {
  * Everything the panel and the Mini App do differently for one outgoing request.
  * The request itself — headers, timeouts, error parsing, retry-once — is shared below.
  */
-export interface ApiTransport {
+interface ApiTransport {
   /** Bearer token; null leaves the Authorization header out. */
   token: () => string | null
   /** Client-specific headers, applied before every fetch. */

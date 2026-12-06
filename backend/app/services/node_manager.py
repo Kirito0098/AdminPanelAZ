@@ -110,7 +110,7 @@ def hash_api_key(api_key: str) -> str:
     return get_password_hash(api_key)
 
 
-def store_api_key(db_key_hash: str, api_key: str) -> tuple[str, str]:
+def store_api_key(api_key: str) -> tuple[str, str]:
     return hash_api_key(api_key), encrypt_secret(api_key, settings.secret_key)
 
 

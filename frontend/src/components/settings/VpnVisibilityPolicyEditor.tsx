@@ -2,7 +2,6 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import type { VisibleVpnProfilesPolicy } from '@/types'
-import { cn } from '@/lib/utils'
 import { protocolModuleLabel } from '@/lib/vpnTypes'
 
 export const FULL_VISIBLE_VPN_POLICY: VisibleVpnProfilesPolicy = {
@@ -57,14 +56,12 @@ interface VpnVisibilityPolicyEditorProps {
   value: VisibleVpnProfilesPolicy
   onChange: (next: VisibleVpnProfilesPolicy) => void
   disabled?: boolean
-  className?: string
 }
 
 export default function VpnVisibilityPolicyEditor({
   value,
   onChange,
   disabled = false,
-  className,
 }: VpnVisibilityPolicyEditorProps) {
   const empty = isVisibleVpnPolicyEmpty(value)
   const awg2Enabled = value.protocols.includes('amneziawg2')
@@ -101,7 +98,7 @@ export default function VpnVisibilityPolicyEditor({
   )
 
   return (
-    <div className={cn('space-y-4', className)}>
+    <div className="space-y-4">
       {renderGroup('Маршруты', ROUTE_OPTIONS, 'routes')}
       {renderGroup('OpenVPN группы', OPENVPN_GROUP_OPTIONS, 'openvpn_groups')}
       {renderGroup('Протоколы', PROTOCOL_OPTIONS, 'protocols')}

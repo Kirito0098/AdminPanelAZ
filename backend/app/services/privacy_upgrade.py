@@ -26,7 +26,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
-def _resolve_webhook_url(db: Session, secret: str) -> str | None:
+def _resolve_webhook_url(secret: str) -> str | None:
     """Build webhook URL from DOMAIN / publish settings (no HTTP request at startup)."""
     from app.config import get_settings
     from app.services.env_file import EnvFileService
@@ -80,7 +80,7 @@ def _rewrite_webhook_url_secret(current_url: str, secret: str) -> str | None:
     return f"{raw[: idx + len(_WEBHOOK_PATH_MARKER)]}{secret}"
 
 
-def _webhook_url_for_upgrade(db: Session, bot_token: str, secret: str) -> str | None:
+def _webhook_url_for_upgrade(bot_token: str, secret: str) -> str | None:
     """Prefer current getWebhookInfo URL; fall back to DOMAIN rebuild."""
     ok, info = get_webhook_info_sync(bot_token)
     if ok and isinstance(info, dict):
@@ -93,7 +93,7 @@ def _webhook_url_for_upgrade(db: Session, bot_token: str, secret: str) -> str | 
                 "Privacy upgrade: live webhook URL is not a panel webhook path; deferring re-register"
             )
             return None
-    rebuilt = _resolve_webhook_url(db, secret)
+    rebuilt = _resolve_webhook_url(secret)
     if rebuilt:
         logger.info("Privacy upgrade: no live webhook URL from Telegram; using DOMAIN rebuild")
     return rebuilt
@@ -123,7 +123,7 @@ def upgrade_telegram_webhook(db: Session) -> str:
         return "skipped"
 
     secret = _ensure_webhook_secret(db)
-    url = _webhook_url_for_upgrade(db, bot_token, secret)
+    url = _webhook_url_for_upgrade(bot_token, secret)
     if not url:
         logger.warning(
             "Privacy upgrade: cannot resolve webhook URL; "
@@ -173,7 +173,7 @@ def upgrade_webhook_allowed_updates(db: Session) -> str:
         return "skipped"
 
     secret = _ensure_webhook_secret(db)
-    url = _webhook_url_for_upgrade(db, bot_token, secret)
+    url = _webhook_url_for_upgrade(bot_token, secret)
     if not url:
         logger.warning(
             "Webhook updates upgrade: cannot resolve webhook URL; retry on next start"

@@ -29,18 +29,12 @@ type RemoteHostsCardProps = {
   disabled?: boolean
   /** Standalone card vs list block embedded in AntiZapret «OpenVPN (панель)». */
   variant?: 'card' | 'embedded'
-  className?: string
-  id?: string
   /** Override empty-state when no nodeId (Proxy hub has its own VPN picker). */
   missingNodeMessage?: string
   /** Card header description; default mentions the selected VPN node. */
   cardDescription?: string
-  /** Fired after successful load or save with the persisted hosts list. */
-  onSavedHostsChange?: (hosts: string[], applyToWireguard?: boolean) => void
   /** Fired when draft vs saved dirty state changes. */
   onDirtyChange?: (dirty: boolean) => void
-  /** Fired only after a successful save (for syncing OPENVPN_HOST / optional WIREGUARD_HOST). */
-  onHostsPersisted?: (hosts: string[], applyToWireguard?: boolean) => void
 }
 
 function RemoteHostsListBody({
@@ -301,13 +295,9 @@ export default function RemoteHostsCard({
   nodeId,
   disabled = false,
   variant = 'card',
-  className,
-  id,
   missingNodeMessage,
   cardDescription,
-  onSavedHostsChange,
   onDirtyChange,
-  onHostsPersisted,
 }: RemoteHostsCardProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { trackBackgroundTask } = useProgress()
@@ -323,23 +313,15 @@ export default function RemoteHostsCard({
   const [remoteHostsLoadError, setRemoteHostsLoadError] = useState<string | null>(null)
   const loadedNodeIdRef = useRef<number | null>(null)
   const nodeIdRef = useRef(nodeId)
-  const onSavedHostsChangeRef = useRef(onSavedHostsChange)
   const onDirtyChangeRef = useRef(onDirtyChange)
-  const onHostsPersistedRef = useRef(onHostsPersisted)
 
   useEffect(() => {
     nodeIdRef.current = nodeId
   }, [nodeId])
 
   useEffect(() => {
-    onSavedHostsChangeRef.current = onSavedHostsChange
-  }, [onSavedHostsChange])
-  useEffect(() => {
     onDirtyChangeRef.current = onDirtyChange
   }, [onDirtyChange])
-  useEffect(() => {
-    onHostsPersistedRef.current = onHostsPersisted
-  }, [onHostsPersisted])
 
   const remoteHostsDirty = useMemo(
     () =>
@@ -367,7 +349,6 @@ export default function RemoteHostsCard({
         setApplyToWireguard(false)
         setSavedApplyToWireguard(false)
         loadedNodeIdRef.current = null
-        onSavedHostsChangeRef.current?.([])
       }
       try {
         const hostsResp = await getNodeRemoteHosts(idToLoad)
@@ -380,7 +361,6 @@ export default function RemoteHostsCard({
         setSavedApplyToWireguard(applyWg)
         loadedNodeIdRef.current = idToLoad
         setRemoteHostsLoadError(null)
-        onSavedHostsChangeRef.current?.(hostsResp.hosts, applyWg)
         return true
       } catch (err) {
         if (nodeIdRef.current !== idToLoad) return false
@@ -393,7 +373,6 @@ export default function RemoteHostsCard({
           setSavedRemoteHosts([])
           setApplyToWireguard(false)
           setSavedApplyToWireguard(false)
-          onSavedHostsChangeRef.current?.([])
         }
         return false
       }
@@ -409,7 +388,6 @@ export default function RemoteHostsCard({
       setSavedApplyToWireguard(false)
       loadedNodeIdRef.current = null
       setRemoteHostsLoadError(null)
-      onSavedHostsChangeRef.current?.([])
       return
     }
     void loadRemoteHosts(nodeId)
@@ -434,8 +412,6 @@ export default function RemoteHostsCard({
       setSavedApplyToWireguard(applyWg)
       loadedNodeIdRef.current = nodeId
       setRemoteHostsLoadError(null)
-      onSavedHostsChangeRef.current?.(result.hosts, applyWg)
-      onHostsPersistedRef.current?.(result.hosts, applyWg)
       success('Адреса подключения сохранены')
       for (const w of result.warnings ?? []) {
         notifyWarning(w)
@@ -516,14 +492,14 @@ export default function RemoteHostsCard({
 
   if (variant === 'embedded') {
     return (
-      <div id={id} className={`space-y-4 ${className ?? ''}`.trim()}>
+      <div className="space-y-4">
         <RemoteHostsListBody {...listProps} />
       </div>
     )
   }
 
   return (
-    <Card id={id} className={className}>
+    <Card>
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
           <div className="flex gap-3">

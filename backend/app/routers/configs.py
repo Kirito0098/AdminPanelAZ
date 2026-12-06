@@ -527,7 +527,7 @@ def import_configs_csv(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     if should_import_async(len(rows)):
-        task_id = enqueue_config_csv_import(db, rows=rows, actor=admin)
+        task_id = enqueue_config_csv_import(rows=rows, actor=admin)
         task = background_task_service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Не удалось создать задачу")
@@ -548,7 +548,6 @@ def import_configs_csv(
 @tg_mini_token_allowed
 def create_config(
     payload: VpnConfigCreate,
-    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

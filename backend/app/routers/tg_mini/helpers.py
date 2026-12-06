@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import User, VpnConfig
-from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.app_setting_store import _get_setting, _set_setting  # noqa: F401 (_set_setting re-exported via __init__)
 
 settings = get_settings()
 _STATIC_DIR = Path(__file__).resolve().parents[2] / "static" / "tg_mini"

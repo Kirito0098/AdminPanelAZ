@@ -72,7 +72,7 @@ PROXY_AGENT_MTLS_SERVER_KEY=/etc/adminpanelaz/mtls/agent.key
 PROXY_AGENT_MTLS_CA_CERT=/etc/adminpanelaz/mtls/ca.crt
 ```
 
-Сертификаты — как для VPN node agent (`scripts/generate-mtls-certs.sh`). Затем: `sudo systemctl restart adminpanelaz-proxy`.
+Сертификаты — как для VPN node agent (mTLS включается per-node из панели). Затем: `sudo systemctl restart adminpanelaz-proxy`.
 
 ## Смена API-ключа
 

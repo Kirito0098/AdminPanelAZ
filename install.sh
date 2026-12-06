@@ -124,7 +124,6 @@ PROXY_ENV_EXAMPLE="$BACKEND_DIR/proxy_agent.env.example"
 # shellcheck source=scripts/adminpanel-menu.sh
 source "$ROOT_DIR/scripts/adminpanel-menu.sh"
 
-WITH_DAEMON=false
 WITH_SYSTEMD=false
 WITH_NODE_AGENT=false
 NODE_ONLY=false
@@ -271,7 +270,6 @@ usage() {
 has_explicit_install_intent() {
   [[ "$NON_INTERACTIVE" == true ]] && return 0
   [[ "$WITH_SYSTEMD" == true ]] && return 0
-  [[ "$WITH_DAEMON" == true ]] && return 0
   [[ "$WITH_NODE_AGENT" == true ]] && return 0
   [[ "$NODE_ONLY" == true ]] && return 0
   [[ "$PROXY_ONLY" == true ]] && return 0
@@ -329,9 +327,6 @@ validate_install_flags() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --with-daemon)
-        WITH_DAEMON=true
-        ;;
       --with-systemd)
         WITH_SYSTEMD=true
         ;;
@@ -1666,16 +1661,6 @@ setup_proxy_agent_systemd() {
   GENERATED_PROXY_KEY="$api_key"
 }
 
-start_daemon() {
-  # --with-daemon → тот же путь, что --with-systemd
-  if ! install_controller_selected; then
-    return 0
-  fi
-  warn "--with-daemon устарел: используйте --with-systemd (systemctl start adminpanelaz)"
-  setup_systemd
-  systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz"
-}
-
 ddns_config_quote() {
   local value="$1"
   value="${value//\'/\'\\\'\'}"
@@ -1852,7 +1837,7 @@ restart_services_after_nginx() {
   if ! install_controller_selected; then
     return 0
   fi
-  if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+  if [[ "$WITH_SYSTEMD" == true ]]; then
     setup_systemd
     systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz (проверьте: systemctl status adminpanelaz)"
   fi
@@ -1942,20 +1927,6 @@ setup_firewall_if_selected() {
       false false "$panel_ip" true "$proxy_port" || \
       warn "Не удалось применить правила firewall — см. SECURITY.md"
   fi
-}
-
-start_node_via_systemd() {
-  # --with-daemon → тот же путь, что --with-systemd
-  if ! install_node_selected; then
-    return 0
-  fi
-  local api_key="${1:-${GENERATED_NODE_KEY:-}}"
-  if [[ -n "$api_key" ]]; then
-    GENERATED_NODE_KEY="$api_key"
-  fi
-  warn "--with-daemon устарел: используйте --with-systemd (systemctl start adminpanelaz-node)"
-  setup_node_agent_systemd
-  systemctl restart adminpanelaz-node 2>/dev/null || warn "Не удалось запустить adminpanelaz-node"
 }
 
 setup_console_command() {
@@ -2187,7 +2158,7 @@ print_post_install() {
   ui_separator
   ui_bold "Следующий шаг"
   echo
-  if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+  if [[ "$WITH_SYSTEMD" == true ]]; then
     if install_controller_selected; then
       print_info "systemctl start adminpanelaz"
     fi
@@ -2284,9 +2255,6 @@ run_install_flow() {
     if install_controller_selected && [[ "${WIZ_NGINX_MODE:-none}" == "none" ]]; then
       systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz (проверьте: systemctl status adminpanelaz)"
     fi
-  elif [[ "$WITH_DAEMON" == true ]]; then
-    install_set_step "Запуск daemon панели"
-    start_daemon
   fi
 
   setup_ddns_if_selected
@@ -2299,14 +2267,11 @@ run_install_flow() {
     if [[ "$WITH_SYSTEMD" == true ]]; then
       setup_node_agent_systemd
       systemctl restart adminpanelaz-node 2>/dev/null || warn "Не удалось запустить adminpanelaz-node"
-    elif [[ "$WITH_DAEMON" == true ]]; then
-      install_set_step "Запуск daemon node agent"
-      start_node_via_systemd "$GENERATED_NODE_KEY"
     fi
   fi
 
   if install_proxy_selected; then
-    if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+    if [[ "$WITH_SYSTEMD" == true ]]; then
       setup_proxy_agent_systemd
       systemctl restart adminpanelaz-proxy 2>/dev/null || warn "Не удалось запустить adminpanelaz-proxy"
     else
@@ -2315,7 +2280,7 @@ run_install_flow() {
     fi
   fi
 
-  if install_controller_selected && { [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; }; then
+  if install_controller_selected && [[ "$WITH_SYSTEMD" == true ]]; then
     install_set_step "Проверка запуска backend"
     verify_controller_running
   fi

@@ -19,7 +19,6 @@ interface ProviderEditorDialogProps {
   providerName?: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSaved?: () => void
 }
 
 export default function ProviderEditorDialog({
@@ -27,7 +26,6 @@ export default function ProviderEditorDialog({
   providerName,
   open,
   onOpenChange,
-  onSaved,
 }: ProviderEditorDialogProps) {
   const { success, error: notifyError } = useNotifications()
   const readonly = useHaReplicaReadonly()
@@ -57,7 +55,6 @@ export default function ProviderEditorDialog({
       const result = await saveRoutingProviderContent(filename, content)
       setCidrCount(result.cidr_count)
       success(`Файл ${providerName || filename} сохранён`)
-      onSaved?.()
       onOpenChange(false)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')

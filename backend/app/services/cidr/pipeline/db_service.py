@@ -450,7 +450,6 @@ class CidrDbUpdaterService:
         _emit(5, f"{file_name}: обнаружение ASN…")
         source_hint_asns = _extract_asns_from_sources(sources)
         discovered_asns, asn_discovery_sources, asn_discovery_errors = self._discover_provider_asns(
-            file_name,
             sources,
             seed_asns=set(),
             max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER,
@@ -1473,7 +1472,7 @@ class CidrDbUpdaterService:
 
     # ── Private helpers ───────────────────────────────────────────────
 
-    def _discover_provider_asns(self, provider_key, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER, scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT):
+    def _discover_provider_asns(self, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER, scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT):
         """Discover provider ASN pool using static metadata + source hints + scanned pages."""
         discovered = []
         discovered_set = set()

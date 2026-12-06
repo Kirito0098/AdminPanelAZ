@@ -8,7 +8,7 @@ export function formatDt(value?: string | null) {
 
 export type StatusBadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'
 
-export interface StatusMeta {
+interface StatusMeta {
   label: string
   badge: StatusBadgeVariant
 }
@@ -18,7 +18,7 @@ export interface StatusMeta {
  * Значения совпадают с ответами бэкенда: ok/partial/error/never для refresh,
  * queued/running/completed/failed/cancelled для задач, success/skipped для узлов.
  */
-export const TASK_STATUS_META: Record<string, StatusMeta> = {
+const TASK_STATUS_META: Record<string, StatusMeta> = {
   ok: { label: 'OK', badge: 'default' },
   success: { label: 'Успех', badge: 'success' },
   partial: { label: 'Частично', badge: 'warning' },

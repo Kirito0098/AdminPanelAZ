@@ -1,7 +1,5 @@
 import { formatDate } from '@/lib/datetime'
 
-const MINUTE = 60_000
-const HOUR = 3_600_000
 const DAY = 86_400_000
 
 export type SnoozePreset = '1h' | '3h' | 'tomorrow9' | '3d'
@@ -12,18 +10,6 @@ export const SNOOZE_PRESETS: { id: SnoozePreset; label: string }[] = [
   { id: 'tomorrow9', label: 'Завтра 9:00' },
   { id: '3d', label: 'Через 3 дня' },
 ]
-
-/** «5 минут назад», «2 ч назад», «вчера», иначе дата — в активном поясе панели. */
-export function formatRelative(value: string, now = Date.now()): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const diff = now - date.getTime()
-  if (diff < MINUTE) return 'только что'
-  if (diff < HOUR) return `${Math.floor(diff / MINUTE)} мин назад`
-  if (diff < DAY) return `${Math.floor(diff / HOUR)} ч назад`
-  if (dayKey(value) === dayKey(new Date(now - DAY).toISOString())) return 'вчера'
-  return formatDate(value, { day: '2-digit', month: 'short' })
-}
 
 /** Ключ для группировки ленты по дням в активном поясе. */
 export function dayKey(value: string): string {

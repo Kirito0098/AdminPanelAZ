@@ -242,7 +242,3 @@ def evaluate_node_offline_notify(
             node.id,
             exc,
         )
-
-
-# Backwards-compatible alias used by older tests / imports
-notify_node_status_transition = evaluate_node_offline_notify

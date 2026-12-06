@@ -26,7 +26,7 @@ from app.models import (
     UserTrafficSample,
     WgAccessPolicy,
 )
-from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.app_setting_store import _get_setting
 from app.services.shared_helpers import as_utc as _as_utc
 from app.services.shared_helpers import format_avg_peak as _format_resource_avg_peak
 from app.services.feature_guards import get_feature_service
@@ -116,7 +116,7 @@ def _peak_concurrent(intervals: list[tuple[datetime, datetime]]) -> int:
     return peak
 
 
-def _query_period_sessions(db: Session, *, since: datetime, until: datetime) -> list[TrafficSessionState]:
+def _query_period_sessions(db: Session, *, since: datetime) -> list[TrafficSessionState]:
     since_n = _to_naive_utc(since)
     return (
         db.query(TrafficSessionState)
@@ -150,7 +150,7 @@ def _session_stats_by_node(
     )
     fleet_intervals: dict[str, list[tuple[datetime, datetime]]] = {"openvpn": [], "wireguard": []}
 
-    for session in _query_period_sessions(db, since=since, until=until):
+    for session in _query_period_sessions(db, since=since):
         interval = _session_active_interval(session, since, until)
         if interval is None:
             continue
@@ -367,7 +367,7 @@ def _format_period_window(since: datetime, until: datetime, *, period: str, tz_n
     start_dt = _localize_datetime(since, tz_name)
     end_dt = _localize_datetime(until, tz_name)
     tz = start_dt.tzinfo
-    suffix = _timezone_suffix(tz, start_dt) if isinstance(tz, ZoneInfo) else "UTC"
+    suffix = _timezone_suffix(start_dt) if isinstance(tz, ZoneInfo) else "UTC"
     return f"{start_dt.strftime('%d.%m')} — {end_dt.strftime('%d.%m')} {suffix} (7 дн.)"
 
 
@@ -666,7 +666,7 @@ def _format_incident_line(incident: dict, *, tz_name: str | None = None) -> str:
     if isinstance(triggered, datetime):
         local = _localize_datetime(triggered, tz_name)
         tz = local.tzinfo
-        suffix = _timezone_suffix(tz, local) if isinstance(tz, ZoneInfo) else "UTC"
+        suffix = _timezone_suffix(local) if isinstance(tz, ZoneInfo) else "UTC"
         when = f"{local.strftime('%d.%m %H:%M')} {suffix}"
     name = html.escape(str(incident.get("name") or "Алерт"))
     return f"• {name} · {when}"
@@ -1063,12 +1063,6 @@ def send_weekly_image_report(
                 pass
 
 
-# Backward-compatible aliases (legacy PDF naming)
-generate_weekly_pdf_bytes = generate_weekly_image_bytes
-generate_weekly_pdf_file = generate_weekly_image_file
-send_weekly_pdf_report = send_weekly_image_report
-
-
 def _notify_recipients(db: Session) -> list[User]:
     from app.services.telegram_recipients import filter_notify_recipients
 
@@ -1078,7 +1072,6 @@ def _notify_recipients(db: Session) -> list[User]:
         if user.has_tg_notify_event(NOC_REPORT_EVENT)
     ]
     return filter_notify_recipients(
-        db,
         users,
         lambda key, default="": _get_setting(db, key, default),
     )
@@ -1170,6 +1163,3 @@ def send_weekly_image_preview(
                 image_path.unlink(missing_ok=True)
             except OSError:
                 pass
-
-
-send_weekly_pdf_preview = send_weekly_image_preview

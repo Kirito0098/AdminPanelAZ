@@ -68,11 +68,4 @@ const SettingsCardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes
 )
 SettingsCardFooter.displayName = 'SettingsCardFooter'
 
-export {
-  SettingsCard,
-  SettingsCardHeader,
-  SettingsCardTitle,
-  SettingsCardDescription,
-  SettingsCardContent,
-  SettingsCardFooter,
-}
+export { SettingsCard, SettingsCardHeader, SettingsCardTitle, SettingsCardDescription, SettingsCardContent }

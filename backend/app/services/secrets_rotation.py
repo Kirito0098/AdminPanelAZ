@@ -159,7 +159,7 @@ def _read_secret_value(defn: SecretDefinition, db: Session, settings: Settings) 
     return ""
 
 
-def _is_configured(defn: SecretDefinition, current: str, settings: Settings) -> bool:
+def _is_configured(defn: SecretDefinition, current: str) -> bool:
     if not current:
         return False
     if defn.secret_id == "secret_key":
@@ -251,7 +251,7 @@ class SecretsRotationService:
                     "storage": defn.storage,
                     "env_key": defn.env_key,
                     "env_path": env_path,
-                    "configured": _is_configured(defn, current, settings),
+                    "configured": _is_configured(defn, current),
                     "masked_current": _mask_secret(current),
                     "auto_generate": defn.auto_generate,
                     "requires_restart": defn.requires_restart,

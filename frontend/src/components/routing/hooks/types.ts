@@ -4,7 +4,7 @@ import type { IngestKind, PipelineStage } from '@/components/routing/utils'
 /** Auto-refresh interval for routing data, seconds. */
 export const REFRESH_INTERVAL = 60
 
-export type RoutingLoadOptions = {
+type RoutingLoadOptions = {
   initial?: boolean
   manual?: boolean
   fullMeta?: boolean

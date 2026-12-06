@@ -17,7 +17,6 @@ from app.services.telegram_bot_handlers.base import (
 )
 from app.services.telegram_bot_handlers.configs import (
     handle_config,
-    handle_configs,
 )
 from app.services.telegram_bot_handlers.link import handle_link
 from app.services.telegram_bot_handlers.nodes import (
@@ -45,7 +44,6 @@ from app.services.telegram_bot_handlers.unlock_codes import (
     handle_unlock_codes_text,
 )
 from app.services.telegram_bot_handlers.ui import handle_unknown_text, nav_footer_keyboard
-from app.services.telegram_bot_handlers.status import handle_status
 from app.services.telegram_bot_handlers.traffic import handle_traffic
 from app.services.telegram_bot_handlers.inline import handle_chosen_inline_result, handle_inline_query
 from app.services.telegram_bot_command_rate_limit import telegram_bot_command_rate_limit_service
@@ -383,7 +381,7 @@ class TelegramBotService:
                     handle_request_document,
                 )
 
-                if await handle_request_document(ctx, message):
+                if await handle_request_document(ctx):
                     return
             if text.strip():
                 await handle_unknown_text(ctx)

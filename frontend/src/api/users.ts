@@ -18,22 +18,9 @@ import type {
   UserProvisionedResponse,
   UserProvisioningCard,
   UserProvisioningUpdate,
+  UserProvisionSummary,
   UserStatsResponse,
 } from '../types'
-
-export interface UserProvisionSummary {
-  id: number
-  username: string
-  role: string
-  client_base_name: string | null
-  plan_config_indexes: number[] | null
-  desired_protocols: string[] | null
-  panel_login_enabled: boolean
-  provision_state: string
-  access_until: string | null
-  node_ids: number[]
-  config_quota: number | null
-}
 
 /** POST /users/provisioned — создать абонента с планом и поставить задачу применения. */
 export async function createProvisionedUser(data: UserProvisionedCreate) {

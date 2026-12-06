@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.config import get_settings
 from app.services.rate_limit.sliding_window import LazyRateLimiter
 
 _PUBLIC_DL_DETAIL = "Слишком много запросов на скачивание. Повторите позже."

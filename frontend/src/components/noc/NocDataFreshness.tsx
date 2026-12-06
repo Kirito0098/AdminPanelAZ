@@ -14,7 +14,6 @@ type NocDataFreshnessProps = {
     max_bcast_mcast_queue: number | null
   } | null
   servedFromCache?: boolean
-  className?: string
 }
 
 function dataAgeSec(timestamp?: string | null): number | null {
@@ -51,13 +50,12 @@ export default function NocDataFreshness({
   dataSource,
   globalStats,
   servedFromCache,
-  className,
 }: NocDataFreshnessProps) {
   const age = dataAgeSec(timestamp)
   const stale = age != null && age > refreshIntervalSec * 2
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
+    <div className="flex flex-wrap items-center gap-1.5">
       <a
         href={DOCS.geoIp}
         target="_blank"

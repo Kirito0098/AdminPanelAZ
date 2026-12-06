@@ -3,7 +3,7 @@ import { AlertTriangle, Ban, CheckCircle2, Loader2, PauseCircle, Shield, Trash2 
 import { formatDate, parseTimestamp } from '@/lib/datetime'
 import type { User } from '@/types'
 
-export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'
+type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'
 type CardTone = 'active' | 'expiring' | 'expired' | 'suspended' | 'attention' | 'neutral'
 export type MetaTone = 'default' | 'warning' | 'danger' | 'success'
 

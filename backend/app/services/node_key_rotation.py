@@ -98,7 +98,7 @@ def _deliver_pending_key(db: Session, node: Node, new_key: str) -> None:
 
 
 def _promote_pending_key(db: Session, node: Node, new_key: str) -> None:
-    key_hash, key_encrypted = store_api_key("", new_key)
+    key_hash, key_encrypted = store_api_key(new_key)
     node.api_key_hash = key_hash
     node.api_key_encrypted = key_encrypted
     node.api_key_pending_encrypted = ""

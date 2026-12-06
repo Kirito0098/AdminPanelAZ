@@ -272,7 +272,6 @@ def test_active_session_list_marks_current_by_token_session(db, admin):
     other, _ = _login(db, admin)
 
     rows = security_router.list_active_sessions(
-        _request(bearer=token.access_token, session_header=other.web_session_id),
         db=db,
         _=admin,
         token=token.access_token,

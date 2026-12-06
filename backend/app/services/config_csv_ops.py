@@ -573,7 +573,6 @@ def _recreate_ovpn_profiles_after_import(
 
 
 def enqueue_config_csv_import(
-    db: Session,
     *,
     rows: list[dict[str, str]],
     actor: User,

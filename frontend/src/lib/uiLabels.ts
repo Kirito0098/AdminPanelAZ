@@ -18,14 +18,7 @@ export function nodeStatusRu(status: string): string {
 export const NODES_ONLINE_PHRASE = 'узлы в сети'
 export const ALL_NODES_ONLINE_PHRASE = 'Все узлы в сети'
 
-/** Источник данных в журналах / мониторинге. */
-export function connectionSourceLabel(source: string): string {
-  if (source === 'management_socket') return 'Сокет управления'
-  return source
-}
-
 /** Заголовки колонок подключений. */
-export const COL_REAL_IP = 'Реальный IP'
 export const COL_VPN_IP = 'IP в VPN'
 export const COL_HANDSHAKE = 'Рукопожатие'
 export const COL_CONNECTED_SINCE = 'Подключён с'

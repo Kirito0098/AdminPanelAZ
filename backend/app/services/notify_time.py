@@ -85,7 +85,7 @@ def remember_client_timezone(
     return True
 
 
-def _timezone_suffix(tz: ZoneInfo, dt: datetime) -> str:
+def _timezone_suffix(dt: datetime) -> str:
     abbrev = dt.strftime("%Z")
     if abbrev and abbrev != "UTC" and not abbrev.startswith("+"):
         return abbrev
@@ -108,6 +108,6 @@ def format_notify_when(tz_name: str | None = None) -> str:
     if resolved:
         tz = ZoneInfo(resolved)
         local = now_utc.astimezone(tz)
-        suffix = _timezone_suffix(tz, local)
+        suffix = _timezone_suffix(local)
         return f"{local.strftime('%Y-%m-%d %H:%M')} {suffix}"
     return now_utc.strftime("%Y-%m-%d %H:%M UTC")

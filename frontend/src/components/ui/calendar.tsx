@@ -6,10 +6,8 @@ import { cn } from '@/lib/utils'
 export type DateRange = { from?: Date; to?: Date }
 
 type CalendarBaseProps = {
-  disabled?: (date: Date) => boolean
   fromDate?: Date
   toDate?: Date
-  className?: string
 }
 
 type CalendarProps =
@@ -78,7 +76,7 @@ function isInSelectedRange(day: Date, selected?: DateRange): boolean {
 }
 
 export function Calendar(props: CalendarProps) {
-  const { disabled, fromDate, toDate, className, mode } = props
+  const { fromDate, toDate, mode } = props
   const initial =
     mode === 'single'
       ? (props.selected ?? toDate ?? new Date())
@@ -131,7 +129,7 @@ export function Calendar(props: CalendarProps) {
   }
 
   return (
-    <div className={cn('w-[280px] select-none p-2', className)}>
+    <div className="w-[280px] select-none p-2">
       <div className="mb-2 flex items-center justify-between gap-1">
         <Button
           type="button"
@@ -168,9 +166,8 @@ export function Calendar(props: CalendarProps) {
         {cells.map((day) => {
           const inMonth = day.getMonth() === view.getMonth()
           const outOfBounds = isOutsideBounds(day, fromDate, toDate)
-          const fnDisabled = disabled?.(day) ?? false
           const muted = outOfBounds || !inMonth
-          const clickDisabled = outOfBounds || fnDisabled
+          const clickDisabled = outOfBounds
           const isSingleSelected =
             mode === 'single' && props.selected ? sameDay(day, props.selected) : false
           const isStart =

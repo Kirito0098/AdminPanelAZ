@@ -435,7 +435,7 @@ def create_node(
                 detail="Для SSH transport нужен приватный ключ",
             )
 
-    key_hash, key_encrypted = store_api_key("", payload.api_key)
+    key_hash, key_encrypted = store_api_key(payload.api_key)
     node = Node(
         name=payload.name.strip(),
         host=host,
@@ -597,7 +597,7 @@ def update_node(
         if payload.port is not None:
             node.port = payload.port
         if payload.api_key is not None:
-            key_hash, key_encrypted = store_api_key("", payload.api_key)
+            key_hash, key_encrypted = store_api_key(payload.api_key)
             node.api_key_hash = key_hash
             node.api_key_encrypted = key_encrypted
             node.api_key_pending_encrypted = ""
@@ -1125,7 +1125,6 @@ def put_openvpn_multihome(
 @router.post("/{node_id}/rotate-key", response_model=NodeRotateKeyResponse)
 def rotate_node_key(
     node_id: int,
-    request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):

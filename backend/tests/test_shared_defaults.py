@@ -46,8 +46,8 @@ def test_development_allows_default_admin_password() -> None:
 
 
 def test_rotation_treats_the_same_defaults_as_unset() -> None:
-    assert not sr._is_configured(_definition("secret_key"), DEFAULT_SECRET_KEY, None)
-    assert not sr._is_configured(_definition("node_agent_api_key"), DEFAULT_NODE_AGENT_KEY, None)
+    assert not sr._is_configured(_definition("secret_key"), DEFAULT_SECRET_KEY)
+    assert not sr._is_configured(_definition("node_agent_api_key"), DEFAULT_NODE_AGENT_KEY)
 
 
 def test_panel_port_default_matches_shared_constant(monkeypatch: pytest.MonkeyPatch) -> None:

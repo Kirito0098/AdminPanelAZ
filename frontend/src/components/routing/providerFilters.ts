@@ -17,7 +17,7 @@ export type ProviderQuickFilter =
   | 'needs_deploy'
   | 'needs_compile'
 
-export interface ProviderFilterOptions<P extends FilterableProvider> {
+interface ProviderFilterOptions<P extends FilterableProvider> {
   /** Поиск без учёта регистра: имя, файл, slug, описание, теги, категория. */
   query?: string
   /** Категория провайдера или `all`. */

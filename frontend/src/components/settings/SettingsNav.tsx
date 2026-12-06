@@ -122,7 +122,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
 ]
 
 /** Section → icon map, derived from the nav groups so hub and sidebar can't drift apart. */
-export const SECTION_ICONS: Record<SettingsSection, LucideIcon> = SETTINGS_NAV_GROUPS.reduce(
+const SECTION_ICONS: Record<SettingsSection, LucideIcon> = SETTINGS_NAV_GROUPS.reduce(
   (acc, group) => {
     for (const item of group.items) acc[item.id] = item.icon
     return acc

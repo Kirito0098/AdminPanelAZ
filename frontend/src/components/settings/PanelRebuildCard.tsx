@@ -29,11 +29,7 @@ const REBUILD_STEPS = [
   { icon: Server, label: "Перезапуск", detail: "adminpanelaz через systemd" },
 ] as const;
 
-type Props = {
-  className?: string;
-};
-
-export default function PanelRebuildCard({ className }: Props) {
+export default function PanelRebuildCard() {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications();
   const { trackBackgroundTask } = useProgress();
   const { confirm, dialogProps } = useConfirmDialog();
@@ -90,7 +86,7 @@ export default function PanelRebuildCard({ className }: Props) {
   };
 
   return (
-    <div className={className}>
+    <div>
       <ConfirmDialogHost dialogProps={dialogProps} />
       <Card>
         <CardHeader>

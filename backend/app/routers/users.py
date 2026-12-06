@@ -323,7 +323,7 @@ def _resolve_op_config_and_node(db: Session, config: VpnConfig) -> tuple[VpnConf
     return config, node
 
 
-def _antizapret_path_for_node(db: Session, node: Node) -> Path:
+def _antizapret_path_for_node(node: Node) -> Path:
     meta = node_metadata_dict(node)
     raw = meta.get("antizapret_path")
     if raw:
@@ -520,7 +520,7 @@ def create_user(
     existing = db.query(User).filter(User.username == payload.username).first()
     if existing is not None:
         if existing.provision_state == "pending_deletion":
-            raise _pending_deletion_conflict(db, existing, admin, what="Имя пользователя")
+            raise _pending_deletion_conflict(existing, admin, what="Имя пользователя")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Пользователь уже существует")
     validate_password(payload.password, username=payload.username)
     user = User(
@@ -569,7 +569,7 @@ def create_provisioned_user(
     existing = db.query(User).filter(User.username == payload.username).first()
     if existing is not None:
         if existing.provision_state == "pending_deletion":
-            raise _pending_deletion_conflict(db, existing, admin, what="Имя пользователя")
+            raise _pending_deletion_conflict(existing, admin, what="Имя пользователя")
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Пользователь уже существует")
     if not payload.client_base_name:
         raise HTTPException(
@@ -582,7 +582,7 @@ def create_provisioned_user(
     taken = db.query(User).filter(func.lower(User.client_base_name) == base.lower()).first()
     if taken is not None:
         if taken.provision_state == "pending_deletion":
-            raise _pending_deletion_conflict(db, taken, admin, what="Базовое имя")
+            raise _pending_deletion_conflict(taken, admin, what="Базовое имя")
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             detail=f"Базовое имя уже используется пользователем {taken.username}",
@@ -2028,7 +2028,7 @@ def config_access(
     adapter = get_adapter_for_node(node)
     service = AccessPolicyService(
         db,
-        antizapret_path=_antizapret_path_for_node(db, node),
+        antizapret_path=_antizapret_path_for_node(node),
         node_id=node.id,
         node_name=node.name,
         adapter=adapter,
@@ -2309,7 +2309,7 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
     invalidate_user_sessions(db, user, reason="deleted", commit=False)
     active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
     db.commit()
-    enqueue_user_delete_cleanup(db, user_id=user.id, actor_username=current_user.username)
+    enqueue_user_delete_cleanup(user_id=user.id, actor_username=current_user.username)
     log_action(
         db,
         action="user_delete",

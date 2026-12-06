@@ -46,7 +46,6 @@ export default function MiniListToolbar({
   onProtocolChange,
   protocolCounts,
   protocolOptions,
-  className,
 }: MiniListToolbarProps) {
   const showProtocol = protocol != null && onProtocolChange != null
   const options =
@@ -55,7 +54,7 @@ export default function MiniListToolbar({
       : PROTOCOL_OPTIONS
 
   return (
-    <div className={cn('tg-mini-list-toolbar', className)}>
+    <div className="tg-mini-list-toolbar">
       <div className="tg-mini-search-wrap">
         <Search size={15} className="tg-mini-search-icon" aria-hidden />
         <Input

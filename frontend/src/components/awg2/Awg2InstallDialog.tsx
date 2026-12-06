@@ -26,8 +26,6 @@ interface Awg2InstallDialogProps {
   mode: 'install' | 'update'
   triggerLabel: string
   triggerVariant?: ButtonProps['variant']
-  triggerSize?: ButtonProps['size']
-  disabled?: boolean
   onCompleted?: () => void
 }
 
@@ -35,8 +33,6 @@ export default function Awg2InstallDialog({
   mode,
   triggerLabel,
   triggerVariant = 'default',
-  triggerSize = 'sm',
-  disabled = false,
   onCompleted,
 }: Awg2InstallDialogProps) {
   const { success, error: notifyError } = useNotifications()
@@ -126,7 +122,7 @@ export default function Awg2InstallDialog({
 
   return (
     <>
-      <Button variant={triggerVariant} size={triggerSize} disabled={disabled} onClick={() => setOpen(true)}>
+      <Button variant={triggerVariant} size="sm" onClick={() => setOpen(true)}>
         {running ? <Loader2 className="animate-spin" /> : <TerminalSquare className="h-4 w-4" />}
         {triggerLabel}
       </Button>

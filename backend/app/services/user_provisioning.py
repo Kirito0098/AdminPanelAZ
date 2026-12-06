@@ -945,7 +945,7 @@ def _resolve_delete_actor(session: Session, actor_username: str | None, fallback
     return admin or fallback
 
 
-def enqueue_user_delete_cleanup(db: Session, *, user_id: int, actor_username: str) -> BackgroundTask:
+def enqueue_user_delete_cleanup(*, user_id: int, actor_username: str) -> BackgroundTask:
     """Поставить фоновую задачу очистки при удалении пользователя с планом.
 
     Возвращает уже активную задачу пользователя, если она есть (повторный

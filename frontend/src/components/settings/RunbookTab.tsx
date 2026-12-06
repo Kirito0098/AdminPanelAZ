@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
@@ -291,12 +291,10 @@ function CardHead({
   icon: Icon,
   title,
   description,
-  aside,
 }: {
   icon: LucideIcon
   title: string
   description?: string
-  aside?: ReactNode
 }) {
   return (
     <CardHeader>
@@ -307,7 +305,6 @@ function CardHead({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <CardTitle>{title}</CardTitle>
-            {aside}
           </div>
           {description ? <CardDescription className="mt-1">{description}</CardDescription> : null}
         </div>

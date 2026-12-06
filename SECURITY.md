@@ -135,14 +135,7 @@
 
 ### Ручная генерация (legacy / отладка)
 
-> Ручная настройка через `scripts/generate-mtls-certs.sh` устарела — используйте кнопку в UI.
-
-```bash
-sudo chmod +x scripts/generate-mtls-certs.sh
-sudo ./scripts/generate-mtls-certs.sh /etc/adminpanelaz/mtls
-```
-
-Затем включите переменные в `backend/.env` и `backend/node_agent.env` (см. вывод скрипта) и перезапустите панель и node agent. Для новых установок предпочтительнее per-node включение из панели.
+Ручная генерация сертификатов mTLS через отдельный скрипт больше не поддерживается — включайте mTLS per-node кнопкой в UI (раздел выше).
 
 ## Rate limit при нескольких uvicorn workers
 

@@ -20,14 +20,12 @@ const DEFAULT_ITEMS: NodeTransportOption[] = [
 type NodeTransportSelectProps = {
   node: Node
   compact?: boolean
-  disabled?: boolean
   onChange: (transport: NodeTransportId) => void
 }
 
 export default function NodeTransportSelect({
   node,
   compact = false,
-  disabled = false,
   onChange,
 }: NodeTransportSelectProps) {
   const [items, setItems] = useState<NodeTransportOption[]>(DEFAULT_ITEMS)
@@ -55,7 +53,7 @@ export default function NodeTransportSelect({
   return (
     <Select
       value={current}
-      disabled={disabled || node.is_local}
+      disabled={node.is_local}
       onValueChange={(value) => {
         const next = value as NodeTransportId
         const opt = items.find((i) => i.id === next)

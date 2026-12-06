@@ -130,12 +130,10 @@ const statusIcons = {
 function ActionButton({
   action,
   busyAction,
-  fullWidth = false,
   destructive = false,
 }: {
   action: ActionItem
   busyAction: string | null
-  fullWidth?: boolean
   destructive?: boolean
 }) {
   const isBusy = busyAction === action.key
@@ -153,7 +151,6 @@ function ActionButton({
         // Override Button's default whitespace-nowrap so long RU labels wrap in the grid.
         'h-auto min-h-11 w-full min-w-0 items-start justify-center gap-1.5 !whitespace-normal px-3 py-2.5 text-left text-xs shadow-none',
         'hover:bg-accent/60',
-        fullWidth && 'col-span-full sm:col-span-2',
         destructive &&
           'border-destructive/35 text-destructive hover:bg-destructive/10 hover:text-destructive',
       )}

@@ -262,7 +262,7 @@ async def handle_request_photo(ctx: BotContext, message: dict) -> bool:
     return True
 
 
-async def handle_request_document(ctx: BotContext, message: dict) -> bool:
+async def handle_request_document(ctx: BotContext) -> bool:
     """Документ вместо чека у пользователя с pending-заявкой — нейтральный ответ."""
     req = (
         ctx.db.query(UserAccessRequest)

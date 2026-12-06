@@ -161,17 +161,6 @@ export async function createTgMePlanConfig(): Promise<{ index: number; task_id: 
   })
 }
 
-/** Самосервис плана конфигов: убрать имя по индексу. */
-export async function removeTgMePlanConfig(
-  index: number,
-  confirmDeletions = false,
-): Promise<{ task_id: string }> {
-  const qs = confirmDeletions ? '?confirm_deletions=true' : ''
-  return tgFetch<{ task_id: string }>(`/me/plan-configs/${index}${qs}`, {
-    method: 'DELETE',
-  })
-}
-
 export async function getTgConfigFiles(configId: number): Promise<{ files: TgMiniConfigFile[] }> {
   // /me/... ищет конфиг на его собственном узле; /configs/{id}/files работает
   // только с активным узлом и даёт 404 для конфига на другом сервере.

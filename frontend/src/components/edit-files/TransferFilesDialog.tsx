@@ -40,8 +40,6 @@ interface TransferFilesDialogProps {
   editorContent: string
   hasUnsavedChanges: boolean
   loading: boolean
-  /** По умолчанию «все файлы» — действие на уровне страницы, не отдельного файла */
-  defaultTransferAllFiles?: boolean
   onTransfer: (options: {
     fileKeys: string[]
     targetNodeIds: number[] | null
@@ -118,7 +116,6 @@ export default function TransferFilesDialog({
   editorContent,
   hasUnsavedChanges,
   loading,
-  defaultTransferAllFiles = true,
   onTransfer,
 }: TransferFilesDialogProps) {
   const [allOnline, setAllOnline] = useState(false)
@@ -172,11 +169,11 @@ export default function TransferFilesDialog({
       return
     }
 
-    setTransferAllFiles(defaultTransferAllFiles)
+    setTransferAllFiles(true)
     if (onlineTargets.length === 1) {
       setTargetNodeIds([onlineTargets[0].id])
     }
-  }, [open, onlineTargets, defaultTransferAllFiles])
+  }, [open, onlineTargets])
 
   const toggleNode = (nodeId: number, checked: boolean) => {
     if (checked) {

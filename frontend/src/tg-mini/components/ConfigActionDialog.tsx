@@ -74,15 +74,13 @@ function StepCard({
   step,
   title,
   children,
-  className,
 }: {
   step?: number
   title: string
   children: ReactNode
-  className?: string
 }) {
   return (
-    <section className={cn('tg-mini-step-card', className)}>
+    <section className="tg-mini-step-card">
       <div className="tg-mini-step-card-head">
         {step != null && <span className="tg-mini-step-badge">{step}</span>}
         <h3 className="tg-mini-step-title">{title}</h3>

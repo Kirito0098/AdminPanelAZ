@@ -177,10 +177,9 @@ type ResourceGaugeProps = {
   value: number
   icon: typeof Cpu
   sub?: string
-  unit?: string
 }
 
-function ResourceGauge({ label, value, icon: Icon, sub, unit = '%' }: ResourceGaugeProps) {
+function ResourceGauge({ label, value, icon: Icon, sub }: ResourceGaugeProps) {
   const clamped = Math.min(Math.max(value, 0), 100)
   return (
     <Card>
@@ -196,7 +195,7 @@ function ResourceGauge({ label, value, icon: Icon, sub, unit = '%' }: ResourceGa
             </div>
           </div>
           <span className={cn('mono text-2xl font-bold tabular-nums', getUsageTextColor(clamped))}>
-            {Number.isFinite(value) ? `${Math.round(value)}${unit}` : '—'}
+            {Number.isFinite(value) ? `${Math.round(value)}%` : '—'}
           </span>
         </div>
         <PercentBar

@@ -16,7 +16,6 @@ interface PageSectionHeaderProps {
   docsLabel?: string
   /** Wrap the header in the standard gradient hero card (off inside a custom card). */
   card?: boolean
-  className?: string
   iconClassName?: string
 }
 
@@ -33,7 +32,6 @@ export default function PageSectionHeader({
   docsHref,
   docsLabel,
   card = true,
-  className,
   iconClassName,
 }: PageSectionHeaderProps) {
   const docsControl = docsHref ? (
@@ -42,10 +40,7 @@ export default function PageSectionHeader({
 
   const content = (
     <div
-      className={cn(
-        'flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between',
-        className,
-      )}
+      className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between"
     >
       <div className="flex items-start gap-3">
         <div

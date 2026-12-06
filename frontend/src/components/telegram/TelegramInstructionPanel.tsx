@@ -3,21 +3,17 @@ import { ChevronDown, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface TelegramInstructionPanelProps {
-  title?: string
   description?: string
   icon?: LucideIcon
-  defaultOpen?: boolean
   children: React.ReactNode
 }
 
 export default function TelegramInstructionPanel({
-  title = 'Инструкция',
   description,
   icon: Icon,
-  defaultOpen = false,
   children,
 }: TelegramInstructionPanelProps) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(false)
 
   return (
     <div className="rounded-lg border bg-muted/20">
@@ -29,7 +25,7 @@ export default function TelegramInstructionPanel({
       >
         {Icon && <Icon size={16} className="mt-0.5 shrink-0 text-muted-foreground" />}
         <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-sm font-semibold">{title}</p>
+          <p className="text-sm font-semibold">Инструкция</p>
           {description && <p className="text-xs text-muted-foreground">{description}</p>}
         </div>
         <ChevronDown

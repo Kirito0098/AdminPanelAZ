@@ -13,7 +13,6 @@ interface CustomProviderWizardDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   providers: CidrProviderInfo[]
-  defaultProviderKey?: string
   loading?: boolean
   onSubmit: (payload: {
     providerKey: string
@@ -33,7 +32,6 @@ export default function CustomProviderWizardDialog({
   open,
   onOpenChange,
   providers,
-  defaultProviderKey,
   loading,
   onSubmit,
 }: CustomProviderWizardDialogProps) {
@@ -42,11 +40,7 @@ export default function CustomProviderWizardDialog({
     [providers],
   )
   const [mode, setMode] = useState<WizardMode>('custom')
-  const [providerKey, setProviderKey] = useState(
-    defaultProviderKey && defaultProviderKey !== CUSTOM_PROVIDER_FILENAME
-      ? defaultProviderKey
-      : existingProviders[0]?.filename ?? '',
-  )
+  const [providerKey, setProviderKey] = useState(existingProviders[0]?.filename ?? '')
   const [cidrsText, setCidrsText] = useState('')
   const [asnsText, setAsnsText] = useState('')
 
@@ -55,12 +49,8 @@ export default function CustomProviderWizardDialog({
     setMode('custom')
     setCidrsText('')
     setAsnsText('')
-    const fallback =
-      defaultProviderKey && defaultProviderKey !== CUSTOM_PROVIDER_FILENAME
-        ? defaultProviderKey
-        : existingProviders[0]?.filename ?? ''
-    setProviderKey(fallback)
-  }, [open, defaultProviderKey, existingProviders])
+    setProviderKey(existingProviders[0]?.filename ?? '')
+  }, [open, existingProviders])
 
   const cidrCount = useMemo(
     () => cidrsText.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length,

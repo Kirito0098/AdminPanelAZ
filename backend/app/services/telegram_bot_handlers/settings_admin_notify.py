@@ -157,7 +157,6 @@ async def handle_settings_admin_notify(
     ctx: BotContext,
     *,
     group: str | None = None,
-    page: int = 0,
     message_id: int | None = None,
 ) -> None:
     if not await _require_admin_ctx(ctx):

@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 
 from app.models import NodeStatus, TelegramWidget, User, UserAccessRequest
 from app.services import telegram_bot_i18n as i18n
-from app.services.app_setting_store import _get_setting
 from app.services.protocols import protocol_badge
 from app.services.telegram_api import (
     answer_widget_query,
@@ -588,7 +587,7 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
     return items
 
 
-def _more_items(db: Session) -> list[list[str]]:
+def _more_items() -> list[list[str]]:
     items: list[list[str]] = []
     if _feature_on("routing"):
         items.append(["🗂", "CIDR", "v:cidr"])
@@ -602,7 +601,7 @@ def _more_items(db: Session) -> list[list[str]]:
     return items
 
 
-def _menu_items(db: Session, user: User | None, role: str, pending: int) -> list[list[str]]:
+def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
     if role == "admin":
         return [
             ["📊", "Статус", "v:status"],
@@ -659,7 +658,7 @@ def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
             if snapshot is not None:
                 state["nl"] = snapshot
         if view == "more":
-            state["mm"] = _more_items(db)
+            state["mm"] = _more_items()
         if view == "cidr":
             snapshot = _cidr_view(db)
             if snapshot is not None:
@@ -686,7 +685,7 @@ def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
         if snapshot is not None:
             state["tr"] = snapshot
     if view == "menu":
-        state["m"] = _menu_items(db, user, role, int(state.get("pc") or 0))
+        state["m"] = _menu_items(db, role, int(state.get("pc") or 0))
     if view == "help":
         state["hm"] = _help_items(db, role)
     return state

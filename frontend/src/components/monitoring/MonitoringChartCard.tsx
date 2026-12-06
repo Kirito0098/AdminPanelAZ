@@ -7,7 +7,6 @@ type MonitoringChartCardProps = {
   description: string
   icon: LucideIcon
   children: React.ReactNode
-  className?: string
   panelClassName?: string
   actions?: React.ReactNode
 }
@@ -17,12 +16,11 @@ export default function MonitoringChartCard({
   description,
   icon: Icon,
   children,
-  className,
   panelClassName,
   actions,
 }: MonitoringChartCardProps) {
   return (
-    <Card className={className}>
+    <Card>
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">

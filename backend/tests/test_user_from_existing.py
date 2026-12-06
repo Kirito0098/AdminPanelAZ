@@ -141,7 +141,7 @@ def test_create_from_existing_pending_deletion_returns_409(db, monkeypatch):
     monkeypatch.setattr(
         user_identity_conflict,
         "enqueue_user_delete_cleanup",
-        lambda _db, *, user_id, actor_username: enqueued.append((user_id, actor_username)),
+        lambda *, user_id, actor_username: enqueued.append((user_id, actor_username)),
     )
 
     with pytest.raises(HTTPException) as excinfo:

@@ -54,17 +54,6 @@ export async function createUser(data: {
   })
 }
 
-export async function getUserConfigAccess(userId: number) {
-  return apiFetch<{ user_id: number; config_groups: string[] }>(`/users/${userId}/config-access`)
-}
-
-export async function setUserConfigAccess(userId: number, configGroups: string[]) {
-  return apiFetch<{ message: string }>(`/users/${userId}/config-access`, {
-    method: 'PUT',
-    body: JSON.stringify({ config_groups: configGroups }),
-  })
-}
-
 export async function updateUser(id: number, data: UserUpdatePayload) {
   return apiFetch<User>(`/users/${id}`, {
     method: 'PATCH',

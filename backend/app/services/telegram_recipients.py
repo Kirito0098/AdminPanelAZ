@@ -77,7 +77,7 @@ def get_notify_recipient_user_ids(get_setting) -> list[int] | None:
     return ids or None
 
 
-def filter_notify_recipients(db: Session, users: list[User], get_setting) -> list[User]:
+def filter_notify_recipients(users: list[User], get_setting) -> list[User]:
     allowed_ids = get_notify_recipient_user_ids(get_setting)
     if allowed_ids is None:
         return users
@@ -95,4 +95,4 @@ def resolve_notify_recipient_users(db: Session, get_setting) -> list[User]:
         .all()
     )
     users = [user for user in users if (user.telegram_id or "").strip()]
-    return filter_notify_recipients(db, users, get_setting)
+    return filter_notify_recipients(users, get_setting)

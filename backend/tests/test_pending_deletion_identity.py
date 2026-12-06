@@ -34,7 +34,7 @@ def factory():
 def _stubs(monkeypatch) -> list[tuple[int, str]]:
     enqueued: list[tuple[int, str]] = []
 
-    def stub(_db: Session, *, user_id: int, actor_username: str) -> None:
+    def stub(*, user_id: int, actor_username: str) -> None:
         enqueued.append((user_id, actor_username))
 
     monkeypatch.setattr(user_identity_conflict, "enqueue_user_delete_cleanup", stub)

@@ -709,7 +709,6 @@ def build_uvicorn_publish_warnings(
     *,
     domain: str,
     backend_port: str | int,
-    ssl_cert_suggestions: list[dict[str, str]] | None = None,
     https_public_port: str | int = 443,
 ) -> list[str]:
     """Warnings when publishing via uvicorn HTTPS on a server that already uses nginx HTTPS."""
@@ -980,7 +979,6 @@ def build_portal_publish_status(
     panel_domain: str,
     publish_mode: str | None,
     ssl_cert: str = "",
-    backend_port: str = "8000",
     https_public_port: int = 443,
 ) -> dict:
     """Status for Subscription / publish wizard portal provisioning."""

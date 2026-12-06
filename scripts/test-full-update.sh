@@ -430,7 +430,7 @@ install_main() {
   set +e
   bash -c '
     set -euo pipefail
-    WITH_DAEMON=false WITH_SYSTEMD=false WITH_NODE_AGENT=false NODE_ONLY=false PROXY_ONLY=false FORCE=false
+    WITH_SYSTEMD=false WITH_NODE_AGENT=false NODE_ONLY=false PROXY_ONLY=false FORCE=false
     NON_INTERACTIVE=false ACCEPT_DEFAULTS=false ACTION=install PURGE_REPO=false
     UPDATE_REQUESTED=false UPDATE_RESUME_STATE=""
     eval "$1"

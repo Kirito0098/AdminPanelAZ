@@ -15,7 +15,6 @@ type SettingsSectionBrowserProps = {
   groups: SettingsNavGroup[]
   variant: 'hub' | 'nav'
   activeSection?: SettingsSection
-  className?: string
 }
 
 const GROUP_ICONS: Record<string, LucideIcon> = {
@@ -30,14 +29,13 @@ export default function SettingsSectionBrowser({
   groups,
   variant,
   activeSection,
-  className,
 }: SettingsSectionBrowserProps) {
   const [query, setQuery] = useState('')
   const filtered = useMemo(() => filterNavGroupsByQuery(groups, query), [groups, query])
   const isHub = variant === 'hub'
 
   return (
-    <div className={cn('flex flex-col gap-3', className)}>
+    <div className="flex flex-col gap-3">
       <div className="relative">
         <Search
           size={16}

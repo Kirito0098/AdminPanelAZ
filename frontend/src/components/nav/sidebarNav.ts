@@ -28,7 +28,7 @@ export type SidebarNavItem = {
   badge?: number
 }
 
-export type SidebarNavGroup = {
+type SidebarNavGroup = {
   /** Стабильный ключ: по нему запоминается свёрнутость группы. */
   id: string
   label: string
@@ -37,7 +37,7 @@ export type SidebarNavGroup = {
   defaultOpen?: boolean
 }
 
-export type SidebarNav = {
+type SidebarNav = {
   pinned: SidebarNavItem[]
   groups: SidebarNavGroup[]
   /** «Настройки» для админа; не-админу Layout подставляет «Мой профиль». */

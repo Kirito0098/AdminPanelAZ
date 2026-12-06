@@ -176,7 +176,6 @@ def get_portal_publish_status(
         panel_domain=panel_domain,
         publish_mode=active,
         ssl_cert=ssl_cert,
-        backend_port=env.get_env_value("BACKEND_PORT", "8000") or "8000",
         https_public_port=int(env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443"),
     )
     return PortalPublishStatusResponse(**status_payload)
@@ -583,7 +582,6 @@ def clear_scanner_bans(_: User = Depends(require_admin)):
 
 @router.get("/active-sessions", response_model=list[ActiveWebSessionResponse])
 def list_active_sessions(
-    request: Request,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
     token: str = Depends(oauth2_scheme),

@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
-
 from app.models import User
 from app.services.user_provisioning import enqueue_user_delete_cleanup
 
 
 def pending_deletion_conflict(
-    db: Session, user: User, actor: User, *, what: str
+    user: User, actor: User, *, what: str
 ) -> HTTPException:
     """User row still deleting: re-enqueue cleanup instead of «already exists»."""
-    enqueue_user_delete_cleanup(db, user_id=user.id, actor_username=actor.username)
+    enqueue_user_delete_cleanup(user_id=user.id, actor_username=actor.username)
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail={

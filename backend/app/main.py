@@ -546,10 +546,9 @@ def health_deep(request: Request):
     from app.services.health_checks import assert_health_deep_access, build_deep_health
 
     assert_health_deep_access(request)
-    app_root = Path(__file__).resolve().parents[1]
     db = SessionLocal()
     try:
-        return build_deep_health(db, app_root=app_root)
+        return build_deep_health(db)
     finally:
         db.close()
 

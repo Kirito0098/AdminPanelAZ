@@ -218,7 +218,7 @@ def test_configs_view_lists_config_with_traffic(monkeypatch):
 def test_awg2_module_label_is_unified(monkeypatch):
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
 
-    more_items = [item[1] for item in hub._more_items(_FakeDb())]
+    more_items = [item[1] for item in hub._more_items()]
     help_items = [item[1] for item in hub._help_items(_FakeDb(), "admin")]
 
     assert "AWG 2.0" in more_items
@@ -266,9 +266,9 @@ def _all_items(monkeypatch, role: str) -> list[list[str]]:
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
     user = _admin_user() if role == "admin" else _plain_user() if role == "user" else None
-    items = hub._menu_items(_FakeDb(), user, role, 0)
+    items = hub._menu_items(_FakeDb(), role, 0)
     if role == "admin":
-        items = items + hub._more_items(_FakeDb())
+        items = items + hub._more_items()
     items = items + hub._help_items(_FakeDb(), role)
     return items
 

@@ -11,23 +11,16 @@ export function SettingsToolbar({
   count,
   meta,
   actions,
-  className,
 }: {
   /** Omit when the section header already carries the title. */
   title?: string
   count?: number | string
   meta?: ReactNode
   actions?: ReactNode
-  className?: string
 }) {
   const hasHeading = Boolean(title) || (count != null && count !== '')
   return (
-    <div
-      className={cn(
-        'flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between',
-        className,
-      )}
-    >
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {hasHeading ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -55,25 +48,12 @@ export function SettingsToolbar({
 /** Quiet bordered panel for primary content blocks (no accent stripe). */
 export function SettingsPanel({
   children,
-  className,
-  padded = true,
-  tone = 'default',
 }: {
   children: ReactNode
-  className?: string
-  padded?: boolean
-  /** `danger` tints the panel for irreversible actions. */
-  tone?: 'default' | 'danger'
 }) {
   return (
-    <div
-      className={cn(
-        'rounded-xl border border-border/80 bg-card shadow-sm',
-        tone === 'danger' && 'border-destructive/30 bg-destructive/[0.04]',
-        className,
-      )}
-    >
-      <div className={cn(padded && 'p-4')}>{children}</div>
+    <div className="rounded-xl border border-border/80 bg-card shadow-sm">
+      <div className="p-4">{children}</div>
     </div>
   )
 }
@@ -156,27 +136,16 @@ export function SettingsSectionHeader({
   description,
   hint,
   docsHref,
-  badge,
-  actions,
-  className,
 }: {
   icon: LucideIcon
   title: string
   description?: string
   hint?: string
   docsHref?: string
-  badge?: ReactNode
-  actions?: ReactNode
-  className?: string
 }) {
-  const hasTrailing = Boolean(docsHref || actions)
+  const hasTrailing = Boolean(docsHref)
   return (
-    <section
-      className={cn(
-        'rounded-xl border border-border/80 bg-gradient-to-br from-primary/[0.06] via-card to-card p-4',
-        className,
-      )}
-    >
+    <section className="rounded-xl border border-border/80 bg-gradient-to-br from-primary/[0.06] via-card to-card p-4">
       <div
         className={cn(
           'flex flex-col gap-3',
@@ -190,7 +159,6 @@ export function SettingsSectionHeader({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
-              {badge ? <span className="inline-flex items-center">{badge}</span> : null}
             </div>
             {description ? (
               <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
@@ -206,7 +174,6 @@ export function SettingsSectionHeader({
         {hasTrailing ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {docsHref ? <DocsLink href={docsHref} variant="button" /> : null}
-            {actions}
           </div>
         ) : null}
       </div>
@@ -219,20 +186,15 @@ export function SettingsStatCard({
   label,
   value,
   hint,
-  progress,
   icon: Icon,
-  className,
 }: {
   label: string
   value: ReactNode
   hint?: string
-  progress?: number
   icon?: LucideIcon
-  className?: string
 }) {
-  const pct = progress == null ? null : Math.min(100, Math.max(0, progress))
   return (
-    <div className={cn('rounded-xl border border-border/80 bg-card p-4', className)}>
+    <div className="rounded-xl border border-border/80 bg-card p-4">
       <div className="flex items-start justify-between gap-2">
         <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
           {label}
@@ -241,17 +203,6 @@ export function SettingsStatCard({
       </div>
       <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight">{value}</p>
       {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
-      {pct != null ? (
-        <div
-          className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted"
-          role="progressbar"
-          aria-valuenow={Math.round(pct)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -261,20 +212,13 @@ export function SettingsDangerZone({
   title,
   description,
   children,
-  className,
 }: {
   title: string
   description?: string
   children: ReactNode
-  className?: string
 }) {
   return (
-    <div
-      className={cn(
-        'rounded-xl border border-destructive/30 bg-destructive/[0.04] p-4',
-        className,
-      )}
-    >
+    <div className="rounded-xl border border-destructive/30 bg-destructive/[0.04] p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <p className="text-sm font-semibold">{title}</p>

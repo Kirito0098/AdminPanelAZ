@@ -424,7 +424,6 @@ def test_admin_notify_event(
             )
         else:
             ok = send_notify_event_preview(
-                db,
                 event_key=event_key,
                 telegram_id=user.telegram_id,
                 bot_token=bot_token,

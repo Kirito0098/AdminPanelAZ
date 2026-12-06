@@ -12,7 +12,7 @@ import {
 } from '@/api/vpnAccess'
 import type { VpnConfig, VpnType } from '@/types'
 
-export type ConfigAccessTarget = Pick<VpnConfig, 'client_name' | 'vpn_type'>
+type ConfigAccessTarget = Pick<VpnConfig, 'client_name' | 'vpn_type'>
 
 interface BlockOps {
   tempBlock: (clientName: string, days: number) => Promise<unknown>

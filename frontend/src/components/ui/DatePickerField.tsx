@@ -29,8 +29,6 @@ type DatePickerFieldProps = {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
-  className?: string
-  placeholder?: string
   /** Allow clearing the value from the calendar footer. */
   allowClear?: boolean
   fromDate?: Date
@@ -42,8 +40,6 @@ export default function DatePickerField({
   value,
   onChange,
   disabled = false,
-  className,
-  placeholder = 'ДД.ММ.ГГГГ',
   allowClear = true,
   fromDate,
 }: DatePickerFieldProps) {
@@ -124,7 +120,7 @@ export default function DatePickerField({
   const display = value ? formatDisplayDate(value) : ''
 
   return (
-    <div ref={rootRef} className={cn('relative', className)}>
+    <div ref={rootRef} className="relative">
       <button
         id={id}
         type="button"
@@ -140,7 +136,7 @@ export default function DatePickerField({
           !display && 'text-muted-foreground',
         )}
       >
-        <span className="min-w-0 truncate">{display || placeholder}</span>
+        <span className="min-w-0 truncate">{display || 'ДД.ММ.ГГГГ'}</span>
         <CalendarIcon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
       </button>
 

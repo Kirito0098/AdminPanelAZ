@@ -51,11 +51,6 @@ export function protocolFullLabel(protocol: string): string {
   return PROTOCOL_FULL_LABELS[key] ?? protocol
 }
 
-/** Совместимый алиас полного имени (используется в прозе). */
-export function vpnTypeLabel(type: string): string {
-  return protocolFullLabel(type)
-}
-
 /** Единая подпись протокола в бейджах: WireGuard/AmneziaWG → WG/AWG 1.5. */
 export function protocolLabel(protocol: string): string {
   const key = protocolKey(protocol)

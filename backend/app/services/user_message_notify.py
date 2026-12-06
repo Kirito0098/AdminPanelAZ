@@ -50,7 +50,7 @@ async def notify_admins_new_message(
     )
     admins = [admin for admin in admins if admin.has_tg_notify_event("user_message")]
     admins = filter_notify_recipients(
-        db, admins, lambda key, default="": _get_setting(db, key, default)
+        admins, lambda key, default="": _get_setting(db, key, default)
     )
     text = (
         f"✉️ {user.username}: новое сообщение\n"
