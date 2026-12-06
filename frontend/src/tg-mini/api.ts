@@ -44,7 +44,7 @@ export function getTgToken(): string | null {
   return tgToken
 }
 
-export function setTgToken(token: string): void {
+function setTgToken(token: string): void {
   tgToken = token
 }
 
@@ -100,7 +100,7 @@ async function renewTgSession(): Promise<boolean> {
 }
 
 /** Re-issue JWT from Telegram initData; parallel callers share one /auth round-trip. */
-export function refreshTgSession(): Promise<boolean> {
+function refreshTgSession(): Promise<boolean> {
   refreshInFlight ??= renewTgSession().finally(() => {
     refreshInFlight = null
   })

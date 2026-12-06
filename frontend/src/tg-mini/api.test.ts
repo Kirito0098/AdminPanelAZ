@@ -21,6 +21,12 @@ async function loadApi() {
   return import('./api')
 }
 
+/** Реальный путь входа: токен выставляется только через refreshTgSessionFromInitData. */
+async function signIn(api: Awaited<ReturnType<typeof loadApi>>, token = 'old') {
+  vi.stubGlobal('fetch', vi.fn(async () => json(200, { access_token: token })))
+  await api.refreshTgSessionFromInitData('init-data')
+}
+
 describe('Mini App token storage', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -35,7 +41,7 @@ describe('Mini App token storage', () => {
     expect(storage.removeItem).toHaveBeenCalledWith('tg_token')
     expect(api.getTgToken()).toBeNull()
 
-    api.setTgToken('t1')
+    await signIn(api, 't1')
     expect(api.getTgToken()).toBe('t1')
     api.clearTgToken()
     expect(api.getTgToken()).toBeNull()
@@ -50,7 +56,7 @@ describe('Mini App session refresh', () => {
   beforeEach(async () => {
     initData.value = 'init-data'
     api = await loadApi()
-    api.setTgToken('old')
+    await signIn(api)
   })
 
   afterEach(() => {
@@ -102,31 +108,33 @@ describe('Mini App session refresh', () => {
     const authGate = new Promise<void>((resolve) => {
       releaseAuth = resolve
     })
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url.endsWith('/tg-mini/auth')) {
-          await authGate
-          return json(200, { access_token: 'new' })
-        }
-        return json(401, { detail: 'expired' })
-      }),
-    )
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/tg-mini/auth')) {
+        await authGate
+        return json(200, { access_token: 'new' })
+      }
+      const auth = new Headers(init?.headers).get('Authorization')
+      return auth === 'Bearer new' ? json(200, { ok: true }) : json(401, { detail: 'expired' })
+    })
+    vi.stubGlobal('fetch', fetchMock)
 
-    const renewal = api.refreshTgSession()
-    await Promise.resolve()
+    const pending = api.getTgConfigs()
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/tg-mini/auth'))).toHaveLength(1),
+    )
     expect(api.getTgToken()).toBe('old')
     releaseAuth()
-    await expect(renewal).resolves.toBe(true)
+    await expect(pending).resolves.toEqual({ ok: true })
     expect(api.getTgToken()).toBe('new')
   })
 
   it('retries without a new /auth when another request already renewed the token', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith('/tg-mini/auth')) return json(200, { access_token: 'unexpected' })
+      if (url.endsWith('/tg-mini/auth')) return json(200, { access_token: 'renewed' })
       const auth = new Headers(init?.headers).get('Authorization')
       if (auth === 'Bearer old') {
-        api.setTgToken('renewed')
+        // Другой запрос обновил токен, пока этот ждал ответа.
+        await api.refreshTgSessionFromInitData('init-data')
         return json(401, { detail: 'expired' })
       }
       return json(200, { ok: true })
@@ -135,7 +143,8 @@ describe('Mini App session refresh', () => {
 
     await expect(api.getTgConfigs()).resolves.toEqual({ ok: true })
 
-    expect(fetchMock.mock.calls.map(authHeader)).toEqual(['Bearer old', 'Bearer renewed'])
+    const configCalls = fetchMock.mock.calls.filter((c) => !String(c[0]).endsWith('/tg-mini/auth'))
+    expect(configCalls.map(authHeader)).toEqual(['Bearer old', 'Bearer renewed'])
   })
 
   it('clears the token when the renewal is refused', async () => {
@@ -159,7 +168,6 @@ describe('Mini App owner config actions', () => {
   beforeEach(async () => {
     initData.value = 'init-data'
     api = await loadApi()
-    api.setTgToken('token')
   })
 
   afterEach(() => {

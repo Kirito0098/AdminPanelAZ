@@ -265,8 +265,6 @@ export default function SettingsPage() {
         return <DiagnosticsTabs />
       case 'vpn_network':
         return <VpnNetworkTab />
-      default:
-        return null
     }
   }
 

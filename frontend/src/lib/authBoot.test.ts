@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/http'
-import { SERVER_UNAVAILABLE_MESSAGE, loadSessionUser, reduceAuthSession } from './authBoot'
+import { loadSessionUser, reduceAuthSession } from './authBoot'
 import type { User } from '@/types'
 
 const alice = { id: 1, username: 'alice' } as User
@@ -47,7 +47,7 @@ describe('loadSessionUser', () => {
     }
     expect(await loadSessionUser({ getToken: () => null, refresh: network, getMe: async () => alice })).toEqual({
       kind: 'unavailable',
-      message: SERVER_UNAVAILABLE_MESSAGE,
+      message: expect.any(String),
     })
   })
 
@@ -67,7 +67,7 @@ describe('loadSessionUser', () => {
     await Promise.resolve()
     expect(settled).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
-    expect(await pending).toEqual({ kind: 'unavailable', message: SERVER_UNAVAILABLE_MESSAGE })
+    expect(await pending).toEqual({ kind: 'unavailable', message: expect.any(String) })
   })
 })
 

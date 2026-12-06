@@ -72,7 +72,7 @@ export default function SecretsRotationWizard() {
     setCustomValue('')
     setPreview(null)
     setConfirmText('')
-    setStep(item.auto_generate ? 'configure' : 'configure')
+    setStep('configure')
   }
 
   const handlePreview = async () => {
@@ -125,8 +125,6 @@ export default function SecretsRotationWizard() {
         return 'Подтверждение записи'
       case 'done':
         return 'Готово'
-      default:
-        return 'Ротация секретов'
     }
   })()
 
@@ -144,8 +142,6 @@ export default function SecretsRotationWizard() {
         return `Введите «${preview?.confirm_phrase ?? 'ROTATE'}» для записи в .env или БД.`
       case 'done':
         return 'Секрет обновлён. Выполните шаги ниже.'
-      default:
-        return undefined
     }
   })()
 

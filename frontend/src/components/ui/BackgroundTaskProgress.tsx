@@ -17,8 +17,6 @@ function statusLabel(status: BackgroundTask['status']): string {
       return 'Завершено'
     case 'failed':
       return 'Ошибка'
-    default:
-      return status
   }
 }
 

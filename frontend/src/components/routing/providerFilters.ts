@@ -1,7 +1,7 @@
 import { providerCategoryLabel, providerSlug } from './utils'
 
 /** Минимальный набор полей провайдера, нужный фильтру. */
-export interface FilterableProvider {
+interface FilterableProvider {
   filename: string
   name: string
   category: string

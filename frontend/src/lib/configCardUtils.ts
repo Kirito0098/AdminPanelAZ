@@ -414,7 +414,7 @@ function openvpnTransportFromProfile(profile?: string | null): 'udp' | 'tcp' | n
 }
 
 /** Profile first; else OpenVPN status `udp4:` / `tcp4:` real_address prefix. */
-export function openvpnTransportFromClient(client: Pick<OpenVpnClient, 'profile' | 'real_address'>): 'udp' | 'tcp' | null {
+function openvpnTransportFromClient(client: Pick<OpenVpnClient, 'profile' | 'real_address'>): 'udp' | 'tcp' | null {
   const fromProfile = openvpnTransportFromProfile(client.profile)
   if (fromProfile) return fromProfile
   const addr = (client.real_address || '').trim().toLowerCase()

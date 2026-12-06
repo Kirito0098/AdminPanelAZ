@@ -25,14 +25,14 @@ export class ApiError extends Error {
  * JSONResponse с полями на верхнем уровне. Приводим payload к одной форме (объект
  * деталей), чтобы потребители читали `err.payload.code` одинаково в обоих случаях.
  */
-export function unwrapErrorPayload(payload: unknown): unknown {
+function unwrapErrorPayload(payload: unknown): unknown {
   if (payload && typeof payload === 'object' && payload !== null && 'detail' in payload) {
     return (payload as { detail: unknown }).detail
   }
   return payload
 }
 
-export function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
+function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
   if (typeof detail === 'object' && detail && 'code' in detail) {
     const code = (detail as { code?: unknown }).code
     if (code === 'node_auth') return true
@@ -53,7 +53,7 @@ export function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
 
 const SERVER_UNREACHABLE_MESSAGE =
   'Не удалось связаться с сервером. Возможен перезапуск панели — подождите и откройте новый адрес.'
-export const REFRESH_TIMEOUT_MS = 20_000
+const REFRESH_TIMEOUT_MS = 20_000
 const REFRESH_LOCK_NAME = 'az-auth-refresh'
 
 let refreshPromise: Promise<string | null> | null = null

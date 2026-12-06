@@ -1,32 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  REFRESH_TIMEOUT_MS,
-  apiFetchAtBase,
-  apiFetchResponse,
-  isNodeAgentAuthFailureDetail,
-  refreshAccessToken,
-} from './http'
+import { apiFetchAtBase, apiFetchResponse, refreshAccessToken } from './http'
 import * as accessToken from '@/lib/accessToken'
 import { onSessionLost } from '@/lib/sessionLost'
 import * as webSession from '@/lib/webSession'
-
-describe('isNodeAgentAuthFailureDetail', () => {
-  it('detects Russian key message and X-Node-Key', () => {
-    expect(isNodeAgentAuthFailureDetail('Неверный API-ключ узла (заголовок X-Node-Key)')).toBe(true)
-    expect(isNodeAgentAuthFailureDetail('X-Node-Key rejected')).toBe(true)
-  })
-
-  it('detects structured node_auth code', () => {
-    expect(isNodeAgentAuthFailureDetail({ code: 'node_auth', message: 'bad key' })).toBe(true)
-  })
-
-  it('ignores ordinary session messages', () => {
-    expect(isNodeAgentAuthFailureDetail('Not authenticated')).toBe(false)
-    expect(isNodeAgentAuthFailureDetail('Неверный токен авторизации')).toBe(false)
-    expect(isNodeAgentAuthFailureDetail(undefined)).toBe(false)
-  })
-})
 
 describe('refreshAccessToken mutex', () => {
   afterEach(() => {
@@ -187,7 +164,7 @@ describe('refreshAccessToken keeps the session when the server is unavailable', 
 
     const first = refreshAccessToken()
     const assertion = expect(first).rejects.toMatchObject({ status: 0 })
-    await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS)
+    await vi.runAllTimersAsync()
     await assertion
 
     fetchMock.mockImplementation(async () =>

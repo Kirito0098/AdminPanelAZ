@@ -4,8 +4,8 @@ import {
   getIngestKind,
   getPipelineStage,
   pendingMatchesStage,
+  statusBadgeVariant,
   statusLabel,
-  statusMeta,
   taskBelongsToStage,
 } from './utils'
 
@@ -22,9 +22,9 @@ describe('statusLabel', () => {
   })
 
   it('keeps the badge variant in sync with the label', () => {
-    expect(statusMeta('cancelled')).toEqual({ label: 'Отменено', badge: 'outline' })
-    expect(statusMeta('success').badge).toBe('success')
-    expect(statusMeta('unknown-status').badge).toBe('outline')
+    expect(statusBadgeVariant('cancelled')).toBe('outline')
+    expect(statusBadgeVariant('success')).toBe('success')
+    expect(statusBadgeVariant('unknown-status')).toBe('outline')
   })
 })
 

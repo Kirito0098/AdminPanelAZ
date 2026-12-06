@@ -497,7 +497,7 @@ function UserConfigs() {
           <MiniListToolbar
             search={search}
             onSearchChange={setSearch}
-            searchPlaceholder={isAdmin ? 'Поиск по имени…' : 'Поиск по имени…'}
+            searchPlaceholder="Поиск по имени…"
             protocol={protocol}
             onProtocolChange={setProtocol}
             protocolCounts={protocolCounts}

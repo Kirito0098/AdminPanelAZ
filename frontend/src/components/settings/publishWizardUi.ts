@@ -285,7 +285,7 @@ export function buildPublishConfirmPlan(
       filteredWarnings.some((line) => line.includes('HSTS'))
 
     return {
-      alertVariant: mode === 'uvicorn_selfsigned' ? 'danger' : filteredWarnings.length > 0 ? 'info' : 'info',
+      alertVariant: mode === 'uvicorn_selfsigned' ? 'danger' : 'info',
       alertTitle: publishUvicornWarningsTitle(mode, filteredWarnings),
       bullets,
       destructive: isRiskySelfSigned,

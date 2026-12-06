@@ -12,14 +12,12 @@ import {
   Shield,
 } from "lucide-react";
 
-type FieldLayout = "list" | "grid";
-
 interface ConfigSection {
   title: string;
   description?: string;
   keys: string[];
   icon: LucideIcon;
-  fieldLayout?: FieldLayout;
+  fieldLayout?: "grid";
 }
 
 export type GroupedSection = ConfigSection & { fields: AntizapretSettingField[] };

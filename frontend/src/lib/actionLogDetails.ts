@@ -394,8 +394,6 @@ export function actionLogDetailsLabel(action: string, details?: string | null): 
       return formatEditFilesTransfer(raw)
     case 'ha_replicate_partial_failure':
       return formatHaReplicateFailure(raw)
-    case 'config_download':
-      return formatGeneric(raw)
     case 'backup_restore':
       return raw.startsWith('file=') ? `Архив: ${raw.slice('file='.length)}` : `Архив: ${raw}`
     case 'secrets_rotation_apply':

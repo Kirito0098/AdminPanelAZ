@@ -34,7 +34,7 @@ const TASK_STATUS_META: Record<string, StatusMeta> = {
 
 const UNKNOWN_STATUS_META: StatusMeta = { label: 'Неизвестно', badge: 'outline' }
 
-export function statusMeta(status?: string | null): StatusMeta {
+function statusMeta(status?: string | null): StatusMeta {
   const key = String(status ?? '').trim()
   if (!key) return { label: '—', badge: 'outline' }
   return TASK_STATUS_META[key] ?? UNKNOWN_STATUS_META

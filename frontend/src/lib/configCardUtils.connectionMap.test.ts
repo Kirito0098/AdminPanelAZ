@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildClientConnectionMap,
-  isConfigConnected,
-  openvpnTransportFromClient,
-} from './configCardUtils'
+import { buildClientConnectionMap, isConfigConnected } from './configCardUtils'
 import type { OpenVpnClient, WireGuardPeer } from '@/types'
 
 function ovpn(partial: Partial<OpenVpnClient> & Pick<OpenVpnClient, 'common_name'>): OpenVpnClient {
@@ -79,13 +75,18 @@ describe('buildClientConnectionMap', () => {
   })
 })
 
-describe('openvpnTransportFromClient', () => {
+describe('openvpn transport from a live status profile', () => {
   it('falls back to real_address prefix when profile has no -udp/-tcp', () => {
-    expect(openvpnTransportFromClient(ovpn({ common_name: 'x', profile: 'antizapret', real_address: 'udp4:1.1.1.1:9' }))).toBe(
-      'udp',
+    const map = buildClientConnectionMap(
+      [
+        ovpn({ common_name: 'udp-host', profile: 'antizapret', real_address: 'udp4:1.1.1.1:9' }),
+        ovpn({ common_name: 'tcp-host', profile: 'vpn', real_address: 'tcp4:1.1.1.1:9' }),
+      ],
+      [],
     )
-    expect(openvpnTransportFromClient(ovpn({ common_name: 'x', profile: 'vpn', real_address: 'tcp4:1.1.1.1:9' }))).toBe(
-      'tcp',
-    )
+    expect(isConfigConnected('udp-host', 'openvpn', map, 'GROUP_UDP')).toBe(true)
+    expect(isConfigConnected('udp-host', 'openvpn', map, 'GROUP_TCP')).toBe(false)
+    expect(isConfigConnected('tcp-host', 'openvpn', map, 'GROUP_TCP')).toBe(true)
+    expect(isConfigConnected('tcp-host', 'openvpn', map, 'GROUP_UDP')).toBe(false)
   })
 })
