@@ -1,6 +1,6 @@
 # Аудит мёртвого кода — AdminPanelAZ (release/2.27.2, HEAD 8295cbf3)
 
-Только анализ на момент снятия (HEAD 8295cbf3). Чистка выполнена отдельной фазой 2: пункты с ✅ удалены, итог и оставшиеся задачи — в §7.
+Только анализ на момент снятия (HEAD 8295cbf3). Чистка выполнена отдельной фазой 2: пункты с ✅ удалены, итог — в §7 (baskets A–D). Хвостовая чистка §7.4 закрыта в basket D — §7.5.
 Команда `dead-code-audit`: backend-analyst (t1, t6), frontend-analyst (t2, t5), infra-analyst (t3, t7), консолидация (t4, t8).
 Единственная правка за рамками «только анализ» — включены `noUnusedLocals`/`noUnusedParameters` в `frontend/tsconfig.json` (typecheck после этого чист, новых локальных мёртвых символов не вскрыл).
 
@@ -20,17 +20,17 @@
 Примечание: tsc 5.9.3 НЕ ловит `if(true)/if(false)`, одинаковые `?:`, пустые catch-биндинги — они найдены вручную ниже.
 - **Props-поля**: «передаётся, но не читается» — 0. Ни один call-site не передаёт — 66 (31 `className` + 35 прочих); из них **16 без default ⇒ внутри всегда `undefined` ⇒ ветки по ним мертвы** (полный перечень путей:строк в output t5) — ✅ удалено (42 файла, значения заинлайнены).
 - **Параметры**: tsc чист; `_`-префикс 16 (намеренно); пустых catch-биндингов нет (340 catch без переменной) — ✅ `noUnusedLocals`/`noUnusedParameters` уже включены в tsconfig.
-- **Мёртвые ветки**: одинаковые `?:` (3) — `SecretsRotationWizard:75`, `publishWizardUi:288`, `tg-mini/pages/Configs:500`; недостижимый default при исчерпывающем switch (5) — `SecretsRotationWizard:128/147`, `ui/BackgroundTaskProgress:20`, `lib/closedAccess:74`, `pages/SettingsPage:268`; case=default (1) — `lib/actionLogDetails:397`; пустых catch 38 (полный список в output t5); union-значения нигде не производятся — `FieldLayout 'list'` (`antizapretConfigSchema:15`), `BulkAction 'block_perm'` (`ConfigCardsSection:103`); мёртвые поля `SIDEBAR_NAV.pinned/.footer` (`sidebarNav.ts:122/124`) — ⏳ остаются (вне basket B).
+- **Мёртвые ветки**: одинаковые `?:` (3) — `SecretsRotationWizard:75`, `publishWizardUi:288`, `tg-mini/pages/Configs:500`; недостижимый default при исчерпывающем switch (5) — `SecretsRotationWizard:128/147`, `ui/BackgroundTaskProgress:20`, `lib/closedAccess:74`, `pages/SettingsPage:268`; case=default (1) — `lib/actionLogDetails:397`; пустых catch 38 (полный список в output t5); union-значения нигде не производятся — `FieldLayout 'list'` (`antizapretConfigSchema:15`), `BulkAction 'block_perm'` (`ConfigCardsSection:103`); мёртвые поля `SIDEBAR_NAV.pinned/.footer` (`sidebarNav.ts:122/124`) — ✅ закрыто в basket D (§7.5): ветки, union-значения и мёртвые поля `SIDEBAR_NAV` убраны; 38 пустых catch оставлены осознанно — намеренный best-effort, не мёртвый код.
 
 ### P2-3. Infra — docs/plans/deploy (t7)
 - «deploy/ вне nginx» — ПУСТО (deploy/ = только deploy/nginx/).
 - **В git мёртвых файлов docs/ НЕТ** — все 47 отслеживаемых имеют входящие ссылки. Мёртвое лежит в gitignored-локали + tmp-артефакты.
 - F1 [high] `docs/dead-code-audit-2.27.2.md.dsh-remote-edit-*.tmp` — осиротевший 0-байтовый tmp рядом с отчётом. — ✅ удалён.
-- F2 [medium] `plans/` целиком (5 файлов, 76K, gitignored, 0 ссылок, под release/2.26.6). — ⏳ остаётся (5 файлов).
-- F3 [medium] 14 орфан-планов в `docs/superpowers/plans/` (фичи уже в 2.27.0). — ⏳ остаётся.
-- F4 [medium] 6 орфан-файлов в `docs/superpowers/specs/` + INDEX.md без входящей ссылки. — ⏳ остаётся.
-- F5 [low] `docs/superpowers/` (66 файлов, 1.3 MB) — архив (INDEX помечает «target 2.26.6», релиза такого нет). — ⏳ остаётся.
-- F6 [low] 6 битых целей (CHANGELOG.md, plans/ponytail-audit.md). — ⏳ зависит от F2/F3.
+- F2 [medium] `plans/` целиком (5 файлов, 76K, gitignored, 0 ссылок, под release/2.26.6). — ✅ удалено в basket D (бэкап вне репо, см. §7.5).
+- F3 [medium] 14 орфан-планов в `docs/superpowers/plans/` (фичи уже в 2.27.0). — ✅ удалено в basket D: 14 планов + `README.md`, каталог `docs/superpowers/plans/` удалён.
+- F4 [medium] 6 орфан-файлов в `docs/superpowers/specs/` + INDEX.md без входящей ссылки. — ✅ закрыто в basket D: 4 орфан-спеки 2.26.6 в корне `specs/` удалены точечно, `specs/INDEX.md` удалён, остальные орфан-файлы ушли вместе с архивом (F5); живой спек 2.28.x сохранён (§7.5).
+- F5 [low] `docs/superpowers/` (66 файлов, 1.3 MB) — архив (INDEX помечает «target 2.26.6», релиза такого нет). — ✅ разобран в basket D: 66 → 1 файл (оставлен живой `specs/2026-11-24-frontend-artifact-per-commit-design.md`, target 2.28.x).
+- F6 [low] 6 битых целей (CHANGELOG.md, plans/ponytail-audit.md). — ✅ закрыто в basket D: цель `plans/ponytail-audit.md` исчезла вместе с `plans/`; 5 целей в исторических записях `CHANGELOG.md` не переписывались осознанно.
 - F7–F9 [info] `CONTRIBUTING.md:25` упоминает несуществующий `docs/plans/`; `docs/assets/telegram-promo/*.png` (12 файлов/17 MB) только из README; `docs/code-review-2026-09.md` (268 KB) — живой, но тяжёлый. — без изменений.
 
 ## Сводка по подсистемам
@@ -105,7 +105,8 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 
 ### 2.4 Избыточный export — 92 (используется только внутри своего файла) — ✅ 82 удалено, 10 осознанно оставлено
 60 интерфейсов в types.ts + 23 в api/components/lib (полный перечень в отчёте t2 §4). Ещё 9 имеют ссылки только из тестов.
-> Статус: 82 из 92 сняты (17 файлов + 2 мёртвых экспорта в basket C: `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic`). 10 не тронуты осознанно: 9 — импорты только из тестов (удалять вместе с тестами, §7.4), 1 — `UserProvisionSummary`, сведённый к каноническому `types.ts` ещё в basket A.
+> Статус: 82 из 92 сняты (17 файлов + 2 мёртвых экспорта в basket C: `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic`). 10 не тронуты осознанно: 9 — импорты только из тестов (✅ закрыты в basket D, §7.5), 1 — `UserProvisionSummary`, сведённый к каноническому `types.ts` ещё в basket A.
+> Статус basket D: 9 test-only экспортов сняты с публичного API и остались приватными (используются внутри своих модулей): `api/http.ts` — `unwrapErrorPayload`, `isNodeAgentAuthFailureDetail`, `REFRESH_TIMEOUT_MS`; `routing/providerFilters.ts` — `FilterableProvider`; `routing/utils.ts` — `statusMeta`, `SERVER_UNAVAILABLE_MESSAGE`; `lib/configCardUtils.ts` — `openvpnTransportFromClient`; `tg-mini/api.ts` — `setTgToken`, `refreshTgSession`. Тесты без потери покрытия переведены на публичные пути: `httpErrorPayload.test.ts` удалён (он проверял только приватный `unwrapErrorPayload`), остальные — на `statusBadgeVariant`, `buildClientConnectionMap`/`isConfigConnected`, `refreshTgSessionFromInitData` и прод-путь авторизации.
 
 ### 2.5 Дубли-ловушки (не мёртвое)
 - formatRelative — ✅ дедуплицирован: единственная реализация `lib/datetime.ts:115`; `components/notifications/time.ts` удалён.
@@ -122,9 +123,9 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 - D1 [high] deploy/nginx/adminpanelaz-http.conf.template — 0 ссылок; HTTP-only vhost; последнее изменение «Release 2.27.0». — ✅ удалён.
 - D2 [medium] scripts/generate-mtls-certs.sh (69 стр.) — устаревший ручной mTLS; SECURITY.md пишет «устарела — используйте кнопку в UI»; дубль backend/app/services/node_mtls_certs.py. — ✅ удалён.
 - D3 [low] legacy-ветка --with-daemon: install.sh (127/274/332-333/1669-1678/1855/1948-1957/2190/2287-2309), install-wizard.sh:908-922, install-ui.sh:281. — ✅ удалён полностью (t5; `--with-daemon` теперь ошибка «Неизвестный аргумент»).
-- D4 [low] комментарии про legacy start.sh units: refresh-systemd-units.sh:3, adminpanel-menu.sh:856. — ⏳ остаётся.
-- D5 [info] 6 битых ссылок в доках на несуществующие скрипты. — ⏳ частично: ссылки на D1/D2 вычищены (SECURITY.md); остальные 6 целей — F6.
-- D6 [info] scripts/__pycache__/ — серверный артефакт, в git нет. — ⏳ вне git.
+- D4 [low] комментарии про legacy start.sh units: refresh-systemd-units.sh:3, adminpanel-menu.sh:856. — ✅ удалено в basket D: комментарии сняты, поведение не менялось.
+- D5 [info] 6 битых ссылок в доках на несуществующие скрипты. — ✅ итог: ссылки на D1/D2 вычищены (SECURITY.md); цель `plans/ponytail-audit.md` исчезла вместе с `plans/` (F2); 5 целей в исторических записях `CHANGELOG.md` оставлены осознанно — см. F6.
+- D6 [info] scripts/__pycache__/ — серверный артефакт, в git нет. — ✅ подтверждено в basket D: `git ls-files` = 0, каталог покрыт `.gitignore` (`**/__pycache__/`), удалять из репозитория нечего.
 
 ### 3.2 Чисто (не удалять)
 Все 108 скриптов имеют production-вызовы; 782 bash-функции без мёртвых; python-агенты чистые; 165 эндпоинтов живые; env-ключи читаются; 5 systemd units и плейсхолдеры шаблонов — живые.
@@ -140,9 +141,9 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 ## 5. Рекомендации — статус чистки
 
 1. Backend: ✅ 7 импортов (6 удалено + 1 noqa re-export), ✅ 5 legacy-алиасов, ✅ 3 эндпоинта + цепочка portal-readiness (с регрессионным тестом), ✅ 49 мёртвых символов (3 намеренных сохранены), ✅ 65 констант (по факту 66) — basket C закрыт (§7.3).
-2. Frontend: ✅ noUnusedLocals/noUnusedParameters, ✅ 15 экспортов (вкл. 5 интерфейсов), ✅ 45 CSS-селекторов, ✅ 82 из 92 лишних export (вкл. 2 мёртвых — basket C), ✅ дубль UserProvisionSummary, ✅ две formatRelative. ⏳ 9 test-only export и мёртвые ветки — §7.4.
-3. Infra: ✅ adminpanelaz-http.conf.template (D1), ✅ generate-mtls-certs.sh (D2), ✅ --with-daemon (D3). ⏳ 6 битых ссылок (F6), комментарии D4.
-4. Вне охвата: ✅ props-поля (66) и неиспользуемые параметры (25), ✅ мёртвые поля `node_transport.py`, ✅ решение по `noc_report until` (не баг); ⏳ frontend-ветки внутри функций, docs/plans/deploy (F2–F5).
+2. Frontend: ✅ noUnusedLocals/noUnusedParameters, ✅ 15 экспортов (вкл. 5 интерфейсов), ✅ 45 CSS-селекторов, ✅ 82 из 92 лишних export (вкл. 2 мёртвых — basket C), ✅ дубль UserProvisionSummary, ✅ две formatRelative, ✅ 9 test-only export, ✅ мёртвые ветки/union-значения/`SIDEBAR_NAV.pinned/.footer` — basket D (§7.5); 38 пустых catch оставлены как намеренные.
+3. Infra: ✅ adminpanelaz-http.conf.template (D1), ✅ generate-mtls-certs.sh (D2), ✅ --with-daemon (D3), ✅ D4, ✅ D6 подтверждён, ✅ F2–F5, ✅ F6 (5 исторических CHANGELOG-целей оставлены) — basket D (§7.5).
+4. Вне охвата: ✅ props-поля (66) и неиспользуемые параметры (25), ✅ мёртвые поля `node_transport.py`, ✅ решение по `noc_report until` (не баг); ✅ frontend-ветки внутри функций, ✅ docs/plans/deploy (F2–F5) — basket D (§7.5).
 
 ## 6. Сводка pass 2 (новые находки)
 
@@ -158,9 +159,9 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 
 Сырые артефакты (вне репозитория): /tmp/deadcode-audit/{exports2,exports4,css3,frontend-props2,frontend-branches,frontend-deep}.mjs|.json (frontend); /tmp/dca/{transdead,pydead,routes,envkeys,srcused,docsgraph,linkcheck3}.py (infra).
 
-## 7. Статус чистки (фаза 2): baskets A, B, C
+## 7. Статус чистки (фаза 2): baskets A, B, C, D
 
-Отчёт — снимок HEAD 8295cbf3; ниже — что удалено в baskets A/B/C и что осталось за их рамками (§7.4).
+Отчёт — снимок HEAD 8295cbf3; ниже — что удалено в baskets A/B/C/D. §7.4 (хвост) закрыт в basket D, детали и проверки — §7.5.
 Проверки после правок: backend — `ruff check backend/` (чисто) и полный `pytest` (1718 passed); frontend — `npm run typecheck`, `npm run lint`, `npm run build:all` (basket C); installer — `bash -n` + `scripts/test-install-restarts-services.sh`, `scripts/test-install-publish-modes.sh` (basket A; в basket C installer не менялся). Все зелёные на момент обновления.
 
 ### 7.1 Сделано — basket A (мёртвый код)
@@ -181,7 +182,7 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 - ✅ 25 неиспользуемых параметров backend (+2 каскадных: `_webhook_url_for_upgrade(db)`, `pending_deletion_conflict(db)`) — §P2-1; ruff/pytest зелёные.
 - ✅ 66 props, передававшихся но не читавшихся — §P2-2 (42 файла, значения заинлайнены).
 - ✅ `formatRelative` дедуплицирован: единственная реализация `lib/datetime.ts:115`, `components/notifications/time.ts` удалён — §2.5.
-- ✅ 80 из 92 избыточных экспортов сняты в basket B; ещё 2 мёртвых — в basket C (§7.3). Не тронуты 9 экспортов с импортами только из тестов (удалять вместе с тестами, §7.4); дубль `UserProvisionSummary` сведён к каноническому `types.ts` в basket A.
+- ✅ 80 из 92 избыточных экспортов сняты в basket B; ещё 2 мёртвых — в basket C (§7.3). 9 экспортов с импортами только из тестов закрыты в basket D (§7.5); дубль `UserProvisionSummary` сведён к каноническому `types.ts` в basket A.
 
 ### 7.3 Сделано — basket C (финальная чистка)
 
@@ -192,9 +193,34 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 5. ✅ **2 полностью мёртвых frontend-экспорта** (§2.4): `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic` удалены.
 6. ✅ **Кандидат-баг `noc_report`** закрыт как «не баг»: верхняя граница намеренно не фильтруется в SQL, пересечение с `[since, until)` обрезается в `_session_active_interval`, строки после `until` на метрики не влияют. Решение зафиксировано docstring в `noc_report.py:119`.
 
-### 7.4 Остаётся за рамками baskets A–C (не входило в текущую фазу)
+### 7.4 Закрыто хвостовой чисткой — basket D
 
-- Frontend мёртвые ветки/поля (§P2-2): 3 одинаковых `?:`, 5 недостижимых default, 1 case=default, 38 пустых catch, 2 union-значения, `SIDEBAR_NAV.pinned/.footer` — вне «безопасных дедупликаций», нужно отдельное решение.
-- 9 экспортов с импортами только из тестов (§2.4) — удалять вместе с тестами.
-- Docs/infra: D4 (комментарии про legacy start.sh units), D6 (`__pycache__` вне git), F2 (`plans/`), F3/F4 (орфаны `docs/superpowers/`), F5 (архив `superpowers/`), F6 (6 битых целей).
+Пункты, остававшиеся вне baskets A–C, закрыты в basket D; детали — §7.5.
+
+- ✅ Frontend мёртвые ветки/поля (§P2-2): 3 одинаковых `?:`, 5 недостижимых default, 1 case=default, 2 union-значения, `SIDEBAR_NAV.pinned/.footer` удалены. 38 пустых catch оставлены осознанно — намеренный best-effort (не мёртвый код).
+- ✅ 9 экспортов с импортами только из тестов (§2.4) сняты с публичного API; тесты переведены на публичные пути или удалены вместе с проверявшимся символом.
+- ✅ Docs/infra: D4 (комментарии про legacy start.sh units), D6 (`__pycache__` вне git — подтверждено), F2 (`plans/`), F3/F4 (орфаны `docs/superpowers/`), F5 (архив `superpowers/`, 66 → 1 файл), F6 (6 битых целей: 1 разрешена удалением `plans/`, 5 — исторические записи `CHANGELOG.md`).
 - §2.6 — ложные срабатывания, не трогать.
+
+### 7.5 Сделано — basket D (хвостовая чистка §7.4)
+
+Код не менялся за рамками пунктов ниже; поведение панели сохранено. Frontend-правки — в `release/2.27.2` (basket D), infra-правки — коммит `4603d84c`.
+
+| Пункт | Что сделано |
+|---|---|
+| §P2-2 мёртвые ветки | 3 одинаковых `?:` — `SecretsRotationWizard`, `publishWizardUi:288`, `tg-mini/pages/Configs:500`; 5 недостижимых `default` — `SecretsRotationWizard:128/147`, `ui/BackgroundTaskProgress:20`, `lib/closedAccess:74`, `pages/SettingsPage:268`; `case 'config_download'`=`default` — `lib/actionLogDetails:397`; union-значения — `FieldLayout` (`antizapretConfigSchema:15`, осталось `fieldLayout?: "grid"`) и `BulkAction 'block_perm'` (`ConfigCardsSection:103`); `SIDEBAR_NAV.pinned/.footer` — экспорт сужен до `Pick<SidebarNav, 'groups'>`, рантайм-навигация по-прежнему вычисляет `pinned`/`footer` для Layout |
+| §P2-2 38 пустых catch | Оставлены осознанно: best-effort очистка/лог/фолбэк без изменения поведения — это не мёртвая ветка. Удаление потребовало бы менять обработку ошибок |
+| §2.4 9 test-only экспортов | Сняты с публичного API (остались приватными): `api/http.ts` — `unwrapErrorPayload`, `isNodeAgentAuthFailureDetail`, `REFRESH_TIMEOUT_MS`; `routing/providerFilters.ts` — `FilterableProvider`; `routing/utils.ts` — `statusMeta`, `SERVER_UNAVAILABLE_MESSAGE`; `lib/configCardUtils.ts` — `openvpnTransportFromClient`; `tg-mini/api.ts` — `setTgToken`, `refreshTgSession`. Тесты переведены на публичные пути (`statusBadgeVariant`, `buildClientConnectionMap`/`isConfigConnected`, `refreshTgSessionFromInitData`); `api/httpErrorPayload.test.ts` удалён — он проверял только приватный `unwrapErrorPayload` |
+| §3.1 D4 | Из `scripts/refresh-systemd-units.sh` и `scripts/adminpanel-menu.sh` сняты комментарии про legacy `start.sh` units (только комментарии, −2 строки) |
+| §3.1 D6 | `scripts/__pycache__/` — серверный артефакт вне репозитория: в git не отслеживается, покрыт `.gitignore` |
+| P2-3 F2 | `plans/` (5 файлов, 76K, 0 ссылок) удалён; бэкап вне репо |
+| P2-3 F3/F4/F5 | Удалены 14 орфан-планов + `README.md`, 4 орфан-спеки 2.26.6 + `specs/INDEX.md` и остальной архив superpowers. Итог: 66 → 1 файл — оставлен живой `docs/superpowers/specs/2026-11-24-frontend-artifact-per-commit-design.md` (`status: approved`, `target_release: 2.28.x`), он не часть архива 2.26.6 |
+| P2-3 F6 | Удаление `plans/` разрешило цель `plans/ponytail-audit.md`; 5 целей в исторических записях `CHANGELOG.md` (`Backlog-otkryto.md`, `Etapy-prompty.md`, `Idei.md`, `install-easy-wizard.sh`, `install-smoke-test.sh`) оставлены — история не переписывалась |
+
+Удалённые gitignored-каталоги сохранены вне репо: `/tmp/deadcode-cleanup-backup-2.27.2/{plans,docs-superpowers}.tar.gz`; они же входят в приватный Gitea agent-sync снимок (`Claymore/AdminPanelAZ-agent`).
+
+Проверки после последней правки basket D:
+- frontend — `npm run typecheck`, `npm run lint`, `npm run build:all`, `vitest` — зелёные;
+- infra — `bash -n scripts/refresh-systemd-units.sh scripts/adminpanel-menu.sh`, `pytest backend/tests/test_systemd_refresh.py` (9 passed), `git diff --check`;
+- ссылки — повторный linkcheck: остались только 5 исторических записей `CHANGELOG.md`; путь `plans/ponytail-audit.md` больше не битый;
+- согласованность отчёта с деревом — grep по путям, упомянутым в §7.4/§7.5: существующие файлы на месте, удалённые отсутствуют.
