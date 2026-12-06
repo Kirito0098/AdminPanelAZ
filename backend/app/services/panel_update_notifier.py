@@ -81,6 +81,3 @@ async def run_panel_update_check_loop() -> None:
         await asyncio.sleep(CHECK_INTERVAL_SECONDS)
 
 
-def check_panel_update_in_thread() -> None:
-    """Run one check on a fresh thread (used by the manual «проверить» action)."""
-    threading.Thread(target=_check_once, name="panel-update-check", daemon=True).start()

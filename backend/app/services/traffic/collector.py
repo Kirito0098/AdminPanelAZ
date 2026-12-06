@@ -36,11 +36,6 @@ _recent_usage_cache: dict[tuple, tuple[float, dict]] = {}
 _CLIENT_INDEX_MIN_WINDOW = timedelta(days=3)
 
 
-def clear_recent_usage_cache() -> None:
-    """Test helper — drop TTL cache for overview recent-usage aggregates."""
-    with _recent_usage_lock:
-        _recent_usage_cache.clear()
-
 
 def protocol_type_from_profile(profile: str | None) -> str:
     """Derive persisted ``protocol_type`` from a collector profile name.
@@ -604,27 +599,6 @@ class TrafficCollectorService:
             with _recent_usage_lock:
                 _recent_usage_cache[cache_key] = (now_mono + ttl, result)
         return result
-
-    def reset_traffic(self, scope: str = "all") -> int:
-        q_samples = self.db.query(UserTrafficSample).filter(UserTrafficSample.node_id == self.node_id)
-        q_sessions = self.db.query(TrafficSessionState).filter(TrafficSessionState.node_id == self.node_id)
-        q_stats = self.db.query(UserTrafficStatProtocol).filter(UserTrafficStatProtocol.node_id == self.node_id)
-
-        if scope == "openvpn":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type.like("openvpn%"))
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type.like("openvpn%"))
-        elif scope == "wireguard":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type == "wireguard")
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type == "wireguard")
-        elif scope == "amneziawg2":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type == "amneziawg2")
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type == "amneziawg2")
-
-        deleted = q_samples.delete(synchronize_session=False)
-        q_sessions.delete(synchronize_session=False)
-        q_stats.delete(synchronize_session=False)
-        self.db.commit()
-        return deleted
 
 
 def collect_traffic_snapshot_for_node(db: Session, node_id: int) -> dict:

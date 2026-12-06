@@ -85,7 +85,6 @@ _PROTOCOL_FEATURE_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 # Совместимость для bulk_user_nodes и тестов, которые импортируют имя.
-_FEATURE_PROTOCOLS = tuple(_PROTOCOL_FEATURE_KEYS)
 
 
 def _protocol_feature_enabled(feature, protocol: str) -> bool:

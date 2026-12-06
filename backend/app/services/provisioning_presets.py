@@ -30,9 +30,6 @@ def list_presets(db: Session) -> list[ProvisioningPreset]:
     return db.query(ProvisioningPreset).order_by(ProvisioningPreset.id.asc()).all()
 
 
-def get_preset(db: Session, preset_id: int) -> ProvisioningPreset | None:
-    return db.get(ProvisioningPreset, preset_id)
-
 
 def create_preset(
     db: Session,

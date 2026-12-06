@@ -517,9 +517,6 @@ class NodeAdapter(ABC):
     @abstractmethod
     def get_awg2_monitoring(self) -> dict: ...
 
-    @abstractmethod
-    def get_awg2_client_stats(self, client_name: str) -> dict: ...
-
     def awg2_refresh_client_routes(self, *, dry_run: bool = False) -> dict:
         """Refresh client AllowedIPs from the current CIDR list (local overlay only)."""
         raise RuntimeError("Обновление маршрутов AWG2 доступно только на локальном узле")
@@ -547,9 +544,6 @@ class NodeAdapter(ABC):
     def get_warper_domains(self) -> list: ...
 
     @abstractmethod
-    def get_warper_domain_lists(self) -> dict[str, bool]: ...
-
-    @abstractmethod
     def get_warper_domains_bundle(self) -> dict: ...
 
     @abstractmethod
@@ -557,12 +551,6 @@ class NodeAdapter(ABC):
 
     @abstractmethod
     def remove_warper_domain(self, domain: str) -> dict: ...
-
-    @abstractmethod
-    def sync_warper_domains(self) -> dict: ...
-
-    @abstractmethod
-    def add_warper_domains_bulk(self, domains: list[str]) -> dict: ...
 
     @abstractmethod
     def set_warper_domain_list(self, name: str, *, enable: bool) -> dict: ...
@@ -587,9 +575,6 @@ class NodeAdapter(ABC):
 
     @abstractmethod
     def save_warper_ip_ranges_text(self, text: str) -> dict: ...
-
-    @abstractmethod
-    def sync_warper_ip_ranges(self) -> dict: ...
 
     @abstractmethod
     def set_warper_ip_route_mode(self, mode: str) -> dict: ...
@@ -716,9 +701,6 @@ class NodeAdapter(ABC):
 
     @abstractmethod
     def warper_check_for_updates(self, *, force: bool = False) -> dict: ...
-
-    @abstractmethod
-    def warper_apply_update(self, timeout: int = 600) -> dict: ...
 
     @abstractmethod
     def warper_iter_update_stream(self): ...
@@ -915,9 +897,6 @@ class LocalNodeAdapter(NodeAdapter):
     def get_awg2_monitoring(self) -> dict:
         return self._awg2.get_monitoring()
 
-    def get_awg2_client_stats(self, client_name: str) -> dict:
-        return self._awg2.get_client_stats(client_name)
-
     def awg2_iter_install_stream(
         self,
         mode: str,
@@ -1013,10 +992,6 @@ class LocalNodeAdapter(NodeAdapter):
     def get_openvpn_status_snapshot(self) -> tuple[list[OpenVpnClient], str]:
         snap = self._local_vpn_clients_snapshot()
         return list(snap.openvpn_clients), snap.openvpn_data_source
-
-    def get_openvpn_data_source(self) -> str:
-        _, data_source = self.get_openvpn_status_snapshot()
-        return data_source
 
     def get_openvpn_management_events(self) -> list[dict]:
         return openvpn_management_service.collect_events()
@@ -1183,9 +1158,6 @@ class LocalNodeAdapter(NodeAdapter):
     def get_warper_domains(self) -> list:
         return self._warper.list_domains()
 
-    def get_warper_domain_lists(self) -> dict[str, bool]:
-        return self._warper.get_domain_lists_status()
-
     def get_warper_domains_bundle(self) -> dict:
         return self._warper.get_domains_bundle()
 
@@ -1194,12 +1166,6 @@ class LocalNodeAdapter(NodeAdapter):
 
     def remove_warper_domain(self, domain: str) -> dict:
         return self._warper.remove_domain(domain)
-
-    def sync_warper_domains(self) -> dict:
-        return self._warper.sync_domains()
-
-    def add_warper_domains_bulk(self, domains: list[str]) -> dict:
-        return self._warper.add_domains_bulk(domains)
 
     def set_warper_domain_list(self, name: str, *, enable: bool) -> dict:
         return self._warper.set_domain_list(name, enable=enable)
@@ -1224,9 +1190,6 @@ class LocalNodeAdapter(NodeAdapter):
 
     def save_warper_ip_ranges_text(self, text: str) -> dict:
         return self._warper.save_ip_ranges_text(text)
-
-    def sync_warper_ip_ranges(self) -> dict:
-        return self._warper.sync_ip_ranges()
 
     def set_warper_ip_route_mode(self, mode: str) -> dict:
         return self._warper.set_ip_route_mode(mode)
@@ -1358,9 +1321,6 @@ class LocalNodeAdapter(NodeAdapter):
 
     def warper_check_for_updates(self, *, force: bool = False) -> dict:
         return self._warper.check_for_updates(force=force)
-
-    def warper_apply_update(self, timeout: int = 600) -> dict:
-        return self._warper.apply_update(timeout)
 
     def warper_iter_update_stream(self):
         return self._warper.iter_update_stream_events()
@@ -1829,10 +1789,6 @@ class RemoteNodeAdapter(NodeAdapter):
         clients = [OpenVpnClient(**c) for c in overview.get("openvpn_clients", [])]
         return clients, overview.get("openvpn_data_source", "status_log")
 
-    def get_openvpn_data_source(self) -> str:
-        _, data_source = self.get_openvpn_status_snapshot()
-        return data_source
-
     def get_openvpn_management_events(self) -> list[dict]:
         data = self._request("GET", "/openvpn/management/events")
         return data.get("profiles", [])
@@ -2084,9 +2040,6 @@ class RemoteNodeAdapter(NodeAdapter):
     def get_awg2_monitoring(self) -> dict:
         return self._request("GET", "/awg2/monitoring", timeout=60.0)
 
-    def get_awg2_client_stats(self, client_name: str) -> dict:
-        return self._request("GET", f"/awg2/clients/{client_name}/stats", timeout=60.0)
-
     def awg2_iter_install_stream(
         self,
         mode: str,
@@ -2139,14 +2092,6 @@ class RemoteNodeAdapter(NodeAdapter):
         data = self._request("GET", "/warper/domains")
         return data.get("domains", [])
 
-    def get_warper_domain_lists(self) -> dict[str, bool]:
-        data = self._request("GET", "/warper/domains")
-        lists = data.get("lists", {})
-        return {
-            "gemini": bool(lists.get("gemini")),
-            "chatgpt": bool(lists.get("chatgpt")),
-        }
-
     def get_warper_domains_bundle(self) -> dict:
         data = self._request("GET", "/warper/domains")
         lists = data.get("lists", {}) if isinstance(data, dict) else {}
@@ -2172,12 +2117,6 @@ class RemoteNodeAdapter(NodeAdapter):
         from urllib.parse import quote
 
         return self._request("DELETE", f"/warper/domains/{quote(domain, safe='')}")
-
-    def sync_warper_domains(self) -> dict:
-        return self._request("POST", "/warper/domains/sync")
-
-    def add_warper_domains_bulk(self, domains: list[str]) -> dict:
-        return self._request("POST", "/warper/domains/bulk", json={"domains": domains})
 
     def set_warper_domain_list(self, name: str, *, enable: bool) -> dict:
         return self._request("POST", f"/warper/domains/lists/{name}", json={"enable": enable})
@@ -2243,9 +2182,6 @@ class RemoteNodeAdapter(NodeAdapter):
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Обновите node agent панели на узле — сохранение текстового файла подсетей недоступно",
             ) from exc
-
-    def sync_warper_ip_ranges(self) -> dict:
-        return self._request("POST", "/warper/ip-ranges/sync")
 
     def set_warper_ip_route_mode(self, mode: str) -> dict:
         return self._request("POST", "/warper/ip-ranges/mode", json={"mode": mode})
@@ -2421,9 +2357,6 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def warper_check_for_updates(self, *, force: bool = False) -> dict:
         return self._request("GET", "/warper/updates/check", params={"force": force}, timeout=30.0)
-
-    def warper_apply_update(self, timeout: int = 600) -> dict:
-        return self._request("POST", "/warper/updates/apply", params={"timeout": timeout}, timeout=float(timeout) + 30.0)
 
     def warper_iter_update_stream(self):
         import json

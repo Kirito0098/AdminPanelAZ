@@ -43,7 +43,6 @@ _REFUSE_DISABLED = (
 _NGINX_TASK_CONFLICTS = (
     ("vpn_network_publish", "Сначала дождитесь завершения публикации панели"),
     ("portal_publish", "Сейчас выполняется настройка портала"),
-    ("portal_readiness_prepare", "Подготовка портала уже выполняется"),
 )
 
 

@@ -434,11 +434,7 @@ def publish_vpn_network(
         if payload.http_acme_port == payload.https_public_port:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="HTTP_ACME_PORT совпадает с HTTPS_PUBLIC_PORT")
 
-    for task_type, detail in (
-        ("portal_publish", "Сейчас выполняется настройка портала"),
-        ("portal_readiness_check", "Проверка готовности портала уже выполняется"),
-        ("portal_readiness_prepare", "Подготовка портала уже выполняется"),
-    ):
+    for task_type, detail in (("portal_publish", "Сейчас выполняется настройка портала"),):
         active_task = background_task_service.find_active_task(task_type)
         if active_task:
             return JSONResponse(

@@ -37,14 +37,6 @@ def get_feature_service() -> FeatureToggleService:
     return _FEATURE_SERVICE
 
 
-def reset_feature_service_cache() -> None:
-    """Drop the singleton (tests / after relocating the env path)."""
-    global _FEATURE_SERVICE, _FEATURE_SERVICE_PATH
-    if _FEATURE_SERVICE is not None:
-        _FEATURE_SERVICE._invalidate_env_map()
-    _FEATURE_SERVICE = None
-    _FEATURE_SERVICE_PATH = None
-
 ALWAYS_ALLOWED_PREFIXES = (
     "/api/health",
     "/api/feature-modules",

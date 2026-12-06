@@ -15,8 +15,6 @@ from app.services.env_file import EnvFileService
 logger = logging.getLogger(__name__)
 
 _ENV_ADMIN_PASSWORD_KEY = "DEFAULT_ADMIN_PASSWORD"
-_ENV_ADMIN_USERNAME_KEY = "DEFAULT_ADMIN_USERNAME"
-_ENV_ADMIN_MUST_CHANGE_KEY = "DEFAULT_ADMIN_MUST_CHANGE_PASSWORD"
 
 
 def resolve_backend_env_path() -> Path:

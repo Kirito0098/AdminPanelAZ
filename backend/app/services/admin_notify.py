@@ -152,46 +152,6 @@ PERSONAL_OWNER_NOTIFY_KEY_ORDER = (
     "temp_block_reminder",
 )
 
-CLIENT_BLOCK_NOTIFY_EVENTS = frozenset({
-    "openvpn_client_block_toggle",
-    "openvpn_temp_block",
-    "openvpn_perm_block",
-    "openvpn_unblock",
-    "wg_client_temp_block_set",
-    "wg_client_permanent_block_set",
-    "wg_client_block_clear",
-    "wg_temp_block",
-    "wg_perm_block",
-    "wg_unblock",
-})
-
-SETTINGS_CHANGE_NOTIFY = frozenset({
-    "settings_port_update",
-    "settings_telegram_auth_update",
-    "settings_nightly_update",
-    "settings_backup_update",
-    "settings_backup_create",
-    "settings_backup_restore",
-    "settings_backup_upload",
-    "settings_backup_delete",
-    "settings_restart_service",
-    "settings_user_password_update",
-    "settings_user_role_update",
-    "settings_cidr_update_queued",
-    "settings_cidr_rollback_queued",
-    "settings_cidr_db_refresh_queued",
-    "settings_cidr_db_schedule_update",
-    "settings_cidr_db_clear",
-    "settings_cidr_generate_from_db",
-    "settings_antifilter_refresh",
-    "settings_run_doall",
-    "settings_vpn_network_publish",
-    "settings_reboot_schedule",
-    "settings_reboot_cancel",
-    "settings_reboot_execute",
-    "settings_self_service_limits_update",
-})
-
 SETTINGS_TG_TITLES = {
     "settings_port_update": "Порт панели",
     "settings_telegram_auth_update": "Авторизация Telegram",

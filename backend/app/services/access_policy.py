@@ -52,7 +52,6 @@ from app.services.wg_runtime import block_clients_runtime as wg_block_clients_ru
 logger = logging.getLogger(__name__)
 
 NODE_DEFAULT_POLICY_CLIENT = "__node_default__"
-NODE_ROUTE_MODES = frozenset({"route_all", "route_selective"})
 
 # Sticky user-level block reasons that reconcile_* must never rewrite to manual_permanent.
 USER_LEVEL_BLOCK_REASONS = frozenset({"user_suspended", "user_traffic_limit"})

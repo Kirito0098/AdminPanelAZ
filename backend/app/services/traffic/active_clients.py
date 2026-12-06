@@ -20,11 +20,6 @@ _live_active_lock = Lock()
 _live_active_cache: dict[int, tuple[float, frozenset[str]]] = {}
 
 
-def clear_live_active_names_cache() -> None:
-    """Test helper — drop TTL cache for live online-name probes."""
-    with _live_active_lock:
-        _live_active_cache.clear()
-
 
 def db_active_traffic_client_names(db: Session, node_id: int) -> set[str]:
     rows = (

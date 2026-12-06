@@ -133,10 +133,6 @@ def find_configs_by_name(db: Session, user: User, name: str) -> list[VpnConfig]:
     return [config for config in list_user_configs(db, user) if config.client_name.lower() == normalized]
 
 
-def find_config_by_name(db: Session, user: User, name: str) -> VpnConfig | None:
-    matches = find_configs_by_name(db, user, name)
-    return matches[0] if matches else None
-
 
 def search_user_configs(db: Session, user: User, query: str, *, limit: int = 20) -> list[VpnConfig]:
     configs = list_user_configs(db, user)

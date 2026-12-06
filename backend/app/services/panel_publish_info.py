@@ -174,17 +174,6 @@ def resolve_request_url_root(
     return append_access_path_to_url_root(base, _PathSettings())
 
 
-def resolve_public_base_url(request: Request) -> str:
-    """Public panel origin without trailing slash (for one-time download links, webhooks, etc.)."""
-    from app.config import get_settings
-
-    settings = get_settings()
-    return resolve_request_url_root(
-        request,
-        behind_nginx=settings.behind_nginx,
-        https_public_port=settings.https_public_port,
-    ).rstrip("/")
-
 
 def resolve_vpn_network_request_url(
     request: Request,

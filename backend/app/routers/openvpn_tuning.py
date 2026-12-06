@@ -39,8 +39,6 @@ def _proxy_node_error() -> HTTPException:
     )
 
 
-_SETUP_TUNING_ENVS = ("OPENVPN_DUPLICATE", "OPENVPN_LOG")
-
 
 def _setup_tuning_updates(duplicate: bool, logs: bool) -> dict[str, str]:
     """Ключи setup AntiZapret: их читает установщик, поэтому переустановка повторит выбор панели."""

@@ -76,17 +76,3 @@ def scan_grace_period_alerts(db: Session) -> dict:
     return {"alerted": alerted}
 
 
-def run_grace_cleanup(db: Session, user: User, *, actor: User) -> dict:
-    configs = (
-        db.query(VpnConfig)
-        .filter(VpnConfig.owner_id == user.id, VpnConfig.ha_primary_config_id.is_(None))
-        .all()
-    )
-    deleted = 0
-    for config in list(configs):
-        deprovision_config(db, config=config, actor=actor, notify=False)
-        deleted += 1
-    if user.client_base_name:
-        user.provision_state = "pending"
-    db.commit()
-    return {"deleted": deleted}

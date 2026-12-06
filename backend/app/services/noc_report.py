@@ -117,6 +117,14 @@ def _peak_concurrent(intervals: list[tuple[datetime, datetime]]) -> int:
 
 
 def _query_period_sessions(db: Session, *, since: datetime) -> list[TrafficSessionState]:
+    """Сессии, пересекающиеся с периодом [since, until).
+
+    Верхняя граница намеренно не фильтруется в SQL: у сессии, активной на конец
+    периода, ended_at пуст или выходит за окно. Пересечение с until обрезается в
+    _session_active_interval, поэтому начавшиеся после until строки отбрасываются
+    и на метрики не влияют (лишние строки — только чтение). См. dead-code-audit
+    §7.3 п.6: это не баг, поведение осознанное.
+    """
     since_n = _to_naive_utc(since)
     return (
         db.query(TrafficSessionState)

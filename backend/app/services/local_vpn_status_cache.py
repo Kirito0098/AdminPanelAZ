@@ -28,12 +28,6 @@ class LocalVpnClientsSnapshot:
     wireguard_peers: tuple[WireGuardPeer, ...]
 
 
-def clear_local_vpn_status_cache() -> None:
-    """Test helper — drop the local VPN clients snapshot cache."""
-    global _cache
-    with _lock:
-        _cache = None
-
 
 def get_local_vpn_clients_snapshot(
     fetcher: Callable[[], LocalVpnClientsSnapshot],

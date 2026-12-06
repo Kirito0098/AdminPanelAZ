@@ -45,12 +45,6 @@ export function protocolKey(protocol: string): string {
   return PROTOCOL_ALIASES[value] ?? value
 }
 
-/** Полное имя протокола для пояснений: openvpn → OpenVPN. */
-export function protocolFullLabel(protocol: string): string {
-  const key = protocolKey(protocol)
-  return PROTOCOL_FULL_LABELS[key] ?? protocol
-}
-
 /** Единая подпись протокола в бейджах: WireGuard/AmneziaWG → WG/AWG 1.5. */
 export function protocolLabel(protocol: string): string {
   const key = protocolKey(protocol)

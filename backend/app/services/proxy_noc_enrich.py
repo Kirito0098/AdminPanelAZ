@@ -19,10 +19,6 @@ _cache_lock = Lock()
 _mappings_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 
 
-def clear_proxy_mappings_cache() -> None:
-    with _cache_lock:
-        _mappings_cache.clear()
-
 
 def normalize_proxy_host(host: str) -> str | None:
     """Return normalized IPv4 literal, or None if not a usable IPv4 host."""

@@ -345,10 +345,6 @@ def schedule_restart(unit: str, log_path: Path, delay_seconds: float) -> None:
     timer.start()
 
 
-def restart_node_agent(repo_root: Path) -> dict[str, Any]:
-    """Restart node agent after git pull via systemd."""
-    return systemd_restart(SYSTEMD_UNIT, _restart_log_path(repo_root))
-
 
 def schedule_agent_restart(repo_root: Path, *, delay_seconds: float = 1.5) -> None:
     schedule_restart(SYSTEMD_UNIT, _restart_log_path(repo_root), delay_seconds)

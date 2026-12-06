@@ -1,6 +1,6 @@
 # Аудит мёртвого кода — AdminPanelAZ (release/2.27.2, HEAD 8295cbf3)
 
-Только анализ на момент снятия (HEAD 8295cbf3). Чистка выполнена отдельной фазой 2: пункты с ✅ удалены, итог и оставшиеся решения — в §7.
+Только анализ на момент снятия (HEAD 8295cbf3). Чистка выполнена отдельной фазой 2: пункты с ✅ удалены, итог и оставшиеся задачи — в §7.
 Команда `dead-code-audit`: backend-analyst (t1, t6), frontend-analyst (t2, t5), infra-analyst (t3, t7), консолидация (t4, t8).
 Единственная правка за рамками «только анализ» — включены `noUnusedLocals`/`noUnusedParameters` в `frontend/tsconfig.json` (typecheck после этого чист, новых локальных мёртвых символов не вскрыл).
 
@@ -12,8 +12,8 @@
 ### P2-1. Backend — расширенный (t6)
 - **Мёртвые ветки внутри функций — 0.** Рекурсивный AST по телам/if/for/try/match: недостижимого кода 0, константных условий 0 (37 `while True:` — живые циклы воркеров).
 - **Неиспользуемые параметры — 25 реальных** (ruff ARG + сверка всех call-site) — ✅ удалено. Примеры: `node_manager.py:113 store_api_key(db_key_hash)` — все 3 вызова передают `""`; `panel_publish_info.py:708/977` (`ssl_cert_suggestions`, `backend_port`); `noc_report.py:119` (`until` игнорируется — кандидат на баг); `deliver_approved_request(…, plan)` не использует `plan`; `build_deep_health app_root`; 4 FastAPI-функции с неиспользуемым `request`. Контрактные (SQLAlchemy events, hook-бэкенды, `progress_updater`, `require_admin`, catch-all path-параметры) — не зачислены.
-  > Удалены из сигнатур и всех вызовов; каскадно убраны ещё 2 параметра (`_webhook_url_for_upgrade(db)`, `pending_deletion_conflict(db)`). `noc_report` `until` удалён без изменения поведения — сам баг «период не ограничен сверху» остаётся решением basket C.
-- **Мёртвые поля моделей**: `node_transport.py` `display_name` (Protocol:21 + классы :30/:40/:52) и `id` (:29/:39/:51) — не читаются никогда; `TrafficHaContext.aggregation_mode` — не мёртвое, но настройка не используется backend'ом (default `"sum"` уходит на фронт). — ⏳ basket C.
+  > Удалены из сигнатур и всех вызовов; каскадно убраны ещё 2 параметра (`_webhook_url_for_upgrade(db)`, `pending_deletion_conflict(db)`). `noc_report` `until` удалён без изменения поведения; кандидат-баг «период не ограничен сверху» в basket C закрыт как «не баг»: пересечение с `[since, until)` обрезается в `_session_active_interval` (см. §7.3 п.6).
+- **Мёртвые поля моделей**: `node_transport.py` `display_name` и `id` — не читаются никогда — ✅ удалены (basket C). `TrafficHaContext.aggregation_mode` — не мёртвое, но настройка не используется backend'ом (default `"sum"` уходит на фронт) — ✅ оставлено с пометкой-комментарием: удаление изменило бы JSON-контракт ради поля без потребителей (§7.3 п.4).
 
 ### P2-2. Frontend — расширенный (t5)
 Прогоны: `tsc --noEmit --noUnusedLocals --noUnusedParameters --allowUnreachableCode false` → 0 диагностик.
@@ -37,7 +37,7 @@
 
 | Подсистема | Вердикт | Ключевые находки |
 |---|---|---|
-| backend/app (Python) | мёртвых модулей/классов/веток нет | 7 импортов, 3 эндпоинта + мёртвая цепочка, 52 символа с 0 ссылок, 5 legacy-алиасов, 65 констант |
+| backend/app (Python) | мёртвых модулей/классов/веток нет | 7 импортов, 3 эндпоинта + мёртвая цепочка, 52 символа с 0 ссылок, 5 legacy-алиасов, 65 констант (по факту 66) |
 | frontend/src (React/TS) | мёртвых модулей/хуков/компонентов нет | 15 мёртвых экспортов, 38 CSS-классов + keyframes, 92 «лишних export» |
 | scripts/deploy/agents/install | чисто в bash и python-агентах | 1 мёртвый nginx-шаблон, 1 устаревший скрипт mTLS, 1 legacy-ветка, 6 битых ссылок в доках |
 
@@ -58,21 +58,23 @@
 - backend/app/services/telegram_bot.py:48 — handle_status
 - backend/app/services/telegram_widgets/hub.py:18 — _get_setting
 
-### 1.3 Эндпоинты без потребителя — 3 (+ мёртвая цепочка) — ⏳ basket C
+### 1.3 Эндпоинты без потребителя — 3 (+ мёртвая цепочка) — ✅ удалено (basket C)
 - backend/app/routers/alert_rules.py:139 — POST /api/alert-rules/evaluate (ручной дубль фонового evaluate_alert_rules). Схема AlertRuleEvaluateResult (schemas.py:1201) используется только этим эндпоинтом.
 - backend/app/routers/security.py:340 — POST /api/security/portal-readiness-check
 - backend/app/routers/security.py:361 — POST /api/security/portal-readiness-prepare
   Цепочка, достижимая только отсюда: background_tasks.py:920 (task_portal_readiness), типы задач 97-98/128-129/178-181, modules/services/portal_readiness.py:1, scripts/nginx-portal-readiness.sh.
-  > Статус: эндпоинты и цепочка не удалялись — финальное решение в §7.3.
+  > Статус basket C: эндпоинты и вся цепочка удалены, включая `scripts/test-nginx-portal-readiness.sh` — единственный потребитель удалённого скрипта (его авто-подхватывает `scripts/run-shell-tests.sh`, который запускает CI). Регрессия закрыта `backend/tests/test_dead_endpoints_removed.py` (5 тестов): маршруты отсутствуют в OpenAPI, POST на них даёт 404/405, соседние маршруты `alert-rules`/`security` по-прежнему зарегистрированы.
 
-### 1.4 Символы с 0 ссылок — 52 (49 мёртвых + 3 намеренных) — ⏳ basket C
+### 1.4 Символы с 0 ссылок — 52 (49 мёртвых + 3 намеренных) — ✅ закрыто (basket C)
 Группы: 7 clear_*_cache; ~20 методов NodeAdapter/Local/Remote (warper-domains, get_awg2_client_stats, get_openvpn_data_source — фича выпилена); 4 ssl_context в node_transport.py + _has_ssh_credentials; 3 maybe_replicate_*; set_webhook/delete_webhook (async); diff_scenario_preset; TrafficCollectorService.reset_traffic; find_config_by_name; get_preset; restart_node_agent; resolve_public_base_url; check_panel_update_in_thread; run_grace_cleanup; handle_link_code; _unlock_codes_enabled; _ha_sync_awg2_from_active и др. (полный перечень путей:строк — в output задачи t1).
+> Статус basket C: 49 мёртвых символов удалены; 3 намеренных сохранены — `_TelegramJwksClient.fetch_data`, `clear_all_for_tests`, `reset_bot_api_sync_client_for_tests`. Живые одноимённые сущности (`reset_traffic` в routers/traffic.py, `enqueue_maybe_replicate_*`, `maybe_replicate_config_metadata/policy_op`) не тронуты; остаточных ссылок нет, кроме этого отчёта.
 
 ### 1.5 Legacy-алиасы без потребителей — 5 — ✅ удалено
 noc_report.py:1067, :1068, :1069, :1175; node_status_notify.py:248.
 
-### 1.6 Неиспользуемые константы — 65 — ⏳ basket C
+### 1.6 Неиспользуемые константы — 65 (по факту 66) — ✅ удалено (basket C)
 17 словарей/синглтонов (вкл. antizapret_service:1578) + 48 i18n-строк telegram_bot_i18n.py (полный перечень в output t1).
+> Статус basket C: удалено 66 констант — 17 словарей/синглтонов + 48 i18n-имён + `SETTINGS_SECTION_LABELS`, упомянутый в том же пункте отдельно. Заодно убраны осиротевшие комментарии и опустевшие секции i18n (Security/Monitor/AdminNotify).
 
 ### 1.7 Мёртвые ветки/классы — 0
 AST не находит недостижимого кода; 66 «только в своём файле» — живые.
@@ -101,13 +103,13 @@ styles/index.css (4): .px-safe:113, .orientation-compact-settings-section-header
 tg-mini/styles/tg-mini.css (33 класса от удалённых экранов Mini App + @keyframes tg-mini-pulse-dot:1242). Полный перечень — в отчёте t2 (§3).
 > Статус: удалено 45 селекторов — 4 в `styles/index.css` и 41 строка в `tg-mini.css` (классы + `@keyframes`).
 
-### 2.4 Избыточный export — 92 (используется только внутри своего файла) — ⏳ частично: 80 удалено
+### 2.4 Избыточный export — 92 (используется только внутри своего файла) — ✅ 82 удалено, 10 осознанно оставлено
 60 интерфейсов в types.ts + 23 в api/components/lib (полный перечень в отчёте t2 §4). Ещё 9 имеют ссылки только из тестов.
-> Статус: 80 из 92 сняты (17 файлов). 12 не тронуты осознанно: 9 — импорты только из тестов, 2 — полностью мёртвые (basket C, §7.3), 1 (`UserProvisionSummary`) уже устранён.
+> Статус: 82 из 92 сняты (17 файлов + 2 мёртвых экспорта в basket C: `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic`). 10 не тронуты осознанно: 9 — импорты только из тестов (удалять вместе с тестами, §7.4), 1 — `UserProvisionSummary`, сведённый к каноническому `types.ts` ещё в basket A.
 
 ### 2.5 Дубли-ловушки (не мёртвое)
 - formatRelative — ✅ дедуплицирован: единственная реализация `lib/datetime.ts:115`; `components/notifications/time.ts` удалён.
-- SidebarNavGroup — компонент (components/nav/SidebarNavGroup.tsx:20) vs тип (components/nav/sidebarNav.ts:31) — ⏳ оставлено (разные сущности, не мёртвое).
+- SidebarNavGroup — компонент (components/nav/SidebarNavGroup.tsx:20) vs тип (components/nav/sidebarNav.ts:31) — ✅ проверено в basket C: разные живые сущности, оставлены без правок.
 
 ### 2.6 Ложные срабатывания (не удалять)
 31 default-экспорт страниц/lazy-компонентов; .monitoring-slice-dot-0..6 (шаблонная строка); .recharts-*; .tg-mini-app (tg-mini.html:12); barrel api/client.ts — живой.
@@ -137,10 +139,10 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 
 ## 5. Рекомендации — статус чистки
 
-1. Backend: ✅ 7 импортов (6 удалено + 1 noqa re-export), ✅ 5 legacy-алиасов; ⏳ 3 эндпоинта (+ цепочка portal-readiness), ⏳ 52 символа, ⏳ 65 констант — basket C (§7.3).
-2. Frontend: ✅ noUnusedLocals/noUnusedParameters, ✅ 15 экспортов (вкл. 5 интерфейсов), ✅ 45 CSS-селекторов, ✅ 80 из 92 лишних export, ✅ дубль UserProvisionSummary, ✅ две formatRelative. ⏳ 12 export (9 test-only + 2 dead) и мёртвые ветки — §7.4.
+1. Backend: ✅ 7 импортов (6 удалено + 1 noqa re-export), ✅ 5 legacy-алиасов, ✅ 3 эндпоинта + цепочка portal-readiness (с регрессионным тестом), ✅ 49 мёртвых символов (3 намеренных сохранены), ✅ 65 констант (по факту 66) — basket C закрыт (§7.3).
+2. Frontend: ✅ noUnusedLocals/noUnusedParameters, ✅ 15 экспортов (вкл. 5 интерфейсов), ✅ 45 CSS-селекторов, ✅ 82 из 92 лишних export (вкл. 2 мёртвых — basket C), ✅ дубль UserProvisionSummary, ✅ две formatRelative. ⏳ 9 test-only export и мёртвые ветки — §7.4.
 3. Infra: ✅ adminpanelaz-http.conf.template (D1), ✅ generate-mtls-certs.sh (D2), ✅ --with-daemon (D3). ⏳ 6 битых ссылок (F6), комментарии D4.
-4. Вне охвата: ✅ props-поля (66) и неиспользуемые параметры (25); ⏳ мёртвые ветки внутри функций, docs/plans/deploy (F2–F5).
+4. Вне охвата: ✅ props-поля (66) и неиспользуемые параметры (25), ✅ мёртвые поля `node_transport.py`, ✅ решение по `noc_report until` (не баг); ⏳ frontend-ветки внутри функций, docs/plans/deploy (F2–F5).
 
 ## 6. Сводка pass 2 (новые находки)
 
@@ -156,10 +158,10 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 
 Сырые артефакты (вне репозитория): /tmp/deadcode-audit/{exports2,exports4,css3,frontend-props2,frontend-branches,frontend-deep}.mjs|.json (frontend); /tmp/dca/{transdead,pydead,routes,envkeys,srcused,docsgraph,linkcheck3}.py (infra).
 
-## 7. Статус чистки (фаза 2) и оставшийся basket C
+## 7. Статус чистки (фаза 2): baskets A, B, C
 
-Отчёт — снимок HEAD 8295cbf3; ниже — что уже удалено и что ждёт финального решения.
-Проверки после правок: backend — `ruff check backend/`, `pytest -m "not slow"`; frontend — `npm run typecheck`, `npm run lint`, `npm run build:all`; installer — `bash -n` + `scripts/test-install-restarts-services.sh`, `scripts/test-install-publish-modes.sh`. Все зелёные на момент обновления.
+Отчёт — снимок HEAD 8295cbf3; ниже — что удалено в baskets A/B/C и что осталось за их рамками (§7.4).
+Проверки после правок: backend — `ruff check backend/` (чисто) и полный `pytest` (1718 passed); frontend — `npm run typecheck`, `npm run lint`, `npm run build:all` (basket C); installer — `bash -n` + `scripts/test-install-restarts-services.sh`, `scripts/test-install-publish-modes.sh` (basket A; в basket C installer не менялся). Все зелёные на момент обновления.
 
 ### 7.1 Сделано — basket A (мёртвый код)
 
@@ -179,18 +181,18 @@ tg-mini/styles/tg-mini.css (33 класса от удалённых экрано
 - ✅ 25 неиспользуемых параметров backend (+2 каскадных: `_webhook_url_for_upgrade(db)`, `pending_deletion_conflict(db)`) — §P2-1; ruff/pytest зелёные.
 - ✅ 66 props, передававшихся но не читавшихся — §P2-2 (42 файла, значения заинлайнены).
 - ✅ `formatRelative` дедуплицирован: единственная реализация `lib/datetime.ts:115`, `components/notifications/time.ts` удалён — §2.5.
-- ✅ 80 из 92 избыточных экспортов сняты — §2.4; 12 не тронуты осознанно (9 — импорты только из тестов, 2 — полностью мёртвые, 1 — дубль уже устранён).
+- ✅ 80 из 92 избыточных экспортов сняты в basket B; ещё 2 мёртвых — в basket C (§7.3). Не тронуты 9 экспортов с импортами только из тестов (удалять вместе с тестами, §7.4); дубль `UserProvisionSummary` сведён к каноническому `types.ts` в basket A.
 
-### 7.3 Оставшийся basket C — нужно финальное решение пользователя
+### 7.3 Сделано — basket C (финальная чистка)
 
-1. **3 эндпоинта без потребителя + мёртвая цепочка** (§1.3): `POST /api/alert-rules/evaluate` (+ `AlertRuleEvaluateResult`), `POST /api/security/portal-readiness-check`, `POST /api/security/portal-readiness-prepare`; цепочка `background_tasks.task_portal_readiness` (типы 97-98/128-129/178-181), `services/portal_readiness.py`, `scripts/nginx-portal-readiness.sh`.
-2. **52 символа с 0 ссылок** (§1.4; 49 мёртвых + 3 намеренных): `clear_*_cache` ×7, методы `NodeAdapter/Local/Remote`, `ssl_context` ×4 + `_has_ssh_credentials`, `maybe_replicate_*` ×3, `set_webhook/delete_webhook`, `diff_scenario_preset`, `TrafficCollectorService.reset_traffic`, `find_config_by_name`, `get_preset`, `restart_node_agent`, `resolve_public_base_url`, `check_panel_update_in_thread`, `run_grace_cleanup`, `handle_link_code`, `_unlock_codes_enabled`, `_ha_sync_awg2_from_active` и др.
-3. **65 неиспользуемых констант** (§1.6): 17 словарей/синглтонов + 48 i18n-строк `telegram_bot_i18n.py`.
-4. **Мёртвые поля моделей** (P2-1): `node_transport.py` `display_name` (Protocol:21 + :30/:40/:52) и `id` (:29/:39/:51); `TrafficHaContext.aggregation_mode` — не мёртвое, но backend'ом не читается.
-5. **2 полностью мёртвых frontend-экспорта** (§2.4): `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic`.
-6. **Кандидат-баг `noc_report`**: параметр `until` удалён, поведение сохранено — период по-прежнему не ограничен сверху; нужно решение: чинить или закрыть как «не баг».
+1. ✅ **3 эндпоинта без потребителя + мёртвая цепочка** (§1.3): удалены `POST /api/alert-rules/evaluate` (+ `AlertRuleEvaluateResult`/`AlertRuleEvaluateResponse`), `POST /api/security/portal-readiness-check`, `POST /api/security/portal-readiness-prepare` (+ общий `_post_portal_readiness`); цепочка `background_tasks.task_portal_readiness` (типы 97-98/128-129/178-181), `services/portal_readiness.py`, `scripts/nginx-portal-readiness.sh`, а также `scripts/test-nginx-portal-readiness.sh` (единственный потребитель удалённого скрипта, авто-подхват CI). Заодно убраны мёртвые guard-строки в `settings_vpn_network.py`/`site_diagnostics.py`, обновлён `docs/PROJECT_MAP.md`. Регрессия: `backend/tests/test_dead_endpoints_removed.py` (5 тестов — OpenAPI, 404/405, живые соседние маршруты, отсутствие task-типов и модуля).
+2. ✅ **49 мёртвых символов** (§1.4) удалены; 3 намеренных сохранены: `_TelegramJwksClient.fetch_data`, `clear_all_for_tests`, `reset_bot_api_sync_client_for_tests`.
+3. ✅ **65 неиспользуемых констант** (§1.6) удалено; по факту 66: 17 словарей/синглтонов + 48 i18n-имён + `SETTINGS_SECTION_LABELS`.
+4. ✅ **Мёртвые поля моделей** (P2-1): `node_transport.py` `display_name`/`id` удалены; `TrafficHaContext.aggregation_mode` оставлено с пометкой-комментарием — удаление изменило бы JSON-контракт ради поля без потребителей.
+5. ✅ **2 полностью мёртвых frontend-экспорта** (§2.4): `lib/vpnTypes.ts:49 protocolFullLabel`, `types.ts:933 TgMiniAwg2TopTraffic` удалены.
+6. ✅ **Кандидат-баг `noc_report`** закрыт как «не баг»: верхняя граница намеренно не фильтруется в SQL, пересечение с `[since, until)` обрезается в `_session_active_interval`, строки после `until` на метрики не влияют. Решение зафиксировано docstring в `noc_report.py:119`.
 
-### 7.4 Остаётся вне basket C (не входило в текущую фазу)
+### 7.4 Остаётся за рамками baskets A–C (не входило в текущую фазу)
 
 - Frontend мёртвые ветки/поля (§P2-2): 3 одинаковых `?:`, 5 недостижимых default, 1 case=default, 38 пустых catch, 2 union-значения, `SIDEBAR_NAV.pinned/.footer` — вне «безопасных дедупликаций», нужно отдельное решение.
 - 9 экспортов с импортами только из тестов (§2.4) — удалять вместе с тестами.

@@ -61,7 +61,6 @@ from app.services.worker_leader import WorkerLeaderLock
 
 logger = logging.getLogger(__name__)
 
-TaskFactory = Callable[[], asyncio.Task]
 LEADER_RETRY_SECONDS = 15
 
 

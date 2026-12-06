@@ -49,5 +49,3 @@ def remember_line_count(path: Path, count: int) -> None:
     _CACHE[str(path)] = (st.st_mtime_ns, st.st_size, count)
 
 
-def clear_line_count_cache() -> None:
-    _CACHE.clear()

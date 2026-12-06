@@ -25,7 +25,6 @@ from app.services.telegram_bot_handlers.ui import send_or_edit as _send_or_edit
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services import telegram_bot_i18n as i18n
 
-_SECTION_LABELS: dict[str, str] = i18n.SETTINGS_SECTION_LABELS
 _TG_WEBHOOK_TEXT_LIMIT = 3500
 
 

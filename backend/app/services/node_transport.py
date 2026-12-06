@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ssl
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -11,49 +10,27 @@ from app.services.feature_toggles import is_node_ssh_transport_enabled
 TRANSPORT_HTTP = "http"
 TRANSPORT_MTLS = "mtls"
 TRANSPORT_SSH = "ssh"
-SUPPORTED_WRITABLE = frozenset({TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH})
 KNOWN_TRANSPORTS = frozenset({TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH})
 
 
 @runtime_checkable
 class NodeTransport(Protocol):
-    id: str
-    display_name: str
     is_tls: bool
-
-    def ssl_context(self) -> ssl.SSLContext | bool | None: ...
 
 
 @dataclass(frozen=True)
 class HttpTransport:
-    id: str = TRANSPORT_HTTP
-    display_name: str = "HTTP"
     is_tls: bool = False
-
-    def ssl_context(self) -> ssl.SSLContext | bool | None:
-        return None
 
 
 @dataclass(frozen=True)
 class MtlsTransport:
-    id: str = TRANSPORT_MTLS
-    display_name: str = "HTTPS + mTLS"
     is_tls: bool = True
-
-    def ssl_context(self) -> ssl.SSLContext | bool | None:
-        from app.services.node_mtls import build_node_agent_ssl_context
-
-        return build_node_agent_ssl_context(mtls_enabled=True)
 
 
 @dataclass(frozen=True)
 class SshTransport:
-    id: str = TRANSPORT_SSH
-    display_name: str = "SSH tunnel"
     is_tls: bool = False
-
-    def ssl_context(self) -> ssl.SSLContext | bool | None:
-        return None
 
 
 def list_transports() -> list[dict[str, Any]]:
@@ -90,14 +67,6 @@ def get_transport(node: Any) -> NodeTransport:
     if tid == TRANSPORT_SSH:
         return SshTransport()
     raise ValueError(f"unsupported node transport: {tid}")
-
-
-def _has_ssh_credentials(node: Any) -> bool:
-    return bool(
-        str(getattr(node, "ssh_host", "") or "").strip()
-        and str(getattr(node, "ssh_username", "") or "").strip()
-        and str(getattr(node, "ssh_private_key_encrypted", "") or "").strip()
-    )
 
 
 def node_uses_tls(node: Any) -> bool:

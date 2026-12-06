@@ -63,6 +63,3 @@ def extract_cidr_routes_count(
     return value
 
 
-def clear_cidr_routes_count_cache() -> None:
-    with _cidr_routes_lock:
-        _cidr_routes_cache.clear()

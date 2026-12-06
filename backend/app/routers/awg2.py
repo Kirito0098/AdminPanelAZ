@@ -45,14 +45,6 @@ def _iter_awg2_install_sse(
         yield f"data: {json.dumps(event, default=str)}\n\n"
 
 
-def _ha_sync_awg2_from_active(db: Session) -> dict[str, Any]:
-    """Sync AWG2 HA push (used by backup overlays / tests). Prefer enqueue in HTTP handlers."""
-    try:
-        node = get_active_node(db)
-        return run_ha_awg2_sync(db, primary_node_id=node.id)
-    except Exception as exc:  # noqa: BLE001
-        return {"attempted": True, "errors": [{"node_name": None, "error": str(exc)}]}
-
 
 def _enqueue_ha_awg2_from_active(db: Session, *, username: str | None = None) -> dict[str, Any]:
     """Queue HA AWG2 sync; returns ha payload with optional task_id (never raises)."""

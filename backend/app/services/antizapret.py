@@ -1575,4 +1575,3 @@ class AntiZapretService:
         return mapping
 
 
-antizapret_service = AntiZapretService()

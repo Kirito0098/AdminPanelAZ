@@ -1198,23 +1198,6 @@ class AlertRuleUpdate(BaseModel):
     enabled: bool | None = None
 
 
-class AlertRuleEvaluateResult(BaseModel):
-    rule_id: int
-    name: str
-    metric: str
-    value: float | None = None
-    threshold: float
-    operator: str
-    triggered: bool
-    skipped_reason: str | None = None
-
-
-class AlertRuleEvaluateResponse(BaseModel):
-    evaluated: int
-    triggered: int
-    results: list[AlertRuleEvaluateResult]
-
-
 class OpenVpnBufferGuardSettingsOut(BaseModel):
     node_id: int
     enabled: bool
@@ -2662,6 +2645,7 @@ class TrafficHaContext(BaseModel):
     shared_domain: str
     node_count: int
     member_node_ids: list[int]
+    # Legacy-поле: всегда "sum", backend его не вычисляет, frontend не читает (dead-code-audit §1.4).
     aggregation_mode: str = "sum"
 
 

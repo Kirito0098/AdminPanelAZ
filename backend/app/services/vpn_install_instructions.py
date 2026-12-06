@@ -9,14 +9,6 @@ from app.services.protocols import normalize_protocol
 
 InstallPlatform = Literal["ios", "mac", "windows", "android", "linux"]
 
-PLATFORM_LABELS: dict[str, str] = {
-    "ios": "iOS",
-    "mac": "macOS",
-    "windows": "Windows",
-    "android": "Android",
-    "linux": "Linux",
-}
-
 
 
 def _openvpn_ios(client_name: str) -> str:

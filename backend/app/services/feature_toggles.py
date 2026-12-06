@@ -715,7 +715,6 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
 )
 
 FEATURE_TOGGLE_BY_KEY = {item.key: item for item in FEATURE_TOGGLES}
-FEATURE_TOGGLE_BY_ENV = {item.env_key: item for item in FEATURE_TOGGLES}
 
 # Stage 5 (§8.2): resource profiles (Minimal/Standard/Full) are replaced by
 # scenario presets. `SCENARIO_PRESETS` is the single source of truth for
@@ -1352,19 +1351,6 @@ class FeatureToggleService:
                 "from": grace_now,
                 "to": grace_want,
             }
-        }
-
-    def diff_scenario_preset(self, preset: str, db: Session | None = None) -> dict:
-        """Raw diff (toggle keys + settings) between the current .env and a preset."""
-        normalized = (preset or "").strip().lower()
-        if normalized not in SCENARIO_PRESETS:
-            raise ValueError(f"Неизвестный сценарий: {preset}")
-        will_enable_keys, will_disable_keys = self._toggle_diff_against_preset(normalized)
-        return {
-            "preset": normalized,
-            "will_enable": will_enable_keys,
-            "will_disable": will_disable_keys,
-            "settings_changes": self._settings_diff_against_preset(normalized, db),
         }
 
     def preview_scenario_preset(self, preset: str, db: Session | None = None) -> dict:

@@ -930,12 +930,6 @@ export interface TgMiniNodeActionResponse {
   health: Record<string, unknown>
 }
 
-export interface TgMiniAwg2TopTraffic {
-  name: string
-  rx: number
-  tx: number
-}
-
 interface VpnNetworkEnvRow {
   label: string
   value: string

@@ -277,7 +277,7 @@
 - `user_subscription.py` — срок `access_until` пользователя, каскад на owned-профили, продление по unlock-ключу
 - `access_until.py`, `access_expiry_worker.py` — сроки на политиках клиентов и их истечение
 - `unlock_codes.py` — создание, отзыв и погашение unlock-ключей
-- `client_portal.py`, `portal_host_gate.py`, `portal_readiness.py` — ссылки `c_…` / `u_…`, выдача файлов, ограничение путей на хосте портала, проверка/подготовка nginx
+- `client_portal.py`, `portal_host_gate.py` — ссылки `c_…` / `u_…`, выдача файлов, ограничение путей на хосте портала
 - Пользовательская инструкция: [`podpiska.md`](podpiska.md)
 
 ### Прочее

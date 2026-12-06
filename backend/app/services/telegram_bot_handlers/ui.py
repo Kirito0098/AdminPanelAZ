@@ -9,7 +9,6 @@ from app.services.telegram_bot_handlers.base import BotContext, inline_button, i
 from app.services import telegram_bot_i18n as i18n
 
 # Telegram requires non-empty text; invisible separator for keyboard-only messages.
-INVISIBLE_TEXT = "\u200b"
 
 ROLE_LABELS: dict[str, str] = {
     "admin": "Администратор",

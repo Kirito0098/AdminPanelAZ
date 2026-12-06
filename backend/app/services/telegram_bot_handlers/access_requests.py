@@ -166,10 +166,6 @@ async def handle_request_more_config(ctx: BotContext) -> None:
     await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_MORE_SUBMITTED)
 
 
-async def handle_link_code(ctx: BotContext) -> None:
-    """«У меня есть код привязки» — подсказка /link <код>."""
-    await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_LINK_HINT)
-
 
 async def handle_pay_request(ctx: BotContext) -> None:
     """«Оплатить (чек)»: создаём заявку extend_access и просим фото чека."""

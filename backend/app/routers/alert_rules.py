@@ -7,14 +7,12 @@ from app.models import AlertRule, AlertRuleMetric, AlertRuleOperator, Node, User
 from app.schemas import (
     AlertMetricInfo,
     AlertRuleCreate,
-    AlertRuleEvaluateResponse,
     AlertRuleResponse,
     AlertRuleUpdate,
     MessageResponse,
 )
 from app.services.alert_rules import (
     METRICS_REQUIRING_NODE,
-    evaluate_alert_rules,
     metric_catalog,
 )
 
@@ -134,12 +132,3 @@ def delete_alert_rule(
     db.commit()
     return MessageResponse(message="Правило удалено")
 
-
-@router.post("/evaluate", response_model=AlertRuleEvaluateResponse)
-def evaluate_alert_rules_now(
-    db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
-):
-    results = evaluate_alert_rules(db, notify=True)
-    triggered = sum(1 for item in results if item.get("triggered"))
-    return AlertRuleEvaluateResponse(evaluated=len(results), triggered=triggered, results=results)

@@ -29,13 +29,6 @@ _GUEST_ACTIONS = frozenset({"home", "help", "link_code", "request_access"})
 logger = logging.getLogger(__name__)
 
 
-def _unlock_codes_enabled() -> bool:
-    try:
-        return get_feature_service().is_enabled("unlock_codes")
-    except Exception:  # noqa: BLE001 — раскладка меню не должна падать из-за чтения тоглов
-        logger.warning("menu: unlock_codes feature check failed", exc_info=True)
-        return False
-
 
 def _linked_user_menu_visible(ctx: BotContext) -> bool:
     return ctx.user is not None

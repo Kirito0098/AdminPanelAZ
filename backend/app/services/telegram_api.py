@@ -499,16 +499,6 @@ def _webhook_payload(url: str, secret_token: str | None) -> dict[str, Any]:
     return payload
 
 
-async def set_webhook(bot_token: str, url: str, *, secret_token: str | None = None) -> tuple[bool, str]:
-    return await _post_checked(
-        bot_token, "setWebhook", _webhook_payload(url, secret_token), "подключить бота к панели"
-    )
-
-
-async def delete_webhook(bot_token: str) -> tuple[bool, str]:
-    return await _post_checked(
-        bot_token, "deleteWebhook", {"drop_pending_updates": True}, "отключить бота от панели"
-    )
 
 
 async def leave_chat(bot_token: str, chat_id: str | int) -> bool:

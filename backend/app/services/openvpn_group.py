@@ -18,12 +18,6 @@ OPENVPN_PROTOCOL_TCP = "openvpn-tcp"
 OPENVPN_PROTOCOL_ALL = frozenset({OPENVPN_PROTOCOL_LEGACY, OPENVPN_PROTOCOL_UDP, OPENVPN_PROTOCOL_TCP})
 WIREGUARD_PROTOCOL = frozenset({"wireguard"})
 
-_GROUP_PROTOCOL_TYPES: dict[str, frozenset[str]] = {
-    "GROUP_UDP": frozenset({OPENVPN_PROTOCOL_UDP}),
-    "GROUP_TCP": frozenset({OPENVPN_PROTOCOL_TCP}),
-    DEFAULT_OPENVPN_GROUP: OPENVPN_PROTOCOL_ALL,
-}
-
 
 def _setting_key(user_id: int) -> str:
     return f"openvpn_group:user:{user_id}"
