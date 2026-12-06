@@ -853,7 +853,6 @@ panel_after_pull() {
     panel_build_frontend || frontend_ok=false
   fi
 
-  # 2.19+: старые unit’ы с start.sh ломаются после удаления скриптов — переписать из репо
   if [[ -x "$INSTALL_DIR/scripts/refresh-systemd-units.sh" ]]; then
     ui_info "Обновление systemd units…"
     if bash "$INSTALL_DIR/scripts/refresh-systemd-units.sh"; then
