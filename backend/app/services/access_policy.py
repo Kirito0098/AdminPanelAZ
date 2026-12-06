@@ -1372,7 +1372,7 @@ class AccessPolicyService:
                 row.block_reason = None
                 changed = True
             state = self._wg_state(row, now)
-            target_reason = self._wg_target_reason(state)
+            target_reason = self._wg_target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
                 changed = True
@@ -1411,6 +1411,106 @@ class AccessPolicyService:
 
         return {
             "wg_policy_reconcile": "ok",
+            "node_id": target_node,
+            "blocked_clients": blocked_clients,
+            "unblocked_clients": unblocked_clients,
+            "changed_clients": [name for name, _ in changed_runtime_clients],
+            "clients_total": len(rows),
+            "clients_changed": len(changed_runtime_clients),
+            "wg_runtime_calls": self.wg_runtime_calls,
+            "runtime": runtime,
+        }
+
+    def reconcile_all_awg2_policies(
+        self,
+        *,
+        apply_runtime: bool = True,
+        node_id: int | None = None,
+        sync_all_runtime: bool = False,
+    ) -> dict:
+        """Reconcile all AmneziaWG2 policies on a node, mirroring reconcile_all_wg_policies.
+
+        With ``sync_all_runtime=True`` (startup full sync) every AWG2 client's runtime
+        block state is re-applied from the DB, so blocks survive a node/server restart or
+        awg-quick re-run. Blocked clients go through the batch route
+        (``block_awg2_clients_runtime`` / ``awg2_block_clients_runtime``) via
+        ``_reapply_all_blocked_awg2_runtime``; AWG2 has no batch unblock, so unblocks are
+        applied per client.
+        """
+        target_node = node_id if node_id is not None else self.node_id
+        if target_node is None:
+            return {
+                "awg2_policy_reconcile": "skipped",
+                "node_id": None,
+                "blocked_clients": [],
+                "unblocked_clients": [],
+                "changed_clients": [],
+                "clients_total": 0,
+                "clients_changed": 0,
+                "wg_runtime_calls": 0,
+                "runtime": {"blocked": [], "unblocked": []},
+            }
+
+        now = _now()
+        changed = False
+        blocked_clients: list[str] = []
+        unblocked_clients: list[str] = []
+        changed_runtime_clients: list[tuple[str, bool]] = []
+
+        self.wg_runtime_calls = 0
+        rows = self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=target_node).all()
+        for row in rows:
+            before_blocked = bool(self._awg2_state(row, now)["is_blocked"])
+            before_reason = row.block_reason
+            if self._cleanup_awg2_temp_block(row, now):
+                changed = True
+            traffic_state = self._awg2_traffic_state(row)
+            if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
+                row.block_reason = None
+                changed = True
+            state = self._awg2_state(row, now)
+            target_reason = self._awg2_target_reason(state, row=row)
+            if row.block_reason != target_reason:
+                row.block_reason = target_reason
+                changed = True
+            after_blocked = bool(state["is_blocked"])
+            after_reason = row.block_reason
+            if before_blocked != after_blocked or before_reason != after_reason:
+                changed_runtime_clients.append((row.client_name, after_blocked))
+            if after_blocked:
+                blocked_clients.append(row.client_name)
+            else:
+                unblocked_clients.append(row.client_name)
+
+        if changed:
+            self.db.commit()
+
+        runtime: dict[str, list] = {"blocked": [], "unblocked": []}
+        applied_unblock = False
+        if apply_runtime:
+            if sync_all_runtime:
+                # Full sync: re-apply every client's runtime state. Unblocks are per-client
+                # (AWG2 has no batch unblock); blocks collapse into one batch node call via
+                # _reapply_all_blocked_awg2_runtime (which handles batch / per-client fallback).
+                for client_name in unblocked_clients:
+                    result = self._apply_awg2_client_runtime(client_name, is_blocked=False)
+                    runtime["unblocked"].append({"client_name": client_name, "result": result})
+                for item in self._reapply_all_blocked_awg2_runtime():
+                    runtime["blocked"].append(item)
+            else:
+                for client_name, is_blocked in changed_runtime_clients:
+                    result = self._apply_awg2_client_runtime(client_name, is_blocked=is_blocked)
+                    bucket = "blocked" if is_blocked else "unblocked"
+                    runtime[bucket].append({"client_name": client_name, "result": result})
+                    if not is_blocked:
+                        applied_unblock = True
+
+        if apply_runtime and applied_unblock and not sync_all_runtime:
+            for item in self._reapply_all_blocked_awg2_runtime():
+                runtime["blocked"].append(item)
+
+        return {
+            "awg2_policy_reconcile": "ok",
             "node_id": target_node,
             "blocked_clients": blocked_clients,
             "unblocked_clients": unblocked_clients,

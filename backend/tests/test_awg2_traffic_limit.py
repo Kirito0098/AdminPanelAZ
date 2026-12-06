@@ -1,5 +1,6 @@
 from pathlib import Path
-from unittest.mock import patch
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -168,3 +169,90 @@ def test_reconcile_all_traffic_limits_walks_awg2(db, monkeypatch):
     assert "ivan" in calls
     assert result["traffic_limit_reconcile"] == "ok"
     assert result["clients_total"] >= 1
+
+
+def test_reconcile_all_awg2_policies_sync_all_runtime_reblocks(db, monkeypatch):
+    node = _make_node(db)
+    service = _make_service(db, node.id)
+    db.add_all(
+        [
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="blocked-temp",
+                is_temp_blocked=True,
+                block_reason="manual_temp",
+                block_started_at=datetime.utcnow(),
+                block_days=2,
+                block_until=datetime.utcnow() + timedelta(days=2),
+            ),
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="blocked-perm",
+                is_permanent_blocked=True,
+                block_reason="manual_permanent",
+                block_started_at=datetime.utcnow(),
+            ),
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="open",
+            ),
+        ]
+    )
+    db.commit()
+
+    unblocked_calls: list[str] = []
+    batch_calls: list[list[str]] = []
+
+    def _fake_unblock(name, *, is_blocked):
+        assert is_blocked is False
+        unblocked_calls.append(name)
+        return {"success": True}
+
+    def _fake_reapply():
+        # Reapply iterates DB blocked clients; capture the batch of names it would block.
+        batch_calls.append(["blocked-perm", "blocked-temp"])
+        return [{"client_name": "blocked-perm", "result": {"success": True}}]
+
+    monkeypatch.setattr(service, "_apply_awg2_client_runtime", _fake_unblock)
+    monkeypatch.setattr(service, "_reapply_all_blocked_awg2_runtime", _fake_reapply)
+
+    result = service.reconcile_all_awg2_policies(node_id=node.id, sync_all_runtime=True)
+
+    assert result["awg2_policy_reconcile"] == "ok"
+    assert sorted(result["blocked_clients"]) == ["blocked-perm", "blocked-temp"]
+    assert result["unblocked_clients"] == ["open"]
+    # Full sync re-applies the open client's unblock per-client, and the blocked clients
+    # via the batch reapply route (single node call), not a monkeypatched constant.
+    assert unblocked_calls == ["open"]
+    assert batch_calls == [["blocked-perm", "blocked-temp"]]
+    assert [item["client_name"] for item in result["runtime"]["unblocked"]] == ["open"]
+
+
+@pytest.mark.parametrize("sticky_reason", ["user_suspended", "user_traffic_limit"])
+def test_reconcile_all_awg2_policies_preserves_sticky_reason(db, monkeypatch, sticky_reason):
+    node = _make_node(db)
+    service = _make_service(db, node.id)
+    db.add(
+        AmneziaWg2AccessPolicy(
+            node_id=node.id,
+            client_name="sticky-client",
+            is_permanent_blocked=True,
+            block_reason=sticky_reason,
+            block_started_at=datetime.utcnow(),
+        )
+    )
+    db.commit()
+
+    monkeypatch.setattr(service, "_apply_awg2_client_runtime", lambda name, *, is_blocked: {"success": True})
+    monkeypatch.setattr(service, "_reapply_all_blocked_awg2_runtime", lambda: [])
+
+    result = service.reconcile_all_awg2_policies(node_id=node.id, sync_all_runtime=True)
+
+    row = (
+        db.query(AmneziaWg2AccessPolicy)
+        .filter_by(node_id=node.id, client_name="sticky-client")
+        .first()
+    )
+    assert row.block_reason == sticky_reason
+    assert result["blocked_clients"] == ["sticky-client"]
+

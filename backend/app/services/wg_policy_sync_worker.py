@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Node, WgAccessPolicy
+from app.models import Node, WgAccessPolicy, AmneziaWg2AccessPolicy
 from app.services.access_policy import AccessPolicyService
 from app.services.node_manager import is_vpn_node, get_adapter_for_node, node_metadata_dict
 from app.services.background_gate import run_background_step
@@ -31,12 +31,14 @@ def reconcile_wg_policies_for_all_nodes(db: Session, *, sync_all_runtime: bool =
     nodes_processed = 0
     total_wg_runtime_calls = 0
     total_clients_changed = 0
+    total_awg2_blocked = 0
+    total_awg2_unblocked = 0
     nodes_skipped_empty = 0
     nodes_failed = 0
     for node in db.query(Node).all():
         if not is_vpn_node(node):
             continue
-        # Avoid adapter/SSH setup when the node has no WG policy rows to reconcile.
+        # Avoid adapter/SSH setup when the node has no WG/AWG2 policy rows to reconcile.
         if not sync_all_runtime:
             has_policy = (
                 db.query(WgAccessPolicy.id)
@@ -44,7 +46,13 @@ def reconcile_wg_policies_for_all_nodes(db: Session, *, sync_all_runtime: bool =
                 .limit(1)
                 .first()
             )
-            if has_policy is None:
+            has_awg2_policy = (
+                db.query(AmneziaWg2AccessPolicy.id)
+                .filter(AmneziaWg2AccessPolicy.node_id == node.id)
+                .limit(1)
+                .first()
+            )
+            if has_policy is None and has_awg2_policy is None:
                 nodes_skipped_empty += 1
                 continue
         try:
@@ -66,6 +74,8 @@ def reconcile_wg_policies_for_all_nodes(db: Session, *, sync_all_runtime: bool =
             total_unblocked += len(result.get("unblocked_clients") or [])
             total_wg_runtime_calls += int(result.get("wg_runtime_calls") or 0)
             total_clients_changed += int(result.get("clients_changed") or 0)
+            total_awg2_blocked += len(result.get("awg2_blocked_clients") or [])
+            total_awg2_unblocked += len(result.get("awg2_unblocked_clients") or [])
     return {
         "wg_policy_sync": "ok",
         "nodes_processed": nodes_processed,
@@ -73,6 +83,8 @@ def reconcile_wg_policies_for_all_nodes(db: Session, *, sync_all_runtime: bool =
         "nodes_failed": nodes_failed,
         "blocked_clients": total_blocked,
         "unblocked_clients": total_unblocked,
+        "awg2_blocked_clients": total_awg2_blocked,
+        "awg2_unblocked_clients": total_awg2_unblocked,
         "wg_runtime_calls": total_wg_runtime_calls,
         "clients_changed": total_clients_changed,
     }
@@ -88,11 +100,20 @@ def _reconcile_for_node(db: Session, node: Node, *, sync_all_runtime: bool = Fal
         node_id=node.id,
         adapter=get_adapter_for_node(node),
     )
-    return svc.reconcile_all_wg_policies(
+    result = svc.reconcile_all_wg_policies(
         apply_runtime=True,
         node_id=node.id,
         sync_all_runtime=sync_all_runtime,
     )
+    awg2_result = svc.reconcile_all_awg2_policies(
+        apply_runtime=True,
+        node_id=node.id,
+        sync_all_runtime=sync_all_runtime,
+    )
+    if awg2_result.get("awg2_policy_reconcile") == "ok":
+        result["awg2_blocked_clients"] = awg2_result.get("blocked_clients") or []
+        result["awg2_unblocked_clients"] = awg2_result.get("unblocked_clients") or []
+    return result
 
 
 def reconcile_wg_policies_safe(db: Session, *, sync_all_runtime: bool = False) -> dict:
@@ -111,12 +132,15 @@ def _reconcile_all_nodes_once(*, sync_all_runtime: bool = False) -> None:
         if result.get("wg_policy_sync") == "ok":
             logger.info(
                 "WG policy sync: nodes=%d skipped_empty=%d failed=%d blocked=%d unblocked=%d "
+                "awg2_blocked=%d awg2_unblocked=%d "
                 "clients_changed=%d wg_runtime_calls=%d duration_ms=%d sync_all_runtime=%s",
                 result.get("nodes_processed", 0),
                 result.get("nodes_skipped_empty", 0),
                 result.get("nodes_failed", 0),
                 result.get("blocked_clients", 0),
                 result.get("unblocked_clients", 0),
+                result.get("awg2_blocked_clients", 0),
+                result.get("awg2_unblocked_clients", 0),
                 result.get("clients_changed", 0),
                 result.get("wg_runtime_calls", 0),
                 int((time.perf_counter() - started) * 1000),
