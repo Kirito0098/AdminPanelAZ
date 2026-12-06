@@ -127,6 +127,16 @@ function certDaysLeft(config: VpnConfig): number | null {
   return ms <= 0 ? 0 : Math.floor(ms / 86400000)
 }
 
+/** Tone from the real OpenVPN certificate; null when the node has not been read yet. */
+function certExpiryTone(config: VpnConfig): 'expiring' | 'expired' | null {
+  if (config.vpn_type !== 'openvpn') return null
+  const daysLeft = certDaysLeft(config)
+  if (daysLeft == null) return null
+  if (daysLeft <= 0) return 'expired'
+  if (daysLeft <= 30) return 'expiring'
+  return null
+}
+
 export function formatCertExpiry(config: VpnConfig): string {
   const daysLeft = certDaysLeft(config)
   if (daysLeft == null) {
@@ -287,6 +297,15 @@ export function buildAccessMeta(
         tone = 'expiring'
       }
     }
+  }
+
+  // OpenVPN lifetime is the certificate, not the access window: it can expire
+  // (or be about to) while access_until is absent or far in the future.
+  const certTone = certExpiryTone(config)
+  if (certTone === 'expired' && tone !== 'expired') {
+    tone = 'expired'
+  } else if (certTone === 'expiring' && tone === 'active') {
+    tone = 'expiring'
   }
 
   return { lines, tone }
