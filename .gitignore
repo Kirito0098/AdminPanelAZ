@@ -135,3 +135,6 @@ docs/plans/
 # Local accidental venv at repo root
 .venv/
 .worktrees/
+
+# --- DSH personal rules (owner-only; not for repo) ---
+/AGENTS.dsh.md
