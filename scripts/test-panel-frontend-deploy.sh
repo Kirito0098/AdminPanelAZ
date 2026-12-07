@@ -65,6 +65,15 @@ install_tree() {
   git_q -C "$TMP/install" commit --allow-empty -m init
 }
 
+# install_tree_fresh — чистое дерево (git-репозиторий без frontend/dist и backend/app/static/tg_mini):
+# воспроизводит установку с нуля, когда cp в ещё не существующий backend/app/static роняет stage_dir.
+install_tree_fresh() {
+  rm -rf "${TMP:?}/install" "${TMP:?}/curl-files"
+  mkdir -p "$TMP/curl-files" "$TMP/install/frontend"
+  git_q init "$TMP/install"
+  git_q -C "$TMP/install" commit --allow-empty -m init
+}
+
 head_commit() {
   git -C "$TMP/install" rev-parse HEAD
 }
@@ -91,6 +100,17 @@ bash "$SCRIPT" --file "$TMP/ok.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/
 [[ ! -e "$TMP/install/frontend/dist/OLD-MARKER" ]] || fail "в dist остался файл старой сборки"
 [[ "$(cat "$TMP/install/backend/app/static/tg_mini/index.html")" == new ]] || fail "tg_mini не обновлён"
 [[ -f "$TMP/install/frontend/dist/.build-info.json" ]] || fail "метка сборки не скопирована"
+[[ ! -s "$SYSTEMCTL_LOG" ]] || fail "--no-restart перезапустил панель: $(cat "$SYSTEMCTL_LOG")"
+echo "  OK"
+
+echo "[test] свежее дерево (чистая установка): stage_dir создаёт backend/app/static и ставит tg_mini"
+install_tree_fresh
+make_archive "$(head_commit)" ok.tar.gz
+: >"$SYSTEMCTL_LOG"
+bash "$SCRIPT" --file "$TMP/ok.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1 \
+  || fail "деплой на чистом дереве завершился ошибкой: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == new ]] || fail "frontend/dist не создан на чистом дереве"
+[[ "$(cat "$TMP/install/backend/app/static/tg_mini/index.html")" == new ]] || fail "tg_mini не создан на чистом дереве"
 [[ ! -s "$SYSTEMCTL_LOG" ]] || fail "--no-restart перезапустил панель: $(cat "$SYSTEMCTL_LOG")"
 echo "  OK"
 
