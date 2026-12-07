@@ -241,6 +241,7 @@ fi
 stage_dir() {
   local src="$1" dest="$2"
   rm -rf "$dest"
+  mkdir -p "$(dirname "$dest")"
   cp -a "$src" "$dest"
 }
 

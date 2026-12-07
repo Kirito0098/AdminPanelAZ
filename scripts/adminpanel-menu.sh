@@ -526,15 +526,19 @@ panel_build_frontend() {
     ui_info "Или поставьте готовый архив: bash $INSTALL_DIR/scripts/panel-frontend-deploy.sh --tag vX.Y.Z"
     return 1
   fi
-  local ok=true
+  local ok=true failed_stage=""
+  local build_log="$INSTALL_DIR/.runtime/logs/frontend-build.log"
+  mkdir -p "$(dirname "$build_log")"
+  : >"$build_log"
   if [[ "$ci_mode" == "reuse-deps" && -d "$frontend_dir/node_modules" ]]; then
     ui_info "node_modules уже существует, npm ci пропущен (удалите node_modules для полной переустановки)"
   else
     ui_info "Сборка интерфейса (npm ci, npm run build:all)…"
-    (cd "$frontend_dir" && npm ci) || ok=false
+    (cd "$frontend_dir" && npm ci) >>"$build_log" 2>&1 || { ok=false; failed_stage="npm ci"; }
   fi
-  if [[ "$ok" == true ]] && ! (cd "$frontend_dir" && npm run build:all); then
+  if [[ "$ok" == true ]] && ! (cd "$frontend_dir" && npm run build:all) >>"$build_log" 2>&1; then
     ok=false
+    failed_stage="npm run build:all"
   fi
   if [[ "$ok" == true ]]; then
     # Собрали на месте — метка CI больше не описывает dist; дальше решает mtime (frontend_build_stale).
@@ -542,7 +546,12 @@ panel_build_frontend() {
     ui_ok "Интерфейс пересобран"
     return 0
   fi
-  ui_fail "Сборка интерфейса не удалась — панель показывает старый интерфейс"
+  ui_fail "Сборка интерфейса не удалась на этапе $failed_stage"
+  ui_info "Хвост журнала сборки ($build_log):"
+  local line
+  tail -n 10 "$build_log" | while IFS= read -r line; do
+    [[ -n "$line" ]] && ui_info "  $line"
+  done
   return 1
 }
 
