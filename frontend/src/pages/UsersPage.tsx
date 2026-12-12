@@ -526,8 +526,7 @@ export default function UsersPage() {
       'created_at',
     ]
     const esc = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
-    const protocolsOf = (user: User) =>
-      (user.plan_protocols?.length ? user.plan_protocols : (user.desired_protocols ?? [])).join('|')
+    const protocolsOf = (user: User) => (user.plan_protocols ?? []).join('|')
     const rows = users.map((user) =>
       [
         user.id,
@@ -536,7 +535,7 @@ export default function UsersPage() {
         user.is_active,
         user.provision_state ?? '',
         user.client_base_name ?? '',
-        user.plan_config_count ?? user.plan_config_indexes?.length ?? '',
+        user.plan_config_count ?? '',
         protocolsOf(user),
         userNodeLabels(user, nodeLabelById).join('|'),
         user.access_until ?? '',

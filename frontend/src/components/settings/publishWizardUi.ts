@@ -1,5 +1,10 @@
 import { ApiError } from '@/api/client'
-import type { VpnNetworkPublishMode, VpnNetworkSettings, VpnNetworkSslCertSuggestion } from '@/types'
+import type {
+  VpnNetworkDomainSslStatus,
+  VpnNetworkPublishMode,
+  VpnNetworkSettings,
+  VpnNetworkSslCertSuggestion,
+} from '@/types'
 
 type AlertVariant = 'info' | 'warning' | 'danger'
 
@@ -13,6 +18,20 @@ interface PublishConfirmPlan {
 
 function domainHost(domain: string): string {
   return domain.trim().split(':')[0]
+}
+
+/**
+ * SSL-статус домена применим только пока введён тот же хост: ответ проверки
+ * прежнего домена не должен использоваться для нового.
+ */
+export function currentDomainSslStatus(
+  status: VpnNetworkDomainSslStatus | null,
+  domain: string,
+): VpnNetworkDomainSslStatus | null {
+  if (!status) return null
+  const host = domainHost(domain)
+  if (!host) return null
+  return status.domain === host ? status : null
 }
 
 /** Normalize hostname for AZ ↔ panel domain equality checks. */

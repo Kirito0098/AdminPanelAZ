@@ -30,6 +30,7 @@ import type {
 } from '@/types'
 import {
   buildPublishConfirmPlan,
+  currentDomainSslStatus,
   domainFromSslSuggestion,
   formatAzVpnHostConflictMessage,
   guessPublishAccessUrl,
@@ -213,6 +214,8 @@ export default function VpnNetworkTab() {
       setDomainSslStatus(null)
       return
     }
+    // Статус прежнего хоста не должен висеть, пока идёт проверка нового.
+    setDomainSslStatus(null)
     const seq = ++domainSslSeqRef.current
     const timer = window.setTimeout(() => {
       void getVpnNetworkDomainSsl(host)
@@ -289,6 +292,9 @@ export default function VpnNetworkTab() {
     settings,
   ])
 
+  // Статус SSL применим, только пока введён тот же хост, для которого его проверяли.
+  const sslStatus = currentDomainSslStatus(domainSslStatus, domain)
+
   const handlePublish = () => {
     if (!selectedModeInfo) {
       notifyError('Режим публикации не выбран или не загружен')
@@ -332,18 +338,18 @@ export default function VpnNetworkTab() {
     const reservedAzHosts = [
       ...new Set([
         ...(settings?.az_vpn_hosts || []),
-        ...(domainSslStatus?.az_vpn_hosts || []),
+        ...(sslStatus?.az_vpn_hosts || []),
       ]),
     ]
     if (
-      domainSslStatus?.az_vpn_host_conflict ||
+      sslStatus?.az_vpn_host_conflict ||
       panelDomainConflictsAzHosts(domain, reservedAzHosts)
     ) {
       notifyError(
         formatAzVpnHostConflictMessage(
           domain,
           reservedAzHosts,
-          domainSslStatus?.az_vpn_conflict_message,
+          sslStatus?.az_vpn_conflict_message,
         ),
       )
       return
@@ -567,7 +573,7 @@ export default function VpnNetworkTab() {
   const showLetsEncryptEmail = selectedMode === 'nginx_le' || selectedMode === 'uvicorn_le'
   const showSslPaths = selectedModeInfo?.requires_ssl_cert === true
   const uvicornWarnings = inlinePublishWarnings(selectedMode, settings, domain)
-  const domainLetsEncrypt = domainSslStatus?.has_letsencrypt ?? null
+  const domainLetsEncrypt = sslStatus?.has_letsencrypt ?? null
   const orderedPublishModes = orderPublishModes(settings.publish_modes || [])
   const previewAccessUrl = guessPublishAccessUrl(
     selectedMode,
@@ -580,10 +586,10 @@ export default function VpnNetworkTab() {
   const showAccessPathField = selectedMode.startsWith('nginx_')
   const domainHostForShared = domain.trim().split(':')[0]
   const sharedDomainForeignVhost = domainHostForShared
-    ? Boolean(domainSslStatus?.shared_domain_foreign_vhost)
+    ? Boolean(sslStatus?.shared_domain_foreign_vhost)
     : Boolean(settings.shared_domain_foreign_vhost)
   const sharedDomainStatusOpenVpn = domainHostForShared
-    ? Boolean(domainSslStatus?.shared_domain_status_openvpn)
+    ? Boolean(sslStatus?.shared_domain_status_openvpn)
     : Boolean(settings.shared_domain_status_openvpn)
   const showGenericSubpathIntegrate =
     showAccessPathField &&
@@ -721,7 +727,7 @@ export default function VpnNetworkTab() {
             nginxSubpathIntegrate={nginxSubpathIntegrate}
             onIntegrateChange={setNginxSubpathIntegrate}
             portStatuses={portStatuses}
-            domainSslStatus={domainSslStatus}
+            domainSslStatus={sslStatus}
             previewAccessUrl={previewAccessUrl}
             uvicornWarnings={uvicornWarnings}
             publishing={backgroundTaskPolling}

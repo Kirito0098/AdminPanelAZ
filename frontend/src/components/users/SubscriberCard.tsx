@@ -113,12 +113,10 @@ export default function SubscriberCard({
   const status = resolveCardState(user)
   const StatusIcon = status.icon
   const access = accessParts(user)
-  const protocols = user.plan_protocols?.length
-    ? user.plan_protocols
-    : (user.desired_protocols ?? [])
+  const protocols = user.plan_protocols ?? []
   const { nodes } = useNode()
   const nodeLabels = userNodeLabels(user, nodeLabelMap(nodes))
-  const nameCount = user.plan_config_count ?? user.plan_config_indexes?.length ?? 0
+  const nameCount = user.plan_config_count ?? 0
   const activityTone: MetaTone =
     user.last_seen_at && isStaleActivity(user.last_seen_at) ? 'warning' : 'default'
   const fields = viewPrefs.fields

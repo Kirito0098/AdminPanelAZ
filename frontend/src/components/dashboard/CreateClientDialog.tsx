@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Loader2, Plus } from 'lucide-react'
 import {
   ApiError,
@@ -104,11 +104,23 @@ export default function CreateClientDialog({
   const [limitPeriodDays, setLimitPeriodDays] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
+  const availableRef = useRef(availableProtocols)
+  availableRef.current = availableProtocols
+
   useEffect(() => {
     if (!open) return
-    setSelectedProtocols(availableProtocols)
+    setSelectedProtocols(availableRef.current)
     setOwnerId(currentUserId ?? null)
-  }, [open, availableProtocols, currentUserId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the dialog opens; protocol availability changes are intersected below
+  }, [open, currentUserId])
+
+  useEffect(() => {
+    if (!open) return
+    setSelectedProtocols((prev) => {
+      const next = prev.filter((protocol) => availableProtocols.includes(protocol))
+      return next.length ? next : availableProtocols
+    })
+  }, [availableProtocols, open])
 
   const resetForm = () => {
     setClientName('')

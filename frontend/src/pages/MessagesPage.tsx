@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, MessageSquare } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
@@ -9,6 +9,7 @@ import EmptyState from '@/components/ui/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDate } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { MessageThread } from '@/types'
@@ -20,33 +21,52 @@ export default function MessagesPage() {
   const hasSelected = Number.isFinite(selectedId) && selectedId > 0
   const [threads, setThreads] = useState<MessageThread[]>([])
   const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
+  // Поиск дебаунсится: набор текста не должен слать запрос на каждое нажатие.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  const requests = useLatestRequest(`${query}|${unreadOnly}`)
+
   const load = useCallback(async (silent = false) => {
+    const isCurrent = requests.begin()
     if (!silent) setLoading(true)
     try {
-      setThreads(await getMessageThreads({ q: search.trim() || undefined, unread: unreadOnly }))
+      const data = await getMessageThreads({ q: query || undefined, unread: unreadOnly })
+      if (!isCurrent()) return
+      setThreads(data)
       setError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Не удалось загрузить диалоги')
+      if (isCurrent()) {
+        setError(err instanceof ApiError ? err.message : 'Не удалось загрузить диалоги')
+      }
     } finally {
-      if (!silent) setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [search, unreadOnly])
+  }, [query, unreadOnly, requests])
 
   useEffect(() => {
     void load()
   }, [load])
 
   // Список диалогов освежаем раз в 30 с (тихо, только на видимой вкладке).
+  // Интервал не перезапускается от ввода в поиск: колбэк читается из ref.
+  const loadRef = useRef(load)
+  useEffect(() => {
+    loadRef.current = load
+  }, [load])
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!document.hidden) void load(true)
+      if (!document.hidden) void loadRef.current(true)
     }, 30_000)
     return () => window.clearInterval(timer)
-  }, [load])
+  }, [])
 
   const selected = useMemo(
     () => threads.find((thread) => thread.user_id === selectedId) ?? null,

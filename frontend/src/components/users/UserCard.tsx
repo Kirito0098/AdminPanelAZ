@@ -315,7 +315,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
           <TabsContent value="traffic" className="mt-0 space-y-4">
             <UserTrafficSection card={card} onRefresh={onRefresh} />
           </TabsContent>
-          <TabsContent value="configs" className="mt-0">
+          <TabsContent value="configs" forceMount className="mt-0 data-[state=inactive]:hidden">
             <UserConfigsSection
               userId={user.id}
               card={card}
@@ -328,7 +328,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
               <UserRightsSection user={user} onRefresh={onRefresh} />
             </TabsContent>
           )}
-          <TabsContent value="account" className="mt-0">
+          <TabsContent value="account" forceMount className="mt-0 data-[state=inactive]:hidden">
             <UserAccountSection user={user} onSave={onSave} onDelete={onDelete} />
           </TabsContent>
           <TabsContent value="history" className="mt-0">

@@ -54,6 +54,7 @@ import {
 } from '@/components/ui/select'
 import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { PercentBar } from '@/components/ui/percent-bar'
@@ -245,6 +246,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   const { user } = useAuth()
   const canLoad = embedded || user?.role === 'admin'
   const { activeNode, loading: nodeLoading } = useNode()
+  const activeNodeId = activeNode?.id ?? null
   const { error: notifyError, success } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null)
@@ -266,10 +268,16 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   const [resourcePeriod, setResourcePeriod] = useState<'1d' | '7d' | '30d'>('1d')
   const [bwChart, setBwChart] = useState<BandwidthChart | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
+  // Ответы, начатые для прежнего узла/интерфейса/периода, к текущему экрану не относятся.
+  const nodeRequests = useLatestRequest(activeNodeId)
+  const bwRequests = useLatestRequest(`${activeNodeId}|${iface}|${range}`)
+  const historyRequests = useLatestRequest(`${activeNodeId}|${resourcePeriod}`)
 
   const loadMetrics = useCallback(async () => {
+    const isCurrent = nodeRequests.begin()
     try {
       const [m, ifData] = await Promise.all([getServerMetrics(), getServerInterfaces()])
+      if (!isCurrent()) return m
       setMetrics(m)
       setLoadError(null)
       const list = ifData.interfaces || []
@@ -284,61 +292,89 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       })
       return m
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки метрик'
-      setLoadError(message)
-      notifyError(message)
+      if (isCurrent()) {
+        const message = err instanceof ApiError ? err.message : 'Ошибка загрузки метрик'
+        setLoadError(message)
+        notifyError(message)
+      }
       return null
     }
-  }, [notifyError])
+  }, [notifyError, nodeRequests])
 
   const loadBandwidth = useCallback(
     async (targetIface: string, targetRange: '1d' | '7d' | '30d') => {
       if (!targetIface) return
+      const isCurrent = bwRequests.begin()
       setBwLoading(true)
       try {
-        setBwChart(await getBandwidthChart(targetIface, targetRange))
+        const chart = await getBandwidthChart(targetIface, targetRange)
+        if (isCurrent()) setBwChart(chart)
       } catch (err) {
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка vnStat')
+        if (isCurrent()) {
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка vnStat')
+        }
       } finally {
-        setBwLoading(false)
+        if (isCurrent()) setBwLoading(false)
       }
     },
-    [notifyError],
+    [notifyError, bwRequests],
   )
 
   const loadResourceHistory = useCallback(
     async (period: '1d' | '7d' | '30d') => {
+      const isCurrent = historyRequests.begin()
       setResourceLoading(true)
       try {
-        setResourceHistory(await getResourceHistory(period))
+        const hist = await getResourceHistory(period)
+        if (isCurrent()) setResourceHistory(hist)
       } catch (err) {
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов')
+        if (isCurrent()) {
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов')
+        }
       } finally {
-        setResourceLoading(false)
+        if (isCurrent()) setResourceLoading(false)
       }
     },
-    [notifyError],
+    [notifyError, historyRequests],
   )
+
+  const stateNodeIdRef = useRef(activeNodeId)
+  // Смена активного узла: метрики, график и история прежнего узла к новому не относятся.
+  useEffect(() => {
+    if (stateNodeIdRef.current === activeNodeId) return
+    stateNodeIdRef.current = activeNodeId
+    setMetrics(null)
+    setBwChart(null)
+    setResourceHistory(null)
+    setLiveCpu(null)
+    setLiveRam(null)
+    setLiveBw(null)
+    setLoadError(null)
+    setLoading(true)
+  }, [activeNodeId])
 
   useEffect(() => {
     if (!canLoad || nodeLoading) return
     startGlobal()
+    const startedForNode = activeNodeId
     loadMetrics()
       .finally(() => {
-        setLoading(false)
+        // Догоняющий ответ прежнего узла не должен гасить загрузку нового.
+        if (stateNodeIdRef.current === startedForNode) setLoading(false)
+        // Счётчик прогресса парный к startGlobal: снимать всегда.
         doneGlobal()
       })
-  }, [canLoad, nodeLoading, loadMetrics, activeNode?.id, startGlobal, doneGlobal])
+  }, [canLoad, nodeLoading, loadMetrics, activeNodeId, startGlobal, doneGlobal])
 
   useEffect(() => {
     if (!canLoad || !iface) return
     loadBandwidth(iface, range)
-  }, [canLoad, iface, range, loadBandwidth, activeNode?.id])
+  }, [canLoad, iface, range, loadBandwidth, activeNodeId])
 
   useEffect(() => {
     if (!canLoad || nodeLoading) return
     loadResourceHistory(resourcePeriod)
-  }, [canLoad, nodeLoading, loadResourceHistory, resourcePeriod, activeNode?.id])
+  }, [canLoad, nodeLoading, loadResourceHistory, resourcePeriod, activeNodeId])
 
   useEffect(() => {
     if (!canLoad || !iface) return

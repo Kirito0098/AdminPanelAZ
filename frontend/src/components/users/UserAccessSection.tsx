@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ListChecks, Plus, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -89,10 +89,32 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
     indexes: draftIndexes,
   }
   const dirty = !sameDraft(draft, savedPlan)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
 
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
+
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
+
+  // The comparison base follows the card re-read by the parent: a plan changed by the
+  // server (or a node turned replica) must not show phantom "unsaved" changes.
+  const serverDraft = draftFromCard(card)
+  const serverFingerprint = JSON.stringify(serverDraft)
+  const serverFingerprintRef = useRef(serverFingerprint)
+  useEffect(() => {
+    if (serverFingerprintRef.current === serverFingerprint) return
+    serverFingerprintRef.current = serverFingerprint
+    setSavedPlan(serverDraft)
+    if (dirtyRef.current) return
+    setDraftBaseName(serverDraft.baseName)
+    setDraftNodeIds([...serverDraft.nodeIds])
+    setDraftProtocols([...serverDraft.protocols])
+    setDraftIndexes([...serverDraft.indexes])
+    // serverDraft is derived from the fingerprint above; its identity changes every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync on the server plan fingerprint only
+  }, [serverFingerprint])
 
   const resetDraft = () => {
     setDraftBaseName(savedPlan.baseName)
@@ -126,6 +148,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
         setNodes(list)
         setReplicaIds(replicas)
         setDraftNodeIds((prev) => prev.filter((id) => assignableIds.has(id)))
+        setSavedPlan((prev) => ({ ...prev, nodeIds: prev.nodeIds.filter((id) => assignableIds.has(id)) }))
       } catch {
         /* без списка узлов нельзя редактировать назначения — покажем те, что есть в плане */
       } finally {

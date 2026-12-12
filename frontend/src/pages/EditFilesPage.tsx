@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
@@ -290,6 +290,9 @@ export default function EditFilesPage() {
   const [transferLoading, setTransferLoading] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [loadedFile, setLoadedFile] = useState<LoadedEditFile | null>(null)
+  const [staleDraftNodeId, setStaleDraftNodeId] = useState<number | null>(null)
+  const unsavedRef = useRef(false)
+  const loadedFileRef = useRef<LoadedEditFile | null>(null)
 
   const activeNodeId = activeNode?.id ?? null
   const listRequests = useLatestRequest(activeNodeId)
@@ -305,6 +308,8 @@ export default function EditFilesPage() {
   const isHaReplica = activeNodeHa?.role === 'replica'
   const showTransferButton = isAdmin && nodes.length > 1 && !isHaReplica
   const hasUnsavedChanges = content !== savedContent
+  unsavedRef.current = hasUnsavedChanges
+  loadedFileRef.current = loadedFile
 
   const active = files.find((f) => f.key === activeKey)
   const activeMeta = activeKey ? getFileMeta(activeKey) : null
@@ -413,6 +418,15 @@ export default function EditFilesPage() {
 
   useEffect(() => {
     if (!activeKey) return
+    const loaded = loadedFileRef.current
+    const nodeId = activeNode?.id ?? null
+    // Typed text belongs to the file of the node it was read from: switching the node
+    // must not silently overwrite it (saving is already blocked by editorInSync).
+    if (unsavedRef.current && loaded && loaded.nodeId !== nodeId) {
+      setStaleDraftNodeId(nodeId)
+      return
+    }
+    setStaleDraftNodeId(null)
     loadFileContent(activeKey)
   }, [activeKey, loadFileContent, activeNode?.id])
 
@@ -781,6 +795,21 @@ export default function EditFilesPage() {
                           <span className="font-mono">{active.filename}</span>
                         </>
                       ) : null}
+                    </p>
+                  ) : null}
+                  {staleDraftNodeId != null ? (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      Правки относятся к файлу другого узла — сохранение заблокировано.{' '}
+                      <button
+                        type="button"
+                        className="underline underline-offset-2"
+                        onClick={() => {
+                          setStaleDraftNodeId(null)
+                          if (activeKey) void loadFileContent(activeKey)
+                        }}
+                      >
+                        Загрузить с текущего узла
+                      </button>
                     </p>
                   ) : null}
                 </div>

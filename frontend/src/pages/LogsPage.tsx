@@ -56,6 +56,7 @@ import NotificationsFeed from '@/components/notifications/NotificationsFeed'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
 import { formatDateTime } from '@/lib/datetime'
 import { actionLogDetailsLabel } from '@/lib/actionLogDetails'
@@ -547,8 +548,13 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const activeTabRef = useRef<LogTab>(activeTab)
   activeTabRef.current = activeTab
 
+  const activeNodeId = activeNode?.id ?? null
+  // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
+  const requests = useLatestRequest(activeNodeId)
+
   const load = useCallback(
     async (manual = false, initial = false, tabOverride?: string) => {
+      const isCurrent = requests.begin()
       if (initial) {
         setLoading(true)
         startGlobal()
@@ -567,6 +573,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
         const evtPromise = fetchEvents ? getOpenVpnEvents() : Promise.resolve(undefined)
         const socketsPromise = fetchSockets ? getOpenVpnSockets() : Promise.resolve(undefined)
         const [evt, sockets] = await Promise.all([evtPromise, socketsPromise])
+        if (!isCurrent()) return
         if (evt !== undefined) setEvents(evt.profiles)
         if (sockets !== undefined) {
           setOpenVpnSockets(sockets.sockets)
@@ -578,22 +585,29 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
           actionLogsEnabled &&
           (manual || tab === 'actions' || (!actionsLoadedRef.current && (initial || !logsDashboardEnabled)))
         ) {
-          setActions(await getActionLogs())
+          const actionData = await getActionLogs()
+          if (!isCurrent()) return
+          setActions(actionData)
           actionsLoadedRef.current = true
         }
         setCountdown(REFRESH_INTERVAL)
         if (manual) success('Логи обновлены')
       } catch (err) {
+        if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки логов'
         setLoadError(message)
         notifyError(message)
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
+        if (isCurrent()) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+        // Счётчик прогресса парный к startGlobal выше: снимать его нужно всегда.
         if (initial) doneGlobal()
       }
     },
-    [user?.role, notifyError, success, startGlobal, doneGlobal, logsDashboardEnabled, actionLogsEnabled],
+    [user?.role, notifyError, success, startGlobal, doneGlobal, logsDashboardEnabled, actionLogsEnabled, requests],
   )
 
   useEffect(() => {

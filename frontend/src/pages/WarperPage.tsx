@@ -132,7 +132,7 @@ export default function WarperPage() {
         <TabsContent value="domains" className="mt-0 focus-visible:outline-none">
           <DomainsTab
             health={health}
-            initialDomains={loading || loadedNodeId !== activeNodeId ? undefined : domainsPayload}
+            initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
             onDomainsChange={setDomainCount}
           />
         </TabsContent>

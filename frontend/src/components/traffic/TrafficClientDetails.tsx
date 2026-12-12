@@ -332,7 +332,7 @@ export default function TrafficClientDetails({
         <Badge variant={row.is_active ? 'success' : 'secondary'}>
           {row.is_active ? 'Онлайн' : 'Офлайн'}
         </Badge>
-        {policy?.traffic_limit_exceeded && (
+        {policy?.traffic_limit_exceeded && !policyLoading && (
           <Badge variant="destructive" className="gap-1">
             <Gauge size={12} />
             Лимит превышен
@@ -476,7 +476,7 @@ export default function TrafficClientDetails({
               {policy?.traffic_consumed_human ? ` · использовано ${policy.traffic_consumed_human}` : ''}
             </p>
           )}
-          {policy?.is_blocked && (
+          {!policyLoading && policy?.is_blocked && (
             <Badge variant="destructive">Заблокирован ({policy.block_mode})</Badge>
           )}
         </div>

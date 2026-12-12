@@ -1,5 +1,5 @@
 import { Download, Eye, Route, Shield } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getAwg2Health, getAwg2Status } from '@/api/client'
 import Awg2Hero from '@/components/awg2/Awg2Hero'
@@ -14,11 +14,15 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useNode } from '@/context/NodeContext'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { protocolLabel } from '@/lib/vpnTypes'
 import type { Awg2HealthResponse, Awg2StatusResponse } from '@/types'
 
 export default function Awg2Page() {
   const { activeNode, loading: nodeLoading } = useNode()
+  const activeNodeId = activeNode?.id ?? null
+  // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
+  const requests = useLatestRequest(activeNodeId)
   const [tab, setTab] = useState<Awg2Tab>('obfuscation')
   const [health, setHealth] = useState<Awg2HealthResponse | null>(null)
   const [status, setStatus] = useState<Awg2StatusResponse | null>(null)
@@ -26,32 +30,46 @@ export default function Awg2Page() {
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    const isCurrent = requests.begin()
     setLoading(true)
     setLoadError(null)
     try {
       const healthData = await getAwg2Health()
+      if (!isCurrent()) return
       setHealth(healthData)
       if (healthData.installed) {
         const statusData = await getAwg2Status().catch(() => null)
-        setStatus(statusData)
-      } else {
+        if (isCurrent()) setStatus(statusData)
+      } else if (isCurrent()) {
         setStatus(null)
       }
     } catch (err) {
+      if (!isCurrent()) return
       setHealth(null)
       setStatus(null)
       setLoadError(
         err instanceof Error ? err.message : `Не удалось загрузить данные ${protocolLabel('amneziawg2')}`,
       )
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [])
+  }, [requests])
 
   useEffect(() => {
     if (nodeLoading) return
     void load()
-  }, [load, nodeLoading, activeNode?.id])
+  }, [load, nodeLoading, activeNodeId])
+
+  const stateNodeIdRef = useRef(activeNodeId)
+  // Смена активного узла: состояние прежнего узла к новому не относится до прихода ответа.
+  useEffect(() => {
+    if (stateNodeIdRef.current === activeNodeId) return
+    stateNodeIdRef.current = activeNodeId
+    setHealth(null)
+    setStatus(null)
+    setLoadError(null)
+    setLoading(true)
+  }, [activeNodeId])
 
   const nodeLabel = formatAwg2NodeLabel(health, activeNode)
   const ready = Boolean(health?.installed)
@@ -122,7 +140,7 @@ export default function Awg2Page() {
           </TabsContent>
 
           <TabsContent value="routes" className="mt-0 focus-visible:outline-none">
-            <RoutesTab health={health} />
+            <RoutesTab key={activeNodeId ?? 'none'} health={health} />
           </TabsContent>
 
           <TabsContent value="help" className="mt-0 focus-visible:outline-none">

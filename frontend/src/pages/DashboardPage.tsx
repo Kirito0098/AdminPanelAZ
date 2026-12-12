@@ -45,6 +45,7 @@ import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
@@ -88,6 +89,9 @@ export default function DashboardPage() {
       visibilityPolicy == null ||
       visibilityPolicy.protocols.includes('amneziawg2'))
   const { activeNode, loading: nodeLoading } = useNode()
+  const activeNodeId = activeNode?.id ?? null
+  // Ответы, начатые для прежнего активного узла, к новому не применяются.
+  const requests = useLatestRequest(activeNodeId)
   const haReplicaReadonly = useHaReplicaReadonly()
   const { success, error: notifyError, warning: notifyWarning, info: notifyInfo } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
@@ -157,11 +161,12 @@ export default function DashboardPage() {
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
 
-  const loadProfileFiles = async (configsData: VpnConfig[]) => {
+  const loadProfileFiles = async (configsData: VpnConfig[], isCurrent: () => boolean) => {
     if (configsData.length === 0) return
     setLoadingFiles(true)
     try {
       const filesMap = await getConfigProfileFiles(configsData.map((c) => c.id))
+      if (!isCurrent()) return
       setConfigs((prev) =>
         prev.map((config) => ({
           ...config,
@@ -169,13 +174,16 @@ export default function DashboardPage() {
         })),
       )
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файлов профилей')
+      if (isCurrent()) {
+        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файлов профилей')
+      }
     } finally {
-      setLoadingFiles(false)
+      if (isCurrent()) setLoadingFiles(false)
     }
   }
 
   const load = async (opts: { silent?: boolean } = {}) => {
+    const isCurrent = requests.begin()
     if (!opts.silent) {
       setLoading(true)
       setSummaryLoading(true)
@@ -189,45 +197,62 @@ export default function DashboardPage() {
       user?.role === 'admin'
         ? getMonitoring('all', 'dedupe')
             .then((data) => {
-              setConnectionMap(
-                buildClientConnectionMap(
-                  data.openvpn_clients,
-                  data.wireguard_peers,
-                  data.amneziawg2_peers ?? [],
-                ),
-              )
+              if (isCurrent()) {
+                setConnectionMap(
+                  buildClientConnectionMap(
+                    data.openvpn_clients,
+                    data.wireguard_peers,
+                    data.amneziawg2_peers ?? [],
+                  ),
+                )
+              }
               return data
             })
             .catch((err) => {
-              setConnectionMap(null)
-              notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки мониторинга')
+              if (isCurrent()) {
+                setConnectionMap(null)
+                notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки мониторинга')
+              }
               return null
             })
         : Promise.resolve(null)
 
     try {
       const configsData = await getConfigs(false)
+      if (!isCurrent()) return
       setConfigs(configsData)
       if (user?.role !== 'admin') {
         getConfigQuota()
-          .then(setQuota)
-          .catch(() => setQuota(null))
+          .then((q) => {
+            if (isCurrent()) setQuota(q)
+          })
+          .catch(() => {
+            if (isCurrent()) setQuota(null)
+          })
       } else {
         setQuota(null)
       }
       if (configsData.length > 0) {
         const names = [...new Set(configsData.map((c) => c.client_name))].join(',')
-        getClientPolicies(names, trafficPeriod).then(setPolicies).catch(() => setPolicies({}))
+        getClientPolicies(names, trafficPeriod)
+          .then((p) => {
+            if (isCurrent()) setPolicies(p)
+          })
+          .catch(() => {
+            if (isCurrent()) setPolicies({})
+          })
       } else {
         setPolicies({})
       }
       const monitoring = await monitoringPromise
+      if (!isCurrent()) return
       if (user?.role !== 'admin') {
         setConnectionMap(null)
       }
       setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
-      void loadProfileFiles(configsData)
+      void loadProfileFiles(configsData, isCurrent)
     } catch (err) {
+      if (!isCurrent()) return
       notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций')
       try {
         const monitoring = await monitoringPromise
@@ -236,9 +261,11 @@ export default function DashboardPage() {
         setSummary(null)
       }
     } finally {
-      setSummaryLoading(false)
+      // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
+      if (isCurrent()) setSummaryLoading(false)
       if (!opts.silent) {
-        setLoading(false)
+        if (isCurrent()) setLoading(false)
+        // Счётчик прогресса парный к startGlobal выше: снимать его нужно всегда.
         doneGlobal()
       }
     }
@@ -250,17 +277,22 @@ export default function DashboardPage() {
     saveClientsTrafficPeriod(period)
     const names = [...new Set(configs.map((config) => config.client_name))].join(',')
     if (!names) return
+    const isCurrent = requests.begin()
     getClientPolicies(names, period)
-      .then(setPolicies)
+      .then((p) => {
+        if (isCurrent()) setPolicies(p)
+      })
       .catch((err) => {
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки трафика')
+        if (isCurrent()) {
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки трафика')
+        }
       })
   }
 
   useEffect(() => {
     if (nodeLoading) return
     load()
-  }, [nodeLoading, activeNode?.id])
+  }, [nodeLoading, activeNodeId])
 
   useEffect(() => {
     if (!isAdmin) {
@@ -496,7 +528,7 @@ export default function DashboardPage() {
           <MetricCard
             label={isAdmin ? 'Всего клиентов' : 'Мои конфигурации'}
             value={String(summary.total_configs)}
-            sub={`${protocolLabel('openvpn')} ${summary.openvpn_configs} · ${protocolLabel('wireguard')} ${summary.wireguard_configs}`}
+            sub={`${protocolLabel('openvpn')} ${summary.openvpn_configs} · ${protocolLabel('wireguard')} ${summary.wireguard_configs}${summary.amneziawg2_configs ? ` · ${protocolLabel('amneziawg2')} ${summary.amneziawg2_configs}` : ''}`}
             icon={Users}
             accent="cyan"
           />

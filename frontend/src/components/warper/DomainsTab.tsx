@@ -48,8 +48,13 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange }: 
   const [listBusy, setListBusy] = useState<string | null>(null)
   const [listStatus, setListStatus] = useState({ gemini: false, chatgpt: false })
   const appliedInitialKeyRef = useRef<string | null>(null)
+  const draftTextRef = useRef('')
+  const savedTextRef = useRef('')
   const requests = useLatestRequest(activeNode?.id ?? null)
   const saveRequests = useLatestRequest(activeNode?.id ?? null)
+
+  draftTextRef.current = draftText
+  savedTextRef.current = savedText
 
   useEffect(() => {
     setSavedText('')
@@ -66,13 +71,15 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange }: 
       const content =
         listsData.user_text?.trim() ||
         buildUserDomainsTextFromItems(listsData.domains ?? [])
+      // A refresh (parent or list toggle) must never overwrite text the admin is editing.
+      const hasDraft = draftTextRef.current !== savedTextRef.current
       setSavedText(content)
-      setDraftText(content)
+      if (!hasDraft) setDraftText(content)
       setListStatus({
         gemini: listsData.lists?.gemini ?? false,
         chatgpt: listsData.lists?.chatgpt ?? false,
       })
-      onDomainsChange?.(countActiveTextLines(content))
+      onDomainsChange?.(countActiveTextLines(hasDraft ? draftTextRef.current : content))
     },
     [onDomainsChange],
   )

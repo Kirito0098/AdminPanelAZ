@@ -244,7 +244,15 @@ export default function ClientActionsDialog({
   const [accessUntilValue, setAccessUntilValue] = useState('')
   const [accessUntilConflict, setAccessUntilConflict] = useState<AccessUntilConflictState | null>(null)
   const [descriptionValue, setDescriptionValue] = useState('')
+  const [tagsState, setTagsState] = useState<ConfigTag[]>(config?.tags ?? [])
   const [unlockCodeDialogOpen, setUnlockCodeDialogOpen] = useState(false)
+
+  useEffect(() => {
+    setTagsState(config?.tags ?? [])
+    // Only a different config resets the chips: the saved set comes from the API response of
+    // the last tag click, and a parent refresh may still hand over the pre-click snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset on config switch, not on every prop identity change
+  }, [config?.id])
 
   const isAdmin = userRole === 'admin'
   const policyNodeName = policy?.node_name ?? activeNode?.name
@@ -383,12 +391,15 @@ export default function ClientActionsDialog({
 
   const toggleConfigTag = async (tagId: number) => {
     if (!isAdmin) return
-    const current = new Set((config.tags ?? []).map((t) => t.id))
+    const current = new Set(tagsState.map((t) => t.id))
     if (current.has(tagId)) current.delete(tagId)
     else current.add(tagId)
     setBusyAction('tags')
     try {
-      await setConfigTags(config.id, [...current])
+      // The server replaces the whole set and returns it; use that list so a second
+      // click builds on the saved state, not on the stale snapshot passed with the dialog.
+      const saved = await setConfigTags(config.id, [...current])
+      setTagsState(Array.isArray(saved) ? saved : [])
       onNotifySuccess('Теги обновлены')
       await onRefresh()
     } catch (err) {
@@ -1300,7 +1311,7 @@ export default function ClientActionsDialog({
               <ProfileSection title="Теги" description="Метки для фильтрации и группировки.">
                 <div className="flex flex-wrap gap-2">
                   {allTags.map((tag) => {
-                    const active = (config.tags ?? []).some((t) => t.id === tag.id)
+                    const active = tagsState.some((t) => t.id === tag.id)
                     return (
                       <Button
                         key={tag.id}

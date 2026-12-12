@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Cloud,
   FileKey,
@@ -169,6 +169,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   const [ovpnPassword, setOvpnPassword] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const draftsNodeRef = useRef<number | null | undefined>(undefined)
   const modeRequests = useLatestRequest(activeNode?.id ?? null)
   const extrasRequests = useLatestRequest(activeNode?.id ?? null)
 
@@ -256,6 +257,27 @@ export default function SettingsTab({ health }: SettingsTabProps) {
     })
     void loadExtras()
   }, [health?.installed, loadExtras, modeRequests, notifyError])
+
+  useEffect(() => {
+    // Drafts belong to the node they were typed for: switching the node must not send
+    // a donor link, password or config path of node A to node B.
+    const previous = draftsNodeRef.current
+    const current = activeNode?.id ?? null
+    draftsNodeRef.current = current
+    if (previous === undefined || previous === current) return
+    setSlaveLink('')
+    setSlaveHost('')
+    setSlavePort('8444')
+    setSlaveKey('')
+    setWgConfigPath('')
+    setVlessLink('')
+    setHy2Link('')
+    setOvpnPath('')
+    setOvpnUser('')
+    setOvpnPassword('')
+    setModeDraft('warp')
+    setWarpKeySource('auto')
+  }, [activeNode?.id])
 
   useEffect(() => {
     void load()

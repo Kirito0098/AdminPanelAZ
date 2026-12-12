@@ -93,6 +93,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useConnectionRates } from '@/hooks/useConnectionRates'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
 import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
 import { formatDateTime } from '@/lib/datetime'
@@ -387,9 +388,13 @@ export default function MonitoringPage() {
     }
   }, [])
 
+  // Обзор меняется от узла, охвата и HA-режима: ответы прежней комбинации не применяются.
+  const requests = useLatestRequest(`${activeNode?.id ?? 'none'}|${scope}|${haMode}`)
+
   const load = useCallback(
     async (opts: { initial?: boolean; manual?: boolean } = {}) => {
       const { initial = false, manual = false } = opts
+      const isCurrent = requests.begin()
       if (initial) {
         setLiveLoading(true)
         startGlobal()
@@ -397,22 +402,29 @@ export default function MonitoringPage() {
         setRefreshing(true)
       }
       try {
-        setData(await getMonitoring(scope, haMode))
+        const overview = await getMonitoring(scope, haMode)
+        if (!isCurrent()) return
+        setData(overview)
         setLoadError(null)
         void refreshIncidents({ force: manual })
         if (manual) success('Данные мониторинга обновлены')
         setCountdown(REFRESH_INTERVAL)
       } catch (err) {
+        if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки мониторинга'
         setLoadError(message)
         notifyError(message)
       } finally {
-        setLiveLoading(false)
-        setRefreshing(false)
+        // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
+        if (isCurrent()) {
+          setLiveLoading(false)
+          setRefreshing(false)
+        }
+        // Счётчик прогресса парный к startGlobal выше: снимать его нужно всегда.
         if (initial) doneGlobal()
       }
     },
-    [startGlobal, doneGlobal, success, notifyError, scope, haMode, refreshIncidents],
+    [startGlobal, doneGlobal, success, notifyError, scope, haMode, refreshIncidents, requests],
   )
 
   loadRef.current = load

@@ -17,6 +17,7 @@ import Spinner from '@/components/ui/Spinner'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import {
@@ -118,17 +119,21 @@ export default function PanelResourceHistoryCharts({
   const [history, setHistory] = useState<PanelResourceHistory | null>(null)
   const [current, setCurrent] = useState<PanelResourceCurrent | null>(null)
   const [loading, setLoading] = useState(true)
+  // История относится к выбранному периоду: поздний ответ прежнего периода отбрасывается.
+  const requests = useLatestRequest(period)
 
   const loadHistory = async () => {
+    const isCurrent = requests.begin()
     setLoading(true)
     try {
       const hist = await getPanelResourceHistory(period)
-      setHistory(hist)
+      if (isCurrent()) setHistory(hist)
     } catch (err) {
+      if (!isCurrent()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов панели'
       notifyError(message)
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
   }
 
@@ -143,7 +148,7 @@ export default function PanelResourceHistoryCharts({
 
   useEffect(() => {
     loadHistory()
-  }, [period])
+  }, [period, requests])
 
   useIntervalWhenVisible(
     () => {

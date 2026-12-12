@@ -149,7 +149,7 @@ export default function ConfigCardsSection({
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<ClientFilter>('all')
   const [presenceFilter, setPresenceFilter] = useState<ClientPresenceFilter>('all')
-  const [selectedConfig, setSelectedConfig] = useState<VpnConfig | null>(null)
+  const [selectedConfigId, setSelectedConfigId] = useState<number | null>(null)
   const [selectedTab, setSelectedTab] = useState<ProtocolTab>('openvpn')
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
   const [confirmTarget, setConfirmTarget] = useState<VpnConfig | null>(null)
@@ -182,6 +182,11 @@ export default function ConfigCardsSection({
 
   const isAdmin = userRole === 'admin'
   const openvpnTabEnabled = visibleTabs.includes('openvpn')
+  // The dialog follows the refreshed list instead of a snapshot taken at click time.
+  const selectedConfig = useMemo(
+    () => (selectedConfigId == null ? null : configs.find((c) => c.id === selectedConfigId) ?? null),
+    [configs, selectedConfigId],
+  )
 
   useEffect(() => {
     if (!openvpnTabEnabled) return
@@ -308,7 +313,7 @@ export default function ConfigCardsSection({
       if (confirmAction === 'delete') {
         await deleteConfig(confirmTarget.id)
         onNotifySuccess(`Клиент «${name}» удалён`)
-        if (selectedConfig?.id === confirmTarget.id) setSelectedConfig(null)
+        if (selectedConfigId === confirmTarget.id) setSelectedConfigId(null)
         closeConfirm()
         await onRefresh()
         return
@@ -755,7 +760,7 @@ export default function ConfigCardsSection({
                         onSelectChange={(checked) => toggleSelected(config.id, checked)}
                         onOpenDetails={() => {
                           setSelectedTab(tab)
-                          setSelectedConfig(config)
+                          setSelectedConfigId(config.id)
                         }}
                         onCopyName={() => void copyName(config.client_name)}
                         onCopyPortalLink={
@@ -807,7 +812,7 @@ export default function ConfigCardsSection({
         ownerCandidates={ownerCandidates}
         allTags={allTags}
         open={!!selectedConfig}
-        onOpenChange={(open) => !open && setSelectedConfig(null)}
+        onOpenChange={(open) => !open && setSelectedConfigId(null)}
         onRefresh={onRefresh}
         onDownload={onDownload}
         onNotifySuccess={onNotifySuccess}
