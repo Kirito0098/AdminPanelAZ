@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TrafficPage from '@/pages/TrafficPage'
+import type { TrafficClientRow, TrafficOverview } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -13,14 +14,14 @@ const api = vi.hoisted(() => ({
   },
   resetTraffic: vi.fn(async () => undefined),
   deleteDeletedClientTraffic: vi.fn(async () => undefined),
-  getTrafficOverview: vi.fn(async () => ({
+  getTrafficOverview: vi.fn<() => Promise<unknown>>(async () => ({
     rows: [],
     timestamp: '2026-12-12T00:00:00',
     node_name: 'test-node',
     retention_days: 30,
     summary: null,
   })),
-  getTrafficActiveClients: vi.fn(async () => ({ active_clients: [] })),
+  getTrafficActiveClients: vi.fn<() => Promise<unknown>>(async () => ({ active_clients: [] })),
   getDeletedClientTraffic: vi.fn(async () => ({
     rows: [
       {
@@ -84,6 +85,18 @@ vi.mock('@/context/ProgressContext', () => ({
 
 function renderPage() {
   return render(
+    <MemoryRouter>
+      <TrafficPage embedded />
+    </MemoryRouter>,
+  )
+}
+
+const NODE_A = { id: 1, name: 'node-a', status: 'online', is_local: true }
+const NODE_B = { id: 2, name: 'node-b', status: 'online', is_local: true }
+
+function switchActiveNode(view: ReturnType<typeof render>, node: typeof NODE_A) {
+  nodeCtx.activeNode = node
+  view.rerender(
     <MemoryRouter>
       <TrafficPage embedded />
     </MemoryRouter>,
@@ -180,5 +193,142 @@ describe('TrafficPage удаление статистики удалённого
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(api.deleteDeletedClientTraffic).not.toHaveBeenCalled()
+  })
+})
+
+function clientRow(commonName: string, isActive = false): TrafficClientRow {
+  return {
+    common_name: commonName,
+    protocol_type: 'openvpn',
+    total_received: 1024,
+    total_sent: 1024,
+    total_bytes: 2048,
+    total_received_vpn: 1024,
+    total_sent_vpn: 1024,
+    total_bytes_vpn: 2048,
+    total_received_antizapret: 0,
+    total_sent_antizapret: 0,
+    total_bytes_antizapret: 0,
+    traffic_period: 2048,
+    total_sessions: 1,
+    last_seen_at: '2026-01-01T00:00:00',
+    is_active: isActive,
+  }
+}
+
+function overviewFor(nodeId: number, client: string, isActive = false): TrafficOverview {
+  return {
+    rows: [clientRow(client, isActive)],
+    summary: {
+      users_count: 1,
+      active_users_count: isActive ? 1 : 0,
+      total_received: 1024,
+      total_sent: 1024,
+      total_received_vpn: 1024,
+      total_sent_vpn: 1024,
+      total_received_antizapret: 0,
+      total_sent_antizapret: 0,
+      db_is_stale: false,
+    },
+    timestamp: '2026-01-01T00:00:00',
+    node_id: nodeId,
+    node_name: `node-${nodeId}`,
+    period_mode: 'preset',
+    retention_days: 30,
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+const overviewDefault = api.getTrafficOverview.getMockImplementation()
+const activeClientsDefault = api.getTrafficActiveClients.getMockImplementation()
+
+describe('TrafficPage смена активного узла', () => {
+  beforeEach(() => {
+    nodeCtx.activeNode = NODE_A
+    api.getTrafficOverview.mockReset()
+    api.getTrafficActiveClients.mockReset()
+  })
+
+  afterEach(() => {
+    nodeCtx.activeNode = null
+    api.getTrafficOverview.mockReset()
+    api.getTrafficActiveClients.mockReset()
+    if (overviewDefault) api.getTrafficOverview.mockImplementation(overviewDefault)
+    if (activeClientsDefault) api.getTrafficActiveClients.mockImplementation(activeClientsDefault)
+  })
+
+  it('не показывает строки прежнего узла, если его ответ пришёл после ответа нового', async () => {
+    const forNodeA = deferred<TrafficOverview>()
+    api.getTrafficOverview
+      .mockReturnValueOnce(forNodeA.promise)
+      .mockResolvedValue(overviewFor(2, 'client-b'))
+    api.getTrafficActiveClients.mockResolvedValue({
+      active_clients: [],
+      timestamp: '2026-01-01T00:00:00',
+      node_id: 2,
+      node_name: 'node-b',
+    })
+
+    const view = renderPage()
+    await waitFor(() => expect(api.getTrafficOverview).toHaveBeenCalledTimes(1))
+
+    switchActiveNode(view, NODE_B)
+    await waitFor(() => expect(api.getTrafficOverview).toHaveBeenCalledTimes(2))
+    expect(screen.getAllByText('client-b').length).toBeGreaterThan(0)
+
+    // Ответ узла A приходит, когда на экране уже строки узла B.
+    await act(async () => {
+      forNodeA.resolve(overviewFor(1, 'client-a'))
+    })
+
+    expect(screen.queryAllByText('client-a')).toHaveLength(0)
+    expect(screen.getAllByText('client-b').length).toBeGreaterThan(0)
+  })
+
+  it('не меняет «Онлайн/Офлайн» текущего узла по live-статусу прежнего узла', async () => {
+    const staleLive = deferred<{
+      active_clients: string[]
+      timestamp: string
+      node_id: number
+      node_name: string
+    }>()
+    api.getTrafficOverview
+      .mockResolvedValueOnce(overviewFor(1, 'client-a'))
+      .mockResolvedValue(overviewFor(2, 'client-b'))
+    api.getTrafficActiveClients
+      .mockReturnValueOnce(staleLive.promise)
+      .mockResolvedValue({
+        active_clients: [],
+        timestamp: '2026-01-01T00:00:00',
+        node_id: 2,
+        node_name: 'node-b',
+      })
+
+    const view = renderPage()
+    await waitFor(() => expect(api.getTrafficActiveClients).toHaveBeenCalledTimes(1))
+
+    switchActiveNode(view, NODE_B)
+    await waitFor(() => expect(api.getTrafficActiveClients).toHaveBeenCalledTimes(2))
+    expect(screen.getAllByText('client-b').length).toBeGreaterThan(0)
+    expect(screen.queryAllByText('Онлайн')).toHaveLength(0)
+
+    await act(async () => {
+      staleLive.resolve({
+        active_clients: ['client-b'],
+        timestamp: '2026-01-01T00:00:00',
+        node_id: 1,
+        node_name: 'node-a',
+      })
+    })
+
+    expect(screen.queryAllByText('Онлайн')).toHaveLength(0)
+    expect(screen.getAllByText('Офлайн').length).toBeGreaterThan(0)
   })
 })

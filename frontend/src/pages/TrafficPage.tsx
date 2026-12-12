@@ -74,6 +74,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDateTime } from '@/lib/datetime'
 import {
   isAppliedCustomValid,
@@ -303,6 +304,9 @@ type TrafficPageProps = {
 
 export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const { activeNode, loading: nodeLoading } = useNode()
+  const activeNodeId = activeNode?.id ?? null
+  // Ответы запросов, начатых для прежнего активного узла, к текущему не применяются.
+  const requests = useLatestRequest(activeNodeId)
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { isEnabled } = useFeatureModules()
@@ -365,6 +369,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
   const load = useCallback(
     async (initial = false, manual = false) => {
+      const isCurrent = requests.begin()
       if (initial) {
         setLoading(true)
         startGlobal()
@@ -373,6 +378,12 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
       const fetchOverview = async (opts: { period?: OverviewPreset; from?: string; to?: string }) => {
         const overview = await getTrafficOverview(false, opts)
+        if (!isCurrent()) return
+        // Узел переключили из другой вкладки — ответ уже не про показанный узел.
+        if (overview.node_id != null && activeNodeId != null && overview.node_id !== activeNodeId) {
+          setLoadError('Активный узел сменился — обновите статистику')
+          return
+        }
         setData(overview)
         setRetentionDays(overview.retention_days)
         setLoadError(null)
@@ -385,7 +396,10 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
         if (!initial) setLiveLoading(true)
         void getTrafficActiveClients()
-          .then(({ active_clients }) => {
+          .then(({ active_clients, node_id }) => {
+            // Live-статус прошлого узла не должен менять «Онлайн/Офлайн» строк текущего.
+            if (!isCurrent()) return
+            if (node_id != null && activeNodeId != null && node_id !== activeNodeId) return
             const activeSet = new Set(active_clients)
             setData((prev) => {
               if (!prev) return prev
@@ -400,7 +414,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           })
           .catch(() => {})
           .finally(() => {
-            setLiveLoading(false)
+            if (isCurrent()) setLiveLoading(false)
           })
       }
 
@@ -411,6 +425,8 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           : { period: overviewPreset }
         await fetchOverview(opts)
       } catch (err) {
+        // Ответ устаревшего запроса не должен гасить/показывать состояние живого.
+        if (!isCurrent()) return
         // Custom range can 400 after retention shrink before retentionDays updates —
         // reset to preset and retry so the page does not stick on a dead custom window.
         let failure: unknown = err
@@ -443,12 +459,17 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         setLoadError(message)
         notifyError(message)
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (isCurrent()) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+        // Счётчик прогресса парный к startGlobal выше: снимать его нужно всегда.
         if (initial) doneGlobal()
       }
     },
     [
+      activeNodeId,
+      requests,
       overviewMode,
       overviewPreset,
       appliedFrom,
@@ -562,6 +583,22 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     notifyError,
     notifyWarning,
   ])
+
+  const stateNodeIdRef = useRef(activeNodeId)
+  // Смена активного узла: строки, сводка, срок хранения и мусорная статистика прежнего узла к новому не относятся.
+  useEffect(() => {
+    if (stateNodeIdRef.current === activeNodeId) return
+    stateNodeIdRef.current = activeNodeId
+    setData(null)
+    setRetentionDays(null)
+    setDeletedRows([])
+    setDeletedSummary(null)
+    setNeverConnectedRows([])
+    setNeverConnectedSummary(null)
+    setLiveLoading(false)
+    setLoadError(null)
+    setLoading(true)
+  }, [activeNodeId])
 
   useEffect(() => {
     if (nodeLoading) return

@@ -21,11 +21,13 @@ import { useNotifications } from "@/context/NotificationContext";
 import { useProgress } from "@/context/ProgressContext";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import { useHaReplicaReadonly } from "@/hooks/useHaReplicaReadonly";
+import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { DOCS } from "@/lib/docsUrls";
+import { runLatest } from "@/lib/latestRequest";
 import { cn } from "@/lib/utils";
 import type { AntizapretSettingField, VpnNetworkSettings } from "@/types";
 import { Globe, Play, RefreshCw, Save, Server, Settings2 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import ConfigSectionCard from "./ConfigSectionCard";
 import ConfigWorkflowSteps from "./ConfigWorkflowSteps";
@@ -77,45 +79,84 @@ export default function AntizapretConfigTab() {
   const [applyingTaskId, setApplyingTaskId] = useState<string | null>(null);
   const [needsApply, setNeedsApply] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
+  // Узел, к которому относятся schema/saved/draft: к другому узлу их сохранять нельзя.
+  const [loadedNodeId, setLoadedNodeId] = useState<number | null | undefined>(undefined);
 
-  const controlsDisabled = saving || applying || haReplicaReadonly;
+  const activeNodeId = activeNode?.id ?? null;
+  const requests = useLatestRequest(activeNodeId);
+  const formStale = loadedNodeId !== activeNodeId;
+
+  const controlsDisabled = saving || applying || haReplicaReadonly || formStale;
   const httpsIs443 = panelHttpsPortIs443(httpsPublicPort);
   const backupTcpPortConflict = httpsIs443 && isFlagOn(draft.OPENVPN_BACKUP_TCP);
   const openvpnHostLockedByList = Boolean(firstNonEmptyRemoteHost(savedRemoteHosts));
 
+  // Сбрасывает всё, что описывает один узел: чужие значения не должны ни рисоваться, ни сохраняться.
+  const resetNodeState = useCallback(() => {
+    setSchema([]);
+    setSaved({});
+    setDraft({});
+    setNodeName(null);
+    setSavedRemoteHosts([]);
+    setApplyFirstRemoteToWireguard(false);
+    setNeedsApply(false);
+    setLoadedNodeId(undefined);
+  }, []);
+
+  const stateNodeIdRef = useRef(activeNodeId);
+  useEffect(() => {
+    if (stateNodeIdRef.current === activeNodeId) return;
+    stateNodeIdRef.current = activeNodeId;
+    resetNodeState();
+  }, [activeNodeId, resetNodeState]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    const nodeId = activeNode?.id ?? null;
-    try {
-      const [data, vpn, remotes] = await Promise.all([
-        getAntizapretSettings(),
-        getVpnNetworkSettings().catch(() => null),
-        nodeId != null ? getNodeRemoteHosts(nodeId).catch(() => null) : null,
-      ]);
-      setSchema(data.schema);
-      setSaved(data.settings);
-      setDraft(data.settings);
-      setNodeName(data.node_name ?? activeNode?.name ?? null);
-      setNeedsApply(false);
-      if (vpn) {
-        setHttpsPublicPort(envRowValue(vpn.env_rows, "HTTPS_PUBLIC_PORT") || "443");
-      } else {
-        setHttpsPublicPort("443");
-      }
-      setSavedRemoteHosts(remotes?.hosts ?? []);
-      setApplyFirstRemoteToWireguard(Boolean(remotes?.apply_to_wireguard));
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Не удалось загрузить настройки AntiZapret";
-      setLoadError(message);
-      notifyError(message);
-    } finally {
-      setLoading(false);
-    }
-  }, [activeNode?.id, activeNode?.name, notifyError]);
+    // Ответ запроса, начатого для прежнего узла, к текущему не применяется.
+    await runLatest(
+      requests,
+      () =>
+        Promise.all([
+          getAntizapretSettings(),
+          getVpnNetworkSettings().catch(() => null),
+          activeNodeId != null ? getNodeRemoteHosts(activeNodeId).catch(() => null) : null,
+        ]),
+      {
+        apply: ([data, vpn, remotes]) => {
+          // Активный узел переключили из другой вкладки: ответ уже не про показанный узел.
+          if (data.node_id != null && activeNodeId != null && data.node_id !== activeNodeId) {
+            resetNodeState();
+            setLoadError("Активный узел сменился — обновите настройки");
+            return;
+          }
+          setSchema(data.schema);
+          setSaved(data.settings);
+          setDraft(data.settings);
+          setNodeName(data.node_name ?? activeNode?.name ?? null);
+          setNeedsApply(false);
+          if (vpn) {
+            setHttpsPublicPort(envRowValue(vpn.env_rows, "HTTPS_PUBLIC_PORT") || "443");
+          } else {
+            setHttpsPublicPort("443");
+          }
+          setSavedRemoteHosts(remotes?.hosts ?? []);
+          setApplyFirstRemoteToWireguard(Boolean(remotes?.apply_to_wireguard));
+          setLoadedNodeId(activeNodeId);
+        },
+        fail: (err) => {
+          resetNodeState();
+          const message =
+            err instanceof ApiError
+              ? err.message
+              : "Не удалось загрузить настройки AntiZapret";
+          setLoadError(message);
+          notifyError(message);
+        },
+        settle: () => setLoading(false),
+      },
+    );
+  }, [activeNodeId, activeNode?.name, notifyError, requests, resetNodeState]);
 
   useEffect(() => {
     if (nodeLoading) return;
@@ -212,11 +253,23 @@ export default function AntizapretConfigTab() {
 
   const save = async () => {
     if (!dirty) return;
+    if (formStale) {
+      notifyError("Настройки этого узла ещё не загружены — обновите их перед сохранением");
+      return;
+    }
     setSaving(true);
+    const targetNodeId = activeNodeId;
     try {
       const updates = Object.fromEntries(dirtyKeys.map((key) => [key, draft[key]]));
       const result = await updateAntizapretSettings(updates);
       const refreshed = await getAntizapretSettings();
+      // Запись уходит в активный узел: если он сменился по ходу сохранения, черновик не подменяем.
+      if (refreshed.node_id != null && targetNodeId != null && refreshed.node_id !== targetNodeId) {
+        resetNodeState();
+        setLoadError("Активный узел сменился во время сохранения — обновите настройки");
+        notifyWarning("Правки записаны в узел, который стал активным. Проверьте настройки перед «Применить doall.sh».");
+        return;
+      }
       setSaved(refreshed.settings);
       setDraft(refreshed.settings);
       setNeedsApply(result.needs_apply);
