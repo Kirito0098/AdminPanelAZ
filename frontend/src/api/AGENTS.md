@@ -13,7 +13,7 @@ One module per backend domain, one transport core, one barrel. All JSON traffic 
 ## CONVENTIONS
 - `client.ts` = public barrel: re-exports `ApiError` + `export *` from 22 endpoint modules (auth, configs, nodes, monitoring, settings, maintenance, routing, tasks, traffic, editFiles, vpnAccess, unlockCodes, warper, awg2, logs, serverMonitor, streamTicket, portal, openvpnBufferGuard, dnsAaaa, dnsServers, openVpnTuning). New endpoint modules MUST be added here; consumers import from `@/api/client` (119 files).
 - `http.ts` core: `apiFetch<T>(path, init?, retry=true)`, `apiFetchResponse`, `apiFetchAtBase`, `refreshAccessToken`, `setApiTransport`, `API_BASE`. `apiFetch` has ~399 references; do not add a parallel primitive.
-- Transport abstraction `setApiTransport`: panel transport adds `X-Web-Session-Id`, `X-Client-Timezone`, expected-node header, `credentials: 'include'`, refresh-on-401 once; Mini App swaps its own transport via `setApiTransport`.
+- Transport abstraction `setApiTransport`: panel transport adds `X-Web-Session-Id`, `X-Client-Timezone`, expected-node header, `credentials: 'include'`, refresh-on-401 once; Mini App swaps its own transport via `setApiTransport` (it sends the expected-node header too, from `getTgNodes`/`activateTgNode`).
 - Refresh-on-401: once per request, skipped for `/auth/login|logout|refresh` and node-agent `node_auth` errors; cross-tab refresh serialized with Web Locks (`az-auth-refresh`, 20 s).
 - Query strings built with `URLSearchParams` / `encodeURIComponent`; types imported from `../types`.
 - `apiFetchAtBase` is the Mini App path (`tg-mini/api.ts`); portal public endpoints bypass auth by design.

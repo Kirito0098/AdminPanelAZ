@@ -1,4 +1,10 @@
-import { apiFetch, apiFetchAtBase, setApiTransport } from '@/api/http'
+import { apiFetch, apiFetchAtBase, API_BASE as PANEL_API_BASE, setApiTransport } from '@/api/http'
+import {
+  applyExpectedNodeHeader,
+  isActiveNodeChangedPayload,
+  notifyActiveNodeChanged,
+  setExpectedNodeId,
+} from '@/lib/expectedNode'
 import {
   getTelegramWebApp,
   resolveTelegramInitData,
@@ -27,7 +33,7 @@ import type {
 } from '@/types'
 import { apiBase } from '@/lib/panelBase'
 
-const API_BASE = `${apiBase}/tg-mini`
+const TG_API_BASE = `${apiBase}/tg-mini`
 const LEGACY_TOKEN_KEY = 'tg_token'
 
 /** Kept in memory only: Telegram re-sends initData on every launch, so a persisted JWT buys nothing. */
@@ -52,6 +58,11 @@ export function clearTgToken(): void {
   tgToken = null
 }
 
+/** The node this Mini App shows: node-scoped writes name it, so a node switched elsewhere gives 409. */
+export function setTgExpectedNodeId(id: number | null): void {
+  setExpectedNodeId(id)
+}
+
 /**
  * The Mini App shares the panel transport and panel API modules, but signs in with a
  * Telegram token: no session cookie, no timezone/session headers, and a 401 is renewed
@@ -59,11 +70,20 @@ export function clearTgToken(): void {
  */
 setApiTransport({
   token: () => tgToken,
+  prepareHeaders(headers, { base, options }) {
+    // Обе базы — API этой панели; записи называют узел, который Mini App показывает (как панель).
+    if (base === PANEL_API_BASE || base === TG_API_BASE) {
+      applyExpectedNodeHeader(headers, options.method)
+    }
+  },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),
+  onConflict(payload) {
+    if (isActiveNodeChangedPayload(payload)) notifyActiveNodeChanged()
+  },
 })
 
 async function tgFetch<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  return apiFetchAtBase<T>(API_BASE, path, options, retry)
+  return apiFetchAtBase<T>(TG_API_BASE, path, options, retry)
 }
 
 function queryString(params: Record<string, string | number | undefined>): string {
@@ -237,11 +257,15 @@ export async function testTgTelegram(): Promise<{ message: string }> {
 }
 
 export async function getTgNodes(): Promise<TgMiniNodesResponse> {
-  return tgFetch<TgMiniNodesResponse>('/nodes')
+  const data = await tgFetch<TgMiniNodesResponse>('/nodes')
+  setTgExpectedNodeId(data.active_node_id)
+  return data
 }
 
 export async function activateTgNode(nodeId: number): Promise<TgMiniNodeActionResponse> {
-  return tgFetch<TgMiniNodeActionResponse>(`/nodes/${nodeId}/activate`, { method: 'POST' })
+  const data = await tgFetch<TgMiniNodeActionResponse>(`/nodes/${nodeId}/activate`, { method: 'POST' })
+  setTgExpectedNodeId(data.node.id)
+  return data
 }
 
 /** Публичный конфиг Mini App: без токена, только имя бота для ссылки на вход. */

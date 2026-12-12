@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Server } from 'lucide-react'
 import { ApiError } from '@/api/client'
+import { onActiveNodeChanged } from '@/lib/expectedNode'
 import { Card, CardContent } from '@/components/ui/card'
 import { activateTgNode, getTgNodes } from '@/tg-mini/api'
 import type { TgMiniNode } from '@/types'
@@ -43,6 +44,16 @@ export default function MiniNodeSelector({ onChanged }: MiniNodeSelectorProps) {
   useEffect(() => {
     void load()
   }, [load])
+
+  // Узел сменили снаружи (коллега, бот, другая вкладка): запись уже отклонена с 409, поэтому
+  // перечитываем список (getTgNodes обновит ожидаемый узел) и просим страницу перезагрузиться.
+  useEffect(
+    () =>
+      onActiveNodeChanged(() => {
+        void load().then(() => onChanged?.())
+      }),
+    [load, onChanged],
+  )
 
   const change = async (value: string) => {
     const nextId = Number(value)

@@ -12,7 +12,7 @@ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 let expectedNodeId: number | null = null
 const listeners = new Set<() => void>()
 
-function setExpectedNodeId(id: number | null): void {
+export function setExpectedNodeId(id: number | null): void {
   expectedNodeId = id
 }
 

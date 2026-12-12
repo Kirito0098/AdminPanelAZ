@@ -16,6 +16,7 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 ## CONVENTIONS
 - Data fetching inside pages: `load(options?: { silent?: boolean })` wrapped in `useCallback`, local `useState`, `Promise.all`, `finally` — no react-query/SWR.
 - Errors: `err instanceof ApiError ? err.message : '<Russian fallback>'`; NO toast system — inline feedback (`text-destructive`, `tg-mini-feedback`, `tg-mini-inline-alert`).
+- Node-scoped writes carry `X-Expected-Node-Id` of the node the Mini App shows (`getTgNodes`/`activateTgNode` → `setTgExpectedNodeId`; transport applies it on non-GET for both panel bases). A node switched elsewhere answers `409 active_node_changed`: the server text is shown as-is and `MiniNodeSelector` reloads the node list + page — never adopt the new node silently.
 - Role split happens in-page (`Configs`, `Messages` branch on `useTgAuth().isAdmin`); admin routes additionally wrapped in `AdminGate`.
 - Protocol/feature gates are mandatory before rendering protocol UI: `featureEnabledProtocols(features)`, `isVpnTypeVisibleInPolicy(type, settings.visible_vpn_profiles, isAdmin)`, `protocolFiltersForPolicy`, `selectablePlanNodes(nodes)`; check `featuresReady` first.
 - Telegram WebApp APIs called directly: haptics `notificationOccurred('success')` after save/copy/create.

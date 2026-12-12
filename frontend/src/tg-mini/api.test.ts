@@ -162,6 +162,113 @@ describe('Mini App session refresh', () => {
   })
 })
 
+describe('Mini App active node scope', () => {
+  let api: Awaited<ReturnType<typeof loadApi>>
+
+  beforeEach(async () => {
+    initData.value = 'init-data'
+    api = await loadApi()
+    await signIn(api)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function nodeHeader(call: unknown[]): string | null {
+    return new Headers((call[1] as RequestInit | undefined)?.headers).get('X-Expected-Node-Id')
+  }
+
+  it('marks node-scoped writes with the active node it shows, and only writes', async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).endsWith('/tg-mini/nodes')
+        ? json(200, { active_node_id: 7, nodes: [] })
+        : json(200, { message: 'ok' }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const { updateConfig } = await import('@/api/configs')
+    const { openvpnTempBlock } = await import('@/api/vpnAccess')
+
+    await api.getTgNodes()
+    await updateConfig(5, { description: 'x' })
+    await openvpnTempBlock('ivan', 3)
+    await api.getTgConfigs()
+
+    expect(nodeHeader(fetchMock.mock.calls[0])).toBeNull()
+    expect(nodeHeader(fetchMock.mock.calls[1])).toBe('7')
+    expect(nodeHeader(fetchMock.mock.calls[2])).toBe('7')
+    expect(nodeHeader(fetchMock.mock.calls[3])).toBeNull()
+  })
+
+  it('lets a page name the node it shows and clear it again', async () => {
+    const fetchMock = vi.fn(async () => json(200, { message: 'ok' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { updateConfig } = await import('@/api/configs')
+
+    api.setTgExpectedNodeId(3)
+    await updateConfig(5, { description: 'x' })
+    api.setTgExpectedNodeId(null)
+    await updateConfig(5, { description: 'x' })
+
+    expect(nodeHeader(fetchMock.mock.calls[0])).toBe('3')
+    expect(nodeHeader(fetchMock.mock.calls[1])).toBeNull()
+  })
+
+  it('adopts the node it activated itself', async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).endsWith('/tg-mini/nodes/2/activate')
+        ? json(200, { node: { id: 2 }, health: {} })
+        : json(200, { message: 'ok' }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const { updateConfig } = await import('@/api/configs')
+
+    await api.activateTgNode(2)
+    await updateConfig(5, { description: 'x' })
+
+    expect(nodeHeader(fetchMock.mock.calls[1])).toBe('2')
+  })
+
+  it('shows the server text when the active node changed and asks pages to reload', async () => {
+    const { onActiveNodeChanged } = await import('@/lib/expectedNode')
+    const listener = vi.fn()
+    const off = onActiveNodeChanged(listener)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json(409, {
+          detail: {
+            code: 'active_node_changed',
+            active_node_id: 9,
+            message: 'Активный узел сменился на «B» — действие не выполнено',
+          },
+        }),
+      ),
+    )
+    const { updateConfig } = await import('@/api/configs')
+
+    await expect(updateConfig(5, { description: 'x' })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Активный узел сменился'),
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+    off()
+  })
+
+  it('keeps unrelated 409s to itself', async () => {
+    const { onActiveNodeChanged } = await import('@/lib/expectedNode')
+    const listener = vi.fn()
+    const off = onActiveNodeChanged(listener)
+    vi.stubGlobal('fetch', vi.fn(async () => json(409, { code: 'access_until_conflict' })))
+    const { updateConfig } = await import('@/api/configs')
+
+    await expect(updateConfig(5, { description: 'x' })).rejects.toMatchObject({ status: 409 })
+    expect(listener).not.toHaveBeenCalled()
+    off()
+  })
+})
+
 describe('Mini App owner config actions', () => {
   let api: Awaited<ReturnType<typeof loadApi>>
 
