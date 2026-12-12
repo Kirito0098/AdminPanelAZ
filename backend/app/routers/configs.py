@@ -518,6 +518,7 @@ def import_configs_csv(
     admin: User = Depends(require_admin),
 ):
     require_ha_primary_for_client_ops(db)
+    node_id = _active_node_id(db)
     content = file.file.read()
     if not content:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл пуст")
@@ -527,7 +528,7 @@ def import_configs_csv(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     if should_import_async(len(rows)):
-        task_id = enqueue_config_csv_import(rows=rows, actor=admin)
+        task_id = enqueue_config_csv_import(rows=rows, node_id=node_id, actor=admin)
         task = background_task_service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Не удалось создать задачу")
@@ -538,6 +539,7 @@ def import_configs_csv(
 
     result = run_config_csv_import(
         rows=rows,
+        node_id=node_id,
         actor_username=admin.username,
         default_owner_id=admin.id,
     )

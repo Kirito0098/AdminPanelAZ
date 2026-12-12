@@ -1,0 +1,264 @@
+"""Bulk config operations run on the node that owns each config, not on the node active during the task.
+
+services-03-F1: ``run_bulk_config_op`` remembered the active node at start but ``_run_single_op``
+took the adapter, the AntiZapret path and the delete/notify node from the *current* active node —
+switching the active node mid-task deleted and blocked clients on a foreign node.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models import ConfigTag, Node, NodeStatus, User, UserRole, VpnConfig, VpnConfigTagLink, VpnType
+from app.services import bulk_config_ops
+
+
+@pytest.fixture()
+def session_factory():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    try:
+        yield sessionmaker(bind=engine)
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture()
+def db(session_factory):
+    session = session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def nodes(db) -> tuple[Node, Node]:
+    config_node = Node(
+        name="Конфиги",
+        host="127.0.0.2",
+        port=9100,
+        api_key_hash="h",
+        api_key_encrypted="e",
+        status=NodeStatus.online,
+        is_local=True,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    active_node = Node(
+        name="Активный",
+        host="127.0.0.3",
+        port=9100,
+        api_key_hash="h2",
+        api_key_encrypted="e2",
+        status=NodeStatus.online,
+        is_local=False,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    db.add_all([config_node, active_node])
+    db.commit()
+    db.refresh(config_node)
+    db.refresh(active_node)
+    return config_node, active_node
+
+
+def _config(db, node: Node, name: str, vpn_type: VpnType) -> VpnConfig:
+    owner = User(username=f"owner-{name}", password_hash="x", role=UserRole.admin)
+    db.add(owner)
+    db.commit()
+    config = VpnConfig(node_id=node.id, client_name=name, vpn_type=vpn_type, owner_id=owner.id)
+    db.add(config)
+    db.commit()
+    db.refresh(config)
+    return config
+
+
+def _fake_adapter(label: str) -> MagicMock:
+    adapter = MagicMock(name=label)
+    adapter.read_config_file.return_value = ""
+    adapter.get_profile_files.return_value = []
+    return adapter
+
+
+def _patch_node_seams(monkeypatch, session_factory, *, adapter_for, active_adapter, active_node, tmp_path: Path):
+    monkeypatch.setattr(bulk_config_ops, "SessionLocal", session_factory)
+    monkeypatch.setattr(bulk_config_ops, "get_adapter_for_node", adapter_for, raising=False)
+    monkeypatch.setattr(bulk_config_ops, "get_active_adapter", lambda _db: active_adapter, raising=False)
+    monkeypatch.setattr(bulk_config_ops, "get_node_antizapret_path", lambda _db: tmp_path, raising=False)
+    monkeypatch.setattr(
+        bulk_config_ops,
+        "get_active_node",
+        lambda _db: SimpleNamespace(id=active_node.id, name=active_node.name),
+        raising=False,
+    )
+    monkeypatch.setattr(bulk_config_ops, "find_sync_group_for_primary", lambda *_a, **_k: None)
+
+
+def test_bulk_delete_uses_config_node_adapter(db, session_factory, monkeypatch, nodes, tmp_path):
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.openvpn)
+    config_adapter, active_adapter = _fake_adapter("config-node"), _fake_adapter("active-node")
+    _patch_node_seams(
+        monkeypatch,
+        session_factory,
+        adapter_for=lambda node: config_adapter if node.id == config_node.id else active_adapter,
+        active_adapter=active_adapter,
+        active_node=active_node,
+        tmp_path=tmp_path,
+    )
+    notify = MagicMock()
+    monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", notify)
+
+    result = bulk_config_ops._run_single_op(
+        operation="delete",
+        config_id=config.id,
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert result["ok"] is True
+    config_adapter.delete_openvpn_client.assert_called_once_with("ivan")
+    assert active_adapter.mock_calls == []
+    assert notify.call_args.kwargs["node_id"] == config_node.id
+    assert notify.call_args.kwargs["node_name"] == config_node.name
+
+
+def test_bulk_policy_op_builds_policy_service_for_config_node(db, session_factory, monkeypatch, nodes, tmp_path):
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.wireguard)
+    config_adapter, active_adapter = _fake_adapter("config-node"), _fake_adapter("active-node")
+    _patch_node_seams(
+        monkeypatch,
+        session_factory,
+        adapter_for=lambda node: config_adapter,
+        active_adapter=active_adapter,
+        active_node=active_node,
+        tmp_path=tmp_path,
+    )
+    policy_service = MagicMock()
+    policy_factory = MagicMock(return_value=policy_service)
+    monkeypatch.setattr(bulk_config_ops, "policy_service_for_node", policy_factory, raising=False)
+    replicate_policy = MagicMock()
+    monkeypatch.setattr(bulk_config_ops, "maybe_replicate_policy_op", replicate_policy)
+
+    result = bulk_config_ops._run_single_op(
+        operation="block_temp",
+        config_id=config.id,
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert result["ok"] is True
+    policy_service.wg_temp_block.assert_called_once_with("ivan", 3, actor="admin")
+    assert policy_factory.call_args.args[1].id == config_node.id
+    assert policy_factory.call_args.kwargs["adapter"] is config_adapter
+    assert active_adapter.mock_calls == []
+    assert replicate_policy.call_args.kwargs["node_id"] == config_node.id
+
+
+def test_bulk_task_uses_node_captured_at_request(db, session_factory, monkeypatch, nodes):
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.openvpn)
+    seen: list[int] = []
+
+    def fake_single_op(**kwargs):
+        seen.append(kwargs["node_id"])
+        return {"config_id": kwargs["config_id"], "client_name": "ivan", "ok": True}
+
+    monkeypatch.setattr(bulk_config_ops, "SessionLocal", session_factory)
+    monkeypatch.setattr(bulk_config_ops, "_run_single_op", fake_single_op)
+    monkeypatch.setattr(bulk_config_ops, "get_active_node", lambda _db: active_node)
+
+    result = bulk_config_ops.run_bulk_config_op(
+        operation="block_temp",
+        config_ids=[config.id],
+        tag_ids=[],
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert seen == [config_node.id]
+    assert "Обработано 1/1" in result["message"]
+
+
+def test_bulk_task_resolves_tags_on_captured_node(db, session_factory, monkeypatch, nodes):
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.wireguard)
+    tag = ConfigTag(node_id=config_node.id, name="VIP", color="#fff")
+    db.add(tag)
+    db.commit()
+    db.refresh(tag)
+    db.add(VpnConfigTagLink(vpn_config_id=config.id, tag_id=tag.id))
+    db.commit()
+    seen: list[tuple[int, int]] = []
+
+    def fake_single_op(**kwargs):
+        seen.append((kwargs["config_id"], kwargs["node_id"]))
+        return {"config_id": kwargs["config_id"], "ok": True}
+
+    monkeypatch.setattr(bulk_config_ops, "SessionLocal", session_factory)
+    monkeypatch.setattr(bulk_config_ops, "_run_single_op", fake_single_op)
+    monkeypatch.setattr(bulk_config_ops, "get_active_node", lambda _db: active_node)
+
+    result = bulk_config_ops.run_bulk_config_op(
+        operation="unblock",
+        config_ids=[],
+        tag_ids=[tag.id],
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert seen == [(config.id, config_node.id)]
+    assert "Обработано 1/1" in result["message"]
+
+
+def test_bulk_op_reports_missing_node_as_failed_row(db, session_factory, monkeypatch, nodes, tmp_path):
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.openvpn)
+    node_id = config_node.id
+    db.query(Node).filter(Node.id == node_id).delete()
+    db.commit()
+    active_adapter = _fake_adapter("active-node")
+    _patch_node_seams(
+        monkeypatch,
+        session_factory,
+        adapter_for=lambda node: _fake_adapter("config-node"),
+        active_adapter=active_adapter,
+        active_node=active_node,
+        tmp_path=tmp_path,
+    )
+
+    result = bulk_config_ops._run_single_op(
+        operation="block_perm",
+        config_id=config.id,
+        node_id=node_id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "узел конфигурации не найден"
+    assert active_adapter.mock_calls == []

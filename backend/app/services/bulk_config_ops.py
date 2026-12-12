@@ -11,13 +11,13 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import User, VpnConfig, VpnType
-from app.services.access_policy import AccessPolicyService, forget_deleted_openvpn_client
+from app.models import Node, User, VpnConfig, VpnType
+from app.services.access_policy import forget_deleted_openvpn_client, policy_service_for_node
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import background_task_service
 from app.services.client_portal import cleanup_deleted_client_records, revoke_client_portal_links
 from app.services.config_tags import resolve_config_ids_by_tags
-from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
+from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.client_sync import (
     enqueue_maybe_replicate_cert_renew,
     enqueue_maybe_replicate_delete,
@@ -83,37 +83,59 @@ def _run_single_op(
         )
         if not config:
             return {"config_id": config_id, "ok": False, "error": "not found"}
+        node = db.get(Node, node_id)
+        if node is None:
+            return {"config_id": config_id, "ok": False, "error": "узел конфигурации не найден"}
 
-        adapter = get_active_adapter(db)
-        svc = AccessPolicyService(
-            db,
-            antizapret_path=get_node_antizapret_path(db),
-            node_id=node_id,
-            adapter=adapter,
-        )
         name = config.client_name
 
-        if operation == "block_temp":
-            if config.vpn_type == VpnType.openvpn:
-                svc.openvpn_temp_block(name, block_days, actor=actor_username)
-            elif config.vpn_type == VpnType.amneziawg2:
-                svc.awg2_temp_block(name, block_days, actor=actor_username)
+        if operation == "change_owner":
+            if owner_id is None:
+                return {"config_id": config_id, "ok": False, "error": "owner_id required"}
+            owner = db.query(User).filter(User.id == owner_id).first()
+            if not owner:
+                return {"config_id": config_id, "ok": False, "error": "владелец не найден"}
+            previous_owner_id = config.owner_id
+            config.owner_id = owner_id
+            if previous_owner_id != owner_id:
+                revoke_client_portal_links(db, node_id=config.node_id, client_name=config.client_name)
+            db.commit()
+            maybe_replicate_config_metadata(db, node_id=node_id, primary_config=config)
+            return {"config_id": config_id, "client_name": name, "ok": True}
+
+        adapter = get_adapter_for_node(node)
+
+        if operation in _BULK_POLICY_OPS:
+            svc = policy_service_for_node(db, node, adapter=adapter)
+            if operation == "block_temp":
+                if config.vpn_type == VpnType.openvpn:
+                    svc.openvpn_temp_block(name, block_days, actor=actor_username)
+                elif config.vpn_type == VpnType.amneziawg2:
+                    svc.awg2_temp_block(name, block_days, actor=actor_username)
+                else:
+                    svc.wg_temp_block(name, block_days, actor=actor_username)
+            elif operation == "block_perm":
+                if config.vpn_type == VpnType.openvpn:
+                    svc.openvpn_permanent_block(name, actor=actor_username)
+                elif config.vpn_type == VpnType.amneziawg2:
+                    svc.awg2_permanent_block(name, actor=actor_username)
+                else:
+                    svc.wg_permanent_block(name, actor=actor_username)
             else:
-                svc.wg_temp_block(name, block_days, actor=actor_username)
-        elif operation == "block_perm":
-            if config.vpn_type == VpnType.openvpn:
-                svc.openvpn_permanent_block(name, actor=actor_username)
-            elif config.vpn_type == VpnType.amneziawg2:
-                svc.awg2_permanent_block(name, actor=actor_username)
-            else:
-                svc.wg_permanent_block(name, actor=actor_username)
-        elif operation == "unblock":
-            if config.vpn_type == VpnType.openvpn:
-                svc.openvpn_unblock(name, actor=actor_username)
-            elif config.vpn_type == VpnType.amneziawg2:
-                svc.awg2_unblock(name, actor=actor_username)
-            else:
-                svc.wg_unblock(name, actor=actor_username)
+                if config.vpn_type == VpnType.openvpn:
+                    svc.openvpn_unblock(name, actor=actor_username)
+                elif config.vpn_type == VpnType.amneziawg2:
+                    svc.awg2_unblock(name, actor=actor_username)
+                else:
+                    svc.wg_unblock(name, actor=actor_username)
+            _maybe_replicate_bulk_policy(
+                db,
+                node_id=node_id,
+                config=config,
+                operation=operation,
+                block_days=block_days,
+                actor_username=actor_username,
+            )
         elif operation == "renew_cert":
             if config.vpn_type != VpnType.openvpn:
                 return {"config_id": config_id, "ok": False, "error": "not openvpn"}
@@ -133,18 +155,6 @@ def _run_single_op(
                 cert_expire_days=renew_cert_days,
                 created_by_username=actor_username,
             )
-        elif operation == "change_owner":
-            if owner_id is None:
-                return {"config_id": config_id, "ok": False, "error": "owner_id required"}
-            owner = db.query(User).filter(User.id == owner_id).first()
-            if not owner:
-                return {"config_id": config_id, "ok": False, "error": "владелец не найден"}
-            previous_owner_id = config.owner_id
-            config.owner_id = owner_id
-            if previous_owner_id != owner_id:
-                revoke_client_portal_links(db, node_id=config.node_id, client_name=config.client_name)
-            db.commit()
-            maybe_replicate_config_metadata(db, node_id=node_id, primary_config=config)
         elif operation == "delete":
             if config.vpn_type == VpnType.openvpn:
                 adapter.delete_openvpn_client(name)
@@ -153,7 +163,6 @@ def _run_single_op(
                 adapter.awg2_delete_client(name)
             else:
                 adapter.delete_wireguard_client(name)
-            node = get_active_node(db)
             sync_group = find_sync_group_for_primary(db, node.id)
             if sync_group:
                 enqueue_maybe_replicate_delete(
@@ -177,16 +186,6 @@ def _run_single_op(
         else:
             return {"config_id": config_id, "ok": False, "error": f"unknown op {operation}"}
 
-        if operation in _BULK_POLICY_OPS:
-            _maybe_replicate_bulk_policy(
-                db,
-                node_id=node_id,
-                config=config,
-                operation=operation,
-                block_days=block_days,
-                actor_username=actor_username,
-            )
-
         return {"config_id": config_id, "client_name": name, "ok": True}
     except Exception as exc:
         db.rollback()
@@ -201,6 +200,7 @@ def run_bulk_config_op(
     operation: str,
     config_ids: list[int],
     tag_ids: list[int],
+    node_id: int,
     block_days: int,
     renew_cert_days: int,
     owner_id: int | None,
@@ -209,8 +209,7 @@ def run_bulk_config_op(
 ) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        node = get_active_node(db)
-        targets = resolve_config_ids_by_tags(db, node.id, tag_ids, base_config_ids=config_ids)
+        targets = resolve_config_ids_by_tags(db, node_id, tag_ids, base_config_ids=config_ids)
     finally:
         db.close()
 
@@ -232,7 +231,7 @@ def run_bulk_config_op(
                 _run_single_op,
                 operation=operation,
                 config_id=cid,
-                node_id=node.id,
+                node_id=node_id,
                 block_days=block_days,
                 renew_cert_days=renew_cert_days,
                 owner_id=owner_id,
@@ -303,6 +302,7 @@ def enqueue_bulk_config_op(
             operation=operation,
             config_ids=config_ids,
             tag_ids=tag_ids,
+            node_id=node.id,
             block_days=block_days,
             renew_cert_days=renew_cert_days,
             owner_id=owner_id,

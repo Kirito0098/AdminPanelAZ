@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -140,9 +139,6 @@ def test_bulk_change_owner_revokes_all_client_links(factory, monkeypatch):
         config_id = _config(db, "alice", owner_id=OWNER).id
         _link(db, "alice", "c_alice", creator_id=ADMIN)
     monkeypatch.setattr(bulk_config_ops, "SessionLocal", factory)
-    monkeypatch.setattr(bulk_config_ops, "get_active_adapter", lambda _db: MagicMock())
-    monkeypatch.setattr(bulk_config_ops, "get_node_antizapret_path", lambda _db: Path("/tmp"))
-    monkeypatch.setattr(bulk_config_ops, "AccessPolicyService", MagicMock())
     monkeypatch.setattr(bulk_config_ops, "maybe_replicate_config_metadata", lambda *_a, **_k: None)
 
     result = bulk_config_ops._run_single_op(

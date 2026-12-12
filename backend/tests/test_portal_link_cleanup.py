@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -122,10 +120,7 @@ def test_bulk_delete_revokes_link(factory, monkeypatch):
         config_id = _config(db, "alice").id
         _link(db, "alice", "c_alice")
     monkeypatch.setattr(bulk_config_ops, "SessionLocal", factory)
-    monkeypatch.setattr(bulk_config_ops, "get_active_adapter", lambda _db: MagicMock())
-    monkeypatch.setattr(bulk_config_ops, "get_node_antizapret_path", lambda _db: Path("/tmp"))
-    monkeypatch.setattr(bulk_config_ops, "AccessPolicyService", MagicMock())
-    monkeypatch.setattr(bulk_config_ops, "get_active_node", lambda _db: SimpleNamespace(id=1, name="local"))
+    monkeypatch.setattr(bulk_config_ops, "get_adapter_for_node", lambda _node: MagicMock())
     monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", lambda *_a, **_k: None)
 
     result = bulk_config_ops._run_single_op(
