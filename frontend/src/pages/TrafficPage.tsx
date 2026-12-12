@@ -72,7 +72,6 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDateTime } from '@/lib/datetime'
@@ -96,6 +95,7 @@ import type {
 } from '@/types'
 
 const REFRESH_INTERVAL = 60
+const TRAFFIC_PAGE_SIZE = 50
 
 const LazyTrafficClientDetails = lazy(() => import('@/components/traffic/TrafficClientDetails'))
 
@@ -344,7 +344,8 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const [chartLoading, setChartLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
+  const [refreshSeq, setRefreshSeq] = useState(0)
+  const [visibleCount, setVisibleCount] = useState(TRAFFIC_PAGE_SIZE)
   const [search, setSearch] = useState('')
   const [viewMode, setViewMode] = useState<TrafficViewMode>(() => readStoredViewMode())
   const [sortKey, setSortKey] = useState<SortKey>('total_bytes')
@@ -392,7 +393,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           setSelectedProtocol('')
           return ''
         })
-        setCountdown(REFRESH_INTERVAL)
+        setRefreshSeq((n) => n + 1)
 
         if (!initial) setLiveLoading(true)
         void getTrafficActiveClients()
@@ -708,26 +709,6 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     }
   }, [awg2Enabled, resetScope])
 
-  useIntervalWhenVisible(
-    () => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          load()
-          return REFRESH_INTERVAL
-        }
-        return c - 1
-      })
-    },
-    1000,
-    {
-      enabled: autoRefresh && overviewMode === 'preset',
-      onBecomeVisible: () => {
-        setCountdown(REFRESH_INTERVAL)
-        void load()
-      },
-    },
-  )
-
   const summary = data?.summary
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
@@ -761,6 +742,12 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     })
     return filtered
   }, [data?.rows, search, sortKey])
+
+  const visibleRows = useMemo(() => filteredRows.slice(0, visibleCount), [filteredRows, visibleCount])
+
+  useEffect(() => {
+    setVisibleCount(TRAFFIC_PAGE_SIZE)
+  }, [search, sortKey, viewMode])
 
   const userGroups = useMemo(
     () => (viewMode === 'users' ? groupTrafficRowsByUser(filteredRows) : []),
@@ -1064,12 +1051,14 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const headerActions = (
     <>
       <AutoRefreshControl
-        enabled={autoRefresh}
+        enabled={autoRefresh && overviewMode === 'preset'}
         onToggle={() => setAutoRefresh((v) => !v)}
-        countdown={countdown}
         intervalSec={REFRESH_INTERVAL}
         refreshing={refreshing}
         onManualRefresh={handleRefresh}
+        onAutoRefresh={() => load()}
+        onBecomeVisible={() => void load()}
+        resetKey={refreshSeq}
       />
       {isAdmin && (
         <>
@@ -1316,8 +1305,9 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                   renderDetails={renderTrafficDetails}
                 />
               ) : (
+                <>
                 <ResponsiveDataView
-                  mobile={filteredRows.map((r) => {
+                  mobile={visibleRows.map((r) => {
                       const expanded =
                         selectedClient === r.common_name && selectedProtocol === r.protocol_type
                       return (
@@ -1374,7 +1364,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {filteredRows.map((r) => {
+                        {visibleRows.map((r) => {
                           const expanded =
                             selectedClient === r.common_name && selectedProtocol === r.protocol_type
                           return (
@@ -1461,7 +1451,19 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                   mobileClassName="space-y-3"
                   desktopClassName="overflow-x-auto rounded-md border"
                 />
-              )}
+                {filteredRows.length > visibleRows.length && (
+                  <div className="flex justify-center pt-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setVisibleCount((v) => v + TRAFFIC_PAGE_SIZE)}
+                    >
+                      Показать ещё ({filteredRows.length - visibleRows.length})
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
             </CardContent>
           </Card>
 

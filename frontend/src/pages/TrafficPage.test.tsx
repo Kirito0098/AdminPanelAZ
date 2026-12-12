@@ -332,3 +332,42 @@ describe('TrafficPage смена активного узла', () => {
     expect(screen.getAllByText('Офлайн').length).toBeGreaterThan(0)
   })
 })
+
+describe('TrafficPage пагинация списка', () => {
+  it('рендерит только первую страницу и подгружает остальные по кнопке', async () => {
+    api.getTrafficOverview.mockResolvedValue({
+      rows: Array.from({ length: 120 }, (_, i) => clientRow(`client-${i}`)),
+      summary: {
+        users_count: 120,
+        active_users_count: 0,
+        total_received: 1,
+        total_sent: 1,
+        total_received_vpn: 1,
+        total_sent_vpn: 1,
+        total_received_antizapret: 0,
+        total_sent_antizapret: 0,
+        db_is_stale: false,
+      },
+      timestamp: '2026-01-01T00:00:00',
+      node_id: 1,
+      node_name: 'node-a',
+      period_mode: 'preset',
+      retention_days: 30,
+    })
+
+    renderPage()
+
+    expect((await screen.findAllByText('client-0')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('client-49').length).toBeGreaterThan(0)
+    expect(screen.queryByText('client-50')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
+
+    expect((await screen.findAllByText('client-50')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('client-99').length).toBeGreaterThan(0)
+    expect(screen.queryByText('client-100')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
+    expect((await screen.findAllByText('client-119')).length).toBeGreaterThan(0)
+  })
+})

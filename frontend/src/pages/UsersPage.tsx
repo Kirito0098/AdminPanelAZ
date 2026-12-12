@@ -1143,6 +1143,14 @@ export default function UsersPage() {
 }
 
 /** Карточка абонента внутри диалога (маршрут /users/:id). */
+export const PROVISION_POLL_BASE_MS = 1500
+export const PROVISION_POLL_MAX_MS = 60_000
+export const PROVISION_POLL_MAX_ATTEMPTS = 40
+
+export function nextPollDelayMs(attempt: number): number {
+  return Math.min(PROVISION_POLL_BASE_MS * 2 ** attempt, PROVISION_POLL_MAX_MS)
+}
+
 function UserCardView({
   userId,
   onBack,
@@ -1156,59 +1164,85 @@ function UserCardView({
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
   const [loading, setLoading] = useState(true)
+  const [pollError, setPollError] = useState<string | null>(null)
   const { error: notifyError } = useNotifications()
-
-  const load = useCallback(async () => {
-    try {
-      const data = await getProvisioning(userId)
-      setCard(data)
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить карточку')
-    }
-  }, [userId, notifyError])
+  const requestSeqRef = useRef(0)
+  const cardRef = useRef<UserProvisioningCard | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setCard(null)
-    void (async () => {
+    cardRef.current = card
+  }, [card])
+
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const seq = ++requestSeqRef.current
+      if (!opts?.silent) {
+        setLoading(true)
+        setCard(null)
+      }
       try {
         const data = await getProvisioning(userId)
-        if (!cancelled) setCard(data)
+        if (seq !== requestSeqRef.current) return
+        setCard(data)
+        setPollError(null)
       } catch (err) {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить карточку')
+        if (seq !== requestSeqRef.current) return
+        const message = err instanceof ApiError ? err.message : 'Не удалось загрузить карточку'
+        setPollError(message)
+        if (!opts?.silent) {
+          notifyError(message)
           onBack()
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!opts?.silent && seq === requestSeqRef.current) setLoading(false)
       }
-    })()
+    },
+    [userId, notifyError, onBack],
+  )
+
+  useEffect(() => {
+    void load()
     return () => {
-      cancelled = true
+      requestSeqRef.current += 1
     }
-  }, [userId, notifyError, onBack])
+  }, [load])
 
   const provisionState = card?.user.provision_state
 
   useEffect(() => {
     if (provisionState !== 'pending') return
-
-    const timer = window.setInterval(() => {
-      void load()
-    }, 1500)
-    return () => window.clearInterval(timer)
+    let cancelled = false
+    let timer: number | undefined
+    const run = async () => {
+      for (let attempt = 0; attempt < PROVISION_POLL_MAX_ATTEMPTS; attempt += 1) {
+        await new Promise((resolve) => {
+          timer = window.setTimeout(resolve, nextPollDelayMs(attempt))
+        })
+        if (cancelled) return
+        await load({ silent: true })
+        if (cancelled) return
+        if (cardRef.current?.user.provision_state !== 'pending') return
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [provisionState, load])
 
   if (loading) return <Spinner label="Загрузка карточки…" className="py-16" />
   if (!card) return null
 
   return (
-    <UserCard
-      card={card}
-      onSave={onSave}
-      onDelete={onDelete}
-      onRefresh={() => void load()}
-    />
+    <div className="space-y-3">
+      {pollError && <p className="text-xs text-destructive">{pollError}</p>}
+      <UserCard
+        card={card}
+        onSave={onSave}
+        onDelete={onDelete}
+        onRefresh={() => void load()}
+      />
+    </div>
   )
 }

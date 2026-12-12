@@ -62,7 +62,7 @@ import { formatDate, formatDateTime, formatTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { BandwidthChart, ResourceHistory, ServerMetrics } from '@/types'
 
-import { apiBase as API_BASE } from '@/lib/panelBase'
+import { buildServerMonitorWsUrl } from '@/lib/serverMonitorWs'
 
 // RX/TX — нейтральная пара bandwidth, не цвета протоколов.
 const CHART_RX = '#5D8AA8'
@@ -400,8 +400,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
         return
       }
       if (current !== attempt) return
-      const query = new URLSearchParams({ ticket, iface })
-      const wsUrl = `${API_BASE.replace('/api', '')}/api/server-monitor/ws?${query.toString()}`.replace('http', 'ws')
+      const wsUrl = buildServerMonitorWsUrl({ ticket, iface })
       ws = new WebSocket(wsUrl)
       wsRef.current = ws
 

@@ -15,8 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { Node } from '@/types'
-import { getSelectedNodes, nodeTransportId } from './nodeHelpers'
-import { isProxyNode } from './nodeKind'
+import { getSelectedNodes, mtlsSwitchCandidates } from './nodeHelpers'
 
 type NodeBulkActionsBarProps = {
   nodes: Node[]
@@ -47,9 +46,7 @@ export default function NodeBulkActionsBar({
 }: NodeBulkActionsBarProps) {
   const selected = getSelectedNodes(nodes, selectedNodeIds)
   const remoteSelected = selected.filter((node) => !node.is_local)
-  const mtlsCandidates = remoteSelected.filter(
-    (node) => !isProxyNode(node) && nodeTransportId(node) !== 'mtls',
-  )
+  const mtlsCandidates = mtlsSwitchCandidates(selected)
   const allSelected = nodes.length > 0 && selectedNodeIds.length === nodes.length
   const busy = bulkBusy || rollingUpdating || rollPolling
 

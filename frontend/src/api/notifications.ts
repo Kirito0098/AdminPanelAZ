@@ -124,13 +124,22 @@ export async function markNotificationsRead(up_to_id: number) {
 }
 
 export function openNotificationsStream(onUpdate: (data: unknown) => void): StreamHandle {
+  let parseFailures = 0
   return openTicketEventSource({
     stream: 'notifications',
     path: '/notifications/stream',
     reconnectDelayMs: 3000,
     attach: (source) => {
       source.addEventListener('update', (ev) => {
-        if (ev instanceof MessageEvent) onUpdate(JSON.parse(String(ev.data)))
+        if (!(ev instanceof MessageEvent)) return
+        try {
+          onUpdate(JSON.parse(String(ev.data)))
+        } catch {
+          parseFailures += 1
+          if (parseFailures === 1) {
+            console.error('Поток уведомлений: битый кадр пропущен')
+          }
+        }
       })
     },
   })

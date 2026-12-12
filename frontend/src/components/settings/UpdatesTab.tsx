@@ -126,11 +126,11 @@ export default function UpdatesTab() {
   const [serverPending, setServerPending] = useState(0)
   const navigate = useNavigate()
 
-  const load = async () => {
+  const load = async (force = false) => {
     setLoading(true)
     try {
       const [updates, changelogResp] = await Promise.all([
-        checkSystemUpdates(),
+        checkSystemUpdates(force),
         getLatestChangelog().catch(() => null),
       ])
       setInfo(updates)
@@ -256,7 +256,7 @@ export default function UpdatesTab() {
               variant="outline"
               size="sm"
               className="shrink-0 gap-2"
-              onClick={load}
+              onClick={() => load(true)}
               disabled={loading || updating}
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />

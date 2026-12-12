@@ -83,18 +83,16 @@ def get_message_attachment(
 ):
     """Фото из переписки (чек): скачивание из Telegram и перекодировка в памяти."""
     from app.models import UserMessage
-    from app.services.app_setting_store import _get_setting
     from app.services.request_receipt_preview import (
         ReceiptDecodeError,
-        build_receipt_preview_jpeg,
+        get_cached_or_build_preview_for_file,
     )
 
     row = db.get(UserMessage, message_id)
     if row is None or row.user_id != user_id or not row.attachment_file_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Вложение не найдено")
-    token = (_get_setting(db, "telegram_bot_token", "") or "").strip()
     try:
-        data = build_receipt_preview_jpeg(row.attachment_file_id, token)
+        data = get_cached_or_build_preview_for_file(db, row.attachment_file_id)
     except ReceiptDecodeError:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не удалось открыть фото"

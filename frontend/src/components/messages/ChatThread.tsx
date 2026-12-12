@@ -15,28 +15,70 @@ import type { UserMessageItem } from '@/types'
 
 
 function MessageAttachment({ userId, messageId }: { userId: number; messageId: number }) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const requestedRef = useRef(false)
 
-  useEffect(() => {
-    let cancelled = false
-    let objectUrl: string | null = null
+  const load = useCallback(() => {
+    if (requestedRef.current) return
+    requestedRef.current = true
+    setLoading(true)
     getMessageAttachment(userId, messageId)
       .then((blob) => {
-        if (cancelled) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
+        setUrl(URL.createObjectURL(blob))
       })
       .catch(() => {
-        /* вложение не открылось — остаётся подпись сообщения */
+        setFailed(true)
       })
-    return () => {
-      cancelled = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
+      .finally(() => {
+        setLoading(false)
+      })
   }, [userId, messageId])
 
-  if (!url) return <p className="mt-1 text-[10px] opacity-70">Загрузка фото…</p>
+  useEffect(() => {
+    return () => {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [url])
+
+  useEffect(() => {
+    const element = containerRef.current
+    if (!element || requestedRef.current) return
+    if (typeof IntersectionObserver === 'undefined') {
+      load()
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          load()
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [load])
+
+  if (!url) {
+    return (
+      <div ref={containerRef} className="mt-1">
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="text-[10px] text-primary underline underline-offset-2 disabled:opacity-60"
+        >
+          {failed ? 'Фото недоступно' : loading ? 'Загрузка фото…' : 'Показать фото'}
+        </button>
+      </div>
+    )
+  }
+
   return (
     <>
       <button

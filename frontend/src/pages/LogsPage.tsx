@@ -55,7 +55,6 @@ import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import NotificationsFeed from '@/components/notifications/NotificationsFeed'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
 import { formatDateTime } from '@/lib/datetime'
@@ -518,7 +517,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
+  const [refreshSeq, setRefreshSeq] = useState(0)
   const [selectedProfile, setSelectedProfile] = useState<string>('all')
   const [actionSearch, setActionSearch] = useState('')
   const [expandedActionGroups, setExpandedActionGroups] = useState<Set<string>>(() => new Set())
@@ -590,7 +589,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
           setActions(actionData)
           actionsLoadedRef.current = true
         }
-        setCountdown(REFRESH_INTERVAL)
+        setRefreshSeq((n) => n + 1)
         if (manual) success('Логи обновлены')
       } catch (err) {
         if (!isCurrent()) return
@@ -617,27 +616,6 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
     load(false, true, activeTabRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remount on node switch only
   }, [nodeLoading, activeNode?.id])
-
-  useIntervalWhenVisible(
-    () => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          void load(false, false)
-          return REFRESH_INTERVAL
-        }
-        return c - 1
-      })
-    },
-    1000,
-    {
-      // На вкладке «Уведомления» плашки автообновления нет — логи там не нужны.
-      enabled: autoRefresh && activeTab !== 'notifications',
-      onBecomeVisible: () => {
-        setCountdown(REFRESH_INTERVAL)
-        void load(false, false)
-      },
-    },
-  )
 
   const skipTabFetchRef = useRef(true)
   useEffect(() => {
@@ -764,10 +742,12 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                 <AutoRefreshControl
                   enabled={autoRefresh}
                   onToggle={() => setAutoRefresh((v) => !v)}
-                  countdown={countdown}
                   intervalSec={REFRESH_INTERVAL}
                   refreshing={refreshing}
                   onManualRefresh={handleRefresh}
+                  onAutoRefresh={() => void load(false, false)}
+                  onBecomeVisible={() => void load(false, false)}
+                  resetKey={refreshSeq}
                 />
               }
             />

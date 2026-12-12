@@ -178,6 +178,11 @@ export default function BulkUsersActionDialog({
             <p>
               Успешно: {result.succeeded} · Ошибок: {result.failed.length}
             </p>
+            {result.notified && result.notify_task_id && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Telegram-уведомления отправляются в фоне
+              </p>
+            )}
             {result.failed.length > 0 && (
               <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto text-xs text-destructive">
                 {result.failed.map((f) => (

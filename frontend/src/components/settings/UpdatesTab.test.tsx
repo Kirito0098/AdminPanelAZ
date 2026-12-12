@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import UpdatesTab from './UpdatesTab'
+
+const api = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  checkSystemUpdates: vi.fn(),
+  getLatestChangelog: vi.fn(),
+  getServerConfigPreview: vi.fn(),
+  applySystemUpdate: vi.fn(),
+}))
+
+const notif = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+}))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/context/NotificationContext', () => ({
+  useNotifications: () => notif,
+}))
+vi.mock('@/context/ProgressContext', () => ({
+  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+}))
+vi.mock('@/hooks/useConfirmDialog', () => ({
+  useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: {} }),
+}))
+vi.mock('@/components/shared/ConfirmDialog', () => ({
+  ConfirmDialogHost: () => null,
+}))
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => vi.fn(),
+}))
+
+const UP_TO_DATE = {
+  updates_available: false,
+  commits_behind: 0,
+  local_hash: 'aaaa1111bbbb2222',
+  remote_hash: 'aaaa1111bbbb2222',
+}
+
+beforeEach(() => {
+  api.checkSystemUpdates.mockResolvedValue(UP_TO_DATE)
+  api.getLatestChangelog.mockResolvedValue(null)
+  api.getServerConfigPreview.mockResolvedValue({ pending: 0 })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+describe('UpdatesTab re-check', () => {
+  it('initial load uses the cached status call', async () => {
+    render(<UpdatesTab />)
+
+    await waitFor(() => expect(api.checkSystemUpdates).toHaveBeenCalledTimes(1))
+    expect(api.checkSystemUpdates.mock.calls[0]).toEqual([false])
+  })
+
+  it('the "Проверить снова" button forces a fresh git check', async () => {
+    render(<UpdatesTab />)
+    await waitFor(() => expect(api.checkSystemUpdates).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: /Проверить снова/ }))
+
+    await waitFor(() => expect(api.checkSystemUpdates).toHaveBeenCalledTimes(2))
+    expect(api.checkSystemUpdates.mock.calls[1]).toEqual([true])
+    expect(notif.error).not.toHaveBeenCalled()
+  })
+})

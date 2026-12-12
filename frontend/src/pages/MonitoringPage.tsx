@@ -316,7 +316,6 @@ export default function MonitoringPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
   const [search, setSearch] = useState('')
   const [connectionsView, setConnectionsView] = useState<ConnectionsViewMode>(
     () => storage.readChoice('connectionsView', ['configs', 'users'] as const) ?? 'configs',
@@ -408,7 +407,6 @@ export default function MonitoringPage() {
         setLoadError(null)
         void refreshIncidents({ force: manual })
         if (manual) success('Данные мониторинга обновлены')
-        setCountdown(REFRESH_INTERVAL)
       } catch (err) {
         if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки мониторинга'
@@ -518,15 +516,10 @@ export default function MonitoringPage() {
     if (!autoRefresh || !scopeReady || !nocActive) return
 
     let stream: StreamHandle | null = null
-    let tick: ReturnType<typeof setInterval> | undefined
 
     const disconnect = () => {
       stream?.close()
       stream = null
-      if (tick !== undefined) {
-        clearInterval(tick)
-        tick = undefined
-      }
     }
 
     const connect = () => {
@@ -535,17 +528,12 @@ export default function MonitoringPage() {
         (payload) => {
           setData(payload)
           setLoadError(null)
-          setCountdown(REFRESH_INTERVAL)
           void refreshIncidents()
         },
         () => {},
         scope,
         haMode,
       )
-      tick = setInterval(() => {
-        if (isDocumentHidden()) return
-        setCountdown((c) => (c <= 1 ? REFRESH_INTERVAL : c - 1))
-      }, 1000)
     }
 
     const onVisibility = () => {
@@ -946,10 +934,10 @@ export default function MonitoringPage() {
               <AutoRefreshControl
                 enabled={autoRefresh}
                 onToggle={() => setAutoRefresh((v) => !v)}
-                countdown={countdown}
                 intervalSec={REFRESH_INTERVAL}
                 refreshing={refreshing}
                 onManualRefresh={handleRefresh}
+                resetKey={data?.timestamp ?? null}
               />
             </>
           ) : undefined

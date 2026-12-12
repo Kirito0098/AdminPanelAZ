@@ -1,5 +1,6 @@
 import { formatDateTime } from '@/lib/datetime'
 import type { Node, NodeTransportId } from '@/types'
+import { isProxyNode } from './nodeKind'
 
 export function getSelectedNodes(nodes: Node[], selectedNodeIds: number[]) {
   const idSet = new Set(selectedNodeIds)
@@ -46,4 +47,10 @@ export function nodeTransportId(node: Node): NodeTransportId {
 
 export function nodeUsesInsecureHttp(node: Node): boolean {
   return !node.is_local && nodeTransportId(node) === 'http'
+}
+
+export function mtlsSwitchCandidates(nodes: Node[]): Node[] {
+  return nodes.filter(
+    (node) => !node.is_local && !isProxyNode(node) && nodeTransportId(node) === 'http',
+  )
 }

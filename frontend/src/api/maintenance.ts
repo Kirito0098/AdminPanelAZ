@@ -374,7 +374,7 @@ export async function clearScannerBans() {
   return apiFetch<{ message: string }>('/security/scanner-bans/clear', { method: 'POST' })
 }
 
-export async function checkSystemUpdates() {
+export async function checkSystemUpdates(force = false) {
   return apiFetch<{
     updates_available: boolean
     commits_behind: number
@@ -383,7 +383,7 @@ export async function checkSystemUpdates() {
     frontend_artifact_status?: string
     frontend_artifact_reason?: string
     local_build_risky?: boolean
-  }>('/system/updates')
+  }>(force ? '/system/updates?force=true' : '/system/updates')
 }
 
 export function downloadBackup(fileName: string) {

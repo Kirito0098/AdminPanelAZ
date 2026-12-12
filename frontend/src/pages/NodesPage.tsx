@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, useEffect, useState } from 'react'
+import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -42,6 +42,7 @@ import {
   getNodeMeta,
   getSelectedNodes,
   isWrongVersionSslError,
+  mtlsSwitchCandidates,
   nodeTransportId,
 } from '@/components/nodes/nodeHelpers'
 import { isProxyNode, PROXY_DEFAULT_PORT, VPN_DEFAULT_PORT } from '@/components/nodes/nodeKind'
@@ -109,8 +110,6 @@ import type {
 } from '@/types'
 import { Link, Navigate } from 'react-router-dom'
 import { DOCS } from '@/lib/docsUrls'
-
-export { isProxyNode }
 
 /** User guide for SSH node transport (GitHub). */
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
@@ -189,6 +188,7 @@ export default function NodesPage() {
   const [bulkConfirmAction, setBulkConfirmAction] = useState<BulkConfirmAction>(null)
   const [haDeleteBlockedNodes, setHaDeleteBlockedNodes] = useState<Node[]>([])
   const [statusFilter, setStatusFilter] = useState<'all' | NodeStatus>('all')
+  const [refreshing, setRefreshing] = useState(false)
   const { task: rollTask, polling: rollPolling, startPoll: startRollPoll } = useBackgroundTaskPoll()
 
   const getNodeDeleteBlockedReason = (node: Node): string | null => {
@@ -211,36 +211,49 @@ export default function NodesPage() {
     setHaDeleteBlockedNodes(blockedNodes)
   }
 
-  const load = async (opts?: { forceNodes?: boolean }) => {
-    const forceNodes = opts?.forceNodes ?? true
-    setLoading(true)
+  const loadMeta = useCallback(async () => {
     try {
-      const status = await getNodeMtlsStatus()
-      setMtlsStatus(status)
-      const tasks: Promise<unknown>[] = []
-      if (forceNodes || nodes.length === 0) {
-        tasks.push(refreshNodes().catch(() => {}))
-      }
-      if (forceNodes || !syncGroupsLoaded) {
-        tasks.push(refreshSyncGroups())
-      }
-      if (forceNodes) {
-        tasks.push(refresh())
-      }
-      if (tasks.length > 0) {
-        await Promise.all(tasks)
-      }
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки узлов')
-    } finally {
-      setLoading(false)
+      setMtlsStatus(await getNodeMtlsStatus())
+    } catch {
+      setMtlsStatus(null)
     }
-  }
+  }, [])
+
+  const reloadNodes = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await Promise.all([refreshNodes().catch(() => {}), refreshSyncGroups()])
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refreshNodes, refreshSyncGroups])
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadMeta(), reloadNodes(), refresh()])
+  }, [loadMeta, reloadNodes, refresh])
+
+  const refreshAllRef = useRef(refreshAll)
+  const notifyErrorRef = useRef(notifyError)
+  useEffect(() => {
+    refreshAllRef.current = refreshAll
+    notifyErrorRef.current = notifyError
+  }, [refreshAll, notifyError])
 
   useEffect(() => {
-    if (user?.role === 'admin') void load({ forceNodes: false })
-    // Initial mount: reuse NodeContext nodes/syncGroups when already loaded.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (user?.role !== 'admin') return
+    let cancelled = false
+    void (async () => {
+      try {
+        await refreshAllRef.current()
+      } catch (err) {
+        notifyErrorRef.current(err instanceof ApiError ? err.message : 'Ошибка загрузки узлов')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
   }, [user?.role])
 
   useEffect(() => {
@@ -410,8 +423,7 @@ export default function NodesPage() {
           await updateNode(editing.id, payload)
         }
         closeDialog()
-        await load()
-        await refresh()
+        await reloadNodes()
         success('Узел обновлён')
       } else {
         const kind = proxyNodesEnabled && nodeKind === 'proxy' ? 'proxy' : 'vpn'
@@ -426,8 +438,7 @@ export default function NodesPage() {
           ...(kind === 'proxy' ? { linked_vpn_node_id: linkedVpnNodeId ?? null } : {}),
         })
         closeDialog()
-        await load()
-        await refresh()
+        await reloadNodes()
         if (created.status === 'offline') {
           const lastError =
             typeof created.metadata?.last_error === 'string' ? created.metadata.last_error : null
@@ -563,8 +574,7 @@ export default function NodesPage() {
       await patchNodeTransport(target.id, body)
       closeSshDialog()
       success(`Способ связи «${target.name}»: SSH`)
-      await load()
-      await refresh()
+      await reloadNodes()
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         notifyError('SSH transport выключен в разделе модулей панели')
@@ -591,14 +601,11 @@ export default function NodesPage() {
         await deleteNode(target.id)
         closeConfirm()
         success('Узел удалён')
-        await load()
-        await refresh()
       } else if (action === 'rotate-key') {
         await rotateNodeApiKey(target.id)
         closeConfirm()
         success(`API-ключ узла «${target.name}» обновлён`)
-        await load()
-        await refresh()
+        await reloadNodes()
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
@@ -615,8 +622,7 @@ export default function NodesPage() {
             ? `Способ связи «${target.name}»: HTTPS + mTLS (сертификаты proxy_agent вручную)`
             : `Способ связи «${target.name}»: HTTPS + mTLS`,
         )
-        await load()
-        await refresh()
+        await reloadNodes()
         setHealthLoading(target.id)
         try {
           const health = await checkNodeHealth(target.id)
@@ -632,7 +638,7 @@ export default function NodesPage() {
                 : `Узел «${target.name}»: ${label}`,
             )
           }
-          await load()
+          await reloadNodes()
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки здоровья')
         } finally {
@@ -656,8 +662,7 @@ export default function NodesPage() {
             'Агент по-прежнему может работать с mTLS. Для полного отключения настройте узел вручную.',
           )
         }
-        await load()
-        await refresh()
+        await reloadNodes()
       } else if (action === 'restart-agent') {
         const result = await restartNodeAgent(target.id)
         closeConfirm()
@@ -665,8 +670,7 @@ export default function NodesPage() {
         if (result.restarting) {
           warning('Node agent перезапускается — подождите и выполните проверку здоровья')
         }
-        await load()
-        await refresh()
+        await reloadNodes()
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка операции')
@@ -689,7 +693,7 @@ export default function NodesPage() {
           errDetail ? `Узел «${node.name}»: ${errDetail}` : `Узел «${node.name}»: ${label}`,
         )
       }
-      await load()
+      await reloadNodes()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки')
     } finally {
@@ -702,7 +706,6 @@ export default function NodesPage() {
     try {
       await activate(node.id)
       success(`Активный узел: ${node.name}`)
-      await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка активации')
     } finally {
@@ -733,7 +736,7 @@ export default function NodesPage() {
           onComplete: async (task) => {
             success(task.message || 'Rolling update завершён')
             setSelectedNodeIds([])
-            await load()
+            await reloadNodes()
             setRollingUpdating(false)
           },
           onError: (_task, message) => {
@@ -783,7 +786,7 @@ export default function NodesPage() {
         }
       }
 
-      await load()
+      await reloadNodes()
 
       if (offline === 0) {
         success(`Проверка здоровья: ${online} узл(ов) в сети`)
@@ -821,11 +824,7 @@ export default function NodesPage() {
       }
     }
     if (action === 'enable-mtls') {
-      const mtlsCandidates = selected.filter((node) => {
-        if (node.is_local || isProxyNode(node)) return false
-        const transport = nodeTransportId(node)
-        return transport === 'http'
-      })
+      const mtlsCandidates = mtlsSwitchCandidates(selected)
       if (mtlsCandidates.length === 0) {
         notifyError('Нет удалённых VPN-узлов на HTTP среди выбранных (SSH → сначала HTTP)')
         return
@@ -868,8 +867,6 @@ export default function NodesPage() {
         if (deletedIds.length > 0) {
           setSelectedNodeIds((prev) => prev.filter((id) => !deletedIds.includes(id)))
         }
-        await load()
-        await refresh()
         const deletedCount = remoteSelected.length - failed.length
         if (failed.length === 0) {
           success(`Удалено узлов: ${remoteSelected.length}`)
@@ -884,11 +881,7 @@ export default function NodesPage() {
           notifyError(`Удалено ${deletedCount} из ${remoteSelected.length}. ${failed[0]}`)
         }
       } else if (action === 'enable-mtls') {
-        const mtlsCandidates = selected.filter((node) => {
-          if (node.is_local || isProxyNode(node)) return false
-          const transport = nodeTransportId(node)
-          return transport === 'http'
-        })
+        const mtlsCandidates = mtlsSwitchCandidates(selected)
         let enabled = 0
         const failed: string[] = []
         for (const node of mtlsCandidates) {
@@ -912,8 +905,7 @@ export default function NodesPage() {
           }
         }
         closeBulkConfirm()
-        await load()
-        await refresh()
+        await reloadNodes()
         if (failed.length === 0) {
           success(`mTLS включён на ${enabled} узл(ах)`)
         } else if (enabled === 0) {
@@ -953,7 +945,7 @@ export default function NodesPage() {
         docsHref={DOCS.nodes}
         actions={
           <>
-            <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            <Button variant="outline" onClick={() => void refreshAll()} disabled={loading || refreshing}>
               <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
               Обновить
             </Button>
@@ -1033,6 +1025,7 @@ export default function NodesPage() {
       <InlineProgressBar
         active={
           loading ||
+          refreshing ||
           healthLoading !== null ||
           confirmLoading ||
           submitting ||
@@ -1180,7 +1173,7 @@ export default function NodesPage() {
                         ? () => void navigate(`/users?bulkAddNode=${node.id}`)
                         : undefined
                     }
-                    onProxyUpdated={() => void load()}
+                    onProxyUpdated={() => void reloadNodes()}
                   />
                 ))}
                 desktop={
@@ -1355,6 +1348,11 @@ export default function NodesPage() {
                                     }
                                     onEdit={() => openEdit(node)}
                                     onDelete={() => handleDelete(node)}
+                                    onAssignToUsers={
+                                      canAssignToUsers(node)
+                                        ? () => void navigate(`/users?bulkAddNode=${node.id}`)
+                                        : undefined
+                                    }
                                     compact
                                   />
                                 </TableCell>
@@ -1366,7 +1364,7 @@ export default function NodesPage() {
                                       node={node}
                                       nodes={nodes}
                                       syncGroups={syncGroups}
-                                      onUpdated={() => void load()}
+                                      onUpdated={() => void reloadNodes()}
                                     />
                                   </TableCell>
                                 </TableRow>
@@ -1965,14 +1963,7 @@ export default function NodesPage() {
           bulkConfirmAction === 'delete'
             ? `Удалить ${getSelectedNodes(nodes, selectedNodeIds).filter((n) => !n.is_local).length} узл(ов)?`
             : bulkConfirmAction === 'enable-mtls'
-              ? `Включить mTLS на ${
-                  getSelectedNodes(nodes, selectedNodeIds).filter(
-                    (n) =>
-                      !n.is_local &&
-                      !isProxyNode(n) &&
-                      nodeTransportId(n) !== 'mtls',
-                  ).length
-                } узл(ах)?`
+              ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(nodes, selectedNodeIds)).length} узл(ах)?`
               : ''
         }
         description={
@@ -2067,8 +2058,7 @@ export default function NodesPage() {
           if (!open) setUpdateNodeTarget(null)
         }}
         onComplete={async () => {
-          await load()
-          await refresh()
+          await reloadNodes()
         }}
       />
     </div>
