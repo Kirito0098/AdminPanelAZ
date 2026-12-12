@@ -13,7 +13,7 @@ Installer helpers, nginx publishing, systemd installation, update/deploy, emerge
 - Bash (not POSIX sh): `[[ ]]`, arrays, `set -euo pipefail` for executables; **sourced libraries deliberately omit it**. Root idiom: `ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"`.
 - Per-module function namespaces (`nginx_`, `fu_`, `ui_`, `menu_`, `bhc_`, `ap_`, `dd_`) — new functions must join their module's namespace.
 - All comments/user strings are Russian; log prefixes `[nginx-setup]`, `[firewall]`, errors `ОШИБКА:`/`ВНИМАНИЕ:`.
-- Every knob is env-overridable so tests can redirect writes: `ENV_FILE`, `SYSTEMD_UNIT_DIR`, `ADMINPANELAZ_UNIT_ROOT`, `BHC_ENV_FILE`, `ADMINPANELAZ_MENU_LINK`, `UP_FORMAT`.
+- Every knob is env-overridable so tests can redirect writes: `ENV_FILE`, `SYSTEMD_UNIT_DIR`, `ADMINPANELAZ_UNIT_ROOT`, `BHC_ENV_FILE`, `BHC_ACCESS_PATH` (health-probe prefix before .env has ACCESS_PATH), `ADMINPANELAZ_MENU_LINK`, `UP_FORMAT`.
 - `.env` writes go through `env-file.sh` (`env_file_get/set`): last assignment wins, refuses newlines; secrets live only in `600` env files, never in systemd units or argv.
 - Nginx file edits go through the transaction API: `nginx_install_txn_remember[_contents]` → `nginx -t` → `commit`/`rollback`/`abort`. Never leave a broken site enabled.
 - `update-preview.sh` runs in a subshell (global `UP_*` arrays); its `UP_FORMAT=tsv` output is a backend contract consumed by `app/services/server_config.py`.

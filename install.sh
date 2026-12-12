@@ -893,6 +893,8 @@ init_backend_health_check() {
   BHC_BACKEND_PORT="${BACKEND_PORT:-}"
   BHC_WIZ_BACKEND_PORT="${WIZ_BACKEND_PORT:-}"
   BHC_BACKEND_LOG="${ADMINPANELAZ_STATE_DIR:-${WIZ_STATE_DIR:-/var/lib/adminpanelaz}}/logs/backend.log"
+  # Подпуть API: .env с ACCESS_PATH пишется на шаге nginx, до этого берём WIZ_ACCESS_PATH.
+  BHC_ACCESS_PATH="${WIZ_ACCESS_PATH:-}"
   # shellcheck source=scripts/backend-health-check.sh
   source "$ROOT_DIR/scripts/backend-health-check.sh"
 }
@@ -1219,7 +1221,8 @@ apply_wiz_env_settings() {
     if [[ -n "$WIZ_ADMIN_PASSWORD" ]]; then
       env_set DEFAULT_ADMIN_PASSWORD "$WIZ_ADMIN_PASSWORD"
     fi
-    env_set DEFAULT_ADMIN_MUST_CHANGE_PASSWORD "$WIZ_ADMIN_MUST_CHANGE_PASSWORD"
+    # Мастер не подключён при --non-interactive: дефолт тот же, что WIZ_ADMIN_MUST_CHANGE_PASSWORD в install-wizard.sh.
+    env_set DEFAULT_ADMIN_MUST_CHANGE_PASSWORD "${WIZ_ADMIN_MUST_CHANGE_PASSWORD:-true}"
   fi
   if _wiz_should_apply WIZ_BACKEND_HOST; then
     env_set BACKEND_HOST "$WIZ_BACKEND_HOST"
