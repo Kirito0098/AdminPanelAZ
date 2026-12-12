@@ -1,0 +1,35 @@
+# TELEGRAM MINI APP (src/tg-mini)
+
+Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `main.tsx`). HashRouter (`App.tsx`), entry-script moved before `</body>` (`tg-mini-move-script-to-body` — load-bearing for `window.__PANEL_ACCESS_PATH__`, read at module-eval time). Output: ES chunks into `backend/app/static/tg_mini`, no manifest/cssCodeSplit/modulePreload.
+
+## WHERE TO LOOK
+| Task | Location |
+|------|----------|
+| HTTP calls | `api.ts` — ~37 request functions + `getTgToken/clearTgToken/refreshTgSessionFromInitData`; routes through shared `@/api/http` (`apiFetchAtBase`, `setApiTransport`); 13 importers |
+| Auth/feature flags | `context/TgAuthContext.tsx` — `useTgAuth` (14 files): `{status, error, settings, features, featuresReady, isAdmin, retryAuth, refreshSettings, refreshFeatures}` |
+| Route guards | `AdminGate.tsx` (admin-only routes), `FeatureGate.tsx` |
+| Pages | `pages/` — `Configs` (entry, static) dispatches `AdminConfigs` vs `UserConfigs` by role; `AccessRequests`, `Clients`, `Messages`, `Settings`, `UnlockCodes` lazy via `lazyWithRetry` |
+| Shared mini UI | `components/` — `MiniPageHeader` (8 importers; contract: `onRefresh`, `refreshing`, `title`, `subtitle`), `MiniListToolbar`, `MiniBottomNav`, `ConfigManagePanel` 540, `CreateConfigDialog` 514, `PortalLinkCard` |
+| Pure helpers | `lib/` — `telegramInitData`, `telegramWebAppInit`, `startParam`, `profileFiles`, `vpnVisibility`, `shareDownloadLink`, `platformMeta` |
+| Styles | `styles/tg-mini.css` (one global file, 152 selectors, `hsl(var(--token))` on app theme vars, safe-area vars `--tg-mini-safe-*`, `.is-*` state classes) |
+
+## CONVENTIONS
+- Data fetching inside pages: `load(options?: { silent?: boolean })` wrapped in `useCallback`, local `useState`, `Promise.all`, `finally` — no react-query/SWR.
+- Errors: `err instanceof ApiError ? err.message : '<Russian fallback>'`; NO toast system — inline feedback (`text-destructive`, `tg-mini-feedback`, `tg-mini-inline-alert`).
+- Role split happens in-page (`Configs`, `Messages` branch on `useTgAuth().isAdmin`); admin routes additionally wrapped in `AdminGate`.
+- Protocol/feature gates are mandatory before rendering protocol UI: `featureEnabledProtocols(features)`, `isVpnTypeVisibleInPolicy(type, settings.visible_vpn_profiles, isAdmin)`, `protocolFiltersForPolicy`, `selectablePlanNodes(nodes)`; check `featuresReady` first.
+- Telegram WebApp APIs called directly: haptics `notificationOccurred('success')` after save/copy/create.
+- Tests: `AdminGate.test.tsx`, `api.test.ts` (scope: `npx vitest run src/tg-mini`); page screens have none.
+
+## ANTI-PATTERNS
+- NEVER persist the Mini App JWT: `api.ts` keeps it in a module variable and deletes legacy `localStorage['tg_token']`.
+- Do not auto-refresh on 401 inside `authenticate()` — the shared `tgFetch` retry already calls `/auth`; a second call duplicates "TG ID не привязан" notifications.
+- Entry bundle policy: only the shell, navigation and configs screen belong to the entry bundle — `AdminConfigs` is statically imported by `Configs` (accepted), do not add more; lazy chunks are served only after sign-in (`backend/app/routers/tg_mini/static.py`).
+- t.me links MUST go through `Telegram.WebApp.openTelegramLink` / `openExternalLink()` — a plain `<a target="_blank">` does not work in the Telegram WebView.
+- `Messages.tsx`: NEVER put `onActivity` in the feed effect deps (hold it in a ref — a "feed → list → feed" reload loop otherwise); do not poll the thread list while a dialog is open (`enabled: selected == null`); feed compared by tail id (`sameFeed`).
+- `Configs.tsx`: a protocol hidden by policy must not appear in counters/badges — filter `group.nodes` through `isVpnTypeVisibleInPolicy` before counting.
+- `MiniBottomNav`: the effect depending on `pathname` is intentional (counters refresh after approving a request, Fider #46) — do not "fix" it.
+- Form resets read `defaultProtocolsRef.current` so a background feature refresh does not wipe user selections (`AccessRequests`, `Clients`).
+
+## HOTSPOTS
+`pages/TrafficPage.tsx` 1539 (note: panel page, mounted with `embedded`; "all protocols" requested so awg2-enabled UI renders `amneziawg2_bytes`), `pages/UsersPage.tsx` 1214 (~20 dialogs), `ConfigManagePanel.tsx` 540, `CreateConfigDialog.tsx` 514, `api.ts` 344, `tg-mini.css` 1279 (dead page sections at ~1073–1122 and a duplicate `.tg-mini-empty-inline` block are known cleanup debt; 18 `!important` for bottom-sheet layout).
