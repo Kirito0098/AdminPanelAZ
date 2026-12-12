@@ -84,8 +84,8 @@ def write_provider_cidr_csv(
             writer.writerow([
                 provider_key,
                 item["cidr"],
-                region if region else "",
-                country_codes,
+                region if region else None,
+                country_codes or None,
                 refreshed_iso,
             ])
 
@@ -119,7 +119,12 @@ def import_provider_cidr_csv(
     progress_callback: ProgressCallback = None,
     keep_csv: bool | None = None,
 ) -> int:
-    """Replace provider CIDR rows via native SQLite bulk import from CSV."""
+    """Replace provider CIDR rows via native SQLite bulk import from CSV.
+
+    The replacement (DELETE + inserts) is one transaction: a crash mid-import
+    leaves the previous pool intact. ``CIDR_DB_CSV_IMPORT_CHUNK_ROWS`` only
+    controls progress-reporting granularity.
+    """
     settings = get_settings()
     batch_size = max(1, int(settings.cidr_db_csv_import_batch))
     chunk_rows = max(0, int(settings.cidr_db_csv_import_chunk_rows))
@@ -138,8 +143,8 @@ def import_provider_cidr_csv(
 
     label = provider_key
     imported = 0
-    rows_since_commit = 0
-    use_chunk_commits = chunk_rows > 0 and (total_rows or 0) > chunk_rows
+    rows_since_emit = 0
+    progress_stride = chunk_rows if chunk_rows > 0 else batch_size
 
     conn = _sqlite_connect(db_path)
     try:
@@ -152,22 +157,27 @@ def import_provider_cidr_csv(
             for row in reader:
                 if len(row) < 5:
                     continue
-                batch.append(tuple(row[:5]))
+                provider_value, cidr_value, region_value, countries_value, refreshed_value = row[:5]
+                # csv.writer writes an empty field for None; the DB must keep NULL,
+                # because the compile path reads a non-NULL value as "has geo".
+                batch.append((
+                    provider_value,
+                    cidr_value,
+                    region_value or None,
+                    countries_value or None,
+                    refreshed_value,
+                ))
                 if len(batch) < batch_size:
                     continue
                 conn.executemany(INSERT_SQL, batch)
                 imported += len(batch)
-                rows_since_commit += len(batch)
+                rows_since_emit += len(batch)
                 batch = []
 
-                if total_rows:
+                if total_rows and rows_since_emit >= progress_stride:
+                    rows_since_emit = 0
                     rel_pct = 40 + int((imported / total_rows) * 58)
                     _emit(rel_pct, f"{label}: импорт в БД ({imported}/{total_rows})…")
-
-                if use_chunk_commits and rows_since_commit >= chunk_rows:
-                    _commit_with_retry(conn)
-                    conn.execute("BEGIN IMMEDIATE")
-                    rows_since_commit = 0
 
             if batch:
                 conn.executemany(INSERT_SQL, batch)

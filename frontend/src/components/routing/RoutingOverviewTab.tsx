@@ -6,6 +6,7 @@ import StatusPanel from '@/components/noc/StatusPanel'
 import type { RoutingWorkflowState } from '@/components/routing/routingWorkflow'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { Badge } from '@/components/ui/badge'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import type { AntifilterStatus, RouteBudgetInfo, RoutingOverview } from '@/types'
 import { formatDt } from './utils'
 
@@ -15,6 +16,8 @@ interface RoutingOverviewTabProps {
   workflow: RoutingWorkflowState
   /** Меняется после сборки/развёртывания (например, finished_at из cidrDb) — по нему перезапрашивается бюджет. */
   budgetVersion?: string | number
+  /** Активный узел: бюджет читается с него, ответы прежнего узла отбрасываются. */
+  nodeId: number | null
 }
 
 export default function RoutingOverviewTab({
@@ -22,15 +25,22 @@ export default function RoutingOverviewTab({
   antifilter,
   workflow,
   budgetVersion,
+  nodeId,
 }: RoutingOverviewTabProps) {
   const stats = data.route_stats
   const [routeBudget, setRouteBudget] = useState<RouteBudgetInfo | null>(null)
+  const requests = useLatestRequest(nodeId)
 
   useEffect(() => {
+    const isCurrent = requests.begin()
     void getRouteBudget()
-      .then(setRouteBudget)
-      .catch(() => setRouteBudget(null))
-  }, [budgetVersion])
+      .then((budget) => {
+        if (isCurrent()) setRouteBudget(budget)
+      })
+      .catch(() => {
+        if (isCurrent()) setRouteBudget(null)
+      })
+  }, [budgetVersion, nodeId, requests])
 
   const budgetFromArtifacts = routeBudget?.source === 'artifacts'
   const budgetFromNode = routeBudget?.source === 'node'

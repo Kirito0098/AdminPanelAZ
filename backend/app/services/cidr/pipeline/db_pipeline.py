@@ -19,13 +19,79 @@ from app.services.cidr.pipeline.geo import (
 )
 from app.services.cidr.pipeline.parsers import _normalize_cidrs, _render_file_content
 from app.services.cidr.pipeline.route_limits import (
-    _allocate_route_budget,
     _apply_total_route_limit,
+    _apply_total_route_limit_counts,
 )
 from app.services.cidr.pipeline.file_pipeline import (
     _emit_progress,
     _make_runtime_backup,
 )
+
+ANTIFILTER_EMPTY_MESSAGE = (
+    "Фильтр по антифильтру запрошен, но БД антифильтра пуста. Сначала обновите антифильтр."
+)
+
+
+def _effective_route_limit(total_cidr_limit):
+    """Explicit limit wins; otherwise the env-driven default for both build and preview."""
+    if total_cidr_limit and int(total_cidr_limit) > 0:
+        return int(total_cidr_limit)
+    return _get_openvpn_route_total_cidr_limit()
+
+
+def _resolve_antifilter_index(filter_by_antifilter):
+    """Load the antifilter overlap index once; shared by build and preview."""
+    if not filter_by_antifilter:
+        return None
+    return _load_antifilter_index()
+
+
+def _select_scoped_cidrs(
+    rows,
+    *,
+    normalized_scopes,
+    is_all_scope,
+    strict_geo_filter,
+    include_non_geo_fallback,
+):
+    """Rows that belong to the requested region/country scope.
+
+    An empty ``region_scope``/``country_codes`` means "no geo data", never
+    "geo scope ''": old ingest wrote ``''`` for absent geo and region-scoped
+    builds then dropped every such row.
+    """
+    if is_all_scope:
+        return [row.cidr for row in rows]
+
+    cidrs = []
+    for row in rows:
+        region_scope = row.region_scope or None
+        country_codes = row.country_codes or None
+        if region_scope:
+            if not _matches_region_scope(region_scope, normalized_scopes):
+                continue
+            if strict_geo_filter and not _matches_strict_scope_value(region_scope, normalized_scopes):
+                continue
+            cidrs.append(row.cidr)
+        elif country_codes:
+            countries = country_codes.split(",")
+            if not any(_matches_country_scope(c, normalized_scopes) for c in countries):
+                continue
+            if strict_geo_filter and not _is_strict_geo_country_set(set(countries)):
+                continue
+            cidrs.append(row.cidr)
+        elif include_non_geo_fallback:
+            cidrs.append(row.cidr)
+    return cidrs
+
+
+def _apply_antifilter(cidrs, af_index):
+    """Drop CIDRs overlapping the antifilter index; returns ``(cidrs, meta)``."""
+    if af_index is None:
+        return cidrs, None
+    before = len(cidrs)
+    filtered = [c for c in cidrs if _cidr_overlaps_index(c, *af_index)]
+    return filtered, {"before": before, "after": len(filtered)}
 
 
 def _collapse_cidrs(cidrs):
@@ -118,12 +184,12 @@ def _update_cidr_files_from_db_impl(
     af_index = None
     if filter_by_antifilter:
         _emit_progress(progress_callback, 4, "Загрузка антифильтра из БД…")
-        af_index = _load_antifilter_index()
+        af_index = _resolve_antifilter_index(filter_by_antifilter)
         if af_index is None:
             _emit_progress(progress_callback, 100, "Ошибка: антифильтр не загружен в БД")
             return {
                 "success": False,
-                "message": "Фильтр по антифильтру запрошен, но БД антифильтра пуста. Сначала обновите антифильтр.",
+                "message": ANTIFILTER_EMPTY_MESSAGE,
                 "updated": [],
                 "failed": [],
                 "skipped": [],
@@ -197,30 +263,13 @@ def _update_cidr_files_from_db_impl(
         rows = all_rows_by_provider.get(file_name) or []
         file_quality["raw_db_count"] = len(rows)
 
-        if is_all_scope:
-            cidrs = [row.cidr for row in rows]
-        else:
-            cidrs = []
-            for row in rows:
-                has_region = row.region_scope is not None
-                has_countries = row.country_codes is not None
-
-                if has_region:
-                    if not _matches_region_scope(row.region_scope, normalized_scopes):
-                        continue
-                    if strict_geo_filter and not _matches_strict_scope_value(row.region_scope, normalized_scopes):
-                        continue
-                    cidrs.append(row.cidr)
-                elif has_countries:
-                    countries = row.country_codes.split(",")
-                    if not any(_matches_country_scope(c, normalized_scopes) for c in countries):
-                        continue
-                    if strict_geo_filter and not _is_strict_geo_country_set(set(countries)):
-                        continue
-                    cidrs.append(row.cidr)
-                else:
-                    if include_non_geo_fallback:
-                        cidrs.append(row.cidr)
+        cidrs = _select_scoped_cidrs(
+            rows,
+            normalized_scopes=normalized_scopes,
+            is_all_scope=is_all_scope,
+            strict_geo_filter=strict_geo_filter,
+            include_non_geo_fallback=include_non_geo_fallback,
+        )
 
         # Extra safety: enforce IPv4-only output even if legacy DB rows contain IPv6.
         cidrs = _normalize_cidrs(cidrs)
@@ -249,20 +298,15 @@ def _update_cidr_files_from_db_impl(
             file_quality["after_ru_exclusion_count"] = len(cidrs)
 
         antifilter_meta = None
-        if af_index is not None:
-            before = len(cidrs)
-            cidrs = [c for c in cidrs if _cidr_overlaps_index(c, *af_index)]
-            antifilter_meta = {"before": before, "after": len(cidrs)}
-            if not cidrs:
-                skipped.append({"file": file_name, "reason": "empty_after_antifilter"})
-                file_quality["after_antifilter_count"] = 0
-                file_quality["status"] = "skipped"
-                file_quality["skip_reason"] = "empty_after_antifilter"
-                quality_by_file[file_name] = file_quality
-                continue
-            file_quality["after_antifilter_count"] = len(cidrs)
-        else:
-            file_quality["after_antifilter_count"] = len(cidrs)
+        cidrs, antifilter_meta = _apply_antifilter(cidrs, af_index)
+        if af_index is not None and not cidrs:
+            skipped.append({"file": file_name, "reason": "empty_after_antifilter"})
+            file_quality["after_antifilter_count"] = 0
+            file_quality["status"] = "skipped"
+            file_quality["skip_reason"] = "empty_after_antifilter"
+            quality_by_file[file_name] = file_quality
+            continue
+        file_quality["after_antifilter_count"] = len(cidrs)
 
         planned_updates.append({
             "file": file_name,
@@ -277,7 +321,7 @@ def _update_cidr_files_from_db_impl(
         progress_done = 10 + int((index / max(total_files, 1)) * 82)
         _emit_progress(progress_callback, progress_done, f"Файл {file_name}: {len(cidrs)} CIDR из БД")
 
-    effective_limit = int(total_cidr_limit) if total_cidr_limit and int(total_cidr_limit) > 0 else _get_openvpn_route_total_cidr_limit()
+    effective_limit = _effective_route_limit(total_cidr_limit)
     _collapse_planned_cidrs(planned_updates)
     planned_updates, global_route_optimization_meta = _apply_total_route_limit(
         planned_updates,
@@ -307,9 +351,16 @@ def _update_cidr_files_from_db_impl(
             continue
 
         out_path = os.path.join(constants.LIST_DIR, file_name)
-        content = _render_file_content(file_name, cidrs, source_name)
-        with open(out_path, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        try:
+            content = _render_file_content(file_name, cidrs, source_name)
+            with open(out_path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        except OSError as exc:
+            failed.append({"file": file_name, "error": str(exc)})
+            file_quality = quality_by_file[file_name]
+            file_quality["status"] = "failed"
+            file_quality["skip_reason"] = None
+            continue
 
         updated_item = {"file": file_name, "cidr_count": len(cidrs), "source": source_name}
         if item.get("country_exclusion"):
@@ -454,85 +505,19 @@ def _estimate_cidr_matches_from_db_impl(
 
     _report_progress(3, "Подготовка оценки CIDR из БД...")
 
-    def _apply_total_route_limit_counts(counts_by_file):
-        route_limit = int(total_cidr_limit) if total_cidr_limit and int(total_cidr_limit) > 0 else _get_openvpn_route_total_cidr_limit()
-        counts = {name: int(value or 0) for name, value in counts_by_file.items()}
-
-        budgets, budget_meta = _allocate_route_budget(
-            counts,
-            route_limit,
-            dpi_priority_files=dpi_priority_files,
-            dpi_mandatory_files=dpi_mandatory_files,
-            dpi_priority_min_budget=dpi_priority_min_budget,
-        )
-        if budget_meta is None:
-            return counts, None
-
-        limit = int(budget_meta["limit"])
-        original_total = int(budget_meta["original_total"])
-        if budget_meta["strategy"] == "none":
-            # Keep the meta even when nothing was cut: UI needs the budget itself.
-            return counts, {
-                "strategy": "none",
-                "limit": limit,
-                "original_total_cidr_count": original_total,
-                "compressed_total_cidr_count": original_total,
-                "warning": None,
-            }
-
-        priority_files = set(budget_meta["priority_files"])
-        mandatory_files = set(budget_meta["mandatory_files"])
-        priority_min_budget = int(budget_meta["priority_min_budget"])
-
-        compressed_counts_by_file = {}
-        per_file = []
-        for file_name, original_count in counts.items():
-            target_budget = int(budgets.get(file_name, original_count))
-            compressed_count = min(original_count, max(0, target_budget))
-            compressed_counts_by_file[file_name] = compressed_count
-            per_file.append(
-                {
-                    "file": file_name,
-                    "original_cidr_count": original_count,
-                    "compressed_cidr_count": compressed_count,
-                    "target_budget": target_budget,
-                    "dpi_priority": bool(file_name in priority_files),
-                    "dpi_mandatory": bool(file_name in mandatory_files),
-                }
-            )
-
-        compressed_total = sum(compressed_counts_by_file.values())
-        dropped_mandatory_files = list(budget_meta["dropped_mandatory_files"])
-
-        meta = {
-            "strategy": "global_total_route_limit",
-            "limit": limit,
-            "original_total_cidr_count": original_total,
-            "compressed_total_cidr_count": compressed_total,
-            "files": per_file,
-        }
-        if mandatory_files:
-            meta["dpi_mandatory"] = {
-                "enabled": True,
-                "mandatory_files": sorted(mandatory_files),
-                "dropped_mandatory_files": dropped_mandatory_files,
-            }
-            if dropped_mandatory_files:
-                meta["warning"] = budget_meta["warning"]
-        if priority_files and priority_min_budget > 0:
-            meta["dpi_priority"] = {
-                "enabled": True,
-                "priority_files": sorted(priority_files),
-                "priority_min_budget": priority_min_budget,
-            }
-        return compressed_counts_by_file, meta
-
     normalized_scopes = _normalize_region_scopes(region_scopes)
     is_all_scope = "all" in normalized_scopes
 
-    af_index = None
-    if filter_by_antifilter:
-        af_index = _load_antifilter_index()
+    af_index = _resolve_antifilter_index(filter_by_antifilter)
+    if filter_by_antifilter and af_index is None:
+        _report_progress(100, "Ошибка: антифильтр не загружен в БД")
+        return {
+            "success": False,
+            "message": ANTIFILTER_EMPTY_MESSAGE,
+            "estimated": [],
+            "failed": [],
+            "skipped": [],
+        }
 
     requested = selected_files or list(IP_FILES.keys())
     normalized = [name for name in requested if name in IP_FILES]
@@ -598,7 +583,13 @@ def _estimate_cidr_matches_from_db_impl(
             source_by_file[file_name] = f"db:{meta.source_used or 'unknown'}"
 
         _report_progress(80, "Оптимизация и применение лимита маршрутов...")
-        final_counts_by_file, global_route_optimization_meta = _apply_total_route_limit_counts(pre_limit_counts_by_file)
+        final_counts_by_file, global_route_optimization_meta = _apply_total_route_limit_counts(
+            pre_limit_counts_by_file,
+            _effective_route_limit(total_cidr_limit),
+            dpi_priority_files=dpi_priority_files,
+            dpi_mandatory_files=dpi_mandatory_files,
+            dpi_priority_min_budget=dpi_priority_min_budget,
+        )
 
         estimated = []
         for file_name in normalized:
@@ -708,29 +699,13 @@ def _estimate_cidr_matches_from_db_impl(
         rows = all_rows_by_provider.get(file_name) or []
         file_quality["raw_db_count"] = len(rows)
 
-        if is_all_scope:
-            cidrs = [row.cidr for row in rows]
-        else:
-            cidrs = []
-            for row in rows:
-                has_region = row.region_scope is not None
-                has_countries = row.country_codes is not None
-                if has_region:
-                    if not _matches_region_scope(row.region_scope, normalized_scopes):
-                        continue
-                    if strict_geo_filter and not _matches_strict_scope_value(row.region_scope, normalized_scopes):
-                        continue
-                    cidrs.append(row.cidr)
-                elif has_countries:
-                    countries = row.country_codes.split(",")
-                    if not any(_matches_country_scope(c, normalized_scopes) for c in countries):
-                        continue
-                    if strict_geo_filter and not _is_strict_geo_country_set(set(countries)):
-                        continue
-                    cidrs.append(row.cidr)
-                else:
-                    if include_non_geo_fallback:
-                        cidrs.append(row.cidr)
+        cidrs = _select_scoped_cidrs(
+            rows,
+            normalized_scopes=normalized_scopes,
+            is_all_scope=is_all_scope,
+            strict_geo_filter=strict_geo_filter,
+            include_non_geo_fallback=include_non_geo_fallback,
+        )
 
         cidrs = _normalize_cidrs(cidrs)
         file_quality["after_scope_count"] = len(cidrs)
@@ -755,7 +730,7 @@ def _estimate_cidr_matches_from_db_impl(
             file_quality["after_ru_exclusion_count"] = len(cidrs)
 
         if af_index is not None:
-            cidrs = [c for c in cidrs if _cidr_overlaps_index(c, *af_index)]
+            cidrs, _antifilter_meta = _apply_antifilter(cidrs, af_index)
             if not cidrs:
                 skipped.append({"file": file_name, "reason": "empty_after_antifilter"})
                 file_quality["after_antifilter_count"] = 0
@@ -775,7 +750,7 @@ def _estimate_cidr_matches_from_db_impl(
         file_quality["status"] = "planned"
         quality_by_file[file_name] = file_quality
 
-    effective_limit = int(total_cidr_limit) if total_cidr_limit and int(total_cidr_limit) > 0 else _get_openvpn_route_total_cidr_limit()
+    effective_limit = _effective_route_limit(total_cidr_limit)
     _collapse_planned_cidrs(planned_estimated)
     pre_limit_counts_by_file = {
         item["file"]: len(item.get("cidrs") or [])

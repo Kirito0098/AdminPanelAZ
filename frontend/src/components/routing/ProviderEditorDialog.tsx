@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useNotifications } from '@/context/NotificationContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { createLatestRequest } from '@/lib/latestRequest'
 
 const READONLY_HINT = 'HA replica: файл провайдера можно изменить только на primary.'
 
@@ -33,23 +34,37 @@ export default function ProviderEditorDialog({
   const [cidrCount, setCidrCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Файл, чьё содержимое сейчас в редакторе: сохранять можно только его.
+  const [loadedFilename, setLoadedFilename] = useState<string | null>(null)
+  const [latestLoad] = useState(() => createLatestRequest<string | null>(null))
 
   useEffect(() => {
     if (!open || !filename) return
+    // Новый запрос — старое содержимое чужого файла недопустимо даже на долю секунды.
+    setContent('')
+    setCidrCount(null)
+    setLoadedFilename(null)
+    latestLoad.reset(filename)
+    const isCurrent = latestLoad.begin()
     setLoading(true)
     getRoutingProviderContent(filename)
       .then((data) => {
+        if (!isCurrent()) return
         setContent(data.content)
         setCidrCount(data.cidr_count)
+        setLoadedFilename(filename)
       })
-      .catch((err) =>
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера'),
-      )
-      .finally(() => setLoading(false))
-  }, [open, filename, notifyError])
+      .catch((err) => {
+        if (!isCurrent()) return
+        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера')
+      })
+      .finally(() => {
+        if (isCurrent()) setLoading(false)
+      })
+  }, [open, filename, notifyError, latestLoad])
 
   const handleSave = async () => {
-    if (!filename) return
+    if (!filename || loadedFilename !== filename) return
     setSaving(true)
     try {
       const result = await saveRoutingProviderContent(filename, content)
@@ -83,7 +98,7 @@ export default function ProviderEditorDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
             Отмена
           </Button>
-          <Button onClick={() => void handleSave()} disabled={readonly || loading || saving || !filename} title={readonly ? READONLY_HINT : undefined}>
+          <Button onClick={() => void handleSave()} disabled={readonly || loading || saving || !filename || loadedFilename !== filename} title={readonly ? READONLY_HINT : undefined}>
             <Save size={14} className="mr-1" />
             {saving ? 'Сохранение...' : 'Сохранить'}
           </Button>

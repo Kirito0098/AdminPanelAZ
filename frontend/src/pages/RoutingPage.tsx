@@ -252,6 +252,7 @@ function RoutingPageContent() {
             antifilter={antifilter}
             workflow={workflow}
             budgetVersion={budgetVersion}
+            nodeId={activeNode?.id ?? null}
           />
         </TabsContent>
 

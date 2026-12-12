@@ -10,15 +10,20 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, status
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
-from app.database import get_db
+from app.database import Base, get_db
+from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
 from app.routers import routing
 from app.services.background_tasks import background_task_service as real_task_service
 from app.services.node_sync import provider_sync
@@ -162,6 +167,79 @@ def test_provider_toggle_requires_primary(monkeypatch):
     )
 
     assert resp.status_code == 403
+
+
+# --- provider list staging failure ------------------------------------------
+
+
+def _provider_cluster(db):
+    primary = Node(
+        name="primary", host="127.0.0.1", port=9100, api_key_hash="",
+        api_key_encrypted="", status=NodeStatus.online, is_local=True, node_metadata="{}",
+    )
+    replica = Node(
+        name="replica", host="127.0.0.2", port=9100, api_key_hash="",
+        api_key_encrypted="", status=NodeStatus.online, is_local=False, node_metadata="{}",
+    )
+    db.add_all([primary, replica])
+    db.commit()
+    db.refresh(primary)
+    db.refresh(replica)
+    group = NodeSyncGroup(
+        name="g", shared_domain="vpn.example", primary_node_id=primary.id,
+        replica_node_ids=json.dumps([replica.id]), sync_mode="auto",
+        sync_status=SyncStatus.synced,
+    )
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+@pytest.fixture
+def provider_db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+def test_provider_deploy_read_failure_is_not_success(provider_db, monkeypatch, tmp_path):
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
+    }
+    adapter.get_provider_content.side_effect = RuntimeError("агент занят")
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is False
+    assert result["filenames"] == []
+    provider_db.refresh(group)
+    assert group.sync_status != SyncStatus.synced
+    assert group.last_sync_error
+    assert "google-ips.txt" in group.last_sync_error
+
+
+def test_provider_deploy_without_sources_stays_success(provider_db, monkeypatch, tmp_path):
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": False}]
+    }
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is True
+    provider_db.refresh(group)
+    assert group.sync_status == SyncStatus.synced
+    adapter.get_provider_content.assert_not_called()
 
 
 # --- routing apply node pinning --------------------------------------------

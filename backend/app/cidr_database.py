@@ -63,13 +63,42 @@ def ensure_cidr_data_dirs() -> None:
     resolve_backend_path(cfg.cidr_db_staging_dir).mkdir(parents=True, exist_ok=True)
 
 
+def _normalize_empty_provider_geo(engine) -> None:
+    """Backfill legacy ``''`` geo fields to NULL in ``provider_cidr``.
+
+    Older staging imports stored an empty string for absent geo data, and the
+    compile path reads a non-NULL value as "has geo", so region-scoped builds
+    dropped every such provider. Idempotent: the UPDATEs match nothing once the
+    database is normalized.
+    """
+    inspector = inspect(engine)
+    if "provider_cidr" not in inspector.get_table_names():
+        return
+
+    with engine.begin() as conn:
+        regions = conn.execute(
+            text("UPDATE provider_cidr SET region_scope = NULL WHERE region_scope = ''")
+        ).rowcount
+        countries = conn.execute(
+            text("UPDATE provider_cidr SET country_codes = NULL WHERE country_codes = ''")
+        ).rowcount
+
+    if regions or countries:
+        logger.info(
+            "CIDR DB migration: normalized empty geo fields (%d region, %d country rows)",
+            regions,
+            countries,
+        )
+
+
 def run_cidr_db_migrations() -> None:
-    """Create cidr.db schema and one-time copy provider_cidr from adminpanel.db."""
+    """Create cidr.db schema, normalize legacy geo fields and migrate provider_cidr."""
     from app.cidr_models import ProviderCidr  # noqa: F401
     from app.database import engine as main_engine
 
     ensure_cidr_data_dirs()
     CidrBase.metadata.create_all(bind=cidr_engine)
+    _normalize_empty_provider_geo(cidr_engine)
 
     main_inspector = inspect(main_engine)
     if "provider_cidr" not in main_inspector.get_table_names():

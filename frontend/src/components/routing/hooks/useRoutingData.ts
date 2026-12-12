@@ -52,6 +52,8 @@ export function useRoutingData({
   const [latestNodeRequest] = useState(() => createLatestRequest<number | null>(null))
   const inFlightRef = useRef<{ scope: number | null; full: boolean; promise: Promise<void> } | null>(null)
   const refreshDueRef = useRef(false)
+  // Node the currently displayed data belongs to; undefined until the first effect run.
+  const lastNodeRef = useRef<number | null | undefined>(undefined)
 
   const loadPipelineMeta = useCallback(
     async (opts: LoadPipelineMetaOptions = {}) => {
@@ -128,8 +130,10 @@ export function useRoutingData({
             setNextRefreshAt(Date.now() + REFRESH_INTERVAL * 1000)
             setLoading(false)
             setRefreshing(false)
-            if (initial) doneGlobal()
           }
+          // The startGlobal() debt is owed even when the node changed mid-load:
+          // leaving it to an "actual" request keeps the global bar stuck forever.
+          if (initial) doneGlobal()
         }
       }
       tracked = run()
@@ -164,12 +168,20 @@ export function useRoutingData({
   useEffect(() => {
     // The shown node changed (or the node list was reloaded): answers of requests started
     // before it no longer describe the page, so drop them and start a request for the new node.
+    const previous = lastNodeRef.current
+    lastNodeRef.current = nodeId
     latestNodeRequest.reset(nodeId)
     inFlightRef.current = null
+    if (previous !== undefined && previous !== nodeId) {
+      // Данные прежнего узла не должны показываться под именем нового — только скелетон.
+      setData(null)
+      setCidrDb(null)
+      setAntifilter(null)
+    }
     if (nodeLoading) return
     void load({ initial: true })
     // Reload only when active node changes, not when load callback identity changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- remount on node switch only
   }, [nodeLoading, nodeId, latestNodeRequest])
 
   // Enabling auto-refresh arms the first deadline; later loads re-arm it themselves.

@@ -311,6 +311,74 @@ def test_preview_reports_stale_files_in_summary(list_dir, config_dir, monkeypatc
     assert preview["summary"]
 
 
+@pytest.mark.parametrize("impl_name", ["_update_cidr_files_from_db_impl", "_estimate_cidr_matches_from_db_impl"])
+def test_build_and_preview_fail_when_antifilter_db_is_empty(monkeypatch, impl_name):
+    """Preview must not silently skip the antifilter filter that the build enforces."""
+    from app.services.cidr.pipeline import db_pipeline
+
+    monkeypatch.setattr(db_pipeline, "_load_antifilter_index", lambda: None)
+    impl = getattr(db_pipeline, impl_name)
+
+    result = impl(db=object(), cidr_db=object(), selected_files=[CLOUDFLARE], filter_by_antifilter=True)
+
+    assert result["success"] is False
+    assert "антифильтр" in result["message"]
+
+
+class _FailingAdapter:
+    """A node that answers for nothing: both per-file and overview reads raise."""
+
+    def get_provider_content(self, filename: str) -> dict:
+        raise RuntimeError("node agent unavailable")
+
+    def get_routing_overview(self) -> dict:
+        raise RuntimeError("node agent unavailable")
+
+
+class _PartiallyFailingAdapter(_FakeAdapter):
+    def __init__(self, content: str, failing_file: str) -> None:
+        super().__init__(content)
+        self._failing_file = failing_file
+
+    def get_provider_content(self, filename: str) -> dict:
+        if filename == self._failing_file:
+            raise RuntimeError("node agent unavailable")
+        return super().get_provider_content(filename)
+
+
+def test_preview_marks_node_with_failed_reads(list_dir, monkeypatch):
+    _write(list_dir / CLOUDFLARE, "1.1.1.0/24")
+    node = SimpleNamespace(id=4, name="remote", is_local=False, node_metadata="")
+    monkeypatch.setattr(deploy_preview, "get_adapter_for_node", lambda _node: _FailingAdapter())
+    monkeypatch.setattr(deploy_preview, "resolve_deploy_targets", lambda *_args, **_kwargs: ([node], []))
+
+    preview = deploy_preview.compute_deploy_preview(object(), selected_files=[CLOUDFLARE])
+
+    assert preview["per_node"][0]["status"] == "error"
+    assert preview["nodes_errored"] == 1
+    assert preview["success"] is False
+    assert "ошибк" in preview["message"]
+    assert preview["per_node"][0]["files"][0]["error"].startswith("node agent unavailable")
+
+
+def test_preview_reports_partial_read_failures(list_dir, monkeypatch):
+    second = "akamai-ips.txt"
+    _write(list_dir / CLOUDFLARE, "1.1.1.0/24")
+    _write(list_dir / second, "2.2.2.0/24")
+    node = SimpleNamespace(id=5, name="remote", is_local=False, node_metadata="")
+    adapter = _PartiallyFailingAdapter("1.1.1.0/24\n", failing_file=second)
+    monkeypatch.setattr(deploy_preview, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(deploy_preview, "resolve_deploy_targets", lambda *_args, **_kwargs: ([node], []))
+
+    preview = deploy_preview.compute_deploy_preview(object(), selected_files=[CLOUDFLARE, second])
+
+    assert preview["per_node"][0]["status"] == "ok"
+    assert preview["per_node"][0]["files_errored"] == 1
+    assert preview["success"] is False
+    assert "не прочитан" in preview["message"]
+    assert preview["has_changes"] is False
+
+
 def test_preview_survives_missing_directories(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy, "LIST_DIR", str(tmp_path / "no-list"))
     monkeypatch.setattr(deploy_preview, "ANTIZAPRET_PATH", str(tmp_path / "no-az"))

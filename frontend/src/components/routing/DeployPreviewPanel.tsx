@@ -30,14 +30,19 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
   }
   if (!preview) return null
 
-  const nodes = preview.per_node?.filter((n) => n.status === 'ok') ?? []
+  const nodes = preview.per_node?.filter((n) => n.status === 'ok' || n.status === 'error') ?? []
   const staleFiles = preview.stale_files ?? []
 
   return (
     <div className="mb-4 space-y-3 rounded-md border p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium">Предпросмотр развёртывания</span>
-        {preview.has_changes ? (
+        {preview.success === false ? (
+          <Badge variant="destructive" className="gap-1">
+            <AlertTriangle size={12} />
+            Предпросмотр неполный
+          </Badge>
+        ) : preview.has_changes ? (
           <Badge variant="secondary" className="gap-1">
             <AlertTriangle size={12} />
             Есть изменения
@@ -66,6 +71,11 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
         <div key={node.node_id} className="rounded-md border overflow-hidden">
           <div className="bg-muted/40 px-3 py-2 text-sm font-medium">
             {node.node_name ?? `Узел #${node.node_id}`}
+            {node.status === 'error' && (
+              <Badge variant="destructive" className="ml-2 text-[10px]">
+                Ошибка
+              </Badge>
+            )}
             <span className="ml-2 text-xs font-normal text-muted-foreground">
               контроллер: {node.total_controller_routes ?? 0} маршр. · узел: {node.total_node_routes ?? 0} маршр.
               {(node.total_added ?? 0) > 0 || (node.total_removed ?? 0) > 0 ? (
@@ -85,6 +95,9 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
               </span>
             )}
           </div>
+          {node.status === 'error' && node.error && (
+            <p className="px-3 py-2 text-xs text-destructive">{node.error}</p>
+          )}
           <Table>
             <TableHeader>
               <TableRow>
@@ -101,7 +114,14 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
                 const includeMeta = includeStatus ? INCLUDE_STATUS_META[includeStatus] : null
                 return (
                   <TableRow key={`${node.node_id}-${file.file}`}>
-                    <TableCell className="font-mono text-xs">{file.file}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {file.file}
+                      {file.status === 'error' && (
+                        <span className="ml-2 font-sans text-[11px] text-destructive">
+                          {file.error ?? 'не прочитан'}
+                        </span>
+                      )}
+                    </TableCell>
                     <TableCell className="text-xs">
                       {file.include_file ? (
                         <span className="flex flex-wrap items-center gap-1.5">

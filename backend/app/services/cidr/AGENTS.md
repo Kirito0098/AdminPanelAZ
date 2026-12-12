@@ -18,10 +18,13 @@ CIDR routing pipeline: provider list CRUD (`cidr/` root) + compile/deploy/apply 
 - Env limits read directly from `backend/.env` (`CIDR_DB_*_WORKERS`, `OPENVPN_ROUTE_TOTAL_CIDR_LIMIT`), bypassing pydantic Settings.
 - Concurrency is in-process (`threading` locks), valid for single uvicorn worker only.
 - Result dicts with Russian user-facing text; `HTTPException` only for API/validation (404/409/400).
+- `provider_meta.refresh_status`: `ok`/`partial`/`error`/`running`/`never`. `running` is written before a pool replacement; compile and antifilter readers accept only `ok`/`partial`, everything else is treated as unusable. `partial` also covers a failed direct source while another source of the same provider returned data.
+- `provider_cidr.region_scope`/`country_codes`: NULL means "no geo data", `''` is legacy and normalized by the startup backfill in `run_cidr_db_migrations`. Geo selection, antifilter filtering and the counts budget live once (`_select_scoped_cidrs`, `_apply_antifilter`, `_apply_total_route_limit_counts`) and are shared by build and preview.
 - Lazy imports inside functions to break cycles.
 
 ## ANTI-PATTERNS (THIS PROJECT)
-- Never overwrite a last-good artifact with an empty file; preserve the previous provider pool on total failure or ≥50% drop.
+- Never overwrite a last-good artifact with an empty file; preserve the previous provider pool on total failure or ≥50% drop, and never delete a pool before its replacement data was parsed and validated (antifilter refresh, provider CSV import are single-transaction replacements).
+- Never delete a provider pool or antifilter pool outside the replacement transaction: a crash must leave the previous rows intact, not half of the new ones.
 - Never widen an explicit deploy selection to all artifacts; only `ALLOWED_ARTIFACT_FILES` deployable.
 - `_allocate_route_budget` is the single source of truth for build AND preview; deterministic ordering.
 - HA replication errors are warnings, never deploy failures.
