@@ -56,6 +56,18 @@ def _load_file_contents(
     return contents
 
 
+def _error_text(exc: Exception) -> str:
+    """Agent text without the link-error envelope, so the cause reaches the group status."""
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        if message:
+            return str(message)
+    if detail is not None:
+        return str(detail)
+    return str(exc)
+
+
 def run_edit_files_transfer(
     db: Session,
     *,
@@ -139,8 +151,8 @@ def run_edit_files_transfer(
                     "node_name": node.name,
                     "status": "failed",
                     "transferred_files": [],
-                    "failed": [{"file": "*", "error": str(exc)}],
-                    "error": str(exc),
+                    "failed": [{"file": "*", "error": _error_text(exc)}],
+                    "error": _error_text(exc),
                 }
             )
             nodes_failed += 1
@@ -162,7 +174,7 @@ def run_edit_files_transfer(
                 else:
                     failed.append({"file": fname, "error": str(exc.detail)})
             except Exception as exc:
-                failed.append({"file": fname, "error": str(exc)})
+                failed.append({"file": fname, "error": _error_text(exc)})
 
         if failed:
             per_node.append(
@@ -194,8 +206,8 @@ def run_edit_files_transfer(
                         "node_name": node.name,
                         "status": "failed",
                         "transferred_files": transferred,
-                        "failed": [{"file": "*", "error": str(exc)}],
-                        "error": f"Файлы записаны, но doall.sh ошибка: {exc}",
+                        "failed": [{"file": "*", "error": _error_text(exc)}],
+                        "error": f"Файлы записаны, но doall.sh ошибка: {_error_text(exc)}",
                     }
                 )
                 nodes_failed += 1

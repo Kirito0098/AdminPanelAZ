@@ -24,6 +24,7 @@ from app.services.atomic_file import atomic_write_text
 from app.services.antizapret_backup import resolve_backup_archive
 from app.services.antizapret_settings import build_schema, filter_known_keys, read_antizapret_settings, update_antizapret_settings
 from app.services.cidr.service import CidrRoutingService
+from app.services.file_editor import KRESD_CUSTOM_UNITS
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
 from app.services.node_agent_provision import provision_mtls
 from app.services.node_agent_env import resolve_node_agent_env_file
@@ -251,6 +252,16 @@ class ProfileFilesClientRequest(BaseModel):
 
 class ProfileFilesBatchRequest(BaseModel):
     clients: list[ProfileFilesClientRequest] = Field(default_factory=list)
+
+
+class OpenVpnCertStatusRequest(BaseModel):
+    # None = every OpenVPN client on this node; an empty list means «no clients».
+    clients: list[str] | None = None
+
+
+class PatchRemoteHostsRequest(BaseModel):
+    hosts: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
 
 
 class ProfileUploadRequest(BaseModel):
@@ -636,7 +647,14 @@ def read_config(filename: str, _: None = Depends(verify_api_key)):
 
 @app.put("/configs/files/{filename}")
 def write_config(filename: str, payload: ConfigContent, _: None = Depends(verify_api_key)):
-    service.write_config_file(filename, payload.content)
+    try:
+        service.write_config_file(filename, payload.content)
+    except HTTPException as exc:
+        # A file this agent supports that still failed to apply is not an unknown name: 400 stays
+        # for names an older allowlist rejects, 409 carries the kresd rollback text to the panel.
+        if exc.status_code == status.HTTP_400_BAD_REQUEST and filename in KRESD_CUSTOM_UNITS:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc.detail)) from exc
+        raise
     return {"message": f"Файл {filename} сохранён"}
 
 
@@ -812,6 +830,14 @@ def profile_upload(payload: ProfileUploadRequest, _: None = Depends(verify_api_k
     return {"message": "Профиль сохранён"}
 
 
+@app.post("/profiles/openvpn/patch-remote-hosts")
+def patch_openvpn_remote_hosts(payload: PatchRemoteHostsRequest, _: None = Depends(verify_api_key)):
+    """Rewrite remote lines here: one request instead of read+write per profile over the link."""
+    from app.services.profile_delivery import patch_remote_hosts_in_files
+
+    return patch_remote_hosts_in_files(service, payload.hosts, payload.paths)
+
+
 @app.get("/profiles/wireguard/export")
 def export_wireguard_profiles(_: None = Depends(verify_api_key)):
     data = service.export_wireguard_client_profiles_archive()
@@ -841,6 +867,19 @@ def read_easyrsa_index(_: None = Depends(verify_api_key)):
 def openvpn_cert_expiry(_: None = Depends(verify_api_key)):
     """Batch CN → notAfter map from EasyRSA index.txt (one round-trip for the panel)."""
     return {"expires_by_cn": service.get_openvpn_cert_expiry_map()}
+
+
+@app.post("/openvpn/certs/status")
+def openvpn_cert_status(payload: OpenVpnCertStatusRequest | None = None, _: None = Depends(verify_api_key)):
+    """Serial and notAfter of every profile, extracted on this node.
+
+    The panel validates the certificate of each .ovpn without downloading it: one request
+    per node instead of one per client plus one per profile file.
+    """
+    from app.services.openvpn_pki import collect_profile_cert_statuses, profile_cert_status_payload
+
+    clients = payload.clients if payload is not None else None
+    return {"profiles": profile_cert_status_payload(collect_profile_cert_statuses(service, clients))}
 
 
 @app.get("/profiles/openvpn/export")

@@ -340,6 +340,16 @@ class NodeAdapter(ABC):
         """CN → aware UTC notAfter for still-valid OpenVPN client certificates on this node."""
         raise NotImplementedError
 
+    def get_profile_cert_statuses(self, client_names: list[str] | None = None) -> list[dict[str, object]] | None:
+        """Serial and notAfter of every profile in one request; ``None`` when unsupported."""
+        return None
+
+    def patch_openvpn_profile_remote_hosts(
+        self, hosts: list[str], paths: list[str]
+    ) -> dict[str, object] | None:
+        """Rewrite ``remote`` lines inside .ovpn files on the node; ``None`` when unsupported."""
+        return None
+
     @abstractmethod
     def read_profile_file(self, path: str) -> str: ...
 
@@ -959,6 +969,16 @@ class LocalNodeAdapter(NodeAdapter):
         from app.services.openvpn_cert import expiry_map_from_iso_dict
 
         return expiry_map_from_iso_dict(self._service.get_openvpn_cert_expiry_map())
+
+    def get_profile_cert_statuses(self, client_names: list[str] | None = None) -> list[dict[str, object]]:
+        from app.services.openvpn_pki import collect_profile_cert_statuses, profile_cert_status_payload
+
+        return profile_cert_status_payload(collect_profile_cert_statuses(self, client_names))
+
+    def patch_openvpn_profile_remote_hosts(self, hosts: list[str], paths: list[str]) -> dict[str, object]:
+        from app.services.profile_delivery import patch_remote_hosts_in_files
+
+        return patch_remote_hosts_in_files(self, hosts, paths)
 
     def export_openvpn_client_profiles_archive(self) -> bytes:
         return self._service.export_openvpn_client_profiles_archive()
@@ -1693,6 +1713,32 @@ class RemoteNodeAdapter(NodeAdapter):
         index_txt = self.read_easyrsa_index()
         return cert_expiry_map_by_cn(parse_easyrsa_index(index_txt))
 
+    def get_profile_cert_statuses(self, client_names: list[str] | None = None) -> list[dict[str, object]] | None:
+        """One request per node; ``None`` for agents predating ``/openvpn/certs/status``."""
+        payload = {"clients": list(client_names) if client_names is not None else None}
+        try:
+            data = self._request("POST", "/openvpn/certs/status", json=payload, timeout=120.0)
+        except HTTPException as exc:
+            if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED):
+                return None
+            raise
+        return list(data.get("profiles") or [])
+
+    def patch_openvpn_profile_remote_hosts(
+        self, hosts: list[str], paths: list[str]
+    ) -> dict[str, object] | None:
+        """Read/patch/write on the node; ``None`` for agents predating the patch route."""
+        payload = {"hosts": list(hosts), "paths": list(paths)}
+        try:
+            data = self._request(
+                "POST", "/profiles/openvpn/patch-remote-hosts", json=payload, timeout=180.0
+            )
+        except HTTPException as exc:
+            if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED):
+                return None
+            raise
+        return dict(data or {})
+
     def export_openvpn_client_profiles_archive(self) -> bytes:
         return self._request_bytes("GET", "/profiles/openvpn/export", timeout=120.0)
 
@@ -1706,6 +1752,13 @@ class RemoteNodeAdapter(NodeAdapter):
 
     @contextmanager
     def _config_file_request(self, filename: str) -> Iterator[None]:
+        """Only «this agent does not know the file» is an unsupported-file answer.
+
+        Older agents reject names their allowlist predates with 400, so 400 stays gated by
+        ``AGENT_GATED_FILES``. A file the agent supports that failed to apply (kresd did not
+        come back up) is answered 409 by the agent and propagates as a real error — it used to
+        be classified here as «обновите node agent» and silently skipped.
+        """
         try:
             yield
         except HTTPException as exc:

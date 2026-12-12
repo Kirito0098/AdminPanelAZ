@@ -93,6 +93,32 @@ def _primary_adapter(db: Session, group: NodeSyncGroup):
     return get_adapter_for_node(primary_node)
 
 
+def _classify_replica_failure(node: Node, exc: Exception, result: ReplicateResult) -> bool:
+    """Record a replica failure: ``ReplicaRuntimeError`` is drift, everything else is an error.
+
+    Returns True when the replica is merely in drift (files copied, runtime not applied),
+    so the caller keeps updating shadow rows; False when the replica must be skipped.
+    """
+    entry = {"node_id": node.id, "node_name": node.name, "error": _error_detail(exc)}
+    if isinstance(exc, ReplicaRuntimeError):
+        logger.warning(
+            "HA auto-sync %s: runtime not applied on replica %s: %s",
+            result.operation.value,
+            node.name,
+            exc,
+        )
+        result.drifts.append(entry)
+        return True
+    logger.warning(
+        "HA auto-sync %s failed on replica %s: %s",
+        result.operation.value,
+        node.name,
+        exc,
+    )
+    result.errors.append(entry)
+    return False
+
+
 def upsert_shadow_config(
     db: Session,
     group: NodeSyncGroup,
@@ -143,22 +169,11 @@ def _handle_client_create(db: Session, group: NodeSyncGroup, payload: dict[str, 
                 db=db,
                 replica_node=replica_node,
                 client_name=primary_config.client_name,
-            )
-        except ReplicaRuntimeError as exc:
-            logger.warning("HA auto-sync create: runtime not applied on replica %s: %s", replica_node.name, exc)
-            result.drifts.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": _error_detail(exc)}
+                openvpn_multihome=replica_node.openvpn_multihome,
             )
         except Exception as exc:
-            logger.warning(
-                "HA auto-sync create failed on replica %s: %s",
-                replica_node.name,
-                exc,
-            )
-            result.errors.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": _error_detail(exc)}
-            )
-            continue
+            if not _classify_replica_failure(replica_node, exc, result):
+                continue
 
         existing = (
             db.query(VpnConfig)
@@ -208,22 +223,11 @@ def _handle_client_delete(db: Session, group: NodeSyncGroup, payload: dict[str, 
                 shadow.vpn_type,
                 db=db,
                 replica_node=replica_node,
-            )
-        except ReplicaRuntimeError as exc:
-            logger.warning("HA auto-sync delete: runtime not applied on replica %s: %s", replica_node.name, exc)
-            result.drifts.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": _error_detail(exc)}
+                openvpn_multihome=replica_node.openvpn_multihome,
             )
         except Exception as exc:
-            logger.warning(
-                "HA auto-sync delete failed on replica %s: %s",
-                replica_node.name,
-                exc,
-            )
-            result.errors.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": _error_detail(exc)}
-            )
-            continue
+            if not _classify_replica_failure(replica_node, exc, result):
+                continue
         result.successes.append({"node_id": replica_node.id, "config_id": shadow.id})
         if shadow.vpn_type == VpnType.openvpn:
             forget_deleted_openvpn_client(
@@ -258,21 +262,15 @@ def _handle_client_renew_cert(db: Session, group: NodeSyncGroup, payload: dict[s
                 openvpn_multihome=replica_node.openvpn_multihome,
                 db=db,
                 replica_node=replica_node,
+                # Перевыпуск одного клиента не должен копировать все профили узла.
+                client_name=primary_config.client_name,
             )
             if shadow is not None:
                 shadow.cert_expire_days = cert_expire_days
                 shadow.cert_expires_at = primary_config.cert_expires_at
                 db.flush()
         except Exception as exc:
-            logger.warning(
-                "HA auto-sync cert renew%s failed on replica %s: %s",
-                " fallback" if shadow is None else "",
-                replica_node.name,
-                exc,
-            )
-            result.errors.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": _error_detail(exc)}
-            )
+            _classify_replica_failure(replica_node, exc, result)
             continue
         if shadow is None:
             result.successes.append({"node_id": replica_node.id, "node_name": replica_node.name, "fallback": True})

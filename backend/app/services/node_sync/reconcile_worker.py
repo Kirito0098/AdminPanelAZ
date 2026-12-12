@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import NodeSyncGroup, SyncStatus
 from app.services.node_sync.antizapret_sync import heal_antizapret_drift
+from app.services.node_sync.client_sync import ha_group_lock
 from app.services.node_sync.config_sync import heal_config_drift
 from app.services.node_sync.group_status import group_is_pending, recover_stuck_pending_groups
 from app.services.node_sync.groups import (
@@ -31,6 +33,9 @@ settings = get_settings()
 _PKI_FP_PREFIX = "easyrsa3/"
 _CLIENT_DRIFT_KINDS = frozenset({"openvpn_clients", "wireguard_clients"})
 _CRYPTO_DRIFT_KINDS = frozenset({"openvpn_restart_pending", "wireguard_peers", "awg2_clients"})
+# heal_crypto_drift берёт per-group flock сам. Повторный захват из того же
+# процесса (другой open file description) заблокировался бы навсегда.
+_HEALS_TAKING_GROUP_LOCK = frozenset({"crypto_sync"})
 
 
 def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool]:
@@ -92,41 +97,149 @@ def _persist_verify_result(group: NodeSyncGroup, verify_result: dict[str, Any]) 
     group.last_verify_result = json.dumps(verify_result, ensure_ascii=False)
 
 
+@dataclass(frozen=True)
+class _HealOutcome:
+    """What one incremental heal cycle did: whether heals ran, real errors and runtime drift."""
+
+    attempted: bool = False
+    errors: list[str] = field(default_factory=list)
+    drifts: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
 def _attempt_incremental_heal(
     db,
     group: NodeSyncGroup,
     verify_result: dict[str, Any],
-) -> tuple[bool, list[str]]:
+) -> _HealOutcome:
     """Run incremental heal paths for detected drift. Never invokes Push full."""
     actions, unhealable_only = classify_heal_actions(verify_result)
-    if unhealable_only:
-        return False, ["incremental heal cannot fix offline nodes"]
-    if not actions:
-        return False, ["no incremental heal actions for detected drift"]
+    if unhealable_only or not actions:
+        # Офлайн-узел или нечего лечить инкрементально: хилы не запускались, и это
+        # не неудачная попытка автолечения.
+        return _HealOutcome()
 
     errors: list[str] = []
-    if "crypto_sync" in actions:
-        result = heal_crypto_drift(db, group)
-        if not result.get("success"):
-            for entry in result.get("errors") or []:
-                errors.append(str(entry.get("error") or entry))
-    if "config" in actions:
-        result = heal_config_drift(db, group)
-        if not result.get("success"):
-            for entry in result.get("errors") or []:
-                errors.append(str(entry.get("error") or entry))
-    if "antizapret" in actions:
-        result = heal_antizapret_drift(db, group)
-        if not result.get("success"):
-            for entry in result.get("errors") or []:
-                errors.append(str(entry.get("error") or entry))
-    if "policy" in actions:
-        result = heal_policy_drift(db, group)
-        if not result.get("success"):
-            for entry in result.get("errors") or []:
-                errors.append(str(entry.get("error") or entry))
+    drifts: list[str] = []
+    heal_calls = (
+        ("crypto_sync", heal_crypto_drift),
+        ("config", heal_config_drift),
+        ("antizapret", heal_antizapret_drift),
+        ("policy", heal_policy_drift),
+    )
+    for action, heal in heal_calls:
+        if action not in actions:
+            continue
+        if action in _HEALS_TAKING_GROUP_LOCK:
+            result = heal(db, group)
+        else:
+            # Тот же per-group flock, что у синхронизации клиента и AWG2: хил не
+            # должен перемешиваться с операцией, меняющей те же реплики.
+            with ha_group_lock(group.id):
+                result = heal(db, group)
+        errors.extend(str(entry.get("error") or entry) for entry in result.get("errors") or [])
+        drifts.extend(str(entry.get("error") or entry) for entry in result.get("drifts") or [])
 
-    return not errors, errors
+    return _HealOutcome(attempted=True, errors=errors, drifts=drifts)
+
+
+def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, bool]:
+    """Verify and heal one group; returns (drift item for notification, stop the tick)."""
+    prior_verify: dict[str, Any] | None = None
+    if group.last_verify_result:
+        try:
+            parsed = json.loads(group.last_verify_result)
+            if isinstance(parsed, dict):
+                prior_verify = parsed
+        except (TypeError, ValueError, json.JSONDecodeError):
+            prior_verify = None
+    prior_failures = _read_heal_failure_count(prior_verify)
+
+    # A ready check drops the failure count inside verify_sync_group.
+    result = verify_sync_group(db, group)
+
+    if result.get("ready"):
+        return None, False
+    if group_is_pending(db, group):
+        return None, False
+
+    max_failures = auto_heal_max_failures(settings)
+    auto_heal = settings.node_sync_auto_heal and is_auto_sync_enabled(group)
+    heal_suspended = auto_heal and prior_failures >= max_failures
+    heal = _HealOutcome()
+    if auto_heal and not heal_suspended:
+        if background_pause_requested():
+            return None, True
+        heal = _attempt_incremental_heal(db, group, result)
+        if heal.attempted and heal.ok:
+            result = verify_sync_group(db, group)
+            if result.get("ready"):
+                logger.info(
+                    "Node sync auto-heal succeeded: group=%s domain=%s",
+                    group.name,
+                    group.shared_domain,
+                )
+                return None, False
+
+    # Дрейф (файлы скопированы, runtime не применён) — не неудачная попытка
+    # автолечения: счётчик растёт только на реальные ошибки и на непонятное
+    # расхождение, которое «успешный» хил не убрал.
+    heal_incremented = heal.attempted and (bool(heal.errors) or not heal.drifts)
+    heal_failures = prior_failures + 1 if heal_incremented else prior_failures
+    result = _merge_heal_failure_count(result, heal_failures)
+    _persist_verify_result(group, result)
+
+    # Suspended cycles stay silent: the attempt that reached the limit already notified.
+    just_suspended = heal_incremented and heal_failures >= max_failures
+    notify = not auto_heal or just_suspended
+    if group_is_pending(db, group):
+        db.commit()
+        return None, False
+    drift_only = heal.attempted and not heal.errors and bool(heal.drifts)
+    group.sync_status = SyncStatus.drift if drift_only else SyncStatus.failed
+    summary = str(result.get("summary") or "parity mismatch")
+    if just_suspended:
+        detail = "; ".join(heal.errors) if heal.errors else summary
+        group.last_sync_error = f"{auto_heal_suspended_text(heal_failures)}. Последняя ошибка: {detail}"
+    elif drift_only:
+        group.last_sync_error = "; ".join(heal.drifts)
+    elif heal.attempted:
+        detail = "; ".join(heal.errors) if heal.errors else summary
+        group.last_sync_error = f"auto-heal attempt {heal_failures}/{max_failures}: {detail}"
+    elif heal_suspended:
+        if not str(group.last_sync_error or "").startswith(AUTO_HEAL_SUSPENDED_PREFIX):
+            group.last_sync_error = f"{auto_heal_suspended_text(heal_failures)}. Проверка: {summary}"
+    else:
+        group.last_sync_error = summary
+    db.commit()
+
+    drift_item = {
+        "group_id": group.id,
+        "name": group.name,
+        "shared_domain": group.shared_domain,
+        "summary": result.get("summary"),
+        "auto_heal_failures": heal_failures,
+        "notify": notify,
+    }
+    if heal_suspended or just_suspended:
+        drift_item["auto_heal_suspended"] = True
+    if just_suspended:
+        drift_item["hint"] = (
+            f"Автолечение приостановлено после {heal_failures} неудачных попыток подряд: "
+            "запустите «Синхронизировать» (Push full) вручную или устраните расхождение на primary"
+        )
+    logger.warning(
+        "Node sync drift: group=%s domain=%s summary=%s heal_failures=%s notify=%s",
+        group.name,
+        group.shared_domain,
+        result.get("summary"),
+        heal_failures,
+        notify,
+    )
+    return drift_item, False
 
 
 def reconcile_sync_groups_once() -> dict:
@@ -140,97 +253,21 @@ def reconcile_sync_groups_once() -> dict:
             if background_pause_requested():
                 logger.info("Node sync reconcile stopped: backup restore in progress")
                 break
+            group_id = group.id
             if group.sync_status == SyncStatus.pending:
                 continue
-            prior_verify: dict[str, Any] | None = None
-            if group.last_verify_result:
-                try:
-                    parsed = json.loads(group.last_verify_result)
-                    if isinstance(parsed, dict):
-                        prior_verify = parsed
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    prior_verify = None
-            prior_failures = _read_heal_failure_count(prior_verify)
-
-            # A ready check drops the failure count inside verify_sync_group.
-            result = verify_sync_group(db, group)
             checked += 1
-
-            if result.get("ready"):
+            try:
+                drift_item, stop_tick = _reconcile_group(db, group)
+            except Exception as exc:  # noqa: BLE001 - one group must not stop the tick
+                logger.warning("Node sync reconcile: group %s failed: %s", group_id, exc)
+                db.rollback()
                 continue
-            if group_is_pending(db, group):
-                continue
-
-            max_failures = auto_heal_max_failures(settings)
-            auto_heal = settings.node_sync_auto_heal and is_auto_sync_enabled(group)
-            heal_suspended = auto_heal and prior_failures >= max_failures
-            heal_attempted = False
-            heal_errors: list[str] = []
-            if auto_heal and not heal_suspended:
-                if background_pause_requested():
-                    logger.info("Node sync auto-heal skipped: backup restore in progress")
-                    break
-                heal_attempted = True
-                heal_ok, heal_errors = _attempt_incremental_heal(db, group, result)
-                if heal_ok:
-                    result = verify_sync_group(db, group)
-                    if result.get("ready"):
-                        logger.info(
-                            "Node sync auto-heal succeeded: group=%s domain=%s",
-                            group.name,
-                            group.shared_domain,
-                        )
-                        continue
-
-            heal_failures = prior_failures + 1 if heal_attempted else prior_failures
-            result = _merge_heal_failure_count(result, heal_failures)
-            _persist_verify_result(group, result)
-
-            # Suspended cycles stay silent: the attempt that reached the limit already notified.
-            just_suspended = heal_attempted and heal_failures >= max_failures
-            notify = not auto_heal or just_suspended
-            if group_is_pending(db, group):
-                db.commit()
-                continue
-            group.sync_status = SyncStatus.failed
-            summary = str(result.get("summary") or "parity mismatch")
-            if just_suspended:
-                detail = "; ".join(heal_errors) if heal_errors else summary
-                group.last_sync_error = f"{auto_heal_suspended_text(heal_failures)}. Последняя ошибка: {detail}"
-            elif heal_attempted:
-                detail = "; ".join(heal_errors) if heal_errors else summary
-                group.last_sync_error = f"auto-heal attempt {heal_failures}/{max_failures}: {detail}"
-            elif heal_suspended:
-                if not str(group.last_sync_error or "").startswith(AUTO_HEAL_SUSPENDED_PREFIX):
-                    group.last_sync_error = f"{auto_heal_suspended_text(heal_failures)}. Проверка: {summary}"
-            else:
-                group.last_sync_error = summary
-            db.commit()
-
-            drift_item = {
-                "group_id": group.id,
-                "name": group.name,
-                "shared_domain": group.shared_domain,
-                "summary": result.get("summary"),
-                "auto_heal_failures": heal_failures,
-                "notify": notify,
-            }
-            if heal_suspended or just_suspended:
-                drift_item["auto_heal_suspended"] = True
-            if just_suspended:
-                drift_item["hint"] = (
-                    f"Автолечение приостановлено после {heal_failures} неудачных попыток подряд: "
-                    "запустите «Синхронизировать» (Push full) вручную или устраните расхождение на primary"
-                )
-            drift_groups.append(drift_item)
-            logger.warning(
-                "Node sync drift: group=%s domain=%s summary=%s heal_failures=%s notify=%s",
-                group.name,
-                group.shared_domain,
-                result.get("summary"),
-                heal_failures,
-                notify,
-            )
+            if drift_item is not None:
+                drift_groups.append(drift_item)
+            if stop_tick:
+                logger.info("Node sync reconcile stopped: backup restore in progress")
+                break
         return {"node_sync_reconcile": "ok", "checked": checked, "drift": drift_groups}
     except Exception as exc:
         logger.warning("Node sync reconcile failed: %s", exc)

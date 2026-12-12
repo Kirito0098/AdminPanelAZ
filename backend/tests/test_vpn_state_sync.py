@@ -1,6 +1,12 @@
+import fcntl
 import io
+import json
 import tarfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -9,9 +15,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import AmneziaWg2AccessPolicy, Node, NodeStatus, VpnType, WgAccessPolicy
+from app.models import AmneziaWg2AccessPolicy, Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnType, WgAccessPolicy
 from app.services.antizapret import AntiZapretService
-from app.services.node_sync import vpn_state_sync
+from app.services.node_sync import client_sync, reconcile_worker, vpn_state_sync
 from app.services.openvpn_pki import ProfileValidationResult
 from app.services.node_sync.replicate import (
     ReplicateOperation,
@@ -422,6 +428,7 @@ def test_handle_client_create_passes_replica_context_for_awg2_crypto_sync(monkey
     replica_node = MagicMock()
     replica_node.id = 2
     replica_node.name = "replica-1"
+    replica_node.openvpn_multihome = False
     replica_adapter = MagicMock()
 
     db = MagicMock()
@@ -453,6 +460,7 @@ def test_handle_client_create_passes_replica_context_for_awg2_crypto_sync(monkey
         db=db,
         replica_node=replica_node,
         client_name="alice",
+        openvpn_multihome=False,
     )
     assert len(result.successes) == 1
     assert result.successes[0]["node_id"] == 2
@@ -475,6 +483,7 @@ def test_handle_client_delete_syncs_crypto_from_primary(monkeypatch):
     replica_node = MagicMock()
     replica_node.id = 4
     replica_node.name = "replica-3"
+    replica_node.openvpn_multihome = False
     replica_adapter = MagicMock()
 
     db = MagicMock()
@@ -504,6 +513,7 @@ def test_handle_client_delete_syncs_crypto_from_primary(monkeypatch):
         VpnType.wireguard,
         db=db,
         replica_node=replica_node,
+        openvpn_multihome=False,
     )
     replica_adapter.delete_wireguard_client.assert_not_called()
     assert result.successes == [{"node_id": 4, "config_id": 40}]
@@ -563,6 +573,7 @@ def test_handle_client_renew_cert_syncs_openvpn_pki(monkeypatch):
         openvpn_multihome=False,
         db=db,
         replica_node=replica_node,
+        client_name="dave",
     )
     assert result.operation == ReplicateOperation.CLIENT_RENEW_CERT
     assert result.successes == [{"node_id": 5, "config_id": 50}]
@@ -577,3 +588,392 @@ def _sample_profile_archive() -> bytes:
         info.size = len(data)
         archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
+
+
+def _ha_group(db, primary: Node, replicas: list[Node], *, sync_status: SyncStatus = SyncStatus.synced) -> NodeSyncGroup:
+    group = NodeSyncGroup(
+        name="ha",
+        shared_domain="vpn.example.com",
+        primary_node_id=primary.id,
+        replica_node_ids=json.dumps([node.id for node in replicas]),
+        sync_mode="auto",
+        sync_status=sync_status,
+    )
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+def _heal_adapters(monkeypatch, primary, replica_nodes: list[Node], replica_adapter) -> None:
+    primary_adapter, _ = _wg_sync_adapters()
+    primary_adapter.get_awg2_health.return_value = {"installed": False}
+    monkeypatch.setattr(
+        "app.services.node_sync.replicate._primary_adapter", lambda _db, _group: primary_adapter
+    )
+    monkeypatch.setattr(
+        "app.services.node_manager.get_adapter_for_node", lambda _node: replica_adapter
+    )
+    monkeypatch.setattr(
+        "app.services.node_sync.groups.get_replica_nodes", lambda _db, _group: replica_nodes
+    )
+    monkeypatch.setattr(
+        vpn_state_sync,
+        "validate_all_openvpn_profiles",
+        lambda _adapter: ProfileValidationResult(ready=True, issues=()),
+    )
+    monkeypatch.setattr(
+        vpn_state_sync,
+        "restart_all_openvpn_servers",
+        lambda _adapter: {"success": True, "restarted": [], "skipped": [], "failed": []},
+    )
+
+
+def test_heal_crypto_drift_reports_runtime_failure_as_drift(db, tmp_path, monkeypatch):
+    primary = _make_node(db, name="primary")
+    replica = _make_node(db, name="replica")
+    group = _ha_group(db, primary, [replica], sync_status=SyncStatus.drift)
+    _, replica_adapter = _wg_sync_adapters()
+    replica_adapter.apply_wireguard_runtime.return_value = {
+        "success": False,
+        "errors": [{"error": "wg syncconf: device busy"}],
+    }
+    _heal_adapters(monkeypatch, primary, [replica], replica_adapter)
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+
+    result = vpn_state_sync.heal_crypto_drift(db, group)
+
+    assert result["errors"] == []
+    assert result["success"] is True
+    assert [entry["node_id"] for entry in result["drifts"]] == [replica.id]
+    assert "WG/AWG 1.5" in str(result["drifts"][0]["error"])
+    assert "device busy" in str(result["drifts"][0]["error"])
+
+
+def test_heal_crypto_drift_takes_the_group_lock(tmp_path, monkeypatch):
+    db = MagicMock()
+    db.get.return_value = MagicMock()
+    group = SimpleNamespace(id=7, primary_node_id=1)
+    replica = SimpleNamespace(id=2, name="replica", openvpn_multihome=False)
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    monkeypatch.setattr("app.services.node_sync.replicate._primary_adapter", lambda _db, _g: MagicMock())
+    monkeypatch.setattr("app.services.node_manager.get_adapter_for_node", lambda _node: MagicMock())
+    monkeypatch.setattr("app.services.node_sync.groups.get_replica_nodes", lambda _db, _g: [replica])
+
+    order: list[str] = []
+    first_inside = threading.Event()
+    release_first = threading.Event()
+
+    def fake_sync(*_args, **_kwargs):
+        order.append("enter")
+        if len(order) == 1:
+            first_inside.set()
+            release_first.wait(timeout=2)
+        order.append("exit")
+
+    monkeypatch.setattr(vpn_state_sync, "sync_all_vpn_crypto_from_primary", MagicMock(side_effect=fake_sync))
+
+    def heal() -> None:
+        vpn_state_sync.heal_crypto_drift(db, group)
+
+    first = threading.Thread(target=heal)
+    second = threading.Thread(target=heal)
+    first.start()
+    assert first_inside.wait(timeout=2)
+    second.start()
+    time.sleep(0.1)
+    release_first.set()
+    first.join(timeout=3)
+    second.join(timeout=3)
+
+    assert order == ["enter", "exit", "enter", "exit"]
+
+
+def _reconcile_settings() -> SimpleNamespace:
+    return SimpleNamespace(node_sync_auto_heal=True, node_sync_auto_heal_max_failures=3)
+
+
+def _reconcile_once(db, monkeypatch, verify_results) -> dict:
+    monkeypatch.setattr(reconcile_worker, "SessionLocal", lambda: db)
+    monkeypatch.setattr(reconcile_worker, "settings", _reconcile_settings())
+    answers = iter(verify_results)
+    monkeypatch.setattr(reconcile_worker, "verify_sync_group", lambda _db, _group: next(answers))
+    return reconcile_worker.reconcile_sync_groups_once()
+
+
+def test_reconcile_offline_replica_does_not_increment_heal_failures(db, monkeypatch):
+    primary = _make_node(db, name="primary")
+    replica = _make_node(db, name="replica")
+    group = _ha_group(db, primary, [replica])
+    offline = {
+        "ready": False,
+        "shared_domain": "vpn.example.com",
+        "primary_node_id": primary.id,
+        "replicas": [
+            {
+                "node_id": replica.id,
+                "node_name": replica.name,
+                "online": False,
+                "mismatches": [{"kind": "node_status", "detail": "узел offline"}],
+            }
+        ],
+        "summary": "Расхождения между основным узлом и репликой",
+    }
+    heal = MagicMock()
+    monkeypatch.setattr(reconcile_worker, "heal_crypto_drift", heal)
+
+    result = _reconcile_once(db, monkeypatch, [offline])
+
+    heal.assert_not_called()
+    assert result["node_sync_reconcile"] == "ok"
+    stored = json.loads(db.get(NodeSyncGroup, group.id).last_verify_result)
+    assert stored["auto_heal_failures"] == 0
+
+
+def test_reconcile_runtime_drift_keeps_group_drift_without_counter(db, monkeypatch):
+    primary = _make_node(db, name="primary")
+    replica = _make_node(db, name="replica")
+    group = _ha_group(db, primary, [replica])
+    drifted = {
+        "ready": False,
+        "shared_domain": "vpn.example.com",
+        "primary_node_id": primary.id,
+        "replicas": [
+            {
+                "node_id": replica.id,
+                "node_name": replica.name,
+                "online": True,
+                "mismatches": [{"kind": "wireguard_peers", "only_primary": ["vpn: peer"]}],
+            }
+        ],
+        "summary": "Расхождения между основным узлом и репликой",
+    }
+    heal = MagicMock(
+        return_value={
+            "success": True,
+            "applied": [replica.id],
+            "errors": [],
+            "drifts": [
+                {
+                    "node_id": replica.id,
+                    "node_name": replica.name,
+                    "error": "WG/AWG 1.5 на реплике не применён (файлы скопированы)",
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr(reconcile_worker, "heal_crypto_drift", heal)
+
+    _reconcile_once(db, monkeypatch, [drifted, drifted])
+
+    heal.assert_called_once()
+    stored_group = db.get(NodeSyncGroup, group.id)
+    assert stored_group.sync_status == SyncStatus.drift
+    stored = json.loads(stored_group.last_verify_result)
+    assert stored["auto_heal_failures"] == 0
+    assert "WG/AWG 1.5" in stored_group.last_sync_error
+
+
+def test_reconcile_continues_after_group_error(db, monkeypatch):
+    primary = _make_node(db, name="primary")
+    first = _ha_group(db, primary, [], sync_status=SyncStatus.synced)
+    second = _ha_group(db, primary, [], sync_status=SyncStatus.synced)
+    calls: list[int] = []
+    ready = {"ready": True, "replicas": [], "summary": "Готово к DNS-переключению"}
+
+    def verify(_db, group):
+        calls.append(group.id)
+        if group.id == first.id:
+            from app.services.node_http_gate import NodeHttpBusy
+
+            raise NodeHttpBusy("узел занят")
+        return dict(ready)
+
+    monkeypatch.setattr(reconcile_worker, "SessionLocal", lambda: db)
+    monkeypatch.setattr(reconcile_worker, "settings", _reconcile_settings())
+    monkeypatch.setattr(reconcile_worker, "verify_sync_group", verify)
+
+    result = reconcile_worker.reconcile_sync_groups_once()
+
+    assert calls == [first.id, second.id]
+    assert result["node_sync_reconcile"] == "ok"
+    assert result["checked"] == 2
+
+
+def _drifted_every_domain(replica: Node) -> dict:
+    return {
+        "ready": False,
+        "shared_domain": "vpn.example.com",
+        "primary_node_id": 1,
+        "replicas": [
+            {
+                "node_id": replica.id,
+                "node_name": replica.name,
+                "online": True,
+                "mismatches": [
+                    {"kind": "openvpn_clients", "only_primary": ["alice"]},
+                    {"kind": "fingerprint", "path": "antizapret/config"},
+                ],
+            }
+        ],
+        "summary": "Расхождения между основным узлом и репликой",
+    }
+
+
+def _lock_is_held(lock_dir, group_id: int) -> bool:
+    """True when the group flock is held by someone else right now."""
+    handle = (lock_dir / f"group-{group_id}.lock").open("a+")
+    try:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        handle.close()
+
+
+def test_reconcile_heal_paths_run_under_the_group_lock(db, tmp_path, monkeypatch):
+    primary = _make_node(db, name="primary")
+    replica = _make_node(db, name="replica")
+    group = _ha_group(db, primary, [replica], sync_status=SyncStatus.failed)
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    locked: dict[str, bool] = {}
+
+    def heal_spy(name: str):
+        def heal(_db, _group) -> dict:
+            locked[name] = _lock_is_held(tmp_path, group.id)
+            return {"success": True, "applied": [], "errors": [], "drifts": []}
+
+        return heal
+
+    for action, name in (
+        ("heal_config_drift", "config"),
+        ("heal_antizapret_drift", "antizapret"),
+        ("heal_policy_drift", "policy"),
+    ):
+        monkeypatch.setattr(reconcile_worker, action, heal_spy(name))
+    crypto = MagicMock(return_value={"success": True, "applied": [], "errors": [], "drifts": []})
+    monkeypatch.setattr(reconcile_worker, "heal_crypto_drift", crypto)
+
+    drifted = _drifted_every_domain(replica)
+    _reconcile_once(db, monkeypatch, [drifted, drifted])
+
+    crypto.assert_called_once()
+    assert locked == {"config": True, "antizapret": True, "policy": True}
+
+
+def test_reconcile_leaves_the_crypto_heal_to_its_own_lock(db, monkeypatch):
+    primary = _make_node(db, name="primary")
+    replica = _make_node(db, name="replica")
+    _ha_group(db, primary, [replica], sync_status=SyncStatus.failed)
+    entered: list[int] = []
+
+    @contextmanager
+    def recording_lock(group_id: int):
+        entered.append(group_id)
+        yield
+
+    monkeypatch.setattr(reconcile_worker, "ha_group_lock", recording_lock)
+    monkeypatch.setattr(
+        reconcile_worker,
+        "heal_crypto_drift",
+        MagicMock(return_value={"success": True, "applied": [], "errors": [], "drifts": []}),
+    )
+    drifted = _drifted_every_domain(replica)
+    drifted["replicas"][0]["mismatches"] = [{"kind": "wireguard_peers", "only_primary": ["vpn: peer"]}]
+
+    _reconcile_once(db, monkeypatch, [drifted, drifted])
+
+    # heal_crypto_drift берёт per-group flock сам: внешний захват дал бы дедлок.
+    assert entered == []
+
+
+def _incremental_adapters(monkeypatch, validation: MagicMock) -> tuple[MagicMock, MagicMock]:
+    primary = MagicMock(name="primary")
+    replica = MagicMock(name="replica")
+    primary.export_easyrsa3_archive.return_value = b"archive-bytes"
+    primary.get_profile_files.return_value = [
+        {"path": "/root/antizapret/client/openvpn/antizapret/antizapret-alice-(198.51.100.7).ovpn"},
+        {"path": "/root/antizapret/client/openvpn/antizapret/antizapret-alice-(198.51.100.7)-udp.ovpn"},
+    ]
+    primary.read_profile_file.side_effect = lambda path: f"content:{path}"
+    monkeypatch.setattr(vpn_state_sync, "validate_all_openvpn_profiles", validation)
+    monkeypatch.setattr(
+        vpn_state_sync,
+        "restart_all_openvpn_servers",
+        lambda _adapter: {"success": True, "restarted": [], "skipped": [], "failed": []},
+    )
+    return primary, replica
+
+
+def test_incremental_openvpn_sync_copies_one_profile_and_validates_only_that_client(monkeypatch):
+    validation = MagicMock(return_value=ProfileValidationResult(ready=True, issues=()))
+    primary, replica = _incremental_adapters(monkeypatch, validation)
+
+    vpn_state_sync.sync_openvpn_pki_from_primary(primary, replica, client_name="alice")
+
+    primary.export_openvpn_client_profiles_archive.assert_not_called()
+    replica.import_openvpn_client_profiles_archive.assert_not_called()
+    assert replica.write_profile_file.call_count == 2
+    validation.assert_called_once_with(replica, client_names=["alice"])
+
+
+def test_incremental_openvpn_sync_falls_back_to_the_full_archive_without_profiles(monkeypatch):
+    validation = MagicMock(return_value=ProfileValidationResult(ready=True, issues=()))
+    primary, replica = _incremental_adapters(monkeypatch, validation)
+    primary.get_profile_files.return_value = []
+    primary.export_openvpn_client_profiles_archive.return_value = b"ovpn-profiles"
+
+    vpn_state_sync.sync_openvpn_pki_from_primary(primary, replica, client_name="alice")
+
+    primary.export_openvpn_client_profiles_archive.assert_called_once()
+    replica.import_openvpn_client_profiles_archive.assert_called_once_with(b"ovpn-profiles")
+    replica.write_profile_file.assert_not_called()
+
+
+def test_full_openvpn_sync_drops_the_full_profile_validation(monkeypatch):
+    validation = MagicMock(return_value=ProfileValidationResult(ready=True, issues=()))
+    primary, replica = _incremental_adapters(monkeypatch, validation)
+    primary.export_openvpn_client_profiles_archive.return_value = b"ovpn-profiles"
+
+    vpn_state_sync.sync_openvpn_pki_from_primary(primary, replica)
+
+    validation.assert_not_called()
+    replica.import_openvpn_client_profiles_archive.assert_called_once_with(b"ovpn-profiles")
+
+
+def test_sync_vpn_crypto_forwards_the_client_name_to_openvpn(monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        vpn_state_sync,
+        "sync_openvpn_pki_from_primary",
+        lambda *_args, **kwargs: calls.append(kwargs),
+    )
+
+    vpn_state_sync.sync_vpn_crypto_from_primary(
+        MagicMock(), MagicMock(), VpnType.openvpn, client_name="alice"
+    )
+
+    assert calls[0]["client_name"] == "alice"
+
+
+def test_crypto_replication_passes_the_client_name_for_openvpn(monkeypatch):
+    config = SimpleNamespace(client_name="alice", vpn_type=VpnType.openvpn)
+    group = SimpleNamespace(id=7, sync_status=SyncStatus.synced, last_sync_error=None)
+    replica = SimpleNamespace(id=2, name="replica", openvpn_multihome=False)
+    monkeypatch.setattr("app.services.node_sync.replicate._primary_adapter", lambda _db, _g: MagicMock())
+    monkeypatch.setattr("app.services.node_manager.get_adapter_for_node", lambda _node: MagicMock())
+    monkeypatch.setattr("app.services.node_sync.groups.get_replica_nodes", lambda _db, _g: [replica])
+    monkeypatch.setattr("app.services.node_sync.group_status.group_is_pending", lambda _db, _g: False)
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        vpn_state_sync,
+        "sync_vpn_crypto_from_primary",
+        lambda *_args, **kwargs: calls.append(kwargs),
+    )
+
+    vpn_state_sync.replicate_primary_crypto_to_replicas(MagicMock(), group, config)
+
+    assert calls[0]["client_name"] == "alice"

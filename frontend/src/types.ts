@@ -122,6 +122,12 @@ interface NodeSyncReplicaVerifyResult {
   mismatches: NodeSyncMismatch[]
 }
 
+export interface NodeSyncFileDetailNote {
+  node_id: number
+  node_name?: string | null
+  detail: string
+}
+
 export interface NodeSyncVerifyResult {
   ready: boolean
   shared_domain: string
@@ -130,6 +136,7 @@ export interface NodeSyncVerifyResult {
   replicas: NodeSyncReplicaVerifyResult[]
   summary: string
   openvpn_profile_certs?: OpenVpnProfileCertsVerify
+  file_detail_unavailable?: NodeSyncFileDetailNote[]
 }
 
 interface NodeSyncGroupMember {
@@ -2871,6 +2878,10 @@ export interface BulkUsersResult {
   succeeded: number
   failed: BulkUsersFailure[]
   warnings?: string[]
+  /** Сколько абонентов ушло в фоновую рассылку (массовые приостановка/возобновление). */
+  notified: number
+  /** Задача рассылки: по ней виден прогресс и JSON-отчёт. */
+  notify_task_id: string | null
 }
 
 export interface UserHistoryEntry {

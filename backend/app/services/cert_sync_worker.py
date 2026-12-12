@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 
 from app.config import get_settings
 from app.database import SessionLocal
@@ -17,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 # Give the app and node agents time to come up before the first pass.
 INITIAL_DELAY_SECONDS = 15
+
+# A client whose CN is missing from a good expiry map is probed through its .ovpn — but only
+# a few per node: a node that answers the map badly must not turn one tick into hundreds of calls.
+MAX_EXPIRY_FALLBACKS_PER_NODE = 10
 
 
 def _is_cert_sync_enabled() -> bool:
@@ -42,9 +47,15 @@ def _sync_node(db, node: Node) -> int:
     )
     if not configs:
         return 0
+    stored = [(config.id, config.client_name, config.cert_expires_at) for config in configs]
+    # Detach the rows and close the read transaction before the node's network calls:
+    # commit alone would expire every row and re-query it one by one afterwards.
+    db.expunge_all()
+    db.commit()
 
     adapter = get_adapter_for_node(node)
     # One remote round-trip (GET /openvpn/certs/expiry or index.txt) covers every client.
+    expiry_by_cn: dict[str, datetime] | None
     try:
         expiry_by_cn = load_cert_expiry_map(adapter)
     except Exception:
@@ -54,31 +65,49 @@ def _sync_node(db, node: Node) -> int:
             node.name,
             node.is_local,
         )
-        expiry_by_cn = {}
+        expiry_by_cn = None
 
-    updated = 0
-    missing_fallback = 0
-    for config in configs:
-        not_after = expiry_by_cn.get(config.client_name)
-        if not_after is None:
-            # Rare: CN not in index (or map fetch failed) — read that client's .ovpn once.
-            not_after = resolve_openvpn_cert_not_after(adapter, config.client_name)
-            if not_after is not None:
-                missing_fallback += 1
+    updates: dict[int, datetime] = {}
+    fallback_attempts = 0
+    fallback_skipped = 0
+    for config_id, client_name, cert_expires_at in stored:
+        not_after = expiry_by_cn.get(client_name) if expiry_by_cn is not None else None
+        if not_after is None and expiry_by_cn is not None:
+            if fallback_attempts >= MAX_EXPIRY_FALLBACKS_PER_NODE:
+                fallback_skipped += 1
+                continue
+            # Rare: CN not in index — read that client's .ovpn once.
+            fallback_attempts += 1
+            not_after = resolve_openvpn_cert_not_after(adapter, client_name)
         if not_after is None:
             continue
         naive = to_naive_utc(not_after)
-        if config.cert_expires_at != naive:
-            config.cert_expires_at = naive
-            updated += 1
+        if cert_expires_at != naive:
+            updates[config_id] = naive
 
-    if missing_fallback:
+    if updates:
+        for config in db.query(VpnConfig).filter(VpnConfig.id.in_(list(updates))).all():
+            config.cert_expires_at = updates[config.id]
+
+    if expiry_by_cn is None:
+        logger.warning(
+            "cert_sync: expiry map unavailable on node %s — %s config(s) left with their stored date",
+            node.name,
+            len(stored),
+        )
+    if fallback_attempts:
         logger.info(
             "cert_sync: node %s used .ovpn fallback for %s client(s)",
             node.name,
-            missing_fallback,
+            fallback_attempts,
         )
-    return updated
+    if fallback_skipped:
+        logger.warning(
+            "cert_sync: node %s: %s client(s) without a certificate in index.txt were not probed individually",
+            node.name,
+            fallback_skipped,
+        )
+    return len(updates)
 
 
 def sync_cert_expiry(db) -> int:
@@ -100,6 +129,8 @@ def sync_cert_expiry(db) -> int:
 
             with node_http_gate_nonblocking():
                 count = _sync_node(db, node)
+            # One commit per node: the next node's network calls must not hold this read snapshot.
+            db.commit()
             updated += count
             if count:
                 logger.info(
@@ -109,11 +140,11 @@ def sync_cert_expiry(db) -> int:
                     node.is_local,
                 )
         except NodeHttpBusy:
+            db.rollback()
             logger.debug("cert_sync: skip node %s: agent slot busy", node.name)
         except Exception:
+            db.rollback()
             logger.exception("cert_sync: skip node id=%s name=%s", node.id, node.name)
-    if updated:
-        db.commit()
     return updated
 
 

@@ -361,6 +361,9 @@ class BulkUsersResult(BaseModel):
     succeeded: int
     failed: list[BulkUsersFailure]
     warnings: list[str] = []
+    # Массовые suspend/resume с notify_telegram: сколько получателей ушло в фоновую рассылку.
+    notified: int = 0
+    notify_task_id: str | None = None
 
 
 class UserResponse(UserBase):
@@ -2232,6 +2235,12 @@ class NodeSyncReplicaVerifyResult(BaseModel):
     mismatches: list[NodeSyncMismatch] = []
 
 
+class NodeSyncFileDetailNote(BaseModel):
+    node_id: int
+    node_name: str | None = None
+    detail: str
+
+
 class NodeSyncVerifyResponse(BaseModel):
     ready: bool
     shared_domain: str
@@ -2240,6 +2249,7 @@ class NodeSyncVerifyResponse(BaseModel):
     replicas: list[NodeSyncReplicaVerifyResult] = []
     summary: str = ""
     openvpn_profile_certs: OpenVpnProfileCertsVerify | None = None
+    file_detail_unavailable: list[NodeSyncFileDetailNote] = []
     auto_heal_failures: int | None = None
 
 

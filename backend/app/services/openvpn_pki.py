@@ -16,7 +16,10 @@ from app.services.openvpn_cert import (
     cert_not_after_utc,
     extract_pem_from_ovpn,
     parse_easyrsa_expiry,
+    parse_iso_expiry,
 )
+from app.services.profile_files import profile_files_batch_key
+from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,18 @@ class ProfileCertIssue:
 class ProfileValidationResult:
     ready: bool
     issues: tuple[ProfileCertIssue, ...]
+
+
+@dataclass(frozen=True)
+class ProfileCertStatus:
+    """Certificate facts of one on-disk profile; extracted on the node, not over the link."""
+
+    client_name: str
+    path: str
+    filename: str
+    serial_hex: str | None
+    not_after: datetime | None
+    has_cert: bool
 
 
 def _normalize_serial_hex(raw: str) -> str | None:
@@ -176,58 +191,164 @@ def _issue_for_profile(
     now: datetime,
 ) -> ProfileCertIssue | None:
     pem = extract_pem_from_ovpn(content)
-    if not pem:
+    return _issue_for_cert(
+        client_name=client_name,
+        path=path,
+        filename=filename,
+        has_cert=pem is not None,
+        serial_hex=cert_serial_hex_from_pem(pem) if pem else None,
+        not_after=cert_not_after_utc(pem) if pem else None,
+        entries=entries,
+        now=now,
+    )
+
+
+def _issue_for_cert(
+    *,
+    client_name: str,
+    path: str,
+    filename: str,
+    has_cert: bool,
+    serial_hex: str | None,
+    not_after: datetime | None,
+    entries: list[EasyRsaIndexEntry],
+    now: datetime,
+) -> ProfileCertIssue | None:
+    def issue(status: str, serial: str | None) -> ProfileCertIssue:
         return ProfileCertIssue(
             client_name=client_name,
             path=path,
             filename=filename,
-            serial_hex=None,
-            status="missing_cert",
+            serial_hex=serial,
+            status=status,
         )
-    serial_hex = cert_serial_hex_from_pem(pem)
+
+    if not has_cert:
+        return issue("missing_cert", None)
     if not serial_hex:
-        return ProfileCertIssue(
-            client_name=client_name,
-            path=path,
-            filename=filename,
-            serial_hex=None,
-            status="unknown_serial",
-        )
+        return issue("unknown_serial", None)
     status = serial_status(serial_hex, entries)
     if status == "R":
-        return ProfileCertIssue(
-            client_name=client_name,
-            path=path,
-            filename=filename,
-            serial_hex=serial_hex,
-            status="revoked",
-        )
+        return issue("revoked", serial_hex)
     if status == "E":
-        return ProfileCertIssue(
-            client_name=client_name,
-            path=path,
-            filename=filename,
-            serial_hex=serial_hex,
-            status="expired",
-        )
+        return issue("expired", serial_hex)
     if status is None:
-        return ProfileCertIssue(
-            client_name=client_name,
-            path=path,
-            filename=filename,
-            serial_hex=serial_hex,
-            status="not_in_index",
-        )
-    not_after = cert_not_after_utc(pem)
+        return issue("not_in_index", serial_hex)
     if not_after is not None and not_after <= now:
-        return ProfileCertIssue(
-            client_name=client_name,
-            path=path,
-            filename=filename,
-            serial_hex=serial_hex,
-            status="expired",
-        )
+        return issue("expired", serial_hex)
     return None
+
+
+def collect_profile_cert_statuses(
+    adapter,
+    client_names: list[str] | None = None,
+) -> list[ProfileCertStatus]:
+    """Read each profile once and extract its certificate — runs where the profiles live.
+
+    The node agent calls this so the panel needs one request instead of one per client and
+    file; the local adapter calls it for the same reason.
+    """
+    names = list(client_names) if client_names is not None else adapter.list_openvpn_clients()
+    statuses: list[ProfileCertStatus] = []
+    for client_name in names:
+        try:
+            files = adapter.get_profile_files(client_name, VpnType.openvpn)
+        except Exception as exc:  # noqa: BLE001 - one unreadable client must not hide the rest
+            logger.warning("pki check: cannot list profiles for %s: %s", client_name, exc)
+            continue
+        for entry in files:
+            path = entry.get("path") or ""
+            if not path:
+                continue
+            try:
+                content = adapter.read_profile_file(path)
+            except Exception as exc:  # noqa: BLE001 - a vanished profile is skipped, not fatal
+                logger.warning("pki check: cannot read profile %s for %s: %s", path, client_name, exc)
+                continue
+            pem = extract_pem_from_ovpn(content)
+            statuses.append(
+                ProfileCertStatus(
+                    client_name=client_name,
+                    path=path,
+                    filename=entry.get("filename") or Path(path).name,
+                    serial_hex=cert_serial_hex_from_pem(pem) if pem else None,
+                    not_after=cert_not_after_utc(pem) if pem else None,
+                    has_cert=pem is not None,
+                )
+            )
+    return statuses
+
+
+def profile_cert_status_payload(statuses: list[ProfileCertStatus]) -> list[dict[str, object]]:
+    return [
+        {
+            "client_name": status.client_name,
+            "path": status.path,
+            "filename": status.filename,
+            "serial_hex": status.serial_hex,
+            "not_after": status.not_after.isoformat() if status.not_after else None,
+            "has_cert": status.has_cert,
+        }
+        for status in statuses
+    ]
+
+
+def profile_cert_statuses_from_payload(payload: list[dict[str, object]] | None) -> list[ProfileCertStatus]:
+    statuses: list[ProfileCertStatus] = []
+    for item in payload or []:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "")
+        if not path:
+            continue
+        raw_serial = item.get("serial_hex")
+        raw_not_after = item.get("not_after")
+        statuses.append(
+            ProfileCertStatus(
+                client_name=str(item.get("client_name") or ""),
+                path=path,
+                filename=str(item.get("filename") or Path(path).name),
+                serial_hex=_normalize_serial_hex(str(raw_serial)) if raw_serial else None,
+                not_after=parse_iso_expiry(str(raw_not_after)) if raw_not_after else None,
+                has_cert=bool(item.get("has_cert", raw_serial is not None)),
+            )
+        )
+    return statuses
+
+
+def batched_profile_files(
+    adapter,
+    clients: list[tuple[str, VpnType]],
+) -> dict[str, list[dict[str, str]]] | None:
+    """One listing per CLIENTS_PER_REQUEST chunk; ``None`` when the agent cannot batch."""
+    getter = getattr(adapter, "get_profile_files_batch", None)
+    if getter is None:
+        return None
+    listed: dict[str, list[dict[str, str]]] = {}
+    for start in range(0, len(clients), CLIENTS_PER_REQUEST):
+        chunk = clients[start : start + CLIENTS_PER_REQUEST]
+        try:
+            part = getter(chunk)
+        except Exception as exc:  # noqa: BLE001 - old agents answer 404; callers fall back to per-client
+            logger.warning("pki check: batched profile listing unavailable: %s", exc)
+            return None
+        listed.update(part or {})
+    return listed
+
+
+def _profile_cert_statuses(adapter, client_names: list[str]) -> list[ProfileCertStatus] | None:
+    """Batch cert facts from the node agent; ``None`` when this agent cannot produce them."""
+    getter = getattr(adapter, "get_profile_cert_statuses", None)
+    if getter is None:
+        return None
+    try:
+        payload = getter(client_names)
+    except Exception as exc:  # noqa: BLE001 - fall back to per-profile reads instead of losing the check
+        logger.warning("pki check: batch certificate status unavailable: %s", exc)
+        return None
+    if payload is None:
+        return None
+    return profile_cert_statuses_from_payload(payload)
 
 
 def validate_client_profiles(
@@ -236,12 +357,13 @@ def validate_client_profiles(
     *,
     index_entries: list[EasyRsaIndexEntry] | None = None,
     now: datetime | None = None,
+    files: list[dict[str, str]] | None = None,
 ) -> ProfileValidationResult:
     entries = index_entries if index_entries is not None else load_easyrsa_index(adapter)
     current = now or datetime.now(timezone.utc)
     issues: list[ProfileCertIssue] = []
-    files = adapter.get_profile_files(client_name, VpnType.openvpn)
-    for entry in files:
+    profile_files = files if files is not None else adapter.get_profile_files(client_name, VpnType.openvpn)
+    for entry in profile_files:
         path = entry.get("path") or ""
         filename = entry.get("filename") or Path(path).name
         if not path:
@@ -277,14 +399,37 @@ def validate_all_openvpn_profiles(
         except Exception as exc:
             logger.warning("pki check: cannot list OpenVPN clients: %s", exc)
             client_names = []
+    names = list(client_names)
+    current = now or datetime.now(timezone.utc)
+    statuses = _profile_cert_statuses(adapter, names)
+    if statuses is not None:
+        issues = [
+            issue
+            for issue in (
+                _issue_for_cert(
+                    client_name=status.client_name,
+                    path=status.path,
+                    filename=status.filename,
+                    has_cert=status.has_cert,
+                    serial_hex=status.serial_hex,
+                    not_after=status.not_after,
+                    entries=entries,
+                    now=current,
+                )
+                for status in statuses
+            )
+            if issue is not None
+        ]
+        return ProfileValidationResult(ready=not issues, issues=tuple(issues))
+
+    listed = batched_profile_files(adapter, [(name, VpnType.openvpn) for name in names])
     all_issues: list[ProfileCertIssue] = []
-    for name in client_names:
-        result = validate_client_profiles(
-            adapter,
-            name,
-            index_entries=entries,
-            now=now,
-        )
+    for name in names:
+        files = None
+        if listed is not None:
+            # A client the agent left out of the batch is listed on its own, never skipped silently.
+            files = listed.get(profile_files_batch_key(name, VpnType.openvpn))
+        result = validate_client_profiles(adapter, name, index_entries=entries, now=current, files=files)
         all_issues.extend(result.issues)
     return ProfileValidationResult(ready=not all_issues, issues=tuple(all_issues))
 

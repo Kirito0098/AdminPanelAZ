@@ -236,14 +236,56 @@ def sync_wireguard_state_from_primary(
         raise ReplicaRuntimeError(f"WG/AWG 1.5 на реплике не применён (файлы скопированы): {runtime_error}")
 
 
-def copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter) -> None:
-    """Byte-copy all .ovpn profile files from primary to replica."""
+def copy_openvpn_profiles_from_primary(
+    primary_adapter,
+    replica_adapter,
+    *,
+    client_name: str | None = None,
+) -> None:
+    """Byte-copy .ovpn profile files from primary to replica.
+
+    ``client_name`` copies only that client's profiles, which is all an incremental
+    create/renew changes. The whole archive stays for a full sync and as the fallback when
+    the primary has no profile files for that client (first push, broken profile generation).
+    """
+    if client_name:
+        copied = _copy_client_openvpn_profiles_from_primary(
+            primary_adapter,
+            replica_adapter,
+            client_name,
+        )
+        if copied:
+            return
     archive = primary_adapter.export_openvpn_client_profiles_archive()
     if not archive:
         raise RuntimeError(
             "Пустой архив OpenVPN-профилей с primary — копия на реплику невозможна"
         )
     replica_adapter.import_openvpn_client_profiles_archive(archive)
+
+
+def _copy_client_openvpn_profiles_from_primary(
+    primary_adapter,
+    replica_adapter,
+    client_name: str,
+) -> int:
+    try:
+        files = primary_adapter.get_profile_files(client_name, VpnType.openvpn)
+    except Exception as exc:  # noqa: BLE001 - the full archive copy is the safe fallback
+        logger.warning(
+            "HA crypto sync: profile list for %s failed, copying the whole archive: %s",
+            client_name,
+            exc,
+        )
+        return 0
+    copied = 0
+    for entry in files:
+        path = entry.get("path")
+        if not path:
+            continue
+        replica_adapter.write_profile_file(path, primary_adapter.read_profile_file(path))
+        copied += 1
+    return copied
 
 
 def _replica_pki_state(replica_adapter) -> PkiState | None:
@@ -316,6 +358,7 @@ def sync_openvpn_pki_from_primary(
     openvpn_multihome: bool = False,
     db: Session | None = None,
     replica_node: Node | None = None,
+    client_name: str | None = None,
 ) -> None:
     """Copy OpenVPN PKI and .ovpn profiles from primary to replica (no cert re-issue).
 
@@ -327,6 +370,10 @@ def sync_openvpn_pki_from_primary(
     After the import the new identity is already on disk, so a retry of a sync that
     failed before the restart sees no change: the owed restart is kept on the replica
     node (``openvpn_restart_pending``) until it succeeds.
+
+    Certificate validation is scoped: an incremental ``client_name`` validates just that
+    client's profiles. A full sync skips it — the archive import itself is the proof, and a
+    whole-group check walks every profile on the node (Push full validates on its own).
     """
     before = _replica_pki_state(replica_adapter)
     archive = primary_adapter.export_easyrsa3_archive()
@@ -337,22 +384,27 @@ def sync_openvpn_pki_from_primary(
     else:
         restart_needed = getattr(replica_node, "openvpn_restart_pending", False) is True
     replica_adapter.import_easyrsa3_archive(archive)
-    copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter)
+    copy_openvpn_profiles_from_primary(
+        primary_adapter,
+        replica_adapter,
+        client_name=client_name,
+    )
 
-    replica_validation = validate_all_openvpn_profiles(replica_adapter)
-    if not replica_validation.ready:
-        logger.warning(
-            "HA crypto sync: replica OpenVPN profile cert validation issues after copy: %s",
-            [
-                {
-                    "client": issue.client_name,
-                    "file": issue.filename,
-                    "status": issue.status,
-                    "serial": issue.serial_hex,
-                }
-                for issue in replica_validation.issues
-            ],
-        )
+    if client_name:
+        replica_validation = validate_all_openvpn_profiles(replica_adapter, client_names=[client_name])
+        if not replica_validation.ready:
+            logger.warning(
+                "HA crypto sync: replica OpenVPN profile cert validation issues after copy: %s",
+                [
+                    {
+                        "client": issue.client_name,
+                        "file": issue.filename,
+                        "status": issue.status,
+                        "serial": issue.serial_hex,
+                    }
+                    for issue in replica_validation.issues
+                ],
+            )
 
     if not restart_needed:
         _disconnect_openvpn_clients(replica_adapter, _revoked_clients_to_disconnect(replica_adapter, before, after))
@@ -479,6 +531,7 @@ def sync_vpn_crypto_from_primary(
             openvpn_multihome=openvpn_multihome,
             db=db,
             replica_node=replica_node,
+            client_name=client_name,
         )
         return
     if vpn_type == VpnType.amneziawg2:
@@ -559,11 +612,7 @@ def replicate_primary_crypto_to_replicas(db, group, primary_config) -> dict[str,
     successes: list[dict[str, object]] = []
     errors: list[dict[str, object]] = []
     drifts: list[dict[str, object]] = []
-    client_name = (
-        primary_config.client_name
-        if primary_config.vpn_type != VpnType.openvpn
-        else None
-    )
+    client_name = primary_config.client_name
 
     for replica_node in get_replica_nodes(db, group):
         try:
@@ -618,6 +667,7 @@ def heal_crypto_drift(db, group) -> dict[str, object]:
     """Incremental reconcile heal: copy VPN crypto state from primary to all replicas."""
     from app.models import Node
     from app.services.node_manager import get_adapter_for_node
+    from app.services.node_sync.client_sync import ha_group_lock
     from app.services.node_sync.groups import get_replica_nodes
     from app.services.node_sync.replicate import _primary_adapter
 
@@ -627,31 +677,48 @@ def heal_crypto_drift(db, group) -> dict[str, object]:
             "success": False,
             "applied": [],
             "errors": [{"error": f"Primary node {group.primary_node_id} not found"}],
+            "drifts": [],
         }
 
     primary_adapter = _primary_adapter(db, group)
     applied: list[int] = []
     errors: list[dict[str, object]] = []
+    drifts: list[dict[str, object]] = []
 
-    for replica_node in get_replica_nodes(db, group):
-        try:
-            sync_all_vpn_crypto_from_primary(
-                primary_adapter,
-                get_adapter_for_node(replica_node),
-                db=db,
-                replica_node=replica_node,
-                openvpn_multihome=replica_node.openvpn_multihome,
-            )
-        except Exception as exc:
-            errors.append(
-                {
-                    "node_id": replica_node.id,
-                    "node_name": replica_node.name,
-                    "error": _error_detail(exc),
-                }
-            )
-            continue
-        applied.append(replica_node.id)
+    # Тот же per-group flock, что у синхронизации клиента: хил не должен
+    # перемешиваться с операцией, которая копирует крипто на те же реплики.
+    with ha_group_lock(group.id):
+        for replica_node in get_replica_nodes(db, group):
+            try:
+                sync_all_vpn_crypto_from_primary(
+                    primary_adapter,
+                    get_adapter_for_node(replica_node),
+                    db=db,
+                    replica_node=replica_node,
+                    openvpn_multihome=replica_node.openvpn_multihome,
+                )
+            except ReplicaRuntimeError as exc:
+                logger.warning(
+                    "HA crypto heal: runtime not applied on replica %s: %s", replica_node.name, exc
+                )
+                drifts.append(
+                    {
+                        "node_id": replica_node.id,
+                        "node_name": replica_node.name,
+                        "error": _error_detail(exc),
+                    }
+                )
+                continue
+            except Exception as exc:
+                errors.append(
+                    {
+                        "node_id": replica_node.id,
+                        "node_name": replica_node.name,
+                        "error": _error_detail(exc),
+                    }
+                )
+                continue
+            applied.append(replica_node.id)
 
-    return {"success": not errors, "applied": applied, "errors": errors}
+    return {"success": not errors, "applied": applied, "errors": errors, "drifts": drifts}
 

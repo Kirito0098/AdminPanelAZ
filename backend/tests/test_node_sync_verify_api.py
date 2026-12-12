@@ -45,6 +45,13 @@ VERIFY_RESULT = {
         "primary_issues": [],
         "replica_issues": {"2": [ISSUE]},
     },
+    "file_detail_unavailable": [
+        {
+            "node_id": 2,
+            "node_name": "replica",
+            "detail": "Детализация по файлам недоступна на реплике — обновите node agent и повторите проверку.",
+        }
+    ],
 }
 
 
@@ -92,6 +99,16 @@ def test_verify_endpoint_returns_certificate_issues(db, monkeypatch):
     assert mismatch.kind == "openvpn_profile_certs"
     assert mismatch.issues[0].status == "cert_expired"
     assert mismatch.issues[0].serial_hex == "0A1B"
+
+
+def test_verify_endpoint_keeps_file_detail_capability_note(db, monkeypatch):
+    group = _group(db)
+    monkeypatch.setattr(node_sync_router, "verify_sync_group", lambda _db, _group: dict(VERIFY_RESULT))
+
+    response = node_sync_router.verify_sync_group_endpoint(group.id, None, db=db)
+
+    assert response.file_detail_unavailable[0].node_id == 2
+    assert "обновите node agent" in response.file_detail_unavailable[0].detail
 
 
 def test_group_list_keeps_stored_verify_payload(db):
