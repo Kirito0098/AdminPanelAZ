@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from app.auth import require_admin
 from app.database import SessionLocal, get_db
 from app.models import User
-from app.schemas import LatestChangelogResponse, MessageResponse, ServerConfigApplyRequest
+from app.schemas import (
+    LatestChangelogResponse,
+    MessageResponse,
+    ServerConfigApplyRequest,
+    SystemUpdateRequest,
+)
 from app.services.action_log import log_action
 from app.services import server_config
 from app.services.background_tasks import background_task_service
@@ -51,12 +56,26 @@ def _git_update_status(repo_root: Path) -> dict:
                 check=False,
             )
             behind = int(count.stdout.strip() or "0")
-        return {
+        payload = {
             "local_hash": local_hash[:8] if local_hash else None,
             "remote_hash": remote_hash[:8] if remote_hash else None,
             "updates_available": behind > 0,
             "commits_behind": behind,
         }
+        if behind > 0:
+            # Предпроверка до нажатия «Применить»: есть ли готовый интерфейс и хватит ли RAM на сборку.
+            from app.services.system_update import update_frontend_preflight
+
+            try:
+                preflight = update_frontend_preflight(repo_root, fetch=False)
+            except Exception as exc:  # noqa: BLE001 - статус обновлений не должен падать из-за проверки
+                preflight = {"blocked": False, "reason": str(exc)}
+            artifact = preflight.get("artifact") or {}
+            payload["frontend_artifact_ready"] = bool(artifact.get("ready"))
+            payload["frontend_artifact_status"] = artifact.get("status")
+            payload["frontend_artifact_reason"] = preflight.get("reason")
+            payload["local_build_risky"] = bool(preflight.get("local_build_risky"))
+        return payload
     except Exception as exc:
         return {"error": str(exc), "updates_available": False}
 
@@ -108,12 +127,20 @@ def _busy_conflict() -> JSONResponse | None:
 
 
 @router.post("/update", status_code=status.HTTP_202_ACCEPTED)
-def apply_update(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def apply_update(
+    payload: SystemUpdateRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
     if conflict := _busy_conflict():
         return conflict
+    allow_local_build = bool(payload.allow_local_build) if payload else False
 
     def _callable(progress_updater=None):
-        return background_task_service.task_update_system(progress_updater)
+        return background_task_service.task_update_system(
+            progress_updater,
+            allow_local_build=allow_local_build,
+        )
 
     task = background_task_service.enqueue_background_task(
         "update_system",

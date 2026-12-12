@@ -99,7 +99,7 @@ def test_update_falls_back_to_npm_when_no_artifact(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(system_update, "schedule_controller_restart", lambda _root: None)
     monkeypatch.setattr(system_update, "refresh_installed_systemd_units", lambda *a, **k: {"success": True})
 
-    result = system_update.apply_controller_update(repo_root=repo)
+    result = system_update.apply_controller_update(repo_root=repo, allow_local_build=True)
 
     assert result["success"] is True
     assert npm == [["npm", "ci"], ["npm", "run", "build:all"]]

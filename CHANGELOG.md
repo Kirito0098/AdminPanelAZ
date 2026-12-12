@@ -61,7 +61,21 @@
 
 ### Added
 
+- **Предпроверка обновления до изменений** — установщик, меню и обновление из веб-панели проверяют до `git pull`,
+  есть ли готовая сборка интерфейса для целевого коммита (`frontend-builds`) и хватает ли RAM+swap (порог 2 ГБ).
+  Если сборки нет и памяти мало, обновление не начинается: в терминале — вопрос «Собрать на сервере? [y/N]»
+  (по умолчанию нет), в веб-панели — предупреждение и кнопка «Продолжить со сборкой». Согласие передаётся
+  явно (`PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1` / `allow_local_build` в `POST /system/update`), поэтому слабый VPS
+  больше не уходит молча в `npm run build:all`. Зеркала без канала (origin не на github.com) работают как раньше
+  (`scripts/adminpanel-menu.sh`, `scripts/full-update.sh`, `services/system_update.py`, `routers/system.py`,
+  `components/settings/UpdatesTab.tsx`).
+
 - **AWG 2.0: обновление маршрутов клиентов без пересоздания** — новый эндпоинт
+
+### 🧪 Tests
+
+- Предпроверка обновления: ранний отказ без `git pull` и без npm, разрешённая сборка, зеркала и порог RAM
+  (`scripts/test-menu-update-rebuilds-frontend.sh`, `tests/test_system_update_preflight.py`).
   `POST /api/awg2/clients/routes/refresh`, вкладка «Маршруты» на странице AWG 2.0
   (предпросмотр + подтверждение) и автопересчёт `AllowedIPs` после обновления
   CIDR панели. Ключи, внутренние IP и обфускация сохраняются, профили полного

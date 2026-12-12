@@ -617,14 +617,23 @@ class BackgroundTaskService:
 
         return _callable
 
-    def task_update_system(self, progress_updater: Callable[[int, str, str | None], None] | None = None) -> dict[str, str]:
+    def task_update_system(
+        self,
+        progress_updater: Callable[[int, str, str | None], None] | None = None,
+        *,
+        allow_local_build: bool = False,
+    ) -> dict[str, str]:
         from app.services.system_update import apply_controller_update
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_update(repo_root=PROJECT_ROOT, progress=_progress)
+        result = apply_controller_update(
+            repo_root=PROJECT_ROOT,
+            progress=_progress,
+            allow_local_build=allow_local_build,
+        )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Обновление не выполнено"
             raise RuntimeError(error_text)

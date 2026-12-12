@@ -45,7 +45,7 @@ def test_apply_controller_update_continues_when_systemd_refresh_fails(tmp_path: 
     restart = MagicMock()
     monkeypatch.setattr(system_update, "schedule_controller_restart", restart)
 
-    result = system_update.apply_controller_update(repo_root=tmp_path)
+    result = system_update.apply_controller_update(repo_root=tmp_path, allow_local_build=True)
 
     assert result["success"] is True
     assert result["restarting"] is True

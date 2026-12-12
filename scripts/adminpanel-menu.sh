@@ -465,6 +465,143 @@ frontend_build_stale() {
   return 1
 }
 
+# true, если dist помечен сборкой именно для этого коммита (в том числе ещё не установленного).
+frontend_build_for_commit() {
+  local commit
+  commit="$(frontend_build_info_commit 2>/dev/null)" || return 1
+  [[ -f "$INSTALL_DIR/frontend/dist/index.html" && "$commit" == "$1" ]]
+}
+
+# OWNER/REPO из origin, только github.com: у зеркал (Gitea, локальный клон) канала сборок нет.
+panel_frontend_artifact_repo() {
+  local url
+  url="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null)" || return 0
+  case "$url" in
+    https://github.com/*) url="${url#https://github.com/}" ;;
+    ssh://git@github.com/*) url="${url#ssh://git@github.com/}" ;;
+    git@github.com:*) url="${url#git@github.com:}" ;;
+    *) return 0 ;;
+  esac
+  url="${url%.git}"
+  url="${url%/}"
+  [[ "$url" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 0
+  printf '%s' "$url"
+}
+
+# Статус готовой сборки для коммита: ready | missing | unavailable | unmanaged.
+# unmanaged — origin не на github.com, канала нет: как раньше, собираем на сервере.
+# PANEL_FRONTEND_ARTIFACT_STATUS — подмена для тестов (сеть в тестах не нужна).
+panel_frontend_artifact_status() {
+  local commit="$1" repo base name code sha_code
+  if [[ -n "${PANEL_FRONTEND_ARTIFACT_STATUS:-}" ]]; then
+    printf '%s' "$PANEL_FRONTEND_ARTIFACT_STATUS"
+    return 0
+  fi
+  repo="$(panel_frontend_artifact_repo)"
+  if [[ -z "$repo" ]]; then
+    printf 'unmanaged'
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'unavailable'
+    return 0
+  fi
+  base="https://github.com/$repo/releases/download/frontend-builds"
+  name="adminpanelaz-frontend-$commit.tar.gz"
+  code="$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 15 "$base/$name" 2>/dev/null || true)"
+  case "$code" in
+    2??) ;;
+    404)
+      printf 'missing'
+      return 0
+      ;;
+    *)
+      printf 'unavailable'
+      return 0
+      ;;
+  esac
+  sha_code="$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 15 "$base/$name.sha256" 2>/dev/null || true)"
+  if [[ "$sha_code" == 2?? ]]; then
+    printf 'ready'
+  else
+    # Без .sha256 panel-frontend-deploy.sh архив не ставит — для нас это «сборки нет».
+    printf 'missing'
+  fi
+}
+
+# 0 — RAM+swap меньше порога, на котором vite обычно падает (JavaScript heap out of memory).
+# /proc-файлы можно подменить в тестах: PANEL_FRONTEND_MEMINFO, PANEL_FRONTEND_SWAPS.
+frontend_local_build_risky() {
+  local mem_kb swap_kb
+  mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' "${PANEL_FRONTEND_MEMINFO:-/proc/meminfo}" 2>/dev/null)"
+  [[ -n "$mem_kb" ]] || return 1
+  swap_kb="$(awk 'NR > 1 { total += $3 } END { print total + 0 }' "${PANEL_FRONTEND_SWAPS:-/proc/swaps}" 2>/dev/null)"
+  ((mem_kb + ${swap_kb:-0} < ${PANEL_FRONTEND_MIN_TOTAL_KB:-2097152}))
+}
+
+# Согласие на сборку на сервере: PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 — без вопроса (автоматизация),
+# в TTY — вопрос с ответом «нет»; в неинтерактивном запуске согласия нет.
+panel_frontend_allow_local_build() {
+  local reason="$1"
+  if [[ "${PANEL_FRONTEND_ALLOW_LOCAL_BUILD:-0}" == "1" ]]; then
+    PANEL_FRONTEND_LOCAL_BUILD_CONSENT=1
+    return 0
+  fi
+  if [[ -t 0 && "${NON_INTERACTIVE:-false}" != true && "${ACCEPT_DEFAULTS:-false}" != true \
+    && "${FU_ASSUME_YES:-false}" != true ]]; then
+    if menu_confirm "Интерфейс: $reason. Собрать на сервере? (нужен запас RAM)" n; then
+      PANEL_FRONTEND_LOCAL_BUILD_CONSENT=1
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Проверка до git merge: есть ли готовая сборка для коммита и переживёт ли сервер локальную.
+# 0 — продолжать можно; 1 — обновление не начинать (на диске ещё ничего не изменено).
+panel_frontend_preflight() {
+  local commit="$1" status
+  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" || "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" \
+    || "${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" == "1" ]]; then
+    return 0
+  fi
+  status="$(panel_frontend_artifact_status "$commit")"
+  case "$status" in
+    ready)
+      ui_ok "Готовая сборка интерфейса для ${commit:0:12} есть на GitHub"
+      return 0
+      ;;
+    unmanaged) return 0 ;;
+  esac
+  case "$status" in
+    missing)
+      PANEL_FRONTEND_PREFLIGHTED=1
+      ui_warn "Готовой сборки интерфейса для ${commit:0:12} нет на GitHub (CI ещё собирает или прогон не прошёл)"
+      ;;
+    *)
+      PANEL_FRONTEND_PREFLIGHTED=1
+      ui_warn "GitHub-канал сборок интерфейса недоступен"
+      ;;
+  esac
+  if frontend_local_build_risky; then
+    ui_warn "На этом сервере мало RAM/swap: локальная сборка может упасть (JavaScript heap out of memory)"
+  else
+    ui_info "Интерфейс придётся собрать на сервере"
+  fi
+  if panel_frontend_allow_local_build "готовой сборки для ${commit:0:12} нет"; then
+    return 0
+  fi
+  if [[ ! -t 0 || "${NON_INTERACTIVE:-false}" == true || "${ACCEPT_DEFAULTS:-false}" == true \
+    || "${FU_ASSUME_YES:-false}" == true ]] && ! frontend_local_build_risky; then
+    ui_info "Без вопросов: собираем на сервере, запаса RAM хватает"
+    PANEL_FRONTEND_LOCAL_BUILD_CONSENT=1
+    return 0
+  fi
+  ui_fail "Обновление не начато: нет готовой сборки интерфейса, сборка на сервере не разрешена"
+  ui_info "Повторите, когда CI опубликует сборку, или разрешите сборку: PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 sudo $INSTALL_DIR/install.sh --update"
+  return 1
+}
+
 # Готовый интерфейс из GitHub для коммита (канал frontend-builds), без npm. Возвращает коды
 # scripts/panel-frontend-deploy.sh: 0 — поставлено, 3 — сборки нет, 4 — канал недоступен, 1 — не прошло проверку.
 panel_frontend_from_channel() {
@@ -513,6 +650,15 @@ panel_build_frontend() {
         4) ui_info "GitHub-канал недоступен — собираем на сервере" ;;
         *) ui_warn "Готовая сборка не прошла проверку (код $channel_rc) — собираем на сервере" ;;
       esac
+    fi
+  fi
+  # Защита от молчаливой сборки: после проверки канала без согласия собираем только при запасе RAM.
+  if [[ "${PANEL_FRONTEND_PREFLIGHTED:-0}" == "1" && "${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" != "1" \
+    && "${PANEL_FRONTEND_LOCAL_BUILD:-0}" != "1" ]] && frontend_local_build_risky; then
+    if ! panel_frontend_allow_local_build "готовой сборки нет"; then
+      ui_fail "Готовой сборки нет, а сборка на сервере не разрешена — интерфейс не пересобран"
+      ui_info "Повторите позже или разрешите сборку: PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 sudo $INSTALL_DIR/install.sh --update"
+      return 1
     fi
   fi
   # Установщик объявляет install_nodejs; меню и full-update Node не ставят — только подсказывают.
@@ -780,6 +926,9 @@ panel_update() {
     # Так досборка доходит до обновившихся меню 2.25.1: оно делало git pull без сборки интерфейса.
     if [[ "$PANEL_UPDATE_CODE_ONLY" != true ]] && frontend_build_stale; then
       ui_warn "Интерфейс собран до последнего обновления кода"
+      if ! frontend_build_for_commit "$remote_rev" && ! panel_frontend_preflight "$remote_rev"; then
+        return 1
+      fi
       if ! panel_build_frontend; then
         panel_frontend_manual_hint
         return 1
@@ -788,6 +937,12 @@ panel_update() {
       ui_info "Перезапустите панель: $0 --restart"
     fi
     return 0
+  fi
+
+  # Проверка до изменений: без готовой сборки и с малым запасом RAM обновление начинать нельзя.
+  if [[ -f "$INSTALL_DIR/frontend/package.json" && -d "$INSTALL_DIR/frontend/dist" ]] \
+    && ! frontend_build_for_commit "$remote_rev"; then
+    panel_frontend_preflight "$remote_rev" || return 1
   fi
 
   ui_info "Найдены обновления в $ref (отставание: $behind). git merge --ff-only $ref…"
@@ -825,6 +980,7 @@ panel_update() {
   # bash выполняет версию меню, прочитанную до git pull: остальные шаги — уже обновлённым скриптом.
   local menu="$INSTALL_DIR/scripts/adminpanel-menu.sh"
   INSTALL_DIR="$INSTALL_DIR" SERVICE_NAME="$SERVICE_NAME" VENV_PATH="$VENV_PATH" \
+    PANEL_FRONTEND_LOCAL_BUILD_CONSENT="${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" \
     "${BASH:-bash}" "$menu" --after-pull
 }
 

@@ -326,8 +326,11 @@ export async function applyServerConfig(steps: string[]) {
   })
 }
 
-export async function applySystemUpdate() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/system/update', { method: 'POST' })
+export async function applySystemUpdate(allowLocalBuild = false) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/system/update', {
+    method: 'POST',
+    body: JSON.stringify({ allow_local_build: allowLocalBuild }),
+  })
 }
 
 export async function restartPanel() {
@@ -372,7 +375,15 @@ export async function clearScannerBans() {
 }
 
 export async function checkSystemUpdates() {
-  return apiFetch<{ updates_available: boolean; commits_behind: number; local_hash?: string }>('/system/updates')
+  return apiFetch<{
+    updates_available: boolean
+    commits_behind: number
+    local_hash?: string
+    frontend_artifact_ready?: boolean
+    frontend_artifact_status?: string
+    frontend_artifact_reason?: string
+    local_build_risky?: boolean
+  }>('/system/updates')
 }
 
 export function downloadBackup(fileName: string) {

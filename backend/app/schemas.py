@@ -1493,6 +1493,11 @@ class ServerConfigApplyRequest(BaseModel):
     steps: list[str] = Field(default_factory=list)
 
 
+class SystemUpdateRequest(BaseModel):
+    # Без готовой сборки интерфейса обновление начинается только с явным согласием на сборку на сервере.
+    allow_local_build: bool = False
+
+
 class TelegramRelayNode(BaseModel):
     id: int
     name: str

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +27,11 @@ NPM_INSTALL_TIMEOUT = 600.0
 NPM_BUILD_TIMEOUT = 900.0
 # Скрипт сам ждёт свежую сборку до 2 минут (FRONTEND_ARTIFACT_ATTEMPTS × FRONTEND_ARTIFACT_RETRY_DELAY).
 FRONTEND_ARTIFACT_TIMEOUT = 300.0
+# Проверка ассета до изменений: один HEAD-запрос, без скачивания.
+FRONTEND_ARTIFACT_PROBE_TIMEOUT = 10.0
+FRONTEND_BUILDS_CHANNEL = "frontend-builds"
+# Ниже этого RAM+swap vite обычно падает с JavaScript heap out of memory (2 GiB).
+FRONTEND_MIN_TOTAL_KB = 2 * 1024 * 1024
 RESTART_DELAY_SECONDS = 2.0
 
 
@@ -189,6 +196,152 @@ def frontend_build_reused(repo_root: Path) -> str | None:
     return f"интерфейс уже собран для коммита {commit[:12]} (.build-info.json)"
 
 
+# ---- Предпроверка перед обновлением: готовый интерфейс и запас RAM ----
+
+
+def _origin_url(repo_root: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (result.stdout or "").strip() or None
+
+
+def _github_repo(repo_root: Path) -> str | None:
+    """OWNER/REPO из origin, только github.com: у зеркал канала сборок нет."""
+    url = _origin_url(repo_root)
+    if not url:
+        return None
+    for prefix in ("https://github.com/", "ssh://git@github.com/", "git@github.com:"):
+        if url.startswith(prefix):
+            url = url.removeprefix(prefix)
+            break
+    else:
+        return None
+    url = url.removesuffix(".git").rstrip("/")
+    return url if url.count("/") == 1 and all(part for part in url.split("/")) else None
+
+
+def _http_status(url: str, *, timeout: float = FRONTEND_ARTIFACT_PROBE_TIMEOUT) -> int | None:
+    """HTTP-код HEAD-запроса; None — сеть/канал недоступны."""
+    request = urllib.request.Request(url, method="HEAD")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(getattr(response, "status", response.getcode()))
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def frontend_artifact_status(repo_root: Path, commit: str) -> dict[str, Any]:
+    """Готовый интерфейс канала frontend-builds: ready | missing | unavailable | unmanaged."""
+    repo = _github_repo(repo_root)
+    if not repo:
+        return {"status": "unmanaged", "ready": False, "reason": "origin не на github.com — готовых сборок нет"}
+    base = (
+        f"https://github.com/{repo}/releases/download/{FRONTEND_BUILDS_CHANNEL}"
+        f"/adminpanelaz-frontend-{commit}.tar.gz"
+    )
+    code = _http_status(base)
+    if code == 404:
+        return {"status": "missing", "ready": False, "reason": f"готовой сборки для {commit[:12]} нет на GitHub"}
+    if code is None or not 200 <= code < 300:
+        return {"status": "unavailable", "ready": False, "reason": "GitHub-канал сборок интерфейса недоступен"}
+    sha_code = _http_status(f"{base}.sha256")
+    if sha_code is None or not 200 <= sha_code < 300:
+        return {"status": "missing", "ready": False, "reason": f"у сборки для {commit[:12]} нет .sha256"}
+    return {"status": "ready", "ready": True, "reason": f"готовая сборка для {commit[:12]} есть на GitHub"}
+
+
+def local_build_memory(
+    meminfo: Path = Path("/proc/meminfo"),
+    swaps: Path = Path("/proc/swaps"),
+) -> dict[str, Any]:
+    """RAM+swap сервера: risky=True, когда локальная сборка vite может упасть по памяти."""
+    try:
+        mem_total = 0
+        for line in meminfo.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total = int(line.split()[1])
+                break
+    except (OSError, ValueError, IndexError):
+        return {"risky": False, "mem_total_kb": None, "swap_total_kb": None}
+    swap_total = 0
+    try:
+        for line in swaps.read_text(encoding="utf-8").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 3:
+                swap_total += int(parts[2])
+    except (OSError, ValueError):
+        swap_total = 0
+    return {
+        "risky": (mem_total + swap_total) < FRONTEND_MIN_TOTAL_KB,
+        "mem_total_kb": mem_total,
+        "swap_total_kb": swap_total,
+    }
+
+
+def update_frontend_preflight(
+    repo_root: Path,
+    *,
+    allow_local_build: bool = False,
+    fetch: bool = True,
+) -> dict[str, Any]:
+    """Проверка до git pull: есть ли готовый интерфейс для целевого коммита.
+
+    blocked=True — обновление начинать нельзя: на диске ещё ничего не изменено.
+    unmanaged (origin не на GitHub) не блокирует: там сборка на сервере — единственный путь.
+    """
+    frontend = repo_root / "frontend"
+    if not (frontend / "package.json").is_file() or not (frontend / "dist").is_dir():
+        return {"blocked": False, "reason": "интерфейс здесь не собирается"}
+
+    from app.services.node_update import fetch_remote, resolve_update_ref, rev_parse
+
+    if not _origin_url(repo_root):
+        return {
+            "blocked": False,
+            "reason": "origin не настроен — проверка канала пропущена",
+            "artifact": {"status": "unmanaged", "ready": False, "reason": "origin не настроен"},
+        }
+    if fetch and not fetch_remote(repo_root):
+        return {"blocked": True, "reason": "git fetch не удался — обновление не начато"}
+    ref, ref_error = resolve_update_ref(repo_root)
+    if ref is None:
+        return {"blocked": True, "reason": ref_error or "не удалось определить ветку обновления"}
+    target = rev_parse(repo_root, ref)
+    if not target:
+        return {"blocked": True, "reason": f"не удалось определить коммит {ref}"}
+    if target == _git_head(repo_root):
+        reused = frontend_build_reused(repo_root)
+        if reused:
+            return {"blocked": False, "ready": True, "reason": reused, "commit": target}
+
+    artifact = frontend_artifact_status(repo_root, target)
+    memory = local_build_memory()
+    result: dict[str, Any] = {
+        "blocked": False,
+        "commit": target,
+        "artifact": artifact,
+        "local_build_risky": memory["risky"],
+        "memory": memory,
+        "reason": artifact["reason"],
+    }
+    if artifact["status"] == "unmanaged" or artifact["ready"] or allow_local_build:
+        return result
+    result["blocked"] = True
+    if memory["risky"]:
+        result["reason"] = f"{artifact['reason']}; на сервере мало RAM/swap — сборка может упасть"
+    return result
+
+
 def _restart_log_path(repo_root: Path) -> Path:
     state = os.environ.get("ADMINPANELAZ_STATE_DIR")
     if state:
@@ -232,8 +385,12 @@ def apply_controller_update(
     *,
     repo_root: Path | None = None,
     progress: ProgressCallback = None,
+    allow_local_build: bool = False,
 ) -> dict[str, Any]:
-    """Pull main, refresh deps, rebuild frontend, schedule panel restart."""
+    """Pull main, refresh deps, rebuild frontend, schedule panel restart.
+
+    allow_local_build=False — без готового интерфейса обновление не начинается (кроме зеркал без канала).
+    """
     repo_root = repo_root or resolve_repo_root()
     report = progress or _noop_progress
     output_parts: list[str] = []
@@ -250,6 +407,23 @@ def apply_controller_update(
             "restarting": False,
             "detail": detail,
         }
+
+    report(5, "Обновление: проверка готового интерфейса…")
+    preflight = update_frontend_preflight(repo_root, allow_local_build=allow_local_build)
+    detail["preflight"] = preflight
+    if preflight.get("blocked"):
+        reason = str(preflight.get("reason") or "проверка сборки интерфейса не пройдена")
+        errors.append(reason)
+        output_parts.append(f"[preflight] {reason}")
+        return {
+            "success": False,
+            "message": "Обновление не начато",
+            "errors": errors,
+            "output": "\n\n".join(output_parts).strip(),
+            "restarting": False,
+            "detail": detail,
+        }
+    output_parts.append(f"[preflight] {preflight.get('reason') or 'проверка пройдена'}")
 
     report(10, "Обновление: git fetch / pull…")
     pull = git_pull(repo_root)
@@ -292,7 +466,18 @@ def apply_controller_update(
     else:
         # Канала нет (нет сборки, не GitHub, нет сети) — прежняя сборка на сервере.
         if artifact.get("output") or artifact.get("error"):
-            output_parts.append(f"[frontend] {artifact.get('output') or artifact.get('error')} — сборка на сервере")
+            output_parts.append(f"[frontend] {artifact.get('output') or artifact.get('error')}")
+        if not allow_local_build:
+            reason = str(artifact.get("error") or artifact.get("output") or "готового интерфейса нет")
+            errors.append(f"{reason}; сборка на сервере не разрешена")
+            return {
+                "success": False,
+                "message": "Обновление не выполнено",
+                "errors": errors,
+                "output": "\n\n".join(output_parts).strip(),
+                "restarting": False,
+                "detail": detail,
+            }
         report(55, "Обновление: npm ci…")
         npm_install = install_frontend_requirements(repo_root)
         detail["npm_install"] = npm_install
