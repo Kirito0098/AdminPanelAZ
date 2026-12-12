@@ -90,44 +90,8 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 
-# --- Cline: .clineignore — локальная настройка автозагрузки контекста (не коммитить) ---
-.clineignore
-
-# --- Agents: AGENTS.md, правила и скиллы в git; локальный MCP/bin — нет ---
-.agents/*
-!.agents/AGENTS.md
-!.agents/rules/
-!.agents/rules/**
-# Личная синхронизация с Gitea — только на сервере, в репозиторий не попадает
-.agents/rules/gitea-agent-sync.md
-!.agents/skills/
-!.agents/skills/**
-.agents/skills/**/__pycache__/
-!.agents/skills-*/
-!.agents/skills-*/**
-!.agents/skills-lock.json
-!.agents/mcp.json.example
-!.agents/mcp_config.json.example
-.agents/mcp.json
-.agents/mcp_settings.json
-.agents/bin/
-.agents/**/__pycache__/
-
 # --- Local screenshot tooling (credentials / panel URL — not for repo) ---
 scripts/capture-readme-screenshots.mjs
-
-# --- Graphify code graph (локальная индексация MCP, не для repo) ---
-graphify-out/
-
-# --- Agent SDD scratch (ledgers / briefs / reviews; not for repo) ---
-.superpowers/
-docs/superpowers/
-
-# --- OpenCode agent workspace (local config, memory, plans; not for repo) ---
-.opencode/
-
-# Root-level skills lock from global `npx skills` (project lock is .agents/skills-lock.json)
-/skills-lock.json
 
 # --- Local implementation plans (owner-only; not for public repo) ---
 docs/plans/
@@ -136,5 +100,3 @@ docs/plans/
 .venv/
 .worktrees/
 
-# --- DSH personal rules (owner-only; not for repo) ---
-/AGENTS.dsh.md
