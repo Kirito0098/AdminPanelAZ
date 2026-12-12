@@ -137,6 +137,7 @@ from app.services.user_provisioning import (
     enqueue_user_delete_cleanup,
     enqueue_user_provision,
     is_in_plan_config,
+    plan_name_count,
     prefill_for_unmanaged,
     purge_user_before_delete,
     recompute_provision_state,
@@ -598,6 +599,7 @@ def create_provisioned_user(
     nodes = validate_plan_nodes(db, payload.node_ids)
     protocols = _validate_protocols(payload.protocols)
     indexes = list(range(1, payload.config_count + 1))
+    _validate_config_quota_floor(payload.config_quota, len(indexes))
 
     if "amneziawg2" in protocols:
         from app.services.awg2 import assert_awg2_available_on_nodes
@@ -1354,6 +1356,19 @@ def _resolve_access_until_input(payload: Any, actor: User) -> None:
     )
 
 
+def _validate_config_quota_floor(config_quota: int | None, plan_names: int) -> None:
+    """A positive quota never goes below the plan size.
+
+    ``_migrate_config_quota_floor`` raises such values on every startup, so accepting
+    them here only meant the admin's setting was rewritten behind their back.
+    """
+    if config_quota is not None and 0 < config_quota < plan_names:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Квота конфигов не может быть меньше числа имён в плане ({plan_names})",
+        )
+
+
 def _reject_non_admin_field_changes(payload: UserUpdate, *, is_admin: bool) -> None:
     """403 on admin-only fields; predicates match how each block below decides it was sent."""
     if is_admin:
@@ -1391,6 +1406,8 @@ def update_user(
 
     _reject_non_admin_field_changes(payload, is_admin=is_admin)
     _resolve_access_until_input(payload, current_user)
+    if payload.config_quota is not None:
+        _validate_config_quota_floor(payload.config_quota, plan_name_count(user))
 
     old_telegram_id = user.telegram_id
     access_until_updated = False

@@ -10,12 +10,14 @@ export interface NodeTransportOption {
   available: boolean
 }
 
-interface NodeTransportSshFields {
+export interface NodeTransportSshFields {
   ssh_host?: string | null
   ssh_port?: number | null
   ssh_username?: string | null
   ssh_private_key?: string | null
   ssh_passphrase?: string | null
+  ssh_remote_agent_host?: string | null
+  ssh_remote_agent_port?: number | null
 }
 
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
@@ -40,7 +42,7 @@ export interface Node {
   port: number
   status: NodeStatus
   is_local: boolean
-  transport?: NodeTransportId | string
+  transport?: NodeTransportId | (string & {})
   mtls_enabled: boolean
   ssh_host?: string | null
   ssh_port?: number | null
@@ -48,7 +50,7 @@ export interface Node {
   ssh_key_configured?: boolean
   ssh_remote_agent_host?: string | null
   ssh_remote_agent_port?: number | null
-  node_kind?: NodeKind | string
+  node_kind?: NodeKind | (string & {})
   destination_ip?: string | null
   linked_vpn_node_id?: number | null
   last_seen_at?: string | null
@@ -70,10 +72,13 @@ export interface ActiveNode {
   ha?: NodeHaContext | null
 }
 
-export interface NodeHaContext {
+export interface HaGroupBase {
   sync_group_id: number
-  group_name: string
   shared_domain: string
+}
+
+export interface NodeHaContext extends HaGroupBase {
+  group_name: string
   shared_domain_wireguard?: string | null
   role: 'primary' | 'replica'
   primary_node_id: number
@@ -198,8 +203,6 @@ export interface User {
   client_base_name?: string | null
   /** Фактическое имя конфигов владельца, когда плана нет. */
   owned_config_base_name?: string | null
-  plan_config_indexes?: number[] | null
-  desired_protocols?: string[] | null
   panel_login_enabled?: boolean
   plan_node_ids?: number[]
   plan_protocols?: string[]
@@ -281,7 +284,7 @@ export interface ClientAccessUntilResponse {
 }
 
 export interface ClientAccessUntilConflictPayload {
-  code: 'access_until_conflict' | string
+  code: string
   user_access_until: string | null
   client_access_until: string | null
 }
@@ -347,9 +350,7 @@ export interface ActiveWebSession {
   is_current: boolean
 }
 
-export interface VpnConfigHaInfo {
-  sync_group_id: number
-  shared_domain: string
+export interface VpnConfigHaInfo extends HaGroupBase {
   shared_domain_wireguard?: string | null
   node_count: number
   sync_status: SyncStatus
@@ -594,6 +595,7 @@ export interface DashboardSummary {
   total_configs: number
   openvpn_configs: number
   wireguard_configs: number
+  amneziawg2_configs: number
   connected_openvpn: number
   connected_wireguard: number
   active_services: number
@@ -825,11 +827,10 @@ export interface TelegramSettings {
   pending_request_cap: number
 }
 
-export interface TelegramLinkCode {
+export interface TelegramLinkCodeResponse {
   code: string
   expires_in_seconds: number
 }
-
 export interface TelegramBotInfo {
   bot_username: string
   bot_url: string
@@ -875,7 +876,7 @@ export type InstallPlatform = 'ios' | 'mac' | 'windows' | 'android' | 'linux'
 export interface TgMiniConfig {
   id: number
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   owner_username?: string | null
   is_mine?: boolean
   owner_telegram_linked?: boolean
@@ -892,7 +893,7 @@ export interface TgMiniConfigFile {
 export interface TgMeConfigNode {
   node_id: number
   node_label: string
-  vpn_type: string
+  vpn_type: VpnType
   config_id: number
 }
 
@@ -912,12 +913,23 @@ export interface TgMiniSettings {
   can_manage_configs?: boolean
 }
 
-export interface TgMiniNode extends Node {
+export interface TgMiniNode {
+  id: number
+  name: string
+  host: string
+  port: number
+  status: NodeStatus
+  is_local: boolean
+  transport: string
+  mtls_enabled: boolean
+  node_kind?: string | null
   is_active: boolean
   /** HA role when the node belongs to a sync group: primary or replica. */
   ha_role?: 'primary' | 'replica' | null
   /** Primary node name for a replica. */
   ha_primary_name?: string | null
+  last_seen_at?: string | null
+  metadata: Record<string, unknown>
 }
 
 export interface TgMiniNodesResponse {
@@ -1439,8 +1451,6 @@ export interface BackgroundTaskAcceptedResponse extends BackgroundTask {
   status_url: string
 }
 
-export type BackgroundTaskAccepted = BackgroundTaskAcceptedResponse
-
 type ServerConfigSection = 'add' | 'change' | 'recheck' | 'keep' | 'remove' | 'effect'
 
 export interface ServerConfigDetail {
@@ -1598,10 +1608,8 @@ interface TrafficSummary {
   db_is_stale: boolean
 }
 
-interface TrafficHaContext {
-  sync_group_id: number
+interface TrafficHaContext extends HaGroupBase {
   group_name: string
-  shared_domain: string
   node_count: number
   member_node_ids: number[]
   aggregation_mode: string
@@ -2570,7 +2578,7 @@ export interface ProvisionPlanItem {
   node_id: number
   node_label: string
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   action: string // create|delete|conflict|skipped|blocked
   reason: string | null
   config_id: number | null
@@ -2588,7 +2596,7 @@ interface ProvisionPlanResponse {
 export interface ProvisioningConfigNode {
   node_id: number
   node_label: string
-  vpn_type: string
+  vpn_type: VpnType
   config_id: number | null
 }
 
@@ -2719,7 +2727,7 @@ interface UserTrafficTotals {
 interface UserTrafficStatRow {
   node_id: number
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   total_received: number
   total_sent: number
   total_bytes: number

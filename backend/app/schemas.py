@@ -43,6 +43,23 @@ def _publish_text(value: Any) -> str | None:
     return text.strip() or None
 
 
+SYNC_MODES: tuple[str, ...] = ("manual_full", "auto")
+
+
+def normalize_sync_mode(value: Any) -> str:
+    """Trim/case-normalize an HA sync mode; anything but the two real modes is an error.
+
+    Storage keeps only ``manual_full``/``auto`` so a typo can never silently turn
+    auto-replication off (`is_auto_sync_enabled` matches exactly ``auto``).
+    """
+    text = str(value or "").strip().lower()
+    if text not in SYNC_MODES:
+        raise ValueError(
+            "Неизвестный режим синхронизации: ожидается manual_full или auto"
+        )
+    return text
+
+
 def validate_publish_domain(value: Any) -> str | None:
     text = _publish_text(value)
     if text is None:
@@ -389,19 +406,14 @@ class UserResponse(UserBase):
     @field_validator("visible_vpn_profiles", mode="before")
     @classmethod
     def _parse_visible_vpn_profiles(cls, value):
+        # Single parser with the users list: the service normalization drops unknown
+        # keys/values, so list and detail responses cannot disagree.
+        from app.services.vpn_profile_visibility import parse_user_visible_vpn_profiles
+
         if value is None or value == "":
             return None
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, str):
-            import json
-
-            try:
-                parsed = json.loads(value)
-            except (ValueError, TypeError):
-                return None
-            return parsed if isinstance(parsed, dict) else None
-        return None
+        raw = json.dumps(value) if isinstance(value, dict) else value
+        return parse_user_visible_vpn_profiles(raw)
 
 
 class ProvisionPlanItem(BaseModel):
@@ -2187,6 +2199,20 @@ class NodeSyncGroupUpdate(BaseModel):
     sync_mode: str | None = Field(default=None, max_length=32)
 
 
+class OpenVpnProfileCertIssue(BaseModel):
+    client_name: str
+    path: str | None = None
+    filename: str | None = None
+    serial_hex: str | None = None
+    status: str
+
+
+class OpenVpnProfileCertsVerify(BaseModel):
+    ready: bool
+    primary_issues: list[OpenVpnProfileCertIssue] = []
+    replica_issues: dict[str, list[OpenVpnProfileCertIssue]] = {}
+
+
 class NodeSyncMismatch(BaseModel):
     kind: str
     only_primary: list[str] = []
@@ -2196,6 +2222,7 @@ class NodeSyncMismatch(BaseModel):
     primary: str | None = None
     replica: str | None = None
     detail: str | None = None
+    issues: list[OpenVpnProfileCertIssue] = []
 
 
 class NodeSyncReplicaVerifyResult(BaseModel):
@@ -2212,6 +2239,8 @@ class NodeSyncVerifyResponse(BaseModel):
     primary_node_id: int
     replicas: list[NodeSyncReplicaVerifyResult] = []
     summary: str = ""
+    openvpn_profile_certs: OpenVpnProfileCertsVerify | None = None
+    auto_heal_failures: int | None = None
 
 
 class NodeSyncGroupMember(BaseModel):
@@ -2242,7 +2271,7 @@ class NodeSyncGroupResponse(BaseModel):
     last_verify_at: datetime | None = None
     last_sync_task_id: str | None = None
     last_sync_error: str | None = None
-    last_verify_result: NodeSyncVerifyResponse | dict[str, Any] | None = None
+    last_verify_result: NodeSyncVerifyResponse | None = None
     created_at: datetime
     updated_at: datetime
 

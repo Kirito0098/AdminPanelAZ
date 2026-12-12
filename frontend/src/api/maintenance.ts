@@ -20,7 +20,7 @@ import type {
   CloudflareProxySettingsUpdatePayload,
   CloudflareProxyRefreshResponse,
   TelegramSettings,
-  TelegramLinkCode,
+  TelegramLinkCodeResponse,
   TelegramBotInfo,
   AdminNotifySettings,
   DpiAnalysisResult,
@@ -220,7 +220,7 @@ export async function deleteTelegramWebhook() {
 }
 
 export async function getTelegramLinkCode(currentPassword: string) {
-  return apiFetch<TelegramLinkCode>('/telegram/link-code', {
+  return apiFetch<TelegramLinkCodeResponse>('/telegram/link-code', {
     method: 'POST',
     body: JSON.stringify({ current_password: currentPassword }),
   })

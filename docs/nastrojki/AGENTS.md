@@ -18,7 +18,7 @@
 
 ## ANTI-PATTERNS (pinned prohibitions)
 - `bezopasnost.md`: `TRUSTED_PROXY_IPS` takes exact IPs only, no CIDR, no client addresses (X-Forwarded-For spoofing); nginx re-publication/reset scripts reset `TRUSTED_PROXY_IPS`/`FORWARDED_ALLOW_IPS` to `127.0.0.1`; IP allowlist without a spare IP can lock you out (ban blocks SSH too); 2.26.0 must rotate `SECRET_KEY` when `BACKEND_HOST=0.0.0.0` + `BEHIND_NGINX=false`.
-- `set-i-publikaciya.md`: panel domain must never be the AntiZapret domain; `nginx-repair.sh` must not run when the panel is a subpath of a foreign vhost (it replaces the vhost).
+- `set-i-publikaciya.md`: panel domain must never be the AntiZapret domain; `nginx-repair.sh` keeps a foreign vhost when the panel is a subpath of it (re-integrates the panel snippet); it removes foreign vhosts only with `--drop-foreign-vhosts`.
 - `obnovleniya.md`: `--update` never restarts (separate `--restart`); update aborts on detached HEAD/missing upstream/unpushed commits; never `git reset --hard` onto `main` when the server tracks another branch; never run `install.sh` after a partially failed pip step.
 - `perezapusk-i-peresborka.md`: update and frontend rebuild must never run concurrently; rebuild does not pull code.
 - Retention/restore/reset operations are irreversible — pages must keep saying so; `profil.md` password change kills all other sessions.

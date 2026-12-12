@@ -12,7 +12,8 @@ import type {
   NodeStatus,
   NodeRemoteHostsResponse,
   NodeOpenVpnMultihomeResponse,
-  BackgroundTaskAccepted,
+  BackgroundTaskAcceptedResponse,
+  NodeTransportSshFields,
   NodeSyncGroup,
   NodeSyncVerifyResult,
 } from '../types'
@@ -71,18 +72,11 @@ export async function createNode(data: {
   host: string
   port: number
   api_key: string
-  node_kind?: NodeKind | string
+  node_kind?: NodeKind | (string & {})
   destination_ip?: string | null
   linked_vpn_node_id?: number | null
   transport?: NodeTransportId
-  ssh_host?: string | null
-  ssh_port?: number | null
-  ssh_username?: string | null
-  ssh_private_key?: string | null
-  ssh_passphrase?: string | null
-  ssh_remote_agent_host?: string | null
-  ssh_remote_agent_port?: number | null
-}) {
+} & NodeTransportSshFields) {
   return apiFetch<Node>('/nodes', {
     method: 'POST',
     body: JSON.stringify(data),
@@ -217,7 +211,7 @@ export async function restartNodeAgent(id: number) {
 }
 
 export async function rollingNodeUpdate(nodeIds: number[]) {
-  return apiFetch<BackgroundTaskAccepted>('/nodes/update-roll', {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/nodes/update-roll', {
     method: 'POST',
     body: JSON.stringify({ node_ids: nodeIds }),
   })

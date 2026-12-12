@@ -55,6 +55,23 @@ function normalizeHttpErrorDetail(
   return trimmed
 }
 
+function formatValidationIssues(items: unknown[]): string {
+  const fields = items
+    .map((item) => {
+      const loc = (item as { loc?: unknown })?.loc
+      if (!Array.isArray(loc)) return ''
+      return loc
+        .slice(1)
+        .filter((part) => typeof part === 'string' || typeof part === 'number')
+        .join('.')
+    })
+    .filter(Boolean)
+  const unique = [...new Set(fields)]
+  return unique.length
+    ? `Проверьте введённые данные: ${unique.join(', ')}`
+    : 'Проверьте введённые данные.'
+}
+
 export function parseHttpErrorBody(
   body: string | null | undefined,
   status: number,
@@ -64,6 +81,9 @@ export function parseHttpErrorBody(
 
   try {
     const data = JSON.parse(body) as { detail?: unknown; message?: unknown }
+    if (Array.isArray(data.detail)) {
+      return formatValidationIssues(data.detail)
+    }
     if (data.detail != null) {
       let detailText: string
       if (typeof data.detail === 'string') {
@@ -76,7 +96,7 @@ export function parseHttpErrorBody(
       ) {
         detailText = (data.detail as { message: string }).message
       } else {
-        detailText = JSON.stringify(data.detail)
+        return defaultStatusMessage(status, fallback)
       }
       return normalizeHttpErrorDetail(detailText, status, fallback)
     }

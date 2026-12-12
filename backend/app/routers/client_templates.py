@@ -73,8 +73,15 @@ def update_client_template(
     row = get_template(db, _active_node_id(db), template_id)
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Шаблон не найден")
+    data = payload.model_dump(exclude_unset=True)
+    for field, label in (("name", "Имя шаблона"), ("sort_order", "Порядок сортировки")):
+        if field in data and data[field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{label} не может быть пустым",
+            )
     try:
-        row = update_template(db, row, **payload.model_dump(exclude_none=True))
+        row = update_template(db, row, **data)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _to_response(row)

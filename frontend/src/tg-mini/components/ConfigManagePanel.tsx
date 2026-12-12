@@ -130,7 +130,7 @@ export default function ConfigManagePanel({ config, isAdmin, onDeleted, onUpdate
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
-  const vpnType = config.vpn_type as VpnType
+  const vpnType = config.vpn_type
   const tgBlockSupported = vpnType !== 'amneziawg2'
   const { isBlocked, status: blockStatus } = policyForConfig(policy)
 

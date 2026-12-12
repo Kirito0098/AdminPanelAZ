@@ -104,6 +104,9 @@ def update_alert_rule(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Правило не найдено")
 
     data = payload.model_dump(exclude_none=True)
+    if "node_id" in payload.model_fields_set:
+        # None is a legal value ("все узлы"); exclude_none cannot distinguish it from "not sent".
+        data["node_id"] = payload.node_id
     metric = _parse_metric(data.get("metric", rule.metric))
     node_id = data.get("node_id", rule.node_id)
     _validate_rule_payload(metric=metric, node_id=node_id, db=db)
