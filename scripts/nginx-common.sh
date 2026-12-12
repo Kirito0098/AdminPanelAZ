@@ -775,28 +775,19 @@ nginx_cloudflare_flag() {
   local key="$1" default="$2" v
   v="${!key:-}"
   if [[ -z "$v" ]]; then
-    v="$(nginx_env_get "$key" | tr -d "\"'" | tr -d '[:space:]')"
+    v="$(nginx_env_get "$key")"
+    v="${v//[[:space:]]/}"
   fi
   printf '%s' "${v:-$default}"
 }
 
 nginx_cloudflare_proxy_enabled() {
-  local v
-  v="$(nginx_cloudflare_flag CLOUDFLARE_PROXY_ENABLED true)"
-  case "${v,,}" in
-    true|1|yes|on) return 0 ;;
-    *) return 1 ;;
-  esac
+  env_bool_is_true "$(nginx_cloudflare_flag CLOUDFLARE_PROXY_ENABLED true)"
 }
 
 nginx_cloudflare_origin_lock_enabled() {
   nginx_cloudflare_proxy_enabled || return 1
-  local v
-  v="$(nginx_cloudflare_flag CLOUDFLARE_ORIGIN_LOCK false)"
-  case "${v,,}" in
-    true|1|yes|on) return 0 ;;
-    *) return 1 ;;
-  esac
+  env_bool_is_true "$(nginx_cloudflare_flag CLOUDFLARE_ORIGIN_LOCK false)"
 }
 
 nginx_realip_include_line() {
@@ -1841,12 +1832,7 @@ nginx_conf_is_panel_owned() {
 
 # NGINX_DEFAULT_DENY=0: свой reverse proxy перед сервером подключается по IP без SNI — сервер по умолчанию его отрежет.
 nginx_default_deny_enabled() {
-  local v
-  v="$(nginx_cloudflare_flag NGINX_DEFAULT_DENY true)"
-  case "${v,,}" in
-    false|0|no|off) return 1 ;;
-    *) return 0 ;;
-  esac
+  env_bool_is_true "$(nginx_cloudflare_flag NGINX_DEFAULT_DENY true)"
 }
 
 nginx_remove_default_deny() {

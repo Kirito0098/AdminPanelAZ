@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# «Починить nginx» и тумблер Cloudflare не должны сносить чужой vhost того же домена: панель
+# публикуется подпутём (ACCESS_PATH) на общем домене. Чужие vhost'ы удаляются только явным
+# --drop-foreign-vhosts.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+export ENV_FILE="$TMP/.env"
+export NGINX_SITES_AVAILABLE_DIR="$TMP/nginx/sites-available"
+export NGINX_SITES_ENABLED_DIR="$TMP/nginx/sites-enabled"
+export NGINX_CONF_D_DIR="$TMP/nginx/conf.d"
+export NGINX_SNIPPETS_DIR="$TMP/nginx/snippets"
+export NGINX_BACKUPS_DIR="$TMP/nginx/backups"
+export NGINX_DEFAULT_DENY=0
+export CALLS_LOG="$TMP/calls.log"
+DOMAIN="panel.example.com"
+FOREIGN="site"
+SNIPPET="adminpanelaz-panel_example_com-panel.conf"
+
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/id" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == -u ]] && { echo 0; exit 0; }
+exec /usr/bin/id "$@"
+EOF
+cat >"$TMP/bin/nginx" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -t) exit 0 ;;
+  -T) exit 0 ;;
+  -v) echo "nginx version: nginx/1.24.0" >&2; exit 0 ;;
+esac
+exit 0
+EOF
+cat >"$TMP/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"${CALLS_LOG:?}"
+exit 0
+EOF
+cat >"$TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s' "${CURL_CODE:-200}"
+exit 0
+EOF
+chmod +x "$TMP/bin/"*
+export PATH="$TMP/bin:$PATH"
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); echo "  OK  $1"; }
+bad() { fail=$((fail + 1)); echo "  FAIL $1" >&2; }
+
+seed() {
+  local access_path="$1"
+  rm -rf "$TMP/nginx" "$TMP/certs"
+  mkdir -p "$NGINX_SITES_AVAILABLE_DIR" "$NGINX_SITES_ENABLED_DIR" "$NGINX_CONF_D_DIR" \
+    "$NGINX_SNIPPETS_DIR" "$NGINX_BACKUPS_DIR" "$TMP/certs"
+  printf -- '-----BEGIN CERTIFICATE-----\n' >"$TMP/certs/panel.crt"
+  printf -- '-----BEGIN PRIVATE KEY-----\n' >"$TMP/certs/panel.key"
+  {
+    printf 'DOMAIN=%s\n' "$DOMAIN"
+    printf 'PUBLISH_MODE=nginx_le\nBACKEND_PORT=8000\nBEHIND_NGINX=true\n'
+    printf 'HTTPS_PUBLIC_PORT=443\nHTTP_ACME_PORT=80\n'
+    printf 'SSL_CERT=%s\nSSL_KEY=%s\n' "$TMP/certs/panel.crt" "$TMP/certs/panel.key"
+    [[ -z "$access_path" ]] || printf 'ACCESS_PATH=%s\n' "$access_path"
+  } >"$ENV_FILE"
+  printf '# чужой сайт\nserver {\n    listen 443 ssl;\n    server_name %s;\n    root /srv/site;\n}\n' \
+    "$DOMAIN" >"$NGINX_SITES_AVAILABLE_DIR/$FOREIGN"
+  ln -s "../sites-available/$FOREIGN" "$NGINX_SITES_ENABLED_DIR/$FOREIGN"
+  : >"$CALLS_LOG"
+}
+
+run_repair() {
+  local rc=0
+  bash "$ROOT_DIR/scripts/nginx-repair.sh" --non-interactive "$@" >"$TMP/out" 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+
+echo "[test] подпуть на общем домене: чужой vhost остаётся, snippet панели встроен"
+seed /panel
+rc="$(run_repair)"
+[[ "$rc" -eq 0 ]] && ok "repair прошёл" || bad "код $rc: $(tail -3 "$TMP/out")"
+[[ -f "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" ]] && ok "чужой vhost на месте" || bad "чужой vhost удалён"
+grep -qF "include snippets/${SNIPPET};" "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" \
+  && ok "include snippet панели в чужом vhost" || bad "нет include в чужом vhost"
+[[ -f "$NGINX_SNIPPETS_DIR/$SNIPPET" ]] && ok "snippet панели создан" || bad "snippet панели не создан"
+[[ ! -e "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" ]] \
+  && ok "выделенный vhost панели не создан" || bad "создан выделенный vhost на весь домен"
+[[ -L "$NGINX_SITES_ENABLED_DIR/$FOREIGN" ]] && ok "симлинк чужого сайта цел" || bad "симлинк чужого сайта сломан"
+grep -q "reload nginx" "$CALLS_LOG" && ok "nginx перезагружен" || bad "nginx не перезагружен"
+
+echo "[test] тот же сценарий с --drop-foreign-vhosts: чужой vhost удалён в backups, стоит выделенный"
+seed /panel
+rc="$(run_repair --drop-foreign-vhosts)"
+[[ "$rc" -eq 0 ]] && ok "repair прошёл" || bad "код $rc: $(tail -3 "$TMP/out")"
+[[ ! -e "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" ]] && ok "чужой vhost удалён" || bad "чужой vhost остался"
+[[ -f "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" ]] && ok "выделенный vhost установлен" \
+  || bad "выделенный vhost не установлен"
+grep -rqF 'чужой сайт' "$NGINX_BACKUPS_DIR" && ok "чужой vhost сохранён в backups" || bad "бэкапа чужого vhost нет"
+
+echo "[test] корень домена без ACCESS_PATH: чужой vhost домена заменяется выделенным (прежнее поведение)"
+seed ""
+rc="$(run_repair)"
+[[ "$rc" -eq 0 ]] && ok "repair прошёл" || bad "код $rc: $(tail -3 "$TMP/out")"
+[[ ! -e "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" ]] && ok "чужой vhost домена убран" || bad "чужой vhost остался"
+[[ -f "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" ]] && ok "выделенный vhost установлен" \
+  || bad "выделенный vhost не установлен"
+
+echo "[test] подпуть без чужого vhost: выделенный vhost панели переустанавливается"
+seed /panel
+rm -f "$NGINX_SITES_ENABLED_DIR/$FOREIGN" "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN"
+rc="$(run_repair)"
+[[ "$rc" -eq 0 ]] && ok "repair прошёл" || bad "код $rc: $(tail -3 "$TMP/out")"
+[[ -f "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" ]] && ok "выделенный vhost установлен" \
+  || bad "выделенный vhost не установлен"
+grep -qF 'location ^~ /panel/' "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" \
+  && ok "vhost учитывает ACCESS_PATH" || bad "vhost не учитывает ACCESS_PATH"
+
+echo
+echo "Passed: $pass  Failed: $fail"
+[[ "$fail" -eq 0 ]]

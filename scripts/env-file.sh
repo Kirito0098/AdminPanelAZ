@@ -37,8 +37,27 @@ env_file_set() {
   if grep -qE "^${key}=" "$file" 2>/dev/null; then
     sed -i "s|^${key}=.*|${key}=${escaped}|" "$file"
   else
+    # Файл без завершающего перевода строки склеил бы новый ключ с последним значением.
+    if [[ -s "$file" && -n "$(tail -c 1 "$file")" ]]; then
+      printf '\n' >>"$file"
+    fi
     printf '%s=%s\n' "$key" "$value" >>"$file"
   fi
+}
+
+# Истина в .env-флагах: один набор на все библиотеки (без учёта регистра).
+env_bool_is_true() {
+  case "${1,,}" in
+    true | 1 | yes | on) return 0 ;;
+  esac
+  return 1
+}
+
+# env_file_bool <файл> <ключ> [по умолчанию] — флаг из последнего присваивания ключа.
+env_file_bool() {
+  local value
+  value="$(env_file_get "$1" "$2")"
+  env_bool_is_true "${value:-${3:-false}}"
 }
 
 env_file_unset() {

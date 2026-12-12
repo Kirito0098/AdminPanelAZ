@@ -1,15 +1,16 @@
 #!/bin/bash
 # Значения по умолчанию для backend/.env (AdminPanelAZ, синхронизировано с AdminAntizapret 1.9.0)
 
+# shellcheck source=scripts/env-file.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-file.sh"
+
 _ensure_env_default() {
     local key="$1"
     local value="$2"
     local env_file="${ENV_FILE:?ENV_FILE не задан}"
 
-    mkdir -p "$(dirname "$env_file")"
-    [ -f "$env_file" ] || touch "$env_file"
-    grep -q "^${key}=" "$env_file" 2>/dev/null && return 0
-    printf '%s=%s\n' "$key" "$value" >> "$env_file"
+    env_file_has "$env_file" "$key" && return 0
+    env_file_set "$env_file" "$key" "$value"
 }
 
 ensure_env_defaults() {

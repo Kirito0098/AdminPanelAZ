@@ -227,10 +227,10 @@ nginx_finalize_uvicorn_mode() {
 
 setup_http_direct() {
   resolve_backend_port
+  # Домен — до nginx_apply_direct_http_env: она удаляет DOMAIN из .env, и vhost остался бы живым.
   local domain="${DOMAIN:-$(nginx_env_get DOMAIN)}"
   nginx_apply_direct_http_env "$BACKEND_PORT"
-  nginx_disable_for_direct_publish "$(nginx_env_get DOMAIN)"
-  nginx_set_publish_mode "http_direct"
+  nginx_disable_for_direct_publish "$domain"
   nginx_apply_publish_firewall_for_mode "http_direct" "$BACKEND_PORT" "0" "0"
   nginx_log_access_url "http_direct" "$domain" "$BACKEND_PORT"
   nginx_log "HTTP без nginx: http://<сервер>:${BACKEND_PORT}/"
