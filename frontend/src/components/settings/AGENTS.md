@@ -24,7 +24,7 @@
 - `FeatureTogglesTab` stores the post-restart banner in `sessionStorage` (`RESTART_BANNER_KEY`) — do not convert to localStorage.
 - `PublishAwaitDialog` blocks dismissal while `status === 'running'` (unless `allowDismissWhileRunning`) — deliberate guard against losing the publish result.
 - `PasswordChangePolicyRow`/`SelfServiceLimitsSection`: `null` means "not loaded" — disable the control, never default the values.
-- Zero test files cover this directory; verify with typecheck/lint.
+- `SecurityTab.test.tsx` (jsdom) covers the IP-allowlist form; the rest of the directory has no tests — verify with typecheck/lint.
 
 ## HOTSPOTS
 BackupTab 1087, SecurityTab 1077, FeatureTogglesTab 893, MaintenanceTab 878, PublishAccessWizard 730, RunbookTab 588, publishWizardUi 525 — ~63% of the chunk's lines. Quote dialect: `ConfigDeliveryTab.tsx`/`PanelRebuildCard.tsx` use double quotes+semicolons (older), rest single/no-semi.

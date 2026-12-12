@@ -66,6 +66,7 @@ import { LABEL_LAST_SEEN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import { webSessionRevokeConfirm } from '@/lib/webSessionConfirm'
 import type { ActiveWebSession, AuditStreamSettings, EventWebhookSettings, ScannerBan, SecuritySettings } from '@/types'
+import { allowlistSaveError, parseAllowlistInput } from './ipAllowlistUi'
 
 function ListRow({
   children,
@@ -226,20 +227,29 @@ export default function SecurityTab() {
     load().finally(() => setLoading(false))
   }, [])
 
-  const persistSettings = async (snapshot: { settings: SecuritySettings; allowedIps: string }) => {
+  const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
+  const allowlistParse = parseAllowlistInput(allowedIps)
+  const allowlistError = allowlistSaveError(allowlistParse, ipRestrictionActive)
+
+  const persistSettings = async (
+    snapshot: { settings: SecuritySettings; allowedIps: string },
+    patch?: Partial<SecuritySettings>,
+  ) => {
     setSaving(true)
     try {
-      const updated = await updateSecuritySettings({
-        ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
-        allowed_ips: snapshot.allowedIps.split(',').map((s) => s.trim()).filter(Boolean),
-        whitelist_firewall: snapshot.settings.whitelist_firewall,
-        block_scanners: snapshot.settings.block_scanners,
-        scanner_max_attempts: snapshot.settings.scanner_max_attempts,
-        scanner_ban_seconds: snapshot.settings.scanner_ban_seconds,
-        scanner_window_seconds: snapshot.settings.scanner_window_seconds,
-        block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
-        ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
-      })
+      const updated = await updateSecuritySettings(
+        patch ?? {
+          ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
+          allowed_ips: parseAllowlistInput(snapshot.allowedIps).entries,
+          whitelist_firewall: snapshot.settings.whitelist_firewall,
+          block_scanners: snapshot.settings.block_scanners,
+          scanner_max_attempts: snapshot.settings.scanner_max_attempts,
+          scanner_ban_seconds: snapshot.settings.scanner_ban_seconds,
+          scanner_window_seconds: snapshot.settings.scanner_window_seconds,
+          block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
+          ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
+        },
+      )
       setSettings(updated)
       setAllowedIps(updated.allowed_ips.join(', '))
       success('Настройки безопасности сохранены')
@@ -253,6 +263,10 @@ export default function SecurityTab() {
 
   const save = () => {
     if (!settings) return
+    if (allowlistError) {
+      notifyError(allowlistError)
+      return
+    }
     void persistSettings({ settings, allowedIps })
   }
 
@@ -260,7 +274,23 @@ export default function SecurityTab() {
     if (!settings) return
     const next = { ...settings, ...patch }
     setSettings(next)
-    void persistSettings({ settings: next, allowedIps })
+    void persistSettings({ settings: next, allowedIps }, patch)
+  }
+
+  const toggleIpRestriction = (checked: boolean) => {
+    if (!settings) return
+    if (!checked) {
+      saveWithSettingsPatch({ ip_restriction_enabled: false })
+      return
+    }
+    const parsed = parseAllowlistInput(allowedIps)
+    const issue = allowlistSaveError(parsed, true)
+    if (issue) {
+      notifyError(issue)
+      return
+    }
+    // Включение сохраняет и набранный список: с пустым списком сервер откажет.
+    saveWithSettingsPatch({ ip_restriction_enabled: true, allowed_ips: parsed.entries })
   }
 
   const handleUnban = async (ip: string) => {
@@ -339,9 +369,6 @@ export default function SecurityTab() {
     }
   }
 
-  const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
-  const allowedIpsList = allowedIps.split(',').map((s) => s.trim()).filter(Boolean)
-  const ipListEmpty = ipRestrictionActive && allowedIpsList.length === 0
   const scannerDetailsVisible =
     settings?.block_scanners ||
     Boolean(settings?.ip_restriction_enabled && settings?.block_ip_blocked_dwell)
@@ -371,10 +398,10 @@ export default function SecurityTab() {
         />
       </div>
 
-      {ipListEmpty && (
-        <SettingsAlert variant="warning" title="Список разрешённых адресов пуст">
-          При включённом ограничении без адресов в списке вход в панель будет недоступен. Добавьте свой IP или
-          временный доступ ниже.
+      {settings.ip_restriction_ineffective && (
+        <SettingsAlert variant="warning" title="Ограничение по IP не действует">
+          Переключатель включён, но список разрешённых адресов пуст — сейчас панель открыта всем. Добавьте хотя
+          бы один адрес и нажмите «Сохранить» или выключите ограничение.
         </SettingsAlert>
       )}
 
@@ -397,26 +424,35 @@ export default function SecurityTab() {
               label="Разрешать вход только с указанных IP-адресов"
               description="Все остальные подключения увидят страницу «Доступ запрещён»"
               checked={settings.ip_restriction_enabled}
-              onCheckedChange={(checked) => saveWithSettingsPatch({ ip_restriction_enabled: checked })}
+              onCheckedChange={toggleIpRestriction}
             />
+
+            <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
+              <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
+              <Input
+                id="allowed-ips"
+                value={allowedIps}
+                onChange={(e) => setAllowedIps(e.target.value)}
+                placeholder="192.168.1.0/24, 10.0.0.1"
+                className="w-full font-mono text-sm"
+              />
+              <p className="text-xs text-muted-foreground">
+                Несколько адресов через запятую. Подсеть:{' '}
+                <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
+              </p>
+              {allowlistError ? (
+                <p className="text-xs text-destructive">{allowlistError}</p>
+              ) : (
+                !ipRestrictionActive && (
+                  <p className="text-xs text-muted-foreground">
+                    Адреса начнут действовать после включения ограничения.
+                  </p>
+                )
+              )}
+            </div>
 
             {ipRestrictionActive && (
               <>
-                <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
-                  <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
-                  <Input
-                    id="allowed-ips"
-                    value={allowedIps}
-                    onChange={(e) => setAllowedIps(e.target.value)}
-                    placeholder="192.168.1.0/24, 10.0.0.1"
-                    className="w-full font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Несколько адресов через запятую. Подсеть:{' '}
-                    <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
-                  </p>
-                </div>
-
                 <ToggleRow
                   id="whitelist-firewall"
                   label="Дополнительная блокировка на уровне сервера"
@@ -437,7 +473,7 @@ export default function SecurityTab() {
                 />
 
                 <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-                  <Button onClick={save} disabled={saving} className="w-full sm:w-auto">
+                  <Button onClick={save} disabled={saving || Boolean(allowlistError)} className="w-full sm:w-auto">
                     <Save size={16} />
                     {saving ? 'Сохранение...' : 'Сохранить'}
                   </Button>

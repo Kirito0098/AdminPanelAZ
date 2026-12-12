@@ -17,6 +17,13 @@ from app.services.public_download_settings import is_public_download_enabled, se
 
 logger = logging.getLogger(__name__)
 
+EMPTY_ALLOWLIST_DETAIL = (
+    "Список разрешённых адресов пуст: ограничение не действует, панель открыта всем. "
+    "Добавьте хотя бы один IP или подсеть."
+)
+
+_empty_allowlist_warned = False
+
 
 def _get(db: Session, key: str, default: str = "") -> str:
     row = db.query(AppSetting).filter(AppSetting.key == key).first()
@@ -29,6 +36,44 @@ def _set(db: Session, key: str, value: str) -> None:
         row.value = value
     else:
         db.add(AppSetting(key=key, value=value))
+
+
+def parse_allowed_network(entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    """Single parser for allowlist entries: a bare IP address or a CIDR subnet."""
+    try:
+        return ipaddress.ip_network(entry.strip(), strict=False)
+    except ValueError:
+        return None
+
+
+def _split_allowed_ips(raw_entries: list[str]) -> tuple[list[str], list[str]]:
+    valid: list[str] = []
+    invalid: list[str] = []
+    for raw in raw_entries:
+        entry = raw.strip()
+        if not entry:
+            continue
+        if parse_allowed_network(entry) is None:
+            invalid.append(entry)
+        else:
+            valid.append(entry)
+    return valid, invalid
+
+
+def _stored_allowed_ips(db: Session) -> list[str]:
+    raw = _get(db, "security_allowed_ips", "")
+    return [ip.strip() for ip in raw.split(",") if ip.strip()]
+
+
+def _warn_ineffective_restriction_once() -> None:
+    global _empty_allowlist_warned
+    if _empty_allowlist_warned:
+        return
+    _empty_allowlist_warned = True
+    logger.warning(
+        "IP restriction is enabled but the allowlist is empty — every IP is allowed. "
+        "Add allowed_ips or disable the restriction."
+    )
 
 
 class SecurityService:
@@ -60,8 +105,7 @@ class SecurityService:
         return is_whitelist_port_firewall_applicable(get_env_value=env.get_env_value)
 
     def get_settings(self, db: Session) -> dict:
-        allowed_raw = _get(db, "security_allowed_ips", "")
-        allowed = [ip.strip() for ip in allowed_raw.split(",") if ip.strip()]
+        allowed = _stored_allowed_ips(db)
         temp_raw = _get(db, "security_temp_whitelist", "[]")
         try:
             temp_list = json.loads(temp_raw)
@@ -75,9 +119,13 @@ class SecurityService:
         fw_status = cached_firewall_tools_status()
         applicable = self.is_whitelist_port_firewall_applicable()
         whitelist_firewall = _get(db, "security_whitelist_firewall", "false") == "true"
+        ip_restriction_enabled = _get(db, "security_ip_restriction", "false") == "true"
         result = {
-            "ip_restriction_enabled": _get(db, "security_ip_restriction", "false") == "true",
+            "ip_restriction_enabled": ip_restriction_enabled,
             "allowed_ips": allowed,
+            # Legacy stored state: enabled with an empty list lets everyone in; the UI
+            # must say so instead of claiming the panel is closed.
+            "ip_restriction_ineffective": ip_restriction_enabled and not allowed,
             "block_scanners": _get(db, "security_block_scanners", "false") == "true",
             "scanner_max_attempts": int(_get(db, "security_scanner_max_attempts", "5") or "5"),
             "scanner_ban_seconds": int(_get(db, "security_scanner_ban_seconds", "3600") or "3600"),
@@ -103,20 +151,28 @@ class SecurityService:
         return result
 
     def update_settings(self, db: Session, payload: dict) -> dict:
+        payload = dict(payload)
+        if "allowed_ips" in payload:
+            validated, invalid = _split_allowed_ips(payload["allowed_ips"])
+            if invalid:
+                raise ValueError(
+                    f"Некорректные адреса: {', '.join(invalid)}. "
+                    "Укажите IP или подсеть, например 192.168.1.0/24."
+                )
+            payload["allowed_ips"] = validated
+        if "ip_restriction_enabled" in payload or "allowed_ips" in payload:
+            enabled = payload.get("ip_restriction_enabled")
+            if enabled is None:
+                enabled = _get(db, "security_ip_restriction", "false") == "true"
+            allowed = payload.get("allowed_ips")
+            if allowed is None:
+                allowed = _stored_allowed_ips(db)
+            if enabled and not allowed:
+                raise ValueError(EMPTY_ALLOWLIST_DETAIL)
         if "ip_restriction_enabled" in payload:
             _set(db, "security_ip_restriction", "true" if payload["ip_restriction_enabled"] else "false")
         if "allowed_ips" in payload:
-            validated = []
-            for ip in payload["allowed_ips"]:
-                ip = ip.strip()
-                if not ip:
-                    continue
-                try:
-                    ipaddress.ip_network(ip, strict=False)
-                    validated.append(ip)
-                except ValueError:
-                    continue
-            _set(db, "security_allowed_ips", ",".join(validated))
+            _set(db, "security_allowed_ips", ",".join(payload["allowed_ips"]))
         if "block_scanners" in payload:
             _set(db, "security_block_scanners", "true" if payload["block_scanners"] else "false")
         if "scanner_max_attempts" in payload:
@@ -208,18 +264,14 @@ class SecurityService:
         if not settings["ip_restriction_enabled"]:
             return True
         if not settings["allowed_ips"]:
+            _warn_ineffective_restriction_once()
             return True
         try:
             addr = ipaddress.ip_address(client_ip)
         except ValueError:
             return False
         for entry in settings["allowed_ips"] + [e["ip"] for e in settings["temp_whitelist"]]:
-            try:
-                if "/" in entry:
-                    if addr in ipaddress.ip_network(entry, strict=False):
-                        return True
-                elif addr == ipaddress.ip_address(entry):
-                    return True
-            except ValueError:
-                continue
+            network = parse_allowed_network(entry)
+            if network is not None and addr in network:
+                return True
         return False

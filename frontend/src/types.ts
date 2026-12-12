@@ -1751,6 +1751,7 @@ export interface EditFileEntry {
 export interface SecuritySettings {
   ip_restriction_enabled: boolean
   allowed_ips: string[]
+  ip_restriction_ineffective: boolean
   whitelist_firewall: boolean
   whitelist_firewall_applicable: boolean
   whitelist_firewall_active: boolean
@@ -2861,6 +2862,7 @@ export interface BulkUsersResult {
   total: number
   succeeded: number
   failed: BulkUsersFailure[]
+  warnings?: string[]
 }
 
 export interface UserHistoryEntry {
