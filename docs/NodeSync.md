@@ -9,7 +9,7 @@
 - **Sync Group** — primary + 1+ replica, shared domains (`shared_domain` → `OPENVPN_HOST`, `shared_domain_wireguard` → `WIREGUARD_HOST`; пустой WG-домен = тот же, что OpenVPN)
 - **Push full** — `client.sh 8` на primary → transfer → **HA restore** на replica (`?ha_replica=true`): **wipe-and-replace** VPN/crypto (PKI `easyrsa3`, server WireGuard `.conf`, каталоги профилей OVPN/WG/AWG) — **без `client.sh 7`**. Каталог `config/` — **merge** (как раньше). Дополнительно копирует непустые `OPENVPN_HOST` / `WIREGUARD_HOST` из `setup` primary на каждую replica **перед** restore. После restore — **байт-копия `.ovpn`** с primary, **prune** VPN-клиентов only-on-replica, restart OpenVPN + apply WireGuard runtime. Если на primary установлен слой AZ-AWG2 — overlay копируется на replica (`sync_amneziawg2_state_from_primary`). Ошибки copy/prune/restart/AWG2 → `sync_status=failed` (не warning).
 - **Блокировки WG/AWG 1.5 / AWG 2.0 на replica** — `wg syncconf` из конфигов primary возвращает peer'ов, убранных из runtime блокировкой. Поэтому после копирования политик доступа в Push full и после каждой HA crypto sync (create/delete/renew, heal) панель заново блокирует на replica всех заблокированных по её политикам клиентов: node agent 1.11.0 — пакетно (`…/runtime/block-batch`), старый агент — по одному клиенту. Если синхронизация упала после применения состояния primary, блокировки всё равно возвращаются, а исходная ошибка сообщается. Сбой блокировки одного клиента не останавливает остальных; синхронизация помечается неуспешной с именами клиентов.
-- **Verify** — списки OVPN/WG клиентов + checksums PKI/WG/config/**`.ovpn`** + **read-only проверка сертификатов в `.ovpn`**
+- **Verify** — списки OVPN/WG клиентов + checksums PKI/WG/config/**`.ovpn`** + **read-only проверка сертификатов в `.ovpn`** (профили проверяет узел: на агенте ≥ 1.19.0 — одним запросом)
 
 ### OpenVPN-профили и HA
 
@@ -18,6 +18,7 @@
 - **Create** и **renew** на primary: `client.sh 1` (+ точечный patch remote hosts, без `client.sh 7`); HA crypto — фон `ha_client_sync` с локом на группу.
 - **Download / Telegram** читают `.ovpn` с диска без repair; при выдаче панель может подставить multi-remote из списка узла в БД (диск и HA-копия остаются стоковыми). Список remote **не** реплицируется Push full — задаётся на каждом узле отдельно ([antizapret-config.md](antizapret-config.md#несколько-адресов-подключения)).
 - **Verify** сравнивает fingerprint `openvpn/client_profiles` и блок `openvpn_profile_certs` (read-only). При расхождении — **Push full**, не автоматический renew.
+- **Проверка сертификатов в профилях идёт на узле.** Начиная с node agent **1.19.0** панель получает серийники и сроки всех `.ovpn` одним запросом `POST /openvpn/certs/status`; содержимое профилей по сети не перечитывается, поэтому Verify и изменение клиента на сотнях профилей больше не упираются в сотни запросов к агенту. На агенте 1.18.0 и старше используется прежний путь (список профилей пачками, затем поштучное чтение) — результаты те же, только дороже. Сам блок `openvpn_profile_certs` и правило «при расхождении — Push full» не менялись.
 - **Verify** сравнивает и то, что реплика реально запустила: peer WireGuard на интерфейсах `antizapret`/`vpn` (`wg show`, расхождение `wireguard_peers`) и клиентов AZ-AWG2, если он установлен на primary (`awg2_clients`).
 
 ### AWG 2.0 HA crypto-sync
@@ -39,7 +40,7 @@
 | POST | `/api/nodes/sync-groups/{id}/verify` |
 | GET | `/api/nodes/sync-groups/{id}/status` |
 
-Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backups/antizapret/restore?ha_replica=true`, `GET /backups/antizapret/download`, `GET /backups/antizapret/fingerprints`, `GET/POST /profiles/openvpn/export|import`, `GET /openvpn/easyrsa3/index`, `GET /wireguard/server-config-files`, `DELETE /wireguard/server-config-file/{filename}`. Пакетная переблокировка WG/AWG 1.5 / AWG 2.0, файлы WARP/RPZ/Lua и запись режимов WARP 3/4 и `WARP_MTU` на replica требуют node agent **1.11.0** — обновление агента: [uzly.md](uzly.md#обновление-агента-на-узле).
+Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backups/antizapret/restore?ha_replica=true`, `GET /backups/antizapret/download`, `GET /backups/antizapret/fingerprints`, `GET/POST /profiles/openvpn/export|import`, `GET /openvpn/easyrsa3/index`, `GET /wireguard/server-config-files`, `DELETE /wireguard/server-config-file/{filename}`. Пакетная переблокировка WG/AWG 1.5 / AWG 2.0, файлы WARP/RPZ/Lua и запись режимов WARP 3/4 и `WARP_MTU` на replica требуют node agent **1.11.0**. `POST /openvpn/certs/status` и `POST /profiles/openvpn/patch-remote-hosts` появились в node agent **1.19.0**; без них панель делает то же самое поштучно. Обновление агента: [uzly.md](uzly.md#обновление-агента-на-узле).
 
 ## Ограничения
 
@@ -107,10 +108,10 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 | Routing UI (route files: include/exclude/forward/drop IPs) | Те же файлы на replica без `doall.sh` по умолчанию |
 | Routing UI (provider files) | Тот же list-файл на реплике; включение/выключение провайдера тоже реплицируется, `AP-*-include-ips.txt` строится на каждой реплике |
 | Редактор: файлы WARP и RPZ (`include-warp-hosts.txt`, `exclude-warp-hosts.txt`, `*-rpz.txt`) | Те же файлы + опционально `doall.sh` |
-| Редактор: `custom.lua` / `custom2.lua` / `custom3.lua` (`/etc/knot-resolver`) | Тот же файл, перезапуск `kresd@1` / `kresd@2` / `kresd@3` на replica без `doall.sh`; если резолвер не поднялся — прежний файл возвращается |
+| Редактор: `custom.lua` / `custom2.lua` / `custom3.lua` (`/etc/knot-resolver`) | Тот же файл, перезапуск `kresd@1` / `kresd@2` / `kresd@3` на replica без `doall.sh`; если резолвер не поднялся — прежний файл возвращается, группа → `failed` с текстом отката (агент **1.19.0**; на 1.18.0 и старше такой отказ неотличим от «файл не поддерживается» и при auto-heal пропускается) |
 | **DNS: ответ на AAAA** | Помеченный блок в `custom.lua` / `custom2.lua` — как при правке Lua |
 
-Файлы WARP, RPZ и Lua поддерживаются с node agent **1.11.0**. При правке на primary реплика со старым агентом получает ошибку («Обновите node agent панели на узле…», группа → `failed`). Фоновое auto-heal такие файлы на старом агенте пропускает, не помечая реплику ошибкой.
+Файлы WARP, RPZ и Lua поддерживаются с node agent **1.11.0**. При правке на primary реплика со старым агентом получает ошибку («Обновите node agent панели на узле…», группа → `failed`). Фоновое auto-heal такие файлы на старом агенте пропускает, не помечая реплику ошибкой — но только когда агент не знает самого имени файла. Если агент файл знает, а применить не смог (`kresd` не поднялся с новым Lua и файл откачен), с node agent **1.19.0** это настоящая ошибка: группа → `failed`, русский текст отката — в `last_sync_error`. До 1.19.0 такой отказ агента неотличим от «файл не поддерживается» и по-прежнему пропускается.
 
 См. [edit-files.md](edit-files.md) — auto vs ручной перенос.
 
