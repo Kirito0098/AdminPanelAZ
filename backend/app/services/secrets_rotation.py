@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import time
 from base64 import urlsafe_b64encode, urlsafe_b64decode
 from dataclasses import dataclass
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 CONFIRM_PHRASE = "ROTATE"
 PREVIEW_TTL_SECONDS = 600
 _TG_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{20,}$")
+
+
+class SecretsRotationEnvWriteError(RuntimeError):
+    """The DB already holds secrets under the new SECRET_KEY, but ``.env`` could not be written."""
 
 
 @dataclass(frozen=True)
@@ -197,41 +202,97 @@ _NODE_ENCRYPTED_FIELDS = (
     "ssh_passphrase_encrypted",
 )
 
+_USER_ENCRYPTED_FIELDS = (
+    "totp_secret_encrypted",
+    "totp_backup_codes_encrypted",
+)
 
-def _reencrypt_secrets_with_new_key(db: Session, old_key: str, new_key: str) -> dict[str, int]:
-    stats = {"nodes": 0, "totp_users": 0, "errors": 0}
+
+def _backup_password_setting_key() -> str:
+    from app.services.backup_telegram_privacy import BACKUP_PASSWORD_SETTING
+
+    return BACKUP_PASSWORD_SETTING
+
+
+def _build_reencryption_plan(
+    db: Session, old_key: str, new_key: str
+) -> tuple[list[tuple[object, str, str]], dict[str, int]]:
+    """Decrypt every secret with the old key and prepare its ciphertext under the new one.
+
+    All-or-nothing by construction: the plan is built in memory and nothing is assigned to a
+    row until every value has been re-encrypted, so a value the old key cannot read aborts the
+    rotation instead of leaving old-key rows behind a switched ``SECRET_KEY``.
+    """
+    plan: list[tuple[object, str, str]] = []
+    failures: list[str] = []
+    # "errors" stays in the payload for the response contract; a failure now aborts the rotation
+    # instead of being counted and committed.
+    stats = {"nodes": 0, "totp_users": 0, "backup_password": 0, "errors": 0}
+
+    def _plan_field(row: object, field: str, ciphertext: str, label: str) -> bool:
+        try:
+            plain = decrypt_secret(ciphertext, old_key)
+        except Exception:  # noqa: BLE001 - collect every unreadable value, then abort the whole rotation
+            logger.error(
+                "secrets rotation: %s field=%s cannot be decrypted with the current SECRET_KEY",
+                label,
+                field,
+            )
+            failures.append(f"{label}: {field}")
+            return False
+        plan.append((row, field, encrypt_secret(plain, new_key)))
+        return True
 
     for node in db.query(Node).all():
-        fields = [field for field in _NODE_ENCRYPTED_FIELDS if (getattr(node, field) or "").strip()]
-        if not fields:
-            continue
-        try:
-            for field in fields:
-                plain = decrypt_secret(getattr(node, field), old_key)
-                setattr(node, field, encrypt_secret(plain, new_key))
-            db.add(node)
-            stats["nodes"] += 1
-        except Exception:
-            logger.exception("secrets rotation: re-encrypt failed node_id=%s fields=%s", node.id, fields)
-            stats["errors"] += 1
+        rotated = False
+        for field in _NODE_ENCRYPTED_FIELDS:
+            value = getattr(node, field) or ""
+            if value.strip() and _plan_field(node, field, value, f"узел #{node.id}"):
+                rotated = True
+        stats["nodes"] += int(rotated)
 
     for user in db.query(User).all():
-        if not user.totp_secret_encrypted and not user.totp_backup_codes_encrypted:
-            continue
-        try:
-            if user.totp_secret_encrypted:
-                plain = decrypt_secret(user.totp_secret_encrypted, old_key)
-                user.totp_secret_encrypted = encrypt_secret(plain, new_key)
-            if user.totp_backup_codes_encrypted:
-                plain = decrypt_secret(user.totp_backup_codes_encrypted, old_key)
-                user.totp_backup_codes_encrypted = encrypt_secret(plain, new_key)
-            db.add(user)
-            stats["totp_users"] += 1
-        except Exception:
-            logger.exception("secrets rotation: re-encrypt TOTP failed user_id=%s", user.id)
-            stats["errors"] += 1
+        rotated = False
+        for field in _USER_ENCRYPTED_FIELDS:
+            value = getattr(user, field) or ""
+            if value.strip() and _plan_field(user, field, value, f"пользователь #{user.id}"):
+                rotated = True
+        stats["totp_users"] += int(rotated)
 
-    return stats
+    setting_key = _backup_password_setting_key()
+    row = db.query(AppSetting).filter(AppSetting.key == setting_key).first()
+    if row is not None and (row.value or "").strip():
+        if _plan_field(row, "value", row.value, f"настройка {setting_key}"):
+            stats["backup_password"] = 1
+
+    if failures:
+        raise ValueError(
+            "Ротация отменена: текущим SECRET_KEY не расшифровываются секреты в БД ("
+            + ", ".join(failures)
+            + "). Ничего не изменено — восстановите доступ к этим секретам и повторите ротацию."
+        )
+    return plan, stats
+
+
+def _probe_env_dir_writable(env_path: Path) -> None:
+    """Fail before the DB is touched if ``.env`` cannot be rewritten (atomic write = temp file + rename here)."""
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=env_path.parent, prefix=f".tmp_{env_path.name}.", suffix=".probe")
+    os.close(fd)
+    Path(tmp_name).unlink(missing_ok=True)
+
+
+def _write_env_secret_key(env_path: Path, new_key: str) -> None:
+    """Persist the key after the commit through the locked writer, so concurrent ``.env`` edits survive."""
+    try:
+        EnvFileService(env_path).set_env_value("SECRET_KEY", new_key)
+    except OSError as exc:
+        logger.error("secrets rotation: .env write failed after the DB commit: %s", exc)
+        raise SecretsRotationEnvWriteError(
+            "Секреты в БД уже перешифрованы новым SECRET_KEY, но записать его в .env не удалось. "
+            "Допишите SECRET_KEY в .env вручную и перезапустите панель — до этого ключи узлов и TOTP "
+            "после перезапуска будут недоступны."
+        ) from exc
 
 
 class SecretsRotationService:
@@ -337,13 +398,24 @@ class SecretsRotationService:
 
         if defn.secret_id == "secret_key":
             old_key = settings.secret_key
-            env_service = EnvFileService(_panel_env_path())
-            env_service.set_env_value("SECRET_KEY", new_value)
+            env_path = _panel_env_path()
+            plan, reencrypt_stats = _build_reencryption_plan(db, old_key, new_value)
+            _probe_env_dir_writable(env_path)
+            try:
+                for target, field, ciphertext in plan:
+                    setattr(target, field, ciphertext)
+                    db.add(target)
+                for user in db.query(User).all():
+                    invalidate_user_sessions(db, user, reason="secret_key_rotation", commit=False)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            # The DB is authoritative from here on: make the running process agree with it before
+            # touching the file, so a failed write cannot leave the process on the old key.
             os.environ["SECRET_KEY"] = new_value
             get_settings.cache_clear()
-            reencrypt_stats = _reencrypt_secrets_with_new_key(db, old_key, new_value)
-            for user in db.query(User).all():
-                invalidate_user_sessions(db, user, reason="secret_key_rotation", commit=False)
+            _write_env_secret_key(env_path, new_value)
         elif defn.secret_id == "node_agent_api_key":
             env_path = resolve_node_agent_env_file()
             EnvFileService(env_path).set_env_value("NODE_AGENT_API_KEY", new_value)

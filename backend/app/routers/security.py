@@ -20,7 +20,7 @@ from app.schemas import (
     SecretRotationPreviewResponse,
 )
 from app.services.active_web_session import active_web_session_service
-from app.services.secrets_rotation import SecretsRotationService
+from app.services.secrets_rotation import SecretsRotationEnvWriteError, SecretsRotationService
 from app.services.event_webhooks import event_webhook_service
 from app.services.audit_stream import audit_stream_service
 from app.services.security import SecurityService
@@ -515,6 +515,17 @@ def apply_secrets_rotation(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    def _audit() -> None:
+        if settings.audit_log_enabled:
+            log_action(
+                db,
+                action="secrets_rotation_apply",
+                user_id=admin.id,
+                username=admin.username,
+                remote_addr=ip_restriction_service.get_client_ip(request),
+                details=f"secret_id={payload.secret_id}",
+            )
+
     try:
         result = SecretsRotationService().apply(
             db,
@@ -523,16 +534,13 @@ def apply_secrets_rotation(
             preview_token=payload.preview_token,
             confirm=payload.confirm,
         )
+    except SecretsRotationEnvWriteError as exc:
+        # The DB already holds the new key, so the rotation is logged even though the admin still
+        # has to finish it by hand in .env.
+        _audit()
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="secrets_rotation_apply",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"secret_id={payload.secret_id}",
-        )
+    _audit()
     return result
