@@ -191,7 +191,10 @@ def get_telegram_settings(
 def update_telegram_settings(
     payload: TelegramSettingsUpdate,
     request: Request,
-    background: BackgroundTasks,
+    *,
+    # FastAPI не принимает `BackgroundTasks | None` (считает это полем модели), поэтому аннотация
+    # конкретная, а вызывающие без HTTP-цикла (бот) передают None явно; ресинк команд — best-effort.
+    background: BackgroundTasks = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -252,7 +255,7 @@ def update_telegram_settings(
     db.commit()
     bot_token = _get_setting(db, "telegram_bot_token")
     bot_enabled = _get_setting(db, "telegram_bot_interactive_enabled", "false") == "true"
-    if bot_token and bot_enabled:
+    if bot_token and bot_enabled and background is not None:
         background.add_task(_sync_bot_commands_best_effort, bot_token)
     admin_notify_service.send_settings_change(
         db,

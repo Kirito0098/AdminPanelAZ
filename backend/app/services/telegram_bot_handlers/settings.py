@@ -91,7 +91,13 @@ def _apply_telegram_patch(
     from app.routers.settings_telegram import update_telegram_settings
 
     try:
-        result = update_telegram_settings(payload, _make_bot_request(ctx), ctx.db, ctx.user)
+        result = update_telegram_settings(
+            payload,
+            _make_bot_request(ctx),
+            db=ctx.db,
+            admin=ctx.user,
+            background=None,
+        )
         _log_bot_action(ctx, log_action_name, log_details)
         return result
     except HTTPException as exc:
