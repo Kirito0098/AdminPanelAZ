@@ -26,6 +26,23 @@ router = APIRouter(prefix="/system", tags=["system"])
 APP_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = APP_ROOT.parent
 _CHANGELOG_CACHE: dict = {"content": None, "source": None, "expires": 0.0}
+# git fetch идёт до 30 с и на вкладке обновлений делался на каждый запрос.
+_UPDATE_STATUS_CACHE: dict = {"payload": None, "expires": 0.0}
+_UPDATE_STATUS_TTL_SECONDS = 600.0
+
+
+def _cached_git_update_status(repo_root: Path, *, force: bool = False) -> dict:
+    now = time.monotonic()
+    if (
+        not force
+        and _UPDATE_STATUS_CACHE["payload"] is not None
+        and now < _UPDATE_STATUS_CACHE["expires"]
+    ):
+        return _UPDATE_STATUS_CACHE["payload"]
+    payload = _git_update_status(repo_root)
+    _UPDATE_STATUS_CACHE["payload"] = payload
+    _UPDATE_STATUS_CACHE["expires"] = now + _UPDATE_STATUS_TTL_SECONDS
+    return payload
 
 
 def _repo_root() -> Path:
@@ -81,15 +98,15 @@ def _git_update_status(repo_root: Path) -> dict:
 
 
 @router.get("/updates")
-def check_updates(_: User = Depends(require_admin)):
-    return _git_update_status(_repo_root())
+def check_updates(force: bool = False, _: User = Depends(require_admin)):
+    return _cached_git_update_status(_repo_root(), force=force)
 
 
 @router.get("/latest-changelog", response_model=LatestChangelogResponse)
 def latest_changelog(_: User = Depends(require_admin)):
     now = time.monotonic()
     repo_root = _repo_root()
-    status_payload = _git_update_status(repo_root)
+    status_payload = _cached_git_update_status(repo_root)
     updates_available = bool(status_payload.get("updates_available"))
 
     content = _CHANGELOG_CACHE["content"]

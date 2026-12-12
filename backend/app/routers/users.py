@@ -106,10 +106,10 @@ from app.services.user_access_requests import (
     AlreadyDecided,
     TelegramAlreadyBound,
     approve_request,
-    backfill_missing_request_profiles,
     delete_user_write_archive,
     expire_stale_pending_requests,
     reject_request,
+    schedule_request_profile_backfill,
     sync_admin_request_messages,
 )
 from app.services import telegram_api
@@ -124,12 +124,15 @@ from app.services.traffic.ha_aggregate import resolve_traffic_scope
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import apply_user_block, format_user_block_warning, lift_user_block
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
-from app.services.profile_delivery import load_node_remote_hosts, read_profile_file_for_delivery
+from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
 from app.services.file_download import attachment_response
 from app.services.provisioning_presets import create_preset, delete_preset, list_presets, update_preset
 from app.services.telegram_link import create_link_code
-from app.services.user_identity_conflict import pending_deletion_conflict as _pending_deletion_conflict
+from app.services.user_identity_conflict import (
+    assert_telegram_id_available,
+    pending_deletion_conflict as _pending_deletion_conflict,
+)
 from app.services.user_provisioning import (
     TASK_TYPE,
     apply_users_list_filters,
@@ -438,7 +441,7 @@ def _user_list_traffic(
     """Потреблённый трафик и последняя активность для списка (только при traffic_sync)."""
     from sqlalchemy import func
 
-    from app.services.user_traffic_limit import user_consumed_bytes
+    from app.services.user_traffic_limit import users_consumed_bytes
 
     consumed: dict[int, int] = {}
     last_seen: dict[int, datetime | None] = {}
@@ -466,12 +469,11 @@ def _user_list_traffic(
             .all()
         )
         name_seen = {r[0]: r[1] for r in rows}
+    consumed = users_consumed_bytes(db, users, names_by_user)
     for u in users:
         names = names_by_user.get(u.id, set())
         if not names:
             continue
-        if u.traffic_limit_bytes and u.traffic_counter_reset_at:
-            consumed[u.id] = user_consumed_bytes(db, u)
         seen = [name_seen[n] for n in names if name_seen.get(n)]
         last_seen[u.id] = max(seen) if seen else None
     return consumed, last_seen
@@ -616,6 +618,7 @@ def create_provisioned_user(
             )
         password = payload.password
     validate_password(password, username=payload.username)
+    assert_telegram_id_available(db, payload.telegram_id)
 
     user = User(
         username=payload.username,
@@ -879,11 +882,10 @@ def list_access_requests(
         query.order_by(UserAccessRequest.id.desc()).offset(offset).limit(limit).all()
     )
     # Старые заявки создавались без имени/@ника — дозаполняем из Telegram
-    # (best-effort, не чаще одного getChat на telegram_id в 10 минут).
-    backfill_missing_request_profiles(
-        db,
-        [row for row in rows if not row.telegram_name and not row.telegram_username],
-    )
+    # в фоновой задаче: GET не ждёт сеть и не держит сессию запроса.
+    missing = [row.id for row in rows if not row.telegram_name and not row.telegram_username]
+    if missing:
+        schedule_request_profile_backfill(missing)
     return [AccessRequestResponse.model_validate(row) for row in rows]
 
 
@@ -2041,7 +2043,7 @@ def config_download(
     adapter = get_adapter_for_node(node)
     _require_profile_path_allowed(db, current_user, op_config, path, adapter=adapter)
     hosts = load_node_remote_hosts(db, node.id)
-    content = read_profile_file_for_delivery(adapter, path, hosts)
+    content = read_profile_files_for_delivery(adapter, [path], hosts)[0]
     filename = build_profile_download_filename(op_config.client_name, path=path)
     return attachment_response(content, filename)
 
@@ -2376,11 +2378,22 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
 
 def _suspend_notify_text(user: User) -> str:
     """Уведомление абоненту о приостановке: причина (если её можно показывать) и что делать."""
+    return _suspend_notify_text_for(user.suspend_reason, user.suspend_reason_visible)
+
+
+def _suspend_notify_text_for(reason: str | None, show_reason: bool) -> str:
     lines = ["Доступ приостановлен администратором."]
-    if user.suspend_reason_visible and user.suspend_reason:
-        lines.append(f"Причина: {user.suspend_reason}")
+    if show_reason and reason:
+        lines.append(f"Причина: {reason}")
     lines.append("Если это ошибка — напишите администратору.")
     return "\n".join(lines)
+
+
+def _bulk_action_notify_text(payload: BulkUsersRequest) -> str:
+    """Текст рассылки один на всю выборку: причина и флаг показа общие для операции."""
+    if payload.action == "suspend":
+        return _suspend_notify_text_for((payload.reason or "").strip() or None, payload.show_reason)
+    return "Доступ возобновлён."
 
 
 def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
@@ -2400,10 +2413,6 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
         db.commit()
         block_result = apply_user_block(db, user, "user_suspended", actor=current_user.username)
         warning = format_user_block_warning(block_result, action="block")
-        if payload.notify_telegram and user.telegram_id:
-            bot_token = _get_setting(db, "telegram_bot_token")
-            if bot_token:
-                send_tg_message(bot_token, user.telegram_id, _suspend_notify_text(user))
     elif action == "resume":
         user.suspended_at = None
         user.suspend_reason = None
@@ -2411,10 +2420,6 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
         db.commit()
         block_result = lift_user_block(db, user, "user_suspended", actor=current_user.username)
         warning = format_user_block_warning(block_result, action="lift")
-        if payload.notify_telegram and user.telegram_id:
-            bot_token = _get_setting(db, "telegram_bot_token")
-            if bot_token:
-                send_tg_message(bot_token, user.telegram_id, "Доступ возобновлён.")
     elif action == "set_traffic_limit":
         if not get_feature_service().is_enabled("traffic_sync"):
             raise HTTPException(
@@ -2454,6 +2459,7 @@ def bulk_users(
         )
     failed: list[BulkUsersFailure] = []
     warnings: list[str] = []
+    notify_ids: list[int] = []
     succeeded = 0
     for uid in payload.user_ids:
         user = db.get(User, uid)
@@ -2463,6 +2469,12 @@ def bulk_users(
         try:
             warning = _apply_bulk_action(db, user, payload, current_user, request)
             succeeded += 1
+            if (
+                payload.notify_telegram
+                and payload.action in ("suspend", "resume")
+                and (user.telegram_id or "").strip()
+            ):
+                notify_ids.append(user.id)
             if warning:
                 warnings.append(f"{user.username}: {warning}")
         except HTTPException as exc:
@@ -2471,8 +2483,28 @@ def bulk_users(
         except Exception as exc:  # noqa: BLE001 — не прерывать остальных
             logger.exception("bulk users action=%s user=%s failed", payload.action, user.id)
             failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=str(exc)))
+    # Одна фоновая рассылка на всю операцию: раньше на каждого абонента создавался
+    # отдельный демон-поток send_tg_message, а токен читался из БД в цикле.
+    notified = 0
+    notify_task_id: str | None = None
+    if notify_ids and get_feature_service().is_enabled("telegram"):
+        bot_token = _get_setting(db, "telegram_bot_token")
+        if bot_token:
+            notify_task_id = start_bulk_user_notify(
+                user_ids=notify_ids,
+                text=_bulk_action_notify_text(payload),
+                bot_token=bot_token,
+                actor_username=current_user.username,
+                add_signature=False,
+            )
+            notified = len(notify_ids)
     return BulkUsersResult(
-        total=len(payload.user_ids), succeeded=succeeded, failed=failed, warnings=warnings
+        total=len(payload.user_ids),
+        succeeded=succeeded,
+        failed=failed,
+        warnings=warnings,
+        notified=notified,
+        notify_task_id=notify_task_id,
     )
 
 

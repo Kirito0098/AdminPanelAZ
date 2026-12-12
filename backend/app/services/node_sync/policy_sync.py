@@ -282,10 +282,13 @@ def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             copy_access_policies_from_node(db, primary_node, replica_node)
             adapter = get_adapter_for_node(replica_node)
             svc = _policy_service(db, replica_node, adapter)
-            for row in db.query(OpenVpnAccessPolicy).filter_by(node_id=replica_node.id).all():
-                if is_node_default_policy_client(row.client_name):
-                    continue
-                svc.reconcile_openvpn(row.client_name)
+            svc.reconcile_openvpn_many(
+                [
+                    row.client_name
+                    for row in db.query(OpenVpnAccessPolicy).filter_by(node_id=replica_node.id).all()
+                    if not is_node_default_policy_client(row.client_name)
+                ]
+            )
             for row in db.query(WgAccessPolicy).filter_by(node_id=replica_node.id).all():
                 if is_node_default_policy_client(row.client_name):
                     continue

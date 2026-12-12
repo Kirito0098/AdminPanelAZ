@@ -75,16 +75,24 @@ def _encode_block_mode(policy) -> str:
     return ""
 
 
-def _policy_row(db: Session, *, node_id: int, client_name: str, vpn_type: VpnType):
+def _policy_lookup_key(client_name: str, vpn_type: VpnType) -> tuple[str, VpnType]:
     if vpn_type == VpnType.openvpn:
-        return (
-            db.query(OpenVpnAccessPolicy)
-            .filter(OpenVpnAccessPolicy.node_id == node_id, OpenVpnAccessPolicy.client_name == client_name)
-            .first()
-        )
-    lookup_name = client_name.strip().lower()
-    model = AmneziaWg2AccessPolicy if vpn_type == VpnType.amneziawg2 else WgAccessPolicy
-    return db.query(model).filter(model.node_id == node_id, model.client_name == lookup_name).first()
+        return client_name, vpn_type
+    return client_name.strip().lower(), vpn_type
+
+
+def _policies_for_node(db: Session, *, node_id: int) -> dict[tuple[str, VpnType], Any]:
+    """Every access policy of the node, keyed like _policy_row used to look them up."""
+    policies: dict[tuple[str, VpnType], Any] = {}
+    for row in db.query(OpenVpnAccessPolicy).filter(OpenVpnAccessPolicy.node_id == node_id).all():
+        policies[_policy_lookup_key(row.client_name, VpnType.openvpn)] = row
+    for model, vpn_type in (
+        (WgAccessPolicy, VpnType.wireguard),
+        (AmneziaWg2AccessPolicy, VpnType.amneziawg2),
+    ):
+        for row in db.query(model).filter(model.node_id == node_id).all():
+            policies[_policy_lookup_key(row.client_name, vpn_type)] = row
+    return policies
 
 
 def _parse_block_mode(raw: str) -> tuple[str | None, int | None]:
@@ -251,8 +259,9 @@ def iter_config_export_csv(db: Session, *, node_id: int):
         .order_by(VpnConfig.id)
         .all()
     )
+    policies = _policies_for_node(db, node_id=node_id)
     for config, owner_username in rows:
-        policy = _policy_row(db, node_id=node_id, client_name=config.client_name, vpn_type=config.vpn_type)
+        policy = policies.get(_policy_lookup_key(config.client_name, config.vpn_type))
         limit_bytes = policy.traffic_limit_bytes if policy and policy.traffic_limit_bytes is not None else ""
         limit_days = policy.traffic_limit_period_days if policy and policy.traffic_limit_period_days is not None else ""
         block_mode = _encode_block_mode(policy)

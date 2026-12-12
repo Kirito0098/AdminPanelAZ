@@ -5,12 +5,21 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Node, User, VpnConfig, VpnType
+from app.models import (
+    AmneziaWg2AccessPolicy,
+    Node,
+    OpenVpnAccessPolicy,
+    User,
+    VpnConfig,
+    VpnType,
+    WgAccessPolicy,
+)
 from app.services.app_setting_store import _get_setting
 from app.services.access_policy import AccessPolicyService
 from app.services.admin_notify import admin_notify_service
@@ -27,6 +36,12 @@ REMINDER_ACCESS = "access_expiry"
 REMINDER_CERT = "cert_expiry"
 REMINDER_TRAFFIC = "traffic_limit"
 REMINDER_TEMP_BLOCK = "temp_block"
+
+POLICY_KEYS = {
+    VpnType.openvpn: "openvpn",
+    VpnType.wireguard: "wireguard",
+    VpnType.amneziawg2: "amneziawg2",
+}
 
 OWNER_EVENT_MAP = {
     REMINDER_ACCESS: "access_expiry_reminder",
@@ -165,26 +180,37 @@ def _send_owner_reminder(
     return True
 
 
-def _policy_for_config(svc: AccessPolicyService, config: VpnConfig) -> dict:
-    if config.vpn_type == VpnType.openvpn:
-        return svc.get_openvpn_policy(config.client_name)
-    if config.vpn_type == VpnType.amneziawg2:
-        return svc.get_awg2_policy(config.client_name)
-    return svc.get_wg_policy(config.client_name)
+def _policy_reminder_names(db: Session, node_id: int) -> dict[VpnType, set[str]]:
+    """Clients whose policy row can produce a temp-block or traffic reminder at all."""
+    names: dict[VpnType, set[str]] = {
+        VpnType.openvpn: set(),
+        VpnType.wireguard: set(),
+        VpnType.amneziawg2: set(),
+    }
+    for model, vpn_type in (
+        (OpenVpnAccessPolicy, VpnType.openvpn),
+        (WgAccessPolicy, VpnType.wireguard),
+        (AmneziaWg2AccessPolicy, VpnType.amneziawg2),
+    ):
+        rows = db.query(model.client_name).filter(
+            model.node_id == node_id,
+            or_(model.is_temp_blocked.is_(True), model.traffic_limit_bytes.isnot(None)),
+        )
+        names[vpn_type] = {(name or "").strip().lower() for (name,) in rows.all() if name}
+    return names
 
 
 def _process_config_reminders(
     db: Session,
-    svc: AccessPolicyService,
     config: VpnConfig,
     cert_threshold: int,
+    policy: dict,
 ) -> int:
     owner = db.get(User, config.owner_id)
     if not owner or owner.role.value == "admin":
         return 0
 
     sent = 0
-    policy = _policy_for_config(svc, config)
 
     if config.vpn_type == VpnType.openvpn:
         days_left = days_remaining_until(config.cert_expires_at)
@@ -223,6 +249,23 @@ def _process_config_reminders(
             sent += 1
 
     return sent
+
+
+def _config_may_remind(
+    config: VpnConfig,
+    policy_names: dict[VpnType, set[str]],
+    cert_cutoff: datetime,
+) -> bool:
+    """False when neither the certificate nor the policy row can produce any of the three config reminders."""
+    if (
+        config.vpn_type == VpnType.openvpn
+        and config.cert_expires_at is not None
+        and config.cert_expires_at <= cert_cutoff
+    ):
+        return True
+    name = config.client_name or ""
+    key = name if config.vpn_type == VpnType.openvpn else name.strip().lower()
+    return key in policy_names.get(config.vpn_type, set())
 
 
 def process_user_reminders(db: Session) -> int:
@@ -274,11 +317,26 @@ def process_user_reminders(db: Session) -> int:
             )
             .all()
         )
+        cert_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=threshold + 1)
+        policy_names = _policy_reminder_names(db, node_id)
         # Labels are read before the loop: a rollback expires every loaded row.
-        targets = [(config, f"{config.id}:{config.client_name}") for config in configs]
+        targets = [
+            (config, f"{config.id}:{config.client_name}")
+            for config in configs
+            if _config_may_remind(config, policy_names, cert_cutoff)
+        ]
+        if not targets:
+            continue
+        policies = svc.get_all_policies(sorted({config.client_name for config, _label in targets}))
         for config, label in targets:
             try:
-                sent += _process_config_reminders(db, svc, config, threshold)
+                entry = policies.get(config.client_name) or {}
+                sent += _process_config_reminders(
+                    db,
+                    config,
+                    threshold,
+                    entry.get(POLICY_KEYS[config.vpn_type], {}),
+                )
             except Exception:
                 db.rollback()
                 logger.exception("user_reminder: skip config %s on node %s", label, node_id)

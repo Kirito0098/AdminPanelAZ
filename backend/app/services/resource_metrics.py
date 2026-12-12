@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, Integer
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -127,55 +127,71 @@ def purge_old_samples(db: Session) -> int:
     return deleted
 
 
-def _bucket_key(ts: datetime, bucket_seconds: int) -> int:
-    epoch = int(ts.replace(tzinfo=timezone.utc).timestamp())
-    return epoch - (epoch % bucket_seconds)
-
-
-def _aggregate_bucket(samples: list[NodeResourceSample]) -> dict[str, Any]:
-    count = len(samples)
-    if count == 0:
-        return {}
-
-    def avg(attr: str) -> float:
-        return round(sum(getattr(s, attr) or 0 for s in samples) / count, 1)
-    loads = [s.load_1 for s in samples if s.load_1 is not None]
-    load_5 = [s.load_5 for s in samples if s.load_5 is not None]
-    load_15 = [s.load_15 for s in samples if s.load_15 is not None]
-    latest = max(samples, key=lambda s: s.created_at)
-    return {
-        "timestamp": latest.created_at,
-        "cpu_percent": avg("cpu_percent"),
-        "memory_percent": avg("memory_percent"),
-        "memory_used_mb": int(sum(s.memory_used_mb for s in samples) / count),
-        "memory_total_mb": latest.memory_total_mb,
-        "disk_percent": avg("disk_percent"),
-        "load_1": round(sum(loads) / len(loads), 2) if loads else None,
-        "load_5": round(sum(load_5) / len(load_5), 2) if load_5 else None,
-        "load_15": round(sum(load_15) / len(load_15), 2) if load_15 else None,
-    }
-
-
 def query_history(db: Session, node_id: int, period: str) -> tuple[list[dict[str, Any]], int]:
     if period not in VALID_PERIODS:
         raise ValueError(f"Invalid period: {period}")
 
     since = _utcnow() - PERIOD_DELTAS[period]
-    raw_samples = (
-        db.query(NodeResourceSample)
-        .filter(NodeResourceSample.node_id == node_id, NodeResourceSample.created_at >= since)
-        .order_by(NodeResourceSample.created_at.asc())
+    bucket_seconds = BUCKET_SECONDS[period]
+    # Бакетинг в SQL: на 30 днях при интервале 60 с это 43 200 строк вместо 288
+    # точек, и грузить их все в ORM-объекты на 1 ГБ RAM нельзя.
+    epoch = func.cast(func.strftime("%s", NodeResourceSample.created_at), Integer)
+    bucket = epoch - epoch % bucket_seconds
+    rows = (
+        db.query(
+            bucket.label("bucket"),
+            func.max(NodeResourceSample.created_at).label("ts"),
+            func.avg(NodeResourceSample.cpu_percent).label("cpu_percent"),
+            func.avg(NodeResourceSample.memory_percent).label("memory_percent"),
+            func.sum(NodeResourceSample.memory_used_mb).label("memory_used_sum"),
+            func.count().label("cnt"),
+            func.avg(NodeResourceSample.disk_percent).label("disk_percent"),
+            func.avg(NodeResourceSample.load_1).label("load_1"),
+            func.avg(NodeResourceSample.load_5).label("load_5"),
+            func.avg(NodeResourceSample.load_15).label("load_15"),
+        )
+        .filter(
+            NodeResourceSample.node_id == node_id,
+            NodeResourceSample.created_at >= since,
+        )
+        .group_by(bucket)
+        .order_by(bucket)
         .all()
     )
-    raw_count = len(raw_samples)
-    if not raw_samples:
+    if not rows:
         return [], 0
 
-    bucket_seconds = BUCKET_SECONDS[period]
-    buckets: dict[int, list[NodeResourceSample]] = {}
-    for sample in raw_samples:
-        key = _bucket_key(sample.created_at, bucket_seconds)
-        buckets.setdefault(key, []).append(sample)
+    # memory_total_mb — из последнего замера бакета (как в старой агрегации).
+    latest_values = (
+        db.query(
+            NodeResourceSample.created_at,
+            NodeResourceSample.memory_total_mb,
+        )
+        .filter(
+            NodeResourceSample.node_id == node_id,
+            NodeResourceSample.created_at.in_([row.ts for row in rows]),
+        )
+        .all()
+    )
+    latest_by_ts: dict[datetime, int | None] = {}
+    for created_at, memory_total_mb in latest_values:
+        latest_by_ts.setdefault(created_at, memory_total_mb)
 
-    points = [_aggregate_bucket(buckets[key]) for key in sorted(buckets)]
+    points: list[dict[str, Any]] = []
+    raw_count = 0
+    for row in rows:
+        raw_count += row.cnt
+        points.append(
+            {
+                "timestamp": row.ts,
+                "cpu_percent": round(row.cpu_percent or 0, 1),
+                "memory_percent": round(row.memory_percent or 0, 1),
+                "memory_used_mb": int((row.memory_used_sum or 0) / row.cnt),
+                "memory_total_mb": latest_by_ts.get(row.ts),
+                "disk_percent": round(row.disk_percent or 0, 1),
+                "load_1": round(row.load_1, 2) if row.load_1 is not None else None,
+                "load_5": round(row.load_5, 2) if row.load_5 is not None else None,
+                "load_15": round(row.load_15, 2) if row.load_15 is not None else None,
+            }
+        )
     return points, raw_count

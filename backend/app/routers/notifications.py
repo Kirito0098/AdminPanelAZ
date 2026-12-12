@@ -35,10 +35,12 @@ from app.schemas import (
 )
 from app.services.admin_panel_notifications import (
     _UNSET,
+    clear_stream_update,
     list_notifications_for_admin,
     mark_notifications_read,
     notifications_stream_snapshot,
     set_notification_state,
+    wait_for_stream_update,
 )
 from app.services.feature_guards import get_feature_service
 from app.services.stream_ticket import admin_from_stream_ticket
@@ -49,7 +51,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 _STREAM_NAME = "notifications"
-_POLL_INTERVAL_SECONDS = 2.5
+# Fallback-опрос между тиками: сигнал живёт только в своём процессе, поэтому
+# при нескольких воркерах uvicorn или смене состояния без уведомления (например,
+# прогресс user_provision) лента обновляется не реже этого интервала.
+_POLL_INTERVAL_SECONDS = 15.0
 _HEARTBEAT_INTERVAL_SECONDS = 15
 
 # Фабрика сессий для тиков SSE-потока. В проде — SessionLocal (живая БД),
@@ -270,7 +275,10 @@ async def notifications_stream(
             now = monotonic()
             if now - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
                 yield ": heartbeat\n\n"
-                last_heartbeat = now
+                last_heartbeat = monotonic()
+            # Сначала снимок, потом ожидание сигнала: запись, случившаяся во время
+            # снимка, выставит событие и будущий wait вернётся сразу.
+            clear_stream_update()
             db = _db_session_factory()
             try:
                 snap = await asyncio.to_thread(notifications_stream_snapshot, db)
@@ -284,7 +292,7 @@ async def notifications_stream(
                     yield f"event: update\ndata: {payload}\n\n"
             finally:
                 db.close()
-            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+            await asyncio.to_thread(wait_for_stream_update, _POLL_INTERVAL_SECONDS)
 
     return StreamingResponse(
         event_generator(),

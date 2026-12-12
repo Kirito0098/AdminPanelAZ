@@ -3,6 +3,8 @@
 import ipaddress
 import json
 import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -16,6 +18,24 @@ from app.services.portal_link_settings import get_portal_link_ttl_days, set_port
 from app.services.public_download_settings import is_public_download_enabled, set_public_download_enabled
 
 logger = logging.getLogger(__name__)
+
+# The IP gate asks for these settings on every HTTP request. Reading them costs ~14
+# SELECTs on app_settings plus several backend/.env reads, so the snapshot is cached
+# per process and dropped on every write (cache is per uvicorn worker).
+SETTINGS_CACHE_TTL_SECONDS = 5.0
+_settings_cache_lock = threading.Lock()
+_settings_cache: tuple[float, dict] | None = None
+
+
+def clear_settings_cache() -> None:
+    """Drop the cached security snapshot (called on writes and by tests)."""
+    global _settings_cache
+    with _settings_cache_lock:
+        _settings_cache = None
+
+
+def _copy_settings(settings: dict) -> dict:
+    return {**settings, "temp_whitelist": list(settings.get("temp_whitelist") or [])}
 
 EMPTY_ALLOWLIST_DETAIL = (
     "Список разрешённых адресов пуст: ограничение не действует, панель открыта всем. "
@@ -36,6 +56,9 @@ def _set(db: Session, key: str, value: str) -> None:
         row.value = value
     else:
         db.add(AppSetting(key=key, value=value))
+    # A write invalidates the snapshot even before it is committed; the read after
+    # commit re-fills it, so callers still see the new value immediately.
+    clear_settings_cache()
 
 
 def parse_allowed_network(entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
@@ -105,6 +128,21 @@ class SecurityService:
         return is_whitelist_port_firewall_applicable(get_env_value=env.get_env_value)
 
     def get_settings(self, db: Session) -> dict:
+        """Security settings snapshot, cached for ``SETTINGS_CACHE_TTL_SECONDS``.
+
+        Callers must treat the returned dict as read-only; the cache is invalidated
+        by every write through this service (``_set``).
+        """
+        global _settings_cache
+        cached = _settings_cache
+        if cached is not None and time.monotonic() - cached[0] < SETTINGS_CACHE_TTL_SECONDS:
+            return _copy_settings(cached[1])
+        result = self._load_settings(db)
+        with _settings_cache_lock:
+            _settings_cache = (time.monotonic(), result)
+        return _copy_settings(result)
+
+    def _load_settings(self, db: Session) -> dict:
         allowed = _stored_allowed_ips(db)
         temp_raw = _get(db, "security_temp_whitelist", "[]")
         try:
@@ -209,6 +247,7 @@ class SecurityService:
                 requested = False
             _set(db, "security_whitelist_firewall", "true" if requested else "false")
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
     def sync_whitelist_port_firewall(self, db: Session) -> bool:
@@ -245,6 +284,7 @@ class SecurityService:
         temp_list.append({"ip": ip.strip(), "expires_at": expires.isoformat(), "hours": hours})
         _set(db, "security_temp_whitelist", json.dumps(temp_list))
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
     def remove_temp_whitelist(self, db: Session, ip: str) -> dict:
@@ -257,10 +297,11 @@ class SecurityService:
         temp_list = [e for e in temp_list if e.get("ip") != ip]
         _set(db, "security_temp_whitelist", json.dumps(temp_list))
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
-    def is_ip_allowed(self, db: Session, client_ip: str) -> bool:
-        settings = self.get_settings(db)
+    def is_ip_allowed(self, db: Session, client_ip: str, *, settings: dict | None = None) -> bool:
+        settings = settings or self.get_settings(db)
         if not settings["ip_restriction_enabled"]:
             return True
         if not settings["allowed_ips"]:

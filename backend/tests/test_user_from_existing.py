@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -158,3 +159,111 @@ def test_create_from_existing_pending_deletion_returns_409(db, monkeypatch):
     assert excinfo.value.status_code == 409
     assert excinfo.value.detail["code"] == "user_deletion_pending"
     assert enqueued == [(ghost_id, "admin")]
+
+
+def _config(db, name: str, owner: User) -> VpnConfig:
+    cfg = VpnConfig(node_id=1, client_name=name, vpn_type=VpnType.openvpn, owner_id=owner.id)
+    db.add(cfg)
+    db.commit()
+    db.refresh(cfg)
+    return cfg
+
+
+def test_create_from_existing_rejects_taken_telegram_id(db, monkeypatch):
+    admin = _admin(db)
+    holder = User(
+        username="holder",
+        password_hash="x",
+        role=UserRole.user,
+        telegram_id="555000111",
+    )
+    db.add(holder)
+    db.commit()
+    cfg = _config(db, "a", admin)
+    monkeypatch.setattr(config_ownership, "revoke_client_portal_links", lambda *a, **k: 0)
+    monkeypatch.setattr(config_ownership, "maybe_replicate_config_metadata", lambda *a, **k: None)
+
+    with pytest.raises(HTTPException) as excinfo:
+        config_ownership.create_user_from_existing(
+            db,
+            payload=UserFromExistingCreate(
+                username="subscriber",
+                panel_login_enabled=False,
+                config_ids=[cfg.id],
+                telegram_id="555000111",
+            ),
+            actor=admin,
+        )
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.detail == "Этот Telegram ID уже привязан к другому пользователю"
+    assert db.query(User).filter(User.username == "subscriber").first() is None
+    assert db.get(User, holder.id).telegram_id == "555000111"
+
+
+def test_create_from_existing_moves_telegram_id_off_pending_deletion(db, monkeypatch):
+    admin = _admin(db)
+    ghost = User(
+        username="old-subscriber",
+        password_hash="x",
+        role=UserRole.user,
+        telegram_id="555000222",
+        provision_state="pending_deletion",
+    )
+    db.add(ghost)
+    db.commit()
+    ghost_id = ghost.id
+    cfg = _config(db, "a", admin)
+    monkeypatch.setattr(config_ownership, "revoke_client_portal_links", lambda *a, **k: 0)
+    monkeypatch.setattr(config_ownership, "maybe_replicate_config_metadata", lambda *a, **k: None)
+
+    user = config_ownership.create_user_from_existing(
+        db,
+        payload=UserFromExistingCreate(
+            username="subscriber",
+            panel_login_enabled=False,
+            config_ids=[cfg.id],
+            telegram_id="555000222",
+        ),
+        actor=admin,
+    )
+
+    assert user.telegram_id == "555000222"
+    db.expire_all()
+    assert db.get(User, ghost_id).telegram_id is None
+
+
+def test_provisioned_create_rejects_taken_telegram_id(db, monkeypatch):
+    from app.routers import users as users_router
+    from app.schemas import UserProvisionedCreate
+
+    admin = _admin(db)
+    db.add(
+        User(username="holder", password_hash="x", role=UserRole.user, telegram_id="555000333")
+    )
+    db.commit()
+    monkeypatch.setattr(users_router.settings, "audit_log_enabled", False)
+    monkeypatch.setattr(users_router, "assert_client_base_name_valid", lambda base: base)
+    monkeypatch.setattr(users_router, "assert_name_not_reserved_by_other_user", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        users_router, "validate_plan_nodes", lambda _db, ids: [SimpleNamespace(id=i) for i in ids]
+    )
+    monkeypatch.setattr(users_router, "_validate_protocols", lambda protocols: protocols)
+    monkeypatch.setattr(users_router, "recompute_provision_state", lambda _db, _user: "pending")
+    monkeypatch.setattr(
+        users_router, "enqueue_user_provision", lambda *_a, **_k: SimpleNamespace(id="task-1")
+    )
+    payload = UserProvisionedCreate(
+        username="petr",
+        client_base_name="petr",
+        node_ids=[1],
+        protocols=["wireguard"],
+        telegram_id="555000333",
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        users_router.create_provisioned_user(payload, SimpleNamespace(), db=db, admin=admin)
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.detail == "Этот Telegram ID уже привязан к другому пользователю"
+    assert db.query(User).filter(User.username == "petr").first() is None

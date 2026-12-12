@@ -483,12 +483,16 @@ def _ip_restriction_verdict(client_ip: str, path: str, *, hard_deny_only: bool =
 
     db = SessionLocal()
     try:
-        if ip_restriction_service.should_hard_deny(db, client_ip):
+        # One settings snapshot per request: the allowed/scanner checks reuse it,
+        # otherwise each one re-reads app_settings (core-01-F1).
+        ip_settings = ip_restriction_service.get_settings(db)
+        if ip_restriction_service.should_hard_deny(db, client_ip, settings=ip_settings):
             return "hard_deny"
         if hard_deny_only:
             return None
-        ip_settings = ip_restriction_service.get_settings(db)
-        if ip_settings.get("ip_restriction_enabled") and not ip_restriction_service.is_ip_allowed(db, client_ip):
+        if ip_settings.get("ip_restriction_enabled") and not ip_restriction_service.is_ip_allowed(
+            db, client_ip, settings=ip_settings
+        ):
             if ip_restriction_service.should_count_denied_access(path):
                 ip_restriction_service.record_denied_access(db, client_ip)
             return "deny"

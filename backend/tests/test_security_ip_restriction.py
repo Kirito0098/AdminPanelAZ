@@ -47,7 +47,10 @@ def db_factory(monkeypatch):
     db.add(User(username="admin", password_hash=get_password_hash("x-admin-1"), role=UserRole.admin))
     db.commit()
     db.close()
+    # Tests write AppSetting rows behind SecurityService, bypassing its write hook.
+    security_module.clear_settings_cache()
     yield factory
+    security_module.clear_settings_cache()
     engine.dispose()
 
 

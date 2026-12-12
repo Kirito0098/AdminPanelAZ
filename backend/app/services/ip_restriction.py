@@ -65,8 +65,8 @@ class IpRestrictionService:
         except ValueError:
             return None
 
-    def is_ip_allowed(self, db: Session, client_ip: str) -> bool:
-        return self._security.is_ip_allowed(db, client_ip)
+    def is_ip_allowed(self, db: Session, client_ip: str, *, settings: dict | None = None) -> bool:
+        return self._security.is_ip_allowed(db, client_ip, settings=settings)
 
     def get_settings(self, db: Session) -> dict:
         return self._security.get_settings(db)
@@ -87,19 +87,21 @@ class IpRestrictionService:
             ),
         }
 
-    def is_scanner_banned(self, db: Session, client_ip: str) -> bool:
-        if self.is_ip_allowed(db, client_ip):
+    def is_scanner_banned(self, db: Session, client_ip: str, *, settings: dict | None = None) -> bool:
+        if self.is_ip_allowed(db, client_ip, settings=settings):
             return False
         ip_key = self._normalize_ip(client_ip)
         return bool(ip_key and self._firewall.is_banned(ip_key))
 
-    def should_hard_deny(self, db: Session, client_ip: str) -> bool:
-        settings = self.get_settings(db)
+    def should_hard_deny(
+        self, db: Session, client_ip: str, *, settings: dict | None = None
+    ) -> bool:
+        settings = settings or self.get_settings(db)
         if not settings["ip_restriction_enabled"]:
             return False
-        if self.is_ip_allowed(db, client_ip):
+        if self.is_ip_allowed(db, client_ip, settings=settings):
             return False
-        return self.is_scanner_banned(db, client_ip)
+        return self.is_scanner_banned(db, client_ip, settings=settings)
 
     def should_count_denied_access(self, path: str) -> bool:
         blocked_paths = get_ip_blocked_paths(settings)

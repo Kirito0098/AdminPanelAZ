@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine
@@ -193,7 +194,7 @@ def test_empty_profile_file_is_not_sent_to_telegram(db, nodes, configs, monkeypa
         {"path": f"/profiles/USA/{client_name}.ovpn", "protocol": "openvpn", "variant": "antizapret-udp"}
     ]
     monkeypatch.setattr(sender, "get_adapter_for_node", lambda _node: adapter)
-    monkeypatch.setattr(sender, "read_profile_file_for_delivery", lambda *_a, **_k: "")
+    monkeypatch.setattr(sender, "read_profile_files_for_delivery", lambda *_a, **_k: [""])
     monkeypatch.setattr(sender, "send_tg_document_result", lambda *_a, **_k: pytest.fail("пустой файл не отправляем"))
 
     sent, error = sender.send_config_for_user(
@@ -208,6 +209,42 @@ def test_empty_profile_file_is_not_sent_to_telegram(db, nodes, configs, monkeypa
     assert sent == 0
     assert error == sender.EMPTY_PROFILE_FILE_ERROR
     assert usa.id == remote.node_id
+
+
+def test_send_all_reads_profile_contents_in_one_batch_request(db, nodes, configs, monkeypatch):
+    from app.services import telegram_config_send as sender
+
+    _germany, _usa = nodes
+    _local, remote = configs
+    user = db.query(User).filter(User.username == "ivan").first()
+
+    adapter = FakeAdapter("USA")
+    adapter._files = lambda client_name: [  # type: ignore[method-assign]
+        {"path": f"/profiles/USA/{client_name}.ovpn", "protocol": "openvpn", "variant": "antizapret-udp"},
+        {"path": f"/profiles/USA/{client_name}-tcp.ovpn", "protocol": "openvpn", "variant": "antizapret-tcp"},
+    ]
+    monkeypatch.setattr(sender, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(sender, "load_node_remote_hosts", lambda *_a, **_k: [])
+    batch = MagicMock(return_value=["udp-profile", "tcp-profile"])
+    monkeypatch.setattr(sender, "read_profile_files_for_delivery", batch)
+    monkeypatch.setattr(sender, "send_tg_document_result", lambda *_a, **_k: (True, None))
+
+    sent, error = sender.send_config_for_user(
+        db,
+        remote,
+        user,
+        bot_token="bot",
+        chat_id_override=user.telegram_id,
+        send_all=True,
+        run_async=False,
+    )
+
+    assert (sent, error) == (2, None)
+    batch.assert_called_once()
+    assert batch.call_args.args[1] == [
+        "/profiles/USA/ivan-usa.ovpn",
+        "/profiles/USA/ivan-usa-tcp.ovpn",
+    ]
 
 
 def test_group_keyboard_hides_the_protocol_button_for_a_single_protocol():

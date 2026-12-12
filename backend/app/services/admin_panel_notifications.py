@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, desc, func, or_
+from sqlalchemy import and_, case, desc, func, or_
 from sqlalchemy.orm import Session, aliased
 
 from app.models import (
@@ -26,6 +27,22 @@ from app.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Сигнал SSE-потоку: новое уведомление появилось в этом же процессе. Между
+# воркерами uvicorn он не переносится, поэтому поток всё равно имеет fallback-опрос.
+_stream_update_event = threading.Event()
+
+
+def notify_stream_update() -> None:
+    _stream_update_event.set()
+
+
+def wait_for_stream_update(timeout: float) -> bool:
+    return _stream_update_event.wait(timeout)
+
+
+def clear_stream_update() -> None:
+    _stream_update_event.clear()
 
 # Человеческий заголовок в колокольчике: event_type видит только разработчик.
 BELL_TITLES: dict[str, str] = {
@@ -240,6 +257,7 @@ def write_admin_panel_notification(
                     )
                 )
         db.commit()
+        notify_stream_update()
         db.refresh(row)
         return row
     except Exception as exc:
@@ -355,38 +373,74 @@ def enabled_bell_categories(user: User) -> set[str]:
 def _notification_counts(
     db: Session, admin: User, last_read: int, now: datetime
 ) -> dict[str, object]:
-    """Счётчики по всем уведомлениям админа: чипы категорий, бейдж, «требует внимания»."""
-    enabled = enabled_bell_categories(admin)
-    rows = (
+    """Счётчики по всем уведомлениям админа: чипы категорий, бейдж, «требует внимания».
+
+    Агрегаты считаются в SQL — иначе на каждое открытие колокольчика в Python
+    грузятся все строки включённых категорий за 30 дней.
+    """
+    enabled = sorted(enabled_bell_categories(admin))
+    by_category: dict[str, dict[str, int]] = {}
+    if not enabled:
+        return {"unread": 0, "attention": 0, "snoozed": 0, "hidden": 0, "by_category": by_category}
+
+    for category, total in (
+        db.query(AdminPanelNotification.category, func.count())
+        .filter(AdminPanelNotification.category.in_(enabled))
+        .group_by(AdminPanelNotification.category)
+        .all()
+    ):
+        by_category[category] = {"total": int(total), "unread": 0}
+
+    state_row = aliased(AdminPanelNotificationState)
+    unread_rows = (
         db.query(
-            AdminPanelNotification.id,
             AdminPanelNotification.category,
-            AdminPanelNotification.level,
+            func.count().label("unread"),
+            func.sum(case((AdminPanelNotification.level == "error", 1), else_=0)).label("attention"),
         )
-        .filter(AdminPanelNotification.category.in_(sorted(enabled)))
+        .outerjoin(
+            state_row,
+            and_(
+                state_row.notification_id == AdminPanelNotification.id,
+                state_row.user_id == admin.id,
+            ),
+        )
+        .filter(AdminPanelNotification.category.in_(enabled))
+        .filter(AdminPanelNotification.id > last_read)
+        .filter(state_row.read_at.is_(None))
+        .filter(state_row.hidden_at.is_(None))
+        .filter(or_(state_row.snoozed_until.is_(None), state_row.snoozed_until <= now))
+        .group_by(AdminPanelNotification.category)
         .all()
     )
-    states = _states_by_notification(db, admin.id)
-    by_category: dict[str, dict[str, int]] = {}
-    unread = attention = snoozed = hidden = 0
-    for row in rows:
-        state = states.get(row.id)
-        bucket = by_category.setdefault(row.category, {"total": 0, "unread": 0})
-        bucket["total"] += 1
-        if state is not None and state.hidden_at is not None:
-            hidden += 1
-        if state is not None and state.snoozed_until and state.snoozed_until > now:
-            snoozed += 1
-        if is_unread(row.id, last_read, state, now):
-            unread += 1
-            bucket["unread"] += 1
-            if row.level == "error":
-                attention += 1
+    unread = attention = 0
+    for category, category_unread, category_attention in unread_rows:
+        bucket = by_category.setdefault(category, {"total": 0, "unread": 0})
+        bucket["unread"] = int(category_unread or 0)
+        unread += int(category_unread or 0)
+        attention += int(category_attention or 0)
+
+    state_counts = (
+        db.query(
+            func.sum(case((state_row.snoozed_until > now, 1), else_=0)).label("snoozed"),
+            func.sum(case((state_row.hidden_at.isnot(None), 1), else_=0)).label("hidden"),
+        )
+        .select_from(AdminPanelNotification)
+        .outerjoin(
+            state_row,
+            and_(
+                state_row.notification_id == AdminPanelNotification.id,
+                state_row.user_id == admin.id,
+            ),
+        )
+        .filter(AdminPanelNotification.category.in_(enabled))
+        .one()
+    )
     return {
         "unread": unread,
         "attention": attention,
-        "snoozed": snoozed,
-        "hidden": hidden,
+        "snoozed": int(state_counts.snoozed or 0),
+        "hidden": int(state_counts.hidden or 0),
         "by_category": by_category,
     }
 

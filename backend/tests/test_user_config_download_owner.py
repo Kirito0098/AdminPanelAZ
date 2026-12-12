@@ -115,3 +115,21 @@ def test_admin_downloads_any_profile(db, config_id):
 
     assert response.status_code == 200
     assert response.text == PROFILE_BODY
+
+
+def test_download_goes_through_the_batch_delivery_reader(db, config_id, monkeypatch):
+    """Один файл идёт тем же путём, что пачка: WIREGUARD_HOST решается в одном месте."""
+    calls: list[tuple[object, list[str], list[str]]] = []
+
+    def fake_read_files(adapter, paths, hosts):
+        calls.append((adapter, paths, hosts))
+        return ["patched body"]
+
+    monkeypatch.setattr(users_router, "read_profile_files_for_delivery", fake_read_files)
+
+    response = _download(_client(db, ADMIN_ID), OWNER_ID, config_id)
+
+    assert response.status_code == 200
+    assert response.text == "patched body"
+    assert len(calls) == 1
+    assert calls[0][1] == [PROFILE_PATH]

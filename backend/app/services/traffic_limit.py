@@ -22,6 +22,9 @@ TRAFFIC_LIMIT_UNITS = {
 
 TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED = (1, 7, 30)
 
+# Distinct counting windows aggregated by one query (each window is one SQL CASE branch).
+CONSUMED_SINCE_CHUNK = 100
+
 
 class TrafficLimitExceededError(ValueError):
     error_code = TRAFFIC_LIMIT_EXCEEDED_CODE
@@ -33,6 +36,99 @@ class TrafficLimitExceededError(ValueError):
 def _as_utc(dt: datetime | None) -> datetime | None:
     # Aware datetimes stay as-is here (all stored values are naive UTC).
     return as_utc(dt, convert_aware=False)
+
+
+def normalize_client_name(name: str | None) -> str:
+    """Same client-name normalization as ``get_client_consumed_traffic_bytes``."""
+    return (name or "").strip().lower()
+
+
+def normalize_traffic_since(since: datetime) -> datetime:
+    """Naive UTC start of a counting window (as compared with stored timestamps)."""
+    return _as_utc(since).replace(tzinfo=None)
+
+
+def consumed_bytes_by_names(
+    db,
+    *,
+    names_since,
+    normalize_identity=None,
+) -> dict[str, dict[datetime, int]]:
+    """Traffic for many clients and many counting windows in a fixed number of queries.
+
+    ``names_since`` pairs every client name with the start of its window (a user's
+    ``traffic_counter_reset_at``). Returns ``{normalized_name: {since: bytes}}`` where
+    ``since`` is the naive UTC window start; missing names/windows mean zero. The
+    values equal ``get_client_consumed_traffic_bytes(since=...)`` summed over all nodes
+    for that name.
+    """
+    from sqlalchemy import case, func
+
+    from app.models import UserTrafficSample, UserTrafficStatProtocol
+
+    normalize_identity = normalize_identity or normalize_client_name
+    sinces_by_key: dict[str, set[datetime]] = {}
+    for name, since in names_since:
+        key = normalize_identity(name)
+        if not key or since is None:
+            continue
+        sinces_by_key.setdefault(key, set()).add(normalize_traffic_since(since))
+    if not sinces_by_key:
+        return {}
+
+    stored_by_key: dict[str, list[str]] = {}
+    for (stored_name,) in db.query(UserTrafficStatProtocol.common_name).distinct():
+        if not (stored_name or "").strip():
+            continue
+        key = normalize_identity(stored_name)
+        if key in sinces_by_key:
+            stored_by_key.setdefault(key, []).append(stored_name)
+    if not stored_by_key:
+        return {}
+
+    totals: dict[str, dict[datetime, int]] = {
+        key: dict.fromkeys(sinces, 0)
+        for key, sinces in sinces_by_key.items()
+        if key in stored_by_key
+    }
+    all_sinces = sorted({since for sinces in sinces_by_key.values() for since in sinces})
+    model = UserTrafficSample
+    total_expr = func.coalesce(model.delta_received, 0) + func.coalesce(model.delta_sent, 0)
+
+    # One conditional SUM column per window; SQLite limits expression depth, so a page
+    # with hundreds of distinct windows is split into a few queries, not one per user.
+    for start in range(0, len(all_sinces), CONSUMED_SINCE_CHUNK):
+        chunk = all_sinces[start : start + CONSUMED_SINCE_CHUNK]
+        chunk_set = set(chunk)
+        stored_names = [
+            name
+            for key, sinces in sinces_by_key.items()
+            if sinces & chunk_set
+            for name in stored_by_key.get(key, ())
+        ]
+        if not stored_names:
+            continue
+        columns = [model.common_name]
+        columns.extend(
+            func.coalesce(func.sum(case((model.created_at >= since, total_expr), else_=0)), 0).label(
+                f"since_{index}"
+            )
+            for index, since in enumerate(chunk)
+        )
+        rows = (
+            db.query(*columns)
+            .filter(model.common_name.in_(stored_names))
+            .group_by(model.common_name)
+            .all()
+        )
+        for row in rows:
+            per_since = totals.get(normalize_identity(row[0]))
+            if per_since is None:
+                continue
+            for index, since in enumerate(chunk):
+                if since in per_since:
+                    per_since[since] += int(row[index + 1] or 0)
+    return totals
 
 
 def normalize_traffic_limit_unit(unit: str | None) -> str:

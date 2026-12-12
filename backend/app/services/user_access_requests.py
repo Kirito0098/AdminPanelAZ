@@ -777,8 +777,9 @@ async def send_receipt_card_to_admins(db: Session, request: UserAccessRequest) -
 
 
 # Не чаще одного запроса getChat на telegram_id в 10 минут: старые заявки
-# дозаполняются при первом открытии списка, неудачи не долбят Bot API.
+# дозаполняются в фоне, неудачи не долбят Bot API.
 _PROFILE_BACKFILL_TTL_SECONDS = 600
+_PROFILE_BACKFILL_ATTEMPT_LIMIT = 512
 _profile_backfill_attempted: dict[str, float] = {}
 
 
@@ -792,70 +793,151 @@ def _profile_from_chat(info: dict[str, Any]) -> tuple[str | None, str | None]:
     return username, name
 
 
-def backfill_request_profile(db: Session, request: UserAccessRequest) -> bool:
-    """Дозаполнить имя/@ник заявки через Telegram ``getChat`` (старые записи).
+def _prune_profile_backfill_attempts(now: float) -> None:
+    stale = [
+        telegram_id
+        for telegram_id, attempted_at in _profile_backfill_attempted.items()
+        if now - attempted_at >= _PROFILE_BACKFILL_TTL_SECONDS
+    ]
+    for telegram_id in stale:
+        _profile_backfill_attempted.pop(telegram_id, None)
+    if len(_profile_backfill_attempted) < _PROFILE_BACKFILL_ATTEMPT_LIMIT:
+        return
+    # Кэш попыток не должен расти бесконечно на установке с тысячами заявок.
+    oldest = sorted(_profile_backfill_attempted.items(), key=lambda item: item[1])
+    for telegram_id, _ in oldest[: max(len(oldest) // 2, 1)]:
+        _profile_backfill_attempted.pop(telegram_id, None)
 
-    Нужно для заявок, созданных до того, как бот начал сохранять профиль:
-    в БД у них только ``telegram_id``. Любая ошибка Telegram не ломает список.
-    """
-    if request.telegram_name or request.telegram_username:
-        return False
-    token = _bot_token(db)
-    if not token or not get_feature_service().is_enabled("telegram"):
-        return False
-    telegram_id = str(request.telegram_id).strip()
-    if not telegram_id:
-        return False
-    last_attempt = _profile_backfill_attempted.get(telegram_id)
+
+def _profile_backfill_attempt_allowed(telegram_id: str) -> bool:
     now = monotonic()
+    last_attempt = _profile_backfill_attempted.get(telegram_id)
     if last_attempt is not None and now - last_attempt < _PROFILE_BACKFILL_TTL_SECONDS:
         return False
+    _prune_profile_backfill_attempts(now)
     _profile_backfill_attempted[telegram_id] = now
-    try:
-        info = _run_async(
-            telegram_api.call_bot_api(token, "getChat", payload={"chat_id": telegram_id})
-        )
-    except Exception as exc:
-        logger.info("telegram getChat for request %s failed: %s", request.id, exc)
-        return False
-    if not isinstance(info, dict):
-        return False
-    username, name = _profile_from_chat(info)
-    if not username and not name:
-        return False
-    if username:
-        request.telegram_username = request.telegram_username or username
-    if name:
-        request.telegram_name = request.telegram_name or name
-    db.add(request)
-    db.commit()
-    db.refresh(request)
-    _profile_backfill_attempted.pop(telegram_id, None)
-    if request.status == "pending":
-        try:
-            _run_async(refresh_admin_request_card(db, request))
-        except Exception as exc:
-            logger.info("refresh request card %s failed: %s", request.id, exc)
     return True
 
 
-def backfill_missing_request_profiles(
-    db: Session,
-    requests: list[UserAccessRequest],
-    *,
-    limit: int = 5,
-) -> int:
-    """Дозаполнить профили у нескольких заявок; вернуть число обновлённых."""
+def _profile_backfill_candidates(request_ids: list[int]) -> list[tuple[int, str]]:
+    """id + telegram_id заявок без имени/@ника; БД отпускаем до сетевых вызовов."""
+    if not request_ids:
+        return []
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(UserAccessRequest.id, UserAccessRequest.telegram_id)
+            .filter(
+                UserAccessRequest.id.in_(request_ids),
+                UserAccessRequest.telegram_id.isnot(None),
+                UserAccessRequest.telegram_id != "",
+                or_(
+                    UserAccessRequest.telegram_name.is_(None),
+                    UserAccessRequest.telegram_name == "",
+                ),
+                or_(
+                    UserAccessRequest.telegram_username.is_(None),
+                    UserAccessRequest.telegram_username == "",
+                ),
+            )
+            .order_by(UserAccessRequest.id.desc())
+            .all()
+        )
+    finally:
+        db.close()
+    candidates: list[tuple[int, str]] = []
+    for request_id, telegram_id in rows:
+        value = str(telegram_id or "").strip()
+        if value:
+            candidates.append((int(request_id), value))
+    return candidates
+
+
+def _store_request_profile(
+    request_id: int,
+    telegram_id: str,
+    username: str | None,
+    name: str | None,
+) -> bool:
+    db = SessionLocal()
+    try:
+        request = db.get(UserAccessRequest, request_id)
+        if request is None or str(request.telegram_id).strip() != telegram_id:
+            return False
+        if request.telegram_name or request.telegram_username:
+            return False
+        if username:
+            request.telegram_username = username
+        if name:
+            request.telegram_name = name
+        db.add(request)
+        db.commit()
+        return True
+    finally:
+        db.close()
+
+
+def _refresh_request_card_after_backfill(request_id: int) -> None:
+    """Карточки правим в своей сессии: сессия запроса не должна ждать Telegram."""
+    db = SessionLocal()
+    try:
+        request = db.get(UserAccessRequest, request_id)
+        if request is None or request.status != "pending" or not request.admin_message_refs:
+            return
+        _run_async(refresh_admin_request_card(db, request))
+    except Exception as exc:  # noqa: BLE001 — дозаполнение профиля не должно ломать список
+        logger.info("refresh request card %s after profile backfill failed: %s", request_id, exc)
+    finally:
+        db.close()
+
+
+def backfill_missing_request_profiles(request_ids: list[int], *, limit: int = 5) -> int:
+    """Дозаполнить имя/@ник старых заявок из Telegram — фоном и вне транзакции.
+
+    ``getChat`` идёт между короткими сессиями: к моменту сетевого вызова ни одна
+    транзакция панели не открыта, а запись профиля и правка карточек получают
+    собственные сессии.
+    """
+    if not get_feature_service().is_enabled("telegram"):
+        return 0
+    token_db = SessionLocal()
+    try:
+        token = _bot_token(token_db)
+    finally:
+        token_db.close()
+    if not token:
+        return 0
     updated = 0
-    for request in requests:
+    for request_id, telegram_id in _profile_backfill_candidates(request_ids):
         if updated >= limit:
             break
-        if request.telegram_name or request.telegram_username:
+        if not _profile_backfill_attempt_allowed(telegram_id):
             continue
-        if backfill_request_profile(db, request):
-            updated += 1
+        try:
+            info = _run_async(
+                telegram_api.call_bot_api(token, "getChat", payload={"chat_id": telegram_id})
+            )
+        except Exception as exc:  # noqa: BLE001 — best-effort дозаполнение
+            logger.info("telegram getChat for request %s failed: %s", request_id, exc)
+            continue
+        if not isinstance(info, dict):
+            continue
+        username, name = _profile_from_chat(info)
+        if not username and not name:
+            continue
+        if not _store_request_profile(request_id, telegram_id, username, name):
+            continue
+        _profile_backfill_attempted.pop(telegram_id, None)
+        updated += 1
+        _refresh_request_card_after_backfill(request_id)
     return updated
 
+
+def schedule_request_profile_backfill(request_ids: list[int]) -> None:
+    """Поставить дозаполнение профилей заявок в фон: GET списка не ждёт Telegram."""
+    from app.services.background_tasks import _submit_in_current_context
+
+    _submit_in_current_context(backfill_missing_request_profiles, list(request_ids))
 
 
 def attach_receipt_from_update(

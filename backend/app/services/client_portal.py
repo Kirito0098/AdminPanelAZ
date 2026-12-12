@@ -15,6 +15,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException, Request, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -35,8 +36,9 @@ from app.services.config_access import is_config_owner
 from app.services.node_adapter import node_request_timeout_cap
 from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import find_sync_group_containing_node
-from app.services.profile_delivery import load_node_remote_hosts, read_profile_file_for_delivery
+from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
+from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
 from app.services.traffic_limit import human_bytes
@@ -193,6 +195,10 @@ def resolve_portal_base_url(db: Session) -> str | None:
     is ready (nginx vhost+cert). Unsupported modes (uvicorn / http_direct) never
     qualify. Until ready, callers should fall back to the panel public URL.
 
+    Runs on every public portal view, so it must not shell out: readiness is
+    checked against the vhost and the certificate file on disk (``live_check=False``),
+    while ``nginx -t`` stays on the admin publish-status page.
+
     Always the portal host root — never panel ACCESS_PATH.
     """
     host = get_portal_domain(db)
@@ -238,6 +244,7 @@ def resolve_portal_base_url(db: Session) -> str | None:
         publish_mode=active,
         ssl_cert=ssl_cert,
         https_public_port=https_public_port,
+        live_check=False,
     )
     if not status.get("portal_ready"):
         return None
@@ -778,13 +785,35 @@ def _list_files_for_configs(db: Session, configs: list[VpnConfig]) -> list[dict]
     adapter = _adapter_for_node_id(db, configs[0].node_id)
     out: list[dict] = []
     policy_cache: dict[int | None, dict] = {}
+    files_by_key: dict | None = None
+    try:
+        batch = adapter.get_profile_files_batch([(config.client_name, config.vpn_type) for config in configs])
+        if isinstance(batch, dict):
+            files_by_key = batch
+        else:
+            logger.debug(
+                "Adapter %s returned no batch result for node_id=%s",
+                type(adapter).__name__,
+                configs[0].node_id,
+            )
+    except Exception as exc:  # noqa: BLE001 - old or unhealthy agent: fall back to per-client reads
+        log = logger.info if isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS) else logger.warning
+        log(
+            "Profile files batch failed for node_id=%s (%s), falling back to per-client reads",
+            configs[0].node_id,
+            type(exc).__name__,
+            exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
+        )
     for config in configs:
         owner = _owner_for_config(db, config)
         cache_key = owner.id if owner is not None else None
         if cache_key not in policy_cache:
             policy_cache[cache_key] = _portal_visibility_policy(db, owner)
         policy = policy_cache[cache_key]
-        files = adapter.get_profile_files(config.client_name, config.vpn_type)
+        if files_by_key is None:
+            files = adapter.get_profile_files(config.client_name, config.vpn_type)
+        else:
+            files = files_by_key.get(profile_files_batch_key(config.client_name, config.vpn_type), [])
         files = enrich_profile_files(config.client_name, files)
         for f in files:
             path = f.get("path") or ""
@@ -880,6 +909,83 @@ def _collect_access_policies(db: Session, *, node_id: int, client_name: str, pro
     return [p for p in policies if p is not None]
 
 
+def _name_chunks(names: list[str], size: int = 500) -> list[list[str]]:
+    if not names:
+        return []
+    return [names[start : start + size] for start in range(0, len(names), size)]
+
+
+def _access_policies_for_clients(
+    db: Session, *, node_id: int, client_names: list[str]
+) -> dict[str, dict[str, object]]:
+    """Policy rows of every requested client in three queries, keyed by the requested name."""
+    names = sorted({name for name in client_names if name})
+    lowered = sorted({name.strip().lower() for name in names if name.strip()})
+    ovpn: dict[str, object] = {}
+    wg: dict[str, object] = {}
+    awg2: dict[str, object] = {}
+    for chunk in _name_chunks(names):
+        for row in db.query(OpenVpnAccessPolicy).filter(
+            OpenVpnAccessPolicy.node_id == node_id,
+            OpenVpnAccessPolicy.client_name.in_(chunk),
+        ):
+            ovpn[row.client_name] = row
+    for chunk in _name_chunks(lowered):
+        for row in db.query(WgAccessPolicy).filter(
+            WgAccessPolicy.node_id == node_id,
+            WgAccessPolicy.client_name.in_(chunk),
+        ):
+            wg[row.client_name] = row
+        for row in db.query(AmneziaWg2AccessPolicy).filter(
+            AmneziaWg2AccessPolicy.node_id == node_id,
+            AmneziaWg2AccessPolicy.client_name.in_(chunk),
+        ):
+            awg2[row.client_name] = row
+    return {
+        name: {
+            "openvpn": ovpn.get(name),
+            "wireguard": wg.get(name.strip().lower()),
+            "amneziawg2": awg2.get(name.strip().lower()),
+        }
+        for name in names
+    }
+
+
+def _portal_policy_rows(rows: dict[str, object], protocols: set[str]) -> list:
+    policies = []
+    if "openvpn" in protocols:
+        policies.append(rows.get("openvpn"))
+    if "wireguard" in protocols or "amneziawg" in protocols:
+        policies.append(rows.get("wireguard"))
+    if "amneziawg2" in protocols:
+        policies.append(rows.get("amneziawg2"))
+    return [p for p in policies if p is not None]
+
+
+def _traffic_used_by_client(db: Session, *, node_id: int, client_names: list[str]) -> dict[str, int]:
+    names = sorted({name for name in client_names if name})
+    if not names:
+        return {}
+    total_expr = func.coalesce(UserTrafficStatProtocol.total_received, 0) + func.coalesce(
+        UserTrafficStatProtocol.total_sent, 0
+    )
+    used: dict[str, int] = {}
+    for chunk in _name_chunks(names):
+        rows = (
+            db.query(UserTrafficStatProtocol.common_name, func.sum(total_expr))
+            .filter(
+                UserTrafficStatProtocol.node_id == node_id,
+                UserTrafficStatProtocol.common_name.in_(chunk),
+            )
+            .group_by(UserTrafficStatProtocol.common_name)
+            .all()
+        )
+        for stored_name, total in rows:
+            key = str(stored_name)
+            used[key] = used.get(key, 0) + int(total or 0)
+    return used
+
+
 def _earliest_datetime(values: list[datetime | None]) -> datetime | None:
     present = [v for v in values if v is not None]
     return min(present) if present else None
@@ -897,10 +1003,21 @@ def _format_expires_label(expires_at: datetime | None, *, now: datetime | None =
     return f"{days_left} дн. (до {until})"
 
 
-def build_portal_status(db: Session, *, node_id: int, client_name: str, configs: list[VpnConfig]) -> dict:
+def build_portal_status(
+    db: Session,
+    *,
+    node_id: int,
+    client_name: str,
+    configs: list[VpnConfig],
+    policy_rows: dict | None = None,
+    traffic_used_bytes: int | None = None,
+) -> dict:
     """Account overview for the public portal (status / expiry / traffic)."""
     protocols = {c.vpn_type.value for c in configs}
-    policies = _collect_access_policies(db, node_id=node_id, client_name=client_name, protocols=protocols)
+    if policy_rows is None:
+        policies = _collect_access_policies(db, node_id=node_id, client_name=client_name, protocols=protocols)
+    else:
+        policies = _portal_policy_rows(policy_rows, protocols)
     blocked = any(_policy_blocked(p) for p in policies)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     access_until_candidates: list[datetime | None] = []
@@ -936,15 +1053,18 @@ def build_portal_status(db: Session, *, node_id: int, client_name: str, configs:
 
     expires_label = _format_expires_label(expires_at, now=now)
 
-    stats = (
-        db.query(UserTrafficStatProtocol)
-        .filter(
-            UserTrafficStatProtocol.node_id == node_id,
-            UserTrafficStatProtocol.common_name == client_name,
+    if traffic_used_bytes is None:
+        stats = (
+            db.query(UserTrafficStatProtocol)
+            .filter(
+                UserTrafficStatProtocol.node_id == node_id,
+                UserTrafficStatProtocol.common_name == client_name,
+            )
+            .all()
         )
-        .all()
-    )
-    used_bytes = sum(int(r.total_received or 0) + int(r.total_sent or 0) for r in stats)
+        used_bytes = sum(int(r.total_received or 0) + int(r.total_sent or 0) for r in stats)
+    else:
+        used_bytes = int(traffic_used_bytes)
 
     limit_candidates = [p.traffic_limit_bytes for p in policies if (p.traffic_limit_bytes or 0) > 0]
     limit_bytes = min(limit_candidates) if limit_candidates else None
@@ -1023,6 +1143,60 @@ def _apply_user_subscription_status(status_payload: dict, user: User) -> dict:
     return updated
 
 
+def _build_node_portal_entries(
+    db: Session,
+    *,
+    token: str,
+    node_id: int,
+    client_names: list[str],
+    base: str,
+) -> list[dict]:
+    """Portal entries of every requested client of one node: one config query, one file batch."""
+    configs = (
+        db.query(VpnConfig)
+        .filter(
+            VpnConfig.node_id == node_id,
+            VpnConfig.client_name.in_(client_names),
+            VpnConfig.ha_primary_config_id.is_(None),
+        )
+        .all()
+    )
+    configs_by_name: dict[str, list[VpnConfig]] = {}
+    for config in configs:
+        configs_by_name.setdefault(config.client_name, []).append(config)
+    files_meta = _list_files_for_configs(db, configs)
+    policies_by_client = _access_policies_for_clients(db, node_id=node_id, client_names=client_names)
+    traffic_used = _traffic_used_by_client(db, node_id=node_id, client_names=client_names)
+
+    entries: list[dict] = []
+    for client_name in client_names:
+        client_configs = configs_by_name.get(client_name, [])
+        client_config_ids = {config.id for config in client_configs}
+        client_files = [item for item in files_meta if item["config_id"] in client_config_ids]
+        files = _portal_file_entries(
+            base=base,
+            token=token,
+            files_meta=client_files,
+        )
+        entries.append(
+            {
+                "node_id": node_id,
+                "client_name": client_name,
+                "protocols": sorted({f["vpn_type"] for f in files}),
+                "files": files,
+                "status": build_portal_status(
+                    db,
+                    node_id=node_id,
+                    client_name=client_name,
+                    configs=client_configs,
+                    policy_rows=policies_by_client.get(client_name),
+                    traffic_used_bytes=traffic_used.get(client_name, 0),
+                ),
+            }
+        )
+    return entries
+
+
 def _build_client_portal_entry(
     db: Session,
     *,
@@ -1031,33 +1205,13 @@ def _build_client_portal_entry(
     client_name: str,
     base: str,
 ) -> dict:
-    configs = (
-        db.query(VpnConfig)
-        .filter(
-            VpnConfig.node_id == node_id,
-            VpnConfig.client_name == client_name,
-            VpnConfig.ha_primary_config_id.is_(None),
-        )
-        .all()
-    )
-    files_meta = _list_files_for_configs(db, configs)
-    files = _portal_file_entries(
-        base=base,
+    return _build_node_portal_entries(
+        db,
         token=token,
-        files_meta=files_meta,
-    )
-    return {
-        "node_id": node_id,
-        "client_name": client_name,
-        "protocols": sorted({f["vpn_type"] for f in files}),
-        "files": files,
-        "status": build_portal_status(
-            db,
-            node_id=node_id,
-            client_name=client_name,
-            configs=configs,
-        ),
-    }
+        node_id=node_id,
+        client_names=[client_name],
+        base=base,
+    )[0]
 
 
 def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
@@ -1131,33 +1285,37 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
     node_info = _portal_node_info(db, sorted({node_id for node_id, _ in targets}))
     clients_by_node: dict[int, list[dict]] = {}
     failed_nodes: set[int] = set()
+    names_by_node: dict[int, list[str]] = {}
+    for node_id, client_name in targets:
+        names_by_node.setdefault(node_id, []).append(client_name)
     with node_request_timeout_cap(PORTAL_NODE_TIMEOUT_SECONDS):
-        for node_id, client_name in targets:
+        for node_id, client_names in names_by_node.items():
             info = node_info.get(node_id)
-            if node_id in failed_nodes or (info is not None and info.offline):
+            if info is not None and info.offline:
                 continue
             try:
-                entry = _build_client_portal_entry(
+                entries = _build_node_portal_entries(
                     db,
                     token=token_row.token,
                     node_id=node_id,
-                    client_name=client_name,
+                    client_names=client_names,
                     base=base,
                 )
             except Exception as exc:
                 failed_nodes.add(node_id)
                 logger.warning(
-                    "User portal: skipping node_id=%s client=%s (%s)",
+                    "User portal: skipping node_id=%s clients=%s (%s)",
                     node_id,
-                    client_name,
+                    ",".join(client_names),
                     type(exc).__name__,
                     exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
                 )
                 continue
-            if not entry["files"]:
-                continue
-            entry["status"] = _apply_user_subscription_status(entry["status"], user)
-            clients_by_node.setdefault(node_id, []).append(entry)
+            for entry in entries:
+                if not entry["files"]:
+                    continue
+                entry["status"] = _apply_user_subscription_status(entry["status"], user)
+                clients_by_node.setdefault(node_id, []).append(entry)
 
     nodes = [
         {
@@ -1229,7 +1387,7 @@ def _read_client_portal_profile(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Файл не найден")
         adapter = _adapter_for_node_id(db, node_id)
         hosts = load_node_remote_hosts(db, node_id)
-        content = read_profile_file_for_delivery(adapter, path, hosts)
+        content = read_profile_files_for_delivery(adapter, [path], hosts)[0]
     filename = build_profile_download_filename(client_name, path=path)
     return filename, content
 

@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models import Node, NodeStatus
+from app.services import monitoring_overview, node_remote_cache
+from app.services.noc_incidents import build_noc_incidents
+
+
+class _Adapter:
+    def __init__(self) -> None:
+        self.service_calls = 0
+        self.awg2_calls = 0
+
+    def get_openvpn_status_snapshot(self):
+        return [], "log"
+
+    def parse_wireguard_status(self):
+        return []
+
+    def get_service_status(self):
+        self.service_calls += 1
+        return [
+            SimpleNamespace(name="openvpn", status="active", active=True),
+            SimpleNamespace(name="wireguard", status="inactive", active=False),
+        ]
+
+    def get_server_ip(self):
+        return "203.0.113.10"
+
+    def get_awg2_monitoring(self):
+        self.awg2_calls += 1
+        return {}
+
+
+@pytest.fixture
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.expire_on_commit = False
+    yield session
+    session.close()
+    engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _clean_cache():
+    with node_remote_cache._lock:
+        node_remote_cache._overview_cache.clear()
+    yield
+    with node_remote_cache._lock:
+        node_remote_cache._overview_cache.clear()
+
+
+def test_incidents_reuse_overview_cache(db, monkeypatch):
+    db.add(Node(id=1, name="node-a", host="h1", is_local=True, status=NodeStatus.online))
+    db.commit()
+    adapter = _Adapter()
+    monkeypatch.setattr(monitoring_overview, "get_adapter_for_node", lambda node: adapter)
+    monkeypatch.setattr(monitoring_overview, "is_awg2_enabled", lambda db: True)
+    monkeypatch.setattr(monitoring_overview, "fetch_awg2_peers_for_adapter", lambda adapter: [])
+    monkeypatch.setattr(
+        monitoring_overview, "extract_cidr_routes_count", lambda adapter, node_id: None
+    )
+
+    first = build_noc_incidents(db)
+    calls_after_first = (adapter.service_calls, adapter.awg2_calls)
+    second = build_noc_incidents(db)
+
+    assert (adapter.service_calls, adapter.awg2_calls) == calls_after_first
+    assert [item.id for item in second.items] == [item.id for item in first.items]
+    assert "service_down:1:wireguard" in {item.id for item in first.items}

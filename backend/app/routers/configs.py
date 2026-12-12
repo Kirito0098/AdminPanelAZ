@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin, tg_mini_token_allowed
 from app.database import get_db
-from app.models import Node, User, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeSyncGroup, User, UserRole, VpnConfig, VpnType
 from app.schemas import (
     ConfigTagResponse,
     EffectiveVisibleVpnProfilesResponse,
@@ -82,6 +82,7 @@ from app.services.vpn_profile_visibility import (
 router = APIRouter(prefix="/configs", tags=["configs"])
 
 PROFILE_FILES_MAX_WORKERS = 12
+MAX_CONFIG_CSV_IMPORT_BYTES = 10 * 1024 * 1024
 
 
 def _local_ip_for_config(db: Session, config: VpnConfig, adapter: NodeAdapter | None = None) -> str | None:
@@ -133,12 +134,18 @@ def _get_config_for_active_node(db: Session, config_id: int) -> VpnConfig | None
     return None
 
 
-def _ha_info_for_config(db: Session, config: VpnConfig) -> VpnConfigHaInfo | None:
+def _ha_info_for_config(
+    db: Session,
+    config: VpnConfig,
+    *,
+    ha_groups: dict[int, NodeSyncGroup] | None = None,
+) -> VpnConfigHaInfo | None:
     if not config.sync_group_id:
         return None
-    from app.models import NodeSyncGroup
-
-    group = db.get(NodeSyncGroup, config.sync_group_id)
+    if ha_groups is not None:
+        group = ha_groups.get(config.sync_group_id)
+    else:
+        group = db.get(NodeSyncGroup, config.sync_group_id)
     meta = build_ha_metadata(group)
     if not meta:
         return None
@@ -187,8 +194,13 @@ def _to_response(
     visibility_policy: dict | None = None,
     local_ip: str | None = None,
     viewer: User | None = None,
+    owners: dict[int, User] | None = None,
+    ha_groups: dict[int, NodeSyncGroup] | None = None,
 ) -> VpnConfigResponse:
-    owner = db.query(User).filter(User.id == config.owner_id).first()
+    if owners is not None:
+        owner = owners.get(config.owner_id)
+    else:
+        owner = db.query(User).filter(User.id == config.owner_id).first()
     # C7: owner id/username only for admin or the owner (grantee sees neither).
     # No viewer (internal callers) → keep fields; API paths always pass current_user.
     show_owner = viewer is None or (
@@ -222,7 +234,11 @@ def _to_response(
         updated_at=config.updated_at,
         profile_files=files,
         tags=tags or [],
-        ha=_ha_info_for_config(db, config),
+        ha=(
+            _ha_info_for_config(db, config, ha_groups=ha_groups)
+            if ha_groups is not None
+            else _ha_info_for_config(db, config)
+        ),
         ha_replicate_warning=ha_replicate_warning,
         ha_sync_task_id=ha_sync_task_id,
         local_ip=local_ip,
@@ -232,6 +248,22 @@ def _to_response(
 def _list_accessible_configs(db: Session, current_user: User) -> list[VpnConfig]:
     query = _scoped_config_query(db)
     return list_accessible_configs(db, current_user, query)
+
+
+def _owners_for_configs(db: Session, configs: list[VpnConfig]) -> dict[int, User]:
+    """Owners of a whole page in one query, so response rows resolve them from memory."""
+    owner_ids = {config.owner_id for config in configs if config.owner_id is not None}
+    if not owner_ids:
+        return {}
+    return {user.id: user for user in db.query(User).filter(User.id.in_(owner_ids)).all()}
+
+
+def _sync_groups_for_configs(db: Session, configs: list[VpnConfig]) -> dict[int, NodeSyncGroup]:
+    group_ids = {config.sync_group_id for config in configs if config.sync_group_id is not None}
+    if not group_ids:
+        return {}
+    rows = db.query(NodeSyncGroup).filter(NodeSyncGroup.id.in_(group_ids)).all()
+    return {group.id: group for group in rows}
 
 
 def _fetch_profile_files_map(
@@ -394,6 +426,8 @@ def list_configs(
             visibility_policy=visibility_policy,
         )
     tags_map = get_tags_for_configs(db, [c.id for c in configs]) if configs else {}
+    owners = _owners_for_configs(db, configs)
+    ha_groups = _sync_groups_for_configs(db, configs)
     local_ip_map: dict[str, str] = {}
     if configs:
         try:
@@ -422,6 +456,8 @@ def list_configs(
             ],
             local_ip=local_ip_map.get(c.client_name.strip().lower()),
             viewer=current_user,
+            owners=owners,
+            ha_groups=ha_groups,
         )
         for c in configs
     ]
@@ -519,7 +555,15 @@ def import_configs_csv(
 ):
     require_ha_primary_for_client_ops(db)
     node_id = _active_node_id(db)
-    content = file.file.read()
+    too_large_message = (
+        f"Размер файла больше {MAX_CONFIG_CSV_IMPORT_BYTES // (1024 * 1024)} МБ — "
+        "разделите импорт на несколько файлов"
+    )
+    if file.size is not None and int(file.size) > MAX_CONFIG_CSV_IMPORT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=too_large_message)
+    content = file.file.read(MAX_CONFIG_CSV_IMPORT_BYTES + 1)
+    if len(content) > MAX_CONFIG_CSV_IMPORT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=too_large_message)
     if not content:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл пуст")
     try:

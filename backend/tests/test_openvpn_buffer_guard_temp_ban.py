@@ -1,5 +1,6 @@
 """Временный бан Buffer Guard и сверка политик OpenVPN с файлом banned_clients."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,7 +11,13 @@ from sqlalchemy.pool import StaticPool
 
 import app.services.node_manager as node_manager_mod
 from app.database import Base
-from app.models import Node, OpenVpnAccessPolicy, OpenVpnBufferGuardEvent, OpenVpnBufferGuardMode
+from app.models import (
+    Node,
+    NodeStatus,
+    OpenVpnAccessPolicy,
+    OpenVpnBufferGuardEvent,
+    OpenVpnBufferGuardMode,
+)
 from app.services import openvpn_buffer_guard as guard
 from app.services.access_policy import AccessPolicyService
 
@@ -196,3 +203,59 @@ def test_expired_ban_does_not_lift_newer_active_ban(db, monkeypatch):
     assert "noisy" in adapter.banned()
     db.refresh(old)
     assert old.ban_expires_at is None
+
+
+def test_expired_ban_on_an_offline_node_is_kept_for_later(db, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=guard.__name__)
+    node = _node(db)
+    node.status = NodeStatus.offline
+    db.commit()
+    adapter = NodeFilesAdapter()
+    adapter.files["banned_clients"] = "noisy\nextra\n"
+    now = datetime.now(timezone.utc)
+    noisy = _ban_event(db, node, "noisy", now - timedelta(seconds=1))
+    extra = _ban_event(db, node, "extra", now - timedelta(seconds=1))
+    adapter_calls: list[Node] = []
+
+    def adapter_for(n):
+        adapter_calls.append(n)
+        return adapter
+
+    monkeypatch.setattr(node_manager_mod, "get_adapter_for_node", adapter_for)
+
+    results = guard.process_temp_ban_expiries(db)
+
+    assert results == []
+    assert adapter_calls == []
+    assert "noisy" in adapter.banned()
+    db.refresh(noisy)
+    db.refresh(extra)
+    assert noisy.ban_expires_at is not None
+    assert extra.ban_expires_at is not None
+    offline_logs = [r for r in caplog.records if "offline" in r.getMessage()]
+    assert len(offline_logs) == 1
+
+
+def test_unban_failure_is_logged_once_per_client(db, monkeypatch, caplog):
+    caplog.set_level(logging.ERROR, logger=guard.__name__)
+    node = _node(db)
+    adapter = NodeFilesAdapter()
+    adapter.files["banned_clients"] = "noisy\n"
+    _ban_event(db, node, "noisy", datetime.now(timezone.utc) - timedelta(seconds=1))
+    monkeypatch.setattr(node_manager_mod, "get_adapter_for_node", lambda _node: adapter)
+
+    class FailingPolicyService:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def reconcile_openvpn(self, _client_name: str) -> None:
+            raise TimeoutError("агент узла не ответил")
+
+    monkeypatch.setattr("app.services.access_policy.AccessPolicyService", FailingPolicyService)
+
+    first = guard.process_temp_ban_expiries(db)
+    second = guard.process_temp_ban_expiries(db)
+
+    assert first == [] and second == []
+    failures = [r for r in caplog.records if "unban failed" in r.getMessage()]
+    assert len(failures) == 1

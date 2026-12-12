@@ -12,6 +12,11 @@ from app.schemas import MonitoringNodeSummary, NocIncidentItem, NocIncidentsResp
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
 from app.services.node_manager import is_vpn_node, get_active_node
+from app.services.node_remote_cache import (
+    FEDERATED_OVERVIEW_CACHE_KEY,
+    get_cached_monitoring_overview,
+)
+from app.config import get_settings
 from app.services.shared_helpers import utcnow_naive as _utcnow
 
 logger = logging.getLogger(__name__)
@@ -19,6 +24,10 @@ logger = logging.getLogger(__name__)
 _CIDR_OK_STATUSES = frozenset({"ok", "success"})
 _ALERT_WINDOW_DAYS = 7
 _CIDR_WINDOW_HOURS = 48
+# Отдельный ключ: роутер мониторинга под FEDERATED_OVERVIEW_CACHE_KEY кэширует
+# MonitoringOverview (у scope=all поле services пустое), а инцидентам нужны сервисы
+# активного узла. TTL и сборщик — те же, что у обзора.
+_NOC_INCIDENTS_OVERVIEW_CACHE_KEY = f"{FEDERATED_OVERVIEW_CACHE_KEY}:noc-incidents"
 
 
 def _as_naive_utc(dt: datetime | None) -> datetime | None:
@@ -71,8 +80,13 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
     payloads: list[dict] = []
     summary_by_id: dict[int, MonitoringNodeSummary] = {}
     try:
-        # One collect for node health + active-node services (was global summary + overview).
-        payloads = _collect_nodes_monitoring_data(db)
+        # Один сбор на TTL обзора, а не полный обход парка на каждые 60 с опроса.
+        ttl = max(0, int(get_settings().monitoring_overview_cache_ttl_seconds))
+        payloads, _ = get_cached_monitoring_overview(
+            _NOC_INCIDENTS_OVERVIEW_CACHE_KEY,
+            ttl,
+            lambda: _collect_nodes_monitoring_data(db),
+        )
         summary_by_id = {payload["node"].id: _build_node_summary(payload) for payload in payloads}
     except Exception:
         logger.exception("noc incidents: node monitoring collect failed")

@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -58,6 +60,49 @@ def require_portal_publish_mode_supported(mode: str | None) -> None:
 
 
 SELF_SIGNED_CERT_PATH = Path("/etc/ssl/certs/adminpanelaz.crt")
+
+# Статус готовности портала для страницы настроек считается подпроцессами
+# (nginx -t, hostname -I, openssl). На горячем пути публичного портала
+# ``resolve_portal_base_url`` передаёт ``live_check=False``: только файлы на диске.
+# Кэш на 60 с + mtime sites-enabled: публикация переписывает vhost, ключ меняется сам.
+_PORTAL_STATUS_TTL_SECONDS = 60.0
+_portal_status_cache: dict[str, tuple[float, dict]] = {}
+_portal_status_lock = threading.Lock()
+_SERVER_IP_TTL_SECONDS = 300.0
+_server_ip_cache: dict[str, tuple[float, str | None]] = {}
+_server_ip_lock = threading.Lock()
+
+
+def invalidate_portal_publish_status_cache() -> None:
+    with _portal_status_lock:
+        _portal_status_cache.clear()
+
+
+def invalidate_server_primary_ip_cache() -> None:
+    with _server_ip_lock:
+        _server_ip_cache.clear()
+
+
+def _sites_enabled_mtime() -> float:
+    try:
+        return os.path.getmtime("/etc/nginx/sites-enabled")
+    except OSError:
+        return 0.0
+
+
+def _portal_status_cache_key(
+    *,
+    portal_domain: str,
+    panel_domain: str,
+    publish_mode: str | None,
+    ssl_cert: str,
+    https_public_port: int,
+    live_check: bool,
+) -> str:
+    return (
+        f"{portal_domain}|{panel_domain}|{publish_mode}|{ssl_cert}|{https_public_port}"
+        f"|{int(live_check)}|{_sites_enabled_mtime()}"
+    )
 SELF_SIGNED_KEY_PATH = Path("/etc/ssl/private/adminpanelaz.key")
 LETSENCRYPT_LIVE_DIR = Path("/etc/letsencrypt/live")
 PANEL_SYSTEMD_UNIT = "adminpanelaz"
@@ -884,6 +929,18 @@ def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, s
 
 
 def server_primary_ip() -> str | None:
+    now = time.monotonic()
+    with _server_ip_lock:
+        cached = _server_ip_cache.get("ip")
+        if cached is not None and now < cached[0]:
+            return cached[1]
+    value = _server_primary_ip_uncached()
+    with _server_ip_lock:
+        _server_ip_cache["ip"] = (now + _SERVER_IP_TTL_SECONDS, value)
+    return value
+
+
+def _server_primary_ip_uncached() -> str | None:
     """First IPv4 of the server (for HTTP direct access hints)."""
     try:
         result = subprocess.run(
@@ -969,6 +1026,47 @@ def build_portal_publish_status(
     publish_mode: str | None,
     ssl_cert: str = "",
     https_public_port: int = 443,
+    live_check: bool = True,
+) -> dict:
+    """Кэшированная обёртка: тяжёлая проверка готовности не на каждом просмотре.
+
+    ``live_check=False`` — для публичного резолва адреса портала: без ``nginx -t``,
+    ``openssl`` и ``hostname``/``ip``; готовность по vhost и файлу сертификата.
+    """
+    key = _portal_status_cache_key(
+        portal_domain=portal_domain,
+        panel_domain=panel_domain,
+        publish_mode=publish_mode,
+        ssl_cert=ssl_cert,
+        https_public_port=https_public_port,
+        live_check=live_check,
+    )
+    now = time.monotonic()
+    with _portal_status_lock:
+        cached = _portal_status_cache.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
+    status = _build_portal_publish_status(
+        portal_domain=portal_domain,
+        panel_domain=panel_domain,
+        publish_mode=publish_mode,
+        ssl_cert=ssl_cert,
+        https_public_port=https_public_port,
+        live_check=live_check,
+    )
+    with _portal_status_lock:
+        _portal_status_cache[key] = (now + _PORTAL_STATUS_TTL_SECONDS, status)
+    return status
+
+
+def _build_portal_publish_status(
+    *,
+    portal_domain: str,
+    panel_domain: str,
+    publish_mode: str | None,
+    ssl_cert: str = "",
+    https_public_port: int = 443,
+    live_check: bool = True,
 ) -> dict:
     """Status for Subscription / publish wizard portal provisioning."""
     from app.services.client_portal import suggest_portal_domain
@@ -983,7 +1081,7 @@ def build_portal_publish_status(
     cert_ok = False
     warnings: list[str] = []
     dns_hint = ""
-    primary_ip = server_primary_ip()
+    primary_ip = server_primary_ip() if live_check else None
     if portal and primary_ip:
         dns_hint = f"Создайте DNS A-запись {portal} → {primary_ip} (или CNAME на домен панели)."
     elif portal:
@@ -1000,8 +1098,10 @@ def build_portal_publish_status(
                 cert_path = le_cert if Path(le_cert).is_file() else ""
             if mode == "nginx_selfsigned" and SELF_SIGNED_CERT_PATH.is_file():
                 cert_path = cert_path or str(SELF_SIGNED_CERT_PATH)
-            cert_ok = bool(cert_path) and cert_covers_hostname(cert_path, portal)
-            nginx_ok = nginx_config_test_ok()
+            cert_ok = bool(cert_path) and (
+                cert_covers_hostname(cert_path, portal) if live_check else Path(cert_path).is_file()
+            )
+            nginx_ok = nginx_config_test_ok() if live_check else True
             if not vhost_ok:
                 warnings.append(
                     "Nginx vhost для портала ещё не настроен — нажмите «Настроить под текущую публикацию»."

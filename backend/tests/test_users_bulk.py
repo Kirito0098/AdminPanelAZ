@@ -51,8 +51,14 @@ def _patch(monkeypatch):
     monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", lambda node: adapter)
 
 
-def _user(db, username, role=UserRole.user):
-    u = User(username=username, password_hash="x", role=role, is_active=True)
+def _user(db, username, role=UserRole.user, telegram_id=None):
+    u = User(
+        username=username,
+        password_hash="x",
+        role=role,
+        is_active=True,
+        telegram_id=telegram_id,
+    )
     db.add(u)
     db.commit()
     db.refresh(u)
@@ -110,3 +116,131 @@ def test_bulk_suspend_reports_admin_failure(client, db, admin):
     assert len(body["failed"]) == 1
     db.refresh(u)
     assert u.suspended_at is not None
+
+
+def _notify_spy(monkeypatch):
+    tasks = []
+    sent = []
+    monkeypatch.setattr(users_router, "_get_setting", lambda *_a, **_k: "bot-token")
+    monkeypatch.setattr(
+        users_router,
+        "start_bulk_user_notify",
+        lambda **kwargs: tasks.append(kwargs) or "notify-task-1",
+    )
+    monkeypatch.setattr(
+        users_router, "send_tg_message", lambda *args, **_k: sent.append(args)
+    )
+    return tasks, sent
+
+
+def test_bulk_suspend_sends_one_background_notification(client, db, monkeypatch):
+    users = [_user(db, f"sus{i}", telegram_id=f"500{i}") for i in range(3)]
+    tasks, sent = _notify_spy(monkeypatch)
+
+    r = client.post(
+        "/api/users/bulk",
+        json={
+            "action": "suspend",
+            "user_ids": [u.id for u in users],
+            "reason": "неоплата",
+            "show_reason": True,
+            "notify_telegram": True,
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["succeeded"] == 3
+    assert body["notified"] == 3
+    assert body["notify_task_id"] == "notify-task-1"
+    # Одна фоновая рассылка на всю операцию, ни одного синхронного send_tg_message.
+    assert len(tasks) == 1
+    assert tasks[0]["user_ids"] == [u.id for u in users]
+    assert "Причина: неоплата" in tasks[0]["text"]
+    assert tasks[0]["add_signature"] is False
+    assert sent == []
+
+
+def test_bulk_resume_sends_one_background_notification(client, db, monkeypatch):
+    users = [_user(db, f"res{i}", telegram_id=f"600{i}") for i in range(2)]
+    tasks, sent = _notify_spy(monkeypatch)
+
+    r = client.post(
+        "/api/users/bulk",
+        json={
+            "action": "resume",
+            "user_ids": [u.id for u in users],
+            "notify_telegram": True,
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["notified"] == 2
+    assert len(tasks) == 1
+    assert tasks[0]["text"] == "Доступ возобновлён."
+    assert sent == []
+
+
+def test_bulk_notification_skips_users_without_telegram(client, db, monkeypatch):
+    with_tg = _user(db, "withtg", telegram_id="700")
+    without_tg = _user(db, "withouttg")
+    tasks, _sent = _notify_spy(monkeypatch)
+
+    r = client.post(
+        "/api/users/bulk",
+        json={
+            "action": "suspend",
+            "user_ids": [with_tg.id, without_tg.id],
+            "notify_telegram": True,
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["notified"] == 1
+    assert len(tasks) == 1
+    assert tasks[0]["user_ids"] == [with_tg.id]
+
+
+def test_manual_broadcast_keeps_signature_and_action_notifications_do_not(monkeypatch):
+    from app.services import bulk_user_notify
+
+    sent: list[str] = []
+    monkeypatch.setattr(
+        bulk_user_notify,
+        "send_bulk_user_notify",
+        lambda **kwargs: sent.append(kwargs["text"]) or "sent",
+    )
+    users = [MagicMock(telegram_id="1", id=1, username="alice")]
+
+    bulk_user_notify._run_bulk_notify(users, "Текст", "token", lambda *_a: None)
+    bulk_user_notify._run_bulk_notify(
+        users, "Текст", "token", lambda *_a: None, add_signature=False
+    )
+
+    assert sent[0] == "📢 Уведомление от администратора\n\nТекст"
+    assert sent[1] == "Текст"
+
+
+def test_bulk_notification_is_skipped_without_a_bot_token(client, db, monkeypatch):
+    user = _user(db, "notoken", telegram_id="800")
+    tasks = []
+    monkeypatch.setattr(users_router, "_get_setting", lambda *_a, **_k: "")
+    monkeypatch.setattr(
+        users_router,
+        "start_bulk_user_notify",
+        lambda **kwargs: tasks.append(kwargs) or "notify-task",
+    )
+
+    r = client.post(
+        "/api/users/bulk",
+        json={"action": "suspend", "user_ids": [user.id], "notify_telegram": True},
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["succeeded"] == 1
+    assert body["notified"] == 0
+    assert body["notify_task_id"] is None
+    assert tasks == []

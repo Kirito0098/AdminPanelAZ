@@ -107,7 +107,12 @@ def _read_geo_cache(ip: str) -> dict[str, str | None] | None:
 def _write_geo_cache(ip: str, payload: dict[str, str | None]) -> None:
     with _geo_cache_lock:
         if len(_geo_cache) >= _GEO_CACHE_MAX_ENTRIES:
-            _geo_cache.clear()
+            # Вытесняем старейшую половину, а не чистим весь кэш: полная очистка
+            # на большой установке даёт всплеск запросов к ip-api.
+            for stale in sorted(_geo_cache, key=lambda key: _geo_cache[key][0])[
+                : _GEO_CACHE_MAX_ENTRIES // 2
+            ]:
+                _geo_cache.pop(stale, None)
         _geo_cache[ip] = (time.time(), payload)
 
 
@@ -260,10 +265,13 @@ def lookup_ips_geo(ips: list[str | None]) -> dict[str, dict[str, str | None]]:
         else:
             to_fetch.append(lookup_ip)
 
-    if to_fetch:
+    # ip-api /batch принимает максимум 100 элементов: режем на пачки, иначе
+    # адреса после первой сотни остаются с пустым городом/ISP молча.
+    for start in range(0, len(to_fetch), 100):
+        chunk = to_fetch[start : start + 100]
         batch_payload = [
             {"query": lookup_ip, "fields": "status,message,city,country,isp,org,query"}
-            for lookup_ip in to_fetch[:100]
+            for lookup_ip in chunk
         ]
         try:
             with httpx.Client(timeout=5.0) as client:
@@ -277,10 +285,10 @@ def lookup_ips_geo(ips: list[str | None]) -> dict[str, dict[str, str | None]]:
                     results[lookup_ip] = payload
                     _write_geo_cache(lookup_ip, payload)
         except Exception:
-            for lookup_ip in to_fetch:
+            for lookup_ip in chunk:
                 results[lookup_ip] = lookup_ip_geo(lookup_ip)
 
-        for lookup_ip in to_fetch:
+        for lookup_ip in chunk:
             results.setdefault(lookup_ip, _empty_geo())
 
     return results

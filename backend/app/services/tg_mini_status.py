@@ -275,7 +275,8 @@ def build_cidr_status_payload(db: Session) -> dict:
     )
     alerts = status_data.get("alerts") if isinstance(status_data.get("alerts"), list) else []
 
-    compile_row = summarize_last_compile() if list_compile_artifacts() else None
+    artifacts = list_compile_artifacts()
+    compile_row = summarize_last_compile() if artifacts else None
     deploy_row = summarize_last_deploy()
 
     return {
@@ -288,7 +289,7 @@ def build_cidr_status_payload(db: Session) -> dict:
         "providers_loaded": providers_loaded,
         "providers_total": len(providers),
         "alerts_count": len(alerts),
-        "has_compile_artifacts": bool(list_compile_artifacts()),
+        "has_compile_artifacts": bool(artifacts),
         "last_compile": compile_row,
         "last_deploy": deploy_row,
     }

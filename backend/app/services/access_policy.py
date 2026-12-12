@@ -15,6 +15,8 @@ from app.models import (
     Node,
     OpenVpnAccessPolicy,
     OpenVpnBufferGuardEvent,
+    UserTrafficSample,
+    UserTrafficStatProtocol,
     VpnConfig,
     VpnType,
     WgAccessPolicy,
@@ -40,6 +42,7 @@ from app.services.traffic_limit import (
     TrafficLimitExceededError,
     get_client_consumed_traffic_bytes,
     get_client_traffic_by_protocol,
+    get_traffic_limit_period_bounds,
     human_bytes,
     resolve_traffic_limit_state,
 )
@@ -52,6 +55,10 @@ from app.services.wg_runtime import block_clients_runtime as wg_block_clients_ru
 logger = logging.getLogger(__name__)
 
 NODE_DEFAULT_POLICY_CLIENT = "__node_default__"
+
+# Old SQLite builds cap a statement at 999 host parameters: policy lookups by client
+# name are chunked so a node with thousands of configs keeps working there.
+POLICY_NAME_CHUNK = 500
 
 # Sticky user-level block reasons that reconcile_* must never rewrite to manual_permanent.
 USER_LEVEL_BLOCK_REASONS = frozenset({"user_suspended", "user_traffic_limit"})
@@ -107,6 +114,21 @@ def _policy_access_expired(row, now: datetime | None = None) -> bool:
     current = _as_utc(now) or _now()
     access_until = _policy_access_until(row)
     return bool(access_until and access_until <= current)
+
+
+def _chunks(values: list[str], size: int = POLICY_NAME_CHUNK) -> list[list[str]]:
+    if not values:
+        return []
+    return [values[start : start + size] for start in range(0, len(values), size)]
+
+
+def _traffic_limit_window(period_days) -> int | None:
+    """Limit window actually used for accounting: periods outside 1/7/30 count all time."""
+    try:
+        value = int(period_days)
+    except (TypeError, ValueError):
+        return None
+    return value if value in TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED else None
 
 
 def _sticky_reason(row) -> str | None:
@@ -223,7 +245,13 @@ class AccessPolicyService:
             normalize_identity=lambda name: (name or "").strip().lower(),
         )
 
-    def _ovpn_traffic_state(self, row: OpenVpnAccessPolicy | None, *, client_name: str | None = None) -> dict:
+    def _ovpn_traffic_state(
+        self,
+        row: OpenVpnAccessPolicy | None,
+        *,
+        client_name: str | None = None,
+        sums: dict[str, int] | None = None,
+    ) -> dict:
         if row is None:
             name = (client_name or "").strip()
             period_days = None
@@ -233,43 +261,57 @@ class AccessPolicyService:
             period_days = row.traffic_limit_period_days
             limit_bytes = row.traffic_limit_bytes
 
-        consumed = self._consumed_bytes(name, period_days=period_days, protocol_types=OPENVPN_PROTOCOL_ALL) if name else 0
+        if sums is None:
+            consumed = self._consumed_bytes(name, period_days=period_days, protocol_types=OPENVPN_PROTOCOL_ALL) if name else 0
+            udp = (
+                self._consumed_bytes(name, period_days=period_days, protocol_types={OPENVPN_PROTOCOL_UDP})
+                if name
+                else 0
+            )
+            tcp = (
+                self._consumed_bytes(name, period_days=period_days, protocol_types={OPENVPN_PROTOCOL_TCP})
+                if name
+                else 0
+            )
+        else:
+            consumed = sum(int(sums.get(protocol, 0)) for protocol in OPENVPN_PROTOCOL_ALL) if name else 0
+            udp = int(sums.get(OPENVPN_PROTOCOL_UDP, 0)) if name else 0
+            tcp = int(sums.get(OPENVPN_PROTOCOL_TCP, 0)) if name else 0
+
         state = resolve_traffic_limit_state(
             traffic_limit_bytes=limit_bytes,
             traffic_limit_period_days=period_days,
             consumed_bytes=consumed,
         )
-        if name:
-            state["traffic_consumed_udp_bytes"] = self._consumed_bytes(
-                name, period_days=period_days, protocol_types={OPENVPN_PROTOCOL_UDP}
-            )
-            state["traffic_consumed_tcp_bytes"] = self._consumed_bytes(
-                name, period_days=period_days, protocol_types={OPENVPN_PROTOCOL_TCP}
-            )
-        else:
-            state["traffic_consumed_udp_bytes"] = 0
-            state["traffic_consumed_tcp_bytes"] = 0
+        state["traffic_consumed_udp_bytes"] = udp
+        state["traffic_consumed_tcp_bytes"] = tcp
         return state
 
-    def _wg_traffic_state(self, row: WgAccessPolicy | None, *, client_name: str | None = None) -> dict:
+    def _wg_traffic_state(
+        self,
+        row: WgAccessPolicy | None,
+        *,
+        client_name: str | None = None,
+        sums: dict[str, int] | None = None,
+    ) -> dict:
         if row is None:
             name = (client_name or "").strip().lower()
+            period_days = None
+            limit_bytes = None
+        else:
+            name = row.client_name
+            period_days = row.traffic_limit_period_days
+            limit_bytes = row.traffic_limit_bytes
+
+        if sums is None:
             consumed = (
-                self._consumed_bytes(name, period_days=None, protocol_types=WIREGUARD_PROTOCOL) if name else 0
+                self._consumed_bytes(name, period_days=period_days, protocol_types=WIREGUARD_PROTOCOL) if name else 0
             )
-            return resolve_traffic_limit_state(
-                traffic_limit_bytes=None,
-                traffic_limit_period_days=None,
-                consumed_bytes=consumed,
-            )
-        consumed = self._consumed_bytes(
-            row.client_name,
-            period_days=row.traffic_limit_period_days,
-            protocol_types=WIREGUARD_PROTOCOL,
-        )
+        else:
+            consumed = sum(int(sums.get(protocol, 0)) for protocol in WIREGUARD_PROTOCOL) if name else 0
         return resolve_traffic_limit_state(
-            traffic_limit_bytes=row.traffic_limit_bytes,
-            traffic_limit_period_days=row.traffic_limit_period_days,
+            traffic_limit_bytes=limit_bytes,
+            traffic_limit_period_days=period_days,
             consumed_bytes=consumed,
         )
 
@@ -304,6 +346,123 @@ class AccessPolicyService:
             "traffic_display_tcp_bytes": tcp,
             "traffic_display_tcp_human": human_bytes(tcp),
         }
+
+    def _read_banned_clients_safe(self) -> set[str]:
+        """banned_clients of a node that does not answer counts as empty instead of failing the caller."""
+        try:
+            return self.read_banned_clients()
+        except Exception as exc:  # noqa: BLE001 - an offline node must not break the whole policy list
+            logger.warning(
+                "banned_clients read failed for node %s: %s",
+                self.node_name or self.node_id,
+                exc,
+            )
+            return set()
+
+    def _stored_names_by_identity(self, client_names: list[str]) -> dict[str, list[str]]:
+        """Client-name spellings stored on this node, grouped by lower-cased identity."""
+        target_ids = {(name or "").strip().lower() for name in client_names if (name or "").strip()}
+        if not target_ids:
+            return {}
+        node_id = self._require_node_id()
+        rows = (
+            self.db.query(UserTrafficStatProtocol.common_name)
+            .filter(UserTrafficStatProtocol.node_id == node_id)
+            .distinct()
+            .all()
+        )
+        grouped: dict[str, list[str]] = {}
+        for (stored_name,) in rows:
+            identity = (stored_name or "").strip().lower()
+            if identity in target_ids:
+                grouped.setdefault(identity, []).append(stored_name)
+        return grouped
+
+    def _consumed_sums_by_window(
+        self,
+        client_names: list[str],
+        *,
+        period_days: int | None,
+        stored_by_identity: dict[str, list[str]] | None = None,
+    ) -> dict[str, dict[str, int]]:
+        """Per-protocol bytes for many clients in one query per limit window."""
+        def normalize_identity(name: str) -> str:
+            return (name or "").strip().lower()
+
+        if period_days is None:
+            return get_client_traffic_by_protocol(
+                self.db,
+                client_names=client_names,
+                node_id=self.node_id,
+                days=None,
+                normalize_identity=normalize_identity,
+            )
+        if stored_by_identity is None:
+            stored_by_identity = self._stored_names_by_identity(client_names)
+        stored_to_identity = {
+            stored_name: identity for identity, names in stored_by_identity.items() for stored_name in names
+        }
+        if not stored_to_identity:
+            return {}
+        period_start, period_end = get_traffic_limit_period_bounds(period_days, now=datetime.now(timezone.utc))
+        if period_start is None or period_end is None:
+            return {}
+        since_dt = _as_utc(period_start).replace(tzinfo=None)
+        until_dt = _as_utc(period_end).replace(tzinfo=None)
+        total_expr = func.coalesce(UserTrafficSample.delta_received, 0) + func.coalesce(UserTrafficSample.delta_sent, 0)
+        result: dict[str, dict[str, int]] = {}
+        for chunk in _chunks(sorted(stored_to_identity)):
+            query = self.db.query(
+                UserTrafficSample.common_name,
+                UserTrafficSample.protocol_type,
+                func.sum(total_expr),
+            ).filter(
+                UserTrafficSample.common_name.in_(chunk),
+                UserTrafficSample.created_at >= since_dt,
+                UserTrafficSample.created_at < until_dt,
+            )
+            if self.node_id is not None:
+                # "+ 0" keeps SQLite on (common_name, created_at), as in traffic_limit.
+                query = query.filter(UserTrafficSample.node_id + 0 == self.node_id)
+            for stored_name, protocol_type, total in query.group_by(
+                UserTrafficSample.common_name, UserTrafficSample.protocol_type
+            ).all():
+                identity = stored_to_identity.get(stored_name)
+                if identity is None:
+                    continue
+                protocol = (protocol_type or "").strip().lower()
+                entry = result.setdefault(identity, {})
+                entry[protocol] = entry.get(protocol, 0) + int(total or 0)
+        return result
+
+    def _policies_by_names(
+        self, client_names: list[str]
+    ) -> tuple[dict[str, OpenVpnAccessPolicy], dict[str, WgAccessPolicy], dict[str, AmneziaWg2AccessPolicy]]:
+        node_id = self._require_node_id()
+        names = sorted({name for name in client_names if name})
+        ovpn: dict[str, OpenVpnAccessPolicy] = {}
+        wg: dict[str, WgAccessPolicy] = {}
+        awg2: dict[str, AmneziaWg2AccessPolicy] = {}
+        lowered = sorted({(name or "").strip().lower() for name in names if (name or "").strip()})
+        for chunk in _chunks(names):
+            rows = self.db.query(OpenVpnAccessPolicy).filter(
+                OpenVpnAccessPolicy.node_id == node_id,
+                OpenVpnAccessPolicy.client_name.in_(chunk),
+            )
+            for row in rows:
+                ovpn[row.client_name] = row
+        for chunk in _chunks(lowered):
+            for row in self.db.query(WgAccessPolicy).filter(
+                WgAccessPolicy.node_id == node_id,
+                WgAccessPolicy.client_name.in_(chunk),
+            ):
+                wg[row.client_name] = row
+            for row in self.db.query(AmneziaWg2AccessPolicy).filter(
+                AmneziaWg2AccessPolicy.node_id == node_id,
+                AmneziaWg2AccessPolicy.client_name.in_(chunk),
+            ):
+                awg2[row.client_name] = row
+        return ovpn, wg, awg2
 
     def read_banned_clients(self) -> set[str]:
         if self._adapter is not None:
@@ -367,14 +526,20 @@ class AccessPolicyService:
             return "traffic_limit"
         return None
 
-    def _ovpn_state(self, row: OpenVpnAccessPolicy, now: datetime | None = None) -> dict:
+    def _ovpn_state(
+        self,
+        row: OpenVpnAccessPolicy,
+        now: datetime | None = None,
+        *,
+        traffic_state: dict | None = None,
+    ) -> dict:
         now = _as_utc(now) or _now()
         access_until = _as_utc(row.access_until)
         access_expired = bool(access_until and access_until <= now)
         block_until = _as_utc(row.block_until)
         temp = bool(row.is_temp_blocked and block_until and block_until > now)
         perm = row.is_permanent_blocked
-        traffic_state = self._ovpn_traffic_state(row)
+        traffic_state = self._ovpn_traffic_state(row) if traffic_state is None else traffic_state
         traffic_exceeded = bool(traffic_state.get("traffic_limit_exceeded"))
         blocked = access_expired or temp or perm or traffic_exceeded
         # Permanent admin ban outranks schedule expiry for block_mode / block_reason.
@@ -469,15 +634,59 @@ class AccessPolicyService:
             .first()
         )
         banned = self.read_banned_clients()
+        before = set(banned)
+        self._reconcile_openvpn_banned(client_name, row, banned, traffic_limit_changed=traffic_limit_changed)
         if row is None:
-            want_ban = self._openvpn_runtime_ban_active(node_id, client_name)
-            has_ban = client_name in banned
-            if want_ban and not has_ban:
+            if banned != before:
+                self.write_banned_clients(banned)
+            return
+        # Коммит до сетевых вызовов: write_banned_clients() ходит на узел, и открытая
+        # транзакция записи SQLite всё это время блокирует остальных писателей панели.
+        self.db.commit()
+        if banned != before:
+            self.write_banned_clients(banned)
+
+    def reconcile_openvpn_many(self, client_names: list[str], *, traffic_limit_changed: bool = False) -> None:
+        """Reconcile many OpenVPN clients with one banned_clients read and at most one write per node."""
+        names = [name for name in client_names if name]
+        if not names:
+            return
+        node_id = self._require_node_id()
+        rows: dict[str, OpenVpnAccessPolicy] = {}
+        for chunk in _chunks(sorted(set(names))):
+            for row in self.db.query(OpenVpnAccessPolicy).filter(
+                OpenVpnAccessPolicy.node_id == node_id,
+                OpenVpnAccessPolicy.client_name.in_(chunk),
+            ):
+                rows[row.client_name] = row
+        banned = self.read_banned_clients()
+        before = set(banned)
+        for name in names:
+            self._reconcile_openvpn_banned(
+                name,
+                rows.get(name),
+                banned,
+                traffic_limit_changed=traffic_limit_changed,
+            )
+        self.db.commit()
+        if banned != before:
+            self.write_banned_clients(banned)
+
+    def _reconcile_openvpn_banned(
+        self,
+        client_name: str,
+        row: OpenVpnAccessPolicy | None,
+        banned: set[str],
+        *,
+        traffic_limit_changed: bool = False,
+    ) -> None:
+        """Bring the policy row and the node's ban list in line for one client; never touches the node itself."""
+        node_id = self._require_node_id()
+        if row is None:
+            if self._openvpn_runtime_ban_active(node_id, client_name):
                 banned.add(client_name)
-                self.write_banned_clients(banned)
-            elif not want_ban and has_ban:
+            else:
                 banned.discard(client_name)
-                self.write_banned_clients(banned)
             return
         now = _now()
         self._cleanup_ovpn_temp_block(row, now)
@@ -490,16 +699,10 @@ class AccessPolicyService:
         target_reason = self._ovpn_target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
-        if state["is_blocked"]:
+        if state["is_blocked"] or self._openvpn_runtime_ban_active(node_id, client_name):
             banned.add(client_name)
         else:
             banned.discard(client_name)
-        if self._openvpn_runtime_ban_active(node_id, client_name):
-            banned.add(client_name)
-        # Коммит до сетевых вызовов: write_banned_clients() ходит на узел, и открытая
-        # транзакция записи SQLite всё это время блокирует остальных писателей панели.
-        self.db.commit()
-        self.write_banned_clients(banned)
 
     def openvpn_temp_block(self, client_name: str, days: int, *, actor: str | None = None) -> dict:
         row = self._get_ovpn(client_name)
@@ -806,25 +1009,31 @@ class AccessPolicyService:
             logger.warning("Runtime re-block of %s on node %s failed: %s", client_name, node_id, exc)
             return {"client_name": client_name, "error": str(exc)}
 
-    def _awg2_traffic_state(self, row: AmneziaWg2AccessPolicy | None, *, client_name: str | None = None) -> dict:
+    def _awg2_traffic_state(
+        self,
+        row: AmneziaWg2AccessPolicy | None,
+        *,
+        client_name: str | None = None,
+        sums: dict[str, int] | None = None,
+    ) -> dict:
         if row is None:
             name = (client_name or "").strip().lower()
+            period_days = None
+            limit_bytes = None
+        else:
+            name = row.client_name
+            period_days = row.traffic_limit_period_days
+            limit_bytes = row.traffic_limit_bytes
+
+        if sums is None:
             consumed = (
-                self._consumed_bytes(name, period_days=None, protocol_types=AMNEZIAWG2_PROTOCOL) if name else 0
+                self._consumed_bytes(name, period_days=period_days, protocol_types=AMNEZIAWG2_PROTOCOL) if name else 0
             )
-            return resolve_traffic_limit_state(
-                traffic_limit_bytes=None,
-                traffic_limit_period_days=None,
-                consumed_bytes=consumed,
-            )
-        consumed = self._consumed_bytes(
-            row.client_name,
-            period_days=row.traffic_limit_period_days,
-            protocol_types=AMNEZIAWG2_PROTOCOL,
-        )
+        else:
+            consumed = sum(int(sums.get(protocol, 0)) for protocol in AMNEZIAWG2_PROTOCOL) if name else 0
         return resolve_traffic_limit_state(
-            traffic_limit_bytes=row.traffic_limit_bytes,
-            traffic_limit_period_days=row.traffic_limit_period_days,
+            traffic_limit_bytes=limit_bytes,
+            traffic_limit_period_days=period_days,
             consumed_bytes=consumed,
         )
 
@@ -845,14 +1054,20 @@ class AccessPolicyService:
             return "traffic_limit"
         return None
 
-    def _awg2_state(self, row: AmneziaWg2AccessPolicy, now: datetime | None = None) -> dict:
+    def _awg2_state(
+        self,
+        row: AmneziaWg2AccessPolicy,
+        now: datetime | None = None,
+        *,
+        traffic_state: dict | None = None,
+    ) -> dict:
         now = _as_utc(now) or _now()
         access_until = _as_utc(row.access_until)
         access_expired = bool(access_until and access_until <= now)
         block_until = _as_utc(row.block_until)
         temp = bool(row.is_temp_blocked and block_until and block_until > now)
         perm = row.is_permanent_blocked
-        traffic_state = self._awg2_traffic_state(row)
+        traffic_state = self._awg2_traffic_state(row) if traffic_state is None else traffic_state
         traffic_exceeded = bool(traffic_state.get("traffic_limit_exceeded"))
         blocked = access_expired or temp or perm or traffic_exceeded
         # Permanent admin ban outranks schedule expiry for block_mode / block_reason.
@@ -1076,14 +1291,20 @@ class AccessPolicyService:
             count_wg_calls=True,
         )
 
-    def _wg_state(self, row: WgAccessPolicy, now: datetime | None = None) -> dict:
+    def _wg_state(
+        self,
+        row: WgAccessPolicy,
+        now: datetime | None = None,
+        *,
+        traffic_state: dict | None = None,
+    ) -> dict:
         now = _as_utc(now) or _now()
         expires = _as_utc(row.expires_at)
         access_expired = bool(expires and expires <= now)
         block_until = _as_utc(row.block_until)
         temp = bool(row.is_temp_blocked and block_until and block_until > now)
         perm = row.is_permanent_blocked
-        traffic_state = self._wg_traffic_state(row)
+        traffic_state = self._wg_traffic_state(row) if traffic_state is None else traffic_state
         traffic_exceeded = bool(traffic_state.get("traffic_limit_exceeded"))
         blocked = access_expired or temp or perm or traffic_exceeded
         # Permanent admin ban outranks schedule expiry for block_mode / block_reason.
@@ -1317,12 +1538,83 @@ class AccessPolicyService:
             days=traffic_display_days,
             normalize_identity=lambda name: (name or "").strip().lower(),
         )
+        ovpn_rows, wg_rows, awg2_rows = self._policies_by_names(client_names)
+        sums_cache: dict[int | None, dict[str, dict[str, int]]] = {}
+        stored_by_identity: dict[str, list[str]] | None = None
+        banned: set[str] | None = None
+
+        def sums_for(window: int | None) -> dict[str, dict[str, int]]:
+            nonlocal stored_by_identity
+            if window not in sums_cache:
+                if window is not None and stored_by_identity is None:
+                    stored_by_identity = self._stored_names_by_identity(client_names)
+                sums_cache[window] = self._consumed_sums_by_window(
+                    client_names,
+                    period_days=window,
+                    stored_by_identity=stored_by_identity,
+                )
+            return sums_cache[window]
+
         result: dict[str, dict] = {}
         for name in client_names:
-            by_protocol = display_by_client.get(name.strip().lower(), {})
-            ovpn = self.get_openvpn_policy(name)
-            wg = self.get_wg_policy(name)
-            awg2 = self.get_awg2_policy(name)
+            key = (name or "").strip().lower()
+            by_protocol = display_by_client.get(key, {})
+            ovpn_row = ovpn_rows.get(name)
+            wg_row = wg_rows.get(key)
+            awg2_row = awg2_rows.get(key)
+
+            ovpn_sums = sums_for(_traffic_limit_window(ovpn_row.traffic_limit_period_days) if ovpn_row else None).get(
+                key, {}
+            )
+            ovpn_traffic = self._ovpn_traffic_state(ovpn_row, client_name=name, sums=ovpn_sums)
+            if ovpn_row is None:
+                if banned is None:
+                    banned = self._read_banned_clients_safe()
+                ovpn = self._attach_node_context({
+                    "is_blocked": name in banned,
+                    "block_mode": "none",
+                    "access_until": None,
+                    **self._traffic_human_fields(ovpn_traffic),
+                })
+            else:
+                ovpn = self._ovpn_state(ovpn_row, traffic_state=ovpn_traffic)
+
+            wg_sums = sums_for(_traffic_limit_window(wg_row.traffic_limit_period_days) if wg_row else None).get(
+                key, {}
+            )
+            if wg_row is None:
+                wg = self._attach_node_context({
+                    "is_blocked": False,
+                    "block_mode": "none",
+                    "access_until": None,
+                    "expires_at": None,
+                    **self._traffic_human_fields(self._wg_traffic_state(None, client_name=key, sums=wg_sums)),
+                })
+            else:
+                wg = self._wg_state(
+                    wg_row,
+                    traffic_state=self._wg_traffic_state(wg_row, sums=wg_sums),
+                )
+
+            awg2_sums = sums_for(
+                _traffic_limit_window(awg2_row.traffic_limit_period_days) if awg2_row else None
+            ).get(key, {})
+            if awg2_row is None:
+                awg2 = self._attach_node_context({
+                    "is_blocked": False,
+                    "block_mode": "none",
+                    "access_until": None,
+                    "blocked_days_left": None,
+                    "block_duration_days": None,
+                    "block_until": None,
+                    **self._traffic_human_fields(self._awg2_traffic_state(None, client_name=key, sums=awg2_sums)),
+                })
+            else:
+                awg2 = self._awg2_state(
+                    awg2_row,
+                    traffic_state=self._awg2_traffic_state(awg2_row, sums=awg2_sums),
+                )
+
             result[name] = {
                 "openvpn": {
                     **ovpn,
@@ -1545,17 +1837,21 @@ class AccessPolicyService:
         wg_rows = self.db.query(WgAccessPolicy).filter_by(node_id=target_node).all()
         ovpn_rows = self.db.query(OpenVpnAccessPolicy).filter_by(node_id=target_node).all()
         awg2_rows = self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=target_node).all()
+        ovpn_names: list[str] = []
+        ovpn_before: dict[str, str | None] = {}
         for row in ovpn_rows:
             if is_node_default_policy_client(row.client_name):
                 continue
-            before = row.block_reason
-            self.reconcile_openvpn(row.client_name)
+            ovpn_names.append(row.client_name)
+            ovpn_before[row.client_name] = row.block_reason
+        self.reconcile_openvpn_many(ovpn_names)
+        for name, before_reason in ovpn_before.items():
             after_row = (
                 self.db.query(OpenVpnAccessPolicy)
-                .filter_by(node_id=target_node, client_name=row.client_name)
+                .filter_by(node_id=target_node, client_name=name)
                 .first()
             )
-            if after_row and after_row.block_reason != before:
+            if after_row and after_row.block_reason != before_reason:
                 changed += 1
         for row in wg_rows:
             if is_node_default_policy_client(row.client_name):

@@ -211,7 +211,7 @@ def test_client_portal_refuses_foreign_profile_path(az_root: Path) -> None:
             return_value={"openvpn": True, "wireguard": True, "amneziawg": True, "awg2": True},
         ),
         patch("app.services.client_portal.load_node_remote_hosts", return_value=[]) as load_hosts,
-        patch("app.services.client_portal.read_profile_file_for_delivery", return_value="content") as read_file,
+        patch("app.services.client_portal.read_profile_files_for_delivery", return_value=["content"]) as read_file,
     ):
         feats.return_value.is_enabled.return_value = True
         with pytest.raises(HTTPException) as rejected:

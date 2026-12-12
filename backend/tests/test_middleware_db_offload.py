@@ -9,10 +9,17 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 import app.database as database
 import app.main as main_module
+from app.database import Base
 from app.middleware import active_session
+from app.models import AppSetting
+from app.services import security as security_module
+from app.services.security import SecurityService
 
 
 def _app_with(middleware_setup) -> tuple[FastAPI, list[int]]:
@@ -78,7 +85,7 @@ def ip_service(monkeypatch):
     svc = main_module.ip_restriction_service
 
     def on_db(result):
-        def check(*_args):
+        def check(*_args, **_kwargs):
             state.db_threads.append(threading.get_ident())
             return result() if callable(result) else result
 
@@ -171,3 +178,96 @@ def test_tg_mini_assets_skip_ip_checks(ip_service):
 
     assert response.status_code == 200
     assert ip_service.db_threads == []
+
+
+# --- core-01-F1: the IP gate reads security settings once and caches them (TTL) ---
+
+
+def _security_settings_gate(monkeypatch):
+    """Real DB + real SecurityService behind ``_ip_restriction_verdict``; counts reads."""
+    security_module.clear_settings_cache()
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    db = factory()
+    db.add_all(
+        [
+            AppSetting(key="security_ip_restriction", value="true"),
+            AppSetting(key="security_allowed_ips", value="203.0.113.9"),
+        ]
+    )
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(main_module.ip_restriction_service, "get_client_ip", lambda _r: "203.0.113.9")
+    monkeypatch.setattr(security_module, "cached_firewall_tools_status", lambda: SimpleNamespace(
+        fully_ready=False, operational_detail=""
+    ))
+    monkeypatch.setattr(SecurityService, "is_whitelist_port_firewall_applicable", lambda self: False)
+
+    state = SimpleNamespace(get_settings_calls=0, app_settings_selects=0)
+    real_get_settings = SecurityService.get_settings
+
+    def counting_get_settings(self, session):
+        state.get_settings_calls += 1
+        return real_get_settings(self, session)
+
+    monkeypatch.setattr(SecurityService, "get_settings", counting_get_settings)
+
+    def count_selects(_conn, _cursor, statement, _params, _context, _executemany):
+        if "FROM app_settings" in statement:
+            state.app_settings_selects += 1
+
+    event.listen(engine, "before_cursor_execute", count_selects)
+
+    app, _ = _app_with(lambda a: a.middleware("http")(main_module.ip_restriction_middleware))
+    state.client = TestClient(app, follow_redirects=False)
+    state.reset = lambda: (setattr(state, "get_settings_calls", 0), setattr(state, "app_settings_selects", 0))
+    state.factory = factory
+    state.dispose = engine.dispose
+    return state
+
+
+@pytest.fixture()
+def security_gate(monkeypatch):
+    try:
+        yield _security_settings_gate(monkeypatch)
+    finally:
+        security_module.clear_settings_cache()
+
+
+def test_ip_gate_reads_security_settings_once_per_request(security_gate):
+    response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
+
+    assert response.status_code == 200
+    # Прежде: should_hard_deny + is_scanner_banned + is_ip_allowed + middleware читали
+    # настройки независимо (4 полных чтения app_settings на один запрос).
+    assert security_gate.get_settings_calls == 1
+
+
+def test_warm_security_settings_cache_skips_app_settings_selects(security_gate):
+    assert security_gate.client.get(f"{main_module._API_PREFIX}/ping").status_code == 200
+
+    security_gate.reset()
+    response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
+
+    assert response.status_code == 200
+    assert security_gate.app_settings_selects == 0
+
+
+def test_update_settings_invalidates_gate_cache(security_gate):
+    assert security_gate.client.get(f"{main_module._API_PREFIX}/ping").status_code == 200
+
+    db = security_gate.factory()
+    try:
+        SecurityService().update_settings(db, {"allowed_ips": ["198.51.100.7"]})
+    finally:
+        db.close()
+
+    response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Доступ запрещён с вашего IP"}

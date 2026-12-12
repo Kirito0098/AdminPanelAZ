@@ -30,11 +30,14 @@ def _run_bulk_notify(
     text: str,
     bot_token: str,
     updater: ProgressUpdater,
+    *,
+    add_signature: bool = True,
 ) -> dict[str, Any]:
     """Отправить текст каждому пользователю. Без БД и сети — тестируется напрямую."""
     body = (text or "").strip()
-    # Абонент должен понимать, от кого сообщение: подпись добавляем один раз.
-    if body and "Уведомление от администратора" not in body:
+    # Ручная рассылка подписывается, чтобы абонент понимал, от кого сообщение;
+    # служебные уведомления (приостановка/возобновление) говорят это сами.
+    if add_signature and body and "Уведомление от администратора" not in body:
         body = f"📢 Уведомление от администратора\n\n{body}"
 
     throttle = TelegramBulkThrottle()
@@ -80,6 +83,7 @@ def start_bulk_user_notify(
     text: str,
     bot_token: str,
     actor_username: str | None,
+    add_signature: bool = True,
 ) -> str:
     """Поставить фоновую задачу и вернуть её id."""
     task_id = background_task_service.create_queued_task(
@@ -104,6 +108,7 @@ def start_bulk_user_notify(
                 text,
                 bot_token,
                 lambda percent, stage: progress_updater(percent, stage, None),
+                add_signature=add_signature,
             )
         finally:
             db.close()

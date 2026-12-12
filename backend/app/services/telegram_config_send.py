@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Node, User, VpnConfig, VpnType
 from app.services.node_manager import get_adapter_for_node
-from app.services.profile_delivery import load_node_remote_hosts, read_profile_file_for_delivery
+from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename
 from app.services.telegram_profile_ui import file_caption
 from app.services.telegram import send_tg_document_result, send_tg_message
@@ -75,16 +75,20 @@ def send_config_files_to_chat(
         targets = [files[0]]
 
     hosts = load_node_remote_hosts(db, config.node_id)
+    deliverable = [item for item in targets if item.get("path")]
+    try:
+        # Одно чтение на выдачу: содержимое всех файлов берётся одним батчем
+        # (WIREGUARD_HOST узел тоже спрашивает один раз на пачку).
+        contents = read_profile_files_for_delivery(
+            adapter, [str(item["path"]) for item in deliverable], hosts
+        )
+    except Exception as exc:
+        return 0, str(exc)
+
     sent = 0
     last_file_item: dict | None = None
-    for index, file_item in enumerate(targets):
-        selected_path = file_item.get("path", "")
-        if not selected_path:
-            continue
-        try:
-            content = read_profile_file_for_delivery(adapter, selected_path, hosts)
-        except Exception as exc:
-            return sent, str(exc) if sent == 0 else None
+    for file_item, content in zip(deliverable, contents):
+        selected_path = file_item["path"]
         if not (content or "").strip():
             # Telegram отвечает «file must be non-empty» — понятнее сказать причину самим.
             logger.warning("empty profile file node=%s path=%s", config.node_id, selected_path)

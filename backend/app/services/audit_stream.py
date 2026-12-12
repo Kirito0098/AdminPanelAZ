@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models import UserActionLog, WebhookDelivery
+from app.models import AppSetting, UserActionLog, WebhookDelivery
 from app.services.app_setting_store import _get_setting, _set_setting
 
 logger = logging.getLogger(__name__)
@@ -33,17 +33,26 @@ def _truthy(value: str) -> bool:
 
 
 class AuditStreamService:
-    def get_settings(self, db: Session) -> dict[str, Any]:
+    def _settings_from_rows(self, rows: list[AppSetting]) -> dict[str, Any]:
+        values = {row.key: row.value for row in rows}
         return {
-            "enabled": _truthy(_get_setting(db, AUDIT_STREAM_KEYS["enabled"], "false")),
-            "mode": _get_setting(db, AUDIT_STREAM_KEYS["mode"], "http") or "http",
-            "http_url": _get_setting(db, AUDIT_STREAM_KEYS["http_url"]),
-            "secret_configured": bool(_get_setting(db, AUDIT_STREAM_KEYS["secret"])),
-            "syslog_host": _get_setting(db, AUDIT_STREAM_KEYS["syslog_host"]),
-            "syslog_port": int(_get_setting(db, AUDIT_STREAM_KEYS["syslog_port"], "514") or "514"),
-            "syslog_protocol": _get_setting(db, AUDIT_STREAM_KEYS["syslog_protocol"], "udp") or "udp",
-            "format": _get_setting(db, AUDIT_STREAM_KEYS["format"], "json") or "json",
+            "enabled": _truthy(values.get(AUDIT_STREAM_KEYS["enabled"], "false")),
+            "mode": values.get(AUDIT_STREAM_KEYS["mode"], "http") or "http",
+            "http_url": values.get(AUDIT_STREAM_KEYS["http_url"], ""),
+            "secret_configured": bool(values.get(AUDIT_STREAM_KEYS["secret"], "")),
+            "syslog_host": values.get(AUDIT_STREAM_KEYS["syslog_host"], ""),
+            "syslog_port": int(values.get(AUDIT_STREAM_KEYS["syslog_port"], "514") or "514"),
+            "syslog_protocol": values.get(AUDIT_STREAM_KEYS["syslog_protocol"], "udp") or "udp",
+            "format": values.get(AUDIT_STREAM_KEYS["format"], "json") or "json",
         }
+
+    def get_settings(self, db: Session) -> dict[str, Any]:
+        rows = (
+            db.query(AppSetting)
+            .filter(AppSetting.key.in_(list(AUDIT_STREAM_KEYS.values())))
+            .all()
+        )
+        return self._settings_from_rows(rows)
 
     def update_settings(self, db: Session, payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("enabled") is not None:
@@ -133,6 +142,9 @@ class AuditStreamService:
             db = SessionLocal()
             own_session = True
         try:
+            # Поток по умолчанию выключен: сначала одна проверка флага, а не 8 чтений.
+            if not _truthy(_get_setting(db, AUDIT_STREAM_KEYS["enabled"], "false")):
+                return
             settings = self.get_settings(db)
             if not settings["enabled"]:
                 return

@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -246,6 +246,51 @@ def test_export_csv_lists_only_requested_node(db):
     assert len(lines) == 2
     assert lines[1].startswith(f"{exported.id},ivan,openvpn,")
     assert ",1000,30,temp:3," in lines[1]
+
+
+def test_export_csv_query_count_does_not_grow_with_rows(db):
+    config_node, _active_node = _two_nodes(db)
+    admin = _admin(db)
+    db.commit()
+    for idx in range(200):
+        db.add(
+            VpnConfig(
+                node_id=config_node.id,
+                client_name=f"client-{idx:03d}",
+                vpn_type=VpnType.openvpn if idx % 2 else VpnType.wireguard,
+                owner_id=admin.id,
+            )
+        )
+    db.add(
+        OpenVpnAccessPolicy(
+            node_id=config_node.id,
+            client_name="client-001",
+            traffic_limit_bytes=1000,
+            traffic_limit_period_days=30,
+            is_temp_blocked=True,
+            block_days=3,
+        )
+    )
+    db.commit()
+
+    statements: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", _capture)
+    try:
+        chunks = list(config_csv_ops.iter_config_export_csv(db, node_id=config_node.id))
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture)
+
+    lines = [line for line in "".join(chunks).splitlines() if line]
+    assert len(lines) == 201
+    assert len(statements) <= 6, statements
+    row = next(line for line in lines if line.startswith(("1,client-001", "2,client-001")))
+    assert ",1000,30,temp:3," in row
 
 
 def test_run_import_uses_captured_node_id(db, session_factory, monkeypatch):

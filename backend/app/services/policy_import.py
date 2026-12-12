@@ -60,19 +60,27 @@ def _copy_policies_for_model(
     target_node_id: int,
     fields: tuple[str, ...],
 ) -> int:
+    # Один SELECT на таблицу: и источник, и цель. Без этого на узле с 2000
+    # клиентами копирование делало 2000 запросов на таблицу в одной транзакции.
+    rows = (
+        db.query(model)
+        .filter(model.node_id.in_([source_node_id, target_node_id]))
+        .all()
+    )
+    targets = {
+        row.client_name: row
+        for row in rows
+        if row.node_id == target_node_id
+    }
     copied = 0
-    for source in db.query(model).filter(model.node_id == source_node_id).all():
-        target = (
-            db.query(model)
-            .filter(
-                model.node_id == target_node_id,
-                model.client_name == source.client_name,
-            )
-            .first()
-        )
+    for source in rows:
+        if source.node_id != source_node_id:
+            continue
+        target = targets.get(source.client_name)
         if target is None:
             target = model(node_id=target_node_id, client_name=source.client_name)
             db.add(target)
+            targets[source.client_name] = target
             copied += 1
         _copy_policy_row(source, target, fields)
     return copied

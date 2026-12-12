@@ -676,14 +676,14 @@ class AdminNotifyService:
                 return
 
             pref_key = _PREF_KEY_MAP.get(event_type, event_type)
-            notify_users = [
-                u for u in db.query(User).filter(User.telegram_id.isnot(None)).all()
-                if u.has_tg_notify_event(pref_key)
-            ]
-            # Admin broadcast events must not go to role=user via defaults.
-            # Owner reminders (PERSONAL_OWNER_NOTIFY_KEYS) are delivered via user_reminder_service.
+            recipients_query = db.query(User).filter(User.telegram_id.isnot(None))
+            # Admin broadcast events must not go to role=user via defaults: роль
+            # известна заранее, нет смысла поднимать всех пользователей с Telegram
+            # и отбрасывать их в Python. Owner reminders (PERSONAL_OWNER_NOTIFY_KEYS)
+            # адресованы владельцу и отдаются user_reminder_service без фильтра роли.
             if pref_key not in PERSONAL_OWNER_NOTIFY_KEYS:
-                notify_users = [u for u in notify_users if u.role == UserRole.admin]
+                recipients_query = recipients_query.filter(User.role == UserRole.admin)
+            notify_users = [u for u in recipients_query.all() if u.has_tg_notify_event(pref_key)]
             notify_users = filter_notify_recipients(
                 notify_users,
                 lambda key, default="": _get_setting(db, key, default),

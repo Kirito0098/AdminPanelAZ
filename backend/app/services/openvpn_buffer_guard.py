@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings as get_app_settings
 from app.models import (
     Node,
+    NodeStatus,
     OpenVpnBufferGuardEvent,
     OpenVpnBufferGuardMode,
     OpenVpnBufferGuardSettings,
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 ALLOWED_UNITS = frozenset({"antizapret-udp", "antizapret-tcp", "vpn-udp", "vpn-tcp"})
 
 AGENT_OUTDATED_MESSAGE = "Агент узла не поддерживает Buffer Guard: обновите агент узла"
+
+# (node_id, client_name), для которых сбой снятия бана уже залогирован: воркер
+# ходит каждые 20 секунд, traceback на каждую строку каждого тика не нужен.
+_UNBAN_FAILURE_LOGGED: set[tuple[int, str]] = set()
 
 
 class BufferGuardAgentOutdated(RuntimeError):
@@ -616,10 +621,22 @@ def process_temp_ban_expiries(db: Session) -> list[dict]:
         grouped.setdefault(key, []).append(ev)
 
     adapter_cache: dict[int, object | None] = {}
+    offline_nodes_logged: set[int] = set()
 
     for (node_id, client_name), events in grouped.items():
         node = _node_for_id(db, node_id)
         if node is None:
+            continue
+
+        if node.status == NodeStatus.offline:
+            # Бан снимется, когда узел вернётся: не тратим сетевой вызов и не
+            # пишем ошибку на каждую строку каждого тика.
+            if node_id not in offline_nodes_logged:
+                offline_nodes_logged.add(node_id)
+                logger.info(
+                    "buffer guard: node_id=%s offline, expired bans are kept until it is back",
+                    node_id,
+                )
             continue
 
         if node_id not in adapter_cache:
@@ -654,6 +671,7 @@ def process_temp_ban_expiries(db: Session) -> list[dict]:
             for ev in events:
                 ev.ban_expires_at = None
             db.commit()
+            _UNBAN_FAILURE_LOGGED.discard((node_id, client_name))
             results.append(
                 {
                     "node_id": node_id,
@@ -663,7 +681,12 @@ def process_temp_ban_expiries(db: Session) -> list[dict]:
             )
         except Exception:
             # If banned_clients write failed, we must not clear ban_expires_at.
-            logger.exception("buffer guard: unban failed node_id=%s client=%s", node_id, client_name)
+            key = (node_id, client_name)
+            if key in _UNBAN_FAILURE_LOGGED:
+                logger.debug("buffer guard: unban still failing node_id=%s client=%s", node_id, client_name)
+            else:
+                _UNBAN_FAILURE_LOGGED.add(key)
+                logger.exception("buffer guard: unban failed node_id=%s client=%s", node_id, client_name)
             continue
 
     return results
