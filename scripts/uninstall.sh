@@ -2,7 +2,7 @@
 # Удаление AdminPanelAZ (остановка сервисов, systemd units, опционально — состояние и каталог проекта)
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PROJECT_NAME="AdminPanelAZ"
 
 PURGE_STATE=false
@@ -475,6 +475,12 @@ purge_repo_dir() {
   if [[ ! -d "$ROOT_DIR" ]]; then
     warn "Каталог проекта уже отсутствует: $ROOT_DIR"
     return 0
+  fi
+
+  # Маркеры проекта: не удаляем каталог, в котором нет AdminPanelAZ (копия скрипта вне проекта).
+  if [[ ! -f "$ROOT_DIR/backend/app/main.py" || ! -f "$ROOT_DIR/scripts/uninstall.sh" ]]; then
+    warn "Каталог $ROOT_DIR не похож на установку AdminPanelAZ (нет backend/app/main.py или scripts/uninstall.sh) — удаление каталога отменено"
+    return 1
   fi
 
   log "Удаление каталога проекта $ROOT_DIR..."
