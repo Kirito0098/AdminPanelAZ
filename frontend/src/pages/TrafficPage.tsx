@@ -35,6 +35,7 @@ import TrafficPeriodControls, {
   type TrafficPeriodPreset,
 } from '@/components/traffic/TrafficPeriodControls'
 import TrafficUsersView from '@/components/traffic/TrafficUsersView'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import ShareBar from '@/components/shared/ShareBar'
 import ViewModeToggle from '@/components/shared/ViewModeToggle'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
@@ -72,6 +73,7 @@ import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { formatDateTime } from '@/lib/datetime'
 import {
   isAppliedCustomValid,
@@ -307,6 +309,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const awg2Enabled = isEnabled('awg2')
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
+  const { confirm, dialogProps } = useConfirmDialog()
   const [searchParams, setSearchParams] = useSearchParams()
   const [data, setData] = useState<TrafficOverview | null>(null)
   const [chartData, setChartData] = useState<TrafficChartData | null>(null)
@@ -921,7 +924,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     setChartMode('custom')
   }
 
-  const handleReset = async () => {
+  const runReset = async () => {
     setResetting(true)
     try {
       await withInline(async () => {
@@ -938,7 +941,26 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     }
   }
 
-  const handleDeleteDeletedClient = async (clientName: string) => {
+  // Сброс необратим (см. docs/traffic-monitoring.md) — подтверждаем через общий ConfirmDialog,
+  // inline-прогресс стартует только после подтверждения.
+  const handleReset = () => {
+    confirm({
+      title: 'Сбросить статистику трафика?',
+      description:
+        resetScope === 'all'
+          ? 'Обнулятся счётчики трафика по всем клиентам и всем протоколам.'
+          : `Обнулятся счётчики трафика только для ${protocolLabel(resetScope)}.`,
+      alert: {
+        variant: 'danger',
+        children: 'Отменить нельзя — восстановить старые цифры невозможно.',
+      },
+      confirmLabel: 'Сбросить',
+      destructive: true,
+      onConfirm: runReset,
+    })
+  }
+
+  const runDeleteDeletedClient = async (clientName: string) => {
     setMaintenanceLoading(true)
     try {
       await deleteDeletedClientTraffic(clientName)
@@ -951,6 +973,21 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     } finally {
       setMaintenanceLoading(false)
     }
+  }
+
+  // Удаление статистики осиротевшего профиля тоже необратимо — сначала подтверждение.
+  const handleDeleteDeletedClient = (clientName: string) => {
+    confirm({
+      title: 'Удалить статистику клиента?',
+      description: `Статистика клиента «${clientName}» (конфиг уже удалён) будет стёрта из БД трафика.`,
+      alert: {
+        variant: 'danger',
+        children: 'Отменить нельзя — восстановить старые цифры невозможно.',
+      },
+      confirmLabel: 'Удалить',
+      destructive: true,
+      onConfirm: () => runDeleteDeletedClient(clientName),
+    })
   }
 
   const renderTrafficDetails = (row: TrafficClientRow) => (
@@ -1023,6 +1060,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
   return (
     <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+      <ConfirmDialogHost dialogProps={dialogProps} />
       {embedded ? (
         <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
       ) : (
@@ -1488,7 +1526,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                           key={`${row.common_name}-${row.protocol_type}`}
                           row={row}
                           disabled={maintenanceLoading}
-                          onDelete={() => void handleDeleteDeletedClient(row.common_name)}
+                          onDelete={() => handleDeleteDeletedClient(row.common_name)}
                         />
                       ))}
                       desktop={
@@ -1513,7 +1551,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                                     size="sm"
                                     className="text-destructive"
                                     disabled={maintenanceLoading}
-                                    onClick={() => void handleDeleteDeletedClient(row.common_name)}
+                                    onClick={() => handleDeleteDeletedClient(row.common_name)}
                                   >
                                     <Trash2 size={14} />
                                   </Button>
