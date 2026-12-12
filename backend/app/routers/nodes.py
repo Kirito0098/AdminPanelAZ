@@ -410,6 +410,18 @@ def create_node(
         node_kind=kind,
     )
 
+    destination_ip: str | None = (payload.destination_ip or "").strip() or None
+    if kind == NODE_KIND_PROXY and destination_ip is not None:
+        from proxy_agent.iptables_dest import validate_destination_ip
+
+        try:
+            destination_ip = validate_destination_ip(destination_ip)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc) or "DESTINATION должен быть IPv4-адресом",
+            ) from exc
+
     wanted_transport = (payload.transport or TRANSPORT_HTTP).strip().lower()
     if wanted_transport not in (TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH):
         raise HTTPException(
@@ -446,7 +458,7 @@ def create_node(
         transport=TRANSPORT_HTTP,
         mtls_enabled=False,
         node_kind=kind,
-        destination_ip=(payload.destination_ip or None),
+        destination_ip=destination_ip,
         linked_vpn_node_id=linked_vpn_node_id,
         status=NodeStatus.unknown,
         node_metadata="{}",
@@ -1241,6 +1253,11 @@ def apply_node_update_endpoint(
 ):
     _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется",
+        )
     if node.status == NodeStatus.offline:
         health = check_node_health(node)
         update_node_from_health(node, health, db)

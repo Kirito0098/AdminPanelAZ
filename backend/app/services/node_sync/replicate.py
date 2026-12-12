@@ -65,7 +65,7 @@ class ReplicateResult:
 
 @dataclass(frozen=True)
 class _OperationSpec:
-    handler: Callable[[Session, NodeSyncGroup, dict[str, Any]], ReplicateResult] | None
+    handler: Callable[[Session, NodeSyncGroup, dict[str, Any]], ReplicateResult]
     set_synced_on_success: bool = True
     audit_on_partial_failure: bool = False
 
@@ -306,20 +306,6 @@ def _handle_client_metadata_patch(db: Session, group: NodeSyncGroup, payload: di
     return result
 
 
-def _stub_not_implemented(
-    db: Session,
-    group: NodeSyncGroup,
-    payload: dict[str, Any],
-    *,
-    operation: ReplicateOperation,
-) -> ReplicateResult:
-    del db, group, payload
-    return ReplicateResult(
-        operation=operation,
-        errors=[{"error": f"{operation.value} is not implemented yet"}],
-    )
-
-
 _OPERATION_REGISTRY: dict[ReplicateOperation, _OperationSpec] = {
     ReplicateOperation.CLIENT_CREATE: _OperationSpec(
         handler=_handle_client_create,
@@ -340,12 +326,18 @@ _OPERATION_REGISTRY: dict[ReplicateOperation, _OperationSpec] = {
         set_synced_on_success=True,
         audit_on_partial_failure=True,
     ),
-    ReplicateOperation.POLICY_APPLY: _OperationSpec(handler=None),
-    ReplicateOperation.POLICY_COPY_ALL: _OperationSpec(handler=None),
-    ReplicateOperation.CONFIG_FILES_WRITE: _OperationSpec(handler=None),
-    ReplicateOperation.ANTIZAPRET_SETTINGS_PATCH: _OperationSpec(handler=None),
-    ReplicateOperation.ROUTING_APPLY: _OperationSpec(handler=None),
-    ReplicateOperation.CIDR_DEPLOY_FILES: _OperationSpec(handler=None),
+}
+
+# Операции, которые доменные модули выполняют сами (и сами зовут finalize_replicate_outcome).
+# Вызов через реестр для них не нужен и не должен менять sync_status группы.
+_DOMAIN_HANDLED_OPERATIONS: dict[ReplicateOperation, str] = {
+    ReplicateOperation.POLICY_APPLY: "policy_sync.replicate_policy_op",
+    ReplicateOperation.POLICY_COPY_ALL: "policy_sync.heal_policy_drift",
+    ReplicateOperation.CONFIG_FILES_WRITE: "config_sync.replicate_config_files",
+    ReplicateOperation.ANTIZAPRET_SETTINGS_PATCH: "antizapret_sync.replicate_antizapret_settings",
+    ReplicateOperation.ROUTING_APPLY: "antizapret_sync.enqueue_ha_routing_apply_replicas",
+    ReplicateOperation.CIDR_DEPLOY_FILES: "provider_sync.deploy_compiled_providers_to_replicas",
+    ReplicateOperation.OPENVPN_DISCONNECT: "client_ops_sync.replicate_openvpn_disconnect",
 }
 
 
@@ -460,29 +452,19 @@ def replicate_to_replicas(
 
     spec = _OPERATION_REGISTRY.get(operation)
     if spec is None:
-        result = ReplicateResult(
+        domain_owner = _DOMAIN_HANDLED_OPERATIONS.get(operation)
+        if domain_owner is not None:
+            logger.warning(
+                "replicate_to_replicas(%s) обслуживается %s — статус группы не меняется",
+                operation.value,
+                domain_owner,
+            )
+            return ReplicateResult(operation=operation, skipped=True)
+        logger.warning("unknown replicate operation: %s", operation.value)
+        return ReplicateResult(
             operation=operation,
             errors=[{"error": f"unknown replicate operation: {operation.value}"}],
         )
-        finalize_replicate_outcome(
-            db,
-            group,
-            result,
-            payload=payload,
-            set_synced_on_success=False,
-        )
-        return result
-
-    if spec.handler is None:
-        result = _stub_not_implemented(db, group, payload, operation=operation)
-        finalize_replicate_outcome(
-            db,
-            group,
-            result,
-            payload=payload,
-            set_synced_on_success=False,
-        )
-        return result
 
     result = spec.handler(db, group, payload)
     finalize_replicate_outcome(

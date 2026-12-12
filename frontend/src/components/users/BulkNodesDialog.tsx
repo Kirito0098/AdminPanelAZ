@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Server } from 'lucide-react'
 import { ApiError } from '@/api/http'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -30,6 +30,7 @@ const SKIP_LABELS: Record<string, string> = {
   busy_provision: 'заняты другой задачей',
   already_assigned: 'сервер уже назначен',
   not_assigned: 'сервер не назначен',
+  conflict: 'имя конфига занято чужим',
 }
 
 const SKIP_HINTS: Record<string, string> = {
@@ -70,6 +71,15 @@ export default function BulkNodesDialog({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Поколение предпросмотра: ответ устаревшего запроса не должен появляться в форме.
+  const previewGenRef = useRef(0)
+
+  const invalidatePreview = useCallback(() => {
+    previewGenRef.current += 1
+    setPreview(null)
+    // Кнопка должна вернуться в «Предпросмотр» сразу, не дожидаясь устаревшего ответа.
+    setBusy(false)
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -104,12 +114,12 @@ export default function BulkNodesDialog({
       setScopeMode('all')
       setNotify(false)
       setNote('')
-      setPreview(null)
+      invalidatePreview()
       setError(null)
       setConfirmOpen(false)
     }
     wasOpen.current = open
-  }, [open, presetAction, presetNodeId])
+  }, [open, presetAction, presetNodeId, invalidatePreview])
 
   /** Прокси и реплики HA выдавать пользователям нельзя (сервер проверит ещё раз). */
   const assignableNodes = useMemo(
@@ -175,15 +185,18 @@ export default function BulkNodesDialog({
 
   const handlePreview = async () => {
     if (!canPreview) return
+    const gen = ++previewGenRef.current
     setBusy(true)
     setError(null)
     try {
-      setPreview(await previewBulkNodes(buildBody()))
+      const result = await previewBulkNodes(buildBody())
+      if (previewGenRef.current === gen) setPreview(result)
     } catch (err) {
+      if (previewGenRef.current !== gen) return
       setPreview(null)
       setError(err instanceof ApiError ? err.message : 'Не удалось получить предпросмотр')
     } finally {
-      setBusy(false)
+      if (previewGenRef.current === gen) setBusy(false)
     }
   }
 
@@ -266,7 +279,7 @@ export default function BulkNodesDialog({
                     checked={action === item.id}
                     onChange={() => {
                       setAction(item.id)
-                      setPreview(null)
+                      invalidatePreview()
                     }}
                   />
                   <span>{item.label}</span>
@@ -282,7 +295,7 @@ export default function BulkNodesDialog({
               value={nodeId ?? ''}
               onChange={(e) => {
                 setNodeId(e.target.value ? Number(e.target.value) : null)
-                setPreview(null)
+                invalidatePreview()
               }}
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
             >
@@ -309,7 +322,7 @@ export default function BulkNodesDialog({
                 value={toNodeId ?? ''}
                 onChange={(e) => {
                   setToNodeId(e.target.value ? Number(e.target.value) : null)
-                  setPreview(null)
+                  invalidatePreview()
                 }}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
               >
@@ -339,7 +352,7 @@ export default function BulkNodesDialog({
                     checked={scopeMode === option.id}
                     onChange={() => {
                       setScopeMode(option.id)
-                      setPreview(null)
+                      invalidatePreview()
                     }}
                   />
                   <span>{option.label}</span>
@@ -364,7 +377,7 @@ export default function BulkNodesDialog({
                 checked={notify}
                 onCheckedChange={(next) => {
                   setNotify(next)
-                  setPreview(null)
+                  invalidatePreview()
                 }}
                 aria-label="Оповестить пользователей в Telegram"
               />
@@ -379,7 +392,7 @@ export default function BulkNodesDialog({
                   maxLength={500}
                   onChange={(e) => {
                     setNote(e.target.value)
-                    setPreview(null)
+                    invalidatePreview()
                   }}
                   placeholder="Например: обновите приложение"
                   className="h-9"

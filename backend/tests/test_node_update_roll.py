@@ -1,0 +1,185 @@
+"""Rolling node update: dedup, proxy/offline/local handling, restart wait, task output."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.models import Node, NodeStatus
+from app.services import node_update_roll
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+class FakeAdapter:
+    def __init__(self, result: dict):
+        self.result = result
+        self.calls = 0
+
+    def apply_update(self) -> dict:
+        self.calls += 1
+        return dict(self.result)
+
+
+def _add_node(db, *, name: str, kind: str = "vpn", local: bool = False, status: str = "online") -> int:
+    node = Node(
+        name=name,
+        host="127.0.0.1" if local else "10.0.0.1",
+        port=9100,
+        is_local=local,
+        node_kind=kind,
+        status=NodeStatus[status],
+        node_metadata="{}",
+    )
+    db.add(node)
+    db.commit()
+    return node.id
+
+
+def _apply_health(node: Node, health: dict, db) -> None:
+    node.status = NodeStatus.online if health.get("status") == "online" else NodeStatus.offline
+    db.add(node)
+    db.commit()
+
+
+@pytest.fixture()
+def rolling(db, monkeypatch):
+    monkeypatch.setattr(node_update_roll, "SessionLocal", lambda: db)
+    monkeypatch.setattr(node_update_roll.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(node_update_roll, "update_node_from_health", _apply_health)
+    monkeypatch.setattr(node_update_roll, "check_node_health", lambda _node: {"status": "online"})
+    return db
+
+
+def _use_adapters(monkeypatch, adapters: dict[int, FakeAdapter]) -> None:
+    monkeypatch.setattr(node_update_roll, "get_adapter_for_node", lambda node: adapters[node.id])
+
+
+def test_roll_deduplicates_ids_and_reports_task_output(rolling, monkeypatch):
+    first_id = _add_node(rolling, name="n1")
+    second_id = _add_node(rolling, name="n2")
+    adapters = {first_id: FakeAdapter({"success": True}), second_id: FakeAdapter({"success": True})}
+    _use_adapters(monkeypatch, adapters)
+
+    result = node_update_roll.run_node_update_roll(node_ids=[first_id, second_id, first_id])
+
+    assert adapters[first_id].calls == 1
+    assert adapters[second_id].calls == 1
+    output = json.loads(result["output"])
+    assert output["node_ids"] == [first_id, second_id]
+    assert output["total"] == 2
+    assert len(output["succeeded"]) == 2
+    assert output["failed"] == []
+    assert output["skipped"] == []
+    assert result["message"] == "Обновление узлов: 2/2, ошибок: 0"
+
+
+def test_roll_rejects_proxy_node(rolling, monkeypatch):
+    proxy_id = _add_node(rolling, name="proxy-ru", kind="proxy")
+    adapter = FakeAdapter({"success": True})
+    _use_adapters(monkeypatch, {proxy_id: adapter})
+
+    result = node_update_roll.run_node_update_roll(node_ids=[proxy_id])
+
+    output = json.loads(result["output"])
+    assert adapter.calls == 0
+    assert output["succeeded"] == []
+    assert "прокси-узел" in output["failed"][0]["error"]
+
+
+def test_roll_skips_node_still_offline(rolling, monkeypatch):
+    offline_id = _add_node(rolling, name="dead", status="offline")
+    adapter = FakeAdapter({"success": True})
+    _use_adapters(monkeypatch, {offline_id: adapter})
+    monkeypatch.setattr(node_update_roll, "check_node_health", lambda _node: {"status": "offline"})
+
+    result = node_update_roll.run_node_update_roll(node_ids=[offline_id])
+
+    output = json.loads(result["output"])
+    assert adapter.calls == 0
+    assert output["failed"][0]["error"] == "узел недоступен"
+
+
+def test_roll_fails_node_whose_agent_does_not_come_back(rolling, monkeypatch):
+    node_id = _add_node(rolling, name="slow")
+    _use_adapters(monkeypatch, {node_id: FakeAdapter({"success": True, "restarting": True})})
+    monkeypatch.setattr(node_update_roll, "check_node_health", lambda _node: {"status": "offline"})
+
+    result = node_update_roll.run_node_update_roll(node_ids=[node_id])
+
+    output = json.loads(result["output"])
+    assert output["succeeded"] == []
+    assert output["failed"][0]["ok"] is False
+    assert "не вернулся" in output["failed"][0]["message"]
+
+
+def test_roll_waits_until_agent_answers_after_restart(rolling, monkeypatch):
+    node_id = _add_node(rolling, name="restarted")
+    _use_adapters(monkeypatch, {node_id: FakeAdapter({"success": True, "restarting": True})})
+    answers = iter([{"status": "offline"}, {"status": "online"}])
+    monkeypatch.setattr(node_update_roll, "check_node_health", lambda _node: next(answers))
+
+    result = node_update_roll.run_node_update_roll(node_ids=[node_id])
+
+    output = json.loads(result["output"])
+    assert [entry["node_id"] for entry in output["succeeded"]] == [node_id]
+    assert output["failed"] == []
+    assert rolling.get(Node, node_id).status == NodeStatus.online
+
+
+def test_roll_skips_local_node(rolling, monkeypatch):
+    local_id = _add_node(rolling, name="panel-host", local=True)
+    adapter = FakeAdapter({"success": True})
+    _use_adapters(monkeypatch, {local_id: adapter})
+
+    result = node_update_roll.run_node_update_roll(node_ids=[local_id])
+
+    output = json.loads(result["output"])
+    assert adapter.calls == 0
+    assert output["failed"] == []
+    assert [entry["node_id"] for entry in output["skipped"]] == [local_id]
+    assert "вместе с панелью" in output["skipped"][0]["message"]
+    assert "пропущено: 1" in result["message"]
+
+
+def test_enqueue_roll_rejects_empty_and_missing_nodes(rolling):
+    with pytest.raises(ValueError):
+        node_update_roll.enqueue_node_update_roll(rolling, node_ids=[], actor_username="admin")
+    with pytest.raises(ValueError) as exc:
+        node_update_roll.enqueue_node_update_roll(rolling, node_ids=[4242], actor_username="admin")
+    assert "4242" in str(exc.value)
+
+
+def test_update_endpoint_rejects_local_node(rolling, monkeypatch):
+    from app.routers import nodes as nodes_router
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    node_id = _add_node(rolling, name="panel-host", local=True)
+
+    with pytest.raises(HTTPException) as exc:
+        nodes_router.apply_node_update_endpoint(
+            node_id,
+            SimpleNamespace(),
+            request=SimpleNamespace(),
+            admin=SimpleNamespace(id=1, username="admin"),
+            db=rolling,
+        )
+
+    assert exc.value.status_code == 400
+    assert "вместе с панелью" in exc.value.detail

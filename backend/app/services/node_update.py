@@ -394,18 +394,28 @@ def apply_node_update(
         pull = git_pull(repo_root)
         detail["agent_pull"] = pull
         if pull["success"]:
-            detail["pip"] = _pip_install(repo_root)
-            # Rewrite unit before restart: a unit with legacy ExecStart=…/start_node_agent.sh no longer boots.
-            systemd_refresh = refresh_installed_systemd_units(repo_root, panel=False, node=True)
-            detail["systemd_refresh"] = systemd_refresh
-            if not systemd_refresh.get("success"):
-                messages.append(
-                    "Предупреждение systemd: "
-                    + (systemd_refresh.get("error") or "не удалось обновить unit node")
+            pip = _pip_install(repo_root)
+            detail["pip"] = pip
+            if pip.get("success") is False:
+                # The new code may need a package that is not installed yet: restarting here
+                # loops the unit on a failed import until the agent is offline.
+                errors.append(
+                    "Обновление node agent отменено: не удалось установить зависимости backend/requirements.txt "
+                    "(pip install). Работающий агент не тронут — проверьте сеть до PyPI и свободное место, "
+                    "затем повторите обновление."
                 )
-            messages.append("Node agent обновлён, перезапуск через несколько секунд")
-            schedule_agent_restart(repo_root)
-            restarting = True
+            else:
+                # Rewrite unit before restart: a unit with legacy ExecStart=…/start_node_agent.sh no longer boots.
+                systemd_refresh = refresh_installed_systemd_units(repo_root, panel=False, node=True)
+                detail["systemd_refresh"] = systemd_refresh
+                if not systemd_refresh.get("success"):
+                    messages.append(
+                        "Предупреждение systemd: "
+                        + (systemd_refresh.get("error") or "не удалось обновить unit node")
+                    )
+                messages.append("Node agent обновлён, перезапуск через несколько секунд")
+                schedule_agent_restart(repo_root)
+                restarting = True
         else:
             errors.append(pull.get("error") or "Ошибка git pull node agent")
 

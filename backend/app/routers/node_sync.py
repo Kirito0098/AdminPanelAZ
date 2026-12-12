@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
@@ -20,6 +21,7 @@ from app.schemas import (
     NodeSyncGroupUpdate,
     NodeSyncPushFullResponse,
     NodeSyncVerifyResponse,
+    normalize_sync_mode,
 )
 from app.services.antizapret_settings import shared_domain_conflicts_with_panel_domain
 from app.services.background_tasks import background_task_service
@@ -49,7 +51,14 @@ router = APIRouter(prefix="/nodes/sync-groups", tags=["node-sync"])
 
 
 def _to_response(group: NodeSyncGroup, db: Session) -> NodeSyncGroupResponse:
-    return NodeSyncGroupResponse(**group_to_dict(group, db))
+    data = group_to_dict(group, db)
+    if data.get("last_verify_result") is not None:
+        try:
+            NodeSyncVerifyResponse.model_validate(data["last_verify_result"])
+        except ValidationError:
+            # A stored payload from an older panel must not break the whole HA page.
+            data["last_verify_result"] = None
+    return NodeSyncGroupResponse(**data)
 
 
 def _reject_shared_domains_panel_conflict(*domains: str | None) -> None:
@@ -67,6 +76,13 @@ def _normalize_wireguard_domain(raw: str | None) -> str | None:
         return None
     stripped = raw.strip()
     return stripped or None
+
+
+def _sync_mode_or_400(raw: str) -> str:
+    try:
+        return normalize_sync_mode(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 def _reject_if_pending(group: NodeSyncGroup) -> None:
@@ -104,7 +120,7 @@ def create_sync_group(
         shared_domain_wireguard=wireguard_domain or openvpn_domain,
         primary_node_id=payload.primary_node_id,
         replica_node_ids=json.dumps(sorted(set(payload.replica_node_ids))),
-        sync_mode=payload.sync_mode or "manual_full",
+        sync_mode=_sync_mode_or_400(payload.sync_mode or "manual_full"),
         sync_status=SyncStatus.unknown,
     )
     db.add(group)
@@ -181,7 +197,7 @@ def update_sync_group(
         shared_domain_wireguard=payload.shared_domain_wireguard,
         primary_node_id=payload.primary_node_id,
         replica_node_ids=payload.replica_node_ids,
-        sync_mode=payload.sync_mode,
+        sync_mode=None if payload.sync_mode is None else _sync_mode_or_400(payload.sync_mode),
     )
     db.commit()
     db.refresh(group)

@@ -172,6 +172,9 @@ def maybe_notify_after_user(
         return "skipped_no_create"
     if action == "replace" and not result.replaced and result.created < 1:
         return "skipped_no_create"
+    # «Убрать» без единого удалённого конфига: текст «сервер отключён» был бы ложью.
+    if action == "remove" and result.deleted < 1:
+        return "skipped_no_create"
 
     text = render_bulk_notify_text(
         action,

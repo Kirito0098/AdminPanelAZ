@@ -25,6 +25,8 @@ from app.services.node_sync.group_status import group_is_pending
 from app.services.node_sync.manual_link import link_primary_config_to_group
 from app.services.node_sync.replicate import (
     ReplicateOperation,
+    ReplicateResult,
+    finalize_replicate_outcome,
     get_shadow_configs,
     replicate_to_replicas,
 )
@@ -252,13 +254,16 @@ def _sync_delete_to_replicas_disk(
     client_name: str,
     vpn_type: VpnType,
 ) -> dict[str, Any]:
-    """After primary disk delete (+ DB purge), push crypto state to replicas."""
+    """After primary disk delete (+ DB purge), push crypto state to replicas.
+
+    Завершается через ``finalize_replicate_outcome``: ошибка на реплике должна
+    отмечаться в ``sync_status`` группы и уведомлять о дрейфе, как у остальных HA-операций.
+    """
     primary_node = db.get(Node, node_id)
     if not primary_node:
         raise RuntimeError(f"Primary node {node_id} не найден")
     primary_adapter = get_adapter_for_node(primary_node)
-    successes: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
+    result = ReplicateResult(operation=ReplicateOperation.CLIENT_DELETE)
     for replica_node in get_replica_nodes(db, group):
         # Сброс banned_clients прошлой итерации не должен держать write-lock,
         # пока идёт сеть к следующей реплике.
@@ -277,15 +282,15 @@ def _sync_delete_to_replicas_disk(
                 forget_deleted_openvpn_client(
                     db, replica_adapter, node_id=replica_node.id, client_name=client_name
                 )
-            successes.append({"node_id": replica_node.id, "node_name": replica_node.name})
+            result.successes.append({"node_id": replica_node.id, "node_name": replica_node.name})
         except ReplicaRuntimeError as exc:
             logger.warning(
                 "HA async delete: runtime drift on replica %s: %s",
                 replica_node.name,
                 exc,
             )
-            successes.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "drift": str(exc)}
+            result.drifts.append(
+                {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
             )
         except Exception as exc:
             logger.warning(
@@ -293,10 +298,20 @@ def _sync_delete_to_replicas_disk(
                 replica_node.name,
                 exc,
             )
-            errors.append(
+            result.errors.append(
                 {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
             )
-    return {"deleted": successes, "errors": errors, "successes": successes}
+    finalize_replicate_outcome(
+        db,
+        group,
+        result,
+        payload={"client_name": client_name},
+        set_synced_on_success=False,
+    )
+    legacy = result.to_legacy_dict()
+    legacy["successes"] = result.successes
+    legacy["drifts"] = result.drifts
+    return legacy
 
 
 def enqueue_maybe_replicate_create(

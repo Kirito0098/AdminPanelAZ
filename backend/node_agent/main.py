@@ -6,6 +6,7 @@ import io
 import json
 import os
 import secrets
+import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +59,48 @@ NODE_AGENT_API_KEY = os.environ.get("NODE_AGENT_API_KEY", DEFAULT_NODE_AGENT_KEY
 ANTIZAPRET_PATH = Path(os.environ.get("ANTIZAPRET_PATH", "/root/antizapret"))
 NODE_AGENT_PORT = int(os.environ.get("NODE_AGENT_PORT", "9100"))
 NODE_AGENT_MODE = os.environ.get("NODE_AGENT_MODE", "prod").strip().lower()
+
+MAX_ARCHIVE_UPLOAD_BYTES = 1024 * 1024 * 1024
+_UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+
+def _upload_too_large_error() -> HTTPException:
+    limit_mb = MAX_ARCHIVE_UPLOAD_BYTES // (1024 * 1024)
+    return HTTPException(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        detail=f"Архив больше {limit_mb} МБ — загрузка отклонена",
+    )
+
+
+def _read_upload_bytes(archive: UploadFile) -> bytes:
+    """Read an uploaded archive into memory with a cap instead of buffering it without limit."""
+    archive.file.seek(0)
+    data = archive.file.read(MAX_ARCHIVE_UPLOAD_BYTES + 1)
+    if len(data) > MAX_ARCHIVE_UPLOAD_BYTES:
+        raise _upload_too_large_error()
+    return data
+
+
+def _spool_upload_to_temp(archive: UploadFile, suffix: str) -> str:
+    """Stream an uploaded archive to a temp file: the body never lands in agent memory whole."""
+    path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            path = Path(tmp.name)
+            written = 0
+            archive.file.seek(0)
+            while chunk := archive.file.read(_UPLOAD_CHUNK_SIZE):
+                written += len(chunk)
+                if written > MAX_ARCHIVE_UPLOAD_BYTES:
+                    raise _upload_too_large_error()
+                tmp.write(chunk)
+        return str(path)
+    except BaseException:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+
+
 NODE_AGENT_ALLOWED_IPS = [
     ip.strip() for ip in os.environ.get("NODE_AGENT_ALLOWED_IPS", "").split(",") if ip.strip()
 ]
@@ -581,7 +624,7 @@ async def import_easyrsa3(
     archive: UploadFile = File(...),
     _: None = Depends(verify_api_key),
 ):
-    content = await archive.read()
+    content = await asyncio.to_thread(_read_upload_bytes, archive)
     await asyncio.to_thread(service.import_easyrsa3_archive, content)
     return {"message": "easyrsa3 импортирован"}
 
@@ -685,13 +728,8 @@ async def restore_antizapret_backup(
     ha_replica: bool = Query(False),
     _: None = Depends(verify_api_key),
 ):
-    import tempfile
-
-    suffix = ".tar.gz"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        content = await archive.read()
-        tmp.write(content)
-        tmp_path = tmp.name
+    # Push full sends tens-hundreds of MB: stream to disk, never buffer the archive in RAM.
+    tmp_path = await asyncio.to_thread(_spool_upload_to_temp, archive, ".tar.gz")
     try:
         if ha_replica:
             result = await asyncio.to_thread(service.restore_antizapret_backup_for_ha_replica, tmp_path)
@@ -789,7 +827,7 @@ async def import_wireguard_profiles(
     archive: UploadFile = File(...),
     _: None = Depends(verify_api_key),
 ):
-    content = await archive.read()
+    content = await asyncio.to_thread(_read_upload_bytes, archive)
     await asyncio.to_thread(service.import_wireguard_client_profiles_archive, content)
     return {"message": "Профили WG/AWG 1.5 импортированы"}
 
@@ -820,7 +858,7 @@ async def import_openvpn_profiles(
     archive: UploadFile = File(...),
     _: None = Depends(verify_api_key),
 ):
-    content = await archive.read()
+    content = await asyncio.to_thread(_read_upload_bytes, archive)
     await asyncio.to_thread(service.import_openvpn_client_profiles_archive, content)
     return {"message": "Профили OpenVPN импортированы"}
 
@@ -1005,7 +1043,7 @@ def _restore_awg2_backup(data: bytes) -> dict:
 
 @app.post("/awg2/restore")
 async def awg2_restore(archive: UploadFile = File(...), _: None = Depends(verify_api_key)):
-    data = await archive.read()
+    data = await asyncio.to_thread(_read_upload_bytes, archive)
     try:
         return await asyncio.to_thread(_restore_awg2_backup, data)
     except Awg2NotInstalledError as exc:
@@ -1026,6 +1064,9 @@ def awg2_export_archive(_: None = Depends(verify_api_key)):
 
 @app.post("/awg2/state/archive")
 async def awg2_import_archive(request: Request, _: None = Depends(verify_api_key)):
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_ARCHIVE_UPLOAD_BYTES:
+        raise _upload_too_large_error()
     try:
         data = await request.body()
         await asyncio.to_thread(Awg2Service().import_state_archive, data)

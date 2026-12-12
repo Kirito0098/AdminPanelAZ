@@ -49,6 +49,20 @@ def resolve_backup_archive(name: str, search_dirs) -> Path | None:
     return None
 
 
+BACKUP_STEP_TIMEOUT_SECONDS = 600
+BACKUP_AGENT_TIMEOUT_MARGIN_SECONDS = 120.0
+
+
+def backup_timeout_seconds() -> int:
+    """Budget of one agent-side subprocess step: ``client.sh 8``, ``client.sh 7``, ``doall.sh``."""
+    return BACKUP_STEP_TIMEOUT_SECONDS
+
+
+def backup_agent_timeout_seconds(*, steps: int = 1) -> float:
+    """Panel-side HTTP timeout: every agent step must time out first, not the panel."""
+    return float(backup_timeout_seconds() * max(1, int(steps)) + BACKUP_AGENT_TIMEOUT_MARGIN_SECONDS)
+
+
 class AntizapretBackupService:
     _BACKUP_STDOUT_RE = re.compile(
         r"recreated at\s+(\S+\.tar\.gz)",
@@ -56,10 +70,10 @@ class AntizapretBackupService:
     )
 
     def __init__(
-        self, *, install_dir: str | Path | None = None, timeout_seconds: int = 600
+        self, *, install_dir: str | Path | None = None, timeout_seconds: int | None = None
     ):
         self.install_dir = Path(install_dir or get_settings().antizapret_path).resolve()
-        self.timeout_seconds = max(30, int(timeout_seconds or 600))
+        self.timeout_seconds = max(30, int(timeout_seconds or backup_timeout_seconds()))
 
     def create_backup(self) -> dict[str, str]:
         client_sh = self.install_dir / "client.sh"

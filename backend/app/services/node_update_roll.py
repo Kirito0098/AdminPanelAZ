@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Callable
 
 from sqlalchemy.orm import Session
@@ -21,6 +22,30 @@ from app.services.node_manager import (
 
 logger = logging.getLogger(__name__)
 
+RESTART_WAIT_ATTEMPTS = 3
+RESTART_WAIT_PAUSE_SECONDS = 20.0
+RESTART_WAIT_BUDGET_SECONDS = 60.0
+LOCAL_NODE_UPDATE_MESSAGE = (
+    "Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется"
+)
+AGENT_RETURN_TIMEOUT_MESSAGE = "Узел обновлён, но agent не вернулся после перезапуска"
+
+
+def _wait_agent_return(node: Node, db: Session) -> bool:
+    """An agent that is restarting answers only once it is back: without this wait the task reports success."""
+    deadline = time.monotonic() + RESTART_WAIT_BUDGET_SECONDS
+    for _attempt in range(RESTART_WAIT_ATTEMPTS):
+        pause = min(RESTART_WAIT_PAUSE_SECONDS, max(0.0, deadline - time.monotonic()))
+        if pause > 0:
+            time.sleep(pause)
+        health = check_node_health(node)
+        update_node_from_health(node, health, db)
+        if health.get("status") == "online":
+            return True
+        if time.monotonic() >= deadline:
+            break
+    return False
+
 
 def _update_single_node(node_id: int) -> dict[str, Any]:
     db = SessionLocal()
@@ -28,6 +53,14 @@ def _update_single_node(node_id: int) -> dict[str, Any]:
         node = db.query(Node).filter(Node.id == node_id).first()
         if not node:
             return {"node_id": node_id, "ok": False, "error": "узел не найден"}
+        if node.is_local:
+            return {
+                "node_id": node.id,
+                "node_name": node.name,
+                "ok": False,
+                "skipped": True,
+                "message": LOCAL_NODE_UPDATE_MESSAGE,
+            }
         if not is_vpn_node(node):
             return {
                 "node_id": node_id,
@@ -47,7 +80,17 @@ def _update_single_node(node_id: int) -> dict[str, Any]:
         adapter = get_adapter_for_node(node)
         result = adapter.apply_update()
         success = bool(result.get("success"))
-        if success and not result.get("restarting"):
+        if success and result.get("restarting"):
+            if not _wait_agent_return(node, db):
+                return {
+                    "node_id": node.id,
+                    "node_name": node.name,
+                    "ok": False,
+                    "message": AGENT_RETURN_TIMEOUT_MESSAGE,
+                    "restarting": True,
+                    "errors": [AGENT_RETURN_TIMEOUT_MESSAGE],
+                }
+        elif success:
             health = check_node_health(node)
             update_node_from_health(node, health, db)
             db.commit()
@@ -78,15 +121,18 @@ def run_node_update_roll(
     if not total:
         return {
             "message": "Нет узлов для обновления",
-            "output": json.dumps({"succeeded": [], "failed": [], "node_ids": []}, ensure_ascii=False),
+            "output": json.dumps({"succeeded": [], "failed": [], "skipped": [], "node_ids": []}, ensure_ascii=False),
         }
 
     succeeded: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
 
     for idx, node_id in enumerate(unique_ids, start=1):
         result = _update_single_node(node_id)
-        if result.get("ok"):
+        if result.get("skipped"):
+            skipped.append(result)
+        elif result.get("ok"):
             succeeded.append(result)
         else:
             failed.append(result)
@@ -100,8 +146,12 @@ def run_node_update_roll(
         "total": total,
         "succeeded": succeeded,
         "failed": failed,
+        "skipped": skipped,
     }
-    msg = f"Обновление узлов: {len(succeeded)}/{total}, ошибок: {len(failed)}"
+    msg = f"Обновление узлов: {len(succeeded)}/{total}"
+    if skipped:
+        msg += f", пропущено: {len(skipped)}"
+    msg += f", ошибок: {len(failed)}"
     return {
         "message": msg,
         "output": json.dumps(summary, ensure_ascii=False),

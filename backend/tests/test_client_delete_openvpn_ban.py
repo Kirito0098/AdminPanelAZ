@@ -146,9 +146,7 @@ def test_bulk_delete_unbans_the_openvpn_name(db, session_factory, tmp_path):
 
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
-        patch.object(bulk_config_ops, "get_active_adapter", return_value=adapter),
-        patch.object(bulk_config_ops, "get_node_antizapret_path", return_value=tmp_path),
-        patch.object(bulk_config_ops, "get_active_node", return_value=SimpleNamespace(id=node.id, name=node.name)),
+        patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
         patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
         patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
     ):

@@ -247,6 +247,26 @@ class BackgroundTaskService:
         finally:
             db.close()
 
+    def find_active_subject_keys(self, task_type: str, subject_keys: list[str]) -> set[str]:
+        """Active (queued/running) subject keys of one task type — batch form of ``find_active_task``."""
+        keys = {str(key) for key in subject_keys if key}
+        if not keys:
+            return set()
+        db = SessionLocal()
+        try:
+            rows = (
+                db.query(BackgroundTask.subject_key)
+                .filter(
+                    BackgroundTask.task_type == task_type,
+                    BackgroundTask.status.in_(["queued", "running"]),
+                    BackgroundTask.subject_key.in_(keys),
+                )
+                .all()
+            )
+            return {str(row[0]) for row in rows if row[0]}
+        finally:
+            db.close()
+
     def recover_stale_running_tasks(self) -> int:
         """Mark running/queued tasks of dead workers as failed; other workers may still be running theirs."""
         db = SessionLocal()

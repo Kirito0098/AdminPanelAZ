@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy.orm import Session
@@ -117,10 +118,25 @@ def _refresh_group_node_health(db: Session, group: NodeSyncGroup) -> None:
             logger.debug("Push full post-health refresh failed for node %s: %s", node_id, exc)
 
 
-def _read_backup_bytes(primary_adapter, backup_info: dict[str, str]) -> bytes:
-    archive_path = backup_info.get("archive_path") or ""
-    archive_name = backup_info.get("archive_name") or os.path.basename(archive_path)
-    return primary_adapter.download_antizapret_backup(archive_name)
+def _primary_archive_path(
+    primary_adapter, backup_info: dict[str, str]
+) -> tuple[Path, tempfile.TemporaryDirectory | None]:
+    """Archive on the panel host for the whole push.
+
+    A local primary already has it as a file; a remote one is streamed into a temp dir
+    instead of being held in panel memory. The returned temp dir owns the file.
+    """
+    if isinstance(primary_adapter, LocalNodeAdapter):
+        return Path(backup_info["archive_path"]), None
+    archive_name = backup_info.get("archive_name") or os.path.basename(backup_info.get("archive_path") or "")
+    tmp_dir = tempfile.TemporaryDirectory(prefix="az-push-full-")
+    path = Path(tmp_dir.name) / "archive.tar.gz"
+    try:
+        primary_adapter.download_antizapret_backup_to(path, archive_name)
+    except Exception:
+        tmp_dir.cleanup()
+        raise
+    return path, tmp_dir
 
 
 def read_primary_host_settings(primary_adapter) -> dict[str, str]:
@@ -139,10 +155,8 @@ def read_primary_host_settings(primary_adapter) -> dict[str, str]:
     return hosts
 
 
-def _restore_ha_replica(replica_adapter, archive_bytes: bytes, archive_name: str, tmp_path: str | None) -> dict[str, str]:
-    if isinstance(replica_adapter, LocalNodeAdapter):
-        return replica_adapter.restore_antizapret_backup(tmp_path, ha_replica=True)
-    return replica_adapter.restore_antizapret_backup(archive_bytes, archive_name, ha_replica=True)
+def _restore_ha_replica(replica_adapter, archive_path: Path, archive_name: str) -> dict[str, str]:
+    return replica_adapter.restore_antizapret_backup(str(archive_path), archive_name, ha_replica=True)
 
 
 def run_push_full(
@@ -186,7 +200,7 @@ def run_push_full(
         backup_info = primary_adapter.create_antizapret_backup()
 
         progress(30, "Чтение архива…", "backup_primary")
-        archive_bytes = _read_backup_bytes(primary_adapter, backup_info)
+        archive_path, archive_tmp = _primary_archive_path(primary_adapter, backup_info)
     except Exception as exc:
         raise RuntimeError(
             f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['backup_primary']}» ({primary_name}): "
@@ -205,187 +219,183 @@ def run_push_full(
     replica_prune: list[dict[str, Any]] = []
     admin = db.query(User).filter(User.role == UserRole.admin).first()
 
-    for index, replica_id in enumerate(replica_ids):
-        percent = 40 + int((index / max(len(replica_ids), 1)) * 45)
-        replica_node = db.get(Node, replica_id)
-        replica_name = replica_node.name if replica_node else str(replica_id)
-        current_step = "restore_replica"
-        progress(percent, f"HA restore на {replica_name}…", current_step)
+    try:
+        for index, replica_id in enumerate(replica_ids):
+            percent = 40 + int((index / max(len(replica_ids), 1)) * 45)
+            replica_node = db.get(Node, replica_id)
+            replica_name = replica_node.name if replica_node else str(replica_id)
+            current_step = "restore_replica"
+            progress(percent, f"HA restore на {replica_name}…", current_step)
 
-        replica_adapter = None
-        reblock_attempted = False
-        awg2_sync_started = False
-        try:
-            replica_adapter = get_adapter_for_node(replica_node)
-            if primary_host_settings:
-                try:
-                    replica_adapter.update_antizapret_settings(dict(primary_host_settings))
-                    host_copy.append(
-                        {
-                            "node_id": replica_id,
-                            "node_name": replica_name,
-                            "hosts": dict(primary_host_settings),
-                        }
+            replica_adapter = None
+            reblock_attempted = False
+            awg2_sync_started = False
+            try:
+                replica_adapter = get_adapter_for_node(replica_node)
+                if primary_host_settings:
+                    try:
+                        replica_adapter.update_antizapret_settings(dict(primary_host_settings))
+                        host_copy.append(
+                            {
+                                "node_id": replica_id,
+                                "node_name": replica_name,
+                                "hosts": dict(primary_host_settings),
+                            }
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Push full: failed to copy host settings to %s: %s", replica_name, exc
+                        )
+                        host_copy.append(
+                            {"node_id": replica_id, "node_name": replica_name, "error": str(exc)}
+                        )
+
+                result = _restore_ha_replica(replica_adapter, archive_path, archive_name)
+
+                current_step = "profiles"
+                progress(percent, f"Копия OpenVPN-профилей primary → {replica_name}…", current_step)
+                copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter)
+                replica_profile_validation = validate_all_openvpn_profiles(replica_adapter)
+                if not replica_profile_validation.ready:
+                    issue_parts = [
+                        f"{issue.client_name}:{issue.status}"
+                        for issue in replica_profile_validation.issues[:8]
+                    ]
+                    detail = "; ".join(issue_parts) or "недействительные сертификаты в .ovpn"
+                    raise RuntimeError(
+                        f"После копии .ovpn на реплике {replica_name}: {detail}"
                     )
-                except Exception as exc:
-                    logger.warning(
-                        "Push full: failed to copy host settings to %s: %s", replica_name, exc
+                openvpn_profile_copy.append({"node_id": replica_id, "node_name": replica_name, "success": True})
+
+                current_step = "prune"
+                progress(percent, f"Очистка лишних VPN-клиентов на {replica_name}…", current_step)
+                prune_result = prune_replica_vpn_clients(primary_adapter, replica_adapter)
+                replica_prune.append({"node_id": replica_id, "node_name": replica_name, **prune_result})
+                if not prune_result.get("success"):
+                    raise RuntimeError(
+                        "; ".join(str(item) for item in prune_result.get("errors") or [])
+                        or "prune failed"
                     )
-                    host_copy.append(
-                        {"node_id": replica_id, "node_name": replica_name, "error": str(exc)}
-                    )
 
-            if isinstance(replica_adapter, LocalNodeAdapter):
-                with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-                    tmp.write(archive_bytes)
-                    tmp_path = tmp.name
-                try:
-                    result = _restore_ha_replica(replica_adapter, archive_bytes, archive_name, tmp_path)
-                finally:
-                    os.unlink(tmp_path)
-            else:
-                result = _restore_ha_replica(replica_adapter, archive_bytes, archive_name, None)
+                current_step = "restart_openvpn"
+                progress(percent, f"Перезапуск OpenVPN на {replica_name}…", current_step)
+                # Read before the restart: a PKI sync marking the node meanwhile still owes its own.
+                restart_owed = replica_node is not None and replica_node.openvpn_restart_pending is True
+                if replica_node is not None and replica_node.openvpn_multihome:
+                    from app.services.openvpn_multihome import maybe_ensure_node_openvpn_multihome
 
-            current_step = "profiles"
-            progress(percent, f"Копия OpenVPN-профилей primary → {replica_name}…", current_step)
-            copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter)
-            replica_profile_validation = validate_all_openvpn_profiles(replica_adapter)
-            if not replica_profile_validation.ready:
-                issue_parts = [
-                    f"{issue.client_name}:{issue.status}"
-                    for issue in replica_profile_validation.issues[:8]
-                ]
-                detail = "; ".join(issue_parts) or "недействительные сертификаты в .ovpn"
-                raise RuntimeError(
-                    f"После копии .ovpn на реплике {replica_name}: {detail}"
-                )
-            openvpn_profile_copy.append({"node_id": replica_id, "node_name": replica_name, "success": True})
-
-            current_step = "prune"
-            progress(percent, f"Очистка лишних VPN-клиентов на {replica_name}…", current_step)
-            prune_result = prune_replica_vpn_clients(primary_adapter, replica_adapter)
-            replica_prune.append({"node_id": replica_id, "node_name": replica_name, **prune_result})
-            if not prune_result.get("success"):
-                raise RuntimeError(
-                    "; ".join(str(item) for item in prune_result.get("errors") or [])
-                    or "prune failed"
-                )
-
-            current_step = "restart_openvpn"
-            progress(percent, f"Перезапуск OpenVPN на {replica_name}…", current_step)
-            # Read before the restart: a PKI sync marking the node meanwhile still owes its own.
-            restart_owed = replica_node is not None and replica_node.openvpn_restart_pending is True
-            if replica_node is not None and replica_node.openvpn_multihome:
-                from app.services.openvpn_multihome import maybe_ensure_node_openvpn_multihome
-
-                mh = maybe_ensure_node_openvpn_multihome(replica_adapter, replica_node) or {}
-                restart_result = mh.get("restart") or {
-                    "restarted": [],
-                    "skipped": [],
-                    "failed": [],
-                    "success": True,
-                }
-            else:
-                restart_result = restart_all_openvpn_servers(replica_adapter)
-            openvpn_restart.append(
-                {
-                    "node_id": replica_id,
-                    "node_name": replica_name,
-                    **restart_result,
-                }
-            )
-            if not restart_result.get("success"):
-                failed_units = restart_result.get("failed") or []
-                raise RuntimeError(
-                    "; ".join(
-                        str(entry.get("error") or entry.get("unit") or entry)
-                        for entry in failed_units
-                    )
-                    or "OpenVPN restart failed"
-                )
-            if restart_owed:
-                clear_openvpn_restart_pending(db, replica_node)
-
-            current_step = "apply_wireguard"
-            progress(percent, f"Применение WireGuard на {replica_name}…", current_step)
-            wg_runtime = replica_adapter.apply_wireguard_runtime()
-            if not wg_runtime.get("success"):
-                wg_errors = wg_runtime.get("errors") or []
-                raise RuntimeError(
-                    "; ".join(
-                        str(entry.get("stderr") or entry.get("error") or entry)
-                        for entry in wg_errors
-                    )
-                    or "WireGuard runtime apply failed"
-                )
-
-            awg2_health = None
-            getter = getattr(primary_adapter, "get_awg2_health", None)
-            if callable(getter):
-                try:
-                    awg2_health = getter()
-                except Exception as exc:
-                    logger.warning("Push full: AWG2 health on primary failed: %s", exc)
-            if isinstance(awg2_health, dict) and awg2_health.get("installed"):
-                current_step = "sync_awg2"
-                progress(percent, f"Синхронизация AWG 2.0 на {replica_name}…", current_step)
-                awg2_sync_started = True
-                sync_amneziawg2_state_from_primary(primary_adapter, replica_adapter)
-
-            restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
-
-            if admin and replica_node and primary_node:
-                current_step = "access_policies"
-                import_clients_from_disk(db, replica_node, admin.id)
-                copy_access_policies_from_node(db, primary_node, replica_node)
-            if replica_node is not None:
-                current_step = "reblock"
-                reblock_attempted = True
-                reapply_blocked_runtime_policies(
-                    db,
-                    replica_node,
-                    replica_adapter,
-                    awg2=bool(isinstance(awg2_health, dict) and awg2_health.get("installed")),
-                )
-            if admin and replica_node and primary_node:
-                try:
-                    collect_traffic_snapshot_for_node(db, replica_node.id)
-                except Exception as exc:
-                    logger.warning(
-                        "Traffic snapshot after push full failed on %s: %s",
-                        replica_name,
-                        exc,
-                    )
-        except Exception as exc:
-            failed.append(
-                {
-                    "node_id": replica_id,
-                    "node_name": replica_name,
-                    "failed_step": current_step,
-                    "failed_step_label": PUSH_FULL_STEP_LABELS[current_step],
-                    "error": _error_text(exc),
-                }
-            )
-            logger.warning("Push full: replica sync failed on %s: %s", replica_name, exc)
-            # The HA restore already reloaded WireGuard from primary configs, lifting runtime blocks;
-            # the AWG2 state import does the same for AWG2.
-            if replica_node is not None and replica_adapter is not None and not reblock_attempted:
-                awg2_reblock = awg2_sync_started and not isinstance(exc, Awg2NotInstalledError)
-                try:
-                    reapply_blocked_runtime_policies(db, replica_node, replica_adapter, awg2=awg2_reblock)
-                except Exception as reblock_exc:
-                    logger.warning(
-                        "Push full: re-block after failure on %s also failed: %s",
-                        replica_name,
-                        reblock_exc,
-                    )
-            if openvpn_profile_copy and openvpn_profile_copy[-1].get("node_id") == replica_id:
-                if openvpn_profile_copy[-1].get("success"):
-                    openvpn_profile_copy[-1] = {
+                    mh = maybe_ensure_node_openvpn_multihome(replica_adapter, replica_node) or {}
+                    restart_result = mh.get("restart") or {
+                        "restarted": [],
+                        "skipped": [],
+                        "failed": [],
+                        "success": True,
+                    }
+                else:
+                    restart_result = restart_all_openvpn_servers(replica_adapter)
+                openvpn_restart.append(
+                    {
                         "node_id": replica_id,
                         "node_name": replica_name,
-                        "error": str(exc),
+                        **restart_result,
                     }
+                )
+                if not restart_result.get("success"):
+                    failed_units = restart_result.get("failed") or []
+                    raise RuntimeError(
+                        "; ".join(
+                            str(entry.get("error") or entry.get("unit") or entry)
+                            for entry in failed_units
+                        )
+                        or "OpenVPN restart failed"
+                    )
+                if restart_owed:
+                    clear_openvpn_restart_pending(db, replica_node)
+
+                current_step = "apply_wireguard"
+                progress(percent, f"Применение WireGuard на {replica_name}…", current_step)
+                wg_runtime = replica_adapter.apply_wireguard_runtime()
+                if not wg_runtime.get("success"):
+                    wg_errors = wg_runtime.get("errors") or []
+                    raise RuntimeError(
+                        "; ".join(
+                            str(entry.get("stderr") or entry.get("error") or entry)
+                            for entry in wg_errors
+                        )
+                        or "WireGuard runtime apply failed"
+                    )
+
+                awg2_health = None
+                getter = getattr(primary_adapter, "get_awg2_health", None)
+                if callable(getter):
+                    try:
+                        awg2_health = getter()
+                    except Exception as exc:
+                        logger.warning("Push full: AWG2 health on primary failed: %s", exc)
+                if isinstance(awg2_health, dict) and awg2_health.get("installed"):
+                    current_step = "sync_awg2"
+                    progress(percent, f"Синхронизация AWG 2.0 на {replica_name}…", current_step)
+                    awg2_sync_started = True
+                    sync_amneziawg2_state_from_primary(primary_adapter, replica_adapter)
+
+                restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
+
+                if admin and replica_node and primary_node:
+                    current_step = "access_policies"
+                    import_clients_from_disk(db, replica_node, admin.id)
+                    copy_access_policies_from_node(db, primary_node, replica_node)
+                if replica_node is not None:
+                    current_step = "reblock"
+                    reblock_attempted = True
+                    reapply_blocked_runtime_policies(
+                        db,
+                        replica_node,
+                        replica_adapter,
+                        awg2=bool(isinstance(awg2_health, dict) and awg2_health.get("installed")),
+                    )
+                if admin and replica_node and primary_node:
+                    try:
+                        collect_traffic_snapshot_for_node(db, replica_node.id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Traffic snapshot after push full failed on %s: %s",
+                            replica_name,
+                            exc,
+                        )
+            except Exception as exc:
+                failed.append(
+                    {
+                        "node_id": replica_id,
+                        "node_name": replica_name,
+                        "failed_step": current_step,
+                        "failed_step_label": PUSH_FULL_STEP_LABELS[current_step],
+                        "error": _error_text(exc),
+                    }
+                )
+                logger.warning("Push full: replica sync failed on %s: %s", replica_name, exc)
+                # The HA restore already reloaded WireGuard from primary configs, lifting runtime blocks;
+                # the AWG2 state import does the same for AWG2.
+                if replica_node is not None and replica_adapter is not None and not reblock_attempted:
+                    awg2_reblock = awg2_sync_started and not isinstance(exc, Awg2NotInstalledError)
+                    try:
+                        reapply_blocked_runtime_policies(db, replica_node, replica_adapter, awg2=awg2_reblock)
+                    except Exception as reblock_exc:
+                        logger.warning(
+                            "Push full: re-block after failure on %s also failed: %s",
+                            replica_name,
+                            reblock_exc,
+                        )
+                if openvpn_profile_copy and openvpn_profile_copy[-1].get("node_id") == replica_id:
+                    if openvpn_profile_copy[-1].get("success"):
+                        openvpn_profile_copy[-1] = {
+                            "node_id": replica_id,
+                            "node_name": replica_name,
+                            "error": str(exc),
+                        }
+
+    finally:
+        if archive_tmp is not None:
+            archive_tmp.cleanup()
 
     group.last_sync_at = datetime.utcnow()
     shadow_link_result = None

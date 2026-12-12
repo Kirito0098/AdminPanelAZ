@@ -1,4 +1,5 @@
 import atexit
+import ipaddress
 import logging
 import tempfile
 import threading
@@ -22,6 +23,7 @@ from app.paths import get_cidr_list_dir
 from app.services.node_mtls import build_node_agent_ssl_context, node_agent_base_scheme
 from app.services.node_mtls_certs import MtlsProvisionBundle
 from app.services.antizapret import AntiZapretService, apply_agent_timeout_seconds
+from app.services.antizapret_backup import backup_agent_timeout_seconds
 from app.services.antizapret_settings import (
     choice_updates_for_agent,
     read_antizapret_settings,
@@ -57,9 +59,19 @@ _settings = get_settings()
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 120.0
+_STREAM_CHUNK_SIZE = 1024 * 1024
 _TELEGRAM_OIDC_RELAY_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 
 _request_timeout_cap: ContextVar[float | None] = ContextVar("node_request_timeout_cap", default=None)
+
+
+def url_host(host: str) -> str:
+    """Host part of a URL: IPv6 literals need ``[..]``, names and IPv4 stay as stored."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    return f"[{host}]" if address.version == 6 else host
 
 
 @contextmanager
@@ -171,15 +183,18 @@ def node_agent_request(
     mtls_enabled: bool,
     gate_key: str | None = None,
     raw: bool = False,
+    stream_to: Path | None = None,
     agent_label: str | None = None,
     **kwargs: Any,
 ) -> Any:
     """One agent HTTP call with link-error classification.
 
-    ``gate_key`` enables the per-node concurrency slot, ``raw`` returns bytes and
+    ``gate_key`` enables the per-node concurrency slot, ``raw`` returns bytes,
+    ``stream_to`` copies the body to that file instead of holding it in memory, and
     ``agent_label`` rewrites «агенту узла» in error texts (proxy_agent).
     """
     from app.services.node_link_errors import (
+        CODE_ERROR,
         classify_http_status,
         classify_request_error,
         raise_link_error,
@@ -188,13 +203,31 @@ def node_agent_request(
     slot = node_request_slot(gate_key, timeout) if gate_key is not None else nullcontext()
     with slot:
         try:
-            response = client.request(
-                method,
-                url,
-                headers=headers,
-                timeout=timeout,
-                **kwargs,
-            )
+            if stream_to is None:
+                response = client.request(
+                    method,
+                    url,
+                    headers=headers,
+                    timeout=timeout,
+                    **kwargs,
+                )
+            else:
+                with client.stream(method, url, headers=headers, timeout=timeout, **kwargs) as streamed:
+                    response = streamed
+                    if streamed.status_code < 400:
+                        sink_path = Path(stream_to)
+                        try:
+                            with sink_path.open("wb") as sink:
+                                for chunk in streamed.iter_bytes(_STREAM_CHUNK_SIZE):
+                                    sink.write(chunk)
+                        except BaseException:
+                            sink_path.unlink(missing_ok=True)
+                            raise
+                        return None
+                    streamed.read()
+        except httpx.InvalidURL:
+            # Not a RequestError: an unbuildable URL used to escape as an unhandled 500.
+            raise_link_error(CODE_ERROR, f"Некорректный адрес узла: {url}")
         except httpx.RequestError as exc:
             code, message = classify_request_error(exc, mtls_enabled=mtls_enabled)
             if agent_label:
@@ -271,6 +304,14 @@ class NodeAdapter(ABC):
     @abstractmethod
     def create_antizapret_backup(self) -> dict[str, str]: ...
 
+    def download_antizapret_backup(self, archive_name: str) -> bytes:
+        raise NotImplementedError
+
+    def download_antizapret_backup_to(self, path: Path, archive_name: str) -> Path:
+        """Copy the node archive into ``path``; adapters that stream override this to skip the bytes copy."""
+        Path(path).write_bytes(self.download_antizapret_backup(archive_name))
+        return Path(path)
+
     @contextmanager
     def antizapret_backup_file(self, backup: dict[str, str]) -> Iterator[Path]:
         """The archive from ``create_antizapret_backup`` as a file on the panel host.
@@ -278,10 +319,9 @@ class NodeAdapter(ABC):
         ``archive_path`` is a path on the node, so it is fetched through the agent into a temp file.
         """
         archive_name = backup.get("archive_name") or Path(backup.get("archive_path") or "").name
-        data = self.download_antizapret_backup(archive_name)
         with tempfile.TemporaryDirectory(prefix="az-backup-") as tmp:
             path = Path(tmp) / "archive.tar.gz"
-            path.write_bytes(data)
+            self.download_antizapret_backup_to(path, archive_name)
             yield path
 
     @abstractmethod
@@ -1337,7 +1377,7 @@ class RemoteNodeAdapter(NodeAdapter):
     ):
         self._mtls_enabled = mtls_enabled
         scheme = node_agent_base_scheme(mtls_enabled=mtls_enabled)
-        self.base_url = f"{scheme}://{host}:{port}"
+        self.base_url = f"{scheme}://{url_host(host)}:{port}"
         self.api_key = api_key
         self._verify = build_node_agent_ssl_context(mtls_enabled=mtls_enabled)
         self._overview_cache_key = monitoring_overview_cache_key(host, port)
@@ -1523,7 +1563,7 @@ class RemoteNodeAdapter(NodeAdapter):
         )
 
     def create_antizapret_backup(self) -> dict[str, str]:
-        data = self._request("POST", "/backups/antizapret", timeout=600.0)
+        data = self._request("POST", "/backups/antizapret", timeout=backup_agent_timeout_seconds())
         return {
             "archive_path": data.get("archive_path", ""),
             "archive_name": data.get("archive_name", ""),
@@ -1534,8 +1574,18 @@ class RemoteNodeAdapter(NodeAdapter):
             "GET",
             "/backups/antizapret/download",
             params={"name": archive_name},
-            timeout=600.0,
+            timeout=backup_agent_timeout_seconds(),
         )
+
+    def download_antizapret_backup_to(self, path: Path, archive_name: str) -> Path:
+        self._request(
+            "GET",
+            "/backups/antizapret/download",
+            params={"name": archive_name},
+            timeout=backup_agent_timeout_seconds(),
+            stream_to=Path(path),
+        )
+        return Path(path)
 
     def restore_antizapret_backup(
         self,
@@ -1544,16 +1594,26 @@ class RemoteNodeAdapter(NodeAdapter):
         *,
         ha_replica: bool = False,
     ) -> dict[str, str]:
-        if not isinstance(archive, bytes):
-            archive = Path(archive).read_bytes()
         params = {"ha_replica": "true"} if ha_replica else None
-        data = self._request(
-            "POST",
-            "/backups/antizapret/restore",
-            files={"archive": (archive_name, archive, "application/gzip")},
-            params=params,
-            timeout=600.0,
-        )
+        # A plain restore runs client.sh 7 and then doall.sh on the agent: both budgets fit inside.
+        timeout = backup_agent_timeout_seconds(steps=1 if ha_replica else 2)
+        if isinstance(archive, bytes):
+            data = self._request(
+                "POST",
+                "/backups/antizapret/restore",
+                files={"archive": (archive_name, archive, "application/gzip")},
+                params=params,
+                timeout=timeout,
+            )
+        else:
+            with Path(archive).open("rb") as handle:
+                data = self._request(
+                    "POST",
+                    "/backups/antizapret/restore",
+                    files={"archive": (archive_name, handle, "application/gzip")},
+                    params=params,
+                    timeout=timeout,
+                )
         return {
             "archive_path": data.get("archive_path", ""),
             "archive_name": data.get("archive_name", archive_name),

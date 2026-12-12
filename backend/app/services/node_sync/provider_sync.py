@@ -33,22 +33,30 @@ def _filenames_to_deploy(primary_adapter: NodeAdapter) -> list[str]:
     ]
 
 
-def _stage_primary_list_files(primary_adapter: NodeAdapter, filenames: list[str]) -> list[str]:
-    """Copy enabled provider list files from primary into controller LIST_DIR for deploy."""
+def _stage_primary_list_files(
+    primary_adapter: NodeAdapter, filenames: list[str]
+) -> tuple[list[str], list[str]]:
+    """Copy enabled provider list files from primary into controller LIST_DIR for deploy.
+
+    Returns ``(staged, errors)``: an empty ``staged`` with a non-empty ``errors``
+    means the primary could not be read and must not be reported as success.
+    """
     os.makedirs(LIST_DIR, exist_ok=True)
     staged: list[str] = []
+    errors: list[str] = []
     for filename in filenames:
         try:
             data = primary_adapter.get_provider_content(filename)
             content = data.get("content", "")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one unreadable list must not stop the rest
             logger.warning("HA provider deploy: skip staging %s: %s", filename, exc)
+            errors.append(filename)
             continue
         path = os.path.join(LIST_DIR, filename)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(content)
         staged.append(filename)
-    return staged
+    return staged, errors
 
 
 def _deploy_result_to_replicate_result(deploy: dict[str, Any]) -> ReplicateResult:
@@ -98,17 +106,28 @@ def deploy_compiled_providers_to_replicas(
         return {"skipped": False, "success": True, "deploy": None, "filenames": []}
 
     filenames = _filenames_to_deploy(primary_adapter)
-    staged = _stage_primary_list_files(primary_adapter, filenames)
+    staged, stage_errors = _stage_primary_list_files(primary_adapter, filenames)
     if not staged:
         result = ReplicateResult(operation=ReplicateOperation.CIDR_DEPLOY_FILES)
+        if stage_errors:
+            # Пустой staged без ошибок — «нет провайдеров с источником», а с ошибками —
+            # сбой чтения с primary; второе нельзя выдавать за успешную репликацию.
+            result.errors = [
+                {
+                    "error": (
+                        "Не удалось прочитать списки с основного узла: "
+                        + ", ".join(stage_errors)
+                    )
+                }
+            ]
         finalize_replicate_outcome(
             db,
             group,
             result,
             payload={"filenames": []},
-            set_synced_on_success=True,
+            set_synced_on_success=not stage_errors,
         )
-        return {"skipped": False, "success": True, "deploy": None, "filenames": []}
+        return {"skipped": False, "success": not stage_errors, "deploy": None, "filenames": []}
 
     deploy = run_multi_deploy(
         db,

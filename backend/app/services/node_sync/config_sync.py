@@ -58,12 +58,13 @@ def _transfer_result_to_replicate_result(transfer: dict[str, Any]) -> ReplicateR
                     "transferred_files": entry.get("transferred_files") or [],
                 }
             )
-        elif status == "failed":
+        elif status in {"failed", "skipped"}:
+            # Пропуск (офлайн-цель) тоже ошибка: файл до реплики не дошёл.
             result.errors.append(
                 {
                     "node_id": entry["node_id"],
                     "node_name": entry.get("node_name"),
-                    "error": entry.get("error") or "transfer failed",
+                    "error": entry.get("error") or f"transfer {status}",
                 }
             )
     return result

@@ -14,7 +14,6 @@ from app.services.node_mtls import (
     build_node_agent_ssl_context,
     node_agent_base_scheme,
 )
-
 HTTP_TIMEOUT = 30.0
 
 
@@ -31,7 +30,9 @@ class ProxyNodeAdapter:
     ):
         self._mtls_enabled = mtls_enabled
         scheme = node_agent_base_scheme(mtls_enabled=mtls_enabled)
-        self.base_url = f"{scheme}://{host}:{port}"
+        from app.services.node_adapter import url_host
+
+        self.base_url = f"{scheme}://{url_host(host)}:{port}"
         self.api_key = api_key
         self._verify = build_node_agent_ssl_context(mtls_enabled=mtls_enabled)
 

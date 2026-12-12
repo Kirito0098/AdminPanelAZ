@@ -512,3 +512,55 @@ def test_push_full_fails_when_replica_profile_certs_invalid():
     assert result["success"] is False
     assert "client-a:revoked" in result["failed"][0]["error"]
     assert "После копии .ovpn" in result["failed"][0]["error"]
+
+
+def test_local_primary_archive_reaches_replica_as_a_path(tmp_path):
+    from app.services.antizapret import AntiZapretService
+    from app.services.node_adapter import LocalNodeAdapter
+
+    archive = tmp_path / "backup-1.2.3.4.tar.gz"
+    archive.write_bytes(b"archive-payload")
+    primary_adapter = LocalNodeAdapter(AntiZapretService(base_path=tmp_path))
+    download = MagicMock(side_effect=AssertionError("локальный архив не копируется"))
+    replica_adapter = _successful_replica_adapter()
+
+    with patch.object(
+        primary_adapter,
+        "create_antizapret_backup",
+        return_value={"archive_name": archive.name, "archive_path": str(archive)},
+    ), patch.object(primary_adapter, "download_antizapret_backup", download):
+        result = _run_single_replica_push(primary_adapter=primary_adapter, replica_adapter=replica_adapter)
+
+    assert result["success"] is True
+    download.assert_not_called()
+    args = replica_adapter.restore_antizapret_backup.call_args.args
+    assert args == (str(archive), archive.name)
+    assert replica_adapter.restore_antizapret_backup.call_args.kwargs == {"ha_replica": True}
+
+
+def test_remote_primary_archive_is_streamed_and_cleaned_up():
+    from pathlib import Path
+
+    primary_adapter = MagicMock()
+    primary_adapter.create_antizapret_backup.return_value = {
+        "archive_name": "backup.tar.gz",
+        "archive_path": "/root/backup.tar.gz",
+    }
+    streamed: dict[str, object] = {}
+
+    def fake_download_to(path, archive_name):
+        streamed["path"] = Path(path)
+        streamed["archive_name"] = archive_name
+        Path(path).write_bytes(b"archive-payload")
+        return Path(path)
+
+    primary_adapter.download_antizapret_backup_to.side_effect = fake_download_to
+    replica_adapter = _successful_replica_adapter()
+
+    result = _run_single_replica_push(primary_adapter=primary_adapter, replica_adapter=replica_adapter)
+
+    assert result["success"] is True
+    assert streamed["archive_name"] == "backup.tar.gz"
+    assert replica_adapter.restore_antizapret_backup.call_args.args[0] == str(streamed["path"])
+    primary_adapter.download_antizapret_backup.assert_not_called()
+    assert not streamed["path"].exists()
