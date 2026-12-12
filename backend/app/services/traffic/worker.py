@@ -39,6 +39,19 @@ async def run_traffic_collector_loop():
         await asyncio.sleep(interval)
 
 
+def _reconcile_user_limits(db) -> None:
+    """Per-user traffic limits: one pass per tick, after every node's counters are persisted."""
+    from app.services.user_traffic_limit import reconcile_user_traffic_limits
+
+    try:
+        result = reconcile_user_traffic_limits(db)
+    except Exception as exc:  # noqa: BLE001 - per-user enforcement must not break traffic collection
+        db.rollback()
+        logger.warning("User traffic limit reconcile failed: %s", exc)
+        return
+    logger.info("User traffic limits blocked=%d unblocked=%d reminded=%d", result["blocked"], result["unblocked"], result["reminded"])
+
+
 def _collect_all_nodes():
     started = time.perf_counter()
     settings = get_settings()
@@ -91,6 +104,8 @@ def _collect_all_nodes():
             except Exception as exc:
                 db.rollback()
                 logger.debug("Traffic collect failed for node %s: %s", node_name, exc)
+        if settings.traffic_limit_reconcile_after_sync:
+            _reconcile_user_limits(db)
     finally:
         db.close()
     logger.info(

@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import DatePickerField from '@/components/ui/DatePickerField'
 import { CLIENT_NAME_HINT, isValidClientName } from '@/lib/clientName'
-import { endOfDayIso } from '@/lib/datetime'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { setProfileTrafficLimits } from '@/lib/profileTrafficLimit'
 import { panelToday } from '@/lib/trafficPeriod'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -137,7 +137,7 @@ export default function CreateClientDialog({
 
   const applyAccessUntil = async (name: string, protocol: VpnType, dateValue: string) => {
     if (!isAdmin || !dateValue) return
-    const iso = endOfDayIso(dateValue)
+    const iso = accessDateToIso(dateValue)
     if (!iso) {
       onWarning(`Клиент «${name}» создан, но дата доступа некорректна — задайте её в карточке`)
       return

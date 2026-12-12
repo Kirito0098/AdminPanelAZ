@@ -4,19 +4,35 @@ Blocks every owned primary config with a sticky reason (user_suspended /
 user_traffic_limit) and HA-replicates the op. Offline nodes are counted as
 skipped, not failed.
 
+The desired state lives on the User row (``suspended_at`` / ``traffic_limit_blocked``);
+policy rows on nodes are its projection. ``reconcile_user_blocks_for_node`` replays the
+projection when a node is reachable, so a block or unblock skipped on an offline node is
+applied as soon as the node returns.
+
 Stacked-reasons contract (one block_reason per policy row):
 - lifting user_suspended clears the User suspend fields; if
   traffic_limit_blocked is still true, immediately applies user_traffic_limit.
 - lifting user_traffic_limit clears only that flag/reason; user_suspended stays.
+- a manual permanent ban is independent: user-level reasons never overwrite or lift it.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from sqlalchemy.orm import Session
 
-from app.models import Node, NodeStatus, User, VpnConfig, VpnType
+from app.models import (
+    AmneziaWg2AccessPolicy,
+    Node,
+    NodeStatus,
+    OpenVpnAccessPolicy,
+    User,
+    VpnConfig,
+    VpnType,
+    WgAccessPolicy,
+)
 from app.services.access_policy import USER_LEVEL_BLOCK_REASONS, AccessPolicyService, policy_service_for_node
 from app.services.node_manager import get_adapter_for_node, is_vpn_node
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
@@ -27,6 +43,12 @@ _VPN_PROTOCOLS = {
     VpnType.openvpn: "openvpn",
     VpnType.wireguard: "wireguard",
     VpnType.amneziawg2: "amneziawg2",
+}
+
+_POLICY_MODELS = {
+    "openvpn": OpenVpnAccessPolicy,
+    "wireguard": WgAccessPolicy,
+    "amneziawg2": AmneziaWg2AccessPolicy,
 }
 
 
@@ -64,11 +86,57 @@ def _replicate(
     )
 
 
+def _set_config_block(
+    db: Session, node: Node, client_name: str, vpn_type: VpnType, protocol: str, reason: str, actor: str
+) -> None:
+    _policy_service(db, node).set_reason_block(protocol, client_name, reason, actor=actor)
+    _replicate(
+        db,
+        node_id=node.id,
+        client_name=client_name,
+        vpn_type=vpn_type,
+        op="set_block_reason",
+        reason=reason,
+        actor=actor,
+    )
+
+
+def _lift_config_block(
+    db: Session, node: Node, client_name: str, vpn_type: VpnType, protocol: str, reason: str, actor: str
+) -> None:
+    _policy_service(db, node).lift_reason_block(protocol, client_name, reason, actor=actor)
+    _replicate(
+        db,
+        node_id=node.id,
+        client_name=client_name,
+        vpn_type=vpn_type,
+        op="lift_block_reason",
+        reason=reason,
+        actor=actor,
+    )
+
+
+def format_user_block_warning(result: dict, *, action: Literal["block", "lift"]) -> str | None:
+    """Russian admin warning when a user-level block/unblock was not applied everywhere right away."""
+    skipped = int(result.get("skipped_offline") or 0)
+    errors = result.get("errors") or []
+    if not skipped and not errors:
+        return None
+    done = "Приостановка сохранена" if action == "block" else "Возобновление сохранено"
+    todo = "блокировка ещё не применена" if action == "block" else "блокировка ещё не снята"
+    parts: list[str] = []
+    if skipped:
+        parts.append(f"на недоступных узлах ({skipped}) {todo}")
+    if errors:
+        parts.append(f"не удалось обработать конфигураций: {len(errors)}")
+    return f"{done}, но " + "; ".join(parts) + ". Панель применит её автоматически, когда узел вернётся в сеть."
+
+
 def apply_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict:
     """Block every owned primary config with sticky reason; HA replicate.
 
-    Offline nodes are counted as skipped. Returns
-    {"blocked": int, "skipped_offline": int, "errors": list}.
+    Offline nodes are counted as skipped and replayed by ``reconcile_user_blocks_for_node``
+    once the node is back. Returns {"blocked": int, "skipped_offline": int, "errors": list}.
     """
     if reason not in USER_LEVEL_BLOCK_REASONS:
         raise ValueError(f"unsupported reason: {reason}")
@@ -85,19 +153,9 @@ def apply_user_block(db: Session, user: User, reason: str, *, actor: str) -> dic
         if protocol is None:
             continue
         try:
-            svc = _policy_service(db, node)
-            svc.set_reason_block(protocol, config.client_name, reason, actor=actor)
-            _replicate(
-                db,
-                node_id=node.id,
-                client_name=config.client_name,
-                vpn_type=config.vpn_type,
-                op="set_block_reason",
-                reason=reason,
-                actor=actor,
-            )
+            _set_config_block(db, node, config.client_name, config.vpn_type, protocol, reason, actor)
             blocked += 1
-        except Exception as exc:  # one config must not abort the whole user
+        except Exception as exc:  # noqa: BLE001 - one config must not abort the whole user
             logger.warning("apply_user_block failed user=%s config=%s: %s", user.id, config.id, exc)
             errors.append({"config_id": config.id, "error": str(exc)})
     return {"blocked": blocked, "skipped_offline": skipped_offline, "errors": errors}
@@ -123,19 +181,9 @@ def lift_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict
         if protocol is None:
             continue
         try:
-            svc = _policy_service(db, node)
-            svc.lift_reason_block(protocol, config.client_name, reason, actor=actor)
-            _replicate(
-                db,
-                node_id=node.id,
-                client_name=config.client_name,
-                vpn_type=config.vpn_type,
-                op="lift_block_reason",
-                reason=reason,
-                actor=actor,
-            )
+            _lift_config_block(db, node, config.client_name, config.vpn_type, protocol, reason, actor)
             lifted += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one config must not abort the whole user
             logger.warning("lift_user_block failed user=%s config=%s: %s", user.id, config.id, exc)
             errors.append({"config_id": config.id, "error": str(exc)})
 
@@ -154,19 +202,11 @@ def lift_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict
                 if protocol is None:
                     continue
                 try:
-                    svc = _policy_service(db, node)
-                    svc.set_reason_block(protocol, config.client_name, "user_traffic_limit", actor=actor)
-                    _replicate(
-                        db,
-                        node_id=node.id,
-                        client_name=config.client_name,
-                        vpn_type=config.vpn_type,
-                        op="set_block_reason",
-                        reason="user_traffic_limit",
-                        actor=actor,
+                    _set_config_block(
+                        db, node, config.client_name, config.vpn_type, protocol, "user_traffic_limit", actor
                     )
                     lifted += 1
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - one config must not abort the whole user
                     logger.warning(
                         "lift_user_block re-apply traffic failed user=%s config=%s: %s",
                         user.id,
@@ -180,3 +220,75 @@ def lift_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict
 
     db.commit()
     return {"lifted": lifted, "skipped_offline": skipped_offline, "errors": errors}
+
+
+def _desired_user_block_reason(user: User) -> str | None:
+    if user.suspended_at is not None:
+        return "user_suspended"
+    if user.traffic_limit_blocked:
+        return "user_traffic_limit"
+    return None
+
+
+def _policy_key(protocol: str, client_name: str) -> str:
+    return client_name if protocol == "openvpn" else client_name.strip().lower()
+
+
+def reconcile_user_blocks_for_node(db: Session, node: Node, *, actor: str = "user_block_reconcile") -> dict:
+    """Bring policy rows of owned configs on ``node`` in line with each owner's desired block.
+
+    Replays blocks/unblocks that apply_user_block/lift_user_block skipped while the node was
+    offline (or failed). Idempotent: only configs whose sticky reason differs are touched, and
+    a manual permanent ban is never overwritten or lifted. Returns
+    {"applied": int, "lifted": int, "errors": list}.
+    """
+    result: dict = {"applied": 0, "lifted": 0, "errors": []}
+    if not is_vpn_node(node) or node.status != NodeStatus.online:
+        return result
+
+    node_id = node.id
+    current: dict[tuple[str, str], tuple[str, bool]] = {}
+    for protocol, model in _POLICY_MODELS.items():
+        for name, block_reason, is_permanent in db.query(
+            model.client_name, model.block_reason, model.is_permanent_blocked
+        ).filter(model.node_id == node_id):
+            current[(protocol, _policy_key(protocol, name))] = ((block_reason or "").strip(), bool(is_permanent))
+
+    plan: list[tuple[str, int, str, VpnType, str, str]] = []
+    owned = (
+        db.query(VpnConfig, User)
+        .join(User, User.id == VpnConfig.owner_id)
+        .filter(VpnConfig.node_id == node_id, VpnConfig.ha_primary_config_id.is_(None))
+        .order_by(VpnConfig.client_name, VpnConfig.vpn_type)
+        .all()
+    )
+    for config, user in owned:
+        protocol = _VPN_PROTOCOLS.get(config.vpn_type)
+        if protocol is None:
+            continue
+        reason, is_permanent = current.get((protocol, _policy_key(protocol, config.client_name)), ("", False))
+        desired = _desired_user_block_reason(user)
+        if desired is not None:
+            if is_permanent and reason in (desired, "manual_permanent"):
+                continue
+            plan.append(("set", config.id, config.client_name, config.vpn_type, protocol, desired))
+        elif reason in USER_LEVEL_BLOCK_REASONS:
+            plan.append(("lift", config.id, config.client_name, config.vpn_type, protocol, reason))
+    # End the read transaction: node calls below must not run inside an open DB transaction.
+    db.commit()
+    if not plan:
+        return result
+
+    node = db.get(Node, node_id)
+    for op, config_id, client_name, vpn_type, protocol, reason in plan:
+        try:
+            if op == "set":
+                _set_config_block(db, node, client_name, vpn_type, protocol, reason, actor)
+                result["applied"] += 1
+            else:
+                _lift_config_block(db, node, client_name, vpn_type, protocol, reason, actor)
+                result["lifted"] += 1
+        except Exception as exc:  # noqa: BLE001 - next tick retries; one config must not stop the rest
+            logger.warning("user block reconcile failed node=%s config=%s: %s", node_id, config_id, exc)
+            result["errors"].append({"config_id": config_id, "error": str(exc)})
+    return result

@@ -135,15 +135,17 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
         if user.traffic_counter_reset_at is None:
             user.traffic_counter_reset_at = now
             db.add(user)
-            db.flush()
+            db.commit()
         consumed = user_consumed_bytes(db, user)
         limit = int(user.traffic_limit_bytes or 0)
         for pct in TRAFFIC_REMINDER_PCT:
             if limit > 0 and consumed >= limit * pct // 100:
                 key = f"{user.traffic_counter_reset_at.isoformat()}:{pct}"
                 if not reminder_recently_sent(db, user.id, REMINDER_USER_TRAFFIC, key):
+                    db.commit()  # no open transaction while Telegram is called
                     _notify_owner(db, user, _tg_text_reminder(pct, consumed, limit))
                     record_reminder_sent(db, user.id, REMINDER_USER_TRAFFIC, key)
+                    db.commit()
                     reminded += 1
         if consumed >= limit and not user.traffic_limit_blocked:
             if user.suspended_at is None:  # suspend outranks traffic

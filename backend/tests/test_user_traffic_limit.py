@@ -396,3 +396,40 @@ def test_patch_null_clears_limit_and_lifts_block(api, db, node, regular_user):
     assert regular_user.traffic_limit_blocked is False
     row = db.query(OpenVpnAccessPolicy).filter_by(node_id=node.id, client_name="ivan").one()
     assert row.block_reason != "user_traffic_limit"
+
+
+def test_reminder_is_sent_outside_transaction_and_persisted(db, node, monkeypatch):
+    from app.services.self_service import reminder_recently_sent
+    from app.services.user_traffic_limit import REMINDER_USER_TRAFFIC
+
+    class _Features:
+        def is_enabled(self, key):
+            return True
+
+    u = User(
+        username="carol",
+        password_hash="x",
+        role="user",
+        is_active=True,
+        can_create_configs=True,
+        panel_login_enabled=True,
+        provision_state="unmanaged",
+        traffic_limit_bytes=100,
+        traffic_counter_reset_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(u)
+    db.commit()
+    monkeypatch.setattr("app.services.user_traffic_limit.get_feature_service", lambda: _Features())
+    monkeypatch.setattr("app.services.user_traffic_limit.user_consumed_bytes", lambda db, user: 90)
+    in_transaction: list[bool] = []
+    monkeypatch.setattr(
+        "app.services.user_traffic_limit._notify_owner",
+        lambda db, user, text: in_transaction.append(db.in_transaction()),
+    )
+
+    reconcile_user_traffic_limits(db)
+    db.rollback()
+
+    assert in_transaction == [False]
+    key = f"{u.traffic_counter_reset_at.isoformat()}:80"
+    assert reminder_recently_sent(db, u.id, REMINDER_USER_TRAFFIC, key)

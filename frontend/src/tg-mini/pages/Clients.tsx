@@ -142,8 +142,12 @@ export default function Clients() {
     setBusy(true)
     setFeedback(null)
     try {
-      await action()
-      setFeedback(done)
+      const result = await action()
+      const warning =
+        result && typeof result === 'object' && 'access_cascade_warning' in result
+          ? (result as { access_cascade_warning?: string | null }).access_cascade_warning
+          : null
+      setFeedback(warning ?? done)
       await load()
     } catch (err) {
       setFeedback(err instanceof ApiError ? err.message : 'Ошибка')

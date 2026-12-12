@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { formatDate, formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { AccessRequestResponse, User } from '@/types'
@@ -162,16 +163,16 @@ export default function AccessRequestsDialog({
 
   const handleApproveExtend = async () => {
     if (!extendTarget) return
-    const target = new Date(`${extendTarget.date}T23:59:59`)
-    if (Number.isNaN(target.getTime())) {
+    const iso = accessDateToIso(extendTarget.date)
+    if (!iso) {
       notifyError('Выберите дату продления')
       return
     }
     const requestId = extendTarget.id
     setApprovingId(requestId)
     try {
-      await approveRequest(requestId, { access_until: target.toISOString() })
-      success(`Доступ продлён до ${formatDate(target)}`)
+      await approveRequest(requestId, { access_until: iso })
+      success(`Доступ продлён до ${formatDate(iso)}`)
       setExtendTarget(null)
       await finishApprove(requests.find((r) => r.id === requestId)?.telegram_id)
     } catch (err) {

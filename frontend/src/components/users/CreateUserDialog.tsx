@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { REQUEST_PROTOCOLS } from '@/lib/accessRequests'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { formatDate } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
 import { cn } from '@/lib/utils'
@@ -353,7 +354,8 @@ export default function CreateUserDialog({
 
   const parsedQuota =
     configQuota.trim() === '' ? null : Number.parseInt(configQuota, 10) || undefined
-  const parsedAccessUntil = accessUntil.trim() === '' ? undefined : accessUntil
+  const accessUntilSummary = accessDateToIso(accessUntil)
+  const parsedAccessUntil = accessUntil.trim() === '' ? undefined : accessUntilSummary ?? undefined
 
   const handleSubmit = async () => {
     setSubmitting(true)
@@ -894,7 +896,7 @@ export default function CreateUserDialog({
               {accessUntil ? (
                 <div className="flex items-center gap-2">
                   <span className="font-medium">Срок доступа:</span>
-                  <span className="text-[11px]">{formatDate(accessUntil)}</span>
+                  <span className="text-[11px]">{formatDate(accessUntilSummary)}</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
@@ -953,7 +955,7 @@ export default function CreateUserDialog({
                 {accessUntil && (
                   <div className="flex items-center gap-2 mt-1">
                     <span className="font-medium">Срок доступа:</span>
-                    <span className="text-[11px]">{formatDate(accessUntil)}</span>
+                    <span className="text-[11px]">{formatDate(accessUntilSummary)}</span>
                   </div>
                 )}
                 {panelLogin && (

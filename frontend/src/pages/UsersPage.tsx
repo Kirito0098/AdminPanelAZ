@@ -124,7 +124,7 @@ export default function UsersPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { user: authUser } = useAuth()
   const { isEnabled } = useFeatureModules()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   const { backgroundTask, trackBackgroundTask } = useProgress()
   const { nodes } = useNode()
   const nodeLabelById = nodeLabelMap(nodes)
@@ -427,8 +427,9 @@ export default function UsersPage() {
   const handleSuspend = async (user: User, data: SuspendUserPayload) => {
     setCardBusyId(user.id)
     try {
-      await suspendUser(user.id, data)
-      success(`Доступ «${user.username}» приостановлен`)
+      const updated = await suspendUser(user.id, data)
+      if (updated.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» приостановлен`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось приостановить доступ')
@@ -440,8 +441,9 @@ export default function UsersPage() {
   const handleResume = async (user: User) => {
     setCardBusyId(user.id)
     try {
-      await resumeUser(user.id, { notify_telegram: true })
-      success(`Доступ «${user.username}» возобновлён`)
+      const updated = await resumeUser(user.id, { notify_telegram: true })
+      if (updated.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» возобновлён`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось возобновить доступ')

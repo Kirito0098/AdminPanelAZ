@@ -22,7 +22,7 @@ import {
   wgSetExpiry,
 } from '@/api/client'
 import { setClientAccessUntil, syncClientAccessUntilFromOwner, type UnlockCodeProtocol } from '@/api/unlockCodes'
-import { isoToDateInput, parseAccessUntilConflict } from '@/lib/accessUntil'
+import { accessDateToIso, isoToDateInput, parseAccessUntilConflict } from '@/lib/accessUntil'
 import {
   copyConfigPortalLink,
   permanentBlockConfig,
@@ -67,7 +67,7 @@ import {
 } from '@/lib/configCardUtils'
 import { protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
-import { endOfDayIso, formatDate } from '@/lib/datetime'
+import { formatDate } from '@/lib/datetime'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
@@ -549,7 +549,7 @@ export default function ClientActionsDialog({
 
   const handleAccessUntilSave = async (confirmOverride = false) => {
     setBusyAction('access-until')
-    const nextIso = endOfDayIso(accessUntilValue)
+    const nextIso = accessDateToIso(accessUntilValue)
     try {
       if (confirmOverride) {
         await applyProfileAccessUntil(nextIso, true)

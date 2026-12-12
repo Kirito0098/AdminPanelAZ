@@ -187,6 +187,13 @@ export default function BulkUsersActionDialog({
                 ))}
               </ul>
             )}
+            {result.warnings && result.warnings.length > 0 && (
+              <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto text-xs text-amber-600 dark:text-amber-400">
+                {result.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 

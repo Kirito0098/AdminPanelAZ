@@ -116,12 +116,13 @@ from app.services import telegram_api
 from app.services.telegram import send_tg_message
 from app.services.request_receipt_preview import ReceiptDecodeError, get_cached_or_build_preview
 from app.services.ip_restriction import ip_restriction_service
-from app.services.notify_time import get_client_timezone_from_request
+from app.services.notify_time import effective_user_timezone, get_client_timezone_from_request
 from app.services.node_manager import get_adapter_for_node, node_metadata_dict
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
 from app.services.traffic.ha_aggregate import resolve_traffic_scope
-from app.services.user_blocks import apply_user_block, lift_user_block
+from app.services.node_sync.policy_sync import maybe_replicate_policy_op
+from app.services.user_blocks import apply_user_block, format_user_block_warning, lift_user_block
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_file_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
@@ -156,6 +157,7 @@ from app.services.unlock_codes import revoke_user_bound_unlock_codes
 from app.services.user_subscription import (
     get_user_access_until,
     normalize_access_until,
+    resolve_access_until_input,
     set_user_access_until,
 )
 from app.services.vpn_profile_visibility import (
@@ -566,6 +568,7 @@ def create_provisioned_user(
     admin: User = Depends(require_admin),
 ):
     """Создать абонента (role=user) с планом конфигов и сразу поставить задачу применения."""
+    _resolve_access_until_input(payload, admin)
     existing = db.query(User).filter(User.username == payload.username).first()
     if existing is not None:
         if existing.provision_state == "pending_deletion":
@@ -667,6 +670,7 @@ def create_user_from_existing_endpoint(
     """Создать абонента без VPN-провижининга, опционально привязав существующие primary-конфиги."""
     from app.services.config_ownership import create_user_from_existing as _create
 
+    _resolve_access_until_input(payload, admin)
     assigned_ids = list(dict.fromkeys(payload.config_ids))
     user = _create(db, payload=payload, actor=admin)
     if settings.audit_log_enabled:
@@ -954,6 +958,7 @@ def approve_access_request(
 ):
     """Одобрить заявку (с шаблоном или ad-hoc планом). Условие pending→approved."""
     _require_provisioning()
+    _resolve_access_until_input(payload, admin)
     row = db.get(UserAccessRequest, request_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Заявка не найдена")
@@ -1342,6 +1347,13 @@ _ADMIN_ONLY_FIELD_RULES: tuple[tuple[str, bool, str], ...] = (
 )
 
 
+def _resolve_access_until_input(payload: Any, actor: User) -> None:
+    """Bare `YYYY-MM-DD` from old clients → end of that day in the actor's panel timezone."""
+    payload.access_until = resolve_access_until_input(
+        payload.access_until, effective_user_timezone(actor)
+    )
+
+
 def _reject_non_admin_field_changes(payload: UserUpdate, *, is_admin: bool) -> None:
     """403 on admin-only fields; predicates match how each block below decides it was sent."""
     if is_admin:
@@ -1378,6 +1390,7 @@ def update_user(
         )
 
     _reject_non_admin_field_changes(payload, is_admin=is_admin)
+    _resolve_access_until_input(payload, current_user)
 
     old_telegram_id = user.telegram_id
     access_until_updated = False
@@ -1565,7 +1578,7 @@ def suspend_user(
     user.suspend_reason = (payload.reason or "").strip() or None
     user.suspend_reason_visible = bool(payload.show_reason)
     db.commit()
-    apply_user_block(db, user, "user_suspended", actor=current_user.username)
+    block_result = apply_user_block(db, user, "user_suspended", actor=current_user.username)
     if payload.notify_telegram and user.telegram_id:
         bot_token = _get_setting(db, "telegram_bot_token")
         if bot_token:
@@ -1573,7 +1586,9 @@ def suspend_user(
     _record_user_history(
         db, action="user_suspend", current_user=current_user, user=user, request=request
     )
-    return UserResponse.model_validate(user)
+    response = UserResponse.model_validate(user)
+    response.access_cascade_warning = format_user_block_warning(block_result, action="block")
+    return response
 
 
 @router.post("/{user_id}/resume")
@@ -1597,7 +1612,7 @@ def resume_user(
     user.suspend_reason = None
     user.suspend_reason_visible = False
     db.commit()
-    lift_user_block(db, user, "user_suspended", actor=current_user.username)
+    block_result = lift_user_block(db, user, "user_suspended", actor=current_user.username)
     if payload.notify_telegram and user.telegram_id:
         bot_token = _get_setting(db, "telegram_bot_token")
         if bot_token:
@@ -1605,7 +1620,9 @@ def resume_user(
     _record_user_history(
         db, action="user_resume", current_user=current_user, user=user, request=request
     )
-    return UserResponse.model_validate(user)
+    response = UserResponse.model_validate(user)
+    response.access_cascade_warning = format_user_block_warning(block_result, action="lift")
+    return response
 
 
 @router.post("/{user_id}/extend")
@@ -2012,6 +2029,9 @@ def config_download(
     return attachment_response(content, filename)
 
 
+_CONFIG_ACCESS_POLICY_OPS = {"block_temp": "block_temp", "block_perm": "block_permanent", "unblock": "unblock"}
+
+
 @router.post("/{user_id}/configs/{config_id}/access")
 def config_access(
     user_id: int,
@@ -2060,6 +2080,15 @@ def config_access(
             result = service.awg2_unblock(client_name, actor=actor)
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Неизвестная операция доступа")
+    maybe_replicate_policy_op(
+        db,
+        node_id=node.id,
+        client_name=client_name,
+        vpn_type=op_config.vpn_type,
+        op=_CONFIG_ACCESS_POLICY_OPS[payload.op],  # type: ignore[arg-type]
+        actor=actor,
+        **({"days": payload.days} if payload.op == "block_temp" else {}),
+    )
     log_action(
         db,
         action=f"config_access_{payload.op}",
@@ -2337,8 +2366,9 @@ def _suspend_notify_text(user: User) -> str:
     return "\n".join(lines)
 
 
-def _apply_bulk_action(db, user, payload, current_user, request) -> None:
+def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
     action = payload.action
+    warning: str | None = None
     if action == "extend":
         new_until = compute_extended_access_until(get_user_access_until(user), payload.days or 0)
         set_user_access_until(db, user, new_until, actor=current_user.username)
@@ -2351,7 +2381,8 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> None:
         user.suspend_reason = (payload.reason or "").strip() or None
         user.suspend_reason_visible = bool(payload.show_reason)
         db.commit()
-        apply_user_block(db, user, "user_suspended", actor=current_user.username)
+        block_result = apply_user_block(db, user, "user_suspended", actor=current_user.username)
+        warning = format_user_block_warning(block_result, action="block")
         if payload.notify_telegram and user.telegram_id:
             bot_token = _get_setting(db, "telegram_bot_token")
             if bot_token:
@@ -2361,7 +2392,8 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> None:
         user.suspend_reason = None
         user.suspend_reason_visible = False
         db.commit()
-        lift_user_block(db, user, "user_suspended", actor=current_user.username)
+        block_result = lift_user_block(db, user, "user_suspended", actor=current_user.username)
+        warning = format_user_block_warning(block_result, action="lift")
         if payload.notify_telegram and user.telegram_id:
             bot_token = _get_setting(db, "telegram_bot_token")
             if bot_token:
@@ -2383,10 +2415,11 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> None:
         _set_user_traffic_limit(db, user, payload.traffic_limit_bytes, actor=current_user.username)
     elif action == "delete":
         _delete_user_core(db, user, current_user, request)
-        return  # удаление само пишет историю с target_user_id
+        return None  # удаление само пишет историю с target_user_id
     _record_user_history(
         db, action=f"user_bulk_{action}", current_user=current_user, user=user, request=request
     )
+    return warning
 
 
 @router.post("/bulk", response_model=BulkUsersResult)
@@ -2403,6 +2436,7 @@ def bulk_users(
             status.HTTP_403_FORBIDDEN, detail=module_disabled_message("user_provisioning")
         )
     failed: list[BulkUsersFailure] = []
+    warnings: list[str] = []
     succeeded = 0
     for uid in payload.user_ids:
         user = db.get(User, uid)
@@ -2410,15 +2444,19 @@ def bulk_users(
             failed.append(BulkUsersFailure(user_id=uid, username="", error="Пользователь не найден"))
             continue
         try:
-            _apply_bulk_action(db, user, payload, current_user, request)
+            warning = _apply_bulk_action(db, user, payload, current_user, request)
             succeeded += 1
+            if warning:
+                warnings.append(f"{user.username}: {warning}")
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
             failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=detail))
         except Exception as exc:  # noqa: BLE001 — не прерывать остальных
             logger.exception("bulk users action=%s user=%s failed", payload.action, user.id)
             failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=str(exc)))
-    return BulkUsersResult(total=len(payload.user_ids), succeeded=succeeded, failed=failed)
+    return BulkUsersResult(
+        total=len(payload.user_ids), succeeded=succeeded, failed=failed, warnings=warnings
+    )
 
 
 @router.delete("/{user_id}", response_model=MessageResponse)

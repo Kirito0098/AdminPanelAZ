@@ -50,12 +50,24 @@ def _poll_all_nodes():
                 ):
                     health = _finish_key_rotation(db, node, health)
                 update_node_from_health(node, health, db)
+                _replay_user_blocks(db, node)
             except NodeHttpBusy:
                 logger.debug("Node health skipped for %s: agent slot busy", node.name)
             except Exception as exc:
                 logger.debug("Node health poll failed for %s: %s", node.name, exc)
     finally:
         db.close()
+
+
+def _replay_user_blocks(db, node: Node) -> None:
+    """Apply user suspend / traffic-limit blocks that were skipped while the node was offline."""
+    from app.services.user_blocks import reconcile_user_blocks_for_node
+
+    try:
+        reconcile_user_blocks_for_node(db, node)
+    except Exception as exc:  # noqa: BLE001 - health polling must survive; the next tick retries
+        db.rollback()
+        logger.warning("User block replay failed for node %s: %s", node.name, exc)
 
 
 def _finish_key_rotation(db, node: Node, health: dict) -> dict:

@@ -437,7 +437,7 @@ class AccessPolicyService:
             and not traffic_exceeded
             and row.is_permanent_blocked
             and not row.is_temp_blocked
-            and not _sticky_reason(row)
+            and (row.block_reason or "") == "traffic_limit"
         ):
             row.is_permanent_blocked = False
             row.block_started_at = None
@@ -584,6 +584,8 @@ class AccessPolicyService:
         if reason not in USER_LEVEL_BLOCK_REASONS:
             raise ValueError(f"unsupported reason: {reason}")
         row = self._policy_row_by_protocol(protocol, client_name)
+        if row.is_permanent_blocked and (row.block_reason or "") == "manual_permanent":
+            return getattr(self, f"get_{protocol}_policy")(client_name)
         now = _now()
         row.is_temp_blocked = False
         row.is_permanent_blocked = True
@@ -903,6 +905,9 @@ class AccessPolicyService:
             row.block_reason = None
         traffic_state = self._awg2_traffic_state(row)
         sticky = _sticky_reason(row)
+        # Only a permanent block owned by the traffic limit may be lifted when the limit changes;
+        # manual_permanent / sticky user reasons are independent and must survive.
+        limit_owned_ban = (row.block_reason or "") == "traffic_limit"
         if not sticky and row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
             row.block_reason = None
         state = self._awg2_state(row, now)
@@ -918,7 +923,7 @@ class AccessPolicyService:
             and not state["traffic_limit_exceeded"]
             and row.is_permanent_blocked
             and not row.is_temp_blocked
-            and not sticky
+            and limit_owned_ban
         ):
             row.is_permanent_blocked = False
             row.block_reason = None
@@ -1133,6 +1138,9 @@ class AccessPolicyService:
             row.block_reason = None
         traffic_state = self._wg_traffic_state(row)
         sticky = _sticky_reason(row)
+        # Only a permanent block owned by the traffic limit may be lifted when the limit changes;
+        # manual_permanent / sticky user reasons are independent and must survive.
+        limit_owned_ban = (row.block_reason or "") == "traffic_limit"
         if not sticky and row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
             row.block_reason = None
         state = self._wg_state(row, now)
@@ -1148,7 +1156,7 @@ class AccessPolicyService:
             and not state["traffic_limit_exceeded"]
             and row.is_permanent_blocked
             and not row.is_temp_blocked
-            and not sticky
+            and limit_owned_ban
         ):
             row.is_permanent_blocked = False
             row.block_reason = None

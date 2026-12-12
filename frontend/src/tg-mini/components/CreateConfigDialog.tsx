@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { CLIENT_NAME_HINT, isValidClientName } from '@/lib/clientName'
-import { endOfDayIso } from '@/lib/datetime'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { createConfig } from '@/api/configs'
 import { getUsers } from '@/api/settings'
 import { setClientAccessUntil } from '@/api/unlockCodes'
@@ -154,7 +154,7 @@ export default function CreateConfigDialog({
     dateValue: string,
   ): Promise<string | null> => {
     if (!isAdmin || !dateValue) return null
-    const iso = endOfDayIso(dateValue)
+    const iso = accessDateToIso(dateValue)
     if (!iso) return 'некорректная дата доступа'
     try {
       await setClientAccessUntil(protocol, name, iso)

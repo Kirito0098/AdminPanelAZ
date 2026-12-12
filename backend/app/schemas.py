@@ -1,13 +1,26 @@
 import json
 import re
-from datetime import datetime
-from typing import Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.models import NodeStatus, SyncStatus, UserRole, VpnType
 
 DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _date_only_as_calendar_date(value: Any) -> Any:
+    if isinstance(value, str):
+        raw = value.strip()
+        if DATE_ONLY_RE.fullmatch(raw):
+            return date.fromisoformat(raw)
+    return value
+
+
+# Голая дата от старых сборок панели/CLI/бота означает конец этого дня в часовом поясе
+# панели; роутер разворачивает её через resolve_access_until_input.
+AccessUntilInput = Annotated[datetime | date, BeforeValidator(_date_only_as_calendar_date)]
 
 # Значения публикации пишутся в .env и подставляются в конфиг nginx скриптами (sed): перевод строки
 # добавил бы ключ в .env, а `;` и `{` — директивы в vhost.
@@ -268,7 +281,7 @@ class UserUpdate(BaseModel):
     role: UserRole | None = None
     theme: str | None = None
     is_active: bool | None = None
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     password: str | None = Field(default=None, min_length=4)
     telegram_id: str | None = None
     config_quota: int | None = Field(default=None, ge=0, le=1000)
@@ -279,17 +292,6 @@ class UserUpdate(BaseModel):
     # Stage 3: лимит трафика пользователя (None — без ограничения).
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
     note: str | None = Field(default=None, max_length=2000)
-
-    @field_validator("access_until", mode="before")
-    @classmethod
-    def _access_until_end_of_day(cls, value: Any) -> Any:
-        """A bare `YYYY-MM-DD` means the end of that day, as on the client level.
-
-        Without this, "доступ до 1 окт" would cut access at 00:00 on Oct 1.
-        """
-        if isinstance(value, str) and DATE_ONLY_RE.fullmatch(value.strip()):
-            return f"{value.strip()}T23:59:59.999999+00:00"
-        return value
 
 
 class UserSuspendRequest(BaseModel):
@@ -341,6 +343,7 @@ class BulkUsersResult(BaseModel):
     total: int
     succeeded: int
     failed: list[BulkUsersFailure]
+    warnings: list[str] = []
 
 
 class UserResponse(UserBase):
@@ -427,7 +430,7 @@ class UserProvisionedCreate(BaseModel):
     protocols: list[str]
     config_count: int = Field(default=1, ge=1, le=20)
     config_quota: int | None = Field(default=None, ge=0, le=1000)
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
     telegram_id: str | None = None
@@ -437,21 +440,10 @@ class UserFromExistingCreate(BaseModel):
     username: str
     config_ids: list[int] = []
     config_quota: int | None = Field(default=None, ge=0, le=1000)
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
     telegram_id: str | None = None
-
-    @field_validator("access_until", mode="before")
-    @classmethod
-    def _access_until_end_of_day(cls, value: Any) -> Any:
-        """A bare `YYYY-MM-DD` means the end of that day, as on the client level.
-
-        Without this, "доступ до 1 окт" would cut access at 00:00 on Oct 1.
-        """
-        if isinstance(value, str) and DATE_ONLY_RE.fullmatch(value.strip()):
-            return f"{value.strip()}T23:59:59.999999+00:00"
-        return value
 
 
 class UserProvisionSummary(BaseModel):
@@ -2032,7 +2024,7 @@ class ApproveRequest(BaseModel):
     config_count: int | None = Field(default=None, ge=1, le=20)
     # Одобрение с привязкой готовых конфигов вместо выпуска новых.
     config_ids: list[int] | None = None
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
     username: str | None = Field(default=None, min_length=1, max_length=64)
     count: int | None = Field(default=None, ge=1, le=20)

@@ -21,6 +21,7 @@ def _poll(monkeypatch, node, healths, complete):
     monkeypatch.setattr(worker, "complete_pending_key_rotation", complete)
     updates: list[dict] = []
     monkeypatch.setattr(worker, "update_node_from_health", lambda _node, health, _db: updates.append(health))
+    monkeypatch.setattr(worker, "_replay_user_blocks", lambda _db, _node: None)
     worker._poll_all_nodes()
     return db, updates
 
@@ -73,3 +74,31 @@ def test_failed_completion_rolls_back_and_keeps_polling(monkeypatch):
 
     db.rollback.assert_called_once()
     assert updates == [AUTH_FAILED]
+
+
+def test_poll_replays_user_blocks_after_status_update(monkeypatch):
+    node = SimpleNamespace(name="vpn", api_key_pending_encrypted="")
+    db = MagicMock()
+    db.query.return_value.all.return_value = [node]
+    monkeypatch.setattr(worker, "SessionLocal", lambda: db)
+    monkeypatch.setattr(worker, "check_node_health", lambda _node: ONLINE)
+    order: list[str] = []
+    monkeypatch.setattr(worker, "update_node_from_health", lambda *_: order.append("status"))
+    monkeypatch.setattr(worker, "_replay_user_blocks", lambda _db, _node: order.append("replay"))
+
+    worker._poll_all_nodes()
+
+    assert order == ["status", "replay"]
+
+
+def test_user_block_replay_failure_is_contained(monkeypatch):
+    db = MagicMock()
+
+    def boom(_db, _node):
+        raise RuntimeError("node refused")
+
+    monkeypatch.setattr("app.services.user_blocks.reconcile_user_blocks_for_node", boom)
+
+    worker._replay_user_blocks(db, SimpleNamespace(name="vpn"))
+
+    db.rollback.assert_called_once()
