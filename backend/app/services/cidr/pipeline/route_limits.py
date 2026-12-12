@@ -37,21 +37,19 @@ def _compress_cidrs_to_limit(cidrs, limit):
         networks = [ipaddress.ip_network(value, strict=False) for value in normalized]
 
     # Remove redundant CIDRs where one is completely contained within another
-    # This is a conservative approach that doesn't merge adjacent blocks
     non_redundant = []
     sorted_networks = sorted(networks, key=lambda n: (int(n.ip), -n.prefixlen))
 
     for net in sorted_networks:
-        is_redundant = False
-        for other in non_redundant:
-            if net in other:
-                # This network is contained in another, skip it
-                is_redundant = True
-                break
-        if not is_redundant:
-            # Remove any previously added networks that are now contained in this one
-            non_redundant = [n for n in non_redundant if n not in net]
-            non_redundant.append(net)
+        while (
+            non_redundant
+            and non_redundant[-1].ip == net.ip
+            and net.prefixlen < non_redundant[-1].prefixlen
+        ):
+            non_redundant.pop()
+        if non_redundant and net in non_redundant[-1]:
+            continue
+        non_redundant.append(net)
 
     # If deduplication resulted in redundant entries being removed
     if len(non_redundant) < len(normalized):
