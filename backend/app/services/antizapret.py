@@ -23,7 +23,7 @@ from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
 from app.services.path_stash import stashed
-from app.services.profile_files import iter_client_profile_paths, profile_filename_matches_client
+from app.services.profile_files import iter_client_profile_paths
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -446,30 +446,15 @@ class AntiZapretService:
                 ("openvpn", "vpn-udp", "vpn-udp", "-udp.ovpn"),
                 ("openvpn", "vpn-tcp", "vpn-tcp", "-tcp.ovpn"),
             ]
-            prefix = "antizapret" if client_name.startswith("antizapret") else "vpn"
             for proto, variant, label, suffix in search_dirs:
                 directory = self.client_dir / proto / variant
-                if not directory.exists():
-                    continue
-                for path in directory.glob(f"*{client_name}*{suffix}"):
-                    if not profile_filename_matches_client(path.name, client_name, suffix=suffix):
-                        continue
+                for path in iter_client_profile_paths(directory, client_name, suffix):
                     files.append({
                         "protocol": "openvpn",
                         "variant": label,
                         "filename": path.name,
                         "path": str(path),
                     })
-                for path in directory.glob(f"{prefix}-*{suffix}"):
-                    if profile_filename_matches_client(path.name, client_name, suffix=suffix) and not any(
-                        f["path"] == str(path) for f in files
-                    ):
-                        files.append({
-                            "protocol": "openvpn",
-                            "variant": label,
-                            "filename": path.name,
-                            "path": str(path),
-                        })
         else:
             for proto, variant, suffix in [
                 ("wireguard", "antizapret", "-wg.conf"),
