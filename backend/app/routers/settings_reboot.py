@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
@@ -23,6 +25,8 @@ from app.services.server_reboot import (
     list_pending,
     schedule_reboot,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["maintenance"])
 
@@ -69,6 +73,9 @@ def schedule_server_reboot(
 
     warning = _reboot_node_warning(node)
     client_timezone = get_client_timezone_from_request(request)
+    # The timer fires long after this request session is closed and its attributes expired:
+    # keep plain scalars for the deferred callback instead of the detached ORM instance.
+    admin_id, admin_username = admin.id, admin.username
 
     def _execute(pending: PendingReboot) -> None:
         from app.database import SessionLocal
@@ -102,13 +109,13 @@ def schedule_server_reboot(
                 log_action(
                     worker_db,
                     action="settings_reboot_execute",
-                    user_id=admin.id,
-                    username=admin.username,
+                    user_id=admin_id,
+                    username=admin_username,
                     details=details,
                 )
                 admin_notify_service.send_settings_change(
                     worker_db,
-                    actor_username=admin.username,
+                    actor_username=admin_username,
                     settings_key="settings_reboot_execute",
                     subject_name=subject_name,
                     details=details,
@@ -118,6 +125,12 @@ def schedule_server_reboot(
                     # что перезагрузка выполнилась, и провал должен дойти до автора как ошибка.
                     read_for_author=False,
                 )
+            except Exception:  # noqa: BLE001 - audit/notification failure must not mark a completed reboot as failed
+                logger.exception(
+                    "Scheduled reboot result logging failed node_id=%s reboot_id=%s",
+                    pending.node_id,
+                    pending.reboot_id,
+                )
             finally:
                 worker_db.close()
 
@@ -125,7 +138,7 @@ def schedule_server_reboot(
         pending = schedule_reboot(
             node_id=node.id,
             node_name=node.name,
-            scheduled_by=admin.username,
+            scheduled_by=admin_username,
             execute_fn=_execute,
         )
     except RebootError as exc:
@@ -137,14 +150,14 @@ def schedule_server_reboot(
     log_action(
         db,
         action="settings_reboot_schedule",
-        user_id=admin.id,
-        username=admin.username,
+        user_id=admin_id,
+        username=admin_username,
         remote_addr=ip_restriction_service.get_client_ip(request),
         details=f"node_id={node.id} node={node.name} reboot_id={pending.reboot_id}",
     )
     admin_notify_service.send_settings_change(
         db,
-        actor_username=admin.username,
+        actor_username=admin_username,
         settings_key="settings_reboot_schedule",
         subject_name=node.name,
         node_id=node.id,
