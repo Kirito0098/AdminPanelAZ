@@ -138,9 +138,11 @@ class User(Base):
 
     def get_tg_notify_events(self) -> dict[str, bool]:
         try:
-            return json.loads(self.tg_notify_events or "{}")
+            stored = json.loads(self.tg_notify_events or "{}")
         except (ValueError, TypeError):
             return {}
+        # Valid JSON of the wrong shape (e.g. ["login_success"]) must not reach dict lookups.
+        return stored if isinstance(stored, dict) else {}
 
     def has_tg_notify_event(self, event_type: str) -> bool:
         events = self.get_tg_notify_events()
@@ -218,7 +220,11 @@ class ActiveWebSession(Base):
 
 class VpnConfig(Base):
     __tablename__ = "vpn_configs"
-    __table_args__ = (UniqueConstraint("node_id", "client_name", "vpn_type", name="uq_node_client_vpn_type"),)
+    __table_args__ = (
+        UniqueConstraint("node_id", "client_name", "vpn_type", name="uq_node_client_vpn_type"),
+        # Covers quota counts and «my clients»: filter by owner over real (non-herald) configs.
+        Index("ix_vpn_configs_owner_active", "owner_id", "ha_primary_config_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
@@ -436,7 +442,7 @@ class WgAccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -456,7 +462,7 @@ class AmneziaWg2AccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -476,7 +482,7 @@ class OpenVpnAccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -928,7 +934,7 @@ class OpenVpnBufferGuardEvent(Base):
     result: Mapped[str] = mapped_column(String(32), default="failed")
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
-    ban_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ban_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
 
 class WebhookDelivery(Base):

@@ -1307,6 +1307,38 @@ def _migrate_openvpn_buffer_guard_tables() -> None:
         logger.info("DB migration: created %s", ", ".join(created))
 
 
+_PERF_INDEXES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("wg_access_policy", "ix_wg_access_policy_expires_at", ("expires_at",)),
+    ("openvpn_access_policy", "ix_openvpn_access_policy_access_until", ("access_until",)),
+    ("amneziawg2_access_policies", "ix_amneziawg2_access_policies_access_until", ("access_until",)),
+    ("openvpn_buffer_guard_events", "ix_openvpn_buffer_guard_events_ban_expires_at", ("ban_expires_at",)),
+    ("vpn_configs", "ix_vpn_configs_owner_active", ("owner_id", "ha_primary_config_id")),
+)
+
+
+def _migrate_perf_indexes() -> None:
+    """Индексы под горячие фильтры: сроки доступа, сроки банов, конфиги владельца.
+
+    `create_all` не добавляет индексы к уже существующим таблицам, поэтому старые
+    БД доводим здесь. Без них воркеры сроков и банов каждую минуту сканируют
+    таблицы целиком, а квота конфигов — всю `vpn_configs`. Вызывать после
+    пересозданий таблиц и добавления колонок: индекс не создаётся на отсутствующей
+    колонке и теряется при пересборке таблицы.
+    """
+    tables = set(inspect(engine).get_table_names())
+    with _migration_transaction() as conn:
+        for table, index, columns in _PERF_INDEXES:
+            if table not in tables:
+                continue
+            existing = {row[1] for row in conn.exec_driver_sql(f'PRAGMA index_list("{table}")')}
+            if index in existing:
+                continue
+            if set(columns) - _table_columns(conn, table):
+                continue
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({', '.join(columns)})"))
+            logger.info("DB migration: created %s index", index)
+
+
 def migrate_factory_buffer_guard_thresholds(conn) -> int:
     from app.services.openvpn_buffer_guard import recommended_threshold
 
@@ -1748,6 +1780,8 @@ def _run_db_migrations() -> None:
                 logger.info("DB migration: added %s.%s", table, name)
     if "refresh_tokens" in inspector.get_table_names():
         _migrate_refresh_tokens_family_index()
+    # After the rebuilds and column adds above: this step indexes columns they create.
+    _migrate_perf_indexes()
 
     _migrate_user_config_access_table()
     _migrate_viewer_role_to_user()
@@ -2275,17 +2309,30 @@ def _plan_index_count(raw: str | None) -> int:
     return count
 
 
+_CONFIG_QUOTA_FLOOR_MARKER = "migration_config_quota_floor_done"
+
+
 def _migrate_config_quota_floor() -> None:
-    """Stage 6: «лимит имён» не ниже числа имён плана.
+    """One-shot: «лимит имён» не ниже числа имён плана.
 
     Одобрение «ещё один конфиг» расширяло план, но не квоту — у абонента
     получалось ``3 / 2`` и самосервис блокировался. Явную квоту (>0) поднимаем
     до размера плана; ``None``/0 — «общий лимит панели», их не трогаем.
+
+    Строго один прогон за маркером: квоту, выставленную админом, повторный
+    старт возвращать не должен.
     """
     inspector = inspect(engine)
-    if "users" not in set(inspector.get_table_names()):
+    tables = set(inspector.get_table_names())
+    if "users" not in tables or "app_settings" not in tables:
         return
     with _migration_transaction() as conn:
+        already_done = conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _CONFIG_QUOTA_FLOOR_MARKER},
+        ).scalar()
+        if already_done:
+            return
         rows = conn.execute(
             text(
                 "SELECT id, plan_config_indexes FROM users "
@@ -2305,6 +2352,10 @@ def _migrate_config_quota_floor() -> None:
                 {"names": names, "user_id": user_id},
             )
             raised += result.rowcount or 0
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _CONFIG_QUOTA_FLOOR_MARKER},
+        )
         if raised:
             logger.info("DB migration: raised config_quota to plan size for %s user(s)", raised)
 
