@@ -1093,13 +1093,13 @@ export default function NodesPage() {
                     size="sm"
                     variant={statusFilter === item.value ? 'secondary' : 'ghost'}
                     className={cn(
-                      'h-8 gap-1.5 px-2.5 text-xs',
+                      'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-[44px] max-md:min-w-[44px]',
                       statusFilter === item.value && 'shadow-sm',
                     )}
                     onClick={() => setStatusFilter(item.value)}
                   >
                     {item.label}
-                    <span className="tabular-nums text-muted-foreground">{item.count}</span>
+                    <span className="tabular-nums text-foreground">{item.count}</span>
                   </Button>
                 ))}
               </div>
@@ -1259,7 +1259,7 @@ export default function NodesPage() {
                               <TableRow
                                 className={cn(
                                   'border-l-2 border-l-transparent transition-colors',
-                                  isActive && 'border-l-primary bg-primary/[0.06]',
+                                  isActive && 'border-l-primary bg-primary/[0.04]',
                                   node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
                                 )}
                               >

@@ -77,7 +77,7 @@ BTN_ALL_CONFIGS = "📁 Все конфиги"
 BTN_BACK = "◀️ Назад"
 BTN_BACK_SETTINGS = "◀️ Telegram"
 BTN_REFRESH = "🔄 Обновить"
-BTN_NODES_HEALTH = "🩺 Проверить связь"
+BTN_NODES_HEALTH = "🩺 Проверить здоровье"
 BTN_NODES_ACTIVATE = "⭐ Сделать активным"
 BTN_NODES_BACK = "◀️ К списку узлов"
 

@@ -148,7 +148,7 @@ describe('NodesPage обновление списка', () => {
     const groupsBefore = api.getNodeSyncGroups.mock.calls.length
     const activeBefore = api.getActiveNode.mock.calls.length
 
-    fireEvent.click(screen.getByTitle('Проверить связь'))
+    fireEvent.click(screen.getByTitle('Здоровье'))
 
     await act(async () => {
       await Promise.resolve()

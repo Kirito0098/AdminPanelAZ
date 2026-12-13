@@ -74,7 +74,8 @@ export default function NodeActions({
       <Button
         variant={compact ? 'ghost' : 'outline'}
         size={btnSize}
-        title="Проверить связь"
+        title="Здоровье"
+        aria-label="Здоровье"
         disabled={healthLoading}
         onClick={onHealth}
       >

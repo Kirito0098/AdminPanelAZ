@@ -62,7 +62,7 @@ export default function NodeBulkActionsBar({
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7 text-xs max-md:min-h-[44px]"
           disabled={busy || allSelected}
           onClick={onSelectAll}
         >
@@ -72,7 +72,7 @@ export default function NodeBulkActionsBar({
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7 text-xs max-md:min-h-[44px]"
           disabled={busy || selectedNodeIds.length === 0}
           onClick={onClearSelection}
         >
@@ -84,7 +84,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || selectedNodeIds.length === 0}
             onClick={onBulkHealth}
           >
@@ -95,7 +95,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || selectedNodeIds.length === 0}
             onClick={onBulkRollingUpdate}
           >
@@ -110,7 +110,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || mtlsCandidates.length === 0}
             onClick={onBulkEnableMtls}
             title={
@@ -126,7 +126,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="destructive"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || remoteSelected.length === 0}
             onClick={onBulkDelete}
           >
@@ -141,7 +141,7 @@ export default function NodeBulkActionsBar({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs"
+                className="h-7 text-xs max-md:min-h-[44px]"
                 disabled={busy || selectedNodeIds.length === 0}
               >
                 <MoreHorizontal size={12} />

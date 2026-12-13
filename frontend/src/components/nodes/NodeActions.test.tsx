@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import NodeActions from './NodeActions'
+import type { Node } from '@/types'
+
+const localNode = {
+  id: 1,
+  name: 'local',
+  host: '127.0.0.1',
+  status: 'online',
+  node_kind: 'vpn',
+  is_local: true,
+  transport: 'http',
+  mtls_enabled: false,
+  metadata: {},
+} as unknown as Node
+
+const noop = () => {}
+
+function renderActions(compact = false) {
+  return render(
+    <NodeActions
+      node={localNode}
+      isActive={false}
+      isProxy={false}
+      healthLoading={false}
+      activateLoading={false}
+      onActivate={noop}
+      onHealth={noop}
+      onUpdate={noop}
+      onRestart={noop}
+      onRotateKey={noop}
+      onTransportChange={noop}
+      onEdit={noop}
+      onDelete={noop}
+      compact={compact}
+    />,
+  )
+}
+
+afterEach(cleanup)
+
+describe('NodeActions: имя действия проверки узла', () => {
+  it('называется «Здоровье» — как в документации, а не «Проверить связь»', () => {
+    renderActions()
+    const button = screen.getByRole('button', { name: 'Здоровье' })
+    expect(button.getAttribute('title')).toBe('Здоровье')
+    expect(screen.queryByTitle('Проверить связь')).toBeNull()
+  })
+
+  it('в компактном виде у иконки есть доступное имя', () => {
+    renderActions(true)
+    expect(screen.getByRole('button', { name: 'Здоровье' })).toBeTruthy()
+  })
+})
