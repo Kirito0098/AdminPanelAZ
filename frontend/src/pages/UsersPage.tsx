@@ -35,6 +35,7 @@ import {
 } from '@/api/users'
 import { useAuth } from '@/context/AuthContext'
 import AppDialog from '@/components/shared/AppDialog'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import ToolbarButton from '@/components/shared/ToolbarButton'
 import MetricCard from '@/components/noc/MetricCard'
@@ -119,6 +120,14 @@ type DeletableUser = {
   username: string
 }
 
+function isUserDeleteNodesOffline(payload: unknown): boolean {
+  return (
+    Boolean(payload) &&
+    typeof payload === 'object' &&
+    (payload as { code?: unknown }).code === 'user_delete_nodes_offline'
+  )
+}
+
 export default function UsersPage() {
   const { userId } = useParams<{ userId: string }>()
   const navigate = useNavigate()
@@ -187,6 +196,10 @@ export default function UsersPage() {
   const [unlockDialogUser, setUnlockDialogUser] = useState<User | null>(null)
   // Быстрая приостановка из карточки списка: причина и уведомление спрашиваем в диалоге.
   const [suspendTarget, setSuspendTarget] = useState<User | null>(null)
+  // Отказ удалить конфиги из-за offline-серверов: предлагаем передать их администратору.
+  const [transferOffer, setTransferOffer] = useState<{ user: DeletableUser; message: string } | null>(
+    null,
+  )
 
   const provisioningOn = isEnabled('user_provisioning')
 
@@ -401,11 +414,19 @@ export default function UsersPage() {
     return Number.isFinite(id) && id > 0 ? id : null
   }, [userId])
 
-  const handleDeleteUser = async (user: DeletableUser, opts?: { skipConfirm?: boolean }) => {
+  const handleDeleteUser = async (
+    user: DeletableUser,
+    opts?: { skipConfirm?: boolean; deleteConfigs?: boolean },
+  ) => {
     if (!opts?.skipConfirm && !window.confirm(`Удалить пользователя «${user.username}»?`)) return
+    const deleteConfigs = opts?.deleteConfigs ?? true
     try {
-      const result = await deleteProvisionedUser(user.id)
-      success(`Пользователь «${user.username}» удалён`)
+      const result = await deleteProvisionedUser(user.id, deleteConfigs)
+      success(
+        deleteConfigs
+          ? `Пользователь «${user.username}» удалён`
+          : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
+      )
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
       if (result.task_id) {
@@ -413,6 +434,10 @@ export default function UsersPage() {
         await reloadUsers()
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && isUserDeleteNodesOffline(err.payload)) {
+        setTransferOffer({ user, message: err.message })
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
     }
   }
@@ -1046,10 +1071,27 @@ export default function UsersPage() {
             userId={detailId}
             onBack={closeDetail}
             onSave={(id, data, message) => void handleSaveUser(id, data, message)}
-            onDelete={(user) => void handleDeleteUser(user, { skipConfirm: true })}
+            onDelete={(user, options) =>
+              void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
+            }
           />
         ) : null}
       </AppDialog>
+
+      <ConfirmDialog
+        open={transferOffer !== null}
+        onOpenChange={(open) => {
+          if (!open) setTransferOffer(null)
+        }}
+        title="Серверы недоступны"
+        description={transferOffer?.message}
+        confirmLabel="Передать конфиги мне"
+        onConfirm={() => {
+          const target = transferOffer?.user
+          setTransferOffer(null)
+          if (target) void handleDeleteUser(target, { skipConfirm: true, deleteConfigs: false })
+        }}
+      />
 
       {createOpen || approveReq !== null ? (
         <CreateUserDialog
@@ -1185,7 +1227,7 @@ function UserCardView({
   userId: number
   onBack: () => void
   onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
-  onDelete: (user: UserProvisionSummary) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
   const [loading, setLoading] = useState(true)

@@ -34,7 +34,7 @@ const UserHistorySection = lazy(() => import('./UserHistorySection'))
 interface UserCardProps {
   card: UserProvisioningCard
   onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
-  onDelete: (user: UserProvisionSummary) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
   onRefresh: () => void
 }
 

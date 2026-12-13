@@ -182,7 +182,9 @@ def test_deleted_user_links_are_revoked(factory, monkeypatch):
         _config(db, "alice", owner_id=OWNER)
         _link(db, "alice", "c_alice", creator_id=OWNER)
 
-        users_router.delete_user(OWNER, MagicMock(), db=db, current_user=db.get(User, ADMIN))
+        users_router.delete_user(
+            OWNER, MagicMock(), delete_configs=False, db=db, current_user=db.get(User, ADMIN)
+        )
 
         assert _active_tokens(db) == set()
 
@@ -195,7 +197,9 @@ def test_deleted_admin_links_survive(factory, monkeypatch):
         _link(db, "alice", "c_alice", creator_id=ADMIN2)
         _link(db, "dave", "c_dave", creator_id=ADMIN2)
 
-        users_router.delete_user(ADMIN2, MagicMock(), db=db, current_user=db.get(User, ADMIN))
+        users_router.delete_user(
+            ADMIN2, MagicMock(), delete_configs=False, db=db, current_user=db.get(User, ADMIN)
+        )
 
         assert _active_tokens(db) == {"c_alice", "c_dave"}
 

@@ -197,8 +197,11 @@ export async function createUserTelegramLinkCode(userId: number) {
 
 /* ------------------------- удаление пользователя ------------------------- */
 
-export async function deleteProvisionedUser(userId: number) {
-  return apiFetch<{ message: string; task_id?: string | null }>(`/users/${userId}`, { method: 'DELETE' })
+export async function deleteProvisionedUser(userId: number, deleteConfigs = true) {
+  const qs = deleteConfigs ? '' : '?delete_configs=false'
+  return apiFetch<{ message: string; task_id?: string | null }>(`/users/${userId}${qs}`, {
+    method: 'DELETE',
+  })
 }
 
 /* ------------------------- пресеты предоставления доступа ------------------------- */

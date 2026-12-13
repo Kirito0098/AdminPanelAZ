@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import UserAccountSection from './UserAccountSection'
 import type { UserProvisionSummary } from '@/types'
@@ -33,5 +33,41 @@ describe('UserAccountSection: заметка', () => {
 
     const note = screen.getByPlaceholderText(/Например: оплатил/) as HTMLTextAreaElement
     expect(note.maxLength).toBe(2000)
+  })
+})
+
+describe('UserAccountSection: удаление абонента без плана', () => {
+  const ownerless = { ...user, client_base_name: null } as unknown as UserProvisionSummary
+
+  it('по умолчанию удаляет конфиги с серверов', () => {
+    const onDelete = vi.fn()
+    render(<UserAccountSection user={ownerless} onSave={vi.fn()} onDelete={onDelete} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
+    expect(
+      screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' }).getAttribute('aria-checked'),
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
+
+    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: true })
+  })
+
+  it('с выключенной галочкой передаёт конфиги администратору', () => {
+    const onDelete = vi.fn()
+    render(<UserAccountSection user={ownerless} onSave={vi.fn()} onDelete={onDelete} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
+
+    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: false })
+  })
+
+  it('не прячет выбор конфигов для абонента с планом', () => {
+    render(<UserAccountSection user={user} onSave={vi.fn()} onDelete={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
+
+    expect(screen.queryByRole('checkbox', { name: 'Удалить конфиги с серверов' })).toBeNull()
   })
 })

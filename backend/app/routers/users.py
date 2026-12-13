@@ -19,6 +19,7 @@ from app.database import SessionLocal, get_db
 from app.models import (
     BackgroundTask,
     Node,
+    NodeStatus,
     TrafficSessionState,
     User,
     UserAccessRequest,
@@ -2310,10 +2311,72 @@ def put_user_config_access_endpoint(
     return MessageResponse(message="Доступ к клиентам обновлён")
 
 
-def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
+def _delete_config_targets(db: Session, user: User) -> list[tuple[VpnConfig, Node]]:
+    """Owned primary-конфиги абонента и их узлы; отказ до изменений, если узел не готов."""
+    configs = (
+        db.query(VpnConfig)
+        .filter(VpnConfig.owner_id == user.id, VpnConfig.ha_primary_config_id.is_(None))
+        .order_by(VpnConfig.id)
+        .all()
+    )
+    targets: list[tuple[VpnConfig, Node]] = []
+    offline: list[str] = []
+    seen: set[int] = set()
+    for config in configs:
+        node = db.get(Node, config.node_id)
+        if node is None:
+            if config.node_id not in seen:
+                seen.add(config.node_id)
+                offline.append(f"#{config.node_id}")
+            continue
+        require_ha_primary_for_client_ops(db, node=node)
+        # Локальный узел — это сам хост панели: сетевой доступности у него нет.
+        if not node.is_local and node.status != NodeStatus.online:
+            if node.id not in seen:
+                seen.add(node.id)
+                offline.append(node.name)
+            continue
+        targets.append((config, node))
+    if offline:
+        names = "», «".join(offline)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "user_delete_nodes_offline",
+                "message": (
+                    f"Не удалось удалить конфиги: серверы недоступны — «{names}». "
+                    "Удаление отменено, ничего не изменено. Повторите, когда серверы будут "
+                    "доступны, или передайте конфиги администратору."
+                ),
+                "nodes": offline,
+            },
+        )
+    return targets
+
+
+def _deprovision_configs_before_delete(
+    db: Session, user: User, current_user: User, request: Request
+) -> int:
+    """Удалить клиентов абонента без плана на их узлах (как config_delete).
+
+    Сначала проверяются все узлы: офлайн или replica → отказ до любых изменений.
+    Возвращает число удалённых конфигов.
+    """
+    targets = _delete_config_targets(db, user)
+    for config, node in targets:
+        require_ha_primary_for_client_ops(db, node=node)
+        deprovision_config(db, config=config, actor=current_user, notify=False, request=request)
+    return len(targets)
+
+
+def _delete_user_core(db, user, current_user, request, *, delete_configs: bool = True) -> tuple[str, bool, int]:
     """Удалить абонента (без плана) или запустить фоновую очистку (с планом).
 
-    Возвращает (username, pending). История пишется с target_user_id.
+    ``delete_configs`` действует только для абонента без плана: True — удалить
+    owned primary-конфиги на их узлах, False — передать их удаляющему админу.
+    Семантику фоновой очистки (абонент с планом) флаг не меняет.
+
+    Возвращает (username, pending, removed_configs). История пишется с target_user_id.
     """
     if current_user.id == user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя удалить себя")
@@ -2330,8 +2393,6 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
             )
     deleted_username = user.username
     target_id = user.id
-    delete_user_write_archive(db, user)
-    revoke_user_bound_unlock_codes(db, user.id)
     active_provision = (
         db.query(BackgroundTask)
         .filter(
@@ -2350,6 +2411,12 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
             },
         )
     has_plan = user_has_plan(user)
+    removed_configs = 0
+    # Сетевые вызовы до любых записей: отказ по offline/replica оставляет всё как было.
+    if not has_plan and delete_configs:
+        removed_configs = _deprovision_configs_before_delete(db, user, current_user, request)
+    delete_user_write_archive(db, user)
+    revoke_user_bound_unlock_codes(db, user.id)
     if user.role != UserRole.admin:
         revoke_creator_portal_links(db, user.id, keep_accessible=False)
         db.flush()
@@ -2375,7 +2442,7 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
             target_name=deleted_username,
             client_timezone=get_client_timezone_from_request(request),
         )
-        return deleted_username, False
+        return deleted_username, False, removed_configs
     user.provision_state = "pending_deletion"
     user.panel_login_enabled = False
     user.is_active = False
@@ -2400,7 +2467,7 @@ def _delete_user_core(db, user, current_user, request) -> tuple[str, bool]:
         target_name=deleted_username,
         client_timezone=get_client_timezone_from_request(request),
     )
-    return deleted_username, True
+    return deleted_username, True, 0
 
 
 def _suspend_notify_text(user: User) -> str:
@@ -2540,13 +2607,19 @@ def bulk_users(
 def delete_user(
     user_id: int,
     request: Request,
+    delete_configs: bool = Query(
+        default=True,
+        description="true — удалить VPN-конфиги абонента на их серверах (по умолчанию), false — передать их администратору",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
-    _name, pending = _delete_user_core(db, user, current_user, request)
+    _name, pending, removed_configs = _delete_user_core(
+        db, user, current_user, request, delete_configs=delete_configs
+    )
     if pending:
         task = background_task_service.find_active_task(
             USER_DELETE_CLEANUP_TASK_TYPE, subject_key=f"user:{user_id}"
@@ -2555,4 +2628,10 @@ def delete_user(
             status_code=status.HTTP_202_ACCEPTED,
             content={"message": "Удаление запущено", "task_id": task.id if task else None},
         )
-    return DeleteUserResponse(message="Пользователь удалён")
+    if not delete_configs:
+        message = "Пользователь удалён, конфиги переданы вам"
+    elif removed_configs:
+        message = "Пользователь и его конфиги на серверах удалены"
+    else:
+        message = "Пользователь удалён"
+    return DeleteUserResponse(message=message)
