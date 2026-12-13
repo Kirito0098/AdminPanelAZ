@@ -1,6 +1,6 @@
 import { Download, Eye, Route, Shield } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { getAwg2Health, getAwg2Status } from '@/api/client'
 import Awg2Hero from '@/components/awg2/Awg2Hero'
 import Awg2OverviewCards from '@/components/awg2/Awg2OverviewCards'
@@ -13,6 +13,7 @@ import { formatAwg2NodeLabel, type Awg2Tab } from '@/components/awg2/utils'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -20,6 +21,8 @@ import type { Awg2HealthResponse, Awg2StatusResponse } from '@/types'
 
 export default function Awg2Page() {
   const { activeNode, loading: nodeLoading } = useNode()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
   const requests = useLatestRequest(activeNodeId)
@@ -30,6 +33,7 @@ export default function Awg2Page() {
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (!isAdmin) return
     const isCurrent = requests.begin()
     setLoading(true)
     setLoadError(null)
@@ -53,12 +57,12 @@ export default function Awg2Page() {
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [requests])
+  }, [isAdmin, requests])
 
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !isAdmin) return
     void load()
-  }, [load, nodeLoading, activeNodeId])
+  }, [load, nodeLoading, activeNodeId, isAdmin])
 
   const stateNodeIdRef = useRef(activeNodeId)
   // Смена активного узла: состояние прежнего узла к новому не относится до прихода ответа.
@@ -70,6 +74,8 @@ export default function Awg2Page() {
     setLoadError(null)
     setLoading(true)
   }, [activeNodeId])
+
+  if (!isAdmin) return <Navigate to="/" replace />
 
   const nodeLabel = formatAwg2NodeLabel(health, activeNode)
   const ready = Boolean(health?.installed)

@@ -128,3 +128,38 @@ describe('ProviderEditorDialog смена файла во время загру�
     })
   })
 })
+
+describe('ProviderEditorDialog пустой текст провайдера', () => {
+  it('очистка файла уходит только после подтверждения', async () => {
+    api.getRoutingProviderContent.mockResolvedValue(content('custom-ips.txt', '10.0.0.0/8'))
+
+    renderDialog({ filename: 'custom-ips.txt', open: true, onOpenChange: vi.fn() })
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: '   ' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }))
+
+    expect(api.saveRoutingProviderContent).not.toHaveBeenCalled()
+    expect(screen.getByText(/Очистить файл провайдера/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить пустым' }))
+
+    await waitFor(() =>
+      expect(api.saveRoutingProviderContent).toHaveBeenCalledWith('custom-ips.txt', '   '),
+    )
+  })
+
+  it('непустой текст сохраняется без подтверждения', async () => {
+    api.getRoutingProviderContent.mockResolvedValue(content('custom-ips.txt', '10.0.0.0/8'))
+
+    renderDialog({ filename: 'custom-ips.txt', open: true, onOpenChange: vi.fn() })
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: '192.168.0.0/16' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }))
+
+    await waitFor(() =>
+      expect(api.saveRoutingProviderContent).toHaveBeenCalledWith('custom-ips.txt', '192.168.0.0/16'),
+    )
+  })
+})

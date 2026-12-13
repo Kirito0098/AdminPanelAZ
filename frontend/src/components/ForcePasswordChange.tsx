@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
+import { PASSWORD_POLICY_HINT, newPasswordError } from '@/lib/passwordPolicy'
 
 export default function ForcePasswordChange() {
   const { refreshUser, logout } = useAuth()
@@ -22,12 +23,13 @@ export default function ForcePasswordChange() {
       notifyError('Укажите текущий пароль')
       return
     }
-    if (!newPwd || newPwd.length < 8) {
-      notifyError('Новый пароль: минимум 8 символов')
+    if (!newPwd) {
+      notifyError('Введите пароль')
       return
     }
-    if (newPwd !== confirmPwd) {
-      notifyError('Пароли не совпадают')
+    const passwordError = newPasswordError(newPwd, confirmPwd)
+    if (passwordError) {
+      notifyError(passwordError)
       return
     }
     setSaving(true)
@@ -71,7 +73,7 @@ export default function ForcePasswordChange() {
                 value={newPwd}
                 onChange={(e) => setNewPwd(e.target.value)}
               />
-              <p className="text-xs text-muted-foreground">Минимум 8 символов, буквы и цифры</p>
+              <p className="text-xs text-muted-foreground">{PASSWORD_POLICY_HINT}</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="forceConfirm">Подтверждение</Label>

@@ -25,7 +25,7 @@ interface UsersListMetrics {
  * Загрузка, поиск, фильтр, сортировка, пагинация и выбор абонентов списка.
  * Клиентская обработка: список уже загружен целиком (десятки/сотни строк).
  */
-export function useUsersList() {
+export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
   const { error: notifyError } = useNotifications()
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
@@ -51,6 +51,10 @@ export function useUsersList() {
   }, [notifyError])
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
     let cancelled = false
     const load = async () => {
       setLoading(true)
@@ -69,7 +73,7 @@ export function useUsersList() {
     return () => {
       cancelled = true
     }
-  }, [notifyError])
+  }, [enabled, notifyError])
 
   // Смена фильтра сбрасывает выбор и страницу — иначе в область попадут скрытые пользователи.
   useEffect(() => {

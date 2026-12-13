@@ -9,6 +9,7 @@ import {
   setWarperAutoResolve,
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,6 +36,7 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
 
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [routes, setRoutes] = useState<string[] | null>(null)
   const [cleanDomain, setCleanDomain] = useState('')
   const [busy, setBusy] = useState(false)
@@ -47,10 +49,18 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
       apply: (data) => {
         setEnabled(data.enabled)
         setUnsupported(null)
+        setLoadError(null)
       },
       fail: (err) => {
+        const message = err instanceof Error ? err.message : 'Авто-резолв недоступен'
         setEnabled(null)
-        setUnsupported(err instanceof Error ? err.message : 'Авто-резолв недоступен')
+        if (message.includes('недоступен в warper_api') || message.includes('Обновите AZ-WARP')) {
+          setUnsupported(message)
+          setLoadError(null)
+        } else {
+          setUnsupported(null)
+          setLoadError(message)
+        }
       },
     })
   }, [health?.installed, statusRequests])
@@ -128,6 +138,16 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
           </p>
         ) : (
           <div className="space-y-4">
+            {loadError && (
+              <div className="space-y-2">
+                <SettingsAlert variant="danger" title="Не удалось загрузить настройки авто-резолва">
+                  {loadError}
+                </SettingsAlert>
+                <Button size="sm" variant="outline" onClick={() => void load()}>
+                  Повторить
+                </Button>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <div>
                 <div className="text-sm font-medium">Авто-резолв</div>

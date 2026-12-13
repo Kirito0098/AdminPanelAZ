@@ -1,5 +1,6 @@
 import { Bell, Bot, Route, Send, Smartphone } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { Navigate } from 'react-router-dom'
 import TelegramAlerts from '@/components/telegram/TelegramAlerts'
 import TelegramDisableSection from '@/components/telegram/TelegramDisableSection'
 import TelegramHero from '@/components/telegram/TelegramHero'
@@ -8,6 +9,7 @@ import TelegramSettingsPanel from '@/components/telegram/TelegramSettingsPanel'
 import { TELEGRAM_TAB_META } from '@/components/telegram/telegramLabels'
 import { useTelegramSettings, type TelegramSection } from '@/components/telegram/useTelegramSettings'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAuth } from '@/context/AuthContext'
 import { usePageTab } from '@/hooks/usePageTab'
 
 const TELEGRAM_TABS: Array<{ id: TelegramSection; icon: LucideIcon }> = [
@@ -24,6 +26,9 @@ export default function TelegramPage() {
   // Неизвестное значение (в том числе старый алиас `?tab=auth`) даёт `bot`.
   const [tab, navigateTab] = usePageTab<TelegramSection>({ tabs: TAB_IDS, fallback: 'bot' })
   const tg = useTelegramSettings()
+  const { user } = useAuth()
+
+  if (user?.role !== 'admin') return <Navigate to="/" replace />
 
   const activeTabMeta = TELEGRAM_TAB_META[tab]
 

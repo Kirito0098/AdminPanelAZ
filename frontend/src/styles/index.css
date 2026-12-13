@@ -289,6 +289,13 @@
   height: 300px;
 }
 
+.monitoring-row-wg {
+  background-color: rgb(209 67 67 / 0.05);
+}
+.monitoring-row-awg2 {
+  background-color: rgb(79 127 191 / 0.05);
+}
+
 .monitoring-slice-dot-0 {
   background-color: hsl(187, 72%, 45%);
 }

@@ -26,6 +26,14 @@ import { Input } from '@/components/ui/input'
 import Spinner from '@/components/ui/Spinner'
 import { closedAccessCopy } from '@/lib/closedAccess'
 import { parseTimestamp } from '@/lib/datetime'
+import {
+  OPENVPN_TRANSPORT_LABEL,
+  OPENVPN_TRANSPORT_ORDER,
+  defaultTransport,
+  groupOpenVpnFiles,
+  type OpenVpnFamilyGroup,
+  type OpenVpnTransport,
+} from '@/lib/portalOpenVpnGroups'
 import { normalizePortalNodes, pickPortalSelection, portalClientKey, portalProfileLabel } from '@/lib/portalNodes'
 import {
   PORTAL_OS_OPTIONS as OS_OPTIONS,
@@ -218,62 +226,6 @@ function FileActions({
       </Button>
     </div>
   )
-}
-
-type OpenVpnTransport = 'both' | 'udp' | 'tcp'
-
-const OPENVPN_TRANSPORT_ORDER: OpenVpnTransport[] = ['both', 'udp', 'tcp']
-const OPENVPN_TRANSPORT_LABEL: Record<OpenVpnTransport, string> = {
-  both: 'UDP+TCP',
-  udp: 'UDP',
-  tcp: 'TCP',
-}
-
-function openvpnTransportOf(file: PortalFileMeta): OpenVpnTransport {
-  const name = file.filename.toLowerCase()
-  if (/-udp\.ovpn$/i.test(name) || name.includes('-udp.')) return 'udp'
-  if (/-tcp\.ovpn$/i.test(name) || name.includes('-tcp.')) return 'tcp'
-  return 'both'
-}
-
-/** AZ-test1-udp.ovpn / VPN-test1.ovpn → family key AZ-test1 / VPN-test1 */
-function openvpnFamilyKey(file: PortalFileMeta): string {
-  return file.filename.replace(/-(udp|tcp)\.ovpn$/i, '').replace(/\.ovpn$/i, '')
-}
-
-function openvpnFamilyTitle(key: string): string {
-  return key
-}
-
-type OpenVpnFamilyGroup = {
-  key: string
-  title: string
-  byTransport: Partial<Record<OpenVpnTransport, PortalFileMeta>>
-}
-
-function groupOpenVpnFiles(files: PortalFileMeta[]): OpenVpnFamilyGroup[] {
-  const map = new Map<string, OpenVpnFamilyGroup>()
-  for (const file of files) {
-    const key = openvpnFamilyKey(file)
-    const transport = openvpnTransportOf(file)
-    let group = map.get(key)
-    if (!group) {
-      group = { key, title: openvpnFamilyTitle(key), byTransport: {} }
-      map.set(key, group)
-    }
-    group.byTransport[transport] = file
-  }
-  return [...map.values()].sort((a, b) => {
-    const rank = (k: string) => (k.startsWith('AZ-') ? 0 : k.startsWith('VPN-') ? 1 : 2)
-    return rank(a.key) - rank(b.key) || a.key.localeCompare(b.key)
-  })
-}
-
-function defaultTransport(group: OpenVpnFamilyGroup): OpenVpnTransport {
-  for (const t of OPENVPN_TRANSPORT_ORDER) {
-    if (group.byTransport[t]) return t
-  }
-  return 'both'
 }
 
 function OpenVpnFamilyCard({

@@ -437,6 +437,8 @@ export default function ProvidersTab({
             status={statusFilter}
             onStatusChange={setStatusFilter}
             statusOptions={STATUS_OPTIONS}
+            extraFiltersActive={quickFilter !== 'all'}
+            onResetExtra={() => setQuickFilter('all')}
             resultCount={filtered.length}
             totalCount={providers.length}
           />

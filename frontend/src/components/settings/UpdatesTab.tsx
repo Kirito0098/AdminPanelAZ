@@ -197,10 +197,12 @@ export default function UpdatesTab() {
           const resp = await applySystemUpdate(artifactMissing)
           trackBackgroundTask(resp.task_id, {
             onComplete: () => {
+              setUpdating(false)
               success(resp.message || 'Обновление применено')
               void load()
             },
             onError: (task, message) => {
+              setUpdating(false)
               const resolved = resolveUpdateTaskErrorMessage(message, task)
               if (isLikelyBuildBusyPollError(message, task)) {
                 notifyWarning(resolved)
@@ -210,9 +212,8 @@ export default function UpdatesTab() {
             },
           })
         } catch (err) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка обновления')
-        } finally {
           setUpdating(false)
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка обновления')
         }
       },
     })

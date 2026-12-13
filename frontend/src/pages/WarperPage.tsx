@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
 import { Activity, Globe, Library, Network, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
 import CatalogTab from '@/components/warper/CatalogTab'
@@ -11,6 +12,8 @@ import WarperAlerts from '@/components/warper/WarperAlerts'
 import WarperHero from '@/components/warper/WarperHero'
 import WarperInstallPrompt from '@/components/warper/WarperInstallPrompt'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
+import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
@@ -19,6 +22,8 @@ import { formatNodeLabel, type WarperTab } from '@/components/warper/utils'
 
 export default function WarperPage() {
   const { activeNode, loading: nodeLoading } = useNode()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [tab, setTab] = useState<WarperTab>('domains')
   const [health, setHealth] = useState<WarperHealthResponse | null>(null)
   const [status, setStatus] = useState<WarperStatusResponse | null>(null)
@@ -33,6 +38,7 @@ export default function WarperPage() {
   const requests = useLatestRequest(activeNodeId)
 
   const load = useCallback(async () => {
+    if (!isAdmin) return
     setLoading(true)
     setLoadError(null)
     await runLatest(
@@ -68,12 +74,14 @@ export default function WarperPage() {
         settle: () => setLoading(false),
       },
     )
-  }, [activeNodeId, requests])
+  }, [activeNodeId, isAdmin, requests])
 
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !isAdmin) return
     void load()
-  }, [load, nodeLoading])
+  }, [load, nodeLoading, isAdmin])
+
+  if (!isAdmin) return <Navigate to="/" replace />
 
   const nodeLabel = formatNodeLabel(health, activeNode)
   const warperReady = Boolean(health?.installed)
@@ -159,7 +167,13 @@ export default function WarperPage() {
         </TabsContent>
       </Tabs>
       ) : !loading ? (
-        <WarperInstallPrompt health={health} activeNode={activeNode} />
+        health ? (
+          <WarperInstallPrompt health={health} activeNode={activeNode} />
+        ) : (
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+            Повторить
+          </Button>
+        )
       ) : null}
     </div>
   )

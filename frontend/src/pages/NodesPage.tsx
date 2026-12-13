@@ -155,6 +155,7 @@ export default function NodesPage() {
   const provisioningOn = isEnabled('user_provisioning')
   const { success, warning, error: notifyError } = useNotifications()
   const [loading, setLoading] = useState(true)
+  const [nodesError, setNodesError] = useState<string | null>(null)
   const [showDialog, setShowDialog] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [name, setName] = useState('')
@@ -222,7 +223,10 @@ export default function NodesPage() {
   const reloadNodes = useCallback(async () => {
     setRefreshing(true)
     try {
-      await Promise.all([refreshNodes().catch(() => {}), refreshSyncGroups()])
+      await Promise.all([refreshNodes(), refreshSyncGroups()])
+      setNodesError(null)
+    } catch (err) {
+      setNodesError(err instanceof ApiError ? err.message : 'Не удалось загрузить список узлов')
     } finally {
       setRefreshing(false)
     }
@@ -1105,20 +1109,34 @@ export default function NodesPage() {
         <CardContent className="pt-4">
           {loading ? (
             <Spinner label="Загрузка узлов..." className="py-12" />
-          ) : nodes.length === 0 ? (
-            <EmptyState
-              icon={Server}
-              title="Нет узлов"
-              description="Добавьте первый VPN-сервер с установленным node agent для управления через панель"
-              action={
-                <Button onClick={openCreate}>
-                  <Plus size={16} />
-                  Добавить первый узел
-                </Button>
-              }
-              className="py-8"
-            />
-          ) : filteredNodes.length === 0 ? (
+          ) : (
+            <>
+              {nodesError && (
+                <div className="mb-3 space-y-3">
+                  <SettingsAlert variant="danger" title="Не удалось загрузить список узлов">
+                    {nodesError}
+                  </SettingsAlert>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void reloadNodes()}>
+                    Повторить
+                  </Button>
+                </div>
+              )}
+              {nodes.length === 0 ? (
+                nodesError ? null : (
+                  <EmptyState
+                    icon={Server}
+                    title="Нет узлов"
+                    description="Добавьте первый VPN-сервер с установленным node agent для управления через панель"
+                    action={
+                      <Button onClick={openCreate}>
+                        <Plus size={16} />
+                        Добавить первый узел
+                      </Button>
+                    }
+                    className="py-8"
+                  />
+                )
+              ) : filteredNodes.length === 0 ? (
             <EmptyState
               icon={WifiOff}
               title="Нет узлов с таким статусом"
@@ -1379,6 +1397,8 @@ export default function NodesPage() {
                 mobileClassName="space-y-4"
                 desktopClassName="overflow-x-auto"
               />
+            </>
+              )}
             </>
           )}
         </CardContent>

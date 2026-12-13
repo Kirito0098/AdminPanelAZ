@@ -69,7 +69,6 @@ import { protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
 import { formatDate } from '@/lib/datetime'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
-import { useNode } from '@/context/NodeContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import type {
@@ -220,7 +219,6 @@ export default function ClientActionsDialog({
   onNotifySuccess,
   onNotifyError,
 }: ClientActionsDialogProps) {
-  const { activeNode } = useNode()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
   const unlockCodesEnabled = isEnabled('unlock_codes')
@@ -255,7 +253,8 @@ export default function ClientActionsDialog({
   }, [config?.id])
 
   const isAdmin = userRole === 'admin'
-  const policyNodeName = policy?.node_name ?? activeNode?.name
+  const policyNodeName = policy?.node_name ?? null
+  const policyMissing = !policy
 
   useEffect(() => {
     if (!open) return
@@ -470,8 +469,13 @@ export default function ClientActionsDialog({
   const handlePortalCopy = async () => {
     setBusyAction('portal-copy')
     try {
-      setPortalUrl(await copyConfigPortalLink(config.client_name))
-      onNotifySuccess('Ссылка портала скопирована')
+      const result = await copyConfigPortalLink(config.client_name)
+      setPortalUrl(result.url)
+      onNotifySuccess(
+        result.copied
+          ? 'Ссылка портала скопирована'
+          : 'Ссылка портала создана — скопируйте её вручную',
+      )
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка ссылки портала')
     } finally {
@@ -482,8 +486,13 @@ export default function ClientActionsDialog({
   const handlePortalRotate = async () => {
     setBusyAction('portal-rotate')
     try {
-      setPortalUrl(await rotateConfigPortalLink(config.client_name))
-      onNotifySuccess('Ссылка портала перевыпущена и скопирована')
+      const result = await rotateConfigPortalLink(config.client_name)
+      setPortalUrl(result.url)
+      onNotifySuccess(
+        result.copied
+          ? 'Ссылка портала перевыпущена и скопирована'
+          : 'Ссылка портала перевыпущена — скопируйте её вручную',
+      )
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка перевыпуска')
     } finally {
@@ -1029,11 +1038,15 @@ export default function ClientActionsDialog({
                   AZ
                 </Badge>
               )}
-              {policyNodeName && (
+              {policyNodeName ? (
                 <Badge variant="outline" className="text-[10px]">
                   Политика: {policyNodeName}
                 </Badge>
-              )}
+              ) : policyMissing ? (
+                <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-600 dark:text-amber-400">
+                  Политика не загружена
+                </Badge>
+              ) : null}
             </div>
           </DialogHeader>
 

@@ -4,7 +4,6 @@ import { LogIn, Send, Shield } from 'lucide-react'
 import {
   ApiError,
   getCaptchaRequired,
-  getFeatureModules,
   getPasskeyLoginOptions,
   getTelegramLoginConfig,
   login2FA,
@@ -24,16 +23,7 @@ import { clearWebSessionId, storeWebSessionId } from '@/lib/webSession'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 
-import { apiBase as API_BASE } from '@/lib/panelBase'
-
-function resolveApiBase(): string {
-  const base = API_BASE
-  if (base.startsWith('http://') || base.startsWith('https://')) {
-    return base.replace(/\/$/, '')
-  }
-  const path = base.startsWith('/') ? base : `/${base}`
-  return `${window.location.origin}${path}`.replace(/\/$/, '')
-}
+import { publicApiUrl } from '@/lib/panelBase'
 
 export default function LoginPage() {
   const { user, login, loading, setToken, unavailable, retry, sessionEnded } = useAuth()
@@ -57,10 +47,9 @@ export default function LoginPage() {
   const [totpCode, setTotpCode] = useState('')
   const telegramLoginRef = useRef<HTMLDivElement>(null)
   const telegramAuthCallback = useMemo(
-    () => (typeof window !== 'undefined' ? `${resolveApiBase()}/auth/telegram` : ''),
+    () => (typeof window !== 'undefined' ? publicApiUrl('/auth/telegram') : ''),
     [],
   )
-  const [redirectTo, setRedirectTo] = useState<string | null>(null)
 
   useEffect(() => {
     const { token, webSessionId, tgError } = readLoginRedirectParams(window.location.hash, searchParams)
@@ -82,16 +71,24 @@ export default function LoginPage() {
   }, [searchParams, setToken, notifyError])
 
   const refreshCaptcha = async () => {
-    const resp = await fetch(`${API_BASE}/auth/captcha`)
-    const id = resp.headers.get('X-Captcha-Id') || ''
-    const blob = await resp.blob()
-    setCaptchaId(id)
-    setCaptchaImageUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev)
-      return URL.createObjectURL(blob)
-    })
-    setCaptchaText('')
-    setCaptchaRequired(true)
+    try {
+      const resp = await fetch(publicApiUrl('/auth/captcha'))
+      const id = resp.headers.get('X-Captcha-Id') || ''
+      const contentType = resp.headers.get('content-type') || ''
+      if (!resp.ok || !contentType.startsWith('image/') || !id) {
+        throw new ApiError('Не удалось получить капчу', resp.status)
+      }
+      const blob = await resp.blob()
+      setCaptchaId(id)
+      setCaptchaImageUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return URL.createObjectURL(blob)
+      })
+      setCaptchaText('')
+      setCaptchaRequired(true)
+    } catch {
+      notifyError('Не удалось получить капчу — проверьте связь с панелью и нажмите «↻»')
+    }
   }
 
   useEffect(() => {
@@ -180,7 +177,7 @@ export default function LoginPage() {
     )
   }
 
-  if (user) return <Navigate to={redirectTo ?? '/'} replace />
+  if (user) return <Navigate to="/" replace />
   if (unavailable) return <ServerUnavailableScreen message={unavailable} onRetry={() => void retry()} />
 
   const handleSubmit = async (e: FormEvent) => {
@@ -192,11 +189,17 @@ export default function LoginPage() {
         if (setToken) await setToken(res.access_token)
         return
       }
-      let res
+      if (captchaRequired && !captchaId) {
+        notifyError('Капча не загружена — нажмите «↻», чтобы получить новую')
+        return
+      }
+      let res: Awaited<ReturnType<typeof login>>
+      let sessionApplied = false
       if (captchaRequired && captchaId) {
         res = await loginWithCaptcha(username, password, captchaId, captchaText)
       } else {
         res = await login(username, password)
+        sessionApplied = true
       }
       if ('requires_2fa' in res && res.requires_2fa) {
         setNeeds2FA(true)
@@ -204,17 +207,8 @@ export default function LoginPage() {
         setPasskeyAvailable(Boolean(res.passkey_available))
         return
       }
-      if ('access_token' in res && res.access_token && setToken) {
+      if (!sessionApplied && 'access_token' in res && res.access_token && setToken) {
         await setToken(res.access_token)
-        // Пост-логиновый редирект: если «Клиенты» выключен, а «Пользователи» включён — на /users.
-        try {
-          const modules = await getFeatureModules()
-          const clientsPage = Boolean(modules.features?.clients_page ?? true)
-          const userProvisioning = Boolean(modules.features?.user_provisioning ?? false)
-          setRedirectTo(!clientsPage && userProvisioning ? '/users' : '/')
-        } catch {
-          setRedirectTo('/')
-        }
       }
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Ошибка входа'
@@ -334,7 +328,7 @@ export default function LoginPage() {
                     variant="outline"
                     size="sm"
                     className="w-full shrink-0 sm:w-auto"
-                    onClick={refreshCaptcha}
+                    onClick={() => void refreshCaptcha()}
                   >
                     ↻
                   </Button>

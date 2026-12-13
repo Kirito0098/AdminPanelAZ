@@ -647,8 +647,8 @@ export default function MonitoringConnectionsList({
                   key={row.key}
                   className={cn(
                     'align-top',
-                    row.online && row.protocol === 'wireguard' && 'bg-[#D14343]/5',
-                    row.online && row.protocol === 'amneziawg2' && 'bg-[#4F7FBF]/5',
+                    row.online && row.protocol === 'wireguard' && 'monitoring-row-wg',
+                    row.online && row.protocol === 'amneziawg2' && 'monitoring-row-awg2',
                   )}
                 >
                   <TableCell>

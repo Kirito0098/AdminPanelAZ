@@ -12,12 +12,13 @@ import {
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import type { CidrDeployPreview, CidrPipelineTask } from '@/types'
+import type { CidrPipelineActionResponse } from '@/api/routing'
 import type { IngestKind, PipelinePendingAction, PipelineStage } from '@/components/routing/utils'
 import { errorMessage } from './errors'
 import type { AttachPipelineTask, LoadRouting } from './types'
 
 export type WithPipelineAction = (
-  fn: () => Promise<{ task_id: string; message: string }>,
+  fn: () => Promise<CidrPipelineActionResponse>,
   okMsg: string,
   stage: PipelineStage,
   ingestKind?: IngestKind,
@@ -82,14 +83,20 @@ export function useCidrPipelineActions({
       setActionLoading(true)
       try {
         const resp = await fn()
-        attachPipelineTask(resp.task_id, stage, okMsg, { force: true, ingestKind })
+        if (resp.already_running) {
+          notifyWarning(resp.message)
+        }
+        attachPipelineTask(resp.task_id, stage, resp.already_running ? 'Операция, которая уже выполнялась, завершена' : okMsg, {
+          force: true,
+          ingestKind,
+        })
       } catch (err) {
         notifyError(errorMessage(err, 'Ошибка операции'))
       } finally {
         setActionLoading(false)
       }
     },
-    [guardMutation, attachPipelineTask, notifyError],
+    [guardMutation, attachPipelineTask, notifyError, notifyWarning],
   )
 
   const runRefreshCidrDb = useCallback(
@@ -98,11 +105,13 @@ export function useCidrPipelineActions({
       if (payload === undefined) return
       const count = files?.length ?? selectedProviderFiles?.length ?? 0
       const okMsg =
-        count === 1
-          ? 'CIDR провайдера обновлён из интернета'
-          : count > 0 && count < providersCount
-            ? `CIDR БД обновлена (${count} провайдеров)`
-            : 'CIDR БД обновлена из интернета'
+        opts?.retryFailedMode === 'last'
+          ? 'Ошибочные провайдеры обновлены'
+          : count === 1
+            ? 'CIDR провайдера обновлён из интернета'
+            : count > 0 && count < providersCount
+              ? `CIDR БД обновлена (${count} провайдеров)`
+              : 'CIDR БД обновлена из интернета'
       await withPipelineAction(
         () =>
           refreshCidrDb({

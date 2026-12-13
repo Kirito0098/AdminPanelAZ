@@ -196,6 +196,13 @@ export default function ProxyNodePanel({
             <p className="text-xs text-muted-foreground">{status.detail}</p>
           )}
 
+          {status?.persisted === false && (
+            <SettingsAlert variant="warning" title="DESTINATION не сохранён после перезагрузки">
+              {status.warn ??
+                'Правила применены, но netfilter-persistent save не подтвердил сохранение: после перезагрузки прокси-сервера DESTINATION может вернуться к прежнему. Сохраните правила вручную.'}
+            </SettingsAlert>
+          )}
+
           <div className="grid gap-2">
             <Label htmlFor={`proxy-dest-${node.id}`}>DESTINATION IP</Label>
             <div className="flex flex-wrap gap-2">

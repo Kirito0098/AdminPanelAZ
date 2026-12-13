@@ -54,10 +54,9 @@ export function useConfirmAction({
 
   const executeConfirm = useCallback(async () => {
     const action = confirmAction
-    setConfirmAction(null)
     if (!action) return
-
-    switch (action) {
+    try {
+      switch (action) {
       case 'apply-doall':
         await withBackgroundTask(applyRouting, 'doall + client.sh 7 выполнены')
         break
@@ -128,6 +127,9 @@ export function useConfirmAction({
         setRollbackStamp(null)
         break
       }
+      }
+    } finally {
+      setConfirmAction(null)
     }
   }, [
     confirmAction,

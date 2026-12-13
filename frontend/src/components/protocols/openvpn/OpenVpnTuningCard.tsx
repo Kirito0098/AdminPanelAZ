@@ -149,6 +149,25 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
     [load, notifyError, requests, success, syncFromState],
   )
 
+  const askRestore = () => {
+    if (!state) return
+    const desiredDuplicate = state.duplicate_cn_desired ?? duplicate
+    const desiredLogs = state.logs_desired ?? logs
+    confirm({
+      title: 'Вернуть выбор панели на узел?',
+      description:
+        'setup.sh или обновление AntiZapret вернули стоковые conf. Панель перепишет их по своему выбору и перезапустит службы OpenVPN — подключённые клиенты переподключатся.',
+      confirmLabel: 'Переписать и перезапустить',
+      destructive: true,
+      onConfirm: () =>
+        runAction(
+          'restore',
+          () => applyOpenVpnTuning(desiredDuplicate, desiredLogs),
+          'Выбор панели возвращён на узел',
+        ),
+    })
+  }
+
   const mtuChanges = (() => {
     if (!state) return {} as { openvpn?: number; wireguard?: number }
     const changes: { openvpn?: number; wireguard?: number } = {}
@@ -309,6 +328,17 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
               <Button type="button" size="sm" disabled={controlsDisabled || !dirty || saving} onClick={askApply}>
                 Применить
               </Button>
+              {state.restore_needed && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || saving || busyAction !== null}
+                  onClick={askRestore}
+                >
+                  Вернуть выбор панели
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"

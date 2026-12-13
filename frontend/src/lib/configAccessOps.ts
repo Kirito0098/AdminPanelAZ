@@ -11,6 +11,7 @@ import {
   wgUnblock,
 } from '@/api/vpnAccess'
 import type { VpnConfig, VpnType } from '@/types'
+import { copyText } from '@/lib/clipboard'
 
 type ConfigAccessTarget = Pick<VpnConfig, 'client_name' | 'vpn_type'>
 
@@ -50,18 +51,21 @@ export async function unblockConfig(config: ConfigAccessTarget): Promise<void> {
   await BLOCK_OPS[config.vpn_type].unblock(config.client_name)
 }
 
+export interface PortalLinkCopyResult {
+  url: string
+  copied: boolean
+}
+
 /** Создаёт ссылку портала и сразу кладёт её в буфер — общий шаг карточки и диалога. */
-export async function copyConfigPortalLink(clientName: string): Promise<string> {
+export async function copyConfigPortalLink(clientName: string): Promise<PortalLinkCopyResult> {
   const link = await createPortalLink(clientName)
-  await navigator.clipboard.writeText(link.url)
-  return link.url
+  return { url: link.url, copied: await copyText(link.url) }
 }
 
 /** Перевыпускает ссылку портала и сразу кладёт её в буфер. */
-export async function rotateConfigPortalLink(clientName: string): Promise<string> {
+export async function rotateConfigPortalLink(clientName: string): Promise<PortalLinkCopyResult> {
   const link = await rotatePortalLink(clientName)
-  await navigator.clipboard.writeText(link.url)
-  return link.url
+  return { url: link.url, copied: await copyText(link.url) }
 }
 
 export async function revokeConfigPortalLink(clientName: string): Promise<void> {

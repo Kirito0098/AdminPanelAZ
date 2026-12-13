@@ -35,7 +35,6 @@ export default function SecretsRotationWizard() {
   const [selected, setSelected] = useState<SecretRotationItem | null>(null)
   const [customValue, setCustomValue] = useState('')
   const [preview, setPreview] = useState<SecretRotationPreview | null>(null)
-  const [confirmText, setConfirmText] = useState('')
   const [busy, setBusy] = useState(false)
   const [applyResult, setApplyResult] = useState<string[]>([])
 
@@ -57,7 +56,6 @@ export default function SecretsRotationWizard() {
     setSelected(null)
     setCustomValue('')
     setPreview(null)
-    setConfirmText('')
     setApplyResult([])
   }
 
@@ -71,7 +69,6 @@ export default function SecretsRotationWizard() {
     setSelected(item)
     setCustomValue('')
     setPreview(null)
-    setConfirmText('')
     setStep('configure')
   }
 
@@ -100,7 +97,7 @@ export default function SecretsRotationWizard() {
         secret_id: preview.secret_id,
         new_value: preview.new_value,
         preview_token: preview.preview_token,
-        confirm: confirmText,
+        confirm: preview.confirm_phrase,
       })
       setApplyResult(result.next_steps)
       success(result.message)
@@ -221,6 +218,7 @@ export default function SecretsRotationWizard() {
         cancelLabel="Отмена"
         destructive={step === 'confirm'}
         loading={busy}
+        confirmPhrase={step === 'confirm' ? preview?.confirm_phrase : undefined}
         onConfirm={async () => {
           if (step === 'select') {
             if (!selected) {
@@ -231,6 +229,10 @@ export default function SecretsRotationWizard() {
             return
           }
           if (step === 'configure') {
+            if (!selected?.auto_generate && !customValue.trim()) {
+              notifyError('Вставьте токен из @BotFather')
+              return
+            }
             await handlePreview()
             return
           }
@@ -371,18 +373,6 @@ export default function SecretsRotationWizard() {
               Будет изменён <strong>{preview.label}</strong>. Автоматической отмены нет — только ручная
               повторная ротация.
             </SettingsAlert>
-            <div className="space-y-2">
-              <Label htmlFor="confirm-rotate">
-                Введите «{preview.confirm_phrase}» для подтверждения
-              </Label>
-              <Input
-                id="confirm-rotate"
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-                placeholder={preview.confirm_phrase}
-                autoComplete="off"
-              />
-            </div>
           </div>
         )}
 

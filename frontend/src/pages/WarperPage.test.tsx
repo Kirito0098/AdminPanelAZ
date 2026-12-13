@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import WarperPage from '@/pages/WarperPage'
+import { INSTALL_CMD } from '@/components/warper/utils'
+
+const api = vi.hoisted(() => ({
+  getWarperDomains: vi.fn(async () => ({ domains: [], content: '' })),
+  getWarperHealth: vi.fn<() => Promise<unknown>>(),
+  getWarperStatus: vi.fn(async () => ({})),
+  getWarperTraffic: vi.fn(async () => ({ data: {} })),
+  postWarperToggle: vi.fn(async () => ({ message: 'ok' })),
+}))
+
+const auth = vi.hoisted(() => ({ role: 'admin' }))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/context/NodeContext', () => ({
+  useNode: () => ({ activeNode: { id: 1, name: 'node-1', is_local: true }, loading: false }),
+}))
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 1, role: auth.role } }),
+}))
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
+vi.mock('@/components/warper/WarperHero', () => ({ default: () => null }))
+vi.mock('@/components/warper/OverviewCards', () => ({ default: () => null }))
+
+vi.stubGlobal(
+  'matchMedia',
+  (query: string): MediaQueryList =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList,
+)
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  auth.role = 'admin'
+})
+
+afterEach(cleanup)
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <WarperPage />
+    </MemoryRouter>,
+  )
+}
+
+describe('WarperPage: health не получен', () => {
+  it('не утверждает «AZ-WARP не установлен» и не печатает root-команду установки', async () => {
+    api.getWarperHealth.mockRejectedValue(new Error('Агент узла не ответил'))
+
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByText('Управление недоступно')).toBeNull()
+    expect(document.body.textContent ?? '').not.toContain(INSTALL_CMD)
+  })
+
+  it('«Повторить» перезапрашивает health', async () => {
+    api.getWarperHealth
+      .mockRejectedValueOnce(new Error('Агент узла не ответил'))
+      .mockResolvedValueOnce({ installed: false, active: false, conflict_antizapret_warp: false })
+
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText('Управление недоступно')).toBeTruthy()
+    expect(api.getWarperHealth).toHaveBeenCalledTimes(2)
+  })
+
+  it('настоящее «не установлено» по-прежнему показывает команду установки', async () => {
+    api.getWarperHealth.mockResolvedValue({ installed: false, active: false, conflict_antizapret_warp: false })
+
+    renderPage()
+
+    expect(await screen.findByText('Управление недоступно')).toBeTruthy()
+    expect(document.body.textContent ?? '').toContain(INSTALL_CMD)
+  })
+})
+
+describe('WarperPage: роль', () => {
+  it('не-администратор получает редирект, а не пустую оболочку с 403', async () => {
+    auth.role = 'user'
+
+    renderPage()
+
+    expect(api.getWarperHealth).not.toHaveBeenCalled()
+  })
+})

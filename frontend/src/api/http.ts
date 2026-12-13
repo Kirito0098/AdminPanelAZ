@@ -53,6 +53,7 @@ function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
 
 const SERVER_UNREACHABLE_MESSAGE =
   'Не удалось связаться с сервером. Возможен перезапуск панели — подождите и откройте новый адрес.'
+export { SERVER_UNREACHABLE_MESSAGE }
 const REFRESH_TIMEOUT_MS = 20_000
 const REFRESH_LOCK_NAME = 'az-auth-refresh'
 

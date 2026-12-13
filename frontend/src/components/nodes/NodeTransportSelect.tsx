@@ -17,6 +17,23 @@ const DEFAULT_ITEMS: NodeTransportOption[] = [
   { id: 'ssh', label: 'SSH tunnel', available: false },
 ]
 
+let transportsRequest: Promise<NodeTransportOption[]> | null = null
+
+/** Один запрос на все карточки узлов: селектов на странице столько же, сколько узлов. */
+function loadTransports(): Promise<NodeTransportOption[]> {
+  if (!transportsRequest) {
+    transportsRequest = listNodeTransports()
+      .then((res) =>
+        Array.isArray(res.items) && res.items.length > 0 ? res.items : DEFAULT_ITEMS,
+      )
+      .catch(() => DEFAULT_ITEMS)
+      .finally(() => {
+        transportsRequest = null
+      })
+  }
+  return transportsRequest
+}
+
 type NodeTransportSelectProps = {
   node: Node
   compact?: boolean
@@ -36,14 +53,12 @@ export default function NodeTransportSelect({
 
   useEffect(() => {
     let cancelled = false
-    listNodeTransports()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.items) && res.items.length > 0) {
-          setItems(res.items)
-        }
+    loadTransports()
+      .then((items) => {
+        if (!cancelled) setItems(items)
       })
       .catch(() => {
-        /* keep defaults */
+        // keep defaults
       })
     return () => {
       cancelled = true

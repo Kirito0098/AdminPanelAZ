@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import NodeSyncGroupSection from './NodeSyncGroupSection'
+import type { Node, NodeSyncGroup } from '@/types'
+
+const api = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  applyNodeSyncGroupSharedDomain: vi.fn(),
+  createNodeSyncGroup: vi.fn(),
+  deleteNodeSyncGroup: vi.fn(),
+  getNodeSyncGroups: vi.fn(async () => [] as NodeSyncGroup[]),
+  setupNodeSyncGroup: vi.fn(async () => ({ task_id: 'task-1' })),
+  updateNodeSyncGroup: vi.fn(),
+  verifyNodeSyncGroup: vi.fn(),
+}))
+
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/context/NotificationContext', () => ({
+  useNotifications: () => notif,
+}))
+vi.mock('@/components/nodes/HaVerifyResultDialog', () => ({ default: () => null }))
+vi.mock('@/components/nodes/HaSyncResultDialog', () => ({ default: () => null }))
+vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
+  useBackgroundTaskPoll: () => ({
+    task: null,
+    polling: false,
+    startPoll: vi.fn(),
+  }),
+}))
+vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: vi.fn() }))
+
+vi.mock('@/components/ui/dialog', () => ({
+  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
+    open ? <div>{children}</div> : null,
+  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
+  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}))
+
+// Выбор primary проверяется как обычный <select>: Radix Select в jsdom не выбирается.
+vi.mock('@/components/ui/select', () => ({
+  Select: ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value: string
+    onValueChange: (value: string) => void
+    children: React.ReactNode
+  }) => (
+    <select value={value} onChange={(event) => onValueChange(event.target.value)}>
+      {children}
+    </select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value }: { value: string }) => <option value={value}>{value}</option>,
+}))
+
+function node(id: number, name: string): Node {
+  return {
+    id,
+    name,
+    host: `10.0.0.${id}`,
+    status: 'online',
+    node_kind: 'vpn',
+    is_local: false,
+    transport: 'http',
+    metadata: {},
+  } as unknown as Node
+}
+
+const nodes = [node(10, 'primary-10'), node(11, 'replica-11'), node(12, 'replica-12')]
+
+function createdGroup(): NodeSyncGroup {
+  return {
+    id: 5,
+    name: 'EU-HA',
+    shared_domain: 'ovpn.example.com',
+    primary_node_id: 11,
+    replica_node_ids: [12],
+    replica_node_names: ['replica-12'],
+    sync_mode: 'manual_full',
+    sync_status: 'unknown',
+    created_at: '2026-01-01T00:00:00',
+    updated_at: '2026-01-01T00:00:00',
+  }
+}
+
+const mq = vi.hoisted(() => ({ matches: true }))
+
+beforeEach(() => {
+  mq.matches = true
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: mq.matches,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  notif.success.mockReset()
+  notif.error.mockReset()
+  notif.warning.mockReset()
+  api.createNodeSyncGroup.mockReset()
+  api.createNodeSyncGroup.mockResolvedValue(createdGroup())
+  api.getNodeSyncGroups.mockReset()
+  api.getNodeSyncGroups.mockResolvedValue([])
+})
+
+afterEach(cleanup)
+function renderSection() {
+  return render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[]} />)
+}
+
+function primarySelect(): HTMLSelectElement {
+  const select = screen
+    .getAllByRole('combobox')
+    .find((element) => Array.from((element as HTMLSelectElement).options).some((option) => option.value === '10'))
+  if (!select) throw new Error('primary select not found')
+  return select as HTMLSelectElement
+}
+
+describe('NodeSyncGroupSection: смена primary не оставляет его в репликах', () => {
+  it('primary, выбранный из списка реплик, уходит из replica_node_ids при создании', async () => {
+    renderSection()
+
+    fireEvent.click(screen.getByRole('button', { name: /Создать группу/ }))
+
+    fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA' } })
+    fireEvent.change(screen.getByLabelText('Домен OpenVPN'), {
+      target: { value: 'ovpn.example.com' },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'replica-11' }))
+    fireEvent.click(screen.getByRole('button', { name: 'replica-12' }))
+
+    // primary по умолчанию 10; меняем на 11, который уже отмечен репликой.
+    fireEvent.change(primarySelect(), { target: { value: '11' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }))
+
+    await waitFor(() => expect(api.createNodeSyncGroup).toHaveBeenCalledTimes(1))
+    expect(api.createNodeSyncGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        primary_node_id: 11,
+        replica_node_ids: [12],
+      }),
+    )
+  })
+})
+
+describe('NodeSyncGroupSection: формат домена до отправки', () => {
+  it('показывает inline-ошибку и не даёт отправить URL вместо домена', async () => {
+    renderSection()
+
+    fireEvent.click(screen.getByRole('button', { name: /Создать группу/ }))
+    fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA' } })
+    fireEvent.change(screen.getByLabelText('Домен OpenVPN'), {
+      target: { value: 'https://ovpn.example.com/' },
+    })
+
+    expect(
+      screen.getByText(
+        'Домен должен быть именем хоста или IPv4 без схемы, порта и пути (например ovpn.example.com или 10.0.0.5)',
+      ),
+    ).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  it('снимает запрет, когда домен исправлен', async () => {
+    renderSection()
+
+    fireEvent.click(screen.getByRole('button', { name: /Создать группу/ }))
+    fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA' } })
+    fireEvent.change(screen.getByLabelText('Домен OpenVPN'), {
+      target: { value: 'https://ovpn.example.com/' },
+    })
+    fireEvent.change(screen.getByLabelText('Домен OpenVPN'), {
+      target: { value: 'ovpn.example.com' },
+    })
+
+    expect((screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+  })
+})
+
+describe('NodeSyncGroupSection: ошибка запроса «Проверить»', () => {
+  it('перечитывает группы и показывает сохранённый отчёт, если проверка успела завершиться', async () => {
+    const group: NodeSyncGroup = {
+      id: 5,
+      name: 'EU-HA',
+      shared_domain: 'ovpn.example.com',
+      primary_node_id: 10,
+      replica_node_ids: [11],
+      replica_node_names: ['replica-11'],
+      sync_mode: 'manual_full',
+      sync_status: 'synced',
+      last_verify_at: null,
+      last_verify_result: null,
+      created_at: '2026-01-01T00:00:00',
+      updated_at: '2026-01-01T00:00:00',
+    }
+    const verified: NodeSyncGroup = {
+      ...group,
+      ready: true,
+      last_verify_at: '2026-12-13T00:00:00',
+      last_verify_result: { ready: true, mismatches: [] } as unknown as NodeSyncGroup['last_verify_result'],
+    }
+
+    api.getNodeSyncGroups.mockReset()
+    api.getNodeSyncGroups.mockResolvedValue([verified])
+    api.verifyNodeSyncGroup.mockReset()
+    api.verifyNodeSyncGroup.mockRejectedValue(new Error('Соединение прервалось'))
+
+    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[group]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Проверить/ }))
+
+    await waitFor(() => expect(api.getNodeSyncGroups).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByText('Отчёт проверки')).toBeTruthy())
+    expect(notif.error).not.toHaveBeenCalled()
+    expect(notif.warning).toHaveBeenCalledWith(
+      expect.stringContaining('проверка завершилась на сервере'),
+    )
+  })
+})
+
+describe('NodeSyncGroupSection: блок доменов одинаков в карточке и таблице', () => {
+  const twoDomains: NodeSyncGroup = {
+    id: 6,
+    name: 'EU-HA',
+    shared_domain: 'ovpn.example.com',
+    shared_domain_wireguard: 'wg.example.com',
+    primary_node_id: 10,
+    replica_node_ids: [11],
+    replica_node_names: ['replica-11'],
+    sync_mode: 'manual_full',
+    sync_status: 'synced',
+    created_at: '2026-01-01T00:00:00',
+    updated_at: '2026-01-01T00:00:00',
+  }
+
+  it('в мобильной карточке видит оба домена', () => {
+    mq.matches = false
+    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[twoDomains]} />)
+
+    expect(screen.getAllByText('ovpn.example.com').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('wg.example.com').length).toBeGreaterThan(0)
+  })
+
+  it('в таблице видит оба домена', () => {
+    mq.matches = true
+    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[twoDomains]} />)
+
+    expect(screen.getAllByText('ovpn.example.com').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('wg.example.com').length).toBeGreaterThan(0)
+  })
+})

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { nodesMissingAwg2, protocolEnabled } from '@/lib/userPlanHelpers'
 import { ArrowRight, ChevronLeft, Users as UsersIcon } from 'lucide-react'
 import { getAssignableConfigs } from '@/api/configs'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -15,6 +16,7 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { REQUEST_PROTOCOLS } from '@/lib/accessRequests'
 import { accessDateToIso } from '@/lib/accessUntil'
 import { formatDate } from '@/lib/datetime'
+import { newPasswordError } from '@/lib/passwordPolicy'
 import { pluralRu } from '@/lib/plural'
 import { cn } from '@/lib/utils'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -70,17 +72,6 @@ interface CreateUserDialogProps {
   onApproveRequest?: (id: number, data: CreateUserPayload) => void | Promise<void>
 }
 
-function protocolEnabled(
-  isEnabled: (key: string) => boolean,
-  featureKeys: string[],
-): boolean {
-  return featureKeys.some((key) => isEnabled(key))
-}
-
-function nodesMissingAwg2(nodes: Node[], selectedIds: number[]): Node[] {
-  return nodes.filter((n) => selectedIds.includes(n.id) && n.awg2_installed !== true)
-}
-
 export default function CreateUserDialog({
   open,
   onOpenChange,
@@ -99,6 +90,7 @@ export default function CreateUserDialog({
   const [nodes, setNodes] = useState<Node[]>([])
   const [replicaIds, setReplicaIds] = useState<Set<number>>(new Set())
   const [nodesLoading, setNodesLoading] = useState(false)
+  const [syncGroupsError, setSyncGroupsError] = useState(false)
   const [presets, setPresets] = useState<PresetResponse[]>([])
   const [selectedPresetId, setSelectedPresetId] = useState<number | null>(null)
 
@@ -176,11 +168,19 @@ export default function CreateUserDialog({
   }, [open, availableProtocols])
 
   useEffect(() => {
+    if (!open) return
     let cancelled = false
     const load = async () => {
       setNodesLoading(true)
+      setSyncGroupsError(false)
       try {
-        const [list, groups] = await Promise.all([getNodes(), getNodeSyncGroups().catch(() => [])])
+        const [list, groups] = await Promise.all([
+          getNodes(),
+          getNodeSyncGroups().catch(() => {
+            if (!cancelled) setSyncGroupsError(true)
+            return []
+          }),
+        ])
         if (cancelled) return
         const replicas = new Set<number>()
         for (const group of groups) {
@@ -204,7 +204,7 @@ export default function CreateUserDialog({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -339,7 +339,7 @@ export default function CreateUserDialog({
     if (step === 'who') {
       if (!username.trim()) return false
       if (mode === 'from_existing') {
-        if (panelLogin && password.length < 4) return false
+        if (panelLogin && newPasswordError(password)) return false
         return true
       }
       return Boolean(clientBaseName.trim())
@@ -588,7 +588,9 @@ export default function CreateUserDialog({
                   className="h-9"
                   disabled={!panelLogin}
                 />
-                <p className="text-xs text-muted-foreground">Минимум 4 символа</p>
+                <p className="text-xs text-muted-foreground">
+                  Не короче 4 символов; остальные требования политики безопасности проверит сервер.
+                </p>
               </div>
             )}
           </>
@@ -713,6 +715,11 @@ export default function CreateUserDialog({
             )}
             <div className="space-y-1.5">
               <Label>Узлы</Label>
+              {syncGroupsError ? (
+                <p className="text-xs text-muted-foreground">
+                  Не удалось получить HA-группы — реплики могут попасть в список узлов.
+                </p>
+              ) : null}
               {nodesLoading ? (
                 <span className="text-xs text-muted-foreground">Загрузка узлов…</span>
               ) : assignableNodes.length === 0 ? (

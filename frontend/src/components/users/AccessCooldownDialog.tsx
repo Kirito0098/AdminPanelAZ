@@ -91,10 +91,10 @@ export default function AccessCooldownDialog({
     setSaving(true)
     try {
       const next = await updateRequestsCooldown(value)
-      setData(next)
-      setBlocked(next.blocked)
-      setTotal(next.total)
+      // Ответ мутации не учитывает текущие q/offset — список перечитываем, а не подменяем.
+      setHours(String(next.hours))
       success('Настройка кулдауна сохранена')
+      await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить кулдаун')
     } finally {

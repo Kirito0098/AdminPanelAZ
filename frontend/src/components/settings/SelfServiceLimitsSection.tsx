@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ApiError, getSelfServiceLimits, updateSelfServiceLimits } from '@/api/client'
 import SelfServiceLimitsForm, {
   QUOTA_MAX,
@@ -10,12 +10,15 @@ import SelfServiceLimitsForm, {
   type SelfServiceLimitsValues,
 } from '@/components/shared/SelfServiceLimitsForm'
 import Spinner from '@/components/ui/Spinner'
+import SettingsAlert from '@/components/settings/SettingsAlert'
+import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
 import type { SelfServiceLimits } from '@/types'
 
 export default function SelfServiceLimitsSection() {
   const { success, error: notifyError } = useNotifications()
   const [loaded, setLoaded] = useState<SelfServiceLimits | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [values, setValues] = useState<SelfServiceLimitsValues>({
     quota: '',
     rateMax: '',
@@ -23,29 +26,29 @@ export default function SelfServiceLimitsSection() {
   })
   const [saving, setSaving] = useState(false)
 
-  const apply = (data: SelfServiceLimits) => {
+  const apply = useCallback((data: SelfServiceLimits) => {
     setLoaded(data)
     setValues({
       quota: String(data.quota_default),
       rateMax: String(data.create_rate_max),
       windowMinutes: windowMinutesFromSeconds(data.create_rate_window_seconds),
     })
-  }
+  }, [])
+
+  const load = useCallback(async () => {
+    setLoadError(null)
+    try {
+      apply(await getSelfServiceLimits())
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить лимиты'
+      setLoadError(message)
+      notifyError(message)
+    }
+  }, [apply, notifyError])
 
   useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const data = await getSelfServiceLimits()
-        if (!cancelled) apply(data)
-      } catch (err) {
-        if (!cancelled) notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить лимиты')
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [notifyError])
+    void load()
+  }, [load])
 
   const save = async () => {
     if (!loaded) return
@@ -82,7 +85,20 @@ export default function SelfServiceLimitsSection() {
     }
   }
 
-  if (!loaded) return <Spinner label="Загрузка лимитов..." className="py-4" />
+  if (!loaded) {
+    return loadError ? (
+      <div className="space-y-3 rounded-lg border border-border/70 bg-card/60 p-4">
+        <SettingsAlert variant="danger" title="Не удалось загрузить лимиты">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Повторить
+        </Button>
+      </div>
+    ) : (
+      <Spinner label="Загрузка лимитов..." className="py-4" />
+    )
+  }
 
   return (
     <div className="rounded-lg border border-border/70 bg-card/60 p-4">

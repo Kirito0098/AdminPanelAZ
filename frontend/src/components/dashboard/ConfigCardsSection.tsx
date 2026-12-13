@@ -272,8 +272,12 @@ export default function ConfigCardsSection({
   const copyPortalLink = async (config: VpnConfig) => {
     setCardLoading(config.id, 'portal-copy')
     try {
-      await copyConfigPortalLink(config.client_name)
-      onNotifySuccess('Ссылка портала скопирована')
+      const result = await copyConfigPortalLink(config.client_name)
+      onNotifySuccess(
+        result.copied
+          ? 'Ссылка портала скопирована'
+          : 'Ссылка портала создана — скопируйте её вручную',
+      )
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка ссылки портала')
     } finally {

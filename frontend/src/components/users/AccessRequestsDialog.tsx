@@ -132,16 +132,33 @@ export default function AccessRequestsDialog({
     return () => window.clearTimeout(timer)
   }, [search])
 
-  // Новая заявка из Telegram (SSE-счётчик) появляется без перезагрузки страницы.
+  const reloadRequestsRef = useRef(reloadRequests)
   useEffect(() => {
-    void reloadRequests()
-  }, [reloadRequests, pendingRequestsCount])
+    reloadRequestsRef.current = reloadRequests
+  }, [reloadRequests])
 
-  // Открытие диалога всегда сопровождается свежим запросом списка.
+  const seenPendingRef = useRef(pendingRequestsCount)
+
+  // Открытый диалог: заявка из Telegram по SSE-счётчику добавляется без перезагрузки
+  // страницы, а при закрытом диалоге обновляется только бейдж — список не тянется.
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      if (seenPendingRef.current === pendingRequestsCount) return
+      seenPendingRef.current = pendingRequestsCount
+      getRequestsCount('pending')
+        .then((count) => onCountChangeRef.current(count))
+        .catch(() => {})
+      return
+    }
+
+    const pendingChanged = seenPendingRef.current !== pendingRequestsCount
+    seenPendingRef.current = pendingRequestsCount
+    if (pendingChanged) {
+      void reloadRequestsRef.current()
+      return
+    }
     void reloadRequests()
-  }, [open, reloadRequests])
+  }, [open, reloadRequests, pendingRequestsCount])
 
   const finishApprove = async (telegramId: string | undefined) => {
     const list = await getUsers({ includeDeleting: true })
@@ -185,11 +202,13 @@ export default function AccessRequestsDialog({
 
   const handleApproveRequest = async (requestId: number, requestType: string) => {
     // new_user одобряется в диалоге создания абонента (onApproveNewUser).
-    const telegramId = requests.find((r) => r.id === requestId)?.telegram_id
+    const request = requests.find((r) => r.id === requestId)
+    const telegramId = request?.telegram_id
     setApprovingId(requestId)
     try {
       if (requestType === 'add_config') {
-        await approveRequest(requestId, { count: 1 })
+        const requested = Math.min(20, Math.max(1, request?.requested_count ?? 1))
+        await approveRequest(requestId, { count: requested })
       } else {
         await approveRequest(requestId, {})
       }
@@ -265,19 +284,32 @@ export default function AccessRequestsDialog({
         className="w-[min(96vw,42rem)] max-w-2xl"
         bodyClassName="px-4 py-3 sm:px-6"
       >
-        {requestsLoading ? (
-          <Spinner label="Загрузка заявок…" />
-        ) : requests.length === 0 ? (
-          <div className="py-8 text-center text-sm text-muted-foreground">Нет ожидающих заявок</div>
-        ) : (
-          <div className="space-y-4">
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Поиск по TG ID, нику или имени"
-              className="h-9"
-              aria-label="Поиск по заявкам"
-            />
+        <div className="space-y-4">
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Поиск по TG ID, нику или имени"
+            className="h-9"
+            aria-label="Поиск по заявкам"
+          />
+          {requestsLoading && requests.length === 0 ? (
+            <Spinner label="Загрузка заявок…" />
+          ) : requests.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              <p>{query ? `Ничего не найдено по запросу «${query}»` : 'Нет ожидающих заявок'}</p>
+              {query ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="mt-3"
+                  onClick={() => setSearch('')}
+                >
+                  Сбросить поиск
+                </Button>
+              ) : null}
+            </div>
+          ) : (
             <div className="space-y-2">
               {grouped.map((group) => (
                 <div key={group.key} className="space-y-2">
@@ -361,8 +393,8 @@ export default function AccessRequestsDialog({
                 </Button>
               )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </AppDialog>
 
       {extendTarget && (

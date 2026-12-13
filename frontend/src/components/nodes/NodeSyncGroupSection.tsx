@@ -73,6 +73,8 @@ import { protocolLabel } from '@/lib/vpnTypes'
 import HaSyncResultDialog from '@/components/nodes/HaSyncResultDialog'
 import HaVerifyResultDialog from '@/components/nodes/HaVerifyResultDialog'
 import { effectiveHaWireguardDomain, formatHaSharedDomains } from '@/lib/haBadgeLabel'
+import { sharedDomainError } from './nodeHelpers'
+import { cn } from '@/lib/utils'
 import { isHaSyncTaskFailed, parseHaSyncTaskResult, type HaSyncResultView } from '@/lib/haSyncSummary'
 import { parseHaVerifyResult, type HaVerifyResultView } from '@/lib/haVerifySummary'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
@@ -160,6 +162,30 @@ function SyncGroupStatusBlock({
       {group.last_sync_error ? (
         <p className="mt-1 text-xs text-destructive">{group.last_sync_error}</p>
       ) : null}
+    </div>
+  )
+}
+
+function HaDomainsList({
+  group,
+  className,
+}: {
+  group: NodeSyncGroup
+  className?: string
+}) {
+  const ovpn = group.shared_domain.trim()
+  const wg = effectiveHaWireguardDomain(group)
+  if (ovpn === wg) return <div className={className}>{ovpn}</div>
+  return (
+    <div className={cn('space-y-0.5', className)}>
+      <div>
+        <span className="text-xs text-muted-foreground">{protocolLabel('openvpn')}: </span>
+        {ovpn}
+      </div>
+      <div>
+        <span className="text-xs text-muted-foreground">{protocolLabel('wireguard')}: </span>
+        {wg}
+      </div>
     </div>
   )
 }
@@ -312,25 +338,7 @@ function SyncGroupCard({
         <div>
           <dt className="text-xs text-muted-foreground">Домены</dt>
           <dd className="mt-0.5">
-            {(() => {
-              const ovpn = group.shared_domain.trim()
-              const wg = effectiveHaWireguardDomain(group)
-              if (ovpn === wg) {
-                return <div>{ovpn}</div>
-              }
-              return (
-                <div className="space-y-0.5">
-                  <div>
-                    <span className="text-xs text-muted-foreground">OpenVPN: </span>
-                    {ovpn}
-                  </div>
-                  <div>
-                    <span className="text-xs text-muted-foreground">{protocolLabel('wireguard')}: </span>
-                    {wg}
-                  </div>
-                </div>
-              )
-            })()}
+            <HaDomainsList group={group} />
             <button
               type="button"
               onClick={onDns}
@@ -453,6 +461,14 @@ export default function NodeSyncGroupSection({
     () => nodes.filter((n) => n.status === 'online' && (n.node_kind || 'vpn') !== 'proxy'),
     [nodes],
   )
+  const openvpnDomainError = sharedDomainError(sharedDomain, editing?.shared_domain)
+  const wireguardDomainError = sharedDomainWireguard.trim()
+    ? sharedDomainError(
+        sharedDomainWireguard,
+        editing ? effectiveHaWireguardDomain(editing) : null,
+      )
+    : null
+  const domainInvalid = Boolean(openvpnDomainError || wireguardDomainError)
   const prevSyncStatusRef = useRef<Map<number, SyncStatus>>(new Map())
   const notifiedReplicationRef = useRef<Set<string>>(new Set())
   const resumedTaskIdsRef = useRef<Set<string>>(new Set())
@@ -597,9 +613,15 @@ export default function NodeSyncGroupSection({
   }
 
   const toggleReplica = (nodeId: number) => {
+    if (String(nodeId) === primaryId) return
     setReplicaIds((prev) =>
       prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId],
     )
+  }
+
+  const handlePrimaryChange = (value: string) => {
+    setPrimaryId(value)
+    setReplicaIds((prev) => prev.filter((id) => String(id) !== value))
   }
 
   const showVerifyResult = useCallback((group: NodeSyncGroup, result: NodeSyncVerifyResult) => {
@@ -741,8 +763,10 @@ export default function NodeSyncGroupSection({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
+    if (domainInvalid) return
     const primary = Number(primaryId)
-    if (!name.trim() || !sharedDomain.trim() || !primary || replicaIds.length === 0) {
+    const replicas = replicaIds.filter((id) => id !== primary)
+    if (!name.trim() || !sharedDomain.trim() || !primary || replicas.length === 0) {
       notifyError('Заполните имя, домен OpenVPN, основной узел и хотя бы одну реплику')
       return
     }
@@ -754,7 +778,7 @@ export default function NodeSyncGroupSection({
         shared_domain: sharedDomain.trim(),
         shared_domain_wireguard: wireguardTrimmed || sharedDomain.trim(),
         primary_node_id: primary,
-        replica_node_ids: replicaIds,
+        replica_node_ids: replicas,
         sync_mode: syncMode,
       }
       const sortedIds = (ids: number[]) => [...ids].sort((a, b) => a - b)
@@ -800,6 +824,7 @@ export default function NodeSyncGroupSection({
 
   const handleVerify = async (group: NodeSyncGroup) => {
     setActionLoading(group.id)
+    const previousVerifyAt = group.last_verify_at ?? null
     try {
       const result = await verifyNodeSyncGroup(group.id)
       patchGroupVerify(group.id, result)
@@ -811,6 +836,20 @@ export default function NodeSyncGroupSection({
       }
       await load()
     } catch (err) {
+      // Проверка синхронная и могла завершиться на сервере, пока браузер терял связь.
+      try {
+        const freshGroups = await fetchGroups()
+        applyGroups(freshGroups)
+        const fresh = freshGroups.find((item) => item.id === group.id)
+        const result = fresh?.last_verify_result
+        if (fresh && result && (fresh.last_verify_at ?? null) !== previousVerifyAt) {
+          showVerifyResult(fresh, result)
+          notifyWarning('Соединение прервалось, но проверка завершилась на сервере — отчёт открыт')
+          return
+        }
+      } catch {
+        // Не удалось перечитать группы — покажем исходную ошибку.
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка verify')
     } finally {
       setActionLoading(null)
@@ -941,25 +980,7 @@ export default function NodeSyncGroupSection({
                           ) : null}
                         </TableCell>
                         <TableCell>
-                          {(() => {
-                            const ovpn = group.shared_domain.trim()
-                            const wg = effectiveHaWireguardDomain(group)
-                            if (ovpn === wg) {
-                              return <div>{ovpn}</div>
-                            }
-                            return (
-                              <div className="space-y-0.5 text-sm">
-                                <div>
-                                  <span className="text-xs text-muted-foreground">{protocolLabel('openvpn')}: </span>
-                                  {ovpn}
-                                </div>
-                                <div>
-                                  <span className="text-xs text-muted-foreground">{protocolLabel('wireguard')}: </span>
-                                  {wg}
-                                </div>
-                              </div>
-                            )
-                          })()}
+                          <HaDomainsList group={group} className="text-sm" />
                           <button
                             type="button"
                             onClick={() => setDnsTarget(group)}
@@ -1044,6 +1065,11 @@ export default function NodeSyncGroupSection({
                   <p className="text-xs text-muted-foreground">
                     Пишется в <code className="text-[0.7rem]">OPENVPN_HOST</code> на всех узлах группы.
                   </p>
+                  {openvpnDomainError ? (
+                    <p className="text-xs text-destructive" role="alert">
+                      {openvpnDomainError}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="sync-domain-wg">Домен {protocolLabel('wireguard')}</Label>
@@ -1057,10 +1083,15 @@ export default function NodeSyncGroupSection({
                     Пишется в <code className="text-[0.7rem]">WIREGUARD_HOST</code>. Пусто — тот же, что
                     OpenVPN (как один общий домен).
                   </p>
+                  {wireguardDomainError ? (
+                    <p className="text-xs text-destructive" role="alert">
+                      {wireguardDomainError}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="grid gap-1.5">
                   <Label>{HA_PRIMARY}</Label>
-                  <Select value={primaryId} onValueChange={setPrimaryId}>
+                  <Select value={primaryId} onValueChange={handlePrimaryChange}>
                     <SelectTrigger>
                       <SelectValue placeholder="Главный узел" />
                     </SelectTrigger>
@@ -1136,7 +1167,7 @@ export default function NodeSyncGroupSection({
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
                 Отмена
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting || domainInvalid}>
                 {submitting ? <Loader2 size={14} className="animate-spin" /> : null}
                 {editing ? 'Сохранить' : 'Создать'}
               </Button>

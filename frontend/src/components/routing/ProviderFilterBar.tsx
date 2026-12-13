@@ -28,6 +28,9 @@ interface ProviderFilterBarProps {
   status?: string
   onStatusChange?: (value: string) => void
   statusOptions?: readonly ProviderFilterStatusOption[]
+  /** Внешний фильтр вкладки (например, быстрый чип «Ошибки»), который тоже надо сбрасывать. */
+  extraFiltersActive?: boolean
+  onResetExtra?: () => void
   /** Правый слот: действия по текущему фильтру (порог, «только категория» и т.п.). */
   extra?: ReactNode
   resultCount: number
@@ -47,6 +50,8 @@ export default function ProviderFilterBar({
   status,
   onStatusChange,
   statusOptions,
+  extraFiltersActive = false,
+  onResetExtra,
   extra,
   resultCount,
   totalCount,
@@ -54,12 +59,14 @@ export default function ProviderFilterBar({
   placeholder = 'Поиск по имени или категории…',
 }: ProviderFilterBarProps) {
   const statusFilter = status ?? 'all'
-  const hasFilters = query.trim() !== '' || category !== 'all' || statusFilter !== 'all'
+  const hasFilters =
+    query.trim() !== '' || category !== 'all' || statusFilter !== 'all' || extraFiltersActive
 
   const resetFilters = () => {
     onQueryChange('')
     onCategoryChange('all')
     onStatusChange?.('all')
+    onResetExtra?.()
   }
 
   const chips: Array<{ value: string; label: string; count: number | undefined }> = [

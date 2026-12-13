@@ -1,5 +1,6 @@
 import type { ClientAccessPolicy, ClientPoliciesResponseEntry, OpenVpnClient, VpnConfig, WireGuardPeer } from '@/types'
 import { formatDate, parseTimestamp } from '@/lib/datetime'
+import { isAzProfileVariant, isVpnProfileVariant } from '@/lib/profilePaths'
 import { getProfileDownloadFilename } from '@/lib/profileDownloadName'
 import { isWireGuardOnline } from '@/lib/wireguardStatus'
 
@@ -10,18 +11,12 @@ export type ClientPresenceFilter = 'all' | 'online' | 'offline' | 'blocked'
 type ProfileFile = VpnConfig['profile_files'][number]
 
 /** Profile subdirs under client/ — must not match ANTIZAPRET install root (/root/antizapret/...). */
-const AZ_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/antizapret(?:[-/]|$)/
-const VPN_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/vpn(?:[-/]|$)/
-
 export function isAzProfile(file: ProfileFile): boolean {
-  if (file.variant.includes('antizapret')) return true
-  return AZ_PROFILE_DIR.test(file.path)
+  return isAzProfileVariant(file.variant, file.path)
 }
 
 export function isVpnProfile(file: ProfileFile): boolean {
-  if (isAzProfile(file)) return false
-  if (file.variant === 'vpn' || file.variant.startsWith('vpn-')) return true
-  return VPN_PROFILE_DIR.test(file.path)
+  return isVpnProfileVariant(file.variant, file.path)
 }
 
 function profileProtocolForTab(tab: ProtocolTab): ProfileFile['protocol'] {

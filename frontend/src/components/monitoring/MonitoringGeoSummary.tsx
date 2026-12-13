@@ -87,13 +87,6 @@ function GeoDonutCard({ title, description, icon, slices, total }: GeoDonutCardP
     )
   }
 
-  if (slices.length === 0) {
-    return (
-      <MonitoringChartCard title={title} description={description} icon={icon}>
-        <MonitoringChartEmpty>Геоданные пока не определены</MonitoringChartEmpty>
-      </MonitoringChartCard>
-    )
-  }
 
   return (
     <MonitoringChartCard title={title} description={description} icon={icon} panelClassName="min-h-0">

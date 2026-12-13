@@ -19,6 +19,7 @@ export default function LogsTab({ health }: LogsTabProps) {
   const { error: notifyError } = useNotifications()
   const [lines, setLines] = useState<string[]>([])
   const [lineCount, setLineCount] = useState('200')
+  const [lineCountDraft, setLineCountDraft] = useState('200')
   const [filter, setFilter] = useState('')
   const [loading, setLoading] = useState(false)
   const requests = useLatestRequest(activeNode?.id ?? null)
@@ -50,6 +51,19 @@ export default function LogsTab({ health }: LogsTabProps) {
     ? lines.filter((line) => line.toLowerCase().includes(filter.trim().toLowerCase()))
     : lines
 
+  const clampDraft = () => String(Math.min(2000, Math.max(1, Number(lineCountDraft) || 200)))
+
+  const applyLineCount = () => {
+    const next = clampDraft()
+    setLineCountDraft(next)
+    setLineCount((current) => (current === next ? current : next))
+    return next === lineCount
+  }
+
+  const refresh = () => {
+    if (applyLineCount()) void load()
+  }
+
   return (
     <>
       <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
@@ -58,8 +72,12 @@ export default function LogsTab({ health }: LogsTabProps) {
           type="number"
           min={1}
           max={2000}
-          value={lineCount}
-          onChange={(e) => setLineCount(e.target.value)}
+          value={lineCountDraft}
+          onChange={(e) => setLineCountDraft(e.target.value)}
+          onBlur={applyLineCount}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') refresh()
+          }}
           disabled={!health?.installed || loading}
         />
         <Input
@@ -68,7 +86,7 @@ export default function LogsTab({ health }: LogsTabProps) {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
-        <Button size="sm" className="w-full sm:w-auto" disabled={!health?.installed || loading} onClick={() => void load()}>
+        <Button size="sm" className="w-full sm:w-auto" disabled={!health?.installed || loading} onClick={refresh}>
           <RefreshCw className="mr-1.5 h-4 w-4" />
           Обновить
         </Button>

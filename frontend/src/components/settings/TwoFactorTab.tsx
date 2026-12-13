@@ -23,6 +23,7 @@ import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { copyText } from '@/lib/clipboard'
 import { twoFactorBackupCodesConfirm } from '@/lib/twoFactorConfirm'
 import { cn } from '@/lib/utils'
 
@@ -136,8 +137,9 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleCopySecret = async () => {
     if (!setupData) return
     try {
-      await navigator.clipboard.writeText(setupData.secret)
-      success('Секретный ключ скопирован')
+      const ok = await copyText(setupData.secret)
+      if (ok) success('Секретный ключ скопирован')
+      else notifyError('Не удалось скопировать ключ')
     } catch {
       notifyError('Не удалось скопировать ключ')
     }

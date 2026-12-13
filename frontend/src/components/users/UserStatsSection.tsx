@@ -4,10 +4,12 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { getUserStats } from '@/api/users'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatBytes } from '@/lib/trafficFormat'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
+import { nodeLabelMap } from '@/lib/nodeLabels'
 import { protocolLabel } from '@/lib/vpnTypes'
 import UserMetric from './UserMetric'
 import UserSection from './UserSection'
@@ -20,6 +22,7 @@ const DAILY_COLOR = 'oklch(0.65 0.2 260)'
 
 export default function UserStatsSection({ userId }: UserStatsSectionProps) {
   const { isEnabled } = useFeatureModules()
+  const { nodes } = useNode()
   const { error: notifyError } = useNotifications()
   const trafficSync = isEnabled('traffic_sync')
   const [stats, setStats] = useState<Awaited<ReturnType<typeof getUserStats>> | null>(null)
@@ -63,6 +66,7 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
 
   const rows = stats.rows
   const totals = stats.totals
+  const labels = nodeLabelMap(nodes)
 
   const lastSeen = rows.reduce<Date | null>((best, row) => {
     if (!row.last_seen_at) return best
@@ -122,7 +126,14 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip cursor={{ strokeDasharray: '3 3' }} />
                 <Legend />
-                <Area type="monotone" dataKey="bytes" fill={DAILY_COLOR} stroke={DAILY_COLOR} fillOpacity={0.35} />
+                <Area
+                  type="monotone"
+                  dataKey="bytes"
+                  name="Трафик"
+                  fill={DAILY_COLOR}
+                  stroke={DAILY_COLOR}
+                  fillOpacity={0.35}
+                />
               </AreaChart>
             </ResponsiveContainer>
           )}
@@ -149,7 +160,9 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
           <TableBody>
             {rows.map((row) => (
               <TableRow key={`${row.node_id}-${row.vpn_type}`}>
-                <TableCell className="font-mono text-xs">{row.node_id}</TableCell>
+                <TableCell className="font-mono text-xs">
+                  {labels.get(row.node_id) ?? String(row.node_id)}
+                </TableCell>
                 <TableCell className="text-xs">{protocolLabel(row.vpn_type)}</TableCell>
                 <TableCell className="text-right font-mono text-xs">{formatBytes(row.period_bytes)}</TableCell>
                 <TableCell className="text-right font-mono text-xs">{formatBytes(row.total_bytes)}</TableCell>

@@ -9,6 +9,7 @@ import {
   Puzzle,
   RefreshCw,
   Router,
+  Server,
   Shield,
   User,
   Users,
@@ -55,6 +56,7 @@ export interface SettingsNavGroup {
   label: string
   description?: string
   adminOnly?: boolean
+  icon: LucideIcon
   items: SettingsNavItem[]
 }
 
@@ -77,12 +79,14 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
   {
     label: 'Личное',
     description: 'Только ваш аккаунт',
+    icon: User,
     items: [navItem('personal', User)],
   },
   {
     label: 'Доступ',
     description: 'Учётные записи и защита входа',
     adminOnly: true,
+    icon: Shield,
     items: [
       navItem('users', Users, { settingsTab: 'users' }),
       navItem('security', Shield, { settingsTab: 'security' }),
@@ -92,6 +96,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'VPN',
     description: 'Профили клиентов и службы',
     adminOnly: true,
+    icon: Router,
     items: [
       navItem('config_delivery', Router),
       navItem('maintenance', Wrench, { settingsTab: 'maintenance' }),
@@ -101,6 +106,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'Сервер',
     description: 'Сайт, копии и нагрузка',
     adminOnly: true,
+    icon: Server,
     items: [
       navItem('vpn_network', Globe, { settingsTab: 'vpn_network' }),
       navItem('backup', Archive, { settingsTab: 'backup' }),
@@ -111,6 +117,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'Панель',
     description: 'Уведомления, функции и обновления',
     adminOnly: true,
+    icon: Puzzle,
     items: [
       navItem('panel_notify', Bell),
       navItem('modules', Puzzle),
@@ -144,7 +151,7 @@ function isNavItemVisible(
 ): boolean {
   if ((group.adminOnly || item.adminOnly) && !isAdmin) return false
   if (item.id === 'config_delivery') {
-    return isModuleEnabled('openvpn')
+    return isModuleEnabled('qr_downloads')
   }
   if (item.settingsTab && !isTabEnabled(item.settingsTab)) return false
   return true

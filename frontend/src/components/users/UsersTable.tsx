@@ -202,7 +202,7 @@ export default function UsersTable({
                           <DropdownMenuItem onClick={() => onResume(user)}>
                             <Play size={14} /> Возобновить
                           </DropdownMenuItem>
-                        ) : (
+                        ) : user.role === 'admin' ? null : (
                           <DropdownMenuItem onClick={() => onSuspend(user)}>
                             <PauseCircle size={14} /> Приостановить
                           </DropdownMenuItem>

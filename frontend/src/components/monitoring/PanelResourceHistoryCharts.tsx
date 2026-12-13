@@ -54,6 +54,14 @@ type PanelResourceHistoryChartsProps = {
   onPeriodChange: (period: ResourceChartPeriod) => void
 }
 
+const MEMORY_SERIES_LABELS: Record<string, string> = {
+  memory: 'Backend',
+  nginx: 'Nginx',
+  watchdog: 'Watchdog',
+  vite: 'Vite dev',
+  total: 'Итого',
+}
+
 function buildChartRows(points: PanelResourceHistoryPoint[], period: ResourceChartPeriod) {
   return points.map((p) => ({
     label: formatChartLabel(p.timestamp, period),
@@ -67,7 +75,6 @@ function buildChartRows(points: PanelResourceHistoryPoint[], period: ResourceCha
     hostCpu: p.host_cpu_percent,
     hostMemory: p.host_memory_percent,
     hostDisk: p.host_disk_percent,
-    hostLoad: p.host_load_1 ?? null,
   }))
 }
 
@@ -421,28 +428,17 @@ export default function PanelResourceHistoryCharts({
                         <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} unit="MB" width={52} />
                         <Tooltip
                           formatter={(value, name) => {
-                            const labels: Record<string, string> = {
-                              memory: 'Backend',
-                              nginx: 'Nginx',
-                              watchdog: 'Watchdog',
-                              vite: 'Vite dev',
-                              total: 'Итого',
-                            }
                             const key = String(name)
-                            return [`${Number(value ?? 0).toFixed(0)} MB`, labels[key] ?? key]
+                            return [
+                              `${Number(value ?? 0).toFixed(0)} MB`,
+                              MEMORY_SERIES_LABELS[key] ?? key,
+                            ]
                           }}
                           labelFormatter={(label) => `Время: ${label}`}
                         />
                         <Legend
                           formatter={(value) => {
-                            const labels: Record<string, string> = {
-                              memory: 'Backend',
-                              nginx: 'Nginx',
-                              watchdog: 'Watchdog',
-                              vite: 'Vite dev',
-                              total: 'Итого',
-                            }
-                            return labels[value] ?? value
+                            return MEMORY_SERIES_LABELS[value] ?? value
                           }}
                         />
                         <Area

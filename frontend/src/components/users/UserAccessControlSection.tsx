@@ -30,6 +30,7 @@ import UnlockCodeCreateDialog from '@/components/dashboard/UnlockCodeCreateDialo
 import UserSection from './UserSection'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
 import type { UserProvisioningCard, UserProvisionSummary } from '@/types'
 import SuspendUserDialog, { type SuspendUserPayload } from './SuspendUserDialog'
@@ -261,8 +262,8 @@ function ClientPortalCard({
       const link = await action()
       setUrl(link.url)
       setExpiresAt(link.expires_at ?? null)
-      await navigator.clipboard.writeText(link.url)
-      success(message)
+      const copied = await copyText(link.url)
+      success(copied ? message : 'Ссылка создана — скопируйте её вручную')
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Ошибка ссылки портала')
     } finally {

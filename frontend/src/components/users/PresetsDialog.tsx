@@ -85,6 +85,7 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
   const [nodes, setNodes] = useState<Node[]>([])
   const [replicaIds, setReplicaIds] = useState<Set<number>>(new Set())
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<PresetForm | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -101,10 +102,11 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
 
   const reload = async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       setPresets(await listPresets())
-    } catch {
-      /* список пуст — покажем заглушку */
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить шаблоны')
     } finally {
       setLoading(false)
     }
@@ -375,6 +377,14 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
     </div>
   ) : loading ? (
     <Spinner label="Загрузка шаблонов…" className="py-10" />
+  ) : loadError ? (
+    <div className="space-y-3 py-6 text-center">
+      <p className="text-sm font-medium">Не удалось загрузить шаблоны</p>
+      <p className="mx-auto max-w-sm text-xs text-muted-foreground">{loadError}</p>
+      <Button type="button" size="sm" variant="outline" onClick={() => void reload()}>
+        Повторить
+      </Button>
+    </div>
   ) : presets.length === 0 ? (
     <div className="space-y-3 py-6 text-center">
       <p className="text-sm font-medium">Ни одного шаблона</p>

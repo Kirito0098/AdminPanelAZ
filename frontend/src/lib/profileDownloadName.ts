@@ -1,9 +1,8 @@
 import { CLIENT_NAME_RE } from '@/lib/clientName'
+import { isAzProfileVariant } from '@/lib/profilePaths'
 import type { VpnConfig } from '@/types'
 
 type ProfileFile = VpnConfig['profile_files'][number]
-
-const AZ_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/antizapret(?:[-/]|$)/
 
 function sanitizeClientName(clientName: string): string {
   const name = clientName.trim()
@@ -20,8 +19,7 @@ function parseProfileLocation(path: string): { protocol: string; variant: string
 }
 
 function isAzProfile(variant: string, path: string): boolean {
-  if (variant.includes('antizapret')) return true
-  return AZ_PROFILE_DIR.test(path.replace(/\\/g, '/'))
+  return isAzProfileVariant(variant, path)
 }
 
 function openvpnSuffix(variant: string, path: string): string {

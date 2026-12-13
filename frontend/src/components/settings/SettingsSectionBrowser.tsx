@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
 import { NavLink } from 'react-router-dom'
-import type { LucideIcon } from 'lucide-react'
-import { ChevronRight, Puzzle, Router, Search, Server, Settings, Shield, User, X } from 'lucide-react'
+import { ChevronRight, Search, X } from 'lucide-react'
 import {
   filterNavGroupsByQuery,
   type SettingsNavGroup,
@@ -17,13 +16,6 @@ type SettingsSectionBrowserProps = {
   activeSection?: SettingsSection
 }
 
-const GROUP_ICONS: Record<string, LucideIcon> = {
-  Личное: User,
-  Доступ: Shield,
-  VPN: Router,
-  Сервер: Server,
-  Панель: Puzzle,
-}
 
 export default function SettingsSectionBrowser({
   groups,
@@ -73,7 +65,7 @@ export default function SettingsSectionBrowser({
       ) : (
         <div className={cn(isHub ? 'flex flex-col gap-5' : 'flex flex-col gap-3')}>
           {filtered.map((group) => {
-            const GroupIcon = GROUP_ICONS[group.label] ?? Settings
+            const GroupIcon = group.icon
             return (
               <div key={group.label}>
                 {isHub ? (

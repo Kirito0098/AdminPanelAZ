@@ -38,6 +38,7 @@ import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import type {
   SiteDiagnosticsCheck,
@@ -382,8 +383,9 @@ export default function RunbookTab() {
   const copyJson = async () => {
     if (!report) return
     try {
-      await navigator.clipboard.writeText(JSON.stringify(report, null, 2))
-      success('JSON скопирован в буфер обмена')
+      const ok = await copyText(JSON.stringify(report, null, 2))
+      if (ok) success('JSON скопирован в буфер обмена')
+      else notifyError('Не удалось скопировать JSON')
     } catch {
       notifyError('Не удалось скопировать JSON')
     }
@@ -391,8 +393,9 @@ export default function RunbookTab() {
 
   const copyCommand = async (cmd: string) => {
     try {
-      await navigator.clipboard.writeText(cmd)
-      success('Команда скопирована')
+      const ok = await copyText(cmd)
+      if (ok) success('Команда скопирована')
+      else notifyError('Не удалось скопировать команду')
     } catch {
       notifyError('Не удалось скопировать команду')
     }

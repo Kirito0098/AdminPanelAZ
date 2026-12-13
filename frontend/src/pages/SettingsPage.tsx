@@ -8,6 +8,7 @@ import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
+import { newPasswordError } from '@/lib/passwordPolicy'
 import BackupTab from '@/components/settings/BackupTab'
 import BellNotifyMatrix from '@/components/settings/BellNotifyMatrix'
 import ConfigDeliveryTab from '@/components/settings/ConfigDeliveryTab'
@@ -125,6 +126,11 @@ export default function SettingsPage() {
       notifyError('Укажите пароль')
       return
     }
+    const createPasswordError = newPasswordError(newPassword)
+    if (createPasswordError) {
+      notifyError(createPasswordError)
+      return
+    }
     try {
       await createUser({ username: createdName, password: newPassword, role: newRole })
       setNewUsername('')
@@ -164,8 +170,13 @@ export default function SettingsPage() {
       notifyError('Укажите текущий пароль')
       return
     }
-    if (!newPwd || newPwd.length < 4) {
-      notifyError('Новый пароль слишком короткий')
+    if (!newPwd) {
+      notifyError('Введите пароль')
+      return
+    }
+    const passwordError = newPasswordError(newPwd)
+    if (passwordError) {
+      notifyError(passwordError)
       return
     }
     try {

@@ -9,24 +9,9 @@ import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Button } from '@/components/ui/button'
 import { groupConnectionsByOwner } from '@/lib/connectionUserGroups'
 import { formatDateTime } from '@/lib/datetime'
+import { pluralRu } from '@/lib/plural'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
-
-function usersLabel(count: number) {
-  const mod10 = count % 10
-  const mod100 = count % 100
-  if (mod10 === 1 && mod100 !== 11) return 'пользователь'
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'пользователя'
-  return 'пользователей'
-}
-
-function connectionsLabel(count: number) {
-  const mod10 = count % 10
-  const mod100 = count % 100
-  if (mod10 === 1 && mod100 !== 11) return 'подключение'
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'подключения'
-  return 'подключений'
-}
 
 type MonitoringUsersListProps = {
   rows: MonitoringConnectionRow[]
@@ -71,8 +56,8 @@ export default function MonitoringUsersList({
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {groups.length} {usersLabel(groups.length)} · {rows.length}{' '}
-          {connectionsLabel(rows.length)}
+          {groups.length} {pluralRu(groups.length, ['пользователь', 'пользователя', 'пользователей'])} ·{' '}
+          {rows.length} {pluralRu(rows.length, ['подключение', 'подключения', 'подключений'])}
         </p>
         <Button type="button" variant="ghost" size="sm" className="gap-1.5 text-xs" onClick={toggleAll}>
           {allExpanded ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
@@ -105,7 +90,8 @@ export default function MonitoringUsersList({
                       {group.onlineCount > 0 ? 'Онлайн' : 'Офлайн'}
                     </Badge>
                     <Badge variant="outline" className="text-[10px]">
-                      {group.onlineCount}/{group.connectionsCount} {connectionsLabel(group.connectionsCount)}
+                      {group.onlineCount}/{group.connectionsCount}{' '}
+                      {pluralRu(group.connectionsCount, ['подключение', 'подключения', 'подключений'])}
                     </Badge>
                     {group.protocols.map((protocol) => (
                       <ProtocolBadge key={protocol} protocol={protocol} />

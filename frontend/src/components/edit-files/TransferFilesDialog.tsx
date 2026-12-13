@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   ArrowRightLeft,
@@ -124,6 +124,9 @@ export default function TransferFilesDialog({
   const [transferAllFiles, setTransferAllFiles] = useState(false)
   const [useEditorContent, setUseEditorContent] = useState(false)
   const [result, setResult] = useState<EditFileTransferResult | null>(null)
+  // Предвыбор единственного онлайн-узла выполняется один раз на открытие,
+  // а не на каждое обновление списка узлов NodeContext.
+  const singleTargetInitRef = useRef(false)
 
   const activeFile = useMemo(
     () => files.find((file) => file.key === activeFileKey) ?? null,
@@ -159,21 +162,32 @@ export default function TransferFilesDialog({
   }, [canSubmit, selectedFileKeys.length, targetCount])
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
       setResult(null)
       setAllOnline(false)
-      setTargetNodeIds([])
       setRunDoall(false)
-      setTransferAllFiles(false)
+      setTransferAllFiles(true)
       setUseEditorContent(false)
       return
     }
 
-    setTransferAllFiles(true)
-    if (onlineTargets.length === 1) {
+    singleTargetInitRef.current = false
+    setResult(null)
+    setAllOnline(false)
+    setTargetNodeIds([])
+    setRunDoall(false)
+    setTransferAllFiles(false)
+    setUseEditorContent(false)
+  }, [open])
+
+  useEffect(() => {
+    if (!open || singleTargetInitRef.current) return
+    if (onlineTargets.length === 0) return
+    singleTargetInitRef.current = true
+    if (onlineTargets.length === 1 && targetNodeIds.length === 0) {
       setTargetNodeIds([onlineTargets[0].id])
     }
-  }, [open, onlineTargets])
+  }, [open, onlineTargets, targetNodeIds])
 
   const toggleNode = (nodeId: number, checked: boolean) => {
     if (checked) {
@@ -202,7 +216,7 @@ export default function TransferFilesDialog({
     if (!canSubmit || loading) return
 
     const contentOverrides =
-      useEditorContent && activeFileKey && hasUnsavedChanges
+      !transferAllFiles && useEditorContent && activeFileKey && hasUnsavedChanges
         ? { [activeFileKey]: editorContent }
         : null
 
@@ -482,7 +496,8 @@ export default function TransferFilesDialog({
         <div className="space-y-4">
           <SettingsAlert variant={result.success ? 'info' : 'warning'} title={result.message}>
             С <strong>{result.source_node_name}</strong> скопировано{' '}
-            <strong>{result.files.length}</strong> файл(ов). Успешно: {result.nodes_success}, ошибок:{' '}
+            <strong>{result.files.length}</strong>{' '}
+            {pluralRu(result.files.length, ['файл', 'файла', 'файлов'])}. Успешно: {result.nodes_success}, ошибок:{' '}
             {result.nodes_failed}, пропущено: {result.nodes_skipped}.
           </SettingsAlert>
 

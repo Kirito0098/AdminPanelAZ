@@ -41,6 +41,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   usersApi.getRequestsCooldown.mockReset()
+  usersApi.updateRequestsCooldown.mockReset()
 })
 
 afterEach(cleanup)
@@ -73,5 +74,32 @@ describe('AccessCooldownDialog поиск', () => {
 
     expect(screen.queryByText('stale-iv')).toBeNull()
     expect(screen.getByText('iv-user')).toBeTruthy()
+  })
+
+  it('после сохранения список перечитывается с текущим фильтром', async () => {
+    usersApi.getRequestsCooldown.mockResolvedValue(settings('old-user'))
+    usersApi.updateRequestsCooldown.mockResolvedValue(settings('old-user'))
+
+    render(<AccessCooldownDialog open onOpenChange={() => {}} />)
+    await screen.findByText('old-user')
+
+    fireEvent.change(screen.getByPlaceholderText(/Поиск по TG ID/), { target: { value: 'Иван' } })
+    await waitFor(
+      () =>
+        expect(usersApi.getRequestsCooldown).toHaveBeenLastCalledWith(
+          expect.objectContaining({ q: 'Иван' }),
+        ),
+      { timeout: 2000 },
+    )
+
+    usersApi.getRequestsCooldown.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    await waitFor(() => expect(usersApi.updateRequestsCooldown).toHaveBeenCalledWith(24))
+    await waitFor(() =>
+      expect(usersApi.getRequestsCooldown).toHaveBeenCalledWith(
+        expect.objectContaining({ q: 'Иван' }),
+      ),
+    )
   })
 })

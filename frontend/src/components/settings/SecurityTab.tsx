@@ -231,9 +231,27 @@ export default function SecurityTab() {
   const allowlistParse = parseAllowlistInput(allowedIps)
   const allowlistError = allowlistSaveError(allowlistParse, ipRestrictionActive)
 
+  const loadBans = async () => {
+    try {
+      const b = await getScannerBans()
+      setBans(b.active_bans || [])
+    } catch {
+      // список банов перечитывается фоновым опросом
+    }
+  }
+
+  const loadSessions = async () => {
+    try {
+      setSessions(await getActiveWebSessions())
+    } catch {
+      // сессии перечитываются фоновым опросом
+    }
+  }
+
   const persistSettings = async (
     snapshot: { settings: SecuritySettings; allowedIps: string },
     patch?: Partial<SecuritySettings>,
+    previousSettings?: SecuritySettings,
   ) => {
     setSaving(true)
     try {
@@ -251,10 +269,10 @@ export default function SecurityTab() {
         },
       )
       setSettings(updated)
-      setAllowedIps(updated.allowed_ips.join(', '))
+      if (!patch) setAllowedIps(updated.allowed_ips.join(', '))
       success('Настройки безопасности сохранены')
-      await load()
     } catch (err) {
+      if (previousSettings) setSettings(previousSettings)
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
     } finally {
       setSaving(false)
@@ -272,9 +290,10 @@ export default function SecurityTab() {
 
   const saveWithSettingsPatch = (patch: Partial<SecuritySettings>) => {
     if (!settings) return
+    const previous = settings
     const next = { ...settings, ...patch }
     setSettings(next)
-    void persistSettings({ settings: next, allowedIps }, patch)
+    void persistSettings({ settings: next, allowedIps }, patch, previous)
   }
 
   const toggleIpRestriction = (checked: boolean) => {
@@ -297,7 +316,7 @@ export default function SecurityTab() {
     try {
       await unbanScannerIp(ip)
       success(`IP ${ip} разблокирован`)
-      await load()
+      await loadBans()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка разблокировки')
     }
@@ -308,7 +327,7 @@ export default function SecurityTab() {
     try {
       const result = await clearScannerBans()
       success(result.message || 'Все баны сканеров сняты')
-      await load()
+      await loadBans()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка снятия банов')
     } finally {
@@ -321,11 +340,53 @@ export default function SecurityTab() {
     try {
       await revokeActiveWebSession(sessionId)
       success('Сессия отозвана')
-      await load()
+      await loadSessions()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка отзыва сессии')
     } finally {
       setRevokingSession(null)
+    }
+  }
+
+  const saveAuditStream = async (): Promise<boolean> => {
+    if (!auditStream) return false
+    setSavingAuditStream(true)
+    try {
+      const updated = await updateAuditStreamSettings({
+        enabled: auditStream.enabled,
+        mode: auditStream.mode,
+        format: auditStream.format,
+        http_url: auditHttpUrl,
+        secret: auditSecret || undefined,
+        syslog_host: auditSyslogHost,
+        syslog_port: auditStream.syslog_port,
+        syslog_protocol: auditStream.syslog_protocol,
+      })
+      setAuditStream(updated)
+      setAuditHttpUrl(updated.http_url)
+      setAuditSyslogHost(updated.syslog_host)
+      setAuditSecret('')
+      success('Настройки audit stream сохранены')
+      return true
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
+      return false
+    } finally {
+      setSavingAuditStream(false)
+    }
+  }
+
+  const runAuditStreamTest = async () => {
+    setTestingAuditStream(true)
+    try {
+      if (!(await saveAuditStream())) return
+      const res = await testAuditStream()
+      const lines = Object.entries(res.results ?? {}).map(([channel, status]) => `${channel}: ${status}`)
+      success(lines.length ? `Тест audit stream: ${lines.join('; ')}` : 'Тестовое событие отправлено')
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Тест audit stream не удался')
+    } finally {
+      setTestingAuditStream(false)
     }
   }
 
@@ -1050,18 +1111,8 @@ export default function SecurityTab() {
                   <Button
                     variant="outline"
                     className="w-full"
-                    disabled={testingAuditStream}
-                    onClick={async () => {
-                      setTestingAuditStream(true)
-                      try {
-                        const res = await testAuditStream()
-                        success(JSON.stringify(res.results))
-                      } catch (err) {
-                        notifyError(err instanceof ApiError ? err.message : 'Тест audit stream не удался')
-                      } finally {
-                        setTestingAuditStream(false)
-                      }
-                    }}
+                    disabled={testingAuditStream || savingAuditStream}
+                    onClick={() => void runAuditStreamTest()}
                   >
                     {testingAuditStream ? 'Тест…' : 'Тестовое событие'}
                   </Button>
@@ -1070,31 +1121,8 @@ export default function SecurityTab() {
               <Button
                 className="mt-auto w-full"
                 variant={auditStream?.enabled ? 'default' : 'outline'}
-                disabled={savingAuditStream}
-                onClick={async () => {
-                  setSavingAuditStream(true)
-                  try {
-                    const updated = await updateAuditStreamSettings({
-                      enabled: auditStream?.enabled,
-                      mode: auditStream?.mode,
-                      format: auditStream?.format,
-                      http_url: auditHttpUrl,
-                      secret: auditSecret || undefined,
-                      syslog_host: auditSyslogHost,
-                      syslog_port: auditStream?.syslog_port,
-                      syslog_protocol: auditStream?.syslog_protocol,
-                    })
-                    setAuditStream(updated)
-                    setAuditHttpUrl(updated.http_url)
-                    setAuditSyslogHost(updated.syslog_host)
-                    setAuditSecret('')
-                    success('Настройки audit stream сохранены')
-                  } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
-                  } finally {
-                    setSavingAuditStream(false)
-                  }
-                }}
+                disabled={savingAuditStream || testingAuditStream}
+                onClick={() => void saveAuditStream()}
               >
                 <Save size={16} />
                 {savingAuditStream ? 'Сохранение…' : 'Сохранить'}

@@ -23,6 +23,9 @@ const nodeCtx = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 1, role: 'admin' } }),
+}))
 vi.mock('@/context/NodeContext', () => ({
   useNode: () => ({ activeNode: nodeCtx.activeNode, loading: nodeCtx.loading }),
 }))

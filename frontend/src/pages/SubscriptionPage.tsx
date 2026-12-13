@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { Globe, KeyRound, Loader2, Settings2, Ticket, Trash2, Users } from 'lucide-react'
 import {
   ApiError,
@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { formatDateTime } from '@/lib/datetime'
@@ -40,6 +41,8 @@ type SubscriptionPageProps = {
 
 export default function SubscriptionPage({ embedded = false }: SubscriptionPageProps) {
   const { success, error: notifyError } = useNotifications()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const { confirm, dialogProps } = useConfirmDialog()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
@@ -58,6 +61,11 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   const [linkTtlSaving, setLinkTtlSaving] = useState(false)
 
   useEffect(() => {
+    if (!isAdmin) {
+      setPortalStatus(null)
+      setLoading(false)
+      return
+    }
     if (!clientPortalEnabled) {
       setPortalStatus(null)
       setLoading(false)
@@ -71,17 +79,17 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
         notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
       })
       .finally(() => setLoading(false))
-  }, [clientPortalEnabled, notifyError])
+  }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
-    if (!clientPortalEnabled) return
+    if (!isAdmin || !clientPortalEnabled) return
     void getSecuritySettings()
       .then((settings) => setLinkTtlDays(settings.portal_link_ttl_days))
       .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки настроек портала'))
-  }, [clientPortalEnabled, notifyError])
+  }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
-    if (!unlockCodesEnabled) {
+    if (!isAdmin || !unlockCodesEnabled) {
       setUnlockCodes([])
       setUnlockCodesLoading(false)
       return
@@ -91,7 +99,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
       .then(setUnlockCodes)
       .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей'))
       .finally(() => setUnlockCodesLoading(false))
-  }, [notifyError, unlockCodesEnabled])
+  }, [isAdmin, notifyError, unlockCodesEnabled])
 
   const availableUnlockProtocols: UnlockCodeProtocol[] = []
   if (openvpnEnabled) availableUnlockProtocols.push('openvpn')
@@ -146,6 +154,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
 
   const portalModeBlocked = portalStatus?.portal_mode_supported === false
   const portalAccessUrl = portalStatus?.portal_access_url ?? ''
+  if (!isAdmin && !embedded) return <Navigate to="/" replace />
   if (loading && clientPortalEnabled) {
     return <Spinner label="Загрузка…" className={embedded ? 'py-8' : 'py-12'} />
   }

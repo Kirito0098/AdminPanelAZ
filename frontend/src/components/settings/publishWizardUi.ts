@@ -75,13 +75,17 @@ export function formatAzVpnHostConflictMessage(
   )
 }
 
+function validPort(value: string | number): number | null {
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  return port
+}
+
 function formatPublicHttpsHost(host: string, httpsPublicPort: string | number): string {
   const trimmed = host.trim().split(':')[0]
   if (!trimmed) return ''
-  const port = Number(httpsPublicPort)
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 443) {
-    return trimmed
-  }
+  const port = validPort(httpsPublicPort)
+  if (port == null || port === 443) return trimmed
   return `${trimmed}:${port}`
 }
 
@@ -155,20 +159,19 @@ export function guessPublishAccessUrl(
 
   if (mode.startsWith('nginx_')) {
     if (!host) return undefined
-    const port = Number(httpsPublicPort)
-    return port === 443 ? `https://${host}${pathSuffix}` : `https://${host}:${port}${pathSuffix}`
+    return `https://${formatPublicHttpsHost(host, httpsPublicPort)}${pathSuffix}`
   }
 
   if (mode.startsWith('uvicorn_')) {
     if (!host) return undefined
-    const port = Number(backendPort)
-    return port === 443 ? `https://${host}${pathSuffix}` : `https://${host}:${port}${pathSuffix}`
+    return `https://${formatPublicHttpsHost(host, backendPort)}${pathSuffix}`
   }
 
   if (mode === 'http_direct') {
     const accessHost = settings?.server_primary_ip?.trim()
-    if (!accessHost) return undefined
-    return `http://${accessHost}:${backendPort}${pathSuffix}`
+    const port = validPort(backendPort)
+    if (!accessHost || port == null) return undefined
+    return `http://${accessHost}:${port}${pathSuffix}`
   }
 
   return undefined

@@ -131,7 +131,10 @@ export function providerCategoryLabel(category: string): string {
 
 export function formatCompactCount(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-  if (value >= 10_000) return `${Math.round(value / 1000)}k`
+  if (value >= 10_000) {
+    const rounded = Math.round(value / 1000)
+    return rounded >= 1000 ? '1M' : `${rounded}k`
+  }
   if (value >= 1_000) return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`
   return value.toLocaleString('ru-RU')
 }

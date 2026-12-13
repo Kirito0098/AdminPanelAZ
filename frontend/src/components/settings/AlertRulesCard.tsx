@@ -135,15 +135,17 @@ export default function AlertRulesCard() {
       setRules(rulesData)
       setMetrics(metricsData)
       setNodes(nodesData)
-      if (metricsData.length > 0 && !metricsData.some((item) => item.id === metric)) {
-        setMetric(metricsData[0].id)
-      }
+      setMetric((current) =>
+        metricsData.length > 0 && !metricsData.some((item) => item.id === current)
+          ? metricsData[0].id
+          : current,
+      )
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить правила уведомлений')
     } finally {
       setLoading(false)
     }
-  }, [metric, notifyError])
+  }, [notifyError])
 
   useEffect(() => {
     void loadData()

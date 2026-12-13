@@ -1,4 +1,4 @@
-import { UNOWNED_USER_KEY, userGroupLabel } from './userGrouping'
+import { userGroupKey, userGroupLabel } from './userGrouping'
 
 /** Minimal shape the NOC connection list needs for per-user grouping. */
 interface OwnerGroupableConnection {
@@ -27,21 +27,13 @@ interface ConnectionOwnerGroup<T extends OwnerGroupableConnection> {
   lastActivity: number
 }
 
-function connectionOwnerGroupKey(ownerId?: number | null): string {
-  return ownerId == null ? UNOWNED_USER_KEY : `user:${ownerId}`
-}
-
-/**
- * Group live connections by owning user. Rows keep their incoming order (the
- * connection list already sorts them), groups go online-first and by traffic.
- */
 export function groupConnectionsByOwner<T extends OwnerGroupableConnection>(
   rows: T[],
 ): ConnectionOwnerGroup<T>[] {
   const groups = new Map<string, ConnectionOwnerGroup<T>>()
 
   for (const row of rows) {
-    const key = connectionOwnerGroupKey(row.ownerId)
+    const key = userGroupKey(row.ownerId)
     let group = groups.get(key)
     if (!group) {
       group = {

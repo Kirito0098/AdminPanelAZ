@@ -25,7 +25,7 @@ One module per backend domain, one transport core, one barrel. All JSON traffic 
 - No `any`, no direct `fetch` outside `http.ts` and the sanctioned portal endpoints.
 
 ## INVENTORY NOTES
-- 25 endpoint modules live here; `@/api/notifications` and `@/api/messages` are NOT in the barrel and are imported directly.
+- 26 endpoint modules live here; `@/api/notifications` and `@/api/messages` are NOT in the barrel and are imported directly. `users.ts` is in the barrel: users CRUD (`getUsers`/`createUser`/`updateUser`), settings-domain (`/settings/user-vpn-visibility-default`, `self-service`, `user-grace`) live in `settings.ts`, `getGeoIpStatus` in `maintenance.ts`, `getRouteBudget` in `routing.ts`.
 - Tests in scope: `httpAuth.test.ts`, `httpRefreshLock.test.ts`, `streamTicket.test.ts` (mock `fetch`/`navigator.locks`, `vi.resetModules()` to simulate tabs).
 
 ## HOTSPOTS

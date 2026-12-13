@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AccessRequestsDialog from './AccessRequestsDialog'
+import type { AccessRequestResponse } from '@/types'
+
+const api = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  getUsers: vi.fn(async () => []),
+}))
+
+const usersApi = vi.hoisted(() => ({
+  approveRequest: vi.fn(),
+  getRequestReceipt: vi.fn(),
+  getRequestsCount: vi.fn(async () => 0),
+  listRequests: vi.fn(async () => [] as AccessRequestResponse[]),
+  rejectRequest: vi.fn(),
+}))
+
+const center = vi.hoisted(() => ({ count: 0 }))
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/api/users', () => usersApi)
+vi.mock('@/context/NotificationCenterContext', () => ({
+  useNotificationCenter: () => ({ pendingRequestsCount: center.count }),
+}))
+vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
+vi.mock('@/context/ProgressContext', () => ({
+  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+}))
+
+function request(id: number): AccessRequestResponse {
+  return {
+    id,
+    telegram_id: String(1000 + id),
+    telegram_username: `user${id}`,
+    telegram_name: `User ${id}`,
+    request_type: 'add_config',
+    status: 'pending',
+    created_at: '2026-12-12T00:00:00',
+    receipt_file_id: null,
+  } as unknown as AccessRequestResponse
+}
+
+const baseProps = {
+  onOpenChange: vi.fn(),
+  focusRequestId: null,
+  onCountChange: vi.fn(),
+  onUsersChanged: vi.fn(),
+}
+
+beforeEach(() => {
+  center.count = 0
+  usersApi.listRequests.mockReset()
+  usersApi.listRequests.mockResolvedValue([])
+  usersApi.getRequestsCount.mockReset()
+  usersApi.getRequestsCount.mockResolvedValue(0)
+})
+
+afterEach(cleanup)
+
+describe('AccessRequestsDialog: загрузка списка', () => {
+  it('на открытие делает по одному запросу списка и счётчика', async () => {
+    render(<AccessRequestsDialog {...baseProps} open />)
+
+    await waitFor(() => expect(usersApi.listRequests).toHaveBeenCalledTimes(1))
+    expect(usersApi.getRequestsCount).toHaveBeenCalledTimes(1)
+  })
+
+  it('при закрытом диалоге изменение счётчика не тянет список заявок', async () => {
+    const view = render(<AccessRequestsDialog {...baseProps} open={false} />)
+
+    usersApi.listRequests.mockClear()
+    usersApi.getRequestsCount.mockClear()
+    center.count = 1
+    view.rerender(<AccessRequestsDialog {...baseProps} open={false} />)
+
+    await waitFor(() => expect(usersApi.getRequestsCount).toHaveBeenCalledTimes(1))
+    expect(usersApi.listRequests).not.toHaveBeenCalled()
+  })
+
+  it('поле поиска остаётся на экране, даже если по запросу ничего не найдено', async () => {
+    usersApi.listRequests.mockResolvedValueOnce([request(1)])
+    render(<AccessRequestsDialog {...baseProps} open />)
+    await screen.findByText('User 1')
+
+    usersApi.listRequests.mockResolvedValue([])
+    fireEvent.change(screen.getByLabelText('Поиск по заявкам'), { target: { value: 'zzz' } })
+
+    await waitFor(() =>
+      expect(usersApi.listRequests).toHaveBeenLastCalledWith(
+        expect.objectContaining({ q: 'zzz' }),
+      ),
+    )
+    await screen.findByText('Ничего не найдено по запросу «zzz»')
+    expect(screen.getByLabelText('Поиск по заявкам')).toBeTruthy()
+  })
+})

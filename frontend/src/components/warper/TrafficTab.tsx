@@ -12,7 +12,7 @@ import type { WarperTrafficChartPoint } from './WarperTrafficChart'
 
 const WarperTrafficChart = lazy(() => import('./WarperTrafficChart'))
 import { WarperStatTile } from './WarperSection'
-import { formatBytes } from './utils'
+import { formatBytes, readWarperTraffic, readWarperTrafficNumber } from './utils'
 
 const PERIODS = [
   { key: 'today', label: 'Сегодня' },
@@ -27,32 +27,18 @@ interface TrafficTabProps {
   health: WarperHealthResponse | null
 }
 
-function readTrafficNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : null
-  }
-  return null
-}
-
 function readTraffic(data: Record<string, unknown>) {
+  const traffic = readWarperTraffic(data)
   return {
-    rx:
-      readTrafficNumber(data.period_rx) ??
-      readTrafficNumber(data.rx) ??
-      readTrafficNumber(data.today_rx),
-    tx:
-      readTrafficNumber(data.period_tx) ??
-      readTrafficNumber(data.tx) ??
-      readTrafficNumber(data.today_tx),
+    rx: traffic.rx,
+    tx: traffic.tx,
     uptime: typeof data.uptime === 'string' ? data.uptime : null,
     summary: typeof data.summary === 'string' ? data.summary : null,
   }
 }
 
 function readChartNumber(value: unknown): number {
-  return readTrafficNumber(value) ?? 0
+  return readWarperTrafficNumber(value) ?? 0
 }
 
 function normalizeWarperTs(ts: string): string {
@@ -107,8 +93,8 @@ function readChartPoints(data: Record<string, unknown>, period: string): WarperT
     if (points.length > 0) return points
   }
 
-  const rx = readChartNumber(data.period_rx) || readChartNumber(data.today_rx)
-  const tx = readChartNumber(data.period_tx) || readChartNumber(data.today_tx)
+  const rx = readChartNumber(data.period_rx) || readWarperTraffic(data).rx || 0
+  const tx = readChartNumber(data.period_tx) || readWarperTraffic(data).tx || 0
   if (rx > 0 || tx > 0) {
     const labels: Record<string, string> = {
       today: 'Сегодня',

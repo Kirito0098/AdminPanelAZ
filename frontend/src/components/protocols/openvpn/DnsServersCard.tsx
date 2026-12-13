@@ -17,7 +17,7 @@ type DnsServersCardProps = {
 }
 
 export default function DnsServersCard({ activeNodeId, disabled = false }: DnsServersCardProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const idBase = useId()
   const [state, setState] = useState<DnsServersState | null>(null)
@@ -82,7 +82,7 @@ export default function DnsServersCard({ activeNodeId, disabled = false }: DnsSe
           const updated = await applyDnsServers(Number(antizapret), Number(vpn))
           success('DNS-серверы применены, резолверы перезапущены')
           if (isCurrent()) syncFromState(updated)
-          for (const warning of updated.warnings) notifyError(warning)
+          for (const warning of updated.warnings) notifyWarning(warning)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось применить DNS-серверы')
           if (isCurrent()) void load()

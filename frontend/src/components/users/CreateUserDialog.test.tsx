@@ -48,6 +48,7 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 
 const { default: CreateUserDialog } = await import('./CreateUserDialog')
 const { setActiveTimeZone } = await import('@/lib/datetime')
+const nodesApi = await import('@/api/nodes')
 
 const originalTz = process.env.TZ
 
@@ -64,6 +65,49 @@ afterEach(() => {
 
 afterAll(() => {
   process.env.TZ = originalTz
+})
+
+describe('CreateUserDialog: загрузка узлов', () => {
+  it('не тянет узлы и HA-группы, пока диалог закрыт', async () => {
+    const getNodes = vi.mocked(nodesApi.getNodes)
+    const getNodeSyncGroups = vi.mocked(nodesApi.getNodeSyncGroups)
+    getNodes.mockClear()
+    getNodeSyncGroups.mockClear()
+
+    const view = render(<CreateUserDialog open={false} onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+
+    expect(getNodes).not.toHaveBeenCalled()
+    expect(getNodeSyncGroups).not.toHaveBeenCalled()
+
+    view.rerender(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+
+    await waitFor(() => expect(getNodes).toHaveBeenCalledTimes(1))
+    expect(getNodeSyncGroups).toHaveBeenCalledTimes(1)
+  })
+
+  it('после повторного открытия перечитывает узлы', async () => {
+    const getNodes = vi.mocked(nodesApi.getNodes)
+    getNodes.mockClear()
+
+    const view = render(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+    await waitFor(() => expect(getNodes).toHaveBeenCalledTimes(1))
+
+    view.rerender(<CreateUserDialog open={false} onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+    view.rerender(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+
+    await waitFor(() => expect(getNodes).toHaveBeenCalledTimes(2))
+  })
+
+  it('не глушит ошибку HA-групп молча', async () => {
+    vi.mocked(nodesApi.getNodeSyncGroups).mockRejectedValueOnce(new Error('offline'))
+
+    render(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'ivan' } })
+    fireEvent.change(screen.getByLabelText('Базовое имя конфигов'), { target: { value: 'ivan' } })
+    fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
+
+    expect(await screen.findByText(/Не удалось получить HA-группы/)).toBeTruthy()
+  })
 })
 
 describe('CreateUserDialog access date', () => {

@@ -45,9 +45,10 @@ export async function syncClientAccessUntilFromOwner(clientName: string) {
   )
 }
 
-export async function getUnlockCodes(includeRevoked = false) {
+export async function getUnlockCodes(options: { includeRevoked?: boolean; limit?: number } = {}) {
   const params = new URLSearchParams()
-  if (includeRevoked) params.set('include_revoked', 'true')
+  if (options.includeRevoked) params.set('include_revoked', 'true')
+  if (options.limit != null) params.set('limit', String(options.limit))
   const query = params.toString()
   return apiFetch<UnlockCodeRecord[]>(`/unlock-codes${query ? `?${query}` : ''}`)
 }

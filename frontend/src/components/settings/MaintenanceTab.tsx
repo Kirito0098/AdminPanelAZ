@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
@@ -77,6 +77,25 @@ const RETENTION_PRESETS = [
 
 const INTERVAL_PRESETS = [6, 12, 24] as const
 
+export function validateRetention(snapshot: RetentionSettings): string | null {
+  if (!Number.isInteger(snapshot.interval_hours) || snapshot.interval_hours < 1 || snapshot.interval_hours > 168) {
+    return 'Интервал проверки: от 1 до 168 часов'
+  }
+  const dayFields: Array<[number, string]> = [
+    [snapshot.traffic_sample_retention_days, 'Трафик'],
+    [snapshot.traffic_session_retention_days, 'Сессии VPN'],
+    [snapshot.action_log_retention_days, 'Журнал действий'],
+    [snapshot.resource_metrics_retention_days, 'Метрики узлов'],
+    [snapshot.panel_resource_metrics_retention_days, 'Метрики панели'],
+  ]
+  for (const [days, label] of dayFields) {
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      return `«${label}»: от 1 до 3650 дней`
+    }
+  }
+  return null
+}
+
 interface MaintenanceTabProps {
   settings: AppSettings | null
 }
@@ -152,6 +171,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [rebootCancelling, setRebootCancelling] = useState(false)
   const [rebootScheduling, setRebootScheduling] = useState(false)
   const [retention, setRetention] = useState<RetentionSettings | null>(null)
+  const retentionSavedRef = useRef<RetentionSettings | null>(null)
   const [purgingPhotos, setPurgingPhotos] = useState(false)
   const [retentionSaving, setRetentionSaving] = useState(false)
   const [geoIpStatus, setGeoIpStatus] = useState<GeoIpStatus | null>(null)
@@ -171,7 +191,10 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
 
   useEffect(() => {
     void getRetentionSettings()
-      .then(setRetention)
+      .then((snapshot) => {
+        retentionSavedRef.current = snapshot
+        setRetention(snapshot)
+      })
       .catch(() => setRetention(null))
     void loadGeoIpStatus()
   }, [loadGeoIpStatus])
@@ -189,6 +212,15 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     setRebootNodeId(activeNode.id)
   }, [activeNode, rebootNodeId])
 
+  const pollPendingReboot = useCallback(() => {
+    void getPendingServerReboots()
+      .then((resp) => {
+        const item = resp.items.find((i) => i.reboot_id === pendingReboot?.reboot_id)
+        setPendingReboot(item ?? null)
+      })
+      .catch(() => {})
+  }, [pendingReboot?.reboot_id])
+
   useEffect(() => {
     void getPendingServerReboots()
       .then((resp) => {
@@ -197,30 +229,11 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
       .catch(() => {})
   }, [])
 
-  useIntervalWhenVisible(
-    () => {
-      void getPendingServerReboots()
-        .then((resp) => {
-          const item = resp.items.find((i) => i.reboot_id === pendingReboot?.reboot_id)
-          setPendingReboot(item ?? null)
-        })
-        .catch(() => {})
-    },
-    1000,
-    {
-      enabled: Boolean(pendingReboot),
-      runOnMount: true,
-      restartKey: pendingReboot?.reboot_id ?? null,
-      onBecomeVisible: () => {
-        void getPendingServerReboots()
-          .then((resp) => {
-            const item = resp.items.find((i) => i.reboot_id === pendingReboot?.reboot_id)
-            setPendingReboot(item ?? null)
-          })
-          .catch(() => {})
-      },
-    },
-  )
+  useIntervalWhenVisible(pollPendingReboot, 3000, {
+    enabled: Boolean(pendingReboot),
+    restartKey: pendingReboot?.reboot_id ?? null,
+    onBecomeVisible: pollPendingReboot,
+  })
 
   useEffect(() => {
     if (!pendingReboot) {
@@ -312,13 +325,20 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
-  const saveRetention = async (snapshot: RetentionSettings) => {
+  const saveRetention = async (snapshot: RetentionSettings, previous?: RetentionSettings | null) => {
+    const invalid = validateRetention(snapshot)
+    if (invalid) {
+      notifyError(invalid)
+      return
+    }
     setRetentionSaving(true)
     try {
       const updated = await updateRetentionSettings(snapshot)
+      retentionSavedRef.current = updated
       setRetention(updated)
       success('Настройки очистки сохранены')
     } catch (err) {
+      if (previous) setRetention(previous)
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки очистки')
     } finally {
       setRetentionSaving(false)
@@ -327,9 +347,15 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
 
   const saveRetentionPatch = (patch: Partial<RetentionSettings>) => {
     if (!retention) return
+    const previous = retention
     const next = { ...retention, ...patch }
+    const invalid = validateRetention(next)
+    if (invalid) {
+      notifyError(invalid)
+      return
+    }
     setRetention(next)
-    void saveRetention(next)
+    void saveRetention(next, previous)
   }
 
   const applyRetentionPreset = (preset: (typeof RETENTION_PRESETS)[number]) => {
@@ -651,7 +677,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 </div>
 
                 <div className="flex justify-end">
-                  <Button type="button" disabled={retentionSaving} onClick={() => void saveRetention(retention)}>
+                  <Button type="button" disabled={retentionSaving} onClick={() => void saveRetention(retention, retentionSavedRef.current)}>
                     <Save size={16} />
                     {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
                   </Button>

@@ -19,6 +19,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import EmptyState from '@/components/ui/EmptyState'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { pluralRu } from '@/lib/plural'
@@ -62,6 +68,12 @@ function fileLabel(file: UserConfigFile): string {
 
 function fileDisplayName(file: UserConfigFile): string {
   return file.download_filename || file.filename || file.path.split('/').pop() || 'config'
+}
+
+const ACCESS_OP_MESSAGES: Record<'block_temp' | 'block_perm' | 'unblock', string> = {
+  block_temp: 'Доступ к конфигу заблокирован на 7 дней',
+  block_perm: 'Доступ к конфигу заблокирован навсегда',
+  unblock: 'Доступ к конфигу разблокирован',
 }
 
 export default function UserConfigsSection({
@@ -176,7 +188,8 @@ export default function UserConfigsSection({
         op,
         days: op === 'block_temp' ? 7 : undefined,
       })
-      success(`Доступ обновлён: ${op}`)
+      success(ACCESS_OP_MESSAGES[op])
+      onRefresh?.()
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Ошибка изменения доступа')
     } finally {
@@ -204,6 +217,7 @@ export default function UserConfigsSection({
         delete next[configKey(deleteTarget)]
         return next
       })
+      onRefresh?.()
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Ошибка удаления')
     } finally {
@@ -343,20 +357,42 @@ export default function UserConfigsSection({
                                     <Download size={13} />
                                   )}
                                 </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={!created}
-                                  onClick={() => void handleAccessToggle(configEntry, 'unblock')}
-                                >
-                                  Доступ
-                                </Button>
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={!created}
+                                      aria-label="Доступ к конфигу"
+                                    >
+                                      Доступ
+                                    </Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end" className="w-56">
+                                    <DropdownMenuItem
+                                      onClick={() => void handleAccessToggle(configEntry, 'block_temp')}
+                                    >
+                                      Заблокировать на 7 дней
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() => void handleAccessToggle(configEntry, 'block_perm')}
+                                    >
+                                      Заблокировать навсегда
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() => void handleAccessToggle(configEntry, 'unblock')}
+                                    >
+                                      Разблокировать
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="destructive"
                                   disabled={!created || isLoading(loadingKey)}
+                                  aria-label="Удалить конфиг"
                                   onClick={() => void openDelete(configEntry)}
                                 >
                                   <Trash2 size={13} />

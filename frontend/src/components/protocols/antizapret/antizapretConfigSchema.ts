@@ -17,7 +17,6 @@ interface ConfigSection {
   description?: string;
   keys: string[];
   icon: LucideIcon;
-  fieldLayout?: "grid";
 }
 
 export type GroupedSection = ConfigSection & { fields: AntizapretSettingField[] };
@@ -121,7 +120,6 @@ const FIELD_SECTIONS: ConfigSection[] = [
     description:
       "Домены OPENVPN_HOST / WIREGUARD_HOST из setup. Список remote и multihome — на странице OpenVPN.",
     icon: Cable,
-    fieldLayout: "grid",
     keys: ["openvpn_host", "wireguard_host"],
   },
   {

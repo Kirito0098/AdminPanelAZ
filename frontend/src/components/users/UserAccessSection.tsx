@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { nodesMissingAwg2 } from '@/lib/userPlanHelpers'
 import { ListChecks, Plus, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -57,10 +58,6 @@ const sameDraft = (a: PlanDraft, b: PlanDraft) =>
   sameList(a.nodeIds, b.nodeIds) &&
   sameList(a.protocols, b.protocols) &&
   sameList(a.indexes, b.indexes)
-
-function nodesMissingAwg2(nodes: Node[], selectedIds: number[]): Node[] {
-  return nodes.filter((n) => selectedIds.includes(n.id) && n.awg2_installed !== true)
-}
 
 export default function UserAccessSection({ card, onRefresh, onDirtyChange }: UserAccessSectionProps) {
   const { user, configs, suggested } = card

@@ -1,6 +1,5 @@
 import { useRef } from 'react'
 import { useNode } from '@/context/NodeContext'
-import { useProgress } from '@/context/ProgressContext'
 import { useRoutingPipelineTask } from './hooks/useRoutingPipelineTask'
 import { useRoutingData } from './hooks/useRoutingData'
 import { useProviderSelection } from './hooks/useProviderSelection'
@@ -22,7 +21,6 @@ export type { ConfirmAction } from './hooks/useConfirmAction'
 export function useRoutingPage() {
   const { activeNode, activeNodeHa, loading: nodeLoading } = useNode()
   const readonly = activeNodeHa?.role === 'replica'
-  const { inline } = useProgress()
 
   const loadRef = useRef<LoadRouting>(async () => {})
   const loadPipelineMetaRef = useRef<ReloadPipelineMeta>(async () => {})
@@ -109,7 +107,6 @@ export function useRoutingPage() {
     withAction: actions.withAction,
     executeConfirm: confirm.executeConfirm,
     toggleProvider: actions.toggleProvider,
-    inline,
     refreshCidrDb: actions.refreshCidrDb,
     refreshOneProvider: actions.refreshOneProvider,
     retryFailedProviders: actions.retryFailedProviders,

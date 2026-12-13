@@ -14,6 +14,8 @@ import { formatDate } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { MessageThread } from '@/types'
 
+const THREADS_PAGE_SIZE = 50
+
 /** Раздел «Сообщения»: список диалогов и лента выбранного (на узких экранах — по очереди). */
 export default function MessagesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -25,6 +27,11 @@ export default function MessagesPage() {
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  // Снимок открытого диалога: фильтр «Непрочитанные» убирает прочитанный тред из
+  // списка, но открытая панель и имя абонента должны остаться.
+  const [threadSnapshot, setThreadSnapshot] = useState<MessageThread | null>(null)
 
   // Поиск дебаунсится: набор текста не должен слать запрос на каждое нажатие.
   useEffect(() => {
@@ -34,13 +41,25 @@ export default function MessagesPage() {
 
   const requests = useLatestRequest(`${query}|${unreadOnly}`)
 
+  const threadsRef = useRef(threads)
+  useEffect(() => {
+    threadsRef.current = threads
+  }, [threads])
+
   const load = useCallback(async (silent = false) => {
     const isCurrent = requests.begin()
+    const limit = silent ? Math.max(THREADS_PAGE_SIZE, threadsRef.current.length) : THREADS_PAGE_SIZE
     if (!silent) setLoading(true)
     try {
-      const data = await getMessageThreads({ q: query || undefined, unread: unreadOnly })
+      const data = await getMessageThreads({
+        q: query || undefined,
+        unread: unreadOnly,
+        limit,
+        offset: 0,
+      })
       if (!isCurrent()) return
       setThreads(data)
+      setHasMore(data.length === limit)
       setError(null)
     } catch (err) {
       if (isCurrent()) {
@@ -50,6 +69,30 @@ export default function MessagesPage() {
       if (isCurrent()) setLoading(false)
     }
   }, [query, unreadOnly, requests])
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return
+    const isCurrent = requests.begin()
+    setLoadingMore(true)
+    try {
+      const data = await getMessageThreads({
+        q: query || undefined,
+        unread: unreadOnly,
+        limit: THREADS_PAGE_SIZE,
+        offset: threadsRef.current.length,
+      })
+      if (!isCurrent()) return
+      setThreads((prev) => [...prev, ...data.filter((row) => !prev.some((item) => item.user_id === row.user_id))])
+      setHasMore(data.length === THREADS_PAGE_SIZE)
+      setError(null)
+    } catch (err) {
+      if (isCurrent()) {
+        setError(err instanceof ApiError ? err.message : 'Не удалось загрузить ещё диалоги')
+      }
+    } finally {
+      if (isCurrent()) setLoadingMore(false)
+    }
+  }, [hasMore, loadingMore, query, unreadOnly, requests])
 
   useEffect(() => {
     void load()
@@ -69,9 +112,17 @@ export default function MessagesPage() {
   }, [])
 
   const selected = useMemo(
-    () => threads.find((thread) => thread.user_id === selectedId) ?? null,
-    [threads, selectedId],
+    () => {
+      const fromList = threads.find((thread) => thread.user_id === selectedId) ?? null
+      if (fromList) return fromList
+      return threadSnapshot?.user_id === selectedId ? threadSnapshot : null
+    },
+    [threads, selectedId, threadSnapshot],
   )
+
+  useEffect(() => {
+    if (selected) setThreadSnapshot(selected)
+  }, [selected])
 
   const openThread = (userId: number | null) => {
     const next = new URLSearchParams(searchParams)
@@ -149,6 +200,18 @@ export default function MessagesPage() {
                 </span>
               </button>
             ))}
+            {hasMore && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-full"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? 'Загрузка…' : 'Показать ещё'}
+              </Button>
+            )}
           </div>
           {error && <p className="text-xs text-destructive">{error}</p>}
         </aside>
@@ -159,7 +222,7 @@ export default function MessagesPage() {
             hasSelected ? 'flex' : 'hidden md:flex',
           )}
         >
-          {selected ? (
+          {hasSelected ? (
             <>
               <div className="flex items-center gap-2">
                 <Button
@@ -173,9 +236,9 @@ export default function MessagesPage() {
                   <ChevronLeft size={16} />
                 </Button>
                 <MessageSquare size={16} aria-hidden />
-                <span className="text-sm font-medium">{selected.username}</span>
+                <span className="text-sm font-medium">{selected?.username ?? `Абонент #${selectedId}`}</span>
               </div>
-              <ChatThread userId={selected.user_id} onSent={afterChange} onRead={() => void load()} />
+              <ChatThread userId={selectedId} onSent={afterChange} onRead={() => void load()} />
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center rounded-lg border">

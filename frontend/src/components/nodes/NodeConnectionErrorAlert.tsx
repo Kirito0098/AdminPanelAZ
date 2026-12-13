@@ -3,7 +3,7 @@ import DocsLink from '@/components/shared/DocsLink'
 import { DOCS } from '@/lib/docsUrls'
 import type { Node } from '@/types'
 import { isProxyNode } from './nodeKind'
-import { isWrongVersionSslError } from './nodeHelpers'
+import { isWrongVersionSslError, nodeTransportId } from './nodeHelpers'
 
 export default function NodeConnectionErrorAlert({
   node,
@@ -13,10 +13,17 @@ export default function NodeConnectionErrorAlert({
   lastError: string
 }) {
   const isProxy = isProxyNode(node)
+  const transport = nodeTransportId(node)
   if (isWrongVersionSslError(lastError)) {
     return (
       <SettingsAlert variant="warning" title="Несовпадение протокола (SSL)">
-        {node.mtls_enabled ? (
+        {transport === 'ssh' ? (
+          <>
+            Панель подключается к SSH-туннелю по HTTPS, а узел отвечает по HTTP (или наоборот).
+            Проверьте настройки туннеля и порт sshd на узле, ключ панели и подъём туннеля —
+            mTLS тут ни при чём. <DocsLink href={DOCS.nodeSsh} label="Инструкция SSH-туннеля" />
+          </>
+        ) : transport === 'mtls' ? (
           <>
             Панель подключается по HTTPS, а узел отвечает по HTTP. Временно отключите глобальный{' '}
             <code className="text-xs">NODE_AGENT_MTLS_ENABLED</code> в <code className="text-xs">.env</code>{' '}

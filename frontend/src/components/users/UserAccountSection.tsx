@@ -136,9 +136,11 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             value={note}
             onChange={(e) => setNote(e.target.value)}
             rows={3}
+            maxLength={2000}
             placeholder="Например: оплатил до 1 декабря, VIP…"
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
           />
+          <p className="text-xs text-muted-foreground">До 2000 символов</p>
           <Button type="button" onClick={handleSaveNote}>
             Сохранить заметку
           </Button>

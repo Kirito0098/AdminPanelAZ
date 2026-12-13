@@ -149,6 +149,70 @@ describe('SecurityTab IP allowlist', () => {
   })
 })
 
+describe('SecurityTab toggle rollback and audit stream test', () => {
+  it('rolls an optimistic toggle back when the server rejects the patch', async () => {
+    api.updateSecuritySettings.mockRejectedValue(new api.ApiError('403 Forbidden'))
+    render(<SecurityTab />)
+
+    const toggle = await screen.findByLabelText('Автоматически блокировать подозрительные подключения')
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalled())
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+  })
+
+  it('keeps the typed allowlist when a ban is lifted in another card', async () => {
+    api.getScannerBans.mockResolvedValue({
+      active_bans: [{ ip: '198.51.100.7', remaining_seconds: 120, long_term: false, strikes: 2 }],
+    } as never)
+    render(<SecurityTab />)
+
+    const input = await screen.findByLabelText('Разрешённые адреса')
+    fireEvent.change(input, { target: { value: '10.9.8.0/24' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Разблок/ }))
+
+    await waitFor(() => expect(api.unbanScannerIp).toHaveBeenCalledWith('198.51.100.7'))
+    expect((input as HTMLInputElement).value).toBe('10.9.8.0/24')
+  })
+
+  it('saves the audit stream form before sending a test event and does not print raw JSON', async () => {
+    api.getAuditStreamSettings.mockResolvedValue({
+      enabled: true,
+      mode: 'http',
+      http_url: 'https://old.example.com/ingest',
+      secret_configured: false,
+      syslog_host: '',
+      syslog_port: 514,
+      syslog_protocol: 'udp',
+      format: 'json',
+    } as never)
+    api.updateAuditStreamSettings.mockResolvedValue({
+      enabled: true,
+      mode: 'http',
+      http_url: 'https://new.example.com/ingest',
+      secret_configured: false,
+      syslog_host: '',
+      syslog_port: 514,
+      syslog_protocol: 'udp',
+      format: 'json',
+    })
+    api.testAuditStream.mockResolvedValue({ results: { http: 'ok' } })
+    render(<SecurityTab />)
+
+    fireEvent.click(await screen.findByText('Интеграции'))
+    const url = await screen.findByLabelText('HTTP URL')
+    fireEvent.change(url, { target: { value: 'https://new.example.com/ingest' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Тестовое событие' }))
+
+    await waitFor(() => expect(api.testAuditStream).toHaveBeenCalled())
+    expect(api.updateAuditStreamSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ http_url: 'https://new.example.com/ingest', enabled: true }),
+    )
+    expect(notif.success).toHaveBeenCalledWith(expect.stringContaining('http: ok'))
+    expect(notif.success).not.toHaveBeenCalledWith(expect.stringContaining('{"results"'))
+  })
+})
+
 describe('parseAllowlistInput', () => {
   it('separates valid addresses and subnets from typos', () => {
     expect(parseAllowlistInput('10.0.0.0/8, 192.168.1.5,::1, мусор, 10.0.0.0/33')).toEqual({

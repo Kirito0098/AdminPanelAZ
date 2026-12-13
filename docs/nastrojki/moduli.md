@@ -73,7 +73,7 @@ sudo systemctl restart adminpanelaz
 
 | Модуль | Что даёт |
 |--------|----------|
-| NOC / logs_dashboard | NOC Мониторинг |
+| NOC / logs_dashboard | NOC Мониторинг: подключения, службы, ресурсы, история и живые потоки вкладки **Наблюдение** (весь API `/api/monitoring`) |
 | traffic_sync | Мониторинг трафика |
 | routing | Маршрутизация, CIDR |
 | antizapret_config | Конфиг AntiZapret |
@@ -84,7 +84,7 @@ sudo systemctl restart adminpanelaz
 | server_monitor | Страница «Сервер» |
 | action_logs | Журнал действий администраторов |
 | proxy_nodes | Прокси-узлы на странице **Узлы** (**default off**); см. [proxy-nodes](../proxy-nodes.md), [uzly](../uzly.md), [proxy-agent](../proxy-agent.md) |
-| qr_downloads | **Выдача VPN-профилей**: скачивание файлов конфигов и выдача профилей (ключ исторический) |
+| qr_downloads | **Выдача VPN-профилей**: скачивание файлов конфигов и выдача профилей (ключ исторический). Управляет и одноимённым разделом **Настроек** — при выключенном модуле он скрыт, даже если OpenVPN включён |
 
 ---
 

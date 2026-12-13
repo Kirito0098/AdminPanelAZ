@@ -44,8 +44,6 @@ function buildChartRows(points: ResourceHistoryPoint[], period: ResourceChartPer
     memory: p.memory_percent,
     disk: p.disk_percent,
     load_1: p.load_1 ?? null,
-    memoryUsedGb: p.memory_used_mb / 1024,
-    memoryTotalGb: p.memory_total_mb / 1024,
   }))
 }
 

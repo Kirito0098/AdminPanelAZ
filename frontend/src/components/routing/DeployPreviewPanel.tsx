@@ -30,8 +30,10 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
   }
   if (!preview) return null
 
-  const nodes = preview.per_node?.filter((n) => n.status === 'ok' || n.status === 'error') ?? []
+  const nodes = preview.per_node ?? []
   const staleFiles = preview.stale_files ?? []
+  const skippedCount = preview.nodes_skipped ?? 0
+  const erroredCount = preview.nodes_errored ?? 0
 
   return (
     <div className="mb-4 space-y-3 rounded-md border p-4">
@@ -63,6 +65,12 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
             Устаревших include: {staleFiles.length}
           </Badge>
         )}
+        {skippedCount > 0 || erroredCount > 0 ? (
+          <Badge variant="warning" className="gap-1">
+            <AlertTriangle size={12} />
+            пропущено: {skippedCount}, с ошибкой: {erroredCount}
+          </Badge>
+        ) : null}
       </div>
       <p className="text-sm text-muted-foreground">{preview.message}</p>
       {preview.summary && <p className="text-xs text-muted-foreground">{preview.summary}</p>}
@@ -74,6 +82,11 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
             {node.status === 'error' && (
               <Badge variant="destructive" className="ml-2 text-[10px]">
                 Ошибка
+              </Badge>
+            )}
+            {node.status === 'skipped' && (
+              <Badge variant="outline" className="ml-2 text-[10px]">
+                Пропущен
               </Badge>
             )}
             <span className="ml-2 text-xs font-normal text-muted-foreground">
@@ -95,8 +108,16 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
               </span>
             )}
           </div>
-          {node.status === 'error' && node.error && (
-            <p className="px-3 py-2 text-xs text-destructive">{node.error}</p>
+          {node.status !== 'ok' && node.error && (
+            <p
+              className={
+                node.status === 'error'
+                  ? 'px-3 py-2 text-xs text-destructive'
+                  : 'px-3 py-2 text-xs text-amber-700 dark:text-amber-300'
+              }
+            >
+              {node.error}
+            </p>
           )}
           <Table>
             <TableHeader>

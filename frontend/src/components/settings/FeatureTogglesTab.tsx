@@ -269,6 +269,7 @@ function PresetCard({
   current,
   currentPresetKey,
   applying,
+  busy,
   ramSummary,
   onApply,
 }: {
@@ -276,6 +277,7 @@ function PresetCard({
   current: boolean
   currentPresetKey: string
   applying: boolean
+  busy: boolean
   ramSummary: PanelResourceSummary | null
   onApply: () => void
 }) {
@@ -296,7 +298,7 @@ function PresetCard({
   return (
     <button
       type="button"
-      disabled={applying || current}
+      disabled={busy || current}
       onClick={onApply}
       className={cn(
         'relative flex h-full w-full flex-col overflow-hidden rounded-lg border p-3 text-left transition-all',
@@ -521,6 +523,7 @@ export default function FeatureTogglesTab() {
 
   /** Сценарий никогда не применяется сразу: сначала показываем diff и ждём подтверждения. */
   const requestApply = async (preset: string) => {
+    if (saving || applyingPreset !== null || unlinking) return
     try {
       const preview = await previewScenarioPreset(preset)
       confirm({
@@ -664,7 +667,7 @@ export default function FeatureTogglesTab() {
               void load()
               void loadPanelRam()
             }}
-            disabled={saving}
+            disabled={saving || applyingPreset !== null || unlinking}
           >
             <RefreshCw size={14} />
             Обновить
@@ -674,7 +677,7 @@ export default function FeatureTogglesTab() {
             size="sm"
             className="h-9 gap-1.5"
             onClick={() => void save()}
-            disabled={!dirty || saving}
+            disabled={!dirty || saving || applyingPreset !== null || unlinking}
           >
             <Save size={14} />
             {saving ? 'Сохранение...' : 'Сохранить'}
@@ -762,6 +765,7 @@ export default function FeatureTogglesTab() {
                 current={preset.key === currentPresetKey}
                 currentPresetKey={currentPresetKey}
                 applying={applyingPreset === preset.key}
+                busy={saving || applyingPreset !== null || unlinking}
                 ramSummary={ramSummary}
                 onApply={() => void requestApply(preset.key)}
               />
@@ -879,7 +883,7 @@ export default function FeatureTogglesTab() {
             Несохранено: {dirtyCount}{' '}
             {dirtyCount === 1 ? 'изменение' : dirtyCount < 5 ? 'изменения' : 'изменений'}
           </p>
-          <Button type="button" className="gap-1.5 shadow-lg" onClick={() => void save()} disabled={saving}>
+          <Button type="button" className="gap-1.5 shadow-lg" onClick={() => void save()} disabled={saving || applyingPreset !== null || unlinking}>
             <Save size={16} />
             {saving ? 'Сохранение...' : 'Сохранить изменения'}
           </Button>

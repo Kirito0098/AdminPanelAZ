@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CalendarDays, ChevronDown, EyeOff, Gauge, Save, SlidersHorizontal } from 'lucide-react'
 import { ApiError, getUserVpnVisibilityDefault, setUserVpnVisibilityDefault } from '@/api/client'
 import SelfServiceLimitsSection from '@/components/settings/SelfServiceLimitsSection'
@@ -12,6 +12,7 @@ import VpnVisibilityPolicyEditor, {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { useNotifications } from '@/context/NotificationContext'
 import { cn } from '@/lib/utils'
@@ -54,31 +55,30 @@ export default function SubscriberRulesPanel() {
   /** Сохранённое умолчание — для бейджа в шапке, пока черновик не сохранён. */
   const [savedPolicy, setSavedPolicy] = useState<VisibleVpnProfilesPolicy>(FULL_VISIBLE_VPN_POLICY)
   const [defaultPolicyLoading, setDefaultPolicyLoading] = useState(true)
+  const [defaultPolicyError, setDefaultPolicyError] = useState<string | null>(null)
   const [savingDefaultPolicy, setSavingDefaultPolicy] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      setDefaultPolicyLoading(true)
-      try {
-        const data = await getUserVpnVisibilityDefault()
-        if (!cancelled) {
-          const policy = copyVisibleVpnPolicy(data.policy)
-          setDefaultPolicy(policy)
-          setSavedPolicy(policy)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить умолчание видимости профилей')
-        }
-      } finally {
-        if (!cancelled) setDefaultPolicyLoading(false)
-      }
-    })()
-    return () => {
-      cancelled = true
+  const loadDefaultPolicy = useCallback(async () => {
+    setDefaultPolicyLoading(true)
+    setDefaultPolicyError(null)
+    try {
+      const data = await getUserVpnVisibilityDefault()
+      const policy = copyVisibleVpnPolicy(data.policy)
+      setDefaultPolicy(policy)
+      setSavedPolicy(policy)
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : 'Не удалось загрузить умолчание видимости профилей'
+      setDefaultPolicyError(message)
+      notifyError(message)
+    } finally {
+      setDefaultPolicyLoading(false)
     }
   }, [notifyError])
+
+  useEffect(() => {
+    void loadDefaultPolicy()
+  }, [loadDefaultPolicy])
 
   const saveDefaultVisibility = async () => {
     setSavingDefaultPolicy(true)
@@ -95,7 +95,7 @@ export default function SubscriberRulesPanel() {
     }
   }
 
-  const visibilityBadge = defaultPolicyLoading
+  const visibilityBadge = defaultPolicyLoading || defaultPolicyError
     ? null
     : VISIBILITY_BADGE[visibilityState(savedPolicy)]
 
@@ -148,13 +148,28 @@ export default function SubscriberRulesPanel() {
               <Spinner label="Загрузка политики..." className="py-4" />
             ) : (
               <>
+                {defaultPolicyError && (
+                  <div className="mb-3 space-y-2">
+                    <SettingsAlert variant="danger" title="Не удалось загрузить умолчание видимости">
+                      {defaultPolicyError}
+                    </SettingsAlert>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void loadDefaultPolicy()}
+                    >
+                      Повторить
+                    </Button>
+                  </div>
+                )}
                 <VpnVisibilityPolicyEditor value={defaultPolicy} onChange={setDefaultPolicy} />
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
                     onClick={() => void saveDefaultVisibility()}
-                    disabled={savingDefaultPolicy}
+                    disabled={savingDefaultPolicy || Boolean(defaultPolicyError)}
                   >
                     <Save size={15} />
                     {savingDefaultPolicy ? 'Сохранение...' : 'Сохранить умолчание'}

@@ -6,6 +6,7 @@ import {
   saveRoutingProviderContent,
 } from '@/api/client'
 import AppDialog from '@/components/shared/AppDialog'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -36,6 +37,7 @@ export default function ProviderEditorDialog({
   const [saving, setSaving] = useState(false)
   // Файл, чьё содержимое сейчас в редакторе: сохранять можно только его.
   const [loadedFilename, setLoadedFilename] = useState<string | null>(null)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
   const [latestLoad] = useState(() => createLatestRequest<string | null>(null))
 
   useEffect(() => {
@@ -78,48 +80,82 @@ export default function ProviderEditorDialog({
     }
   }
 
+  const requestSave = () => {
+    if (!filename || loadedFilename !== filename) return
+    if (!content.trim()) {
+      setConfirmEmpty(true)
+      return
+    }
+    void handleSave()
+  }
+
   return (
-    <AppDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={
-        <span className="flex items-center gap-2">
-          <FileText size={18} />
-          {providerName || filename || 'Провайдер'}
-        </span>
-      }
-      description={
-        filename
-          ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
-          : undefined
-      }
-      footer={
-        <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-            Отмена
-          </Button>
-          <Button onClick={() => void handleSave()} disabled={readonly || loading || saving || !filename || loadedFilename !== filename} title={readonly ? READONLY_HINT : undefined}>
-            <Save size={14} className="mr-1" />
-            {saving ? 'Сохранение...' : 'Сохранить'}
-          </Button>
-        </>
-      }
-    >
-      {readonly && (
-        <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-          {READONLY_HINT}
-        </p>
-      )}
-      {loading ? (
-        <Spinner label="Загрузка содержимого..." className="py-12" />
-      ) : (
-        <Textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          className="min-h-[24rem] font-mono text-xs"
-          spellCheck={false}
-        />
-      )}
-    </AppDialog>
+    <>
+      <AppDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        title={
+          <span className="flex items-center gap-2">
+            <FileText size={18} />
+            {providerName || filename || 'Провайдер'}
+          </span>
+        }
+        description={
+          filename
+            ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+              Отмена
+            </Button>
+            <Button
+              onClick={() => requestSave()}
+              disabled={readonly || loading || saving || !filename || loadedFilename !== filename}
+              title={readonly ? READONLY_HINT : undefined}
+            >
+              <Save size={14} className="mr-1" />
+              {saving ? 'Сохранение...' : 'Сохранить'}
+            </Button>
+          </>
+        }
+      >
+        {readonly && (
+          <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            {READONLY_HINT}
+          </p>
+        )}
+        {loading ? (
+          <Spinner label="Загрузка содержимого..." className="py-12" />
+        ) : (
+          <>
+            {content.trim().length === 0 && (
+              <p className="mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                Файл пуст — сохранение очистит список провайдера на узле.
+              </p>
+            )}
+            <Textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              className="min-h-[24rem] font-mono text-xs"
+              spellCheck={false}
+            />
+          </>
+        )}
+      </AppDialog>
+      <ConfirmDialog
+        open={confirmEmpty}
+        onOpenChange={setConfirmEmpty}
+        title="Очистить файл провайдера?"
+        description={`Содержимое ${filename ?? ''} будет сохранено пустым. Маршруты провайдера исчезнут после следующего применения (doall.sh), а для custom-ips.txt пустой список выгрузится в CIDR-БД.`}
+        destructive
+        confirmLabel="Сохранить пустым"
+        onConfirm={async () => {
+          setConfirmEmpty(false)
+          await handleSave()
+        }}
+      />
+    </>
   )
 }
