@@ -10,6 +10,9 @@ _lock = Lock()
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 INLINE_RESULTS_TTL_SECONDS = 60
+# Bounded like the bot's other per-user caches: one entry per user/query would otherwise
+# grow for the process lifetime, since entries are only read by their own key.
+INLINE_RESULTS_MAX_ENTRIES = 1000
 
 
 def inline_results_cache_key(telegram_user_id: str, query: str) -> str:
@@ -33,5 +36,14 @@ def get_cached_inline_results(
     results = fetcher()
     if ttl > 0:
         with _lock:
+            _prune_locked(now)
             _cache[cache_key] = (now + ttl, results)
     return results
+
+
+def _prune_locked(now: float) -> None:
+    """Drop expired keys and the oldest ones above the cap; caller holds ``_lock``."""
+    for key in [key for key, (expires, _) in _cache.items() if expires <= now]:
+        del _cache[key]
+    while len(_cache) >= INLINE_RESULTS_MAX_ENTRIES:
+        _cache.pop(next(iter(_cache)))

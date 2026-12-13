@@ -20,7 +20,7 @@ def shutdown_telegram_integration(db: Session) -> dict[str, bool]:
         try:
             delete_webhook_sync(token)
             webhook_deleted = True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - shutdown keeps stored credentials even if the Bot API is unreachable
             logger.warning("Failed to delete Telegram webhook on module shutdown: %s", exc)
 
     _set_setting(db, "telegram_bot_interactive_enabled", "false")

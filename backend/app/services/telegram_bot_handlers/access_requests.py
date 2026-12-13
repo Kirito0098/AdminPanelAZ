@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from sqlalchemy.orm import Session
 
@@ -400,9 +401,9 @@ async def handle_admin_request_callback(
     # Решение зафиксировано — обновить карточки у всех админов (убрать клавиатуру).
     approved = action in ("a", "e30", "e60")
     text = (
-        i18n.ADMIN_REQUEST_APPROVED.format(admin=admin.username)
+        i18n.ADMIN_REQUEST_APPROVED.format(admin=escape(admin.username))
         if approved
-        else i18n.ADMIN_REQUEST_REJECTED.format(admin=admin.username)
+        else i18n.ADMIN_REQUEST_REJECTED.format(admin=escape(admin.username))
     )
     await sync_admin_request_messages(db, request, text=text)
     try:

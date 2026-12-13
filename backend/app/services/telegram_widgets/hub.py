@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime
 
 from sqlalchemy.orm import Session
@@ -19,7 +21,6 @@ from app.services.protocols import protocol_badge
 from app.services.telegram_api import (
     answer_widget_query,
     delete_message,
-    edit_widget_data,
     send_widget,
 )
 from app.services.telegram_bot_handlers.base import is_admin, resolve_user
@@ -27,6 +28,7 @@ from app.services.telegram_widgets.access_request import (
     refresh_access_request_cards,
     widgets_enabled,
 )
+from app.services.telegram_widgets.common import apply_state, state_text
 from app.services.user_access_requests import expire_stale_pending_requests
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,11 @@ _VIEWS = frozenset(
 _MAX_QUEUE = 4
 _MAX_ROWS = 5
 _KIND_CODES = {"new_user": "nu", "add_config": "ac", "extend_access": "ex"}
+
+# Снимки, которые ходят на узел/Telegram, строятся вне bot-loop в своей сессии.
+_SNAPSHOT_TIMEOUT_SECONDS = 15.0
+_SNAPSHOT_KEYS = {"status": "st", "traffic": "tr", "configs": "cf", "warper": "wp", "awg2": "aw"}
+_VIEW_FEATURE = {"cidr": "routing", "warper": "warper", "awg2": "awg2"}
 
 # HTML неизменен после отправки; всё изменяемое — в chatData. Кнопки рисуются
 # из состояния (сервер присылает готовый список), поэтому один шаблон на все роли.
@@ -130,6 +137,7 @@ p{margin:0}
     if (g === "pending") { return "ожидает решения"; }
     if (g === "approved") { return "доступ выдан"; }
     if (g === "rejected") { return "заявка отклонена"; }
+    if (g === "expired") { return "заявка истекла — подайте новую"; }
     return "заявки нет";
   }
   function menu(d) {
@@ -307,13 +315,18 @@ p{margin:0}
 
 
 def _state_text(state: dict) -> str:
-    return json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+    return state_text(state)
 
 
 def _role(user: User | None) -> str:
     if user is None:
         return "guest"
     return "admin" if is_admin(user) else "user"
+
+
+def _view_enabled(view: str) -> bool:
+    key = _VIEW_FEATURE.get(view)
+    return True if key is None else _feature_on(key)
 
 
 def _view_allowed(role: str, view: str) -> bool:
@@ -325,8 +338,10 @@ def _view_allowed(role: str, view: str) -> bool:
         return role == "admin"
     if view == "configs":
         return role == "user"
-    if view in ("nodes", "more", "cidr", "warper", "awg2"):
+    if view in ("nodes", "more"):
         return role == "admin"
+    if view in _VIEW_FEATURE:
+        return role == "admin" and _view_enabled(view)
     return False
 
 
@@ -335,7 +350,6 @@ def _fmt_until(value: datetime | None) -> str:
 
 
 def _pending_count(db: Session) -> int:
-    expire_stale_pending_requests(db)
     return (
         db.query(UserAccessRequest)
         .filter(UserAccessRequest.status == "pending")
@@ -354,7 +368,6 @@ def _guest_status(db: Session, telegram_id: str) -> str:
 
 
 def _queue_snapshot(db: Session) -> list[dict]:
-    expire_stale_pending_requests(db)
     rows = (
         db.query(UserAccessRequest)
         .filter(UserAccessRequest.status == "pending")
@@ -561,14 +574,18 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
             ["📁", "/configs — конфиги", "a:configs"],
             ["🖥", "/nodes — узлы", "v:nodes"],
             ["⚙️", "/settings — настройки", "a:settings"],
-            ["🗂", "/cidr — CIDR", "v:cidr"],
-            ["🌐", "/warper — WARP", "v:warper"],
-            ["🛡️", "/awg2 — AWG 2.0", "v:awg2"],
-            ["🎟", "/unlock — коды", "a:unlock"],
-            ["🔗", "/link <код> — привязка", "v:link"],
         ]
         if _feature_on("client_portal"):
-            items.insert(3, ["🔗", "/portal — ссылка портала", "a:portal"])
+            items.append(["🔗", "/portal — ссылка портала", "a:portal"])
+        if _view_enabled("cidr"):
+            items.append(["🗂", "/cidr — CIDR", "v:cidr"])
+        if _view_enabled("warper"):
+            items.append(["🌐", "/warper — WARP", "v:warper"])
+        if _view_enabled("awg2"):
+            items.append(["🛡️", "/awg2 — AWG 2.0", "v:awg2"])
+        if _feature_on("unlock_codes"):
+            items.append(["🎟", "/unlock — коды", "a:unlock"])
+        items.append(["🔗", "/link <код> — привязка", "v:link"])
         return items
     if role == "user":
         items = [
@@ -589,11 +606,11 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
 
 def _more_items() -> list[list[str]]:
     items: list[list[str]] = []
-    if _feature_on("routing"):
+    if _view_enabled("cidr"):
         items.append(["🗂", "CIDR", "v:cidr"])
-    if _feature_on("warper"):
+    if _view_enabled("warper"):
         items.append(["🌐", "WARP", "v:warper"])
-    if _feature_on("awg2"):
+    if _view_enabled("awg2"):
         items.append(["🛡️", "AWG 2.0", "v:awg2"])
     if _feature_on("unlock_codes"):
         items.append(["🎟", "Коды доступа", "a:unlock"])
@@ -639,18 +656,57 @@ def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
     return items
 
 
-def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
+def _new_session():
+    from app.database import SessionLocal
+
+    return SessionLocal()
+
+
+async def _session_snapshot(
+    builder: Callable[[Session, User | None], dict | None], user_id: int | None
+) -> dict | None:
+    """Построить снимок вне bot-loop в отдельной короткой сессии с таймаутом."""
+    from app.services.long_task_executor import run_long_task
+
+    def _work() -> dict | None:
+        with _new_session() as session:
+            user = session.get(User, user_id) if user_id is not None else None
+            return builder(session, user)
+
+    try:
+        return await asyncio.wait_for(run_long_task(_work), timeout=_SNAPSHOT_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning("telegram hub: snapshot timed out after %ss", _SNAPSHOT_TIMEOUT_SECONDS)
+        return None
+    except Exception:  # noqa: BLE001 — снимок не должен ронять меню
+        logger.warning("telegram hub: snapshot failed", exc_info=True)
+        return None
+
+
+def _network_builder(role: str, view: str) -> Callable[[Session, User | None], dict | None] | None:
+    if view == "status" and role == "admin":
+        return _status_snapshot
+    if view == "traffic" and role in ("admin", "user"):
+        return _traffic_view
+    if view == "configs" and role == "user":
+        return _configs_view
+    if view == "warper" and role == "admin":
+        return lambda session, _user: _warper_view(session)
+    if view == "awg2" and role == "admin":
+        return lambda session, _user: _awg2_view(session)
+    return None
+
+
+async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
     user = resolve_user(db, str(telegram_id))
     role = _role(user)
     state: dict = {"v": view, "r": role}
     if user is not None:
         state["n"] = user.username
+    pending = 0
     if role == "admin":
-        state["pc"] = _pending_count(db)
-        if view == "status" and user is not None:
-            snapshot = _status_snapshot(db, user)
-            if snapshot is not None:
-                state["st"] = snapshot
+        expire_stale_pending_requests(db)
+        pending = _pending_count(db)
         if view == "requests":
             state["q"] = _queue_snapshot(db)
         if view == "nodes":
@@ -663,31 +719,22 @@ def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
             snapshot = _cidr_view(db)
             if snapshot is not None:
                 state["cd"] = snapshot
-        if view == "warper":
-            snapshot = _warper_view(db)
-            if snapshot is not None:
-                state["wp"] = snapshot
-        if view == "awg2":
-            snapshot = _awg2_view(db)
-            if snapshot is not None:
-                state["aw"] = snapshot
     elif role == "user":
         if user is not None:
             state["u"] = _user_summary(db, user)
-        if view == "configs" and user is not None:
-            snapshot = _configs_view(db, user)
-            if snapshot is not None:
-                state["cf"] = snapshot
     else:
         state["g"] = _guest_status(db, telegram_id)
-    if view == "traffic" and user is not None:
-        snapshot = _traffic_view(db, user)
-        if snapshot is not None:
-            state["tr"] = snapshot
     if view == "menu":
-        state["m"] = _menu_items(db, role, int(state.get("pc") or 0))
+        state["m"] = _menu_items(db, role, pending)
     if view == "help":
         state["hm"] = _help_items(db, role)
+
+    builder = _network_builder(role, view)
+    if builder is not None and user is not None:
+        db.commit()  # снимок с узла строится в отдельной сессии, без нашей транзакции
+        snapshot = await _session_snapshot(builder, user.id)
+        if snapshot is not None:
+            state[_SNAPSHOT_KEYS[view]] = snapshot
     return state
 
 
@@ -717,25 +764,30 @@ async def send_hub(
         return False
     if view not in _VIEWS:
         view = "menu"
-    state_text = _state_text(build_state(db, telegram_id=str(telegram_id), view=view))
-    row = _latest_hub(db, str(telegram_id))
-    if row is not None:
-        await delete_message(bot_token, row.chat_id, row.message_id)
-        db.delete(row)
-        db.commit()
+    new_state = _state_text(await build_state(db, telegram_id=str(telegram_id), view=view))
+    old = _latest_hub(db, str(telegram_id))
+    old_row_id = old.id if old is not None else None
+    old_chat_id = old.chat_id if old is not None else None
+    old_message_id = old.message_id if old is not None else None
+    db.commit()  # отправка и удаление карточки — без открытой read-транзакции
 
     message = await send_widget(
         bot_token,
         chat_id,
         html=HUB_HTML,
         caption=i18n.WIDGET_HUB_CAPTION,
-        chat_data=state_text,
+        chat_data=new_state,
         reply_markup=reply_markup,
     )
     message_id = message.get("message_id") if isinstance(message, dict) else None
     if not message_id:
         logger.warning("telegram hub: sendWidget failed, falling back to text menu")
         return False
+    if old_row_id is not None and old_chat_id is not None and old_message_id is not None:
+        if await delete_message(bot_token, old_chat_id, old_message_id):
+            old_row = db.get(TelegramWidget, old_row_id)
+            if old_row is not None:
+                db.delete(old_row)
     db.add(
         TelegramWidget(
             chat_id=str(chat_id),
@@ -743,7 +795,7 @@ async def send_hub(
             telegram_id=str(telegram_id),
             kind=KIND_HUB,
             ref_id=None,
-            last_state=state_text,
+            last_state=new_state,
         )
     )
     try:
@@ -770,18 +822,8 @@ async def _set_view(
     view: str,
     bot_token: str,
 ) -> None:
-    state_text = _state_text(build_state(db, telegram_id=row.telegram_id, view=view))
-    if (row.last_state or "") == state_text:
-        return
-    if not await edit_widget_data(bot_token, row.chat_id, row.message_id, chat_data=state_text):
-        return
-    row.last_state = state_text
-    row.updated_at = datetime.utcnow()
-    try:
-        db.commit()
-    except Exception:  # noqa: BLE001 — ответ уже ушёл
-        logger.exception("telegram hub: state save failed")
-        db.rollback()
+    new_state = _state_text(await build_state(db, telegram_id=row.telegram_id, view=view))
+    await apply_state(db, row, bot_token=bot_token, new_state=new_state)
 
 
 def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
@@ -792,6 +834,8 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
         return actions
     if role == "admin":
         actions = {"configs", "nodes", "settings", "more", "help", "home"}
+        if _feature_on("client_portal"):
+            actions.add("portal")
         for key, action in (
             ("routing", "cidr"),
             ("warper", "warper"),
@@ -916,6 +960,8 @@ async def handle_query(
 
     async def answer(payload: str | None = None) -> None:
         if bot_token:
+            if db.in_transaction():
+                db.commit()
             await answer_widget_query(bot_token, query_id, data=payload)
 
     if data == "r":

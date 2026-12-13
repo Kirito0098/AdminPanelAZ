@@ -24,10 +24,10 @@ from app.services.portal_link_settings import (
 from app.services.telegram_api import (
     answer_widget_query,
     delete_message,
-    edit_widget_data,
     send_widget,
 )
 from app.services.telegram_widgets.access_request import widgets_enabled
+from app.services.telegram_widgets.common import apply_state, state_text
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ def _state(db: Session, user: User) -> dict:
 
 
 def _state_text(state: dict) -> str:
-    return json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+    return state_text(state)
 
 
 async def send_portal_card(
@@ -163,7 +163,7 @@ async def send_portal_card(
         return False
     if not get_feature_service().is_enabled("client_portal"):
         return False
-    row = (
+    old = (
         db.query(TelegramWidget)
         .filter(
             TelegramWidget.kind == KIND_PORTAL,
@@ -172,30 +172,36 @@ async def send_portal_card(
         .order_by(TelegramWidget.id.desc())
         .first()
     )
-    if row is not None:
-        await delete_message(bot_token, row.chat_id, row.message_id)
-        db.delete(row)
-        db.commit()
-    state_text = _state_text(_state(db, user))
+    old_row_id = old.id if old is not None else None
+    old_chat_id = old.chat_id if old is not None else None
+    old_message_id = old.message_id if old is not None else None
+    new_state = _state_text(_state(db, user))
+    user_id = user.id
+    db.commit()  # отправка и удаление карточки — без открытой read-транзакции
     message = await send_widget(
         bot_token,
         chat_id,
         html=PORTAL_HTML,
         caption="🔗 Клиентский портал",
-        chat_data=state_text,
+        chat_data=new_state,
     )
     message_id = message.get("message_id") if isinstance(message, dict) else None
     if not message_id:
         logger.warning("telegram portal: sendWidget failed, falling back to text")
         return False
+    if old_row_id is not None and old_chat_id is not None and old_message_id is not None:
+        if await delete_message(bot_token, old_chat_id, old_message_id):
+            old_row = db.get(TelegramWidget, old_row_id)
+            if old_row is not None:
+                db.delete(old_row)
     db.add(
         TelegramWidget(
             chat_id=str(chat_id),
             message_id=int(message_id),
             telegram_id=str(telegram_id),
             kind=KIND_PORTAL,
-            ref_id=user.id,
-            last_state=state_text,
+            ref_id=user_id,
+            last_state=new_state,
         )
     )
     try:
@@ -222,10 +228,12 @@ async def handle_query(
         user = db.query(User).filter(User.telegram_id == str(row.telegram_id)).first()
     if user is None:
         if bot_token:
+            db.commit()
             await answer_widget_query(bot_token, query_id)
         return
     if not get_feature_service().is_enabled("client_portal"):
         if bot_token:
+            db.commit()
             await answer_widget_query(
                 bot_token, query_id, data=json.dumps({"e": "disabled"}, separators=(",", ":"))
             )
@@ -245,26 +253,19 @@ async def handle_query(
         else:
             code = "unknown"
     except Exception:  # noqa: BLE001 — не роняем обработку апдейтов
+        db.rollback()
         logger.exception("telegram portal: action %s failed", data)
         code = "error"
 
+    new_state = _state_text(_state(db, user)) if code == "ok" else ""
     if bot_token:
+        db.commit()  # ответ в Telegram не ждёт закрытия SQLite-транзакции
         await answer_widget_query(
             bot_token, query_id, data=json.dumps({"ok": 1} if code == "ok" else {"e": code}, separators=(",", ":"))
         )
     if code != "ok" or not bot_token:
         return
-    state_text = _state_text(_state(db, user))
-    if (row.last_state or "") == state_text:
-        return
-    if await edit_widget_data(bot_token, row.chat_id, row.message_id, chat_data=state_text):
-        row.last_state = state_text
-        row.updated_at = datetime.utcnow()
-        try:
-            db.commit()
-        except Exception:  # noqa: BLE001
-            logger.exception("telegram portal: state save failed")
-            db.rollback()
+    await apply_state(db, row, bot_token=bot_token, new_state=new_state)
 
 
 def _expired(row, ttl_days: int) -> bool:

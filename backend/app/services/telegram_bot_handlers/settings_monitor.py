@@ -7,12 +7,14 @@ from html import escape
 from fastapi import HTTPException
 
 from app.schemas import MonitorSettingsUpdate
+from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers.settings import (
     _log_bot_action,
     _make_bot_request,
+    _parse_int,
     _require_admin_ctx,
     _send_or_edit,
 )
@@ -53,34 +55,35 @@ def _apply_monitor_patch(ctx: BotContext, payload: MonitorSettingsUpdate, *, log
 
 
 def _format_monitor_menu(settings) -> str:
-    return (
-        "📊 <b>Мониторинг CPU/RAM</b>\n\n"
-        f"Порог CPU: <code>{settings.cpu_threshold}%</code>\n"
-        f"Порог RAM: <code>{settings.ram_threshold}%</code>\n"
-        f"Интервал: <code>{settings.interval_seconds}</code> сек\n"
-        f"Cooldown: <code>{settings.cooldown_minutes}</code> мин\n"
-        f"Длительность: <code>{settings.sustained_seconds}</code> сек\n\n"
-        "<i>Значения сохраняются в .env; для полного применения может потребоваться перезапуск.</i>"
+    body = "\n".join(
+        [
+            i18n.MON_CPU_LINE.format(value=settings.cpu_threshold),
+            i18n.MON_RAM_LINE.format(value=settings.ram_threshold),
+            i18n.MON_INTERVAL_LINE.format(value=settings.interval_seconds),
+            i18n.MON_COOLDOWN_LINE.format(value=settings.cooldown_minutes),
+            i18n.MON_SUSTAINED_LINE.format(value=settings.sustained_seconds),
+        ]
     )
+    return f"{i18n.MON_TITLE}{body}\n\n{i18n.MON_ENV_NOTE}"
 
 
 def _monitor_keyboard() -> dict:
     return inline_keyboard(
         [
             [
-                inline_button("✏️ CPU %", callback_data="st:mon:ask:cpu"),
-                inline_button("✏️ RAM %", callback_data="st:mon:ask:ram"),
+                inline_button(i18n.BTN_MON_CPU, callback_data="st:mon:ask:cpu"),
+                inline_button(i18n.BTN_MON_RAM, callback_data="st:mon:ask:ram"),
             ],
             [
-                inline_button("✏️ Интервал", callback_data="st:mon:ask:int"),
-                inline_button("✏️ Cooldown", callback_data="st:mon:ask:cd"),
+                inline_button(i18n.BTN_MON_INTERVAL, callback_data="st:mon:ask:int"),
+                inline_button(i18n.BTN_MON_COOLDOWN, callback_data="st:mon:ask:cd"),
             ],
             [
-                inline_button("✏️ Длительность", callback_data="st:mon:ask:sust"),
+                inline_button(i18n.BTN_MON_SUSTAINED, callback_data="st:mon:ask:sust"),
             ],
             [
-                inline_button("🔄 Обновить", callback_data="st:mon"),
-                inline_button("◀️ Настройки", callback_data="st:root"),
+                inline_button(i18n.BTN_REFRESH, callback_data="st:mon"),
+                inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root"),
             ],
         ]
     )
@@ -112,26 +115,17 @@ async def handle_monitor_callback(ctx: BotContext, data: str, *, message_id: int
         key = rest.split(":", 1)[1]
         field = _ASK_CALLBACKS.get(key)
         if not field:
-            await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестный параметр.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_UNKNOWN_PARAM)
             return
         label, lo, hi = _FIELD_LABELS[field]
         settings_fsm.set_pending(ctx.telegram_user_id, field)
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
-            f"Введите {label} ({lo}–{hi}):",
+            i18n.SETTINGS_ASK_INT.format(label=label, lo=lo, hi=hi),
             reply_markup={"force_reply": True, "selective": True},
         )
         return
-
-
-def _parse_int(raw: str, *, lo: int, hi: int) -> int | None:
-    if not raw.isdigit():
-        return None
-    value = int(raw)
-    if value < lo or value > hi:
-        return None
-    return value
 
 
 async def handle_monitor_text(ctx: BotContext, text: str) -> bool:
@@ -151,7 +145,7 @@ async def handle_monitor_text(ctx: BotContext, text: str) -> bool:
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
-            f"Введите целое число от {lo} до {hi} ({label}).",
+            i18n.SETTINGS_INT_RANGE.format(lo=lo, hi=hi, label=label),
         )
         return True
 
@@ -175,7 +169,7 @@ async def handle_monitor_text(ctx: BotContext, text: str) -> bool:
             MonitorSettingsUpdate(**payload_kwargs),
             log_details=f"field={log_field}; value={value}",
         )
-        await send_message(ctx.bot_token, ctx.chat_id, f"✅ {label}: {value}")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_VALUE_SAVED.format(label=label, value=value))
         await handle_settings_monitor(ctx)
     except ValueError as exc:
         await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(str(exc))}")

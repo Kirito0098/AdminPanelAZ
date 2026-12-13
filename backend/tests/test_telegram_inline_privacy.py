@@ -67,3 +67,16 @@ def test_supergroup_channel_and_private_blocked():
     for chat_type in ("supergroup", "channel", "private"):
         results = build_inline_results(_ctx(_user()), "", chat_type=chat_type)
         assert results[0]["id"] == "private_only", chat_type
+
+
+def test_empty_result_escapes_the_query_in_the_html_message():
+    with patch(
+        "app.services.telegram_bot_handlers.inline.search_user_configs",
+        return_value=[],
+    ):
+        results = build_inline_results(_ctx(_user()), "<b>чек</b> & ко", chat_type="sender")
+
+    empty = next(result for result in results if result["id"] == "empty")
+    message = empty["input_message_content"]["message_text"]
+    assert "<code>&lt;b&gt;чек&lt;/b&gt; &amp; ко</code>" in message
+    assert "<b>чек</b>" not in message

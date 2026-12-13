@@ -133,8 +133,8 @@ def _mask_webhook_url(url: str) -> str:
         else:
             masked_path = path
         return escape(urlunsplit((parts.scheme, parts.netloc, masked_path, "", "")))
-    except Exception:
-        return escape(raw)
+    except Exception:  # noqa: BLE001 - unparseable URL may carry the webhook secret; echo a placeholder
+        return i18n.TG_WEBHOOK_URL_UNREADABLE
 
 
 def _format_webhook_timestamp(value: Any) -> str:
@@ -223,15 +223,15 @@ def _format_telegram_menu(settings) -> str:
         title=i18n.TG_SETTINGS_TITLE,
         token_icon=_yes_no(settings.bot_token_set),
         token_state=i18n.token_set(settings.bot_token_set),
-        username=username,
+        username=escape(username),
         max_age=settings.auth_max_age_seconds,
-        chat_id=chat,
+        chat_id=escape(chat),
         notify=_on_off(settings.notify_enabled),
         notify_backup=_on_off(settings.notify_on_backup),
         interactive=_on_off(settings.interactive_enabled),
         webhook_icon=_yes_no(settings.webhook_registered),
         webhook_state=i18n.webhook_registered(settings.webhook_registered),
-        mini_app_url=settings.mini_app_url,
+        mini_app_url=escape(settings.mini_app_url or ""),
     )
 
 
@@ -243,34 +243,34 @@ def _telegram_keyboard(settings) -> dict:
     rows = [
         [
             inline_button(
-                f"🔔 Уведомления: {_on_off(ne)}",
+                i18n.BTN_TG_NOTIFY.format(state=_on_off(ne)),
                 callback_data=f"st:tg:ne:{0 if ne else 1}",
             )
         ],
         [
             inline_button(
-                f"📦 TG при бэкапе: {_on_off(nb)}",
+                i18n.BTN_TG_BACKUP.format(state=_on_off(nb)),
                 callback_data=f"st:tg:nb:{0 if nb else 1}",
             )
         ],
         [
             inline_button(
-                f"🤖 Интерактив: {_on_off(ie)}",
+                i18n.BTN_TG_INTERACTIVE.format(state=_on_off(ie)),
                 callback_data="st:tg:ie:1" if not ie else "st:tg:cfrm:ie:0",
             )
         ],
         [
-            inline_button("✏️ Username", callback_data="st:tg:ask:user"),
-            inline_button("✏️ Chat ID", callback_data="st:tg:ask:chat"),
+            inline_button(i18n.BTN_TG_USERNAME, callback_data="st:tg:ask:user"),
+            inline_button(i18n.BTN_TG_CHAT, callback_data="st:tg:ask:chat"),
         ],
         [
-            inline_button("✏️ Max auth age", callback_data="st:tg:ask:age"),
-            inline_button("🔑 Сменить токен", callback_data="st:tg:ask:token"),
+            inline_button(i18n.BTN_TG_AGE, callback_data="st:tg:ask:age"),
+            inline_button(i18n.BTN_TG_TOKEN, callback_data="st:tg:ask:token"),
         ],
     ]
     action_row: list = []
     if token_ok and settings.chat_id:
-        action_row.append(inline_button("📤 Тест chat_id", callback_data="st:tg:test"))
+        action_row.append(inline_button(i18n.BTN_TG_TEST_CHAT, callback_data="st:tg:test"))
     action_row.append(
         inline_button(i18n.BTN_TG_WEBHOOK_STATUS, callback_data="st:tg:wh:status")
     )
@@ -278,8 +278,8 @@ def _telegram_keyboard(settings) -> dict:
         rows.append(action_row)
     rows.extend(
         [
-            [inline_button("🔄 Обновить", callback_data="st:tg")],
-            [inline_button("◀️ Настройки", callback_data="st:root")],
+            [inline_button(i18n.BTN_REFRESH, callback_data="st:tg")],
+            [inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root")],
         ]
     )
     return inline_keyboard(rows)
@@ -331,14 +331,29 @@ def _settings_root_text(settings: TelegramBotSettingsSnapshot) -> str:
     )
 
 
-async def _require_admin_ctx(ctx: BotContext) -> bool:
+async def _require_admin_ctx(ctx: BotContext, *, feature: str | None = None) -> bool:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
         return False
     if not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
         return False
+    if feature is not None:
+        from app.services.feature_guards import get_feature_service, module_disabled_message
+
+        if not get_feature_service().is_enabled(feature):
+            await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message(feature))
+            return False
     return True
+
+
+def _parse_int(raw: str, *, lo: int, hi: int) -> int | None:
+    if not raw.isdigit():
+        return None
+    value = int(raw)
+    if value < lo or value > hi:
+        return None
+    return value
 
 
 async def handle_settings_root(ctx: BotContext, *, message_id: int | None = None) -> None:

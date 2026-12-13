@@ -22,6 +22,7 @@ from app.services.telegram_api import (
     edit_widget_data,
     send_widget,
 )
+from app.services.telegram_widgets.common import apply_state, state_text
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ _STATUS_CAPTION = {
     "pending": i18n.WIDGET_ACCESS_PENDING,
     "approved": i18n.WIDGET_ACCESS_APPROVED,
     "rejected": i18n.WIDGET_ACCESS_REJECTED,
+    "expired": "⌛ Заявка истекла — подайте новую",
 }
 
 # HTML неизменен после отправки: тексты статусов статичны, данные — из chatData.
@@ -144,7 +146,7 @@ def _state_text(request: UserAccessRequest | None) -> str:
     status = _status_of(request)
     created = getattr(request, "created_at", None) if request is not None else None
     stamp = created.strftime("%d.%m.%Y %H:%M UTC") if isinstance(created, datetime) else ""
-    return json.dumps({"s": status, "t": stamp}, ensure_ascii=False, separators=(",", ":"))
+    return state_text({"s": status, "t": stamp})
 
 
 def _caption_for(status: str) -> str:
@@ -202,36 +204,43 @@ async def refresh_access_request_cards(request_id: int) -> None:
         bot_token = _bot_token(db)
         if not bot_token:
             return
-        rows = (
-            db.query(TelegramWidget)
+        targets = [
+            (row.id, row.chat_id, row.message_id, row.last_state or "")
+            for row in db.query(TelegramWidget)
             .filter(
                 TelegramWidget.kind == KIND_ACCESS_REQUEST,
                 TelegramWidget.ref_id == request_id,
             )
             .all()
-        )
-        if not rows:
+        ]
+        if not targets:
             return
-        state_text = _state_text(request)
+        new_state = _state_text(request)
         caption = _caption_for(_status_of(request))
-        changed = False
-        for row in rows:
-            if (row.last_state or "") == state_text:
-                continue
-            if not await edit_widget_data(
-                bot_token, row.chat_id, row.message_id, chat_data=state_text
-            ):
-                continue
-            await edit_message_caption(bot_token, row.chat_id, row.message_id, caption=caption)
-            row.last_state = state_text
-            row.updated_at = datetime.utcnow()
-            changed = True
-        if changed:
-            try:
-                db.commit()
-            except Exception:  # noqa: BLE001 — повторная правка не критична
-                logger.exception("telegram widgets: state save failed")
-                db.rollback()
+
+    changed_ids: list[int] = []
+    for row_id, chat_id, message_id, last_state in targets:
+        if last_state == new_state:
+            continue
+        if not await edit_widget_data(bot_token, chat_id, message_id, chat_data=new_state):
+            continue
+        await edit_message_caption(bot_token, chat_id, message_id, caption=caption)
+        changed_ids.append(row_id)
+    if not changed_ids:
+        return
+    with SessionLocal() as db:
+        db.query(TelegramWidget).filter(TelegramWidget.id.in_(changed_ids)).update(
+            {
+                TelegramWidget.last_state: new_state,
+                TelegramWidget.updated_at: datetime.utcnow(),
+            },
+            synchronize_session=False,
+        )
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001 — повторная правка не критична
+            logger.exception("telegram widgets: state save failed")
+            db.rollback()
 
 
 def refresh_access_request_cards_sync(request_id: int) -> None:
@@ -260,21 +269,13 @@ async def handle_query(
     data = str(query.get("data") or "").strip()
     request = db.get(UserAccessRequest, row.ref_id) if row.ref_id else None
     status = _status_of(request)
-    state_text = _state_text(request)
-    reply = state_text if data == "r" else json.dumps({"e": "unknown"}, separators=(",", ":"))
+    new_state = _state_text(request)
+    reply = new_state if data == "r" else json.dumps({"e": "unknown"}, separators=(",", ":"))
     if bot_token:
+        db.commit()  # ответ в Telegram не ждёт закрытия SQLite-транзакции
         await answer_widget_query(bot_token, query_id, data=reply)
     if data != "r" or not bot_token:
         return
-    if (row.last_state or "") == state_text:
-        return
-    if not await edit_widget_data(bot_token, row.chat_id, row.message_id, chat_data=state_text):
-        return
-    await edit_message_caption(bot_token, row.chat_id, row.message_id, caption=_caption_for(status))
-    row.last_state = state_text
-    row.updated_at = datetime.utcnow()
-    try:
-        db.commit()
-    except Exception:  # noqa: BLE001 — ответ уже ушёл, состояние дошлётся следующим тапом
-        logger.exception("telegram widgets: state save failed")
-        db.rollback()
+    await apply_state(
+        db, row, bot_token=bot_token, new_state=new_state, caption=_caption_for(status)
+    )

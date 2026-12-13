@@ -70,7 +70,7 @@ async def poll_once(offset: int) -> int:
                 continue
         try:
             await run_on_bot_loop(_handle_update(update, mini_app_url=mini_app_url))
-        except Exception:
+        except Exception:  # noqa: BLE001 - one broken update must not stop the polling loop
             logger.exception("Telegram update %s handling failed", update_id)
     await run_background_step(
         _record,
@@ -88,7 +88,7 @@ async def run_telegram_polling_loop() -> None:
             offset = await poll_once(offset)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a relay/Bot API failure pauses and retries the loop
             logger.warning("Telegram polling through relay node failed: %s", exc)
             await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
             await asyncio.sleep(ERROR_PAUSE_SECONDS)

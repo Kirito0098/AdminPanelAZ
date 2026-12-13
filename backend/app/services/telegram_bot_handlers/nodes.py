@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus
 from app.services.node_manager import (
     check_node_health,
     get_active_node_id,
+    is_vpn_node,
     node_metadata_dict,
     set_active_node_id,
     sync_local_node,
@@ -122,7 +124,7 @@ def _detail_keyboard(node: Node, *, active_id: int | None) -> dict:
     rows: list[list[dict]] = [
         [inline_button(i18n.BTN_NODES_HEALTH, callback_data=f"ndh:{node.id}")],
     ]
-    if active_id != node.id:
+    if is_vpn_node(node) and active_id != node.id:
         rows.append([inline_button(i18n.BTN_NODES_ACTIVATE, callback_data=f"nda:{node.id}")])
     rows.append([inline_button(i18n.BTN_NODES_BACK, callback_data="nodes:0")])
     return inline_keyboard(rows)
@@ -130,6 +132,14 @@ def _detail_keyboard(node: Node, *, active_id: int | None) -> dict:
 
 def _get_node(db: Session, node_id: int) -> Node | None:
     return db.query(Node).filter(Node.id == node_id).first()
+
+
+def _detach_node_for_network(db: Session, node: Node) -> None:
+    """Detach the node with loaded fields: a node HTTP call must not run on an open SQLite transaction."""
+    if node in db:
+        db.refresh(node)
+        db.expunge(node)
+    db.commit()
 
 
 async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int | None = None) -> None:
@@ -196,10 +206,11 @@ async def handle_node_health(ctx: BotContext, node_id: int, *, message_id: int |
         await send_message(ctx.bot_token, ctx.chat_id, i18n.NODES_NOT_FOUND)
         return
 
+    _detach_node_for_network(ctx.db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, ctx.db)
-    ctx.db.commit()
-    ctx.db.refresh(node)
+    if node in ctx.db:
+        ctx.db.refresh(node)
     await handle_node_detail(ctx, node_id, message_id=message_id)
 
 
@@ -216,12 +227,19 @@ async def handle_node_activate(ctx: BotContext, node_id: int, *, message_id: int
         await send_message(ctx.bot_token, ctx.chat_id, i18n.NODES_NOT_FOUND)
         return
 
-    set_active_node_id(ctx.db, node.id)
+    try:
+        set_active_node_id(ctx.db, node.id)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        await send_message(ctx.bot_token, ctx.chat_id, detail)
+        return
     ctx.db.commit()
+    _detach_node_for_network(ctx.db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, ctx.db)
     ctx.db.commit()
-    ctx.db.refresh(node)
+    if node in ctx.db:
+        ctx.db.refresh(node)
 
     from app.config import get_settings
     from app.services.action_log import log_action

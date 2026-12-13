@@ -4,6 +4,8 @@ import logging
 from collections import defaultdict
 from html import escape
 
+from fastapi import HTTPException, status
+
 from app.models import Node, VpnConfig, VpnType
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_download_name import enrich_profile_files
@@ -110,38 +112,57 @@ def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict
         return {}
 
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
-    by_node: dict[int, list[VpnConfig]] = defaultdict(list)
+    by_node: dict[int, list[tuple[int, str, VpnType]]] = defaultdict(list)
     for config in configs:
-        by_node[config.node_id].append(config)
+        by_node[config.node_id].append((config.id, config.client_name, config.vpn_type))
+    adapters = {node_id: _node_adapter(ctx.db, node_id) for node_id in by_node}
+    # Конвенция проекта: ни одного запроса к узлу при открытой read-транзакции SQLite.
+    ctx.db.commit()
 
     protocol_map: dict[int, frozenset[str]] = {}
     for node_id, node_configs in by_node.items():
-        adapter = _node_adapter(ctx.db, node_id)
+        adapter = adapters[node_id]
         if adapter is None:
             continue
-        clients = [(config.client_name, config.vpn_type) for config in node_configs]
+        clients = [(name, vpn_type) for _config_id, name, vpn_type in node_configs]
+        batch_available = True
         try:
             files_by_key: dict[str, list[dict[str, str]]] = adapter.get_profile_files_batch(clients)
-        except Exception:
+        except HTTPException as exc:
+            # 404 — на узле старый агент без /profiles/files/batch: фолбэк по каждому конфигу
+            # остаётся. Любая другая ошибка (таймаут, связь, auth) — узел недоступен.
+            batch_available = exc.status_code == status.HTTP_404_NOT_FOUND
+            logger.debug(
+                "bot configs: profile files batch failed node=%s status=%s",
+                node_id,
+                exc.status_code,
+                exc_info=True,
+            )
+            files_by_key = {}
+        except Exception:  # noqa: BLE001 — недоступный узел не должен ронять список конфигов
             logger.debug("bot configs: profile files batch failed node=%s", node_id, exc_info=True)
+            batch_available = False
             files_by_key = {}
 
-        for config in node_configs:
-            key = profile_files_batch_key(config.client_name, config.vpn_type)
-            files = files_by_key.get(key)
+        for config_id, client_name, vpn_type in node_configs:
+            if not batch_available:
+                # Узел недоступен: не повторяем сетевой таймаут на каждом конфиге.
+                protocol_map[config_id] = frozenset()
+                continue
+            files = files_by_key.get(profile_files_batch_key(client_name, vpn_type))
             if files is None:
                 try:
-                    files = adapter.get_profile_files(config.client_name, config.vpn_type)
-                except Exception:
+                    files = adapter.get_profile_files(client_name, vpn_type)
+                except Exception:  # noqa: BLE001 — один конфиг без файлов не валит список
                     logger.debug(
                         "bot configs: profile files failed node=%s client=%s",
                         node_id,
-                        config.client_name,
+                        client_name,
                         exc_info=True,
                     )
                     files = []
             filtered = filter_profile_files(files or [], policy)
-            protocol_map[config.id] = classify_config_profile_groups(filtered, config.vpn_type)
+            protocol_map[config_id] = classify_config_profile_groups(filtered, vpn_type)
     return protocol_map
 
 
@@ -410,10 +431,13 @@ def _load_profile_groups(ctx: BotContext, config: VpnConfig) -> list[ProfileFile
     adapter = _node_adapter(ctx.db, config.node_id)
     if adapter is None:
         return []
-    raw_files = adapter.get_profile_files(config.client_name, VpnType(config.vpn_type.value))
+    client_name = config.client_name
+    vpn_type = config.vpn_type
+    ctx.db.commit()  # не держим read-транзакцию через HTTP к узлу
+    raw_files = adapter.get_profile_files(client_name, vpn_type)
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
-    return build_profile_file_groups(config.client_name, raw_files)
+    return build_profile_file_groups(client_name, raw_files)
 
 
 async def _show_config_group_picker(
@@ -683,10 +707,13 @@ async def handle_config_file_send(
     if adapter is None:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NODE_UNAVAILABLE)
         return
-    raw_files = adapter.get_profile_files(config.client_name, VpnType(config.vpn_type.value))
+    client_name = config.client_name
+    vpn_type = config.vpn_type
+    ctx.db.commit()  # не держим read-транзакцию через HTTP к узлу
+    raw_files = adapter.get_profile_files(client_name, vpn_type)
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
-    enriched = enrich_profile_files(config.client_name, raw_files)
+    enriched = enrich_profile_files(client_name, raw_files)
     if file_index < 0 or file_index >= len(enriched):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_FILE_NOT_FOUND)
         return

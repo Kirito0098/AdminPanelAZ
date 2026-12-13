@@ -30,10 +30,9 @@ async def handle_status(ctx: BotContext, *, message_id: int | None = None) -> No
         server_ip=escape(str(summary["server_ip"] or "—")),
     )
 
-    if is_admin(ctx.user):
-        server_block = build_server_status_block(ctx.db)
-        if server_block:
-            text += server_block
+    server_block = build_server_status_block(ctx.db)
+    if server_block:
+        text += server_block
 
     text += i18n.STATUS_FOOTER.format(timestamp=format_bot_timestamp(summary["timestamp"]))
 

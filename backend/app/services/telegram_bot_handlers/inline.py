@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import Any
 
 from app.models import VpnConfig
@@ -125,7 +126,7 @@ def build_inline_results(
                 "title": i18n.INLINE_EMPTY_TITLE,
                 "description": i18n.INLINE_EMPTY_DESC.format(query=query.strip() or "—"),
                 "input_message_content": {
-                    "message_text": i18n.INLINE_EMPTY_MESSAGE.format(query=query.strip() or "—"),
+                    "message_text": i18n.INLINE_EMPTY_MESSAGE.format(query=escape(query.strip() or "—")),
                     "parse_mode": "HTML",
                 },
             }

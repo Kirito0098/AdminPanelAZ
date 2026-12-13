@@ -39,18 +39,25 @@ class _FakeDb:
         self.row = row
         self.request = request
         self.commits = 0
+        self.active = False
 
     def query(self, model):
+        self.active = True
         return _FilteredQuery(self.row)
 
     def get(self, model, pk):
+        self.active = True
         return self.request
 
     def commit(self):
+        self.active = False
         self.commits += 1
 
     def rollback(self):
-        pass
+        self.active = False
+
+    def in_transaction(self):
+        return self.active
 
 
 def _row(*, telegram_id: str = "42", last_state: str | None = None):
@@ -94,8 +101,8 @@ def _wire(monkeypatch, *, edit_ok: bool = True):
     captioned = AsyncMock(return_value=True)
     monkeypatch.setattr(dispatch, "answer_widget_query", answered)
     monkeypatch.setattr(ar, "answer_widget_query", answered)
-    monkeypatch.setattr(ar, "edit_widget_data", edited)
-    monkeypatch.setattr(ar, "edit_message_caption", captioned)
+    monkeypatch.setattr("app.services.telegram_widgets.common.edit_widget_data", edited)
+    monkeypatch.setattr("app.services.telegram_widgets.common.edit_message_caption", captioned)
     return answered, edited, captioned
 
 
@@ -155,7 +162,7 @@ def test_owner_refresh_updates_changed_status(monkeypatch):
     assert '"s":"approved"' in answered.await_args.kwargs["data"]
     edited.assert_awaited_once()
     captioned.assert_awaited_once()
-    assert db.commits == 1
+    assert db.commits == 2
 
 
 def test_owner_refresh_skips_unchanged_state(monkeypatch):
@@ -167,7 +174,34 @@ def test_owner_refresh_skips_unchanged_state(monkeypatch):
 
     assert '"s":"pending"' in answered.await_args.kwargs["data"]
     edited.assert_not_awaited()
-    assert db.commits == 0
+    assert db.commits == 1
+
+
+def test_owner_refresh_runs_telegram_calls_without_open_transaction(monkeypatch):
+    request = _request(status="approved")
+    db = _FakeDb(row=_row(last_state=None), request=request)
+    seen: list[tuple[str, bool]] = []
+
+    async def spy_answer(*_args, **_kwargs):
+        seen.append(("answer", db.in_transaction()))
+        return True
+
+    async def spy_edit(*_args, **_kwargs):
+        seen.append(("edit", db.in_transaction()))
+        return True
+
+    async def spy_caption(*_args, **_kwargs):
+        seen.append(("caption", db.in_transaction()))
+        return True
+
+    monkeypatch.setattr(dispatch, "answer_widget_query", spy_answer)
+    monkeypatch.setattr(ar, "answer_widget_query", spy_answer)
+    monkeypatch.setattr("app.services.telegram_widgets.common.edit_widget_data", spy_edit)
+    monkeypatch.setattr("app.services.telegram_widgets.common.edit_message_caption", spy_caption)
+
+    _run(db, _query())
+
+    assert seen == [("answer", False), ("edit", False), ("caption", False)], seen
 
 
 def test_bot_service_dispatches_widget_query(monkeypatch):

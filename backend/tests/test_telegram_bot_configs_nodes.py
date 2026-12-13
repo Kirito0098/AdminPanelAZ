@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -407,6 +408,58 @@ def test_configs_keyboard_offers_a_node_filter(nodes, configs):
     assert f"configs:0:all:{usa.id}" in callbacks
 
 
+class BatchFailingAdapter(FakeAdapter):
+    """Узел, у которого batch-эндпоинт падает выбранным исключением."""
+
+    def __init__(self, node_name: str, error: Exception) -> None:
+        super().__init__(node_name)
+        self.error = error
+
+    def get_profile_files_batch(self, clients):
+        raise self.error
+
+
+def _policy():
+    from app.services.vpn_profile_visibility import full_subscriber_policy
+
+    return full_subscriber_policy()
+
+
+def test_batch_timeout_does_not_query_each_config(ctx, nodes, configs, monkeypatch):
+    """Недоступный узел: один таймаут batch, и ни одного per-config запроса."""
+    _local, remote = configs
+    germany, usa = nodes
+    adapter = BatchFailingAdapter("USA", TimeoutError("agent timeout"))
+    adapters = {germany.id: FakeAdapter("Germany"), usa.id: adapter}
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
+    monkeypatch.setattr(handler, "resolve_effective_visible_vpn_profiles", lambda db, user: _policy())
+
+    protocol_map = handler._load_config_protocol_map(ctx, [remote])
+
+    assert adapter.calls == []
+    assert protocol_map[remote.id] == frozenset()
+
+
+def test_batch_404_keeps_per_config_fallback_for_old_agents(ctx, nodes, configs, monkeypatch):
+    """Старый агент без /profiles/files/batch: 404 → per-config запросы сохраняются."""
+    from fastapi import HTTPException
+
+    _local, remote = configs
+    germany, usa = nodes
+    adapter = BatchFailingAdapter(
+        "USA",
+        HTTPException(status_code=404, detail={"code": "node_error", "message": "Not Found"}),
+    )
+    adapters = {germany.id: FakeAdapter("Germany"), usa.id: adapter}
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
+    monkeypatch.setattr(handler, "resolve_effective_visible_vpn_profiles", lambda db, user: _policy())
+
+    protocol_map = handler._load_config_protocol_map(ctx, [remote])
+
+    assert adapter.calls == [("ivan-usa", VpnType.openvpn)]
+    assert protocol_map[remote.id] >= frozenset({"ovpn"})
+
+
 def test_handle_configs_filters_by_the_selected_node(ctx, nodes, configs, monkeypatch):
     _germany, usa = nodes
     captured: dict[str, str] = {}
@@ -425,3 +478,73 @@ def test_handle_configs_filters_by_the_selected_node(ctx, nodes, configs, monkey
 
     assert "ivan-usa" in captured["text"]
     assert "<code>ivan</code>" not in captured["text"]
+
+
+# --- P3: сетевой вызов к узлу без открытой SQLite-транзакции ---
+
+def test_node_health_runs_without_open_transaction(ctx, nodes, monkeypatch):
+    from app.services.telegram_bot_handlers import nodes as nodes_handler
+
+    germany, _usa = nodes
+    seen: list[bool] = []
+
+    def fake_health(_node):
+        seen.append(ctx.db.in_transaction())
+        return {"status": "online", "awg2_installed": False}
+
+    async def no_detail(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(nodes_handler, "check_node_health", fake_health)
+    monkeypatch.setattr(nodes_handler, "is_admin", lambda _user: True)
+    monkeypatch.setattr(nodes_handler, "handle_node_detail", no_detail)
+
+    asyncio.run(nodes_handler.handle_node_health(ctx, germany.id))
+
+    assert seen == [False], seen
+
+
+def test_dashboard_summary_runs_without_open_transaction(db, user, nodes, monkeypatch):
+    seen: list[bool] = []
+
+    def note():
+        seen.append(db.in_transaction())
+        return []
+
+    adapter = SimpleNamespace(
+        parse_openvpn_status=note,
+        parse_wireguard_status=lambda: [],
+        get_server_ip=lambda: "10.0.0.1",
+    )
+    monkeypatch.setattr(telegram_bot_data, "get_active_adapter", lambda _db: adapter)
+
+    telegram_bot_data.build_dashboard_summary(db, user)
+
+    assert seen == [False], seen
+
+
+def test_server_status_block_runs_without_open_transaction(db, nodes, monkeypatch):
+    seen: list[bool] = []
+
+    def note_metrics(**_kwargs):
+        seen.append(db.in_transaction())
+        return {}
+
+    def note_live(**_kwargs):
+        seen.append(db.in_transaction())
+        return {}
+
+    adapter = SimpleNamespace(
+        get_server_metrics=note_metrics,
+        get_server_live_throughput=note_live,
+    )
+    monkeypatch.setattr(telegram_bot_data, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(
+        telegram_bot_data,
+        "get_feature_service",
+        lambda: SimpleNamespace(is_enabled=lambda _key: True),
+    )
+
+    telegram_bot_data.build_server_status_block(db)
+
+    assert seen == [False, False], seen

@@ -10,6 +10,8 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.services.action_log import log_action
+from app.services.feature_guards import module_disabled_message
+from app.services.feature_toggles import is_nodes_enabled
 from app.services.node_manager import (
     check_node_health,
     get_active_node_id,
@@ -25,10 +27,19 @@ from .helpers import _get_tg_node_or_404, _serialize_tg_node
 router = APIRouter()
 
 
+def _require_nodes_module(db: Session) -> None:
+    if not is_nodes_enabled(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("nodes"),
+        )
+
+
 @router.get("/nodes")
 def mini_list_nodes(db: Session = Depends(get_db), _: User = Depends(require_tg_mini_admin)):
     from app.models import Node
 
+    _require_nodes_module(db)
     sync_local_node(db)
     active_id = get_active_node_id(db)
     nodes = db.query(Node).order_by(Node.is_local.desc(), Node.name).all()
@@ -44,6 +55,7 @@ def mini_activate_node(
     db: Session = Depends(get_db),
     admin: User = Depends(require_tg_mini_admin),
 ):
+    _require_nodes_module(db)
     node = _get_tg_node_or_404(node_id, db)
     if not is_vpn_node(node):
         raise HTTPException(

@@ -105,9 +105,9 @@ def test_subscriber_more_menu_lists_moved_actions(db, monkeypatch):
     assert [label for row in labels for label in row] == [
         i18n.BTN_REDEEM_UNLOCK,
         i18n.BTN_REQUEST_MORE_CONFIG,
-        "Портал",
-        "Написать администратору",
-        "Оплатить (чек)",
+        i18n.BTN_MENU_PORTAL,
+        i18n.BTN_MENU_ADMIN,
+        i18n.BTN_PAY,
         i18n.BTN_MENU_HELP,
     ]
 

@@ -3,29 +3,90 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from app.models import UserRole
-from app.services.telegram_widgets import hub
+from app.models import User, UserRole
+from app.services.telegram_widgets import access_request, hub
+
+
+class _Query:
+    def __init__(self, db):
+        self.db = db
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+    def count(self):
+        return self.db.pending
+
+    def first(self):
+        return self.db.row
+
+    def all(self):
+        return []
+
+    def update(self, *args, **kwargs):
+        return 0
+
+    def delete(self, **kwargs):
+        return 0
 
 
 class _FakeDb:
+    def __init__(self, *, user=None, row=None, pending=0):
+        self.user = user
+        self.row = row
+        self.pending = pending
+        self.active = False
+        self.commits = 0
+        self.deleted = []
+
     def commit(self):
-        pass
+        self.commits += 1
+        self.active = False
 
     def rollback(self):
-        pass
+        self.active = False
+
+    def in_transaction(self):
+        return self.active
 
     def get(self, model, pk):
-        return None
+        return self.user if model is User else self.row
 
     def query(self, model):
+        self.active = True
+        return _Query(self)
+
+    def add(self, obj):
+        self.active = True
+
+    def delete(self, obj):
+        self.deleted.append(obj)
+
+    def __enter__(self):
         return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _new_session_for(db):
+    return lambda: db
 
 
 def _row():
     return SimpleNamespace(
+        id=7,
         kind=hub.KIND_HUB,
         telegram_id="42",
         chat_id="42",
@@ -48,8 +109,12 @@ def _wire(monkeypatch):
     answered = AsyncMock(return_value=True)
     edited = AsyncMock(return_value=True)
     monkeypatch.setattr(hub, "answer_widget_query", answered)
-    monkeypatch.setattr(hub, "edit_widget_data", edited)
-    monkeypatch.setattr(hub, "build_state", lambda db, **kwargs: {"v": kwargs.get("view", "menu")})
+    monkeypatch.setattr("app.services.telegram_widgets.common.edit_widget_data", edited)
+
+    async def fake_build_state(db, **kwargs):
+        return {"v": kwargs.get("view", "menu")}
+
+    monkeypatch.setattr(hub, "build_state", fake_build_state)
     return answered, edited
 
 
@@ -63,12 +128,13 @@ def _plain_user():
 
 def test_admin_menu_lists_queue_and_modules(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 3)
 
-    state = hub.build_state(_FakeDb(), telegram_id="42", view="menu")
+    state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
 
     assert state["r"] == "admin"
-    assert state["pc"] == 3
+    assert "pc" not in state
     labels = [item[1] for item in state["m"]]
     assert "Заявки" in labels
     assert state["m"][2][3] == 3
@@ -80,7 +146,7 @@ def test_guest_menu_hides_admin_actions(monkeypatch):
     monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
     monkeypatch.setattr(hub, "_guest_status", lambda db, tid: "pending")
 
-    state = hub.build_state(_FakeDb(), telegram_id="42", view="menu")
+    state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
 
     assert state["r"] == "guest"
     actions = {item[2] for item in state["m"]}
@@ -185,7 +251,11 @@ def test_user_can_open_configs_view(monkeypatch):
 def test_configs_view_lists_config_with_traffic(monkeypatch):
     from datetime import datetime
 
-    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _plain_user())
+    user = _plain_user()
+    user.id = 5
+    db = _FakeDb(user=user)
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: user)
+    monkeypatch.setattr(hub, "_new_session", _new_session_for(db))
     config = SimpleNamespace(
         id=12,
         client_name="ivan-phone",
@@ -205,7 +275,7 @@ def test_configs_view_lists_config_with_traffic(monkeypatch):
         lambda db, user: {"ivan-phone": 1024},
     )
 
-    state = hub.build_state(_FakeDb(), telegram_id="42", view="configs")
+    state = asyncio.run(hub.build_state(db, telegram_id="42", view="configs"))
 
     item = state["cf"]["c"][0]
     assert item["n"] == "ivan-phone"
@@ -229,6 +299,7 @@ def test_nodes_view_marks_active_node(monkeypatch):
     from app.models import NodeStatus
 
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
     nodes = [
         SimpleNamespace(id=1, name="nl-1", status=NodeStatus.online),
@@ -239,7 +310,7 @@ def test_nodes_view_marks_active_node(monkeypatch):
     )
     monkeypatch.setattr("app.services.node_manager.get_active_node_id", lambda db: 1)
 
-    state = hub.build_state(_FakeDb(), telegram_id="42", view="nodes")
+    state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="nodes"))
 
     assert state["nl"]["c"][0] == {"i": 1, "n": "nl-1", "s": "on", "a": 1}
     assert state["nl"]["c"][1]["s"] == "off"
@@ -281,3 +352,152 @@ def test_every_widget_target_is_a_view_or_known_message_action(monkeypatch):
                 role,
                 item,
             )
+
+
+# --- telegram-03-F1: снимок узла не блокирует bot-loop и не держит сессию ---
+
+def test_status_snapshot_runs_off_the_bot_session(monkeypatch):
+    user = _admin_user()
+    user.id = 5
+    db = _FakeDb(user=user)
+    seen: list[bool] = []
+
+    def fake_summary(session, _user):
+        seen.append(threading.current_thread() is not threading.main_thread())
+        return {
+            "total_configs": 2,
+            "connected_openvpn": 1,
+            "connected_wireguard": 1,
+            "server_ip": "10.0.0.1",
+            "node_name": "nl-1",
+        }
+
+    monkeypatch.setattr("app.services.telegram_bot_data.build_dashboard_summary", fake_summary)
+    monkeypatch.setattr(hub, "_new_session", _new_session_for(db))
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: user)
+    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
+    monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
+
+    state = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
+
+    assert seen == [True]
+    assert state["st"]["node"] == "nl-1"
+    assert state["st"]["on"] == 2
+
+
+def test_status_snapshot_timeout_renders_no_data(monkeypatch):
+    user = _admin_user()
+    user.id = 5
+    db = _FakeDb(user=user)
+
+    def slow_summary(_session, _user):
+        time.sleep(0.5)
+        return {}
+
+    monkeypatch.setattr("app.services.telegram_bot_data.build_dashboard_summary", slow_summary)
+    monkeypatch.setattr(hub, "_new_session", _new_session_for(db))
+    monkeypatch.setattr(hub, "_SNAPSHOT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: user)
+    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
+    monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
+
+    state = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
+
+    assert "st" not in state
+
+
+# --- telegram-03-F4: один пурж заявок на рендер ---
+
+def test_pending_requests_are_purged_once_per_render(monkeypatch):
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    calls: list[int] = []
+    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: calls.append(1) or 0)
+    monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
+
+    asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
+    asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="requests"))
+
+    assert len(calls) == 2, calls
+
+
+# --- telegram-03-F2: старую карточку убираем только после успешной отправки ---
+
+def _send_widget_fixture(monkeypatch, result):
+    monkeypatch.setattr(hub, "widgets_enabled", lambda: True)
+    sent = AsyncMock(return_value=result)
+    deleted = AsyncMock(return_value=True)
+    monkeypatch.setattr(hub, "send_widget", sent)
+    monkeypatch.setattr(hub, "delete_message", deleted)
+
+    async def fake_build_state(db, **kwargs):
+        return {"v": kwargs.get("view", "menu"), "r": "admin"}
+
+    monkeypatch.setattr(hub, "build_state", fake_build_state)
+    return sent, deleted
+
+
+def test_send_hub_keeps_old_row_when_widget_fails(monkeypatch):
+    old = _row()
+    db = _FakeDb(row=old)
+    _sent, deleted = _send_widget_fixture(monkeypatch, {})
+
+    ok = asyncio.run(hub.send_hub(db, bot_token="t", chat_id="42", telegram_id="42"))
+
+    assert ok is False
+    assert db.deleted == []
+    deleted.assert_not_awaited()
+
+
+def test_send_hub_deletes_old_card_after_new_one_is_sent(monkeypatch):
+    old = _row()
+    db = _FakeDb(row=old)
+    sent, deleted = _send_widget_fixture(monkeypatch, {"message_id": 101})
+
+    ok = asyncio.run(hub.send_hub(db, bot_token="t", chat_id="42", telegram_id="42"))
+
+    assert ok is True
+    sent.assert_awaited_once()
+    deleted.assert_awaited_once()
+    assert db.deleted == [old]
+
+
+# --- telegram-03-F11: /portal доступен админу ---
+
+def test_admin_can_open_portal_action(monkeypatch):
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    monkeypatch.setattr(hub, "answer_widget_query", AsyncMock(return_value=True))
+    run_action = AsyncMock()
+    set_view = AsyncMock()
+    monkeypatch.setattr(hub, "_run_action", run_action)
+    monkeypatch.setattr(hub, "_set_view", set_view)
+
+    asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("a:portal"), bot_token="t"))
+
+    run_action.assert_awaited_once()
+    assert run_action.await_args.args[3] == "portal"
+
+
+# --- telegram-03-F12: матрица видов уважает фича-тоглы ---
+
+def test_view_matrix_honors_feature_toggles(monkeypatch):
+    monkeypatch.setattr(hub, "_feature_on", lambda key: key != "routing")
+
+    assert hub._view_allowed("admin", "cidr") is False
+    assert hub._view_allowed("admin", "warper") is True
+    labels = [item[1] for item in hub._help_items(_FakeDb(), "admin")]
+    assert not any("/cidr" in label for label in labels)
+    assert any("/warper" in label for label in labels)
+
+
+# --- telegram-03-F10: истёкшая заявка видна гостю ---
+
+def test_expired_guest_request_is_reported_as_expired(monkeypatch):
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: None)
+    monkeypatch.setattr(hub, "_guest_status", lambda db, tid: "expired")
+
+    state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="status"))
+
+    assert state["g"] == "expired"
+    assert "заявка истекла" in hub.HUB_HTML
+    assert "expired" in access_request._STATUS_CAPTION

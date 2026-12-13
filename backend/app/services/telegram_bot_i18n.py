@@ -109,6 +109,7 @@ BTN_MENU_WARPER = "🌐 WARP"
 BTN_MENU_AWG2 = "AWG 2.0"
 BTN_MENU_UNLOCK_CODES = "🎟 Коды доступа"
 BTN_REDEEM_UNLOCK = "🎟 Продлить по ключу"
+BTN_MENU_PORTAL = "Портал"
 
 MENU_KEYBOARD_PLACEHOLDER = "Раздел или «Ещё»…"
 MENU_MORE_TITLE = "📋 <b>Дополнительно</b>\n\n<i>Остальные разделы — кнопками ниже.</i>"
@@ -134,9 +135,12 @@ MENU_ACTIONS: dict[str, str] = {
     "Запросить ещё конфиг": "request_more_config",
     "Продлить по ключу": "redeem_unlock",
     BTN_REDEEM_UNLOCK: "redeem_unlock",
+    BTN_MENU_PORTAL: "portal",
     "У меня есть код привязки": "link_code",
     # Старые подписи кнопок (до обновления меню)
     "🌐 AZ-WARP": "warper",
+    "Написать администратору": "admin_chat",
+    "Оплатить (чек)": "pay_request",
 }
 
 # --- Access requests (Stage 2) ---
@@ -445,6 +449,15 @@ TG_ASK_USERNAME = "Введите username бота (без @ или с @):"
 TG_ASK_CHAT = "Введите Chat ID для уведомлений:"
 TG_ASK_AGE = "Введите max auth age (30–86400 сек):"
 TG_ASK_TOKEN = "Введите новый токен бота:"
+BTN_TG_NOTIFY = "🔔 Уведомления: {state}"
+BTN_TG_BACKUP = "📦 TG при бэкапе: {state}"
+BTN_TG_INTERACTIVE = "🤖 Интерактив: {state}"
+BTN_TG_USERNAME = "✏️ Username"
+BTN_TG_CHAT = "✏️ Chat ID"
+BTN_TG_AGE = "✏️ Max auth age"
+BTN_TG_TOKEN = "🔑 Сменить токен"
+BTN_TG_TEST_CHAT = "📤 Тест chat_id"
+BTN_BACK_TO_SETTINGS = "◀️ Настройки"
 TG_NO_PENDING_TOKEN = "Нет ожидающего токена. Начните заново."
 TG_NO_PENDING_TOKEN_SHORT = "Нет ожидающего токена."
 TG_AGE_INVALID = "Введите целое число от 30 до 86400."
@@ -470,6 +483,8 @@ TG_WEBHOOK_LINE_SYNC_ERROR_DATE = "Сбой синхронизации: <code>{v
 TG_WEBHOOK_LINE_MAX_CONNECTIONS = "Макс. подключений: <code>{value}</code>"
 TG_WEBHOOK_LINE_ALLOWED_UPDATES = "Типы обновлений: <code>{value}</code>"
 TG_WEBHOOK_LINE_CUSTOM_CERT = "Сертификат: <code>{value}</code>"
+# Unparseable webhook URL: never echo the raw value, its path segment is the webhook secret.
+TG_WEBHOOK_URL_UNREADABLE = "⚠️ URL не разобран, скрыт"
 
 
 # --- /settings → Maintenance ---
@@ -484,6 +499,148 @@ MNT_REBOOT_FINAL_CONFIRM = (
 )
 
 # --- /settings → Backups ---
+
+BK_TITLE = "💾 <b>Бэкапы</b>\n"
+BK_LIST_TITLE = "📋 <b>Архивы</b> (стр. {page}/{total_pages})\n"
+BK_LIST_EMPTY = "Архивов нет."
+BK_AUTO_LINE = "Авто-бэкап: <b>{state}</b> (каждые <code>{days}</code> дн.)"
+BK_TG_LINE = "TG при бэкапе: <b>{state}</b>"
+BK_AZ_LINE = "AZ-бэкап: <b>{state}</b>"
+BK_AWG2_LINE = "Слой AWG 2.0: <b>{state}</b>"
+BK_RETENTION_LINE = "Хранить копий: <code>{count}</code>"
+BK_ARCHIVE_COUNT_LINE = "Архивов на сервере: <b>{count}</b>"
+BK_LAST_TITLE = "Последние:"
+BK_ENTRY_LINE = "• <code>{file_name}</code> ({size})"
+BK_ENTRY_INDEXED_LINE = "{index}. <code>{file_name}</code>\n   {size} · {created_at}"
+BK_NOT_FOUND = "❌ Архив не найден."
+BK_CREATE_PROMPT = "Создать бэкап панели сейчас?\n(без конфигов VPN и AZ)"
+BK_DELETE_PROMPT = "⚠️ Удалить архив?\n<code>{file_name}</code>"
+BK_RESTORE_PROMPT = "⚠️ <b>Восстановить из бэкапа?</b>\n<code>{file_name}</code>\n\n{restore_warn}"
+BK_TEST_QUEUED = "Задача поставлена в очередь"
+BTN_BK_AUTO = "⏰ Авто: {state}"
+BTN_BK_TG = "📦 TG при бэкапе: {state}"
+BTN_BK_AZ = "🛡 AZ: {state}"
+BTN_BK_AWG2 = "🧩 AWG 2.0: {state}"
+BTN_BK_CREATE = "➕ Создать"
+BTN_BK_TEST_TG = "📤 Тест TG"
+BTN_BK_LIST = "📋 Список"
+BTN_BK_BACK = "◀️ Бэкапы"
+BTN_BK_DELETE = "🗑"
+BTN_BK_RESTORE = "♻️ {name}"
+
+# --- /settings → Monitoring ---
+
+MON_TITLE = "📊 <b>Мониторинг CPU/RAM</b>\n\n"
+MON_CPU_LINE = "Порог CPU: <code>{value}%</code>"
+MON_RAM_LINE = "Порог RAM: <code>{value}%</code>"
+MON_INTERVAL_LINE = "Интервал: <code>{value}</code> сек"
+MON_COOLDOWN_LINE = "Cooldown: <code>{value}</code> мин"
+MON_SUSTAINED_LINE = "Длительность: <code>{value}</code> сек"
+MON_ENV_NOTE = "<i>Значения сохраняются в .env; для полного применения может потребоваться перезапуск.</i>"
+BTN_MON_CPU = "✏️ CPU %"
+BTN_MON_RAM = "✏️ RAM %"
+BTN_MON_INTERVAL = "✏️ Интервал"
+BTN_MON_COOLDOWN = "✏️ Cooldown"
+BTN_MON_SUSTAINED = "✏️ Длительность"
+
+# --- /settings → Security ---
+
+SEC_TITLE = "🛡 <b>Безопасность</b>\n"
+SEC_IP_RESTRICTION_LINE = "IP-ограничение: <b>{state}</b>"
+SEC_WHITELIST_LINE = "iptables whitelist: {icon} {state}"
+SEC_WHITELIST_ON = "активен"
+SEC_WHITELIST_OFF = "нет"
+SEC_BLOCK_SCANNERS_LINE = "Блок сканеров: <b>{state}</b>"
+SEC_ALLOWED_COUNT_LINE = "Постоянных IP: <code>{count}</code>"
+SEC_ALLOWED_LINE = "Разрешённые: {value}"
+SEC_TEMP_COUNT_LINE = "Временных IP: <code>{count}</code>"
+SEC_BANS_COUNT_LINE = "Банов сканеров: <code>{count}</code>"
+SEC_TEMP_LIST_TITLE = "Временный whitelist:"
+SEC_TEMP_ENTRY_LINE = "• <code>{ip}</code> ({hours} ч.)"
+SEC_TEMP_LIST_EMPTY = "Временный whitelist пуст."
+SEC_BANS_TITLE = "🚷 <b>Баны сканеров</b>\n"
+SEC_BANS_EMPTY = "Активных банов сканеров нет."
+SEC_TEMP_LIST_HEADER = "⏱ <b>Временный whitelist</b>\n"
+SEC_TEMP_ROW = "{index}. <code>{ip}</code> — {hours} ч."
+SEC_BAN_ROW = "{index}. <code>{ip}</code>"
+SEC_RECORD_NOT_FOUND = "❌ Запись не найдена."
+SEC_BAN_NOT_FOUND = "❌ Бан не найден."
+SEC_TMP_NEED_IP = "Сначала введите IP."
+SEC_TMP_ADDED = "✅ IP {ip} добавлен на {hours} ч."
+SEC_TEMP_REMOVED = "✅ IP {ip} удалён из temp whitelist."
+SEC_UNBANNED = "✅ IP {ip} разблокирован."
+SEC_ASK_ALLOW = "Введите IP или CIDR для постоянного whitelist\n(например <code>192.168.1.0/24</code>):"
+SEC_ASK_TMP = "Введите IP для временного whitelist\n(например <code>1.2.3.4</code>):"
+SEC_BAD_IP = "Некорректный IP или CIDR."
+SEC_ALREADY_ALLOWED = "IP {ip} уже в whitelist."
+SEC_ALLOWED_ADDED = "✅ IP {ip} добавлен в whitelist."
+SEC_TMP_CHOOSE_HOURS = "IP <code>{ip}</code> — выберите срок:"
+BTN_SEC_IP = "🔒 IP-ограничение: {state}"
+BTN_SEC_SCAN = "🚫 Блок сканеров: {state}"
+BTN_SEC_ALLOW = "➕ IP в whitelist"
+BTN_SEC_TMP = "⏱ Temp IP"
+BTN_SEC_TMP_LIST = "📋 Temp список"
+BTN_SEC_BANS = "🚷 Баны"
+
+# --- Settings shared ---
+
+SETTINGS_UNKNOWN_PARAM = "❌ Неизвестный параметр."
+SETTINGS_ASK_INT = "Введите {label} ({lo}–{hi}):"
+SETTINGS_INT_RANGE = "Введите целое число от {lo} до {hi} ({label})."
+SETTINGS_VALUE_SAVED = "✅ {label}: {value}"
+
+# --- Redeem by unlock code ---
+
+RENEW_PROMPT = (
+    "Пришлите ключ продления одним сообщением. Ключ выдаёт администратор; передумали — /start."
+)
+RENEW_NO_ACCOUNT = "Аккаунт не найден. Нажмите «Запросить доступ» или напишите администратору."
+RENEW_ACCEPTED = "✅ Ключ принят. Доступ продлён на {days} дн. Срок и конфиги — в Mini App: бот → «Конфиги»."
+
+UNLOCK_CODES_DISABLED = "Раздел кодов доступа отключён."
+
+# --- /unlock (create unlock code) ---
+
+UNLOCK_ROOT_TEXT = (
+    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "Введите срок продления в днях, затем выберите протоколы и режим кода.\n"
+    "Можно быстро выбрать один из пресетов ниже."
+)
+UNLOCK_MODE_TEXT = (
+    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "Срок продления: <b>{days}</b> дн.\n"
+    "Протоколы: <b>{protocols}</b>\n\n"
+    "Выберите режим кода:"
+)
+UNLOCK_CREATED_TEXT = (
+    "✅ <b>Unlock-ключ создан</b>\n\n"
+    "Код: <code>{code}</code>\n"
+    "Срок продления: <b>{days}</b> дн.\n"
+    "Режим: <b>{mode}</b>\n"
+    "Активаций: <b>{count}</b>\n"
+    "Протоколы: <b>{protocols}</b>"
+)
+UNLOCK_CANCELLED = "Создание unlock-ключа отменено."
+UNLOCK_BAD_PRESET = "Неизвестный пресет unlock-ключа."
+UNLOCK_BAD_ACTION = "Неизвестное действие unlock-ключа."
+UNLOCK_NEED_DRAFT = "Сначала задайте срок и протоколы unlock-ключа."
+UNLOCK_DAYS_INVALID = "Введите срок продления в днях."
+UNLOCK_DAYS_RANGE = "Срок продления должен быть от 1 до 3650 дней."
+UNLOCK_PROTOCOLS_EMPTY = "Введите протоколы для unlock-ключа."
+UNLOCK_PROTOCOLS_UNKNOWN = "Неизвестный протокол. Используйте OpenVPN, WG/AWG 1.5, AWG 2.0 или «все»."
+UNLOCK_PROTOCOLS_NEED_ONE = "Введите хотя бы один протокол."
+UNLOCK_MODE_INVALID = "Выберите режим Single или Multi."
+UNLOCK_ASK_PROTOCOLS = (
+    "Введите протоколы через запятую или пробел.\n"
+    "Доступны: OpenVPN, WG/AWG 1.5, AWG 2.0.\n"
+    "Можно написать «все»."
+)
+BTN_UNLOCK_SINGLE = "Single"
+BTN_UNLOCK_MULTI = "Multi"
+BTN_UNLOCK_CANCEL = "Отмена"
+BTN_UNLOCK_PRESET_OVPN30 = "30д OpenVPN"
+BTN_UNLOCK_PRESET_ALL30 = "30д все"
+BTN_UNLOCK_BACK = "◀️ Назад"
 
 BK_PRESET_DAYS_BUTTON = "{days} дн."
 BK_PRESET_RETENTION_BUTTON = "{count} коп."

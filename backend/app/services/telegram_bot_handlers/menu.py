@@ -50,9 +50,9 @@ def _menu_button_label(action: str) -> str:
         "unlock": i18n.BTN_MENU_UNLOCK_CODES,
         "redeem_unlock": i18n.BTN_REDEEM_UNLOCK,
         "request_more_config": i18n.BTN_REQUEST_MORE_CONFIG,
-        "portal": "Портал",
-        "admin_chat": "Написать администратору",
-        "pay_request": "Оплатить (чек)",
+        "portal": i18n.BTN_MENU_PORTAL,
+        "admin_chat": i18n.BTN_MENU_ADMIN,
+        "pay_request": i18n.BTN_PAY,
     }[action]
 
 
@@ -308,7 +308,7 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
         await handle_request_more_config(ctx)
     elif action == "redeem_unlock":
         if not get_feature_service().is_enabled("unlock_codes"):
-            await send_message(ctx.bot_token, ctx.chat_id, "Раздел кодов доступа отключён.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.UNLOCK_CODES_DISABLED)
             return
         from app.services.telegram_bot_handlers.user_renew import start_redeem_prompt
 

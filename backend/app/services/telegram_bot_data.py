@@ -17,18 +17,21 @@ from app.services.wireguard_status import wireguard_peer_is_online
 def build_dashboard_summary(db: Session, user: User) -> dict:
     from app.services.config_access import list_accessible_configs
 
-    adapter = get_active_adapter(db)
-    ovpn = adapter.parse_openvpn_status()
-    wg = adapter.parse_wireguard_status()
     node = get_active_node(db)
     query = db.query(VpnConfig).filter(VpnConfig.node_id == node.id)
     total_configs = len(list_accessible_configs(db, user, query))
+    node_name = node.name
+    adapter = get_active_adapter(db)
+    db.commit()  # статус читаем с узла без открытой read-транзакции SQLite
+    ovpn = adapter.parse_openvpn_status()
+    wg = adapter.parse_wireguard_status()
+    server_ip = adapter.get_server_ip()
     return {
         "total_configs": total_configs,
         "connected_openvpn": len(ovpn),
         "connected_wireguard": sum(1 for p in wg if wireguard_peer_is_online(p)),
-        "server_ip": adapter.get_server_ip(),
-        "node_name": node.name,
+        "server_ip": server_ip,
+        "node_name": node_name,
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -42,11 +45,13 @@ def build_server_status_block(db: Session) -> str | None:
 
     adapter = get_active_adapter(db)
     node = get_active_node(db)
+    node_name = node.name or ""
+    db.commit()  # метрики узла читаем без открытой read-транзакции SQLite
     try:
         metrics = adapter.get_server_metrics(accurate_cpu=True)
         live = adapter.get_server_live_throughput(interval=0.8, max_interfaces=6)
     except Exception:
-        return i18n.STATUS_SERVER_UNAVAILABLE.format(node_name=escape(node.name or ""))
+        return i18n.STATUS_SERVER_UNAVAILABLE.format(node_name=escape(node_name))
 
     mem_used = human_bytes(int(metrics.get("memory_used") or 0)) or "—"
     mem_total = human_bytes(int(metrics.get("memory_total") or 0)) or "—"

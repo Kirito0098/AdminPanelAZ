@@ -7,6 +7,7 @@ from html import escape
 
 from fastapi import HTTPException
 
+from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers import settings_fsm
@@ -51,22 +52,26 @@ def _format_security_menu(settings: dict, *, ban_count: int) -> str:
         allowed_preview += f" … +{len(allowed) - 5}"
 
     lines = [
-        "🛡 <b>Безопасность</b>\n",
-        f"IP-ограничение: <b>{_on_off(settings.get('ip_restriction_enabled'))}</b>",
-        f"iptables whitelist: {_yes_no(settings.get('whitelist_firewall_active'))} "
-        f"{'активен' if settings.get('whitelist_firewall_active') else 'нет'}",
-        f"Блок сканеров: <b>{_on_off(settings.get('block_scanners'))}</b>",
-        f"Постоянных IP: <code>{len(allowed)}</code>",
-        f"Разрешённые: {allowed_preview}",
-        f"Временных IP: <code>{len(temp_list)}</code>",
-        f"Банов сканеров: <code>{ban_count}</code>",
+        i18n.SEC_TITLE,
+        i18n.SEC_IP_RESTRICTION_LINE.format(state=_on_off(settings.get("ip_restriction_enabled"))),
+        i18n.SEC_WHITELIST_LINE.format(
+            icon=_yes_no(settings.get("whitelist_firewall_active")),
+            state=i18n.SEC_WHITELIST_ON
+            if settings.get("whitelist_firewall_active")
+            else i18n.SEC_WHITELIST_OFF,
+        ),
+        i18n.SEC_BLOCK_SCANNERS_LINE.format(state=_on_off(settings.get("block_scanners"))),
+        i18n.SEC_ALLOWED_COUNT_LINE.format(count=len(allowed)),
+        i18n.SEC_ALLOWED_LINE.format(value=allowed_preview),
+        i18n.SEC_TEMP_COUNT_LINE.format(count=len(temp_list)),
+        i18n.SEC_BANS_COUNT_LINE.format(count=ban_count),
     ]
     if temp_list:
-        lines.append("\nВременный whitelist:")
+        lines.append(f"\n{i18n.SEC_TEMP_LIST_TITLE}")
         for row in temp_list[:3]:
-            ip = row.get("ip", "?")
-            hours = row.get("hours", "?")
-            lines.append(f"• <code>{ip}</code> ({hours} ч.)")
+            lines.append(
+                i18n.SEC_TEMP_ENTRY_LINE.format(ip=row.get("ip", "?"), hours=row.get("hours", "?"))
+            )
     return "\n".join(lines)
 
 
@@ -76,27 +81,27 @@ def _security_keyboard(settings: dict) -> dict:
     rows = [
         [
             inline_button(
-                f"🔒 IP-ограничение: {_on_off(ip_on)}",
+                i18n.BTN_SEC_IP.format(state=_on_off(ip_on)),
                 callback_data=f"st:sec:ip:{0 if ip_on else 1}",
             )
         ],
         [
             inline_button(
-                f"🚫 Блок сканеров: {_on_off(scan_on)}",
+                i18n.BTN_SEC_SCAN.format(state=_on_off(scan_on)),
                 callback_data=f"st:sec:scan:{0 if scan_on else 1}",
             )
         ],
         [
-            inline_button("➕ IP в whitelist", callback_data="st:sec:ask:allow"),
-            inline_button("⏱ Temp IP", callback_data="st:sec:ask:tmp"),
+            inline_button(i18n.BTN_SEC_ALLOW, callback_data="st:sec:ask:allow"),
+            inline_button(i18n.BTN_SEC_TMP, callback_data="st:sec:ask:tmp"),
         ],
         [
-            inline_button("📋 Temp список", callback_data="st:sec:tmp:list"),
-            inline_button("🚷 Баны", callback_data="st:sec:bans"),
+            inline_button(i18n.BTN_SEC_TMP_LIST, callback_data="st:sec:tmp:list"),
+            inline_button(i18n.BTN_SEC_BANS, callback_data="st:sec:bans"),
         ],
         [
-            inline_button("🔄 Обновить", callback_data="st:sec"),
-            inline_button("◀️ Настройки", callback_data="st:root"),
+            inline_button(i18n.BTN_REFRESH, callback_data="st:sec"),
+            inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root"),
         ],
     ]
     return inline_keyboard(rows)
@@ -131,35 +136,35 @@ async def _show_temp_list(ctx: BotContext, *, message_id: int | None) -> None:
     settings = _get_security(ctx)
     temp_list = settings.get("temp_whitelist") or []
     if not temp_list:
-        await send_message(ctx.bot_token, ctx.chat_id, "Временный whitelist пуст.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_TEMP_LIST_EMPTY)
         await handle_settings_security(ctx, message_id=message_id)
         return
 
-    lines = ["⏱ <b>Временный whitelist</b>\n"]
+    lines = [i18n.SEC_TEMP_LIST_HEADER]
     rows: list[list] = []
     for idx, row in enumerate(temp_list):
         ip = row.get("ip", "?")
         hours = row.get("hours", "?")
-        lines.append(f"{idx + 1}. <code>{ip}</code> — {hours} ч.")
-        rows.append([inline_button(f"🗑 {ip}", callback_data=f"st:sec:rm:{idx}")])
-    rows.append([inline_button("◀️ Назад", callback_data="st:sec")])
+        lines.append(i18n.SEC_TEMP_ROW.format(index=idx + 1, ip=ip, hours=hours))
+        rows.append([inline_button(f"🗑 {ip}", callback_data=f"st:sec:rm:{ip}")])
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:sec")])
     await _send_or_edit(ctx, "\n".join(lines), markup=inline_keyboard(rows), message_id=message_id)
 
 
 async def _show_scanner_bans(ctx: BotContext, *, message_id: int | None) -> None:
     bans = _get_scanner_bans()
     if not bans:
-        await send_message(ctx.bot_token, ctx.chat_id, "Активных банов сканеров нет.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_BANS_EMPTY)
         await handle_settings_security(ctx, message_id=message_id)
         return
 
-    lines = ["🚷 <b>Баны сканеров</b>\n"]
+    lines = [i18n.SEC_BANS_TITLE]
     rows: list[list] = []
     for idx, ban in enumerate(bans[:10]):
         ip = ban.get("ip", "?")
-        lines.append(f"{idx + 1}. <code>{ip}</code>")
-        rows.append([inline_button(f"♻️ {ip}", callback_data=f"st:sec:unban:{idx}")])
-    rows.append([inline_button("◀️ Назад", callback_data="st:sec")])
+        lines.append(i18n.SEC_BAN_ROW.format(index=idx + 1, ip=ip))
+        rows.append([inline_button(f"♻️ {ip}", callback_data=f"st:sec:unban:{ip}")])
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:sec")])
     await _send_or_edit(ctx, "\n".join(lines), markup=inline_keyboard(rows), message_id=message_id)
 
 
@@ -199,7 +204,7 @@ async def handle_security_callback(ctx: BotContext, data: str, *, message_id: in
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                "Введите IP или CIDR для постоянного whitelist\n(например <code>192.168.1.0/24</code>):",
+                i18n.SEC_ASK_ALLOW,
                 reply_markup={"force_reply": True, "selective": True},
             )
             return
@@ -209,7 +214,7 @@ async def handle_security_callback(ctx: BotContext, data: str, *, message_id: in
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                "Введите IP для временного whitelist\n(например <code>1.2.3.4</code>):",
+                i18n.SEC_ASK_TMP,
                 reply_markup={"force_reply": True, "selective": True},
             )
             return
@@ -226,7 +231,7 @@ async def handle_security_callback(ctx: BotContext, data: str, *, message_id: in
             hours = int(rest.split(":", 1)[1])
             pending = settings_fsm.get_pending(ctx.telegram_user_id)
             if not pending or pending.field != "sec_tmp_ip" or not pending.value:
-                await send_message(ctx.bot_token, ctx.chat_id, "Сначала введите IP.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_TMP_NEED_IP)
                 return
             ip = pending.value
             settings_fsm.clear_pending(ctx.telegram_user_id)
@@ -234,38 +239,36 @@ async def handle_security_callback(ctx: BotContext, data: str, *, message_id: in
 
             add_temp_whitelist(TempWhitelistRequest(ip=ip, hours=hours), _make_bot_request(ctx), ctx.db, ctx.user)
             _log_bot_action(ctx, "settings_security_temp_whitelist", f"ip={ip}; hours={hours}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ IP {ip} добавлен на {hours} ч.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_TMP_ADDED.format(ip=ip, hours=hours))
             await handle_settings_security(ctx, message_id=message_id)
             return
 
         if rest.startswith("rm:"):
-            idx = int(rest.split(":", 1)[1]) if rest.split(":", 1)[1].isdigit() else -1
+            ip = rest.split(":", 1)[1].strip()
             settings = _get_security(ctx)
             temp_list = settings.get("temp_whitelist") or []
-            if idx < 0 or idx >= len(temp_list):
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Запись не найдена.")
+            if not ip or ip not in {row.get("ip") for row in temp_list}:
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_RECORD_NOT_FOUND)
                 return
-            ip = temp_list[idx]["ip"]
             from app.routers.security import remove_temp_whitelist
 
             remove_temp_whitelist(ip, _make_bot_request(ctx), ctx.db, ctx.user)
             _log_bot_action(ctx, "settings_security_temp_whitelist_remove", f"ip={ip}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ IP {ip} удалён из temp whitelist.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_TEMP_REMOVED.format(ip=ip))
             await _show_temp_list(ctx, message_id=message_id)
             return
 
         if rest.startswith("unban:"):
-            idx = int(rest.split(":", 1)[1]) if rest.split(":", 1)[1].isdigit() else -1
+            ip = rest.split(":", 1)[1].strip()
             bans = _get_scanner_bans()
-            if idx < 0 or idx >= len(bans):
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Бан не найден.")
+            if not ip or ip not in {ban.get("ip") for ban in bans}:
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_BAN_NOT_FOUND)
                 return
-            ip = bans[idx].get("ip", "")
             from app.routers.security import UnbanRequest, unban_scanner_ip
 
             unban_scanner_ip(UnbanRequest(ip=ip))
             _log_bot_action(ctx, "settings_security_unban", f"ip={ip}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ IP {ip} разблокирован.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_UNBANNED.format(ip=ip))
             await _show_scanner_bans(ctx, message_id=message_id)
             return
 
@@ -290,7 +293,7 @@ async def handle_security_text(ctx: BotContext, text: str) -> bool:
     raw = (text or "").strip()
     ip = _validate_ip(raw)
     if not ip:
-        await send_message(ctx.bot_token, ctx.chat_id, "Некорректный IP или CIDR.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_BAD_IP)
         return True
 
     if pending.field == "sec_allow_ip":
@@ -298,7 +301,7 @@ async def handle_security_text(ctx: BotContext, text: str) -> bool:
         settings = _get_security(ctx)
         allowed = list(settings.get("allowed_ips") or [])
         if ip in allowed:
-            await send_message(ctx.bot_token, ctx.chat_id, f"IP {ip} уже в whitelist.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_ALREADY_ALLOWED.format(ip=ip))
         else:
             allowed.append(ip)
             _apply_security_patch(
@@ -306,7 +309,7 @@ async def handle_security_text(ctx: BotContext, text: str) -> bool:
                 {"allowed_ips": allowed},
                 log_details=f"field=allowed_ips; add={ip}",
             )
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ IP {ip} добавлен в whitelist.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SEC_ALLOWED_ADDED.format(ip=ip))
         await handle_settings_security(ctx)
         return True
 
@@ -325,7 +328,7 @@ async def handle_security_text(ctx: BotContext, text: str) -> bool:
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
-            f"IP <code>{ip}</code> — выберите срок:",
+            i18n.SEC_TMP_CHOOSE_HOURS.format(ip=ip),
             reply_markup=markup,
         )
         return True
