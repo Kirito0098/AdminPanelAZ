@@ -94,6 +94,14 @@ async function flush() {
   }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 describe('ChatThread вложения', () => {
   it('не качает фото до появления во вьюпорте или клика', async () => {
     render(<ChatThread userId={1} />)
@@ -124,5 +132,72 @@ describe('ChatThread вложения', () => {
 
     view.unmount()
     expect(revokedUrls).toContain(createdUrls[0])
+  })
+
+  it('позволяет повторить загрузку фото после ошибки', async () => {
+    messagesApi.getMessageAttachment.mockReset()
+    messagesApi.getMessageAttachment.mockRejectedValueOnce(new Error('fail'))
+    messagesApi.getMessageAttachment.mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    FakeIntersectionObserver.instances[0].trigger()
+    await flush()
+
+    const retry = await screen.findByRole('button', { name: /Не удалось загрузить фото/ })
+    fireEvent.click(retry)
+    await flush()
+
+    expect(await screen.findByRole('button', { name: 'Открыть фото' })).toBeTruthy()
+  })
+})
+
+describe('ChatThread смена диалога', () => {
+  it('очищает ленту при смене userId, не показывая сообщения предыдущего абонента', async () => {
+    const second = deferred<UserMessageItem[]>()
+    messagesApi.getUserMessages.mockReset()
+    messagesApi.getUserMessages.mockResolvedValueOnce([message(1, false)])
+    messagesApi.getUserMessages.mockReturnValueOnce(second.promise)
+
+    const view = render(<ChatThread userId={1} />)
+    await flush()
+    expect(await screen.findByText('сообщение 1')).toBeTruthy()
+
+    view.rerender(<ChatThread userId={2} />)
+    await flush()
+
+    expect(screen.queryByText('сообщение 1')).toBeNull()
+    expect(screen.getByText('Загрузка…')).toBeTruthy()
+
+    await act(async () => {
+      second.resolve([message(5, false)])
+    })
+    expect(await screen.findByText('сообщение 5')).toBeTruthy()
+  })
+})
+
+describe('ChatThread поле ответа', () => {
+  it('многострочное: Shift+Enter не отправляет, Enter отправляет', async () => {
+    messagesApi.sendUserMessage.mockReset()
+    messagesApi.sendUserMessage.mockResolvedValue({
+      message: message(9, false),
+      delivered: true,
+      warning: null,
+    })
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    const field = screen.getByLabelText('Ответ абоненту')
+    expect(field.tagName).toBe('TEXTAREA')
+
+    fireEvent.change(field, { target: { value: 'первая\nвторая' } })
+    fireEvent.keyDown(field, { key: 'Enter', shiftKey: true })
+    expect(messagesApi.sendUserMessage).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await flush()
+    expect(messagesApi.sendUserMessage).toHaveBeenCalledWith(1, 'первая\nвторая')
   })
 })

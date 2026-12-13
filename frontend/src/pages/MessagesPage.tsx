@@ -10,11 +10,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
-import { formatDate } from '@/lib/datetime'
+import { formatRelative } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { MessageThread } from '@/types'
 
 const THREADS_PAGE_SIZE = 50
+const SKELETON_ROWS = ['one', 'two', 'three', 'four', 'five'] as const
 
 /** Раздел «Сообщения»: список диалогов и лента выбранного (на узких экранах — по очереди). */
 export default function MessagesPage() {
@@ -26,7 +27,8 @@ export default function MessagesPage() {
   const [query, setQuery] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  // Скелетон — только на первой загрузке: поиск и фильтр не должны дёргать список.
+  const [firstLoad, setFirstLoad] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   // Снимок открытого диалога: фильтр «Непрочитанные» убирает прочитанный тред из
@@ -49,7 +51,7 @@ export default function MessagesPage() {
   const load = useCallback(async (silent = false) => {
     const isCurrent = requests.begin()
     const limit = silent ? Math.max(THREADS_PAGE_SIZE, threadsRef.current.length) : THREADS_PAGE_SIZE
-    if (!silent) setLoading(true)
+    if (!silent) setError(null)
     try {
       const data = await getMessageThreads({
         q: query || undefined,
@@ -66,7 +68,7 @@ export default function MessagesPage() {
         setError(err instanceof ApiError ? err.message : 'Не удалось загрузить диалоги')
       }
     } finally {
-      if (isCurrent()) setLoading(false)
+      if (isCurrent()) setFirstLoad(false)
     }
   }, [query, unreadOnly, requests])
 
@@ -124,6 +126,14 @@ export default function MessagesPage() {
     if (selected) setThreadSnapshot(selected)
   }, [selected])
 
+  const filterActive = query !== '' || unreadOnly
+
+  const resetFilters = () => {
+    setSearch('')
+    setQuery('')
+    setUnreadOnly(false)
+  }
+
   const openThread = (userId: number | null) => {
     const next = new URLSearchParams(searchParams)
     if (userId === null) next.delete('user')
@@ -131,10 +141,14 @@ export default function MessagesPage() {
     setSearchParams(next, { replace: true })
   }
 
-  const afterChange = () => {
+  const handleSent = useCallback(() => {
     if (hasSelected) void markMessagesRead(selectedId)
     void load()
-  }
+  }, [hasSelected, load, selectedId])
+
+  const handleRead = useCallback(() => {
+    void load()
+  }, [load])
 
   return (
     <div className="flex h-[calc(100dvh-9rem)] min-h-[24rem] flex-col gap-3">
@@ -163,44 +177,66 @@ export default function MessagesPage() {
               type="button"
               size="sm"
               variant={unreadOnly ? 'default' : 'outline'}
+              aria-pressed={unreadOnly}
               onClick={() => setUnreadOnly((prev) => !prev)}
             >
               Непрочитанные
             </Button>
           </div>
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border p-1">
-            {loading && <p className="p-2 text-xs text-muted-foreground">Загрузка…</p>}
-            {!loading && threads.length === 0 && (
-              <p className="p-2 text-xs text-muted-foreground">Диалогов пока нет.</p>
+            {firstLoad && (
+              <div className="space-y-1 p-1" role="status" aria-label="Загрузка диалогов">
+                {SKELETON_ROWS.map((row) => (
+                  <div key={row} className="h-12 animate-pulse rounded-lg bg-muted" />
+                ))}
+              </div>
             )}
-            {threads.map((thread) => (
-              <button
-                key={thread.user_id}
-                type="button"
-                onClick={() => openThread(thread.user_id)}
-                className={cn(
-                  'flex w-full flex-col gap-0.5 rounded-lg px-2 py-2 text-left hover:bg-muted/60',
-                  thread.user_id === selectedId && 'bg-muted',
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium">{thread.username}</span>
-                  {thread.unread_count > 0 && (
-                    <Badge variant="destructive" className="text-[10px]">
-                      {thread.unread_count > 9 ? '9+' : thread.unread_count}
-                    </Badge>
+            {!firstLoad && !error && threads.length === 0 && (
+              filterActive ? (
+                <EmptyState
+                  icon={MessageSquare}
+                  title="Ничего не найдено"
+                  description="Измените запрос поиска или сбросьте фильтр."
+                  className="py-8"
+                  action={
+                    <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                      Сбросить фильтр
+                    </Button>
+                  }
+                />
+              ) : (
+                <p className="p-2 text-xs text-muted-foreground">Диалогов пока нет.</p>
+              )
+            )}
+            {!firstLoad &&
+              threads.map((thread) => (
+                <button
+                  key={thread.user_id}
+                  type="button"
+                  onClick={() => openThread(thread.user_id)}
+                  className={cn(
+                    'flex w-full flex-col gap-0.5 rounded-lg px-2 py-2 text-left hover:bg-muted/60',
+                    thread.user_id === selectedId && 'bg-muted',
                   )}
-                  <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
-                    {formatDate(thread.last_at)}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium">{thread.username}</span>
+                    {thread.unread_count > 0 && (
+                      <Badge variant="destructive" className="text-[10px]">
+                        {thread.unread_count > 9 ? '9+' : thread.unread_count}
+                      </Badge>
+                    )}
+                    <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                      {formatRelative(thread.last_at)}
+                    </span>
                   </span>
-                </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {thread.last_direction === 'out' ? 'Вы: ' : ''}
-                  {thread.last_text}
-                </span>
-              </button>
-            ))}
-            {hasMore && (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {thread.last_direction === 'out' ? 'Админ: ' : ''}
+                    {thread.last_text}
+                  </span>
+                </button>
+              ))}
+            {!firstLoad && hasMore && (
               <Button
                 type="button"
                 variant="ghost"
@@ -213,7 +249,14 @@ export default function MessagesPage() {
               </Button>
             )}
           </div>
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && (
+            <div className="flex items-center gap-2">
+              <p className="flex-1 text-xs text-destructive">{error}</p>
+              <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+                Повторить
+              </Button>
+            </div>
+          )}
         </aside>
 
         <section
@@ -236,9 +279,46 @@ export default function MessagesPage() {
                   <ChevronLeft size={16} />
                 </Button>
                 <MessageSquare size={16} aria-hidden />
-                <span className="text-sm font-medium">{selected?.username ?? `Абонент #${selectedId}`}</span>
+                <span className="truncate text-sm font-medium">
+                  {selected?.username ?? (firstLoad ? 'Загрузка…' : `Абонент #${selectedId}`)}
+                </span>
               </div>
-              <ChatThread userId={selectedId} onSent={afterChange} onRead={() => void load()} />
+              {firstLoad && !selected ? (
+                <p className="text-xs text-muted-foreground">Загрузка…</p>
+              ) : selected ? (
+                <ChatThread
+                  key={selected.user_id}
+                  userId={selectedId}
+                  onSent={handleSent}
+                  onRead={handleRead}
+                />
+              ) : error ? (
+                <div className="flex flex-1 items-center justify-center rounded-lg border">
+                  <EmptyState
+                    icon={MessageSquare}
+                    title="Не удалось открыть диалог"
+                    description={error}
+                    action={
+                      <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+                        Повторить
+                      </Button>
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-1 items-center justify-center rounded-lg border">
+                  <EmptyState
+                    icon={MessageSquare}
+                    title="Диалог не найден"
+                    description="Абонент удалён или ссылка на диалог устарела."
+                    action={
+                      <Button type="button" size="sm" variant="outline" onClick={() => openThread(null)}>
+                        К списку диалогов
+                      </Button>
+                    }
+                  />
+                </div>
+              )}
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center rounded-lg border">
