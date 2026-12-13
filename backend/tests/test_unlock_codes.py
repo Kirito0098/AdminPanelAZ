@@ -1109,6 +1109,50 @@ def test_unlock_codes_admin_routes():
     engine.dispose()
 
 
+def test_unlock_codes_limit_is_optional_and_keeps_default_full_list():
+    engine, Session = _make_db()
+    db = Session()
+    _make_node(db)
+    admin = _make_user(db)
+    for index in range(3):
+        create_unlock_code(
+            db,
+            grant_days=10,
+            protocols=["openvpn"],
+            mode="single",
+            max_redemptions=1,
+            code_expires_at=None,
+            creator=admin,
+            code=f"LIMIT-{index:04d}",
+        )
+
+    assert len(list_unlock_codes(db)) == 3
+    assert len(list_unlock_codes(db, limit=2)) == 2
+
+    app = FastAPI()
+    app.include_router(unlock_codes_router.router, prefix="/api")
+
+    def _override_db():
+        request_db = Session()
+        try:
+            yield request_db
+        finally:
+            request_db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[unlock_codes_router.get_feature_service] = lambda: SimpleNamespace(
+        is_enabled=lambda key: True
+    )
+
+    with TestClient(app) as client:
+        assert len(client.get("/api/unlock-codes").json()) == 3
+        assert len(client.get("/api/unlock-codes", params={"limit": 2}).json()) == 2
+
+    db.close()
+    engine.dispose()
+
+
 def test_unlock_codes_admin_routes_rejects_short_custom_code():
     engine, Session = _make_db()
     db = Session()

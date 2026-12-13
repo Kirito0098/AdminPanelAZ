@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -60,11 +60,14 @@ def _default_max_redemptions(mode: str, max_redemptions: int | None) -> int:
 def get_unlock_codes(
     include_revoked: bool = False,
     comment: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=500),
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
     _require_unlock_codes_enabled()
-    return list_unlock_codes(db, include_revoked=include_revoked, comment_query=comment)
+    return list_unlock_codes(
+        db, include_revoked=include_revoked, comment_query=comment, limit=limit
+    )
 
 
 @router.post("")
@@ -106,7 +109,7 @@ def post_unlock_code(
                 f"Срок: {row.grant_days} дн. Активируйте в боте или Mini App."
             )
             try:
-                sent = bool(send_tg_message(bot_token, target.telegram_id, text))
+                sent = bool(send_tg_message(bot_token, target.telegram_id, text, run_async=False))
             except Exception:  # noqa: BLE001 — доставка не должна ломать создание кода
                 logger.exception("unlock code telegram send failed code_id=%s", row.id)
                 sent = False

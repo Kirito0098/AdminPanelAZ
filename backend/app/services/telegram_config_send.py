@@ -92,7 +92,7 @@ def send_config_files_to_chat(
         if not (content or "").strip():
             # Telegram отвечает «file must be non-empty» — понятнее сказать причину самим.
             logger.warning("empty profile file node=%s path=%s", config.node_id, selected_path)
-            return sent, EMPTY_PROFILE_FILE_ERROR if sent == 0 else None
+            return sent, EMPTY_PROFILE_FILE_ERROR
 
         download_name = _download_name(config, file_item, selected_path)
         caption = file_caption(client_name=config.client_name, file_item=file_item)
@@ -108,13 +108,16 @@ def send_config_files_to_chat(
                 caption=caption,
                 filename=download_name,
                 run_async=run_async,
+                delete_after_send=run_async,
             )
         finally:
-            os.unlink(tmp)
+            # В фоне файл удалит воркер после попытки отправки (delete_after_send).
+            if not run_async:
+                os.unlink(tmp)
 
         if not ok:
             detail = send_error or "Не удалось отправить файл в Telegram"
-            return sent, detail if sent == 0 else None
+            return sent, detail
         sent += 1
         last_file_item = file_item
 
@@ -129,7 +132,9 @@ def send_config_files_to_chat(
             app_url=resolve_app_url(db, protocol, install_platform),
         )
         if instruction:
-            if not send_tg_message(bot_token, str(chat_id), instruction, run_async=run_async):
+            if run_async:
+                send_tg_message(bot_token, str(chat_id), instruction, run_async=True)
+            elif not send_tg_message(bot_token, str(chat_id), instruction, run_async=False):
                 return sent, "Конфиг отправлен, но инструкция не доставлена"
 
     return sent, None
@@ -150,7 +155,7 @@ def send_config_for_user(
 ) -> tuple[int, str | None]:
     """Resolve destination chat and send config files (personal telegram_id only)."""
     if chat_id_override is not None:
-        chat_ids = [str(chat_id_override).strip()]
+        chat_id = str(chat_id_override).strip()
     elif destination == "owner":
         if user.role.value != "admin":
             return 0, "Недостаточно прав"
@@ -160,29 +165,21 @@ def send_config_for_user(
         chat_id = (owner.telegram_id or "").strip()
         if not chat_id:
             return 0, "У пользователя не привязан Telegram"
-        chat_ids = [chat_id]
     else:
         chat_id = (user.telegram_id or "").strip()
         if not chat_id:
             return 0, "Привяжите Telegram"
-        chat_ids = [chat_id]
 
     visible_policy = resolve_effective_visible_vpn_profiles(db, user)
-    total_sent = 0
-    last_error: str | None = None
-    for chat_id in chat_ids:
-        sent, err = send_config_files_to_chat(
-            db,
-            config,
-            bot_token=bot_token,
-            chat_id=chat_id,
-            path=path,
-            send_all=send_all,
-            run_async=run_async,
-            install_platform=install_platform,
-            visible_policy=visible_policy,
-        )
-        total_sent += sent
-        if err:
-            last_error = err
-    return total_sent, last_error
+    sent, error = send_config_files_to_chat(
+        db,
+        config,
+        bot_token=bot_token,
+        chat_id=chat_id,
+        path=path,
+        send_all=send_all,
+        run_async=run_async,
+        install_platform=install_platform,
+        visible_policy=visible_policy,
+    )
+    return sent, error

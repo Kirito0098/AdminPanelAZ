@@ -35,7 +35,7 @@ from app.services.node_compare_metrics import get_traffic_totals_by_node
 from app.services.notify_time import _timezone_suffix, format_notify_when, resolve_notify_timezone
 from app.services.protocols import protocol_badge
 from app.services.resource_metrics import get_latest_samples_by_node, get_resource_stats_by_node
-from app.services.telegram import send_tg_message, send_tg_photo
+from app.services.telegram import send_tg_message, send_tg_message_result, send_tg_photo
 from app.services.traffic_limit import human_bytes
 
 logger = logging.getLogger(__name__)
@@ -1108,7 +1108,7 @@ def send_noc_report(db: Session, *, period: str, recipients: list[User] | None =
     sent = 0
     for user in target_users:
         try:
-            if send_tg_message(bot_token, user.telegram_id, text):
+            if send_tg_message_result(bot_token, user.telegram_id, text)[0]:
                 sent += 1
         except Exception as exc:
             logger.warning("NOC report TG send failed for user %s: %s", user.id, exc)

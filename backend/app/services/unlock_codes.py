@@ -293,7 +293,11 @@ def revoke_user_bound_unlock_codes(db: Session, user_id: int, *, commit: bool = 
 
 
 def list_unlock_codes(
-    db: Session, *, include_revoked: bool = False, comment_query: str | None = None
+    db: Session,
+    *,
+    include_revoked: bool = False,
+    comment_query: str | None = None,
+    limit: int | None = None,
 ) -> list[dict]:
     query = db.query(UnlockCode).options(
         joinedload(UnlockCode.redemptions).joinedload(UnlockCodeRedemption.node)
@@ -307,7 +311,10 @@ def list_unlock_codes(
             # against lower(column) so Latin is case-insensitive; Cyrillic comments
             # are typically stored lowercase and match the casefolded needle.
             query = query.filter(func.lower(UnlockCode.comment).like(f"%{needle}%"))
-    rows = query.order_by(UnlockCode.created_at.desc(), UnlockCode.id.desc()).all()
+    query = query.order_by(UnlockCode.created_at.desc(), UnlockCode.id.desc())
+    if limit is not None:
+        query = query.limit(limit)
+    rows = query.all()
     target_ids = {row.target_user_id for row in rows if row.target_user_id is not None}
     target_names: dict[int, str] = {}
     if target_ids:

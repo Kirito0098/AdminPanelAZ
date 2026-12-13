@@ -10,6 +10,42 @@ from app.services.telegram_config_send import send_config_for_user
 MOD = "app.services.telegram_config_send"
 
 
+def test_partial_delivery_reports_the_error(monkeypatch):
+    """Два файла, второй не доставлен → кортеж (1, "fail"), а не (1, None)."""
+    from app.services import telegram_config_send as sender
+
+    config = VpnConfig(
+        id=3, node_id=1, client_name="ivan", vpn_type=VpnType.openvpn, owner_id=1
+    )
+    db = MagicMock()
+    db.get.return_value = MagicMock(node_id=1)
+    adapter = MagicMock()
+    adapter.get_profile_files.return_value = [
+        {"path": "/profiles/ivan.ovpn", "protocol": "openvpn"},
+        {"path": "/profiles/ivan-tcp.ovpn", "protocol": "openvpn"},
+    ]
+    monkeypatch.setattr(sender, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(sender, "load_node_remote_hosts", lambda *_a, **_k: [])
+    monkeypatch.setattr(sender, "filter_profile_files", lambda files, _policy: files)
+    monkeypatch.setattr(
+        sender, "read_profile_files_for_delivery", lambda *_a, **_k: ["udp", "tcp"]
+    )
+    results = iter([(True, None), (False, "fail")])
+    monkeypatch.setattr(sender, "send_tg_document_result", lambda *_a, **_k: next(results))
+
+    sent, error = sender.send_config_files_to_chat(
+        db,
+        config,
+        bot_token="bot",
+        chat_id="42",
+        visible_policy={},
+        send_all=True,
+        run_async=False,
+    )
+
+    assert (sent, error) == (1, "fail")
+
+
 def test_admin_without_telegram_id_does_not_use_backup_chat():
     admin = User(id=1, username="admin", password_hash="x", role=UserRole.admin, telegram_id=None)
     config = VpnConfig(id=3, node_id=1, client_name="ivan", vpn_type=VpnType.wireguard, owner_id=1)

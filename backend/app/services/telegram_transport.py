@@ -180,9 +180,11 @@ def bot_api_post_sync(
     data: Any = None,
     files: Any = None,
     timeout: httpx.Timeout | float | None = None,
+    node_ids: list[int] | None = None,
 ) -> dict:
     request = _encode(token, method, json=json, data=data, files=files, timeout=timeout)
-    node_ids = relay_node_ids()
+    if node_ids is None:
+        node_ids = relay_node_ids()
     if node_ids:
         return _call_relay_chain(node_ids, _bot_api_call(token, method, request))["body"]
     return telegram_api._get_bot_api_sync_client().send(request).json()

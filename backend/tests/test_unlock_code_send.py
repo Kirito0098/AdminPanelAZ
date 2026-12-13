@@ -84,6 +84,32 @@ def test_create_sends_to_bound_telegram(db, admin, monkeypatch):
     assert body["code"] in calls[0][2]
 
 
+def test_create_reports_failed_delivery_when_telegram_rejects(db, admin, monkeypatch):
+    target = _make(db, "ivan", telegram_id="555")
+    monkeypatch.setattr("app.routers.unlock_codes.get_feature_service", lambda: _FeatureService())
+    monkeypatch.setattr("app.routers.unlock_codes._get_setting", lambda db, key: "token")
+    monkeypatch.setattr("app.services.telegram._outbound_enabled", lambda: True)
+    monkeypatch.setattr(
+        "app.services.telegram_transport.bot_api_post_sync",
+        lambda *_a, **_k: {
+            "ok": False,
+            "error_code": 403,
+            "description": "Forbidden: bot was blocked by the user",
+        },
+    )
+    r = _client(db, admin).post(
+        "/api/unlock-codes",
+        json={
+            "grant_days": 30,
+            "protocols": ["openvpn"],
+            "mode": "single",
+            "send_to_user_id": target.id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["sent_to_telegram"] is False
+
+
 def test_create_without_telegram_does_not_send(db, admin, monkeypatch):
     target = _make(db, "bob", telegram_id=None)
     calls = []
