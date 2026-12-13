@@ -1,4 +1,4 @@
-import { Bell, Bot, Route, Send, Smartphone } from 'lucide-react'
+import { Bell, Bot, Route, Send, Smartphone, WifiOff } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Navigate } from 'react-router-dom'
 import TelegramAlerts from '@/components/telegram/TelegramAlerts'
@@ -8,6 +8,10 @@ import TelegramOverviewCards from '@/components/telegram/TelegramOverviewCards'
 import TelegramSettingsPanel from '@/components/telegram/TelegramSettingsPanel'
 import { TELEGRAM_TAB_META } from '@/components/telegram/telegramLabels'
 import { useTelegramSettings, type TelegramSection } from '@/components/telegram/useTelegramSettings'
+import SettingsAlert from '@/components/settings/SettingsAlert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import EmptyState from '@/components/ui/EmptyState'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAuth } from '@/context/AuthContext'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -32,11 +36,50 @@ export default function TelegramPage() {
 
   const activeTabMeta = TELEGRAM_TAB_META[tab]
 
+  // Ошибка загрузки не должна выглядеть как «Не настроен»: показываем причину и повтор.
+  if (tg.loadError && !tg.settings) {
+    return (
+      <div className="space-y-5">
+        <TelegramHero tg={tg} />
+        <Card>
+          <CardContent>
+            <EmptyState
+              icon={WifiOff}
+              title="Настройки Telegram недоступны"
+              description={tg.loadError}
+              action={
+                <Button onClick={() => void tg.load()} disabled={tg.loading}>
+                  Повторить
+                </Button>
+              }
+              className="py-10"
+            />
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-5">
       <TelegramHero tg={tg} />
 
-      <TelegramDisableSection />
+      {tg.loadError && tg.settings && (
+        <SettingsAlert variant="warning" title="Не удалось обновить настройки">
+          <p>
+            {tg.loadError} Показана последняя загруженная версия.{' '}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void tg.load()}
+              disabled={tg.loading}
+            >
+              Повторить
+            </Button>
+          </p>
+        </SettingsAlert>
+      )}
 
       <TelegramOverviewCards tg={tg} loading={tg.loading} onNavigate={navigateTab} />
 
@@ -67,6 +110,8 @@ export default function TelegramPage() {
           </TabsContent>
         ))}
       </Tabs>
+
+      <TelegramDisableSection />
     </div>
   )
 }

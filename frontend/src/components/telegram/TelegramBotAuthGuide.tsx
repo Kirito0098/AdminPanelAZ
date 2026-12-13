@@ -51,7 +51,7 @@ export default function TelegramBotAuthGuide({
           должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
         </GuideStep>
         <GuideStep step={3} title="Выберите способ входа">
-          <strong>Legacy</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
+          <strong>Классический виджет</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
           <strong>OpenID Connect</strong> — рекомендуемый способ (oauth.telegram.org, PKCE + JWT). Активен только
           один метод.
         </GuideStep>
@@ -63,8 +63,9 @@ export default function TelegramBotAuthGuide({
             </>
           ) : (
             <>
-              Bot Settings → Web Login → Switch to OpenID Connect. Добавьте Redirect URI и Trusted Origin из формы
-              ниже, скопируйте Client ID / Secret в панель.
+              Bot Settings → Web Login → Switch to OpenID Connect. Добавьте <strong>адрес возврата (Redirect URI)</strong> и{' '}
+              <strong>доверенный источник (Trusted Origin)</strong> из формы ниже, скопируйте <strong>ID клиента</strong> и{' '}
+              <strong>секрет клиента</strong> в панель.
             </>
           )}
         </GuideStep>
@@ -86,7 +87,7 @@ export default function TelegramBotAuthGuide({
           <thead>
             <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
               <th className="px-3 py-2 font-medium">Параметр</th>
-              <th className="px-3 py-2 font-medium">Legacy</th>
+              <th className="px-3 py-2 font-medium">Классический виджет</th>
               <th className="px-3 py-2 font-medium">OpenID Connect</th>
             </tr>
           </thead>
@@ -113,7 +114,7 @@ export default function TelegramBotAuthGuide({
             <tr className="border-b">
               <td className="px-3 py-2 align-top font-medium text-foreground">Доп. поля в панели</td>
               <td className="px-3 py-2 align-top">Срок действия входа (сек)</td>
-              <td className="px-3 py-2 align-top">Client ID, Client Secret</td>
+              <td className="px-3 py-2 align-top">ID клиента, секрет клиента</td>
             </tr>
             <tr>
               <td className="px-3 py-2 align-top font-medium text-foreground">Когда выбирать</td>
@@ -131,7 +132,7 @@ export default function TelegramBotAuthGuide({
             <p className="font-medium">Токен используется везде</p>
             <p className="mt-1 text-xs text-muted-foreground">
               Один бот — для входа, webhook-команд, Mini App, уведомлений и отправки бэкапов. Username нужен для
-              виджета legacy и ссылок <code>t.me/…</code>.
+              классического виджета и ссылок <code>t.me/…</code>.
             </p>
           </div>
         </div>
@@ -147,7 +148,7 @@ export default function TelegramBotAuthGuide({
                 {botUsername ? `@${botUsername.replace(/^@/, '')}` : 'Нет username'}
               </Badge>
               <Badge variant={authReady ? 'success' : 'warning'} className="text-[10px]">
-                {authMethod === 'oidc' ? 'OIDC' : 'Legacy'} {authReady ? '✓' : '…'}
+                {authMethod === 'oidc' ? 'OIDC' : 'Классический виджет'} {authReady ? '✓' : '…'}
               </Badge>
             </div>
           </div>
@@ -159,19 +160,19 @@ export default function TelegramBotAuthGuide({
           <p className="text-xs font-medium">Значения для BotFather → Web Login</p>
           {oidcCallbackUrl && (
             <p className="font-mono text-[11px] text-muted-foreground break-all">
-              Redirect: <span className="text-foreground">{oidcCallbackUrl}</span>
+              Адрес возврата: <span className="text-foreground">{oidcCallbackUrl}</span>
             </p>
           )}
           {oidcTrustedOrigin && (
             <p className="font-mono text-[11px] text-muted-foreground break-all">
-              Origin: <span className="text-foreground">{oidcTrustedOrigin}</span>
+              Источник: <span className="text-foreground">{oidcTrustedOrigin}</span>
             </p>
           )}
         </div>
       )}
 
       {authMethod === 'legacy' && (
-        <SettingsAlert variant="info" title="Legacy: домен панели">
+        <SettingsAlert variant="info" title="Классический виджет: домен панели">
           В BotFather укажите <code>{panelDomain}</code> — только домен, без пути и без <code>https://</code>.
         </SettingsAlert>
       )}
@@ -222,7 +223,7 @@ export default function TelegramBotAuthGuide({
             <span className="text-muted-foreground/60">•</span>
             <span>
               На странице входа нет кнопки — проверьте модуль Telegram, сохранённый токен и завершённость настройки{' '}
-              {authMethod === 'oidc' ? 'OIDC (Client ID + Secret)' : 'legacy (домен + username)'}.
+              {authMethod === 'oidc' ? 'OIDC (ID и секрет клиента)' : 'классического виджета (домен + username)'}.
             </span>
           </li>
           <li className="flex gap-2">
@@ -235,14 +236,14 @@ export default function TelegramBotAuthGuide({
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              OIDC: Redirect URI и Trusted Origin в BotFather должны совпадать с полями формы{' '}
+              OIDC: адрес возврата и доверенный источник в BotFather должны совпадать с полями формы{' '}
               <strong className="text-foreground">символ в символ</strong>.
             </span>
           </li>
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              Legacy: виджет не грузится — проверьте <code>/setdomain</code> и что username бота совпадает с BotFather.
+              Классический виджет не грузится — проверьте <code>/setdomain</code> и что username бота совпадает с BotFather.
             </span>
           </li>
           {!loginConfigured && (
@@ -260,7 +261,7 @@ export default function TelegramBotAuthGuide({
       <div className="flex gap-2 rounded-lg border bg-background/50 p-3 text-sm">
         <Shield size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
         <p className="text-xs text-muted-foreground">
-          Токен бота и Client Secret — секреты. Не публикуйте их и не коммитьте в git. При утечке перевыпустите в
+          Токен бота и секрет клиента — секреты. Не публикуйте их и не коммитьте в git. При утечке перевыпустите в
           BotFather.
         </p>
       </div>

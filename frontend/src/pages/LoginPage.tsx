@@ -87,7 +87,7 @@ export default function LoginPage() {
       setCaptchaText('')
       setCaptchaRequired(true)
     } catch {
-      notifyError('Не удалось получить капчу — проверьте связь с панелью и нажмите «↻»')
+      notifyError('Не удалось получить капчу — проверьте связь с панелью и нажмите «Обновить капчу»')
     }
   }
 
@@ -190,7 +190,7 @@ export default function LoginPage() {
         return
       }
       if (captchaRequired && !captchaId) {
-        notifyError('Капча не загружена — нажмите «↻», чтобы получить новую')
+        notifyError('Капча не загружена — нажмите «Обновить капчу», чтобы получить новую')
         return
       }
       let res: Awaited<ReturnType<typeof login>>
@@ -251,7 +251,7 @@ export default function LoginPage() {
           <div className="mx-auto mb-2 flex h-14 w-14 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Shield size={28} />
           </div>
-          <CardTitle className="text-2xl">Admin Panel</CardTitle>
+          <CardTitle className="text-2xl">Панель администратора</CardTitle>
           <CardDescription>Вход в панель</CardDescription>
         </CardHeader>
         <CardContent className="min-w-0">
@@ -316,11 +316,13 @@ export default function LoginPage() {
             )}
             {captchaRequired && !needs2FA && (
               <div className="space-y-2">
-                <Label className="text-sm">Капча</Label>
+                <Label htmlFor="captcha" className="text-sm">
+                  Капча
+                </Label>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <img
                     src={captchaImageUrl || undefined}
-                    alt="captcha"
+                    alt="Капча"
                     className="h-12 max-w-full rounded border object-contain"
                   />
                   <Button
@@ -329,11 +331,14 @@ export default function LoginPage() {
                     size="sm"
                     className="w-full shrink-0 sm:w-auto"
                     onClick={() => void refreshCaptcha()}
+                    title="Обновить капчу"
+                    aria-label="Обновить капчу"
                   >
                     ↻
                   </Button>
                 </div>
                 <Input
+                  id="captcha"
                   value={captchaText}
                   onChange={(e) => setCaptchaText(e.target.value.toUpperCase())}
                   placeholder="Код с картинки"

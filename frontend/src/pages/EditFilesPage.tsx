@@ -722,6 +722,22 @@ export default function EditFilesPage() {
             />
           </CardContent>
         </Card>
+      ) : files.length === 0 ? (
+        <Card>
+          <CardContent>
+            <EmptyState
+              icon={FileCode}
+              title="Списки не найдены"
+              description={`На узле «${activeNode?.name ?? 'не выбран'}» не найдено ни одного списка. Обновите данные — если списки не появятся, проверьте связь с сервером.`}
+              action={
+                <Button onClick={loadFileList} disabled={loading}>
+                  Обновить
+                </Button>
+              }
+              className="py-10"
+            />
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start">
           <aside className="hidden overflow-hidden rounded-lg border bg-card lg:block">
@@ -930,7 +946,7 @@ export default function EditFilesPage() {
               )}
 
               {isAdmin && !fileLoading && !fileError ? (
-                <div className="sticky bottom-0 z-10 -mx-3 flex flex-col gap-2 border-t bg-card/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-card/80 sm:-mx-4 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+                <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="max-w-xl text-[11px] leading-snug text-muted-foreground">
                     {activeIsKresd ? (
                       <>
@@ -945,11 +961,11 @@ export default function EditFilesPage() {
                       </>
                     )}
                   </p>
-                  <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                  <div className="flex flex-wrap gap-2 sm:flex-row">
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="w-full sm:w-auto"
+                      className="flex-1 sm:flex-none"
                       onClick={handleRevert}
                       disabled={!hasUnsavedChanges || saving || nodeReadonly}
                       aria-label="Отменить правки"
@@ -961,7 +977,7 @@ export default function EditFilesPage() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="w-full sm:w-auto"
+                        className="flex-1 sm:flex-none"
                         onClick={handleSaveOnly}
                         disabled={!hasUnsavedChanges || saving || nodeReadonly || !editorInSync}
                         title="Записать на сервер без обновления VPN"

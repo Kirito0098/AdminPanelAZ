@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ChevronDown, Copy, LogIn, Send, Smartphone, Bot, Bell, BarChart3, ImageIcon, Users, BellRing, Settings2, Cpu, Network, Database, Route } from 'lucide-react'
+import { useState, type KeyboardEvent } from 'react'
+import { Check, ChevronDown, Copy, LogIn, Send, Smartphone, Bot, Bell, BarChart3, ImageIcon, Users, BellRing, Settings2, Cpu, Network, Database, Route } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import TelegramBotAuthGuide from '@/components/telegram/TelegramBotAuthGuide'
@@ -24,7 +24,7 @@ import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { applyGroupToggle, enabledCount, isIndeterminate } from './notifyGroups'
 import type { AdminNotifyEventItem } from '@/types'
-import type { TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
+import type { TelegramAuthMethod, TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
 
 interface TelegramSettingsPanelProps {
   tg: TelegramSettingsHook
@@ -72,27 +72,49 @@ function CopyReadonlyField({
 }
 
 function AuthMethodOption({
+  method,
   active,
   title,
   description,
   onClick,
+  onKeyDown,
+  tabIndex,
 }: {
+  method: TelegramAuthMethod
   active: boolean
   title: string
   description: string
   onClick: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+  tabIndex: number
 }) {
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={active}
+      tabIndex={tabIndex}
+      data-auth-method={method}
       onClick={onClick}
+      onKeyDown={onKeyDown}
       className={cn(
         'rounded-lg border p-4 text-left transition-colors',
         active ? 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'bg-muted/20 hover:bg-muted/40',
       )}
     >
-      <p className="font-medium">{title}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+      <span className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
+            active ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/50',
+          )}
+        >
+          {active && <Check size={12} />}
+        </span>
+        <span className="font-medium">{title}</span>
+      </span>
+      <span className="mt-1 block text-xs text-muted-foreground">{description}</span>
     </button>
   )
 }
@@ -290,6 +312,20 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
 
   const panelDomain = typeof window !== 'undefined' ? window.location.hostname : 'ваш-домен.example'
 
+  // Стрелки внутри группы «Способ входа» переключают выбор (role=radiogroup).
+  const handleAuthMethodKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft') {
+      return
+    }
+    event.preventDefault()
+    const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 'oidc' : 'legacy'
+    if (next === tg.authMethod) return
+    tg.setAuthMethod(next)
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(`[data-auth-method="${next}"]`)
+      ?.focus()
+  }
+
   const copyDomain = async () => {
     await copyText(panelDomain)
   }
@@ -313,10 +349,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 {tg.settings?.bot_token_set && <Badge variant="success">Токен сохранён</Badge>}
                 {tg.botUsername && <Badge variant="outline">@{tg.botUsername.replace(/^@/, '')}</Badge>}
                 {tg.authMethod === 'oidc' && tg.oidcLoginReady && <Badge variant="success">OIDC готов</Badge>}
-                {tg.authMethod === 'legacy' && tg.legacyLoginReady && <Badge variant="success">Legacy готов</Badge>}
+                {tg.authMethod === 'legacy' && tg.legacyLoginReady && (
+                  <Badge variant="success">Классический виджет готов</Badge>
+                )}
                 {tg.authMethod === 'oidc' && !tg.oidcLoginReady && <Badge variant="warning">OIDC не завершён</Badge>}
                 {tg.authMethod === 'legacy' && !tg.legacyLoginReady && (
-                  <Badge variant="warning">Legacy не завершён</Badge>
+                  <Badge variant="warning">Классический виджет не завершён</Badge>
                 )}
               </div>
             </div>
@@ -389,16 +427,26 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   </p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Способ входа</Label>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Label id="authMethodLabel">Способ входа</Label>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="authMethodLabel"
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                  >
                     <AuthMethodOption
+                      method="legacy"
                       active={tg.authMethod === 'legacy'}
+                      tabIndex={tg.authMethod === 'legacy' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
                       title="Классический виджет"
                       description="telegram.org + /setdomain в BotFather. Подходит для старых настроек бота."
                       onClick={() => tg.setAuthMethod('legacy')}
                     />
                     <AuthMethodOption
+                      method="oidc"
                       active={tg.authMethod === 'oidc'}
+                      tabIndex={tg.authMethod === 'oidc' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
                       title="OpenID Connect"
                       description="oauth.telegram.org — рекомендуемый способ с 2025 года (PKCE + JWT)."
                       onClick={() => tg.setAuthMethod('oidc')}
@@ -453,13 +501,13 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     </SettingsAlert>
                     <CopyReadonlyField
                       id="oidcRedirectUri"
-                      label="Redirect URIs"
+                      label="Адрес возврата (Redirect URI)"
                       value={tg.settings?.oidc_callback_url || ''}
                       hint="Куда Telegram вернёт пользователя после входа. Должно совпадать символ в символ."
                     />
                     <CopyReadonlyField
                       id="oidcTrustedOrigin"
-                      label="Trusted Origins"
+                      label="Доверенные источники (Trusted Origins)"
                       value={tg.settings?.oidc_trusted_origin || ''}
                       hint="Только схема и домен (https://ваш-домен), без /login и /api."
                     />
@@ -471,7 +519,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                         <Label htmlFor="oidcClientId" className="shrink-0 sm:w-36 sm:pt-2">
-                          Client ID
+                          ID клиента
                         </Label>
                         <div className="min-w-0 flex-1 space-y-2">
                         <Input
@@ -486,7 +534,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                       </div>
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                         <Label htmlFor="oidcClientSecret" className="shrink-0 sm:w-36 sm:pt-2">
-                          Client Secret
+                          Секрет клиента
                         </Label>
                         <div className="min-w-0 flex-1">
                         <Input
@@ -515,7 +563,14 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 </Button>
                 {tg.loginConfigured && (
                   <Button type="button" variant="secondary" asChild>
-                    <Link to="/login">Проверить вход</Link>
+                    <Link
+                      to="/login"
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Откроется в новой вкладке — там можно проверить вход"
+                    >
+                      Открыть страницу входа
+                    </Link>
                   </Button>
                 )}
                 <Button

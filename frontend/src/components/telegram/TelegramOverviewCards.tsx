@@ -1,4 +1,4 @@
-import { Bell, Bot, Send, Smartphone, UserRound } from 'lucide-react'
+import { Bell, Bot, ChevronRight, Send, Smartphone, UserRound } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent } from '@/components/ui/card'
@@ -28,11 +28,12 @@ function OverviewCardBody({ card, loading }: { card: OverviewCard; loading: bool
   const Icon = card.icon
   return (
     <Card className={cn('h-full border-l-4 transition-colors group-hover:bg-muted/40', card.accent)}>
-      <CardContent className="p-4">
+      <CardContent className="flex h-full flex-col p-4">
         <div className="flex items-start justify-between gap-2">
-          <span className="text-sm font-semibold leading-tight">{card.title}</span>
-          <div className="rounded-md bg-muted p-1.5 text-muted-foreground group-hover:text-primary">
+          <span className="min-h-[2.5rem] text-sm font-semibold leading-tight">{card.title}</span>
+          <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-1.5 text-muted-foreground group-hover:text-primary">
             <Icon size={14} />
+            <ChevronRight size={12} aria-hidden />
           </div>
         </div>
         {loading ? (
@@ -56,8 +57,8 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
         ? 'OIDC'
         : 'OIDC · настройка'
       : tg.legacyLoginReady
-        ? 'Legacy'
-        : 'Legacy · настройка'
+        ? 'Классический виджет'
+        : 'Классический виджет · настройка'
 
   const tabCards: OverviewTabCard[] = [
     {
@@ -142,7 +143,7 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
     'group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       {tabCards.map((card) => (
         <button
           key={card.tab}

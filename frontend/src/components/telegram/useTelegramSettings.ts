@@ -50,6 +50,7 @@ export function useTelegramSettings() {
   const [savingAccessRequests, setSavingAccessRequests] = useState(false)
   const [savingNotify, setSavingNotify] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [testing, setTesting] = useState(false)
   const [testingNotify, setTestingNotify] = useState(false)
   const [testingNotifyEvent, setTestingNotifyEvent] = useState<string | null>(null)
@@ -68,6 +69,7 @@ export function useTelegramSettings() {
 
   const load = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       const [tg, notify, users] = await Promise.all([
         getTelegramSettings(),
@@ -93,7 +95,9 @@ export function useTelegramSettings() {
       setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
       setNodeOfflineGraceMinutes(String(Math.max(1, Math.round((notify.node_offline_grace_seconds ?? 180) / 60))))
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
+      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки'
+      setLoadError(message)
+      notifyError(message)
     } finally {
       setLoading(false)
     }
@@ -421,6 +425,7 @@ export function useTelegramSettings() {
     pendingRequestCap,
     setPendingRequestCap,
     savingAccessRequests,
+    loadError,
     handleSaveAcceptRequests,
     handleSavePendingRequestCap,
     load,

@@ -351,7 +351,7 @@ export default function TransferFilesDialog({
                       {activeFile?.title ?? 'Не выбран'}
                     </div>
                     {activeFile && (
-                      <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground/80">
+                      <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
                         {activeFile.filename}
                       </div>
                     )}
