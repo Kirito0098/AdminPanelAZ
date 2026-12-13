@@ -49,7 +49,7 @@ frontend/
 - NEVER build into the served directory: `vite build --outDir dist.next` then `scripts/swap-build.mjs` (atomic, with rollback).
 - NEVER hardcode a CSP nonce; `%CSP_NONCE%` is a build-time placeholder the backend substitutes.
 - Entry bundle must stay neutral for anonymous visitors: no recharts, no VPN stop words (antizapret/openvpn/vpn/wireguard/amnezia/awg/warp/xray/proxy/tunnel); `check:bundle` fails the build, and `build`/`build:tg-mini` run the gate on the `*.next` directory before the swap.
-- Mini App entry is public before Telegram sign-in: `check:bundle:tg-mini` accepts only `MINI_APP_ACCEPTED_ENTRY_WORDS` of `scripts/check-entry-chunks.mjs`; that list may only shrink (`Configs` still statically imports `AdminConfigs`, audit FE-46).
+- Mini App entry is public before Telegram sign-in and must stay neutral: only the shell/navigation are bundled there, every screen is lazy, and `check:bundle:tg-mini` fails on any VPN stop word (no allowlist, audit FE-46).
 - Never send the access token in an SSE URL; use `getStreamTicket` (`src/api/streamTicket.ts`).
 - Access JWT lives in memory only (`lib/accessToken.ts`); never persist to localStorage.
 - Do not create a second `NotificationBell`/SSE source; do not duplicate a page that already exists.

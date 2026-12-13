@@ -141,21 +141,10 @@ export function publicGateProblems(distDir) {
   return problems
 }
 
-// Words the owner accepted in the public Mini App entry: Configs statically imports AdminConfigs
-// (src/tg-mini/AGENTS.md, accepted) and both name the protocols, so an anonymous visitor of
-// /tg-mini downloads them. The list may only shrink: a word outside it fails the gate, and the
-// word disappears here when that screen moves behind sign-in. See docs/plans/2.27.2-full-audit
-// FE-46.
-export const MINI_APP_ACCEPTED_ENTRY_WORDS = [
-  'antizapret',
-  'zapret',
-  'openvpn',
-  'vpn',
-  'wireguard',
-  'amnezia',
-  'awg',
-  'proxy',
-]
+// The public Mini App entry must stay neutral: an anonymous visitor of /tg-mini downloads
+// index.html and the whole static-import closure before sign-in, so any stop word there fails
+// the gate. Screens that name protocols ship as lazy chunks, served only after sign-in
+// (backend/app/routers/tg_mini/static.py, FE-46).
 
 function firstStopWord(text) {
   return STOP_WORDS.find(([, re]) => re.test(text))?.[0]
@@ -173,11 +162,9 @@ function assetFileNames(distDir) {
 
 /**
  * Stop words an anonymous visitor can read in `<htmlName>` and the chunks it imports statically.
- * `index.html` text and asset file names are always checked; `allowedWords` only relaxes the entry
- * chunks (the Mini App keeps the configs screen there for now).
+ * `index.html` text and asset file names are always checked.
  */
-export function entryWordLeaks(distDir, { html = 'index.html', allowedWords = [], assetNames = 'entry' } = {}) {
-  const allowed = new Set(allowedWords)
+export function entryWordLeaks(distDir, { html = 'index.html', assetNames = 'entry' } = {}) {
   const leaks = []
   const htmlFile = join(distDir, html)
   if (existsSync(htmlFile)) {
@@ -188,7 +175,7 @@ export function entryWordLeaks(distDir, { html = 'index.html', allowedWords = []
     const file = join(distDir, chunk)
     if (!existsSync(file)) continue
     for (const word of stopWordsIn(readFileSync(file, 'utf8'))) {
-      if (!allowed.has(word)) leaks.push({ where: chunk, word })
+      leaks.push({ where: chunk, word })
     }
   }
   const names = assetNames === 'all' ? assetFileNames(distDir) : chunks.map((chunk) => posix.basename(chunk))
@@ -211,9 +198,9 @@ export function entryGateProblems(distDir, html = 'index.html') {
     .map((chunk) => `${chunk} is missing (static import of ${html})`)
 }
 
-/** Mini App public entry: the shell, navigation and configs screen an anonymous visitor gets. */
+/** Mini App public entry: the shell and navigation an anonymous visitor gets, with no stop words. */
 export function miniAppWordLeaks(distDir) {
-  return entryWordLeaks(distDir, { allowedWords: MINI_APP_ACCEPTED_ENTRY_WORDS })
+  return entryWordLeaks(distDir)
 }
 
 /** Stop words an anonymous visitor can see: index.html, eager chunks, and every asset file name. */
@@ -239,7 +226,7 @@ function runMiniAppGate(distDir) {
   for (const problem of problems) console.error(problem)
   if (leaks.length > 0 || problems.length > 0) process.exit(1)
   console.log(
-    `ok: ${entryChunks(distDir).length} public entry chunks, no stop words outside the accepted Mini App list`,
+    `ok: ${entryChunks(distDir).length} public entry chunks, no stop words`,
   )
 }
 

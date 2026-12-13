@@ -111,8 +111,8 @@ jobs:
         working-directory: frontend
         run: npm run check:bundle
 
-      # Входной чанк Mini App отдаётся анонимному посетителю /tg-mini: гейт держит его в пределах
-      # согласованного набора слов (FE-46, docs/plans/2.27.2-full-audit).
+      # Входной чанк Mini App отдаётся анонимному посетителю /tg-mini: гейт требует нулевого
+      # числа VPN-стоп-слов в нём (FE-46, docs/plans/2.27.2-full-audit).
       - name: Mini App entry bundle gate
         working-directory: frontend
         run: npm run check:bundle:tg-mini

@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import {
-  MINI_APP_ACCEPTED_ENTRY_WORDS,
   eagerChartChunks,
   eagerChunks,
   entryGateProblems,
@@ -152,30 +151,48 @@ describe('public files of the panel', () => {
 })
 
 describe('Mini App public entry', () => {
-  const accepted = MINI_APP_ACCEPTED_ENTRY_WORDS.join(' ')
-
-  it('accepts the words the configs screen already puts there', () => {
+  it('accepts an entry with no stop words', () => {
     const dir = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': `var labels="${accepted}"`,
+      'assets/mini-1.js': 'var labels="Конфиги Настройки"',
     })
 
     expect(miniAppWordLeaks(dir)).toEqual([])
   })
 
-  it('fails on a stop word outside the accepted list, even next to accepted ones', () => {
+  it('fails on any stop word in the entry: the Mini App allows none (FE-46)', () => {
     const dir = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': `var labels="${accepted} xray"`,
+      'assets/mini-1.js': 'var labels="Конфиги openvpn"',
     })
 
-    expect(miniAppWordLeaks(dir)).toEqual([{ where: 'assets/mini-1.js', word: 'xray' }])
+    expect(miniAppWordLeaks(dir)).toEqual([
+      { where: 'assets/mini-1.js', word: 'openvpn' },
+      { where: 'assets/mini-1.js', word: 'vpn' },
+    ])
   })
 
-  it('always checks the page text and entry file names, allowlist or not', () => {
+  it('reports every word class the configs screen used to put in the entry', () => {
+    const dir = fixture({
+      'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
+      'assets/mini-1.js': 'var labels="antizapret vpn wireguard amnezia awg proxy"',
+    })
+
+    expect(miniAppWordLeaks(dir).map((leak) => leak.word)).toEqual([
+      'antizapret',
+      'zapret',
+      'vpn',
+      'wireguard',
+      'amnezia',
+      'awg',
+      'proxy',
+    ])
+  })
+
+  it('always checks the page text and entry file names', () => {
     const dir = fixture({
       'index.html': '<title>OpenVPN</title><script type="module" src="./assets/tunnel-1.js"></script>',
-      'assets/tunnel-1.js': `var labels="${accepted}"`,
+      'assets/tunnel-1.js': 'var labels="Конфиги"',
     })
 
     const leaks = miniAppWordLeaks(dir)
@@ -187,7 +204,7 @@ describe('Mini App public entry', () => {
   it('ignores stop words in chunks that are not part of the entry closure', () => {
     const dir = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': `var labels="${accepted}";import("./lazy-1.js")`,
+      'assets/mini-1.js': 'var labels="Конфиги";import("./lazy-1.js")',
       'assets/lazy-1.js': 'var lazy="xray"',
     })
 
@@ -209,7 +226,7 @@ describe('Mini App public entry', () => {
     ).toEqual(['assets/gone.js is missing (static import of index.html)'])
   })
 
-  it('flags every stop word when no words are accepted', () => {
+  it('flags every stop word in the entry', () => {
     const dir = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
       'assets/mini-1.js': 'var labels="openvpn vpn wireguard"',
@@ -244,7 +261,7 @@ describe('Mini App public entry', () => {
   it('checks the Mini App entry with --mini-app', () => {
     const clean = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': `var labels="${accepted}"`,
+      'assets/mini-1.js': 'var labels="Конфиги Настройки"',
     })
     const cleanRun = runCli([clean, '--mini-app'])
     expect(cleanRun.code).toBe(0)

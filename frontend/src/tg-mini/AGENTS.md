@@ -8,7 +8,7 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 | HTTP calls | `api.ts` — ~37 request functions + `getTgToken/clearTgToken/refreshTgSessionFromInitData`; routes through shared `@/api/http` (`apiFetchAtBase`, `setApiTransport`); 13 importers |
 | Auth/feature flags | `context/TgAuthContext.tsx` — `useTgAuth` (14 files): `{status, error, settings, features, featuresReady, isAdmin, retryAuth, refreshSettings, refreshFeatures}` |
 | Route guards | `AdminGate.tsx` (admin-only routes), `FeatureGate.tsx` |
-| Pages | `pages/` — `Configs` (entry, static) dispatches `AdminConfigs` vs `UserConfigs` by role; `AccessRequests`, `Clients`, `Messages`, `Settings`, `UnlockCodes` lazy via `lazyWithRetry` |
+| Pages | `pages/` — every screen is lazy via `lazyWithRetry` (entry stays neutral for anonymous visitors): `Configs` dispatches `AdminConfigs` (lazy) vs `UserConfigs` by role, plus `AccessRequests`, `Clients`, `Messages`, `Settings`, `UnlockCodes` |
 | Shared mini UI | `components/` — `MiniPageHeader` (8 importers; contract: `onRefresh`, `refreshing`, `title`, `subtitle`), `MiniListToolbar`, `MiniBottomNav`, `ConfigManagePanel` 540, `CreateConfigDialog` 514, `PortalLinkCard` |
 | Pure helpers | `lib/` — `telegramInitData`, `telegramWebAppInit` (idempotent: `main.tsx` and the provider both call it), `startParam`, `profileFiles`, `vpnVisibility`, `shareDownloadLink`, `platformMeta`, `localDate`, `clientStatus`, `trafficLimit`, `messageLimits`, `limitsFeedback`, `subtitles` |
 | Styles | `styles/tg-mini.css` (one global file, 152 selectors, `hsl(var(--token))` on app theme vars, safe-area vars `--tg-mini-safe-*`, `.is-*` state classes) |
@@ -25,11 +25,11 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 ## ANTI-PATTERNS
 - NEVER persist the Mini App JWT: `api.ts` keeps it in a module variable and deletes legacy `localStorage['tg_token']`.
 - Do not auto-refresh on 401 inside `authenticate()` — the shared `tgFetch` retry already calls `/auth`; a second call duplicates "TG ID не привязан" notifications.
-- Entry bundle policy: only the shell, navigation and configs screen belong to the entry bundle — `AdminConfigs` is statically imported by `Configs` (accepted), do not add more; lazy chunks are served only after sign-in (`backend/app/routers/tg_mini/static.py`).
+- Entry bundle policy: only the shell and navigation belong to the entry bundle; every screen (`Configs`, `AdminConfigs`, admin/extra pages) is a `lazyWithRetry` chunk served only after sign-in (`backend/app/routers/tg_mini/static.py`). The public entry must carry zero VPN stop words — `check:bundle:tg-mini` (`scripts/check-entry-chunks.mjs --mini-app`) has no allowlist (FE-46).
 - t.me links MUST go through `Telegram.WebApp.openTelegramLink` / `openExternalLink()` — a plain `<a target="_blank">` does not work in the Telegram WebView.
 - `Messages.tsx`: NEVER put `onActivity` in the feed effect deps (hold it in a ref — a "feed → list → feed" reload loop otherwise); do not poll the thread list while a dialog is open (`enabled: selected == null`); feed compared by tail id (`sameFeed`).
 - `Configs.tsx`: a protocol hidden by policy must not appear in counters/badges — filter `group.nodes` through `isVpnTypeVisibleInPolicy` before counting.
-- `MiniBottomNav`: the effect depending on `pathname` is intentional (counters refresh after approving a request, Fider #46) — do not "fix" it.
+- `MiniBottomNav`: badge polling goes through `useIntervalWhenVisible` with `restartKey: pathname` — the pathname restart is intentional (counters refresh after approving a request, Fider #46) — do not "fix" it.
 - Form resets read `defaultProtocolsRef.current` so a background feature refresh does not wipe user selections (`AccessRequests`, `Clients`).
 
 ## HOTSPOTS

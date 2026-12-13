@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronRight, FileKey, KeyRound, Plus, Search } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -37,7 +37,7 @@ import { configsSubtitle } from '@/tg-mini/lib/subtitles'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
-import AdminConfigs from '@/tg-mini/pages/AdminConfigs'
+import { lazyWithRetry } from '@/lib/lazyWithRetry'
 import type {
   ClosedAccessView,
   InstallPlatform,
@@ -47,6 +47,9 @@ import type {
   TgMeStatus,
   TgMiniConfigFile,
 } from '@/types'
+
+// Admin screen names the protocols: its own chunk, requested only after sign-in (FE-46).
+const AdminConfigs = lazyWithRetry(() => import('@/tg-mini/pages/AdminConfigs'))
 
 function ConfigsSkeleton() {
   return (
@@ -62,7 +65,12 @@ function ConfigsSkeleton() {
 
 export default function Configs() {
   const { isAdmin } = useTgAuth()
-  return isAdmin ? <AdminConfigs /> : <UserConfigs />
+  if (!isAdmin) return <UserConfigs />
+  return (
+    <Suspense fallback={<ConfigsSkeleton />}>
+      <AdminConfigs />
+    </Suspense>
+  )
 }
 
 function UserConfigs() {

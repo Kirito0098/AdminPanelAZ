@@ -7,11 +7,12 @@ import FeatureGate from '@/tg-mini/FeatureGate'
 import { TgAuthProvider, useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import MiniShell from '@/tg-mini/layout/MiniShell'
 import { mapTelegramStartParam } from '@/tg-mini/lib/startParam'
-import Configs from '@/tg-mini/pages/Configs'
 
-// Only the shell, navigation and the configs screen belong to the entry bundle.
-// The backend serves these chunks only to a Mini App that already signed in
-// (backend/app/routers/tg_mini/static.py), so every admin/extra screen is lazy.
+// Only the shell and navigation belong to the entry bundle: an anonymous visitor downloads it
+// before Telegram sign-in, so it must stay neutral (scripts/check-entry-chunks.mjs --mini-app).
+// Every screen, including the configs one, is a lazy chunk served only after sign-in
+// (backend/app/routers/tg_mini/static.py).
+const Configs = lazyWithRetry(() => import('@/tg-mini/pages/Configs'))
 const AccessRequests = lazyWithRetry(() => import('@/tg-mini/pages/AccessRequests'))
 const Clients = lazyWithRetry(() => import('@/tg-mini/pages/Clients'))
 const Messages = lazyWithRetry(() => import('@/tg-mini/pages/Messages'))
@@ -44,8 +45,22 @@ export default function TgMiniApp() {
         <StartParamRedirect />
         <Routes>
           <Route element={<MiniShell />}>
-            <Route index element={<Configs />} />
-            <Route path="configs" element={<Configs />} />
+            <Route
+              index
+              element={
+                <LazyPage>
+                  <Configs />
+                </LazyPage>
+              }
+            />
+            <Route
+              path="configs"
+              element={
+                <LazyPage>
+                  <Configs />
+                </LazyPage>
+              }
+            />
             <Route
               path="clients"
               element={
