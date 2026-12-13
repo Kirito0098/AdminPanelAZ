@@ -19,6 +19,7 @@ const accentStyles = {
 } as const
 
 export default function MetricCard({ label, value, icon: Icon, accent = 'default', sub }: MetricCardProps) {
+  const valueTitle = typeof value === 'string' || typeof value === 'number' ? String(value) : undefined
   return (
     <div className="flex items-center gap-3 rounded-xl border bg-card/80 p-3 shadow-sm">
       <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', accentStyles[accent])}>
@@ -26,8 +27,14 @@ export default function MetricCard({ label, value, icon: Icon, accent = 'default
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-        <p className="mono truncate text-lg font-semibold leading-tight">{value}</p>
-        {sub && <p className="mt-0.5 truncate text-xs text-muted-foreground">{sub}</p>}
+        <p className="mono truncate text-lg font-semibold leading-tight tabular-nums" title={valueTitle}>
+          {value}
+        </p>
+        {sub && (
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground" title={sub}>
+            {sub}
+          </p>
+        )}
       </div>
     </div>
   )

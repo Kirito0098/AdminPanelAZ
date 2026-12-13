@@ -3,12 +3,17 @@ import { cn } from '@/lib/utils'
 
 type TableProps = React.HTMLAttributes<HTMLTableElement> & {
   containerClassName?: string
+  /** Accessible table name rendered as a visually hidden <caption>. */
+  caption?: React.ReactNode
 }
 
 const Table = React.forwardRef<HTMLTableElement, TableProps>(
-  ({ className, containerClassName, ...props }, ref) => (
+  ({ className, containerClassName, caption, children, ...props }, ref) => (
     <div className={cn('relative w-full overflow-auto', containerClassName)}>
-      <table ref={ref} className={cn('w-full caption-bottom text-sm', className)} {...props} />
+      <table ref={ref} className={cn('w-full caption-bottom text-sm', className)} {...props}>
+        {caption ? <caption className="sr-only">{caption}</caption> : null}
+        {children}
+      </table>
     </div>
   ),
 )
@@ -40,9 +45,10 @@ const TableRow = React.forwardRef<HTMLTableRowElement, React.HTMLAttributes<HTML
 TableRow.displayName = 'TableRow'
 
 const TableHead = React.forwardRef<HTMLTableCellElement, React.ThHTMLAttributes<HTMLTableCellElement>>(
-  ({ className, ...props }, ref) => (
+  ({ className, scope = 'col', ...props }, ref) => (
     <th
       ref={ref}
+      scope={scope}
       className={cn(
         'h-12 px-4 text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0',
         className,

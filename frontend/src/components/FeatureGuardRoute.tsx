@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ShieldOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import Spinner from '@/components/ui/Spinner'
+import { PageLoadingFallback } from '@/components/LazyPage'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 
 interface FeatureGuardRouteProps {
@@ -13,13 +13,16 @@ interface FeatureGuardRouteProps {
 }
 
 export default function FeatureGuardRoute({ feature, anyOf, children }: FeatureGuardRouteProps) {
-  const { isEnabled, loading } = useFeatureModules()
+  const { isEnabled, loading, refresh } = useFeatureModules()
 
   if (loading) {
     return (
-      <div className="flex min-h-[40vh] items-center justify-center">
-        <Spinner label="Проверка модулей..." />
-      </div>
+      <PageLoadingFallback
+        label="Проверка модулей"
+        onRetry={() => {
+          void refresh()
+        }}
+      />
     )
   }
 
