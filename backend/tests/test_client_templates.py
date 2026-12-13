@@ -11,14 +11,18 @@ answered «Конфигурация уже существует».
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.database import Base
+from app.auth import get_current_user, require_admin
+from app.database import Base, get_db
 from app.models import (
     ClientTemplate,
     Node,
@@ -366,4 +370,230 @@ def test_apply_route_maps_a_failed_limit_to_400_without_notifying(db, apply_setu
     assert adapter.clients == set()
     db.expire_all()
     assert db.query(VpnConfig).count() == 0
+
+
+# ── HTTP-контракт /client-templates ──────────────────────────────────────
+
+
+def _node(db, name: str) -> Node:
+    node = Node(
+        name=name,
+        host=f"{name.lower()}.example",
+        port=9100,
+        api_key_hash="h",
+        api_key_encrypted="e",
+        status=NodeStatus.online,
+        is_local=False,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+    return node
+
+
+@pytest.fixture()
+def http_env(db):
+    active = _node(db, "Active")
+    other = _node(db, "Other")
+    admin = User(username="root", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    return SimpleNamespace(active=active, other=other, admin=admin)
+
+
+@pytest.fixture()
+def http_client(db, http_env, monkeypatch):
+    monkeypatch.setattr(client_templates_router, "_active_node_id", lambda _db: http_env.active.id)
+    app = FastAPI()
+    app.include_router(client_templates_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_admin] = lambda: http_env.admin
+    app.dependency_overrides[get_current_user] = lambda: http_env.admin
+    return TestClient(app)
+
+
+def _http_template(db, node: Node, name: str, **_fields) -> ClientTemplate:
+    row = ClientTemplate(
+        node_id=node.id,
+        name=name,
+        vpn_type=_fields.pop("vpn_type", VpnType.openvpn),
+        is_builtin=_fields.pop("is_builtin", False),
+        sort_order=_fields.pop("sort_order", 0),
+        **_fields,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def test_http_create_returns_template_defaults(http_client):
+    response = http_client.post("/api/client-templates", json={"name": "Германия", "vpn_type": "openvpn"})
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["name"] == "Германия"
+    assert body["vpn_type"] == "openvpn"
+    assert body["is_builtin"] is False
+    assert body["cert_expire_days"] is None
+    assert body["traffic_limit_value"] is None
+    assert body["sort_order"] == 0
+
+
+def test_http_create_duplicate_name_is_400(http_client, db, http_env):
+    _http_template(db, http_env.active, "Германия")
+
+    response = http_client.post("/api/client-templates", json={"name": "Германия", "vpn_type": "openvpn"})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Шаблон с таким именем уже существует"
+
+
+def test_http_create_rejects_unknown_vpn_type(http_client):
+    response = http_client.post("/api/client-templates", json={"name": "Германия", "vpn_type": "l2tp"})
+
+    assert response.status_code == 422, response.text
+
+
+def test_http_list_shows_only_active_node_templates(http_client, db, http_env):
+    _http_template(db, http_env.active, "Своя")
+    _http_template(db, http_env.other, "Чужая")
+
+    response = http_client.get("/api/client-templates")
+
+    assert response.status_code == 200, response.text
+    assert [item["name"] for item in response.json()] == ["Своя"]
+
+
+def test_http_patch_of_other_node_template_is_404(http_client, db, http_env):
+    foreign = _http_template(db, http_env.other, "Чужая")
+
+    response = http_client.patch(f"/api/client-templates/{foreign.id}", json={"name": "Своя"})
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Шаблон не найден"
+
+
+def test_http_patch_rejects_empty_name(http_client, db, http_env):
+    row = _http_template(db, http_env.active, "Своя")
+
+    response = http_client.patch(f"/api/client-templates/{row.id}", json={"name": None})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Имя шаблона не может быть пустым"
+
+
+def test_http_delete_builtin_template_is_400(http_client, db, http_env):
+    builtin = _http_template(db, http_env.active, "Встроенный", is_builtin=True)
+
+    response = http_client.delete(f"/api/client-templates/{builtin.id}")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Встроенный шаблон нельзя удалить"
+
+
+def test_http_delete_removes_template(http_client, db, http_env):
+    row = _http_template(db, http_env.active, "Своя")
+
+    response = http_client.delete(f"/api/client-templates/{row.id}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["message"] == "Шаблон удалён"
+    assert http_client.delete(f"/api/client-templates/{row.id}").status_code == 404
+
+
+def test_http_apply_of_other_node_template_is_404(http_client, db, http_env):
+    foreign = _http_template(db, http_env.other, "Чужая")
+
+    response = http_client.post(f"/api/client-templates/{foreign.id}/apply", json={"client_name": "ivanov"})
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Шаблон не найден"
+
+
+def test_http_apply_validates_client_name(http_client, db, http_env):
+    row = _http_template(db, http_env.active, "Своя")
+
+    response = http_client.post(f"/api/client-templates/{row.id}/apply", json={"client_name": "Иванов"})
+
+    assert response.status_code == 422, response.text
+
+
+# ── apply_template: узел, имя клиента, срок сертификата ──────────────────
+
+
+def test_apply_rejects_template_owned_by_another_node(db, apply_setup, monkeypatch):
+    _active_node, owner, actor, template, _adapter, _queued = apply_setup
+    other = _node(db, "Другой")
+    monkeypatch.setattr(client_templates_service, "get_active_node", lambda _db: other)
+
+    with pytest.raises(ValueError) as exc_info:
+        _apply(db, template, owner, actor)
+
+    assert str(exc_info.value) == "Шаблон принадлежит другому узлу"
+
+
+def test_apply_rejects_duplicate_client_name(db, apply_setup):
+    node, owner, actor, template, _adapter, _queued = apply_setup
+    db.add(
+        VpnConfig(
+            node_id=node.id,
+            client_name="ivanov",
+            vpn_type=template.vpn_type,
+            owner_id=owner.id,
+        )
+    )
+    db.commit()
+
+    with pytest.raises(ValueError) as exc_info:
+        _apply(db, template, owner, actor)
+
+    assert str(exc_info.value) == "Конфигурация уже существует"
+
+
+def test_apply_openvpn_template_carries_cert_days_into_the_config(db, apply_setup, monkeypatch):
+    node, owner, actor, _template_row, _adapter, _queued = apply_setup
+    template = ClientTemplate(
+        node_id=node.id,
+        name="openvpn-730",
+        vpn_type=VpnType.openvpn,
+        cert_expire_days=730,
+        is_builtin=False,
+        sort_order=0,
+    )
+    db.add(template)
+    db.commit()
+    db.refresh(template)
+
+    class FakeOpenVpnNode:
+        def __init__(self):
+            self.added: list[tuple[str, int]] = []
+
+        def add_openvpn_client(self, client_name: str, cert_days: int) -> None:
+            self.added.append((client_name, cert_days))
+
+    adapter = FakeOpenVpnNode()
+    monkeypatch.setattr(client_templates_service, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(client_templates_service, "finalize_openvpn_profiles_after_add", lambda *_a, **_k: None)
+    monkeypatch.setattr(client_templates_service, "load_node_remote_hosts", lambda *_a, **_k: [])
+    monkeypatch.setattr(client_templates_service, "refresh_config_cert_expiry", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        client_templates_service, "purge_traffic_history_for_reused_name", lambda *_a, **_k: None
+    )
+
+    config = client_templates_service.apply_template(
+        db,
+        template,
+        client_name="ivanov",
+        owner_id=owner.id,
+        actor=actor,
+        feature_service=object(),
+    )
+
+    assert adapter.added == [("ivanov", 730)]
+    assert config.vpn_type == VpnType.openvpn
+    assert config.cert_expire_days == 730
 

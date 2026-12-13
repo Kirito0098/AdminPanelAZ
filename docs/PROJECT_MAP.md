@@ -239,6 +239,7 @@
 - `node_manager.py` — активный узел, CRUD узлов; activate / `get_active_node` только `node_kind=vpn`
 - `node_adapter.py` — абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100)
 - `proxy_node_adapter.py` — HTTP к **proxy_agent** `:9101` (health, `/proxy/status`, `/proxy/destination`, `/proxy/mappings`)
+- `node_transport.py` — единственный реестр способов связи узла (`http` / `mtls` / `ssh`) и TLS-флага; `node_transport_preflight.py` — пробы перед переключением и общий `resolve_ssh_connection_fields` (preflight и `PATCH /nodes/{id}/transport` проверяют SSH-поля одинаково)
 - `backend/proxy_agent/` — отдельный FastAPI-агент на RU; systemd `adminpanelaz-proxy`, install: `scripts/install-proxy-systemd.sh`; user: [`proxy-agent.md`](proxy-agent.md)
 - Feature toggle `proxy_nodes` (`FEATURE_PROXY_NODES_ENABLED`, default off) — `feature_toggles.py` / `is_proxy_nodes_enabled`
 - sync groups / HA — UI: `NodeSyncGroupSection.tsx`, API: `nodes` router; см. [`NodeSync.md`](NodeSync.md), user: [`uzly.md`](uzly.md)
@@ -261,6 +262,7 @@
 - `services/cidr/pipeline/` — orchestrator, db_pipeline, file_pipeline (в т.ч. `runtime_backups`), csv import, `provider_sources.py`
 - `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
+- `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
 
 ### Telegram
 - `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
@@ -287,6 +289,7 @@
 - `warper.py` — AZ-WARP
 - `awg2.py` — AZ-AWG2 detect/health/status, клиенты `awg-client`, obfuscation, monitoring (`awg_stats` / dump)
 - `background_tasks.py` — long-running задачи с polling
+- `task_conflicts.py` — единый реестр взаимно исключающих фоновых задач (`update_system`, `rebuild_frontend`, `server_config`, `vpn_network_publish`, `portal_publish`) → 409 с `active_task_id`
 - `admin_notify.py` — уведомления админам в Telegram
 
 ---

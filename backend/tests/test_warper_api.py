@@ -1,0 +1,150 @@
+"""AZ-WARP: диспетчер режима slave по ссылке и allow-list sing-box (core-05-F13).
+
+`POST /warper/settings/mode/slave` выбирает метод адаптера по префиксу ссылки.
+Ошибка в этой развилке молча переключает WARP в чужой режим на живом узле,
+поэтому каждая ветка закреплена отдельно; роутер тестов не меняется.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.auth import require_admin
+from app.database import get_db
+from app.routers import warper as warper_router
+from app.services.warper import SINGBOX_ACTIONS
+
+NODE = SimpleNamespace(id=7, name="Германия", host="10.0.0.7")
+
+SS_LINK = "ss://YWVzLTI1Ni1nY206cGFzcw@host.example:8388#donor"
+VLESS_LINK = "vless://uuid-1@host.example:443?security=reality&type=tcp"
+HY2_LINK = "hy2://password@host.example:443"
+HYSTERIA2_LINK = "hysteria2://password@host.example:443?insecure=1"
+
+
+@pytest.fixture()
+def adapter():
+    adapter = MagicMock()
+    for method in (
+        "set_warper_mode_vless",
+        "set_warper_mode_hy2",
+        "set_warper_mode_slave",
+        "warper_singbox_action",
+    ):
+        getattr(adapter, method).return_value = {"message": f"{method}: ok", "success": True}
+    return adapter
+
+
+@pytest.fixture()
+def client(adapter, monkeypatch):
+    monkeypatch.setattr(warper_router, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(warper_router, "get_active_node", lambda _db: NODE)
+    app = FastAPI()
+    app.include_router(warper_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1, username="admin")
+    return TestClient(app)
+
+
+# ── /settings/mode/slave ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("link", "expected_method", "expected_call"),
+    [
+        (VLESS_LINK, "set_warper_mode_vless", {"args": (VLESS_LINK,)}),
+        (HY2_LINK, "set_warper_mode_hy2", {"args": (HY2_LINK,)}),
+        (HYSTERIA2_LINK, "set_warper_mode_hy2", {"args": (HYSTERIA2_LINK,)}),
+        (SS_LINK, "set_warper_mode_slave", {"kwargs": {"link": SS_LINK}}),
+        (
+            "trojan://secret@host.example:443",
+            "set_warper_mode_slave",
+            {"kwargs": {"link": "trojan://secret@host.example:443"}},
+        ),
+    ],
+)
+def test_link_dispatch_picks_exactly_one_adapter_method(
+    client, adapter, link, expected_method, expected_call
+):
+    response = client.post("/api/warper/settings/mode/slave", json={"link": link})
+
+    assert response.status_code == 200, response.text
+    getattr(adapter, expected_method).assert_called_once_with(
+        *expected_call.get("args", ()), **expected_call.get("kwargs", {})
+    )
+    for method in ("set_warper_mode_vless", "set_warper_mode_hy2", "set_warper_mode_slave"):
+        if method != expected_method:
+            getattr(adapter, method).assert_not_called()
+
+
+def test_pasted_warper_output_is_reduced_to_the_link(client, adapter):
+    pasted = f"warper mode slave '{SS_LINK}'\n"
+
+    response = client.post("/api/warper/settings/mode/slave", json={"link": pasted})
+
+    assert response.status_code == 200, response.text
+    adapter.set_warper_mode_slave.assert_called_once_with(link=SS_LINK)
+    adapter.set_warper_mode_vless.assert_not_called()
+    adapter.set_warper_mode_hy2.assert_not_called()
+
+
+def test_host_port_key_goes_to_slave_without_link(client, adapter):
+    response = client.post(
+        "/api/warper/settings/mode/slave",
+        json={"host": "donor.example", "port": 8388, "key": "secret"},
+    )
+
+    assert response.status_code == 200, response.text
+    adapter.set_warper_mode_slave.assert_called_once_with("donor.example", 8388, "secret")
+    adapter.set_warper_mode_vless.assert_not_called()
+    adapter.set_warper_mode_hy2.assert_not_called()
+
+
+def test_empty_payload_is_422_and_touches_no_adapter_method(client, adapter):
+    response = client.post("/api/warper/settings/mode/slave", json={})
+
+    assert response.status_code == 422, response.text
+    assert "Укажите ссылку ss:// или host, port и key" in response.text
+    adapter.set_warper_mode_slave.assert_not_called()
+    adapter.set_warper_mode_vless.assert_not_called()
+    adapter.set_warper_mode_hy2.assert_not_called()
+
+
+def test_action_response_carries_agent_message_and_node_meta(client):
+    response = client.post("/api/warper/settings/mode/slave", json={"link": SS_LINK})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["message"] == "set_warper_mode_slave: ok"
+    assert body["success"] is True
+    assert body["node_id"] == NODE.id
+    assert body["node_name"] == NODE.name
+
+
+# ── /singbox/{action} ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("action", SINGBOX_ACTIONS)
+def test_singbox_accepts_every_listed_action(client, adapter, action):
+    response = client.post(f"/api/warper/singbox/{action}")
+
+    assert response.status_code == 200, response.text
+    adapter.warper_singbox_action.assert_called_once_with(action)
+
+
+@pytest.mark.parametrize("action", ["reload", "start ", "START", "upgrade-all"])
+def test_singbox_rejects_actions_outside_the_allow_list(client, adapter, action):
+    response = client.post(f"/api/warper/singbox/{action}")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == f"Допустимо: {', '.join(SINGBOX_ACTIONS)}"
+    adapter.warper_singbox_action.assert_not_called()
+
+
+def test_singbox_without_action_is_404(client):
+    assert client.post("/api/warper/singbox/").status_code == 404
