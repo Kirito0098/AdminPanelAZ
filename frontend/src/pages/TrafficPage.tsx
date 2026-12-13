@@ -32,6 +32,10 @@ import { getRetentionSettings } from '@/api/settings'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
 import { formatBytes, protocolLabel } from '@/lib/trafficFormat'
 import TrafficPeriodControls, {
+  CHART_PERIOD_PRESETS,
+  OVERVIEW_PERIOD_PRESETS,
+  presetFitsRetention,
+  widestPresetForRetention,
   type TrafficPeriodPreset,
 } from '@/components/traffic/TrafficPeriodControls'
 import TrafficUsersView from '@/components/traffic/TrafficUsersView'
@@ -107,12 +111,21 @@ function TrafficClientDetails(props: TrafficClientDetailsProps) {
   )
 }
 
-function isPageReload() {
-  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
-  return nav?.type === 'reload'
+type OverviewPreset = '1d' | '7d' | '30d'
+
+function clampOverviewPreset(preset: OverviewPreset, retentionDays: number | null): OverviewPreset {
+  if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
+  return widestPresetForRetention(OVERVIEW_PERIOD_PRESETS, retentionDays) as OverviewPreset
 }
 
-type OverviewPreset = '1d' | '7d' | '30d'
+function clampChartPreset(
+  preset: TrafficPeriodPreset,
+  retentionDays: number | null,
+): TrafficPeriodPreset {
+  if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
+  return widestPresetForRetention(CHART_PERIOD_PRESETS, retentionDays)
+}
+
 type SortKey = 'total_bytes' | 'traffic_period' | 'total_received' | 'total_sent' | 'common_name'
 
 type TrafficViewMode = 'configs' | 'users'
@@ -314,13 +327,12 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [data, setData] = useState<TrafficOverview | null>(null)
   const [chartData, setChartData] = useState<TrafficChartData | null>(null)
-  const [selectedClient, setSelectedClient] = useState<string>(() => {
-    if (isPageReload()) return ''
-    return searchParams.get('client') ?? ''
-  })
+  const [selectedClient, setSelectedClient] = useState<string>(
+    () => searchParams.get('client') ?? '',
+  )
   const [selectedProtocol, setSelectedProtocol] = useState<string>('')
   const [clientPolicy, setClientPolicy] = useState<ClientAccessPolicy | null>(null)
   const [policyLoading, setPolicyLoading] = useState(false)
@@ -338,6 +350,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const [appliedFrom, setAppliedFrom] = useState('')
   const [appliedTo, setAppliedTo] = useState('')
   const [retentionDays, setRetentionDays] = useState<number | null>(null)
+  const [retentionSettled, setRetentionSettled] = useState(false)
   const [loading, setLoading] = useState(true)
   const [liveLoading, setLiveLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -390,7 +403,6 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         setLoadError(null)
         setSelectedClient((current) => {
           if (current && overview.rows.some((r) => r.common_name === current)) return current
-          setSelectedProtocol('')
           return ''
         })
         setRefreshSeq((n) => n + 1)
@@ -419,36 +431,44 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           })
       }
 
+      const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
+      const effectiveOverviewPreset = clampOverviewPreset(overviewPreset, retentionDays)
       try {
-        const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
         const opts = usingCustom
           ? { from: appliedFrom, to: appliedTo }
-          : { period: overviewPreset }
+          : { period: effectiveOverviewPreset }
         await fetchOverview(opts)
       } catch (err) {
         // Ответ устаревшего запроса не должен гасить/показывать состояние живого.
         if (!isCurrent()) return
-        // Custom range can 400 after retention shrink before retentionDays updates —
-        // reset to preset and retry so the page does not stick on a dead custom window.
         let failure: unknown = err
-        if (
-          isTrafficPeriodHttpError(err) &&
-          overviewMode === 'custom' &&
-          appliedFrom &&
-          appliedTo
-        ) {
+        if (isTrafficPeriodHttpError(err) && overviewMode === 'custom' && appliedFrom && appliedTo) {
+          const fallback = clampOverviewPreset('30d', retentionDays)
           setAppliedFrom('')
           setAppliedTo('')
           setDraftFrom('')
           setDraftTo('')
           setOverviewMode('preset')
-          setOverviewPreset('30d')
+          setOverviewPreset(fallback)
           notifyWarning('Период сброшен: диапазон больше недоступен (срок хранения).')
           try {
-            await fetchOverview({ period: '30d' })
+            await fetchOverview({ period: fallback })
             return
           } catch (retryErr) {
             failure = retryErr
+          }
+        } else if (isTrafficPeriodHttpError(err) && overviewMode === 'preset') {
+          const fallback: OverviewPreset =
+            retentionDays != null ? clampOverviewPreset('30d', retentionDays) : '1d'
+          if (fallback !== effectiveOverviewPreset) {
+            setOverviewPreset(fallback)
+            notifyWarning('Период уменьшен: он больше срока хранения данных трафика.')
+            try {
+              await fetchOverview({ period: fallback })
+              return
+            } catch (retryErr) {
+              failure = retryErr
+            }
           }
         }
         const message =
@@ -475,6 +495,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       overviewPreset,
       appliedFrom,
       appliedTo,
+      retentionDays,
       startGlobal,
       doneGlobal,
       notifyError,
@@ -483,11 +504,9 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   useEffect(() => {
-    if (!isPageReload() || !searchParams.has('client')) return
-    const next = new URLSearchParams(searchParams)
-    next.delete('client')
-    setSearchParams(next, { replace: true })
-  }, [searchParams, setSearchParams])
+    if (selectedClient) return
+    setSelectedProtocol('')
+  }, [selectedClient])
 
   useEffect(() => {
     if (!selectedClient || !selectedProtocol) {
@@ -529,7 +548,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const loadChart = useCallback(async () => {
     if (!selectedClient) return
     setChartLoading(true)
-    const fallbackPreset = chartPreset || '30d'
+    const fallbackPreset = clampChartPreset(chartPreset || '30d', retentionDays)
     try {
       // Always request all protocols so awg2-enabled UI can render amneziawg2_bytes
       // alongside openvpn/wireguard when the feature toggle is on.
@@ -570,6 +589,23 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         } catch (retryErr) {
           failure = retryErr
         }
+      } else if (isTrafficPeriodHttpError(err) && chartMode === 'preset') {
+        const safe: TrafficPeriodPreset =
+          retentionDays != null ? clampChartPreset('30d', retentionDays) : '1d'
+        if (safe !== fallbackPreset) {
+          setChartPreset(safe)
+          notifyWarning('Период графика уменьшен: он больше срока хранения данных трафика.')
+          try {
+            const chart = await getTrafficChart(selectedClient, { range: safe, protocol: 'all' })
+            setChartData(chart)
+            if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
+              setRetentionDays(chart.retention_days)
+            }
+            return
+          } catch (retryErr) {
+            failure = retryErr
+          }
+        }
       }
       notifyError(failure instanceof ApiError ? failure.message : 'Ошибка загрузки графика')
     } finally {
@@ -581,6 +617,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     chartPreset,
     chartAppliedFrom,
     chartAppliedTo,
+    retentionDays,
     notifyError,
     notifyWarning,
   ])
@@ -602,14 +639,15 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   }, [activeNodeId])
 
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !retentionSettled) return
     load(true)
-  }, [load, nodeLoading, activeNode?.id])
+  }, [load, nodeLoading, activeNode?.id, retentionSettled])
 
-  // Seed retention early so the calendar knows max window even before overview succeeds.
+  // Seed retention before the first overview so the default preset fits the stored window.
   useEffect(() => {
     if (nodeLoading) return
     let cancelled = false
+    setRetentionSettled(false)
     void getRetentionSettings()
       .then((cfg) => {
         if (cancelled) return
@@ -619,6 +657,9 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         }
       })
       .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRetentionSettled(true)
+      })
     return () => {
       cancelled = true
     }
@@ -672,7 +713,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       setDraftFrom('')
       setDraftTo('')
       setOverviewMode('preset')
-      setOverviewPreset('30d')
+      setOverviewPreset(clampOverviewPreset('30d', retentionDays))
       didReset = true
     }
 
@@ -687,7 +728,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       setChartDraftTo('')
       setChartMode('preset')
       // Keep last chart preset; default to overview default if somehow empty.
-      setChartPreset((p) => p || '30d')
+      setChartPreset((p) => clampChartPreset(p || '30d', retentionDays))
       didReset = true
     }
 
@@ -702,6 +743,13 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     chartAppliedTo,
     notifyWarning,
   ])
+
+  // A preset deeper than the stored window would 400; widen the tab back to a valid one.
+  useEffect(() => {
+    if (retentionDays == null || retentionDays < 1) return
+    setOverviewPreset((prev) => clampOverviewPreset(prev, retentionDays))
+    setChartPreset((prev) => clampChartPreset(prev, retentionDays))
+  }, [retentionDays])
 
   useEffect(() => {
     if (!awg2Enabled && resetScope === 'amneziawg2') {
@@ -1551,14 +1599,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                     Клиенты без конфигов: <strong>{deletedSummary?.users_count ?? 0}</strong>, суммарный трафик:{' '}
                     <strong>{formatBytes(deletedSummary?.total_bytes ?? 0)}</strong>
                   </p>
-                  {deletedRows.length === 0 ? (
-                    <EmptyState
-                      icon={Database}
-                      title="Нет осиротевшей статистики"
-                      description="Все записи соответствуют активным конфигам"
-                      className="py-6"
-                    />
-                  ) : (
+                  {
                     <ResponsiveDataView
                       mobile={deletedRows.map((row) => (
                         <DeletedTrafficCard
@@ -1603,7 +1644,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                       mobileClassName="space-y-3"
                       desktopClassName="overflow-x-auto rounded-md border"
                     />
-                  )}
+                  }
                 </div>
               </CardContent>
             </Card>

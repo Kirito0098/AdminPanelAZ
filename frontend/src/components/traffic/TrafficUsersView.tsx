@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, Clock, User } from 'lucide-react'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import ShareBar from '@/components/shared/ShareBar'
@@ -96,8 +96,17 @@ export default function TrafficUsersView({
     [groups, selectedClient, selectedProtocol],
   )
 
-  const isGroupOpen = (group: TrafficUserGroup) =>
-    expanded.has(group.key) || group.key === selectedGroupKey
+  const isGroupOpen = (group: TrafficUserGroup) => expanded.has(group.key)
+
+  useEffect(() => {
+    if (!selectedGroupKey) return
+    setExpanded((prev) => {
+      if (prev.has(selectedGroupKey)) return prev
+      const next = new Set(prev)
+      next.add(selectedGroupKey)
+      return next
+    })
+  }, [selectedGroupKey])
 
   const toggleGroup = (key: string) => {
     setExpanded((prev) => {

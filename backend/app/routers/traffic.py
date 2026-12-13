@@ -20,7 +20,7 @@ from app.schemas import (
 )
 from app.services.chart_timezone import resolve_chart_timezone
 from app.services.client_owners import find_client_owner, load_client_owners, owner_fields_for_viewer
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.models import Node
 from app.services.config_access import accessible_client_names
 from app.services.traffic.active_clients import (
@@ -48,6 +48,17 @@ class TrafficResetRequest(BaseModel):
 
 class TrafficDeleteClientRequest(BaseModel):
     client_name: str = Field(..., min_length=1)
+
+
+def _reset_node_traffic(db: Session, node_id: int, scope: str) -> tuple[bool, str, dict]:
+    node = db.get(Node, node_id)
+    adapter = None
+    if node is not None:
+        try:
+            adapter = get_adapter_for_node(node)
+        except Exception:  # noqa: BLE001 - без адаптера статистику всё равно очищаем
+            adapter = None
+    return TrafficMaintenanceService(db, node_id).reset_persisted_traffic_data(scope, adapter)
 
 
 def _active_traffic_client_names(db: Session, node_id: int) -> set[str]:
@@ -264,7 +275,6 @@ def traffic_chart(
 @router.get("/client-sessions", response_model=TrafficClientSessionsResponse)
 def traffic_client_sessions(
     client: str = Query(..., min_length=1),
-    limit: int = Query(default=30, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -273,9 +283,7 @@ def traffic_client_sessions(
     if allowed is not None and client not in allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     scope = resolve_traffic_scope(db, node.id)
-    result = fetch_client_sessions(
-        db, scope.node_ids, client, recent_limit=limit, node_names=scope.node_names
-    )
+    result = fetch_client_sessions(db, scope.node_ids, client, node_names=scope.node_names)
     if "error" in result:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])
     return TrafficClientSessionsResponse(
@@ -291,14 +299,32 @@ def reset_traffic(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    scope = normalize_traffic_protocol_scope(payload.scope)
+    protocol_scope = normalize_traffic_protocol_scope(payload.scope)
     node = get_active_node(db)
-    adapter = get_active_adapter(db)
-    service = TrafficMaintenanceService(db, node.id)
-    ok, message, detail = service.reset_persisted_traffic_data(scope, adapter)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=message)
-    return MessageResponse(message=message, detail=detail)
+    node_scope = resolve_traffic_scope(db, node.id)
+    messages: list[str] = []
+    warnings: list[str] = []
+    node_details: dict[str, dict] = {}
+    for node_id in node_scope.node_ids:
+        ok, message, detail = _reset_node_traffic(db, node_id, protocol_scope)
+        node_name = node_scope.node_name(node_id)
+        if not ok:
+            warnings.append(f"{node_name}: {message}")
+            continue
+        messages.append(message)
+        node_details[str(node_id)] = detail
+        if detail.get("baseline_warning"):
+            warnings.append(f"{node_name}: {detail['baseline_warning']}")
+    if not messages:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="; ".join(warnings) or "Не удалось сбросить статистику трафика",
+        )
+    message = messages[0] if len(messages) == 1 else f"Статистика трафика очищена на узлах: {len(messages)}"
+    return MessageResponse(
+        message=message,
+        detail={"nodes": node_details, "warnings": warnings},
+    )
 
 
 @router.post("/delete-deleted-client", response_model=MessageResponse)
@@ -308,15 +334,36 @@ def delete_deleted_client_traffic(
     db: Session = Depends(get_db),
 ):
     node = get_active_node(db)
-    service = TrafficMaintenanceService(db, node.id)
+    node_scope = resolve_traffic_scope(db, node.id)
     client_identity = normalize_traffic_client_identity(payload.client_name)
-    existing = service.collect_existing_config_client_names()
+    existing: set[str] = set()
+    for node_id in node_scope.node_ids:
+        existing |= TrafficMaintenanceService(db, node_id).collect_existing_config_client_names()
     if client_identity in existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"У клиента '{payload.client_name}' есть актуальный конфиг. Удаление статистики отменено.",
         )
-    ok, message = service.delete_client_traffic_stats(payload.client_name)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
-    return MessageResponse(message=message)
+
+    messages: list[str] = []
+    warnings: list[str] = []
+    for node_id in node_scope.node_ids:
+        ok, message = TrafficMaintenanceService(db, node_id).delete_client_traffic_stats(
+            payload.client_name
+        )
+        if ok:
+            messages.append(message)
+        else:
+            warnings.append(f"{node_scope.node_name(node_id)}: {message}")
+    if not messages:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="; ".join(warnings)
+            or f"Для клиента '{payload.client_name}' статистика не найдена.",
+        )
+    message = (
+        messages[0]
+        if len(messages) == 1
+        else f"Статистика клиента '{payload.client_name}' удалена на узлах: {len(messages)}"
+    )
+    return MessageResponse(message=message, detail={"nodes": messages, "warnings": warnings})

@@ -22,7 +22,7 @@ import {
 } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { MONITORING_PROTOCOL_COLORS } from '@/components/monitoring/monitoringChartTheme'
-import { getTrafficClientSessions } from '@/api/client'
+import { getTrafficClientSessions, ApiError } from '@/api/client'
 import { formatBytes } from '@/lib/trafficFormat'
 import { protocolLabel } from '@/lib/vpnTypes'
 import TrafficPeriodControls, {
@@ -30,6 +30,7 @@ import TrafficPeriodControls, {
   type TrafficPeriodPreset,
 } from '@/components/traffic/TrafficPeriodControls'
 import EmptyState from '@/components/ui/EmptyState'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
@@ -215,6 +216,8 @@ export default function TrafficClientDetails({
   const [sourceSortDir, setSourceSortDir] = useState<SourceSortDir>('desc')
   const [sessions, setSessions] = useState<TrafficClientSessions | null>(null)
   const [sessionsLoading, setSessionsLoading] = useState(false)
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
+  const [sessionsReloadKey, setSessionsReloadKey] = useState(0)
 
   const chartIdSuffix = row.common_name.replace(/[^a-zA-Z0-9]/g, '_')
 
@@ -223,11 +226,15 @@ export default function TrafficClientDetails({
     setSourceSortKey('last_seen')
     setSourceSortDir('desc')
     setSessionsLoading(true)
-    void getTrafficClientSessions(row.common_name, 1)
+    setSessionsError(null)
+    void getTrafficClientSessions(row.common_name)
       .then(setSessions)
-      .catch(() => setSessions(null))
+      .catch((err) => {
+        setSessions(null)
+        setSessionsError(err instanceof ApiError ? err.message : 'Не удалось загрузить сессии')
+      })
       .finally(() => setSessionsLoading(false))
-  }, [row.common_name])
+  }, [row.common_name, sessionsReloadKey])
 
   const toggleSourceSort = (key: SourceSortKey) => {
     if (key === sourceSortKey) {
@@ -499,6 +506,20 @@ export default function TrafficClientDetails({
             <Loader2 size={14} className="animate-spin" />
             Анализ сессий...
           </div>
+        ) : sessionsError ? (
+          <div className="space-y-3">
+            <SettingsAlert variant="danger" title="Не удалось загрузить сессии">
+              {sessionsError}
+            </SettingsAlert>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => setSessionsReloadKey((prev) => prev + 1)}
+            >
+              Повторить
+            </Button>
+          </div>
         ) : !sessions || sessions.by_source.length === 0 ? (
           <p className="text-sm text-muted-foreground">Нет сохранённых сессий для разбивки по адресам</p>
         ) : visibleSources.length === 0 ? (
@@ -566,6 +587,12 @@ export default function TrafficClientDetails({
                 <TableBody>{renderSourceRows(visibleSources)}</TableBody>
               </Table>
             </div>
+            {sessions && sessions.sources_truncated > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Показаны {sessions.by_source.length} из {sessions.sources_total} адресов; ещё{' '}
+                {sessions.sources_truncated} не показано.
+              </p>
+            )}
             {inactiveSources.length > 0 && (
               <Button
                 variant="ghost"

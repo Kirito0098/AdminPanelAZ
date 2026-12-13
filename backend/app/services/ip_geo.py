@@ -210,7 +210,7 @@ def _lookup_local_geo(lookup_ip: str) -> dict[str, str | None] | None:
     return geoip_local.lookup_geo_local(lookup_ip)
 
 
-def lookup_ip_geo(ip: str | None) -> dict[str, str | None]:
+def lookup_ip_geo(ip: str | None, *, allow_network: bool = True) -> dict[str, str | None]:
     lookup_ip = (ip or "").strip("[]")
     if not lookup_ip or not _is_public_ip(lookup_ip):
         return _empty_geo()
@@ -223,6 +223,9 @@ def lookup_ip_geo(ip: str | None) -> dict[str, str | None]:
     if local_payload is not None:
         _write_geo_cache(lookup_ip, local_payload)
         return local_payload
+
+    if not allow_network:
+        return _empty_geo()
 
     try:
         with httpx.Client(timeout=3.0) as client:
@@ -239,7 +242,9 @@ def lookup_ip_geo(ip: str | None) -> dict[str, str | None]:
     return payload
 
 
-def lookup_ips_geo(ips: list[str | None]) -> dict[str, dict[str, str | None]]:
+def lookup_ips_geo(
+    ips: list[str | None], *, allow_network: bool = True
+) -> dict[str, dict[str, str | None]]:
     normalized_ips: list[str] = []
     seen: set[str] = set()
     for ip in ips:
@@ -262,8 +267,12 @@ def lookup_ips_geo(ips: list[str | None]) -> dict[str, dict[str, str | None]]:
             payload = _lookup_local_geo(lookup_ip) or _empty_geo()
             results[lookup_ip] = payload
             _write_geo_cache(lookup_ip, payload)
-        else:
+        elif allow_network:
             to_fetch.append(lookup_ip)
+        else:
+            # Cache-only best effort: no local DB and network disabled, so do not
+            # turn hundreds of historical IPs into minutes of ip-api timeouts.
+            results[lookup_ip] = _empty_geo()
 
     # ip-api /batch принимает максимум 100 элементов: режем на пачки, иначе
     # адреса после первой сотни остаются с пустым городом/ISP молча.
@@ -286,7 +295,7 @@ def lookup_ips_geo(ips: list[str | None]) -> dict[str, dict[str, str | None]]:
                     _write_geo_cache(lookup_ip, payload)
         except Exception:
             for lookup_ip in chunk:
-                results[lookup_ip] = lookup_ip_geo(lookup_ip)
+                results[lookup_ip] = lookup_ip_geo(lookup_ip, allow_network=allow_network)
 
         for lookup_ip in chunk:
             results.setdefault(lookup_ip, _empty_geo())

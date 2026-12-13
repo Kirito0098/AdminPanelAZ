@@ -9,8 +9,18 @@ from zoneinfo import ZoneInfo
 
 from app.services.notify_time import _normalize_timezone_name
 
+DEFAULT_RETENTION_DAYS = 90
 _PRESET_DAYS: dict[str, int] = {"1d": 1, "7d": 7, "30d": 30}
-_PRESET_LABELS: dict[str, str] = {"1d": "1 дн.", "7d": "7 дн.", "30d": "30 дн."}
+# range_key -> chart bucket: the only preset-to-step table for /traffic/chart.
+_CHART_BUCKET_BY_RANGE: dict[str, str] = {
+    "1h": "minute5",
+    "1d": "hour",
+    "7d": "day",
+    "30d": "day",
+    "all": "month",
+}
+_CHART_RANGE_DAYS: dict[str, int | None] = {"1h": 0, "1d": 1, "7d": 7, "30d": 30, "all": None}
+_DEFAULT_CHART_RANGE = "7d"
 
 
 class TrafficPeriodError(Exception):
@@ -28,7 +38,11 @@ class TrafficPeriodWindow:
     since_utc: datetime
     until_utc: datetime
     retention_days: int
-    label: str
+
+
+def normalize_retention_days(retention_days: int | None) -> int:
+    """0/empty means the default, matching the purge job and traffic-limit checks."""
+    return max(1, int(retention_days or DEFAULT_RETENTION_DAYS))
 
 
 def _error(message: str, retention_days: int) -> TrafficPeriodError:
@@ -73,23 +87,16 @@ def _parse_iso_date(raw: str | None) -> date | None:
         return None
 
 
-def _custom_label(from_d: date, to_d: date) -> str:
-    if from_d == to_d:
-        return from_d.strftime("%d.%m.%Y")
-    return f"{from_d.strftime('%d.%m.%Y')} — {to_d.strftime('%d.%m.%Y')}"
-
-
 def resolve_traffic_period(
     *,
     period: str | None,
     from_s: str | None,
     to_s: str | None,
-    retention_days: int,
+    retention_days: int | None,
     tz_name: str,
     now: datetime | None = None,
 ) -> TrafficPeriodWindow:
-    if retention_days < 1:
-        raise _retention_error(retention_days)
+    retention_days = normalize_retention_days(retention_days)
 
     tz = _resolve_tz(tz_name)
     instant = now if now is not None else datetime.now(timezone.utc)
@@ -134,7 +141,6 @@ def resolve_traffic_period(
             since_utc=since_utc,
             until_utc=until_utc,
             retention_days=retention_days,
-            label=_custom_label(from_parsed, to_parsed),
         )
 
     preset = (period or "30d").strip().lower()
@@ -144,6 +150,8 @@ def resolve_traffic_period(
             retention_days,
         )
     days = _PRESET_DAYS[preset]
+    if days > retention_days:
+        raise _retention_error(retention_days)
     since_utc = until_naive - timedelta(days=days)
     return TrafficPeriodWindow(
         mode="preset",
@@ -153,34 +161,33 @@ def resolve_traffic_period(
         since_utc=since_utc,
         until_utc=until_naive,
         retention_days=retention_days,
-        label=_PRESET_LABELS.get(preset, preset),
     )
 
 
-def chart_bucket_for_window(
-    window: TrafficPeriodWindow,
-    *,
-    range_key: str | None = None,
-) -> str:
-    if window.mode == "preset":
-        key = (range_key or window.period or "7d").strip().lower()
-        if key == "24h":
-            key = "1d"
-        if key == "1h":
-            return "minute5"
-        if key == "1d":
-            return "hour"
-        if key in ("7d", "30d"):
-            return "day"
-        if key == "all":
-            return "month"
-        return "day"
+def normalize_chart_range(range_key: str | None) -> str:
+    key = (range_key or _DEFAULT_CHART_RANGE).strip().lower()
+    if key == "24h":
+        key = "1d"
+    return key if key in _CHART_BUCKET_BY_RANGE else _DEFAULT_CHART_RANGE
 
+
+def chart_bucket_for_range(range_key: str) -> str:
+    return _CHART_BUCKET_BY_RANGE[range_key]
+
+
+def validate_chart_range(range_key: str, retention_days: int | None) -> None:
+    """Chart presets must not reach deeper than the stored window (same 400 as overview)."""
+    retention_days = normalize_retention_days(retention_days)
+    days = _CHART_RANGE_DAYS[normalize_chart_range(range_key)]
+    if days is not None and days > retention_days:
+        raise _retention_error(retention_days)
+
+
+def chart_bucket_for_window(window: TrafficPeriodWindow) -> str:
+    assert window.mode == "custom"
     assert window.from_date is not None and window.to_date is not None
-    # Inclusive calendar days. Max allowed custom window is retention_days+1
-    # (validate: (to-from).days <= retention), so a ≤90 threshold would force
-    # the full retention range into monthly buckets (2–3 points). Custom is
-    # already capped by retention — keep day resolution for the whole window.
+    # Custom is already capped by retention; keep day resolution for long windows
+    # instead of collapsing half a year of days into 2–3 monthly points.
     span_days = (window.to_date - window.from_date).days + 1
     if span_days <= 2:
         return "hour"

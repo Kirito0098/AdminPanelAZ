@@ -13,7 +13,15 @@ from app.services.chart_timezone import (
     naive_utc_to_local,
     resolve_chart_timezone,
 )
-from app.services.traffic.period import TrafficPeriodWindow, chart_bucket_for_window
+from app.services.traffic.period import (
+    TrafficPeriodError,
+    TrafficPeriodWindow,
+    chart_bucket_for_range,
+    chart_bucket_for_window,
+    normalize_chart_range,
+    normalize_retention_days,
+    validate_chart_range,
+)
 
 _EMPTY_BUCKET = {"vpn": 0, "antizapret": 0, "openvpn": 0, "wireguard": 0, "amneziawg2": 0}
 _BUCKET_STRFTIME = {"hour": "%Y-%m-%d %H", "day": "%Y-%m-%d", "month": "%Y-%m"}
@@ -212,50 +220,48 @@ def fetch_traffic_chart(
 ) -> dict:
     scope_ids = [node_ids] if isinstance(node_ids, int) else list(node_ids)
     client = (client or "").strip()
-    range_key = (range_key or "7d").strip().lower()
+    range_key = normalize_chart_range(range_key)
     protocol_filter = (protocol_filter or "all").strip().lower()
     tz = resolve_chart_timezone(explicit=tz_name)
 
     if not client:
         return {"error": "Параметр client обязателен"}
 
-    if range_key == "24h":
-        range_key = "1d"
-    if range_key not in ("1h", "1d", "7d", "30d", "all"):
-        range_key = "7d"
     if protocol_filter not in ("all", "openvpn", "wireguard", "amneziawg2"):
         protocol_filter = "all"
+
+    retention_days = (
+        period_window.retention_days
+        if period_window is not None
+        else normalize_retention_days(get_settings().traffic_sample_retention_days)
+    )
+    if period_window is None:
+        try:
+            validate_chart_range(range_key, retention_days)
+        except TrafficPeriodError as exc:
+            return {"error": str(exc)}
 
     now = datetime.utcnow()
     since_dt = None
     until_dt = None
     bucket = "day"
     response_range = range_key
-    retention_days = (
-        period_window.retention_days
-        if period_window is not None
-        else get_settings().traffic_sample_retention_days
-    )
 
     if period_window is not None and period_window.mode == "custom":
         since_dt = period_window.since_utc
         until_dt = period_window.until_utc
         bucket = chart_bucket_for_window(period_window)
         response_range = "custom"
-    elif range_key == "1h":
-        since_dt = now - timedelta(hours=1)
-        bucket = "minute5"
-    elif range_key == "1d":
-        since_dt = now - timedelta(hours=24)
-        bucket = "hour"
-    elif range_key == "7d":
-        since_dt = now - timedelta(days=7)
-        bucket = "day"
-    elif range_key == "30d":
-        since_dt = now - timedelta(days=30)
-        bucket = "day"
     else:
-        bucket = "month"
+        bucket = chart_bucket_for_range(range_key)
+        if range_key == "1h":
+            since_dt = now - timedelta(hours=1)
+        elif range_key == "1d":
+            since_dt = now - timedelta(hours=24)
+        elif range_key == "7d":
+            since_dt = now - timedelta(days=7)
+        elif range_key == "30d":
+            since_dt = now - timedelta(days=30)
 
     base_query = db.query(UserTrafficSample).filter(
         UserTrafficSample.node_id.in_(scope_ids),

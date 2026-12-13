@@ -43,8 +43,8 @@ export async function getTrafficChart(
   return apiFetch<TrafficChartData>(`/traffic/chart?${params}`)
 }
 
-export async function getTrafficClientSessions(client: string, limit = 30) {
-  const params = new URLSearchParams({ client, limit: String(limit) })
+export async function getTrafficClientSessions(client: string) {
+  const params = new URLSearchParams({ client })
   return apiFetch<TrafficClientSessions>(`/traffic/client-sessions?${params}`)
 }
 
