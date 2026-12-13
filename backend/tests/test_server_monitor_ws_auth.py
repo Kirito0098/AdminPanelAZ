@@ -1,5 +1,7 @@
 """/server-monitor/ws accepts only one-time stream tickets of active admins."""
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -45,7 +47,7 @@ def ws(monkeypatch):
 
     app = FastAPI()
     app.include_router(server_monitor.router)
-    yield SimpleNamespace(client=TestClient(app), factory=factory)
+    yield SimpleNamespace(client=TestClient(app), factory=factory, adapter=adapter)
     engine.dispose()
 
 
@@ -77,6 +79,43 @@ def test_ws_rejects_non_admin_ticket(ws):
 
 def test_ws_rejects_inactive_admin_ticket(ws):
     _assert_rejected(ws.client, f"ticket={_ticket(ws, 'retired')}")
+
+
+def test_ws_reports_a_failed_tick_and_keeps_streaming(monkeypatch):
+    sent: list[dict] = []
+
+    class FakeSocket:
+        query_params = {"ticket": "ticket", "iface": "eth0"}
+
+        async def accept(self) -> None:
+            return None
+
+        async def close(self, code: int = 1000) -> None:
+            return None
+
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text))
+            if len(sent) >= 3:
+                raise WebSocketDisconnect(1000)
+
+    adapter = MagicMock()
+    adapter.get_server_metrics.side_effect = [
+        RuntimeError("node agent restarting"),
+        {"cpu_percent": 7.0, "memory_percent": 8.0, "timestamp": "t2"},
+        {"cpu_percent": 9.0, "memory_percent": 10.0, "timestamp": "t3"},
+    ]
+    adapter.get_server_live_throughput.return_value = {"interfaces": []}
+    monkeypatch.setattr(server_monitor, "_is_server_monitor_enabled", lambda: True)
+    monkeypatch.setattr(server_monitor, "get_active_adapter", lambda db: adapter)
+    monkeypatch.setattr(server_monitor, "admin_from_stream_ticket", lambda *a, **k: None)
+    monkeypatch.setattr(server_monitor, "_WS_TICK_SLEEP_S", 0)
+    monkeypatch.setattr(database_module, "SessionLocal", lambda: MagicMock())
+
+    asyncio.run(server_monitor.monitor_ws(FakeSocket()))
+
+    assert "error" in sent[0]
+    assert sent[1]["cpu_percent"] == 7.0
+    assert sent[2]["cpu_percent"] == 9.0
 
 
 def test_ws_rejects_ticket_for_another_stream(ws):

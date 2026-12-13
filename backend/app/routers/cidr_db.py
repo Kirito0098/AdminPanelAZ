@@ -347,6 +347,7 @@ def cidr_db_refresh(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Обновление CIDR БД уже выполняется",
         }
@@ -371,8 +372,8 @@ def cidr_db_refresh(
         "success": True,
         "queued": True,
         "task_id": task_id,
-        "message": message,
-    }
+            "message": message,
+        }
 
 
 @router.post("/generate", status_code=status.HTTP_202_ACCEPTED)
@@ -407,6 +408,7 @@ def cidr_db_generate(
             return {
                 "success": True,
                 "queued": True,
+                "already_running": True,
                 "task_id": active["task_id"],
                 "message": "Оценка CIDR из БД уже выполняется",
             }
@@ -416,7 +418,6 @@ def cidr_db_generate(
 
         start_cidr_task(task_id, _estimate_runner)
         return {"success": True, "queued": True, "task_id": task_id, "message": "Dry-run генерации из БД запущен"}
-
     # The compile is long and its apply step would fail on a busy node: reject
     # before the task exists instead of failing after a 10-minute compile.
     if payload.apply_after:
@@ -427,6 +428,7 @@ def cidr_db_generate(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Генерация CIDR-файлов из БД уже выполняется",
         }
@@ -514,6 +516,7 @@ def cidr_db_rollback(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Откат CIDR уже выполняется",
         }
@@ -597,6 +600,7 @@ def cidr_db_deploy(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Развёртывание CIDR уже выполняется",
         }
@@ -677,6 +681,7 @@ def antifilter_refresh(user: User = Depends(require_admin), db: Session = Depend
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Обновление антифильтра уже выполняется (~3–5 минут)",
         }

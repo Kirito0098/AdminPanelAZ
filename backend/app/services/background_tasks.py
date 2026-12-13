@@ -662,14 +662,23 @@ class BackgroundTaskService:
             "output": str(result.get("output") or ""),
         }
 
-    def task_rebuild_frontend(self, progress_updater: Callable[[int, str, str | None], None] | None = None) -> dict[str, str]:
+    def task_rebuild_frontend(
+        self,
+        progress_updater: Callable[[int, str, str | None], None] | None = None,
+        *,
+        allow_local_build: bool = False,
+    ) -> dict[str, str]:
         from app.services.system_update import apply_controller_rebuild
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_rebuild(repo_root=PROJECT_ROOT, progress=_progress)
+        result = apply_controller_rebuild(
+            repo_root=PROJECT_ROOT,
+            progress=_progress,
+            allow_local_build=allow_local_build,
+        )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Пересборка не выполнена"
             raise RuntimeError(error_text)
@@ -1030,13 +1039,16 @@ class BackgroundTaskService:
         _submit_in_current_context(_worker)
 
     def build_accepted_payload(self, task: BackgroundTask, message: str) -> dict[str, Any]:
+        from app.config import get_settings
+        from app.services.panel_paths import api_prefix
+
         payload = self.serialize_background_task(task)
         payload.update(
             {
                 "success": True,
                 "queued": True,
                 "message": message,
-                "status_url": f"/api/tasks/{task.id}",
+                "status_url": f"{api_prefix(get_settings())}/tasks/{task.id}",
             }
         )
         return payload

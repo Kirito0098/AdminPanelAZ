@@ -25,6 +25,7 @@ from app.services.site_diagnostics import (
     resolve_diagnostics_context,
     run_site_diagnostics,
 )
+from app.services.task_conflicts import conflict_response
 
 router = APIRouter(prefix="/site-diagnostics", tags=["site-diagnostics"])
 
@@ -40,10 +41,6 @@ _REFUSE_DISABLED = (
     "Уберите флаг, если перед сервером нет своего reverse proxy или он передаёт домен панели."
 )
 # Фоновые задачи, которые переписывают конфигурацию nginx и перезагружают его.
-_NGINX_TASK_CONFLICTS = (
-    ("vpn_network_publish", "Сначала дождитесь завершения публикации панели"),
-    ("portal_publish", "Сейчас выполняется настройка портала"),
-)
 
 
 # Запрос с сервера по SSH-туннелю приходит мимо nginx — default-deny его не задевает.
@@ -110,14 +107,7 @@ def _front_proxy_detail(request: Request, env: dict[str, str], script: str) -> s
 
 
 def _nginx_task_conflict_response() -> JSONResponse | None:
-    for task_type, detail in _NGINX_TASK_CONFLICTS:
-        active_task = background_task_service.find_active_task(task_type)
-        if active_task:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"detail": detail, "active_task_id": active_task.id},
-            )
-    return None
+    return conflict_response()
 
 
 def _close_ip_access_message(result: DefaultDenyResult) -> str:

@@ -1,4 +1,5 @@
 from pathlib import Path
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -51,6 +52,15 @@ from app.services.panel_publish_info import (
 )
 
 router = APIRouter(tags=["maintenance"])
+logger = logging.getLogger(__name__)
+
+
+def _require_vpn_network_feature() -> None:
+    if not get_feature_service().is_enabled("vpn_network"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("vpn_network"),
+        )
 
 
 @router.get("/settings/vpn-network", response_model=VpnNetworkSettingsResponse)
@@ -58,11 +68,7 @@ def get_vpn_network_settings(
     request: Request,
     _: User = Depends(require_admin),
 ):
-    if not get_feature_service().is_enabled("vpn_network"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("vpn_network"),
-        )
+    _require_vpn_network_feature()
     settings = get_settings()
     env_path = Path(__file__).resolve().parents[2] / ".env"
     env = EnvFileService(env_path)
@@ -128,9 +134,11 @@ def get_vpn_network_settings(
         )
         portal_ready = portal_status.get("portal_ready")
         portal_dns_hint = portal_status.get("dns_hint") or None
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 — блок портала не должен ломать вкладку «Адрес сайта»
+        logger.warning("vpn-network settings: portal block failed: %s", exc, exc_info=True)
         suggested_portal = None
         portal_domain = None
+        portal_dns_hint = f"Не удалось проверить портал: {exc}"
 
     return VpnNetworkSettingsResponse(
         mode_key=ctx["mode_key"],
@@ -172,11 +180,7 @@ def get_vpn_network_domain_ssl(
     domain: str,
     _: User = Depends(require_admin),
 ):
-    if not get_feature_service().is_enabled("vpn_network"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("vpn_network"),
-        )
+    _require_vpn_network_feature()
     domain_host = domain.strip().split(":")[0]
     if not domain_host:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите домен")
@@ -204,24 +208,12 @@ def get_vpn_network_port_status(
     role: str = "backend",
     _: User = Depends(require_admin),
 ):
-    if not get_feature_service().is_enabled("vpn_network"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("vpn_network"),
-        )
+    _require_vpn_network_feature()
     allowed_roles = {"backend", "nginx_https", "nginx_http"}
     if role not in allowed_roles:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректная роль порта")
     result = inspect_tcp_port(port, role=role)
     return VpnNetworkPortStatusResponse(**result)
-
-def _require_vpn_network_feature() -> None:
-    if not get_feature_service().is_enabled("vpn_network"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("vpn_network"),
-        )
-
 
 def _ddns_settings_response() -> DdnsSettingsResponse:
     return DdnsSettingsResponse(**ddns_settings_service.public_ddns_status())
@@ -371,11 +363,7 @@ def publish_vpn_network(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    if not get_feature_service().is_enabled("vpn_network"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("vpn_network"),
-        )
+    _require_vpn_network_feature()
 
     if payload.mode in {"nginx_le", "uvicorn_le"} and not (payload.domain or "").strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="DOMAIN обязателен для Let's Encrypt")
@@ -434,23 +422,11 @@ def publish_vpn_network(
         if payload.http_acme_port == payload.https_public_port:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="HTTP_ACME_PORT совпадает с HTTPS_PUBLIC_PORT")
 
-    for task_type, detail in (("portal_publish", "Сейчас выполняется настройка портала"),):
-        active_task = background_task_service.find_active_task(task_type)
-        if active_task:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"detail": detail, "active_task_id": active_task.id},
-            )
+    from app.services.task_conflicts import conflict_response
 
-    active = background_task_service.find_active_task("vpn_network_publish")
-    if active:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content={
-                "detail": "Публикация панели уже выполняется",
-                "active_task_id": active.id,
-            },
-        )
+    conflict = conflict_response()
+    if conflict is not None:
+        return conflict
 
     task_payload = payload.model_dump()
     if task_payload.get("domain"):

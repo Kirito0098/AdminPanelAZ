@@ -83,7 +83,12 @@ from app.routers import settings as settings_router
 from app.routers import users
 from app.routers import me
 from app.services.admin_bootstrap import upsert_bootstrap_admin
-from app.services.node_manager import get_active_adapter, get_active_node, sync_local_node
+from app.services.node_manager import (
+    get_active_adapter,
+    get_active_node,
+    repair_stale_active_node,
+    sync_local_node,
+)
 from app.services.ip_restriction import ip_restriction_service
 from app.services.lifespan_workers import (
     cancel_background_tasks,
@@ -130,6 +135,7 @@ def _seed_database():
             logger.warning("bootstrap admin skipped: %s", exc)
 
         sync_local_node(db)
+        repair_stale_active_node(db)
 
         try:
             admin = db.query(User).filter(User.role == UserRole.admin).first()
@@ -601,13 +607,18 @@ def _mount_frontend(app: FastAPI) -> None:
         async def redirect_access_path_trailing_slash():
             return RedirectResponse(url=f"{_ACCESS_PREFIX}/", status_code=301)
 
-        @app.get("/p", include_in_schema=False)
-        @app.get("/p/{full_path:path}", include_in_schema=False)
-        async def serve_portal_spa_root(request: Request, full_path: str = ""):
-            """Client portal pages on the portal host (ignore panel ACCESS_PATH)."""
-            from app.services.html_csp import serve_html_with_nonce
+        # The portal lives at the domain root as /p/…; when the panel itself was put
+        # under /p, registering the portal first would shadow every panel page.
+        portal_root_conflict = _ACCESS_PREFIX == "/p" or _ACCESS_PREFIX.startswith("/p/")
+        if not portal_root_conflict:
 
-            return serve_html_with_nonce(request, index_file, portal_root=True)
+            @app.get("/p", include_in_schema=False)
+            @app.get("/p/{full_path:path}", include_in_schema=False)
+            async def serve_portal_spa_root(request: Request, full_path: str = ""):
+                """Client portal pages on the portal host (ignore panel ACCESS_PATH)."""
+                from app.services.html_csp import serve_html_with_nonce
+
+                return serve_html_with_nonce(request, index_file, portal_root=True)
 
     @app.api_route(
         f"{_API_PREFIX}/{{rest:path}}",
@@ -625,12 +636,12 @@ def _mount_frontend(app: FastAPI) -> None:
     async def serve_spa(full_path: str, request: Request):
         from app.services.html_csp import serve_html_with_nonce
 
-        api_segment = _API_PREFIX.lstrip("/")
+        api_segment = _API_PREFIX[len(spa_prefix) :].strip("/")
         if full_path.startswith(f"{api_segment}/") or full_path == api_segment or is_scanner_probe_path(full_path):
             from fastapi import HTTPException
 
             raise HTTPException(status_code=404)
-        # When ACCESS_PATH is set, /p/… is handled by serve_portal_spa_root.
+        # When ACCESS_PATH is set (unless it is /p itself), /p/… is handled by serve_portal_spa_root.
         # Without ACCESS_PATH, portal pages share this catch-all at domain root.
         portal_root = (not spa_prefix) and (full_path == "p" or full_path.startswith("p/"))
         if full_path and "\x00" not in full_path:

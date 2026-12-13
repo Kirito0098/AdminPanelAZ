@@ -48,6 +48,7 @@ from app.schemas import (
     WarperSubnetUpdate,
     WarperTextContentResponse,
     WarperTextSaveRequest,
+    WarperToggleRequest,
     WarperTrafficResponse,
     WarperUpdatesCheckResponse,
 )
@@ -106,9 +107,20 @@ def warper_doctor(_: User = Depends(require_admin), db: Session = Depends(get_db
 
 
 @router.post("/toggle", response_model=WarperActionResponse)
-def warper_toggle(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def warper_toggle(
+    payload: WarperToggleRequest | None = None,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     adapter = get_active_adapter(db)
     node = get_active_node(db)
+    desired = payload.enable if payload is not None else None
+    if desired is not None:
+        current = bool(adapter.get_warper_health().get("active"))
+        if current == desired:
+            return _action_response(
+                {"message": "AZ-WARP уже включён" if desired else "AZ-WARP уже выключен"}, node
+            )
     return _action_response(adapter.warper_toggle(), node)
 
 
@@ -117,10 +129,14 @@ def warper_domains_list(_: User = Depends(require_admin), db: Session = Depends(
     adapter = get_active_adapter(db)
     node = get_active_node(db)
     payload = adapter.get_warper_domains_bundle()
+    if not isinstance(payload, dict):
+        payload = {"raw": payload}
     lists = payload.get("lists") or {}
+    if not isinstance(lists, dict):
+        lists = {}
     return WarperDomainsResponse(
         domains=payload.get("domains") or [],
-        lists=WarperDomainListsStatus(**lists),
+        lists=WarperDomainListsStatus(**{key: bool(value) for key, value in lists.items()}),
         user_text=payload.get("user_text"),
         **_node_meta(node),
     )
@@ -634,7 +650,9 @@ def warper_updates_check(
     adapter = get_active_adapter(db)
     node = get_active_node(db)
     data = adapter.warper_check_for_updates(force=force)
-    return WarperUpdatesCheckResponse(**data, **_node_meta(node))
+    if not isinstance(data, dict):
+        data = {"raw": data}
+    return WarperUpdatesCheckResponse(**{**data, **_node_meta(node)})
 
 
 def _iter_warper_update_sse(adapter) -> Iterator[str]:

@@ -320,6 +320,12 @@ def test_more_menu_hides_disabled_modules(db, monkeypatch):
     assert i18n.BTN_MENU_UNLOCK_CODES in labels
 
 
+def test_more_menu_labels_come_from_the_i18n_catalog():
+    assert menu._menu_button_label("pay_request") == i18n.BTN_PAY
+    assert menu._menu_button_label("portal") == i18n.BTN_MENU_PORTAL
+    assert menu._menu_button_label("admin_chat") == i18n.BTN_MENU_ADMIN
+
+
 def test_mini_settings_hides_bot_state_from_a_regular_user(db, monkeypatch):
     from app.routers import tg_mini as mini_root
     from app.routers.tg_mini import settings as mini_settings_module

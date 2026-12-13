@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
+from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.schemas import (
@@ -15,8 +16,13 @@ from app.schemas import (
     UserMessageOut,
 )
 from app.services import user_messages as chat
+from app.services.panel_paths import api_prefix
 
 router = APIRouter(prefix="/messages", tags=["messages"])
+
+
+def _attachment_url(user_id: int, message_id: int) -> str:
+    return f"{api_prefix(get_settings())}/messages/{user_id}/{message_id}/attachment"
 
 
 @router.get("/threads", response_model=list[MessageThreadOut])
@@ -67,7 +73,7 @@ def list_messages(
             created_at=row.created_at,
             read_by_admin_at=row.read_by_admin_at,
             attachment_url=(
-                f"/messages/{user_id}/{row.id}/attachment" if row.attachment_file_id else None
+                _attachment_url(user_id, row.id) if row.attachment_file_id else None
             ),
         )
         for row in rows

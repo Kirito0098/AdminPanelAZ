@@ -145,6 +145,9 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
             "/api/logs/openvpn-sockets",
             "/api/monitoring/overview",
         ),
+        # Весь роутер мониторинга: частичный список путей оставлял stream/incidents/историю
+        # доступными при выключенном модуле «Наблюдение».
+        api_prefixes=("/api/monitoring",),
         frontend_paths=("/monitoring",),
     ),
     FeatureToggleDefinition(
@@ -447,6 +450,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="low",
         default=True,
         group="app_module",
+        settings_tabs=("config_delivery",),
     ),
     FeatureToggleDefinition(
         key="unlock_codes",

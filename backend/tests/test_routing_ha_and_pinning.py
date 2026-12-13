@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -240,6 +242,36 @@ def test_provider_deploy_without_sources_stays_success(provider_db, monkeypatch,
     provider_db.refresh(group)
     assert group.sync_status == SyncStatus.synced
     adapter.get_provider_content.assert_not_called()
+
+
+def test_provider_deploy_stages_lists_atomically(provider_db, monkeypatch, tmp_path):
+    """LIST_DIR is read by route_budget/deploy: a half-written list must never appear (nodes-02-F13)."""
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
+    }
+    adapter.get_provider_content.return_value = {"content": "142.250.0.0/15\n"}
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+    monkeypatch.setattr(provider_sync, "run_multi_deploy", MagicMock(return_value={"success": True, "per_node": []}))
+    writes: list[tuple[str, str]] = []
+    real_write = provider_sync.atomic_write_text
+
+    def spy(path, content):
+        writes.append((str(path), content))
+        real_write(path, content)
+
+    monkeypatch.setattr(provider_sync, "atomic_write_text", spy)
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is True
+    staged_path = os.path.join(str(tmp_path), "google-ips.txt")
+    assert writes == [(staged_path, "142.250.0.0/15\n")]
+    with open(staged_path, encoding="utf-8") as handle:
+        assert handle.read() == "142.250.0.0/15\n"
+    assert stat.S_IMODE(os.stat(staged_path).st_mode) == 0o600
+    assert not [name for name in os.listdir(tmp_path) if name.startswith(".tmp_")]
 
 
 # --- routing apply node pinning --------------------------------------------

@@ -13,6 +13,7 @@ from app.schemas import (
     LatestChangelogResponse,
     MessageResponse,
     ServerConfigApplyRequest,
+    SystemRebuildRequest,
     SystemUpdateRequest,
 )
 from app.services.action_log import log_action
@@ -125,22 +126,10 @@ def latest_changelog(_: User = Depends(require_admin)):
 
 
 # Update and rebuild restart the panel and with it the server-config script mid-write, so none of them overlap.
-_EXCLUSIVE_TASKS = {
-    "update_system": "Обновление системы уже выполняется",
-    "rebuild_frontend": "Пересборка frontend уже выполняется",
-    "server_config": "Настройки сервера уже обновляются",
-}
-
-
 def _busy_conflict() -> JSONResponse | None:
-    for task_type, busy in _EXCLUSIVE_TASKS.items():
-        active = background_task_service.find_active_task(task_type)
-        if active:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"detail": busy, "active_task_id": active.id},
-            )
-    return None
+    from app.services.task_conflicts import conflict_response
+
+    return conflict_response()
 
 
 @router.post("/update", status_code=status.HTTP_202_ACCEPTED)
@@ -232,8 +221,24 @@ def server_config_apply(
     return background_task_service.build_accepted_payload(task, "Настройки сервера обновляются в фоне.")
 
 
+@router.get("/rebuild/preflight")
+def rebuild_preflight(_: User = Depends(require_admin)):
+    from app.services.system_update import local_build_memory
+
+    memory = local_build_memory()
+    return {
+        "local_build_risky": bool(memory["risky"]),
+        "mem_total_kb": memory["mem_total_kb"],
+        "swap_total_kb": memory["swap_total_kb"],
+    }
+
+
 @router.post("/rebuild", status_code=status.HTTP_202_ACCEPTED)
-def rebuild_panel(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def rebuild_panel(
+    payload: SystemRebuildRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
     if not get_feature_service().is_enabled("panel_ops"):
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -245,9 +250,13 @@ def rebuild_panel(db: Session = Depends(get_db), user: User = Depends(require_ad
         )
     if conflict := _busy_conflict():
         return conflict
+    allow_local_build = bool(payload.allow_local_build) if payload else False
 
     def _callable(progress_updater=None):
-        return background_task_service.task_rebuild_frontend(progress_updater)
+        return background_task_service.task_rebuild_frontend(
+            progress_updater,
+            allow_local_build=allow_local_build,
+        )
 
     task = background_task_service.enqueue_background_task(
         "rebuild_frontend",

@@ -10,9 +10,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.auth import access_token_session_id, get_active_user_from_access_token
+from app.config import get_settings
 from app.database import SessionLocal
 from app.services.active_web_session import active_web_session_service
 from app.services.notify_time import get_client_timezone_from_request, remember_client_timezone
+from app.services.panel_paths import is_api_path, strip_access_path
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,8 @@ def _touch_session(request: Request, token: str, session_id: str, client_tz: str
 class ActiveSessionMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         path = request.url.path
-        if path.startswith("/api/") and path not in _SKIP_PATHS:
+        settings = get_settings()
+        if is_api_path(path, settings) and strip_access_path(path, settings) not in _SKIP_PATHS:
             auth_header = request.headers.get("Authorization") or ""
             if auth_header.startswith("Bearer "):
                 token = auth_header[7:].strip()

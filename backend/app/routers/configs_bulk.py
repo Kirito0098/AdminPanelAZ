@@ -2,11 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
+from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.schemas import BulkConfigOpQueuedResponse, BulkConfigOpRequest
+from app.services.background_tasks import background_task_service
 from app.services.bulk_config_ops import enqueue_bulk_config_op
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
+from app.services.panel_paths import api_prefix
 
 router = APIRouter(prefix="/configs/bulk", tags=["configs"])
 
@@ -39,5 +42,5 @@ def bulk_config_operation(
 
     return BulkConfigOpQueuedResponse(
         task_id=task_id,
-        status_url=f"/api/tasks/{task_id}",
+        status_url=f"{api_prefix(get_settings())}/tasks/{task_id}",
     )

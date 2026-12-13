@@ -51,29 +51,12 @@ def _active_publish_mode_from_env(env, panel_domain: str) -> str | None:
     )
 
 
+from app.services.task_conflicts import conflict_response
+
+
 def _portal_task_conflict_response(*, portal_publish_detail: str):
-    """Return 409 JSONResponse if a conflicting background task is active, else None."""
-    from fastapi.responses import JSONResponse
-
-    from app.services.background_tasks import background_task_service
-
-    for task_type, detail in (("portal_publish", portal_publish_detail),):
-        active_task = background_task_service.find_active_task(task_type)
-        if active_task:
-            return JSONResponse(
-                status_code=409,
-                content={"detail": detail, "active_task_id": active_task.id},
-            )
-    vpn_task = background_task_service.find_active_task("vpn_network_publish")
-    if vpn_task:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "Сначала дождитесь завершения публикации панели",
-                "active_task_id": vpn_task.id,
-            },
-        )
-    return None
+    """409, если идёт публикация портала/панели или другая операция, перезапускающая панель."""
+    return conflict_response(overrides={"portal_publish": portal_publish_detail})
 
 
 def _maybe_save_portal_domain(db: Session, portal_host: str, panel_domain: str, *, save: bool) -> None:

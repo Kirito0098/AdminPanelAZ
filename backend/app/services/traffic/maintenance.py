@@ -540,7 +540,13 @@ class TrafficMaintenanceService:
 
         try:
             now = datetime.now(timezone.utc).replace(tzinfo=None)
-            status_rows = self.collect_status_rows_for_snapshot(adapter)
+            status_rows: list[dict] = []
+            baseline_warning: str | None = None
+            if adapter is not None:
+                try:
+                    status_rows = self.collect_status_rows_for_snapshot(adapter)
+                except Exception as exc:  # noqa: BLE001 - узел недоступен: статистику всё равно очищаем
+                    baseline_warning = f"Точку отсчёта снять не удалось: {exc}"
 
             deleted_info = self.delete_persisted_traffic_rows_by_scope(scope)
             stats_query = self.db.query(UserTrafficStatProtocol).filter(
@@ -569,6 +575,8 @@ class TrafficMaintenanceService:
                 },
                 "rebuilt": rebuilt_info,
             }
+            if baseline_warning:
+                detail["baseline_warning"] = baseline_warning
 
             if scope == "all":
                 message = (

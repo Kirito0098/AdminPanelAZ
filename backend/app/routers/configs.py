@@ -1,5 +1,5 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import time
 
 from datetime import datetime
 
@@ -81,8 +81,19 @@ from app.services.vpn_profile_visibility import (
 
 router = APIRouter(prefix="/configs", tags=["configs"])
 
-PROFILE_FILES_MAX_WORKERS = 12
+# Один общий бюджет на последовательный обход клиентов, когда batch-маршрута у агента нет.
+PROFILE_FILES_FALLBACK_BUDGET_S = 20.0
 MAX_CONFIG_CSV_IMPORT_BYTES = 10 * 1024 * 1024
+
+# Коды node_link_errors: узел недоступен/занят — повтор по одному клиенту только умножает ожидание.
+_NODE_LINK_ERROR_CODES = frozenset(
+    {"node_unreachable", "node_timeout", "node_busy", "node_auth", "node_tls_mismatch"}
+)
+
+
+def _is_node_link_error(exc: HTTPException) -> bool:
+    detail = exc.detail
+    return isinstance(detail, dict) and str(detail.get("code") or "") in _NODE_LINK_ERROR_CODES
 
 
 def _local_ip_for_config(db: Session, config: VpnConfig, adapter: NodeAdapter | None = None) -> str | None:
@@ -278,29 +289,38 @@ def _fetch_profile_files_map(
 
     clients = [(c.client_name, c.vpn_type) for c in configs]
     files_by_key: dict[str, list[dict[str, str]]] = {}
+    fallback_allowed = True
     try:
-        files_by_key = adapter.get_profile_files_batch(clients)
-    except Exception:
-        files_by_key = {}
+        files_by_key = adapter.get_profile_files_batch(clients) or {}
+    except HTTPException as exc:
+        # Узел недоступен/занят/не принял ключ — это уже классифицированная ошибка узла.
+        # Повтор по одному клиенту дал бы пустые профили после минут ожидания.
+        if _is_node_link_error(exc):
+            raise
+        # Старый агент без batch-маршрута: 404/405 — повод спросить профили по одному.
+        fallback_allowed = exc.status_code in (
+            status.HTTP_404_NOT_FOUND,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+    except Exception:  # noqa: BLE001 - неизвестный сбой batch не должен множить запросы к узлу
+        fallback_allowed = False
 
     missing = [
         c
         for c in configs
         if profile_files_batch_key(c.client_name, c.vpn_type) not in files_by_key
     ]
-    if missing:
-        with ThreadPoolExecutor(max_workers=PROFILE_FILES_MAX_WORKERS) as pool:
-            futures = {
-                pool.submit(adapter.get_profile_files, c.client_name, c.vpn_type): c
-                for c in missing
-            }
-            for future in as_completed(futures):
-                config = futures[future]
-                key = profile_files_batch_key(config.client_name, config.vpn_type)
-                try:
-                    files_by_key[key] = future.result()
-                except Exception:
-                    files_by_key[key] = []
+    if missing and fallback_allowed:
+        # Агент сериализует запросы на host:port, поэтому идём по одному и с общим бюджетом.
+        deadline = time.monotonic() + PROFILE_FILES_FALLBACK_BUDGET_S
+        for config in missing:
+            if time.monotonic() >= deadline:
+                break
+            key = profile_files_batch_key(config.client_name, config.vpn_type)
+            try:
+                files_by_key[key] = adapter.get_profile_files(config.client_name, config.vpn_type)
+            except Exception:  # noqa: BLE001 - без профилей остаётся остальная карточка конфига
+                files_by_key[key] = []
 
     result: dict[int, list[dict[str, str]]] = {}
     for config in configs:

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
@@ -10,6 +11,8 @@ from app.database import get_db
 from app.models import User
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.stream_ticket import admin_from_stream_ticket
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/server-monitor", tags=["server-monitor"])
 settings = get_settings()
@@ -101,24 +104,35 @@ async def monitor_ws(websocket: WebSocket):
                 await websocket.close(code=1008)
                 return
 
-            # Throughput is measured by sampling counters over an interval (a blocking sleep).
-            metrics, live = await asyncio.to_thread(_read_metrics)
+            try:
+                # Throughput is measured by sampling counters over an interval (a blocking sleep).
+                metrics, live = await asyncio.to_thread(_read_metrics)
 
-            payload = {
-                "cpu_percent": metrics["cpu_percent"],
-                "memory_percent": metrics["memory_percent"],
-                "timestamp": metrics["timestamp"],
-            }
-            rows = live.get("interfaces") or []
-            row = next((r for r in rows if r.get("name") == iface), rows[0] if rows else None)
-            if row is not None:
-                payload["bandwidth"] = {
-                    "iface": row.get("name") or iface,
-                    "rx_mbps_latest": float(row.get("rx_mbps") or 0),
-                    "tx_mbps_latest": float(row.get("tx_mbps") or 0),
-                    "live": True,
+                payload = {
+                    "cpu_percent": metrics["cpu_percent"],
+                    "memory_percent": metrics["memory_percent"],
+                    "timestamp": metrics["timestamp"],
                 }
-            await websocket.send_text(json.dumps(payload))
+                rows = live.get("interfaces") or []
+                row = next((r for r in rows if r.get("name") == iface), rows[0] if rows else None)
+                if row is not None:
+                    payload["bandwidth"] = {
+                        "iface": row.get("name") or iface,
+                        "rx_mbps_latest": float(row.get("rx_mbps") or 0),
+                        "tx_mbps_latest": float(row.get("tx_mbps") or 0),
+                        "live": True,
+                    }
+                await websocket.send_text(json.dumps(payload))
+            except WebSocketDisconnect:
+                return
+            except Exception as exc:  # noqa: BLE001 - один сбойный тик узла не должен закрывать поток
+                logger.warning("server monitor tick failed: %s", exc)
+                try:
+                    await websocket.send_text(
+                        json.dumps({"error": "Метрики узла временно недоступны"})
+                    )
+                except (WebSocketDisconnect, RuntimeError):
+                    return
             await asyncio.sleep(_WS_TICK_SLEEP_S)
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         pass

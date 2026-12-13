@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -36,6 +37,8 @@ from app.services.panel_resource_metrics import VALID_PERIODS as PANEL_VALID_PER
 from app.services.panel_resource_metrics import query_history as query_panel_history
 from app.services.resource_metrics import VALID_PERIODS, query_history
 from app.services.stream_ticket import admin_from_stream_ticket
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
@@ -112,11 +115,15 @@ def monitoring_overview(
 ):
     try:
         return _build_monitoring_overview(db, scope=scope, ha_mode=ha_mode)
-    except Exception as exc:
+    except HTTPException:
+        # Ошибка узла (502/503/504/401 + {code,message,hint}) должна дойти до фронта как есть.
+        raise
+    except Exception:
+        logger.exception("monitoring overview build failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка сборки мониторинга: {exc}",
-        ) from exc
+            detail="Ошибка сборки мониторинга",
+        )
 
 
 @router.get("/incidents", response_model=NocIncidentsResponse)
@@ -127,11 +134,14 @@ def monitoring_incidents(
 ):
     try:
         return build_noc_incidents(db, limit=limit)
-    except Exception as exc:
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("monitoring incidents build failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка сборки инцидентов: {exc}",
-        ) from exc
+            detail="Ошибка сборки инцидентов",
+        )
 
 
 @router.get("/stream")
@@ -215,11 +225,14 @@ def connection_history(
 ):
     try:
         points, sample_count = query_connection_history(db, period=period, scope=scope)
-    except Exception as exc:
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("monitoring connection history failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка истории подключений: {exc}",
-        ) from exc
+            detail="Ошибка истории подключений",
+        )
     return ConnectionHistoryResponse(
         period=period,
         sample_count=sample_count,

@@ -68,3 +68,50 @@ def test_spa_catch_all_falls_back_to_index_for_client_routes(spa_client: TestCli
 
     assert response.status_code == 200
     assert response.text == "INDEX"
+
+
+def _access_path_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access_prefix: str):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>INDEX</html>", encoding="utf-8")
+    monkeypatch.setattr(main_module.settings, "frontend_dist_path", dist)
+    monkeypatch.setattr(main_module, "_ACCESS_PREFIX", access_prefix)
+    monkeypatch.setattr(main_module, "_API_PREFIX", f"{access_prefix}/api" if access_prefix else "/api")
+    portal_calls: list[bool] = []
+    monkeypatch.setattr(
+        "app.services.html_csp.serve_html_with_nonce",
+        lambda request, index_file, portal_root=False: (
+            portal_calls.append(portal_root),
+            PlainTextResponse("INDEX"),
+        )[1],
+    )
+    app = FastAPI()
+    main_module._mount_frontend(app)
+    return TestClient(app), portal_calls
+
+
+def test_unknown_api_path_under_access_path_is_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    client, _ = _access_path_client(tmp_path, monkeypatch, "/panel")
+
+    response = client.get("/panel/api/nope")
+
+    assert response.status_code == 404
+
+
+def test_client_routes_under_access_path_still_serve_panel_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    client, portal_calls = _access_path_client(tmp_path, monkeypatch, "/panel")
+
+    response = client.get("/panel/settings/security")
+
+    assert response.status_code == 200
+    assert response.text == "INDEX"
+    assert portal_calls == [False]
+
+
+def test_panel_access_path_p_keeps_panel_routes_not_portal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    client, portal_calls = _access_path_client(tmp_path, monkeypatch, "/p")
+
+    response = client.get("/p/settings/security")
+
+    assert response.status_code == 200
+    assert portal_calls == [False]

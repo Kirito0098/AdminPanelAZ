@@ -4,7 +4,7 @@ import time
 from html import escape
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -66,10 +66,10 @@ if(dwellEnabled){{ping();pingTimer=setInterval(ping,5000);}}
 def ip_blocked_page(request: Request, db: Session = Depends(get_db)):
     ip_settings = ip_restriction_service.get_settings(db)
     if not ip_settings.get("ip_restriction_enabled"):
-        return HTMLResponse(f'<script>location.href="{_LOGIN_PATH}"</script>', status_code=302)
+        return RedirectResponse(url=_LOGIN_PATH, status_code=302)
     client_ip = ip_restriction_service.get_client_ip(request)
     if ip_restriction_service.is_ip_allowed(db, client_ip):
-        return HTMLResponse(f'<script>location.href="{_LOGIN_PATH}"</script>', status_code=302)
+        return RedirectResponse(url=_LOGIN_PATH, status_code=302)
     dwell = ip_restriction_service.touch_ip_blocked_presence(db, client_ip)
     if dwell.get("banned"):
         return JSONResponse(status_code=403, content={"detail": "Доступ заблокирован"})

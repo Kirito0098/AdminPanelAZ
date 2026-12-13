@@ -381,37 +381,73 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
 
     let ws: WebSocket | null = null
     let attempt = 0
+    let reconnectTimer: number | null = null
+    let disposed = false
 
-    const disconnect = () => {
-      attempt += 1
-      ws?.close()
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+    }
+
+    const closeSocket = () => {
+      const current = ws
       ws = null
       wsRef.current = null
-      setWsConnected(false)
+      if (current) {
+        current.onclose = null
+        current.onerror = null
+        current.close()
+      }
+    }
+
+    const scheduleReconnect = () => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) return
+      clearReconnect()
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(5, Math.max(0, attempt - 1)))
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
+        void connect()
+      }, delay)
     }
 
     const connect = async () => {
-      disconnect()
+      clearReconnect()
+      closeSocket()
+      if (disposed) return
+      attempt += 1
       const current = attempt
       let ticket: string
       try {
         ticket = await getStreamTicket('server_monitor')
       } catch {
+        scheduleReconnect()
         return
       }
-      if (current !== attempt) return
-      const wsUrl = buildServerMonitorWsUrl({ ticket, iface })
-      ws = new WebSocket(wsUrl)
-      wsRef.current = ws
+      if (disposed || current !== attempt) return
+      const socket = new WebSocket(buildServerMonitorWsUrl({ ticket, iface }))
+      ws = socket
+      wsRef.current = socket
 
-      ws.onopen = () => setWsConnected(true)
-      ws.onclose = () => setWsConnected(false)
-      ws.onerror = () => setWsConnected(false)
-      ws.onmessage = (ev) => {
+      socket.onopen = () => {
+        attempt = 0
+        setWsConnected(true)
+      }
+      socket.onclose = () => {
+        setWsConnected(false)
+        if (ws === socket) {
+          ws = null
+          wsRef.current = null
+        }
+        scheduleReconnect()
+      }
+      socket.onerror = () => setWsConnected(false)
+      socket.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data)
-          setLiveCpu(data.cpu_percent)
-          setLiveRam(data.memory_percent)
+          if (typeof data.cpu_percent === 'number') setLiveCpu(data.cpu_percent)
+          if (typeof data.memory_percent === 'number') setLiveRam(data.memory_percent)
           if (data.bandwidth) {
             setLiveBw({ rx: data.bandwidth.rx_mbps_latest, tx: data.bandwidth.tx_mbps_latest })
           }
@@ -423,7 +459,9 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
 
     const onVisibility = () => {
       if (document.hidden) {
-        disconnect()
+        closeSocket()
+        clearReconnect()
+        setWsConnected(false)
         return
       }
       void connect()
@@ -435,7 +473,10 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     document.addEventListener('visibilitychange', onVisibility)
 
     return () => {
-      disconnect()
+      disposed = true
+      clearReconnect()
+      closeSocket()
+      setWsConnected(false)
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [user?.role, iface, activeNode?.id])

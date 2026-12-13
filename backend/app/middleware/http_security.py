@@ -12,41 +12,39 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from app.config import get_settings
-from app.services.panel_paths import expand_paths_for_access
+from app.services.panel_paths import strip_access_path
 
 settings = get_settings()
 
-NOINDEX_PATH_PREFIXES = expand_paths_for_access(
-    settings,
-    (
-        "/",
-        "/login",
-        "/settings",
-        "/routing",
-        "/antizapret",
-        "/server-monitor",
-        "/logs",
-        "/edit-files",
-        "/feature-disabled",
-        "/tg-mini",
-        "/api/public/route-download/",
-        "/api/auth/",
-        "/api/ip-blocked",
-        "/ip-blocked",
-        "/api/",
-    ),
+# Portal pages and its assets/API live at the domain root regardless of ACCESS_PATH.
+_ROOT_NOINDEX_EXACT = frozenset({"/p", "/assets", "/robots.txt"})
+_ROOT_NOINDEX_PREFIXES = ("/p/", "/assets/", "/api/public/")
+# Panel paths in canonical form; matched after ACCESS_PATH is stripped.
+_PANEL_NOINDEX_PREFIXES = (
+    "/login",
+    "/settings",
+    "/routing",
+    "/antizapret",
+    "/server-monitor",
+    "/logs",
+    "/edit-files",
+    "/feature-disabled",
+    "/tg-mini",
+    "/ip-blocked",
+    "/api/",
 )
 
 
-def should_noindex_path(path: str) -> bool:
+def should_noindex_path(path: str, settings_override=None) -> bool:
     if not path:
         return False
-    normalized = path.rstrip("/") or "/"
-    for prefix in NOINDEX_PATH_PREFIXES:
-        p = prefix.rstrip("/") or "/"
-        if normalized == p or path.startswith(prefix):
-            return True
-    return False
+    if path in _ROOT_NOINDEX_EXACT or any(path.startswith(prefix) for prefix in _ROOT_NOINDEX_PREFIXES):
+        return True
+    canonical = strip_access_path(path, settings_override if settings_override is not None else settings)
+    normalized = canonical.rstrip("/") or "/"
+    if normalized == "/":
+        return True
+    return any(normalized == prefix.rstrip("/") or canonical.startswith(prefix) for prefix in _PANEL_NOINDEX_PREFIXES)
 
 
 def build_robots_txt() -> str:
