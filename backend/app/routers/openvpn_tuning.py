@@ -19,13 +19,14 @@ from app.schemas import (
     OpenVpnTuningUpdate,
 )
 from app.services.action_log import log_action
-from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
+from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import (
     find_sync_group_for_primary,
     get_replica_nodes,
     is_auto_sync_enabled,
     require_ha_primary_for_config_ops,
 )
+from app.services.node_sync.replica_apply import enqueue_replica_apply
 
 logger = logging.getLogger(__name__)
 
@@ -74,17 +75,6 @@ def _store_tuning_intent(db: Session, duplicate: bool, logs: bool) -> None:
     db.commit()
 
 
-def _resolved(desired_duplicate, desired_logs, state: dict) -> tuple[bool, bool]:
-    """Желаемое значение: намерение панели, иначе то, что уже лежит в конфиге."""
-    duplicate = desired_duplicate
-    if duplicate is None:
-        duplicate = state.get("duplicate_cn") == "on"
-    logs = desired_logs
-    if logs is None:
-        logs = state.get("logs") == "on"
-    return bool(duplicate), bool(logs)
-
-
 def _intent_fields(node, state: dict) -> dict:
     duplicate_desired = node.openvpn_duplicate_cn
     logs_desired = node.openvpn_detailed_logs
@@ -100,13 +90,6 @@ def _intent_fields(node, state: dict) -> dict:
     }
 
 
-def _restore_tuning(adapter, node, state: dict) -> dict:
-    """setup.sh / обновление AntiZapret вернули стоковые conf — вернуть выбор панели."""
-    duplicate, logs = _resolved(node.openvpn_duplicate_cn, node.openvpn_detailed_logs, state)
-    adapter.apply_openvpn_tuning(duplicate=duplicate, logs=logs)
-    return adapter.get_openvpn_tuning()
-
-
 @router.get("", response_model=OpenVpnTuningStateOut)
 def get_openvpn_tuning(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     adapter = get_active_adapter(db)
@@ -115,19 +98,17 @@ def get_openvpn_tuning(db: Session = Depends(get_db), _: User = Depends(require_
         state = adapter.get_openvpn_tuning()
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
-    if not _intent_fields(node, state)["in_sync"]:
-        try:
-            state = _restore_tuning(adapter, node, state)
-        except Exception as exc:  # noqa: BLE001 — состояние показываем как есть, с предупреждением
-            logger.warning("openvpn tuning self-heal failed: %s", exc)
-            state = {
-                **state,
-                "warnings": [
-                    *(state.get("warnings") or []),
-                    f"Выбор панели не удалось вернуть на диск: {exc}. Нажмите «Сохранить» ещё раз.",
-                ],
-            }
-    return OpenVpnTuningStateOut(**{**state, **_intent_fields(node, state)})
+    intent = _intent_fields(node, state)
+    if not intent["in_sync"]:
+        state = {
+            **state,
+            "warnings": [
+                *(state.get("warnings") or []),
+                "Выбор панели расходится с конфигом на узле. Нажмите «Вернуть выбор панели»: "
+                "конфиг будет перезаписан, службы OpenVPN перезапустятся.",
+            ],
+        }
+    return OpenVpnTuningStateOut(**{**state, **intent, "restore_needed": not intent["in_sync"]})
 
 
 @router.put("", response_model=OpenVpnTuningStateOut)
@@ -146,16 +127,19 @@ def apply_openvpn_tuning(
     result["warnings"] = [
         *(result.get("warnings") or []),
         *_write_setup_tuning(get_active_adapter(db), payload.duplicate, payload.logs),
-        *_replicate_to_replicas(
-            db,
-            lambda adapter: (
-                adapter.apply_openvpn_tuning(duplicate=payload.duplicate, logs=payload.logs),
-                adapter.update_antizapret_settings(
-                    _setup_tuning_updates(payload.duplicate, payload.logs)
-                ),
+    ]
+    replica_task_id = enqueue_replica_apply(
+        db,
+        get_active_node(db).id,
+        lambda adapter: (
+            adapter.apply_openvpn_tuning(duplicate=payload.duplicate, logs=payload.logs),
+            adapter.update_antizapret_settings(
+                _setup_tuning_updates(payload.duplicate, payload.logs)
             ),
         ),
-    ]
+        label="OpenVPN: профили и логи",
+        created_by_username=current_user.username,
+    )
     _store_tuning_intent(db, payload.duplicate, payload.logs)
     log_action(
         db,
@@ -167,26 +151,18 @@ def apply_openvpn_tuning(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return OpenVpnTuningStateOut(**result)
+    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
-def _replicate_to_replicas(db: Session, apply_to_replica) -> list[str]:
-    """Применить то же изменение на репликах HA: server conf у каждого узла свой."""
-    from app.services.node_manager import get_active_node
-
-    group = find_sync_group_for_primary(db, get_active_node(db).id)
-    if group is None or not is_auto_sync_enabled(group):
-        return []
-    warnings: list[str] = []
-    for replica in get_replica_nodes(db, group):
-        try:
-            apply_to_replica(get_adapter_for_node(replica))
-        except HTTPException as exc:
-            warnings.append(f"Реплика «{replica.name}»: {exc.detail}")
-        except Exception as exc:  # best-effort: одна реплика не должна ломать ответ панели
-            logger.warning("openvpn tuning: реплика %s (%s): %s", replica.id, replica.name, exc)
-            warnings.append(f"Реплика «{replica.name}»: {exc}")
-    return warnings
+def _enqueue_replica_apply(db: Session, apply_to_replica, label: str, username: str | None) -> str | None:
+    """Реплики обходятся фоновой задачей: реплика за файрволом не держит HTTP-запрос."""
+    return enqueue_replica_apply(
+        db,
+        get_active_node(db).id,
+        apply_to_replica,
+        label=label,
+        created_by_username=username,
+    )
 
 
 @router.put("/mtu", response_model=OpenVpnTuningStateOut)
@@ -203,13 +179,12 @@ def apply_mtu(
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
-    result["warnings"] = [
-        *(result.get("warnings") or []),
-        *_replicate_to_replicas(
-            db,
-            lambda adapter: adapter.apply_mtu(openvpn_mtu=payload.openvpn, wireguard_mtu=payload.wireguard),
-        ),
-    ]
+    replica_task_id = _enqueue_replica_apply(
+        db,
+        lambda adapter: adapter.apply_mtu(openvpn_mtu=payload.openvpn, wireguard_mtu=payload.wireguard),
+        "OpenVPN: MTU",
+        current_user.username,
+    )
     log_action(
         db,
         action="openvpn_mtu",
@@ -220,7 +195,7 @@ def apply_mtu(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return OpenVpnTuningStateOut(**result)
+    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
 @router.put("/dco", response_model=OpenVpnTuningStateOut)
@@ -235,10 +210,9 @@ def apply_dco(
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
-    result["warnings"] = [
-        *(result.get("warnings") or []),
-        *_replicate_to_replicas(db, lambda adapter: adapter.apply_dco(payload.enabled)),
-    ]
+    replica_task_id = _enqueue_replica_apply(
+        db, lambda adapter: adapter.apply_dco(payload.enabled), "OpenVPN: DCO", current_user.username
+    )
     log_action(
         db,
         action="openvpn_dco",
@@ -246,7 +220,7 @@ def apply_dco(
         username=current_user.username,
         details=f"enabled={payload.enabled};restarted={','.join(result.get('restarted') or [])}",
     )
-    return OpenVpnTuningStateOut(**result)
+    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
 @router.put("/protocols", response_model=OpenVpnTuningStateOut)
@@ -261,6 +235,9 @@ def apply_protocols(
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
+    replica_task_id = _enqueue_replica_apply(
+        db, lambda adapter: adapter.apply_protocols(payload.units), "OpenVPN: протоколы", current_user.username
+    )
     log_action(
         db,
         action="openvpn_protocols",
@@ -268,7 +245,7 @@ def apply_protocols(
         username=current_user.username,
         details=";".join(f"{unit}={enabled}" for unit, enabled in payload.units.items()),
     )
-    return OpenVpnTuningStateOut(**result)
+    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
 @router.post("/patch", response_model=OpenVpnTuningStateOut)
@@ -283,6 +260,9 @@ def apply_openvpn_patch(
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
+    replica_task_id = _enqueue_replica_apply(
+        db, lambda adapter: adapter.apply_openvpn_patch(payload.algorithm), "OpenVPN: патч", current_user.username
+    )
     log_action(
         db,
         action="openvpn_patch",
@@ -290,4 +270,4 @@ def apply_openvpn_patch(
         username=current_user.username,
         details=f"algorithm={payload.algorithm}",
     )
-    return OpenVpnTuningStateOut(**result)
+    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})

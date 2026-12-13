@@ -87,9 +87,6 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     try {
       const list = await api.getNodes()
       if (isCurrentUser()) setNodes(list)
-    } catch (err) {
-      if (isCurrentUser()) setNodes([])
-      throw err
     } finally {
       if (isCurrentUser()) setNodesResolvedForUserId(user.id)
     }
@@ -110,10 +107,16 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user])
 
-  const applySyncGroups = useCallback((groups: NodeSyncGroup[]) => {
-    setSyncGroups(groups)
-    setSyncGroupsLoaded(true)
-  }, [])
+  const applySyncGroups = useCallback(
+    (groups: NodeSyncGroup[]) => {
+      setSyncGroups(groups)
+      setSyncGroupsLoaded(true)
+      // HA-роль активного узла живёт в /nodes/active: без refresh() readonly-режим и
+      // HA-гарды отстают от только что сохранённой группы до следующего опроса (45 с).
+      void refresh()
+    },
+    [refresh],
+  )
 
   const activate = useCallback(
     async (id: number) => {

@@ -311,6 +311,19 @@ class UserUpdate(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class TelegramLinkedUser(BaseModel):
+    id: int
+    username: str
+    role: UserRole
+    telegram_id: str
+
+
+class DeleteUserResponse(BaseModel):
+    message: str
+    # id фоновой задачи очистки; None — удаление выполнено сразу.
+    task_id: str | None = None
+
+
 class UserSuspendRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
     show_reason: bool = False
@@ -1097,6 +1110,7 @@ class BackupEntry(BaseModel):
     created_at: str
     components: list[str] = []
     summary: str = ""
+    encrypted: bool = False
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
 
@@ -1276,6 +1290,8 @@ class DnsServersStateOut(BaseModel):
     vpn_options: list[DnsServersOption] = []
     warnings: list[str] = []
     restarted: list[str] = []
+    # Задача фонового обхода реплик HA; None — реплик нет или sync_mode=manual_full.
+    ha_task_id: str | None = None
 
 
 class DnsServersUpdate(BaseModel):
@@ -1310,6 +1326,8 @@ class OpenVpnTuningStateOut(BaseModel):
     duplicate_cn_desired: bool | None = None
     logs_desired: bool | None = None
     in_sync: bool = True
+    # Заданное панелью расходится с конфигом узла: восстановление — явное действие админа.
+    restore_needed: bool = False
     mtu_openvpn: int | Literal["mixed"] | None = None
     mtu_wireguard: int | Literal["mixed"] | None = None
     dco: Literal["on", "off", "mixed", "unknown"] = "unknown"
@@ -1321,6 +1339,8 @@ class OpenVpnTuningStateOut(BaseModel):
     restarted: list[str] = []
     applied: list[OpenVpnAppliedState] = []
     patch_output: str | None = None
+    # Задача фонового обхода реплик HA; None — реплик нет или sync_mode=manual_full.
+    ha_task_id: str | None = None
 
 
 class OpenVpnTuningUpdate(BaseModel):
@@ -1505,6 +1525,11 @@ class SystemUpdateRequest(BaseModel):
     allow_local_build: bool = False
 
 
+class SystemRebuildRequest(BaseModel):
+    # Переустановка интерфейса на сервере с малым RAM/swap — только с явным согласием на сборку.
+    allow_local_build: bool = False
+
+
 class TelegramRelayNode(BaseModel):
     id: int
     name: str
@@ -1670,6 +1695,9 @@ class AdminNotifyGroupInfo(BaseModel):
 class AdminNotifySettingsResponse(BaseModel):
     telegram_id: str = ""
     recipient_user_ids: list[int] = Field(default_factory=list)
+    # Пустой recipient_user_ids означает «все привязанные администраторы» (старая
+    # семантика telegram_recipients.filter_notify_recipients); флаг называет её явно.
+    recipient_user_ids_all: bool = False
     notify_enabled: bool = False
     bot_token_set: bool = False
     events: list[AdminNotifyEventItem]
@@ -2139,6 +2167,10 @@ class ProxyStatusResponse(BaseModel):
     installed: bool
     destination_ip: str | None = None
     detail: str | None = None
+    # PUT /proxy/destination only: did netfilter-persistent save the rules for reboot.
+    # None = agent did not report it (older proxy_agent).
+    persisted: bool | None = None
+    warn: str | None = None
 
 
 class ActiveNodeResponse(BaseModel):
@@ -2408,6 +2440,8 @@ class WarperDomainCreate(BaseModel):
 
 
 class WarperDomainListsStatus(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     gemini: bool = False
     chatgpt: bool = False
 
@@ -2478,6 +2512,11 @@ class WarperModeResponse(BaseModel):
     mode: dict = Field(default_factory=dict)
     node_id: int | None = None
     node_name: str | None = None
+
+
+class WarperToggleRequest(BaseModel):
+    # Желаемое состояние; None — прежний «переключить» для старых клиентов.
+    enable: bool | None = None
 
 
 class WarperMtuUpdate(BaseModel):
@@ -2618,6 +2657,8 @@ class WarperCatalogInstalledResponse(BaseModel):
 
 
 class WarperUpdatesCheckResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     current: str | None = None
     remote: str | None = None
     update_available: bool = False
@@ -2766,8 +2807,12 @@ class TrafficClientSessionsResponse(BaseModel):
     client: str
     total_sessions: int = 0
     unique_sources: int = 0
+    sources_total: int = 0
+    sources_truncated: int = 0
     unique_virtual_addresses: int = 0
     by_source: list[TrafficSessionSourceRow] = Field(default_factory=list)
+    # Устарело: всегда пусто начиная с 2.27.3, оставлено на один релиз для внешних
+    # потребителей; удалить в 2.28.
     recent_sessions: list[TrafficSessionItem] = Field(default_factory=list)
     node_id: int | None = None
     node_name: str | None = None

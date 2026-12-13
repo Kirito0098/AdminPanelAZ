@@ -64,6 +64,9 @@ export interface ProxyStatusResponse {
   installed: boolean
   destination_ip?: string | null
   detail?: string | null
+  /** PUT /proxy/destination: null/undefined — старый агент не сообщает результат сохранения. */
+  persisted?: boolean | null
+  warn?: string | null
 }
 
 export interface ActiveNode {
@@ -617,6 +620,8 @@ export interface BackupEntry {
   created_at: string
   components: string[]
   summary: string
+  /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
+  encrypted?: boolean
   restore_message?: string | null
   restore_detail?: Record<string, unknown> | null
 }
@@ -860,11 +865,21 @@ export interface AdminNotifyGroupInfo {
 export interface AdminNotifySettings {
   telegram_id: string
   recipient_user_ids: number[]
+  /** Пустой recipient_user_ids = «все привязанные администраторы» (серверная семантика). */
+  recipient_user_ids_all: boolean
   notify_enabled: boolean
   bot_token_set: boolean
   events: AdminNotifyEventItem[]
   groups?: AdminNotifyGroupInfo[]
   node_offline_grace_seconds: number
+}
+
+/** GET /users/telegram-linked — минимальная строка для страницы Telegram. */
+export interface TelegramLinkedUser {
+  id: number
+  username: string
+  role: UserRole
+  telegram_id: string
 }
 
 export interface TgMiniAuthResponse {
@@ -2045,8 +2060,11 @@ export interface TrafficClientSessions {
   client: string
   total_sessions: number
   unique_sources: number
+  sources_total: number
+  sources_truncated: number
   unique_virtual_addresses: number
   by_source: TrafficSessionSourceRow[]
+  /** Устарело: всегда пусто с 2.27.3, оставлено на один релиз для внешних потребителей. */
   recent_sessions: TrafficSessionItem[]
   node_id?: number | null
   node_name?: string | null
@@ -2127,6 +2145,7 @@ export interface DnsServersState {
   vpn_options: DnsServersOption[]
   warnings: string[]
   restarted: string[]
+  ha_task_id?: string | null
 }
 
 export type OpenVpnToggleState = 'on' | 'off' | 'mixed' | 'unknown'
@@ -2152,6 +2171,9 @@ interface OpenVpnAppliedState {
 export interface OpenVpnTuningState {
   duplicate_cn: OpenVpnToggleState
   logs: OpenVpnToggleState
+  duplicate_cn_desired?: boolean | null
+  logs_desired?: boolean | null
+  in_sync?: boolean
   mtu_openvpn?: number | 'mixed' | null
   mtu_wireguard?: number | 'mixed' | null
   dco: OpenVpnToggleState
@@ -2163,6 +2185,8 @@ export interface OpenVpnTuningState {
   restarted: string[]
   applied?: OpenVpnAppliedState[]
   patch_output?: string | null
+  restore_needed?: boolean
+  ha_task_id?: string | null
 }
 
 export interface OpenVpnBufferGuardEvent {

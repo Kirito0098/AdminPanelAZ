@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from proxy_agent.iptables_dest import (
     AZ_PROXY_DPORTS,
@@ -195,3 +198,63 @@ def test_apply_iptables_plan_rollbacks_on_mid_failure():
     assert calls[3] == invert_iptables_argv(plan[1])  # -A new1 → -D new1
     assert calls[4] == invert_iptables_argv(plan[0])  # -D old1 → -A old1
     assert len(calls) == 5
+
+
+# --- PUT /proxy/destination reports netfilter-persistent result (nodes-03-F13) ---
+
+
+OLD_IP = "203.0.113.10"
+NEW_IP = "203.0.113.99"
+
+
+def _destination_call(monkeypatch, persist_result):
+    import importlib
+
+    monkeypatch.setenv("PROXY_AGENT_MODE", "dev")
+    proxy_main = importlib.import_module("proxy_agent.main")
+
+    new_rules = rewrite_destination_rules(FIXTURE_NAT_SAVE, OLD_IP, NEW_IP)
+    rules = iter([FIXTURE_NAT_SAVE, new_rules])
+    monkeypatch.setattr(proxy_main, "_run_iptables_save_nat", lambda: next(rules))
+    monkeypatch.setattr(proxy_main, "_apply_iptables_plan", MagicMock())
+
+    def fake_run(argv, **_kwargs):
+        if list(argv) == ["netfilter-persistent", "save"]:
+            if isinstance(persist_result, Exception):
+                raise persist_result
+            return persist_result
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(proxy_main.subprocess, "run", fake_run)
+    return proxy_main.proxy_destination(proxy_main.DestinationBody(destination_ip=NEW_IP), None)
+
+
+def test_destination_save_success_reports_persisted(monkeypatch):
+    result = _destination_call(monkeypatch, SimpleNamespace(returncode=0, stderr="", stdout=""))
+
+    assert result["persisted"] is True
+    assert result["warn"] is None
+    assert result["destination_ip"] == NEW_IP
+
+
+def test_destination_save_failure_warns_about_reboot(monkeypatch):
+    result = _destination_call(monkeypatch, SimpleNamespace(returncode=1, stderr="save failed", stdout=""))
+
+    assert result["persisted"] is False
+    assert result["destination_ip"] == NEW_IP
+    assert "netfilter-persistent" in result["warn"]
+    assert "save failed" in result["warn"]
+
+
+def test_destination_save_missing_tool_warns(monkeypatch):
+    result = _destination_call(monkeypatch, FileNotFoundError("netfilter-persistent"))
+
+    assert result["persisted"] is False
+    assert "не найден" in result["warn"]
+
+
+def test_destination_save_timeout_warns(monkeypatch):
+    result = _destination_call(monkeypatch, subprocess.TimeoutExpired("netfilter-persistent", 60))
+
+    assert result["persisted"] is False
+    assert "60 с" in result["warn"]

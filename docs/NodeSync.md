@@ -6,7 +6,7 @@
 
 ## MVP (этап 5.1–5.3)
 
-- **Sync Group** — primary + 1+ replica, shared domains (`shared_domain` → `OPENVPN_HOST`, `shared_domain_wireguard` → `WIREGUARD_HOST`; пустой WG-домен = тот же, что OpenVPN)
+- **Sync Group** — primary + 1+ replica, shared domains (`shared_domain` → `OPENVPN_HOST`, `shared_domain_wireguard` → `WIREGUARD_HOST`; пустой WG-домен = тот же, что OpenVPN). Домен — имя хоста или IPv4 без схемы, порта и пути: `https://ovpn.example.com/`, `ovpn.example.com:443`, `ovpn.example.com/path` отклоняются с понятной ошибкой ещё в форме, до запроса к узлам. Уже сохранённое «грязное» значение остаётся редактируемым, чтобы легаси-группу можно было переименовать.
 - **Push full** — `client.sh 8` на primary → transfer → **HA restore** на replica (`?ha_replica=true`): **wipe-and-replace** VPN/crypto (PKI `easyrsa3`, server WireGuard `.conf`, каталоги профилей OVPN/WG/AWG) — **без `client.sh 7`**. Каталог `config/` — **merge** (как раньше). Дополнительно копирует непустые `OPENVPN_HOST` / `WIREGUARD_HOST` из `setup` primary на каждую replica **перед** restore. После restore — **байт-копия `.ovpn`** с primary, **prune** VPN-клиентов only-on-replica, restart OpenVPN + apply WireGuard runtime. Если на primary установлен слой AZ-AWG2 — overlay копируется на replica (`sync_amneziawg2_state_from_primary`). Ошибки copy/prune/restart/AWG2 → `sync_status=failed` (не warning).
 - **Блокировки WG/AWG 1.5 / AWG 2.0 на replica** — `wg syncconf` из конфигов primary возвращает peer'ов, убранных из runtime блокировкой. Поэтому после копирования политик доступа в Push full и после каждой HA crypto sync (create/delete/renew, heal) панель заново блокирует на replica всех заблокированных по её политикам клиентов: node agent 1.11.0 — пакетно (`…/runtime/block-batch`), старый агент — по одному клиенту. Если синхронизация упала после применения состояния primary, блокировки всё равно возвращаются, а исходная ошибка сообщается. Сбой блокировки одного клиента не останавливает остальных; синхронизация помечается неуспешной с именами клиентов.
 - **Verify** — списки OVPN/WG клиентов + checksums PKI/WG/config/**`.ovpn`** + **read-only проверка сертификатов в `.ovpn`** (профили проверяет узел: на агенте ≥ 1.19.0 — одним запросом)
@@ -71,7 +71,7 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 
 **Операционные правила (оба режима):**
 
-- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках** — **403**).
+- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках**, настройки OpenVPN (MTU/DCO/протоколы/патч), **AZ-AWG2 restore и обфускация** — **403**).
 - Правки по SSH вне панели → drift; устранение: Push full или (в `auto`, opt-in) incremental auto-heal.
 - После split-brain, смены primary или состава группы — **Push full**.
 - DNS панель не настраивает — второй A-record добавляется у регистратора **после Verify ready=true**.
@@ -88,7 +88,8 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 | Set / clear traffic limit | Те же `traffic_limit_*` + reconcile runtime |
 | WG set-expiry | Тот же `expires_at` + runtime |
 | Срок доступа профиля (`access_until`): правка в карточке, каскад со срока пользователя, продление unlock-кодом | Тот же `access_until` в политике на replica; сбой на реплике → `sync_status=failed` |
-| OpenVPN disconnect | Разрыв сессии на primary и replica (если клиент онлайн) |
+| OpenVPN disconnect | Разрыв сессии на primary и replica (если клиент онлайн). Кулдаун-бан (по умолчанию 15 с, `OPENVPN_DISCONNECT_COOLDOWN_SECONDS`) хранится в строке политики клиента (`openvpn_access_policy.cooldown_until`) и переживает перезапуск панели: срок снимает любой пересчёт политик (тик трафика, проверка доступа), а повторный бан с новым сроком не снимается старым таймером |
+| OpenVPN tuning: протоколы (UDP/TCP), патч (сборка из исходников) | То же применение на каждой replica (`sync_mode=auto`); сбой реплики не валит ответ панели — он уходит в `warnings` ответа (primary уже применён) |
 | PATCH: description, owner | Обновление shadow `VpnConfig` (метаданные панели) |
 | Bulk: block, renew, unblock | Как одиночные операции |
 | CSV import / template apply | Create + политики (лимит, block) из CSV или шаблона |
@@ -162,7 +163,7 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 - Смена primary или набора реплик через `PUT` снимает старые связи клиентов и строит новые по новому составу (как Push full): `auto` — shadow-строки на репликах, `manual_full` — HA-бейдж у клиентов нового primary.
 - UI: warning-toast при `sync_status=failed` (polling auto-групп) или при `warnings` в API.
 - **Группа не зависает в `pending`.** Если задача настройки группы («Синхронизировать») или применения общего домена упала, группа сразу переходит в `failed` с текстом ошибки. Если задача прервалась перезапуском панели или завершилась без итогового статуса, группу переводит в `failed` старт панели или воркер сверки. Раньше повторная настройка отвечала `409` «синхронизация уже выполняется», а auto-heal группу пропускал.
-- **Auto-heal** (opt-in, `NODE_SYNC_AUTO_HEAL=true`): reconcile worker пытается incremental heal (`crypto_sync` / `policy_sync` / `config_sync` / `antizapret_sync`); **никогда** auto Push full. После N неудач подряд — notify (один раз) + `failed`, и авто-лечение группы приостанавливается: проверка продолжается, `last_sync_error` сообщает о приостановке. Возобновляется после успешной «Синхронизировать» или проверки без расхождений (счётчик сбрасывается).
+- **Auto-heal** (opt-in, `NODE_SYNC_AUTO_HEAL=true`): reconcile worker пытается incremental heal (`crypto_sync` / `policy_sync` / `config_sync` / `antizapret_sync`); **никогда** auto Push full. `policy_sync` копирует все строки политик и пересчитывает `banned_clients` одним проходом на реплику, runtime (WG/AWG2) применяет только изменившимся клиентам и пакетно переблокирует заблокированных — без вызова на каждого клиента. После N неудач подряд — notify (один раз) + `failed`, и авто-лечение группы приостанавливается: проверка продолжается, `last_sync_error` сообщает о приостановке. Возобновляется после успешной «Синхронизировать» или проверки без расхождений (счётчик сбрасывается).
 
 ### Reconcile worker
 

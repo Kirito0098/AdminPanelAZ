@@ -1,6 +1,11 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
+
 from app.models import SyncStatus
+from app.services.node_http_gate import NodeHttpBusy
+from app.services.node_link_errors import CODE_BUSY, link_error_detail
 from app.services.node_sync import push_full
 from app.services.node_sync.vpn_state_sync import Awg2NotInstalledError
 from app.services.openvpn_pki import ProfileValidationResult
@@ -564,3 +569,63 @@ def test_remote_primary_archive_is_streamed_and_cleaned_up():
     assert replica_adapter.restore_antizapret_backup.call_args.args[0] == str(streamed["path"])
     primary_adapter.download_antizapret_backup.assert_not_called()
     assert not streamed["path"].exists()
+
+
+# --- preflight: busy is retryable, offline still blocks (nodes-02-F12) -------
+
+
+def _preflight_env(monkeypatch, health):
+    node = _make_node(1, "primary")
+    db = MagicMock()
+    db.get.return_value = node
+    group = _make_group(primary_id=1)
+    group.replica_node_ids = "[]"
+
+    def fake_health(_node):
+        if isinstance(health, Exception):
+            raise health
+        return health
+
+    monkeypatch.setattr("app.services.node_manager.check_node_health", fake_health)
+    return db, group
+
+
+def test_preflight_busy_agent_returns_retryable_blocker(monkeypatch):
+    """A held per-node slot must reach the admin as «повторите позже», not a raw exception."""
+    db, group = _preflight_env(monkeypatch, NodeHttpBusy("127.0.0.1:9100"))
+
+    blockers = push_full.preflight_push_full_links(db, group)
+
+    assert [item["code"] for item in blockers] == [CODE_BUSY]
+    assert "повторите" in blockers[0]["hint"].lower()
+    assert blockers[0]["node_name"] == "primary"
+
+
+def test_preflight_agent_busy_http_error_returns_retryable_blocker(monkeypatch):
+    """The agent's own 503 node_busy is re-raised by check_node_health and must not abort Setup."""
+    exc = HTTPException(status_code=503, detail=link_error_detail(CODE_BUSY, "Агент узла занят другой операцией"))
+    db, group = _preflight_env(monkeypatch, exc)
+
+    blockers = push_full.preflight_push_full_links(db, group)
+
+    assert [item["code"] for item in blockers] == [CODE_BUSY]
+
+
+def test_preflight_offline_node_still_blocks_push_full(monkeypatch):
+    health = {
+        "status": "offline",
+        "link_error": {"code": "node_timeout", "message": "Таймаут", "hint": "Проверьте сеть"},
+    }
+    db, group = _preflight_env(monkeypatch, health)
+
+    blockers = push_full.preflight_push_full_links(db, group)
+
+    assert [item["code"] for item in blockers] == ["node_timeout"]
+
+
+def test_preflight_unexpected_http_error_still_aborts(monkeypatch):
+    db, group = _preflight_env(monkeypatch, HTTPException(status_code=502, detail="agent exploded"))
+
+    with pytest.raises(HTTPException):
+        push_full.preflight_push_full_links(db, group)
+

@@ -234,6 +234,33 @@ def list_policies(
     days or ``all``. It never affects limit accounting.
     """
     names = [c.strip() for c in clients.split(",") if c.strip()] if clients else []
+    return _policies_payload(db, current_user, names, traffic_period)
+
+
+class PoliciesBatchRequest(BaseModel):
+    clients: list[str] | str = Field(default_factory=list)
+    traffic_period: str = "30"
+
+
+@router.post("/policies")
+@tg_mini_token_allowed
+def list_policies_batch(
+    payload: PoliciesBatchRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Same policies as GET /policies, but the names travel in the body.
+
+    A URL with hundreds of client names was silently cut by intermediaries.
+    """
+    if isinstance(payload.clients, str):
+        names = [c.strip() for c in payload.clients.split(",") if c.strip()]
+    else:
+        names = [c.strip() for c in payload.clients if c.strip()]
+    return _policies_payload(db, current_user, names, payload.traffic_period)
+
+
+def _policies_payload(db: Session, current_user: User, names: list[str], traffic_period: str):
     if not names:
         return {}
     raw_period = (traffic_period or "30").strip().lower()
@@ -363,6 +390,9 @@ def openvpn_disconnect(payload: BlockRequest, request: Request, db: Session = De
             client_name,
             cooldown_seconds=cooldown,
         )
+    except HTTPException:
+        # Таймаут/занятость/ключ узла — уже типизированы (502/503/504/401), не переводим в 500.
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -80,7 +80,7 @@ function GitBlock({ title, info }: { title: string; info: GitStatus | null }) {
 }
 
 export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete }: Props) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning } = useNotifications()
   const [agentInfo, setAgentInfo] = useState<GitStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [updating, setUpdating] = useState(false)
@@ -119,7 +119,7 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
       const res = await applyNodeUpdate(node.id)
       success(res.message || 'Обновление выполнено')
       if (res.restarting) {
-        notifyError('Node agent перезапускается — подождите и выполните проверку здоровья')
+        warning('Node agent перезапускается — подождите и выполните проверку здоровья')
       }
       setShowConfirm(false)
       handleOpenChange(false)

@@ -139,7 +139,7 @@ API `GET /api/awg2/monitoring` остаётся для NOC / Telegram Mini App (
 - **Блокировать навсегда** — до ручной разблокировки
 - **Снять блокировку** — восстановление peer в `awg`
 
-На HA replica mutating-действия скрыты (как для WireGuard).
+На HA replica mutating-действия скрыты (как для WireGuard). API это подтверждает: restore бэкапа слоя, regenerate и apply обфускации на реплике отвечают **403** с названием primary — их выполняют на primary, реплики догоняют фоновой `ha_awg2_sync`.
 
 ---
 

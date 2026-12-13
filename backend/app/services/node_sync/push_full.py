@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeSyncGroup, SyncStatus, User, UserRole
@@ -40,8 +41,6 @@ logger = logging.getLogger(__name__)
 
 HOST_SETTING_KEYS = ("openvpn_host", "wireguard_host")
 
-BLOCKING_LINK_CODES = frozenset({"node_auth", "node_tls_mismatch", "node_unreachable", "node_timeout"})
-
 PUSH_FULL_STEP_LABELS = {
     "backup_primary": "бэкап primary",
     "restore_replica": "восстановление бэкапа на реплике",
@@ -64,8 +63,25 @@ def _error_text(exc: Exception) -> str:
     return str(exc)
 
 
+def _busy_blocker(node_id: int, node_name: str) -> dict[str, Any]:
+    """Node is up, another operation just holds its slot: retryable, unlike offline."""
+    return {
+        "node_id": node_id,
+        "node_name": node_name,
+        "code": "node_busy",
+        "message": "Агент узла занят другой операцией",
+        "hint": "Узел доступен, но занят другой операцией — повторите Push full через несколько секунд.",
+    }
+
+
 def preflight_push_full_links(db: Session, group: NodeSyncGroup) -> list[dict[str, Any]]:
-    """Health-check primary + replicas before wipe. Returns blocking issues."""
+    """Health-check primary + replicas before wipe. Returns blocking issues.
+
+    Offline always blocks (the restore is destructive); a busy agent is a separate
+    blocker so the admin reads «повторите позже» instead of a raw exception.
+    """
+    from app.services.node_http_gate import NodeHttpBusy
+    from app.services.node_link_errors import CODE_BUSY, parse_link_error_from_http_detail
     from app.services.node_manager import check_node_health
 
     blockers: list[dict[str, Any]] = []
@@ -84,23 +100,35 @@ def preflight_push_full_links(db: Session, group: NodeSyncGroup) -> list[dict[st
                 }
             )
             continue
-        health = check_node_health(node)
+        try:
+            health = check_node_health(node)
+        except NodeHttpBusy:
+            blockers.append(_busy_blocker(node_id, name))
+            continue
+        except HTTPException as exc:
+            # check_node_health turns every other failure into the returned dict and re-raises
+            # only a busy agent; anything else must keep aborting Push full as before.
+            parsed = parse_link_error_from_http_detail(exc.detail)
+            if not parsed or parsed.get("code") != CODE_BUSY:
+                raise
+            blockers.append(_busy_blocker(node_id, name))
+            continue
         if health.get("status") == "online":
             continue
         link_error = health.get("link_error") if isinstance(health.get("link_error"), dict) else None
         code = str((link_error or {}).get("code") or health.get("error_code") or "node_unreachable")
         message = str((link_error or {}).get("message") or health.get("error") or "offline")
         hint = str((link_error or {}).get("hint") or "")
-        if code in BLOCKING_LINK_CODES or health.get("status") != "online":
-            blockers.append(
-                {
-                    "node_id": node_id,
-                    "node_name": name,
-                    "code": code,
-                    "message": message,
-                    "hint": hint,
-                }
-            )
+        # Not online means not blocking here would let a wipe run against a dead node.
+        blockers.append(
+            {
+                "node_id": node_id,
+                "node_name": name,
+                "code": code,
+                "message": message,
+                "hint": hint,
+            }
+        )
     return blockers
 
 

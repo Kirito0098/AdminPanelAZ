@@ -167,6 +167,26 @@ def leader_lock_path(db_path: Path) -> Path:
     return db_path.with_name(f"{db_path.name}.leader.lock")
 
 
+def _recover_after_takeover() -> None:
+    """Clean up work orphaned by the dead leader: stale tasks and HA groups it left pending."""
+    try:
+        from app.services.background_tasks import background_task_service
+
+        recovered = background_task_service.recover_stale_running_tasks()
+        if recovered:
+            logger.info("Recovered %d stale background task(s) after leader takeover", recovered)
+    except Exception:  # noqa: BLE001 - takeover must still start workers; the failure is logged
+        logger.exception("Failed to recover stale background tasks after leader takeover")
+    try:
+        from app.services.node_sync.group_status import recover_stuck_pending_groups_once
+
+        stuck = recover_stuck_pending_groups_once()
+        if stuck:
+            logger.info("Marked %d HA group(s) left pending by the dead leader as failed", stuck)
+    except Exception:  # noqa: BLE001 - takeover must still start workers; the failure is logged
+        logger.exception("Failed to recover pending HA groups after leader takeover")
+
+
 async def _take_over_leadership(
     lock: WorkerLeaderLock,
     tasks: dict[str, asyncio.Task | None],
@@ -175,6 +195,7 @@ async def _take_over_leadership(
     while not lock.try_acquire():
         await asyncio.sleep(LEADER_RETRY_SECONDS)
     logger.info("Worker pid=%s took over background tasks", os.getpid())
+    _recover_after_takeover()
     try:
         tasks.update(start())
     except Exception:
@@ -191,8 +212,9 @@ def start_leader_workers(
     """Run schedulers in one worker; the others wait to take over if it exits.
 
     ``on_startup`` covers one-shot actions of a fresh panel start (recovering
-    interrupted tasks, firewall sync). A worker that takes over later skips them:
-    the remaining workers are still running their tasks.
+    interrupted tasks, firewall sync). A worker that takes over later runs
+    ``_recover_after_takeover`` for the dead leader's orphans instead: the
+    remaining workers never ran those tasks themselves.
     """
     if lock.try_acquire():
         tasks = start()

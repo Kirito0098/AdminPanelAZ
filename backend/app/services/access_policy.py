@@ -1,7 +1,6 @@
 """Client block/expiry policies for OpenVPN and WireGuard (ported from AdminAntizapret 1.9.0)."""
 
 import logging
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -66,27 +65,54 @@ USER_LEVEL_BLOCK_REASONS = frozenset({"user_suspended", "user_traffic_limit"})
 
 # Transient "cooldown" bans for the OpenVPN disconnect-kick feature: keep a
 # client banned for a few seconds so its client auto-reconnect is rejected (the
-# VPN app shows an error) instead of silently re-establishing the tunnel. This
-# is intentionally in-memory only (single panel process) and does not touch the
-# persistent block policy in the DB.
-_cooldown_bans: dict[tuple[int | None, str], float] = {}
+# VPN app shows an error) instead of silently re-establishing the tunnel. The
+# expiry is materialized on the client's policy row (`cooldown_until`) so a panel
+# restart inside the window cannot leave the name blocked on the node forever.
 
 
-def register_cooldown_ban(node_id: int | None, client_name: str, seconds: float) -> None:
-    _cooldown_bans[(node_id, client_name)] = time.monotonic() + max(0.0, float(seconds))
-
-
-def clear_cooldown_ban(node_id: int | None, client_name: str) -> None:
-    _cooldown_bans.pop((node_id, client_name), None)
-
-
-def is_cooldown_ban_active(node_id: int | None, client_name: str) -> bool:
-    expiry = _cooldown_bans.get((node_id, client_name))
-    if expiry is None:
+def is_cooldown_ban_active(row, now: datetime | None = None) -> bool:
+    """True while the disconnect-cooldown ban stored on the policy row has not expired."""
+    until = _as_utc(getattr(row, "cooldown_until", None)) if row is not None else None
+    if until is None:
         return False
-    if time.monotonic() >= expiry:
-        _cooldown_bans.pop((node_id, client_name), None)
+    return until > (_as_utc(now) or _now())
+
+
+def register_cooldown_ban(db: Session, node_id: int, client_name: str, seconds: float) -> datetime:
+    """Persist a transient disconnect ban on the policy row and return its expiry."""
+    until = _now() + timedelta(seconds=max(0.0, float(seconds)))
+    row = (
+        db.query(OpenVpnAccessPolicy)
+        .filter_by(node_id=node_id, client_name=client_name)
+        .first()
+    )
+    if row is None:
+        row = OpenVpnAccessPolicy(node_id=node_id, client_name=client_name)
+        db.add(row)
+    row.cooldown_until = until
+    db.commit()
+    return until
+
+
+def clear_cooldown_ban(
+    db: Session,
+    node_id: int,
+    client_name: str,
+    *,
+    expected_expiry: datetime | None = None,
+) -> bool:
+    """Clear the cooldown ban; a newer ban with another expiry is kept. True when nothing remains."""
+    row = (
+        db.query(OpenVpnAccessPolicy)
+        .filter_by(node_id=node_id, client_name=client_name)
+        .first()
+    )
+    if row is None or row.cooldown_until is None:
+        return expected_expiry is None
+    if expected_expiry is not None and _as_utc(row.cooldown_until) != _as_utc(expected_expiry):
         return False
+    row.cooldown_until = None
+    db.commit()
     return True
 
 
@@ -181,7 +207,7 @@ def forget_deleted_openvpn_client(db: Session, adapter: NodeAdapter, *, node_id:
 
     The client is already gone on the node, so a node error is logged instead of failing the deletion.
     """
-    clear_cooldown_ban(node_id, client_name)
+    clear_cooldown_ban(db, node_id, client_name)
     svc = AccessPolicyService(db, antizapret_path=get_settings().antizapret_path, node_id=node_id, adapter=adapter)
     try:
         banned = svc.read_banned_clients()
@@ -611,10 +637,15 @@ class AccessPolicyService:
             changed = True
         return changed
 
-    def _openvpn_runtime_ban_active(self, node_id: int, client_name: str) -> bool:
-        """Bans outside the policy row: the disconnect cooldown and a Buffer Guard temporary ban."""
-        if is_cooldown_ban_active(node_id, client_name):
-            return True
+    def _openvpn_runtime_ban_active(
+        self, node_id: int, client_name: str, row: OpenVpnAccessPolicy | None = None
+    ) -> bool:
+        """Bans outside the policy row state: the disconnect cooldown and a Buffer Guard temporary ban."""
+        if row is not None and row.cooldown_until is not None:
+            if is_cooldown_ban_active(row):
+                return True
+            # Срок вышел — снимаем маркер, иначе строка копит истёкшие кулдауны.
+            row.cooldown_until = None
         guard_ban = (
             self.db.query(OpenVpnBufferGuardEvent.id)
             .filter(
@@ -699,7 +730,7 @@ class AccessPolicyService:
         target_reason = self._ovpn_target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
-        if state["is_blocked"] or self._openvpn_runtime_ban_active(node_id, client_name):
+        if state["is_blocked"] or self._openvpn_runtime_ban_active(node_id, client_name, row):
             banned.add(client_name)
         else:
             banned.discard(client_name)

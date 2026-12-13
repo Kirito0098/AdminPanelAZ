@@ -232,8 +232,52 @@ def _migrate_vpn_configs_node_scope() -> None:
         db.close()
 
 
+def _scan_node_clients(db) -> dict[int, tuple[set[str], set[str]]]:
+    """OpenVPN/WireGuard client names per node for the legacy policy layout (best effort)."""
+    from app.models import Node
+    from app.services.node_adapter import LocalNodeAdapter, RemoteNodeAdapter
+    from app.services.node_manager import get_api_key_plain
+    from app.services.node_transport import node_uses_tls
+
+    clients: dict[int, tuple[set[str], set[str]]] = {}
+    local = db.query(Node).filter(Node.is_local.is_(True)).first()
+    if local is not None:
+        try:
+            local_adapter = LocalNodeAdapter()
+            clients[local.id] = (
+                set(local_adapter.list_openvpn_clients()),
+                set(local_adapter.list_wireguard_clients()),
+            )
+        except Exception:
+            logger.debug("DB migration: local node client scan failed", exc_info=True)
+    for node in db.query(Node).filter(Node.is_local.is_(False)).all():
+        api_key = get_api_key_plain(node)
+        if not api_key:
+            continue
+        try:
+            adapter = RemoteNodeAdapter(
+                host=node.host,
+                port=node.port,
+                api_key=api_key,
+                mtls_enabled=node_uses_tls(node),
+            )
+            clients[node.id] = (
+                set(adapter.list_openvpn_clients()),
+                set(adapter.list_wireguard_clients()),
+            )
+        except Exception:
+            logger.debug("DB migration: skip node %s client scan", node.id, exc_info=True)
+    return clients
+
+
 def _migrate_access_policy_node_scope() -> None:
-    """Add node_id to openvpn/wg access policy tables (per-node client policies)."""
+    """Add node_id to openvpn/wg access policy tables (per-node client policies).
+
+    Legacy rows were one per client for the whole panel. They are placed on every node
+    that actually lists the client (the policy is read per node, so the local-only
+    default lost the blocks of remote-node clients); a client found nowhere stays on
+    the local node.
+    """
     inspector = inspect(engine)
     tables = ("openvpn_access_policy", "wg_access_policy")
     if not all(t in inspector.get_table_names() for t in tables):
@@ -252,8 +296,28 @@ def _migrate_access_policy_node_scope() -> None:
             logger.warning("DB migration: skip access policy node scope — no nodes")
             return
         default_node_id = local.id
+        node_clients = _scan_node_clients(db)
+
+        def _policy_node_ids(
+            table: str, client_name: str, names_by_node: dict[int, set[str]]
+        ) -> tuple[list[int], bool]:
+            lookup = (client_name or "").strip().lower() if table == "wg_access_policy" else (client_name or "")
+            found = [node_id for node_id, names in names_by_node.items() if lookup in names]
+            return (found, False) if found else ([default_node_id], True)
 
         def _recreate_policy_table(table: str, columns: str) -> None:
+            columns_sql = (
+                "node_id, client_name, is_temp_blocked, is_permanent_blocked,"
+                " block_reason, block_started_at, block_days, block_until,"
+                " traffic_limit_bytes, traffic_limit_period_days, updated_by, updated_at"
+                + (", expires_at" if table == "wg_access_policy" else "")
+            )
+            params_sql = (
+                ":node_id, :client_name, :is_temp_blocked, :is_permanent_blocked,"
+                " :block_reason, :block_started_at, :block_days, :block_until,"
+                " :traffic_limit_bytes, :traffic_limit_period_days, :updated_by, :updated_at"
+                + (", :expires_at" if table == "wg_access_policy" else "")
+            )
             with _migration_transaction() as conn:
                 if "node_id" in _table_columns(conn, table):
                     return
@@ -303,25 +367,24 @@ def _migrate_access_policy_node_scope() -> None:
                         """
                     )
                 )
-                for row in old_rows:
-                    conn.execute(
-                        text(
-                            f"""
-                            INSERT INTO {table}_new (
-                                id, node_id, client_name, is_temp_blocked, is_permanent_blocked,
-                                block_reason, block_started_at, block_days, block_until,
-                                traffic_limit_bytes, traffic_limit_period_days, updated_by, updated_at
-                                {", expires_at" if table == "wg_access_policy" else ""}
-                            ) VALUES (
-                                :id, :node_id, :client_name, :is_temp_blocked, :is_permanent_blocked,
-                                :block_reason, :block_started_at, :block_days, :block_until,
-                                :traffic_limit_bytes, :traffic_limit_period_days, :updated_by, :updated_at
-                                {", :expires_at" if table == "wg_access_policy" else ""}
-                            )
-                            """
-                        ),
-                        {**dict(row), "node_id": default_node_id},
+                first_insert = f"INSERT INTO {table}_new (id, {columns_sql}) VALUES (:id, {params_sql})"
+                extra_insert = f"INSERT INTO {table}_new ({columns_sql}) VALUES ({params_sql})"
+                wireguard = table == "wg_access_policy"
+                names_by_node = {
+                    node_id: (
+                        {(name or "").strip().lower() for name in wireguard_names}
+                        if wireguard
+                        else set(openvpn_names)
                     )
+                    for node_id, (openvpn_names, wireguard_names) in node_clients.items()
+                }
+                not_found = 0
+                for row in old_rows:
+                    target_ids, missing = _policy_node_ids(table, row["client_name"], names_by_node)
+                    not_found += 1 if missing else 0
+                    conn.execute(text(first_insert), {**dict(row), "node_id": target_ids[0]})
+                    for extra_node_id in target_ids[1:]:
+                        conn.execute(text(extra_insert), {**dict(row), "node_id": extra_node_id})
                 conn.execute(text(f"DROP TABLE {table}"))
                 conn.execute(text(f"ALTER TABLE {table}_new RENAME TO {table}"))
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_node_id ON {table} (node_id)"))
@@ -329,6 +392,12 @@ def _migrate_access_policy_node_scope() -> None:
                     text(f"CREATE INDEX IF NOT EXISTS ix_{table}_client_name ON {table} (client_name)")
                 )
             logger.info("DB migration: %s scoped by node_id (%d rows)", table, len(old_rows))
+            if not_found:
+                logger.info(
+                    "DB migration: %s — %d policy rows kept on the local node (client not found on any node)",
+                    table,
+                    not_found,
+                )
 
         _recreate_policy_table(
             "openvpn_access_policy",
@@ -1715,6 +1784,7 @@ def _run_db_migrations() -> None:
         ],
         "openvpn_access_policy": [
             ("access_until", "DATETIME"),
+            ("cooldown_until", "DATETIME"),
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
         ],

@@ -113,14 +113,16 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
       <Select
         value={currentValue}
         onValueChange={(value) => {
-          if (value === currentValue) return
           if (value.startsWith('group:')) {
             const groupId = Number(value.slice('group:'.length))
             const group = syncGroups.find((item) => item.id === groupId)
             if (!group) return
+            // Группа уже выбрана, но активна реплика: выбор группы возвращает primary.
+            if (value === currentValue && activeNode.id === group.primary_node_id) return
             handleActivate(group.primary_node_id, group.name)
             return
           }
+          if (value === currentValue) return
           if (value.startsWith('node:')) {
             const nodeId = Number(value.slice('node:'.length))
             const node = nodes.find((item) => item.id === nodeId)

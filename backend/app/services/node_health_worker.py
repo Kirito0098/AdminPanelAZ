@@ -53,8 +53,9 @@ def _poll_all_nodes():
                 _replay_user_blocks(db, node)
             except NodeHttpBusy:
                 logger.debug("Node health skipped for %s: agent slot busy", node.name)
-            except Exception as exc:
-                logger.debug("Node health poll failed for %s: %s", node.name, exc)
+            except Exception as exc:  # noqa: BLE001 - one node must not stop the rest of the tick
+                db.rollback()
+                logger.warning("Node health poll failed for %s: %s", node.name, exc)
     finally:
         db.close()
 

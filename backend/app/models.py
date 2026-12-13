@@ -489,6 +489,8 @@ class OpenVpnAccessPolicy(Base):
     block_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     block_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Disconnect-kick cooldown: the name stays in banned_clients until this moment.
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)

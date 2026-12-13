@@ -51,6 +51,7 @@ from app.services.awg2 import (
     Awg2ClientNotFoundError,
     Awg2NotInstalledError,
     Awg2Service,
+    is_awg2_installed,
     is_awg2_profile_path,
 )
 from app.config import DEFAULT_NODE_AGENT_KEY
@@ -330,6 +331,7 @@ def health(_: None = Depends(verify_api_key)):
         service,
         agent_version=app.version,
         listen_tls=NODE_AGENT_MTLS_ENABLED,
+        awg2_installed=is_awg2_installed(),
     )
     payload["status"] = "online"
     payload["timestamp"] = datetime.utcnow().isoformat()
@@ -789,9 +791,16 @@ def reboot_host(_: None = Depends(verify_api_key)):
     return {"message": "Узел перезагружается", "detail": output}
 
 
+def _parse_vpn_type(value: str) -> VpnType:
+    try:
+        return VpnType(value)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Неизвестный тип VPN: {value}") from None
+
+
 @app.get("/profiles/files")
 def profile_files(client_name: str, vpn_type: str, _: None = Depends(verify_api_key)):
-    vt = VpnType(vpn_type)
+    vt = _parse_vpn_type(vpn_type)
     if vt == VpnType.amneziawg2:
         return {"files": Awg2Service().get_profile_files(client_name)}
     return {"files": service.get_profile_files(client_name, vt)}
@@ -802,11 +811,7 @@ def profile_files_batch(payload: ProfileFilesBatchRequest, _: None = Depends(ver
     files_by_client: dict[str, list] = {}
     for item in payload.clients:
         key = profile_files_batch_key(item.client_name, item.vpn_type)
-        try:
-            vt = VpnType(item.vpn_type)
-        except ValueError:
-            files_by_client[key] = []
-            continue
+        vt = _parse_vpn_type(item.vpn_type)
         if vt == VpnType.amneziawg2:
             files_by_client[key] = Awg2Service().get_profile_files(item.client_name)
         else:

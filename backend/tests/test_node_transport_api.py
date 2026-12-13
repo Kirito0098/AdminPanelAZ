@@ -359,6 +359,7 @@ def test_create_node_with_ssh_transport(db, monkeypatch):
     monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "validate_node_host", lambda host: host)
+    monkeypatch.setattr("app.services.node_transport_preflight.validate_node_host", lambda host: host)
     monkeypatch.setattr(nodes_router, "store_api_key", lambda key: ("hash", "enc"))
     monkeypatch.setattr(nodes_router, "check_node_health", lambda *a, **k: {"status": "online"})
     monkeypatch.setattr(nodes_router, "update_node_from_health", lambda *a, **k: None)
@@ -572,7 +573,7 @@ def test_patch_existing_mtls_to_ssh(db, monkeypatch):
         node.id,
         NodeTransportUpdate(
             transport="ssh",
-            ssh_host="203.0.113.10",
+            ssh_host="8.8.8.8",
             ssh_username="root",
             ssh_private_key="PRIVATE KEY MATERIAL",
         ),
@@ -602,7 +603,7 @@ def test_patch_existing_http_to_ssh(db, monkeypatch):
         node.id,
         NodeTransportUpdate(
             transport="ssh",
-            ssh_host="203.0.113.11",
+            ssh_host="8.8.4.4",
             ssh_username="deploy",
             ssh_private_key="PRIVATE KEY MATERIAL",
             ssh_port=2222,
@@ -632,6 +633,103 @@ def test_preflight_ssh_to_mtls_blocked(db, monkeypatch):
     )
     assert resp.ok is False
     assert "mTLS" in resp.message or "SSH" in resp.message
+
+
+def test_preflight_ssh_without_ssh_host_matches_patch_rejection(db, monkeypatch):
+    """Preflight must not silently probe node.host when ssh_host is unset (nodes-03-F8)."""
+    from app.routers import nodes as nodes_router
+    from app.services import node_transport_preflight as pf
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
+    monkeypatch.setattr(pf, "_probe_via_ssh", lambda *_a, **_k: (True, "online", None))
+    node = _add_node(db, transport="http")
+    body = NodeTransportUpdate(
+        transport="ssh",
+        ssh_username="root",
+        ssh_private_key="PRIVATE KEY",
+    )
+
+    preflight = nodes_router.preflight_node_transport(
+        node.id, body, SimpleNamespace(id=1, username="admin"), db=db
+    )
+    assert preflight.ok is False
+    assert preflight.message == "ssh_host обязателен для SSH transport"
+
+    with pytest.raises(HTTPException) as exc:
+        nodes_router.patch_node_transport(node.id, body, admin=SimpleNamespace(id=1, username="admin"), db=db)
+    assert exc.value.status_code == 400
+    assert str(exc.value.detail) == preflight.message
+
+
+def test_preflight_ssh_rejects_remote_agent_host_scheme_like_patch(db, monkeypatch):
+    """Preflight and apply reject URL schemes in ssh_remote_agent_host with one wording (nodes-03-F8)."""
+    from app.routers import nodes as nodes_router
+    from app.services import node_transport_preflight as pf
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
+    probed = MagicMock(return_value=(True, "online", None))
+    monkeypatch.setattr(pf, "_probe_via_ssh", probed)
+    node = _add_node(db, transport="http")
+    body = NodeTransportUpdate(
+        transport="ssh",
+        ssh_host="203.0.113.10",
+        ssh_username="root",
+        ssh_private_key="PRIVATE KEY",
+        ssh_remote_agent_host="http://127.0.0.1",
+    )
+
+    preflight = nodes_router.preflight_node_transport(
+        node.id, body, SimpleNamespace(id=1, username="admin"), db=db
+    )
+    assert preflight.ok is False
+    assert preflight.message == "ssh_remote_agent_host укажите без схемы URL"
+    probed.assert_not_called()
+
+    with pytest.raises(HTTPException) as exc:
+        nodes_router.patch_node_transport(node.id, body, admin=SimpleNamespace(id=1, username="admin"), db=db)
+    assert exc.value.status_code == 400
+    assert str(exc.value.detail) == preflight.message
+
+
+def test_preflight_ssh_uses_the_requested_ssh_host_not_node_host(db, monkeypatch):
+    """The probe node carries the requested ssh_host; node.host stays the agent address (nodes-03-F8)."""
+    from app.routers import nodes as nodes_router
+    from app.services import node_transport_preflight as pf
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
+    captured: dict[str, object] = {}
+
+    def _probe(node, body, *, api_key):
+        captured["probe"] = pf._build_ssh_probe_node(node, body)
+        return True, "online", None
+
+    monkeypatch.setattr(pf, "_probe_via_ssh", _probe)
+    node = _add_node(db, transport="http")
+    node.host = "198.51.100.9"
+
+    resp = nodes_router.preflight_node_transport(
+        node.id,
+        NodeTransportUpdate(
+            transport="ssh",
+            ssh_host="203.0.113.10",
+            ssh_username="root",
+            ssh_private_key="PRIVATE KEY",
+        ),
+        SimpleNamespace(id=1, username="admin"),
+        db=db,
+    )
+
+    assert resp.ok is True
+    assert captured["probe"].ssh_host == "203.0.113.10"
 
 
 def test_preflight_http_ok_when_probe_online(db, monkeypatch):
@@ -711,7 +809,7 @@ def test_patch_blocked_when_preflight_fails(db, monkeypatch):
 
 def _ssh_node_with_pinned_key(db) -> Node:
     node = _add_node(db, transport="ssh")
-    node.ssh_host = "203.0.113.10"
+    node.ssh_host = "8.8.8.8"
     node.ssh_port = 22
     node.ssh_username = "root"
     node.ssh_private_key_encrypted = "enc"
@@ -739,7 +837,7 @@ def _patch_ssh(monkeypatch, db, node, **ssh_fields) -> None:
     db.refresh(node)
 
 
-@pytest.mark.parametrize("change", [{"ssh_host": "203.0.113.99"}, {"ssh_port": 2222}])
+@pytest.mark.parametrize("change", [{"ssh_host": "8.8.4.4"}, {"ssh_port": 2222}])
 def test_ssh_endpoint_change_forgets_pinned_host_key(db, monkeypatch, change):
     node = _ssh_node_with_pinned_key(db)
 

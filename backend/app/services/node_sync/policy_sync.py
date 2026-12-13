@@ -9,13 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import (
-    AmneziaWg2AccessPolicy,
     Node,
     NodeSyncGroup,
     OpenVpnAccessPolicy,
     VpnConfig,
     VpnType,
-    WgAccessPolicy,
 )
 from app.services.access_policy import AccessPolicyService, is_node_default_policy_client, policy_service_for_node
 from app.services.access_until import set_access_until as set_policy_access_until
@@ -282,6 +280,8 @@ def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             copy_access_policies_from_node(db, primary_node, replica_node)
             adapter = get_adapter_for_node(replica_node)
             svc = _policy_service(db, replica_node, adapter)
+            # Один пересчёт banned_clients и один пакетный re-block на реплику; runtime
+            # применяется только изменившимся клиентам, а не всем строкам подряд.
             svc.reconcile_openvpn_many(
                 [
                     row.client_name
@@ -289,12 +289,8 @@ def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
                     if not is_node_default_policy_client(row.client_name)
                 ]
             )
-            for row in db.query(WgAccessPolicy).filter_by(node_id=replica_node.id).all():
-                if is_node_default_policy_client(row.client_name):
-                    continue
-                svc.reconcile_wg(row.client_name, apply_runtime=True)
-            for row in db.query(AmneziaWg2AccessPolicy).filter_by(node_id=replica_node.id).all():
-                svc.reconcile_awg2(row.client_name, apply_runtime=True)
+            svc.reconcile_all_wg_policies(apply_runtime=True, node_id=replica_node.id)
+            svc.reconcile_all_awg2_policies(apply_runtime=True, node_id=replica_node.id)
         except Exception as exc:
             logger.warning(
                 "HA policy heal failed on replica %s: %s",

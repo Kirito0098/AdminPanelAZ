@@ -192,6 +192,41 @@ def proxy_status(_: None = Depends(verify_api_key)):
     return _status_from_rules(rules)
 
 
+def _persist_nat_rules() -> tuple[bool, str | None]:
+    """Save live nat rules so DESTINATION survives a reboot.
+
+    The rewrite itself already succeeded; this only reports whether the RU VPS will
+    keep it after restart (`persisted=False` + Russian `warn` for the admin card).
+    """
+    try:
+        proc = subprocess.run(
+            ["netfilter-persistent", "save"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except FileNotFoundError:
+        return False, (
+            "Правила DESTINATION применены, но netfilter-persistent не найден: после перезагрузки "
+            "прокси-сервера DESTINATION вернётся к прежнему. Установите iptables-persistent "
+            "или сохраните правила вручную."
+        )
+    except subprocess.TimeoutExpired:
+        return False, (
+            "Правила DESTINATION применены, но netfilter-persistent save не ответил за 60 с: "
+            "после перезагрузки DESTINATION может вернуться к прежнему. Сохраните правила вручную."
+        )
+    if proc.returncode != 0:
+        reason = (proc.stderr or proc.stdout or "").strip()
+        suffix = f" ({reason})" if reason else ""
+        return False, (
+            f"Правила DESTINATION применены, но netfilter-persistent save завершился с ошибкой{suffix}: "
+            "после перезагрузки DESTINATION может вернуться к прежнему. Сохраните правила вручную."
+        )
+    return True, None
+
+
 @app.put("/proxy/destination")
 def proxy_destination(payload: DestinationBody, _: None = Depends(verify_api_key)):
     try:
@@ -219,18 +254,12 @@ def proxy_destination(payload: DestinationBody, _: None = Depends(verify_api_key
             detail="Нет правил для замены DESTINATION",
         )
     _apply_iptables_plan(plan)
-    # Persist if netfilter-persistent available (best-effort)
-    try:
-        subprocess.run(
-            ["netfilter-persistent", "save"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    return _status_from_rules(_run_iptables_save_nat())
+    persisted, warn = _persist_nat_rules()
+    return {
+        **_status_from_rules(_run_iptables_save_nat()),
+        "persisted": persisted,
+        "warn": warn,
+    }
 
 
 @app.get("/proxy/mappings")

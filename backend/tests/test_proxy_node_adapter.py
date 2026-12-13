@@ -114,7 +114,7 @@ def test_get_proxy_status_not_proxy(db, monkeypatch):
     assert exc.value.status_code == 404
 
 
-def test_get_proxy_status_syncs_destination(db, monkeypatch):
+def test_get_proxy_status_does_not_write_destination(db, monkeypatch):
     from app.routers import nodes as nodes_router
 
     node = _add_node(db)
@@ -129,6 +129,26 @@ def test_get_proxy_status_syncs_destination(db, monkeypatch):
     }
     monkeypatch.setattr(nodes_router, "get_proxy_adapter", lambda _n: adapter)
     resp = nodes_router.get_proxy_status(node.id, admin, db)
+    assert resp.destination_ip == "9.9.9.9"
+    db.refresh(node)
+    assert node.destination_ip is None
+
+
+def test_put_proxy_status_syncs_destination(db, monkeypatch):
+    from app.routers import nodes as nodes_router
+
+    node = _add_node(db)
+    admin = SimpleNamespace(id=1, username="admin")
+    monkeypatch.setattr(nodes_router, "_require_nodes_module", lambda _db: None)
+    monkeypatch.setattr(nodes_router, "is_proxy_nodes_enabled", lambda _db: True)
+    adapter = MagicMock()
+    adapter.proxy_status.return_value = {
+        "installed": True,
+        "destination_ip": "9.9.9.9",
+        "detail": None,
+    }
+    monkeypatch.setattr(nodes_router, "get_proxy_adapter", lambda _n: adapter)
+    resp = nodes_router.refresh_proxy_status(node.id, admin, db)
     assert resp.destination_ip == "9.9.9.9"
     db.refresh(node)
     assert node.destination_ip == "9.9.9.9"

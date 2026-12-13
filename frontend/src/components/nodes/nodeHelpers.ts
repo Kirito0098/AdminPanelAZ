@@ -54,3 +54,25 @@ export function mtlsSwitchCandidates(nodes: Node[]): Node[] {
     (node) => !node.is_local && !isProxyNode(node) && nodeTransportId(node) === 'http',
   )
 }
+
+/** Зеркало backend/app/routers/node_sync.py::_is_bare_host: значение уходит в OPENVPN_HOST/WIREGUARD_HOST. */
+export function isBareHost(value: string): boolean {
+  const host = value.trim()
+  if (!host || host.length > 253 || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
+    return false
+  }
+  if (/\s/.test(host) || /[/:@?#]/.test(host)) return false
+  return host.split('.').every((label) => label && !label.startsWith('-') && !label.endsWith('-'))
+}
+
+/**
+ * Ошибка формата домена HA-группы или null.
+ * Значение, равное сохранённому, разрешено: легаси-группу иначе нельзя было бы переименовать.
+ */
+export function sharedDomainError(value: string, previous?: string | null): string | null {
+  const host = value.trim()
+  if (!host) return null
+  if (previous != null && host === previous.trim()) return null
+  if (isBareHost(host)) return null
+  return 'Домен должен быть именем хоста или IPv4 без схемы, порта и пути (например ovpn.example.com или 10.0.0.5)'
+}

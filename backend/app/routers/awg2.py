@@ -19,6 +19,7 @@ from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
 from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.stream_ticket import admin_from_stream_ticket
 
 router = APIRouter(prefix="/awg2", tags=["awg2"])
@@ -59,6 +60,9 @@ def _enqueue_ha_awg2_from_active(db: Session, *, username: str | None = None) ->
 
 
 def _map_awg2_exc(exc: Exception) -> HTTPException:
+    # Ошибки узла уже типизированы node_link_errors (502/503/504/401 + {code,message,hint}).
+    if isinstance(exc, HTTPException):
+        return exc
     if isinstance(exc, Awg2NotInstalledError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, Awg2ClientNotFoundError):
@@ -125,6 +129,7 @@ def awg2_restore(
     admin: User = Depends(require_admin),
 ):
     node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         runtime = get_active_adapter(db).restore_awg2_backup(
             archive.file.read(),
@@ -164,6 +169,7 @@ def regenerate_obfuscation(
     admin: User = Depends(require_admin),
 ):
     node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         result = get_active_adapter(db).awg2_obfuscation_regenerate()
     except Exception as exc:  # noqa: BLE001
@@ -179,6 +185,7 @@ def apply_obfuscation(
     admin: User = Depends(require_admin),
 ):
     node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         result = get_active_adapter(db).awg2_obfuscation_apply(**payload.model_dump())
     except Exception as exc:  # noqa: BLE001

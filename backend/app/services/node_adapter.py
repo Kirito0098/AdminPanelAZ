@@ -53,7 +53,7 @@ from app.services.awg2_runtime import (
     unblock_client_runtime as awg2_unblock_client_runtime,
 )
 from app.services.warper import WarperService, build_ip_ranges_text_from_items, build_user_domains_text_from_items
-from app.services.awg2 import Awg2Service, is_awg2_profile_path
+from app.services.awg2 import Awg2Service, is_awg2_installed, is_awg2_profile_path
 
 _settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -770,7 +770,12 @@ class LocalNodeAdapter(NodeAdapter):
         self._monitor = get_server_monitor()
 
     def health_check(self) -> dict[str, Any]:
-        return build_health_payload(self._service, agent_version=NODE_AGENT_VERSION, listen_tls=False)
+        return build_health_payload(
+            self._service,
+            agent_version=NODE_AGENT_VERSION,
+            listen_tls=False,
+            awg2_installed=is_awg2_installed(),
+        )
 
     def add_openvpn_client(self, client_name: str, cert_expire_days: int = 3650) -> str:
         return self._service.add_openvpn_client(client_name, cert_expire_days)
@@ -2153,6 +2158,46 @@ class RemoteNodeAdapter(NodeAdapter):
     def get_awg2_monitoring(self) -> dict:
         return self._request("GET", "/awg2/monitoring", timeout=60.0)
 
+    def _iter_agent_sse(
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        *,
+        timeout: float = 660.0,
+    ):
+        """One agent SSE stream, with link errors classified instead of leaking httpx text.
+
+        Deliberately bypasses the per-node slot and ``node_request_timeout_cap``: a long
+        install must not block the node (see ``awg2_iter_install_stream``).
+        """
+        import json
+
+        from app.services.node_link_errors import classify_request_error
+
+        try:
+            with httpx.stream(
+                "GET",
+                f"{self.base_url}{path}",
+                headers=self._headers(),
+                params=params,
+                timeout=httpx.Timeout(timeout, connect=30.0),
+                **self._client_kwargs(),
+            ) as response:
+                if response.status_code >= 400:
+                    detail = response.read().decode("utf-8", errors="replace")
+                    yield {"event": "error", "detail": detail or f"HTTP {response.status_code}"}
+                    return
+                for line in response.iter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    try:
+                        yield json.loads(line[6:])
+                    except json.JSONDecodeError:
+                        continue
+        except httpx.RequestError as exc:
+            code, message = classify_request_error(exc, mtls_enabled=self._mtls_enabled)
+            yield {"event": "error", "detail": message, "code": code}
+
     def awg2_iter_install_stream(
         self,
         mode: str,
@@ -2161,8 +2206,6 @@ class RemoteNodeAdapter(NodeAdapter):
         template: str | None = None,
         mtu: int | None = None,
     ):
-        import json
-
         params: dict[str, str] = {"mode": mode}
         if preset is not None:
             params["preset"] = preset
@@ -2170,26 +2213,7 @@ class RemoteNodeAdapter(NodeAdapter):
             params["template"] = template
         if mtu is not None:
             params["mtu"] = str(mtu)
-
-        with httpx.stream(
-            "GET",
-            f"{self.base_url}/awg2/install/stream",
-            headers=self._headers(),
-            params=params,
-            timeout=httpx.Timeout(660.0, connect=30.0),
-            **self._client_kwargs(),
-        ) as response:
-            if response.status_code >= 400:
-                detail = response.read().decode("utf-8", errors="replace")
-                yield {"event": "error", "detail": detail or f"HTTP {response.status_code}"}
-                return
-            for line in response.iter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                try:
-                    yield json.loads(line[6:])
-                except json.JSONDecodeError:
-                    continue
+        yield from self._iter_agent_sse("/awg2/install/stream", params)
 
     def get_warper_status(self) -> dict:
         return self._request("GET", "/warper/status")
@@ -2472,26 +2496,7 @@ class RemoteNodeAdapter(NodeAdapter):
         return self._request("GET", "/warper/updates/check", params={"force": force}, timeout=30.0)
 
     def warper_iter_update_stream(self):
-        import json
-
-        with httpx.stream(
-            "GET",
-            f"{self.base_url}/warper/updates/stream",
-            headers=self._headers(),
-            timeout=httpx.Timeout(660.0, connect=30.0),
-            **self._client_kwargs(),
-        ) as response:
-            if response.status_code >= 400:
-                detail = response.read().decode("utf-8", errors="replace")
-                yield {"event": "error", "detail": detail or f"HTTP {response.status_code}"}
-                return
-            for line in response.iter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                try:
-                    yield json.loads(line[6:])
-                except json.JSONDecodeError:
-                    continue
+        yield from self._iter_agent_sse("/warper/updates/stream")
 
     def rotate_api_key(self, new_api_key: str) -> dict[str, Any]:
         return self._request(

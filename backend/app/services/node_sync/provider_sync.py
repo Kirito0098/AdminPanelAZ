@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import NodeSyncGroup
+from app.services.atomic_file import atomic_write_text
 from app.services.cidr.constants import IP_FILES
 from app.services.cidr.pipeline.constants import LIST_DIR
 from app.services.cidr.pipeline.orchestrator import run_multi_deploy
@@ -53,8 +54,8 @@ def _stage_primary_list_files(
             errors.append(filename)
             continue
         path = os.path.join(LIST_DIR, filename)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        # LIST_DIR is shared with route_budget/deploy: a torn write would be deployed as an artifact.
+        atomic_write_text(path, content)
         staged.append(filename)
     return staged, errors
 

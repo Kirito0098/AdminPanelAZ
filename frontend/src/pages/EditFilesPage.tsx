@@ -330,15 +330,18 @@ export default function EditFilesPage() {
     return { lines: lineCount(content), bytes }
   }, [content])
 
-  const liveDiff = useMemo(() => buildLightDiff(savedContent, content), [savedContent, content])
-  const diskDiff = useMemo(
-    () => (diskContent != null ? buildLightDiff(diskContent, content) : null),
-    [diskContent, content],
+  const diffRequested = diffOpen || confirmApply
+  const liveDiff = useMemo(
+    () => (diffRequested ? buildLightDiff(savedContent, content) : null),
+    [diffRequested, savedContent, content],
   )
-  const activeDiff =
-    diffBaseline === 'disk' && diskDiff != null ? diskDiff : liveDiff
-  const liveDiffCounts = useMemo(() => countDiffOps(liveDiff.ops), [liveDiff.ops])
-  const activeDiffCounts = useMemo(() => countDiffOps(activeDiff.ops), [activeDiff.ops])
+  const diskDiff = useMemo(
+    () => (diffRequested && diskContent != null ? buildLightDiff(diskContent, content) : null),
+    [diffRequested, diskContent, content],
+  )
+  const activeDiff = diffBaseline === 'disk' && diskDiff != null ? diskDiff : liveDiff
+  const liveDiffCounts = useMemo(() => countDiffOps(liveDiff?.ops ?? []), [liveDiff])
+  const activeDiffCounts = useMemo(() => countDiffOps(activeDiff?.ops ?? []), [activeDiff])
 
   const diffSummaryText = useMemo(() => {
     if (diffBaseline === 'disk' && diskContent != null) {
@@ -363,9 +366,10 @@ export default function EditFilesPage() {
     setLoadError(null)
     startGlobal()
     const isCurrent = listRequests.begin()
+    let ok = false
     try {
       const list = await getEditFiles()
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       setFiles(list)
       const fileParam = searchParams.get('file')
       const validParam = fileParam && list.some((f) => f.key === fileParam) ? fileParam : null
@@ -374,8 +378,9 @@ export default function EditFilesPage() {
         if (prev && list.some((f) => f.key === prev)) return prev
         return list[0]?.key ?? null
       })
+      ok = true
     } catch (err) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки списка файлов'
       setLoadError(message)
       notifyError(message)
@@ -383,14 +388,17 @@ export default function EditFilesPage() {
       if (isCurrent()) setLoading(false)
       doneGlobal()
     }
+    return ok
   }, [doneGlobal, listRequests, notifyError, searchParams, startGlobal])
 
   const loadFileContent = useCallback(
     (key: string) => {
       setFileLoading(true)
       setFileError(null)
+      let ok = false
       return loadEditFile(fileRequests, key, activeNodeId, getEditFileContent, {
         apply: (loaded, text) => {
+          ok = true
           setContent(text)
           setSavedContent(text)
           setLoadedFile(loaded)
@@ -406,7 +414,7 @@ export default function EditFilesPage() {
           notifyError(message)
         },
         settle: () => setFileLoading(false),
-      })
+      }).then(() => ok)
     },
     [activeNodeId, fileRequests, notifyError, resetDiffBaseline],
   )
@@ -460,9 +468,9 @@ export default function EditFilesPage() {
   }
 
   const refreshFromNode = async () => {
-    await loadFileList()
-    if (activeKey) await loadFileContent(activeKey)
-    success('Данные обновлены')
+    const listOk = await loadFileList()
+    const contentOk = activeKey ? await loadFileContent(activeKey) : true
+    if (listOk && contentOk) success('Данные обновлены')
   }
 
   const handleSaveOnly = async () => {
@@ -874,7 +882,6 @@ export default function EditFilesPage() {
                 <Textarea
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  readOnly={!isAdmin}
                   placeholder={
                     activeMeta?.placeholder ?? 'Введите значения — по одному на строку'
                   }
@@ -914,9 +921,11 @@ export default function EditFilesPage() {
                         С сервером
                       </Button>
                     ) : null}
-                    <span className="text-xs text-muted-foreground">{diffSummaryText}</span>
+                    {diffOpen ? (
+                      <span className="text-xs text-muted-foreground">{diffSummaryText}</span>
+                    ) : null}
                   </div>
-                  {diffOpen ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
+                  {diffOpen && activeDiff ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
                 </div>
               )}
 
@@ -976,12 +985,6 @@ export default function EditFilesPage() {
                 </div>
               ) : null}
 
-              {!isAdmin && user?.role === 'user' ? (
-                <SettingsAlert variant="info" title="Только просмотр">
-                  Редактировать списки могут только администраторы. Вы можете посмотреть текущее
-                  содержимое на сервере {activeNode?.name ?? ''}.
-                </SettingsAlert>
-              ) : null}
             </CardContent>
           </Card>
         </div>
@@ -1038,7 +1041,7 @@ export default function EditFilesPage() {
         onConfirm={handleSaveApply}
         className="max-w-2xl"
       >
-        {(liveDiffCounts.added > 0 || liveDiffCounts.removed > 0) && (
+        {liveDiff && (liveDiffCounts.added > 0 || liveDiffCounts.removed > 0) && (
           <DiffPanel ops={liveDiff.ops} mode={liveDiff.mode} compact maxLines={20} />
         )}
       </ConfirmDialog>

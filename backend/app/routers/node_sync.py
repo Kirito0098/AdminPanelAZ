@@ -78,6 +78,37 @@ def _normalize_wireguard_domain(raw: str | None) -> str | None:
     return stripped or None
 
 
+def _is_bare_host(value: str) -> bool:
+    host = value.strip()
+    if not host or len(host) > 253 or host.startswith(".") or host.endswith(".") or ".." in host:
+        return False
+    if any(ch.isspace() for ch in host) or any(ch in host for ch in "/:@?#"):
+        return False
+    return all(label and not label.startswith("-") and not label.endswith("-") for label in host.split("."))
+
+
+def _validate_shared_domain_input(value: str | None, *, previous: str | None = None) -> None:
+    """Shared domain goes to OPENVPN_HOST/WIREGUARD_HOST on every node of the group.
+
+    A copied browser URL (`https://host/`) produced client configs with a broken remote.
+    A value already stored as-is stays editable — otherwise a dirty legacy group could
+    never be renamed again.
+    """
+    if value is None:
+        return
+    stripped = value.strip()
+    if previous is not None and stripped == previous.strip():
+        return
+    if not _is_bare_host(stripped):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Домен должен быть именем хоста или IPv4 без схемы, порта и пути "
+                "(например ovpn.example.com или 10.0.0.5)"
+            ),
+        )
+
+
 def _sync_mode_or_400(raw: str) -> str:
     try:
         return normalize_sync_mode(raw)
@@ -105,14 +136,16 @@ def create_sync_group(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    openvpn_domain = payload.shared_domain.strip()
+    wireguard_domain = _normalize_wireguard_domain(payload.shared_domain_wireguard)
+    _validate_shared_domain_input(openvpn_domain)
+    _validate_shared_domain_input(wireguard_domain)
     errors = validate_sync_group_payload(
         db,
         primary_node_id=payload.primary_node_id,
         replica_node_ids=payload.replica_node_ids,
     )
     raise_if_preflight_errors(errors)
-    openvpn_domain = payload.shared_domain.strip()
-    wireguard_domain = _normalize_wireguard_domain(payload.shared_domain_wireguard)
     _reject_shared_domains_panel_conflict(openvpn_domain, wireguard_domain or openvpn_domain)
     group = NodeSyncGroup(
         name=payload.name.strip(),
@@ -162,6 +195,14 @@ def update_sync_group(
     replica_ids = payload.replica_node_ids
     if replica_ids is None:
         replica_ids = parse_replica_node_ids(group.replica_node_ids)
+
+    if payload.shared_domain is not None:
+        _validate_shared_domain_input(payload.shared_domain, previous=group.shared_domain)
+    if payload.shared_domain_wireguard is not None:
+        _validate_shared_domain_input(
+            _normalize_wireguard_domain(payload.shared_domain_wireguard),
+            previous=group.shared_domain_wireguard,
+        )
 
     errors = validate_sync_group_payload(
         db,

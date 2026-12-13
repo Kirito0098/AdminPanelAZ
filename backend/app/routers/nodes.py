@@ -73,7 +73,7 @@ from app.services.node_update_roll import enqueue_node_update_roll
 from app.services.background_tasks import background_task_service
 from app.services.geo_routing_hint import build_geo_routing_hint
 from app.services.ssh_tunnel_pool import forget_ssh_host_key, get_ssh_tunnel_pool
-from app.services.node_transport_preflight import preflight_transport_switch
+from app.services.node_transport_preflight import preflight_transport_switch, resolve_ssh_connection_fields
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import (
     build_ha_node_context,
@@ -234,16 +234,6 @@ def _normalize_optional_text(value: str | None) -> str:
     return value.strip()
 
 
-def _resolve_ssh_remote_agent_host(value: str | None, *, current: str | None) -> str:
-    host = _normalize_optional_text(value) or _normalize_optional_text(current) or "127.0.0.1"
-    if host.lower().startswith(("http://", "https://", "ftp://", "file://")):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_remote_agent_host укажите без схемы URL",
-        )
-    return host
-
-
 def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Session) -> Node:
     if not is_node_ssh_transport_enabled(db):
         raise HTTPException(
@@ -267,60 +257,21 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
     if _node_transport_value(node) == TRANSPORT_SSH and not has_ssh_field_updates:
         return node
 
-    ssh_host_raw = body.ssh_host if "ssh_host" in updates else getattr(node, "ssh_host", None)
-    ssh_host = _normalize_optional_text(ssh_host_raw)
-    if not ssh_host:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_host обязателен для SSH transport",
-        )
-    ssh_host = validate_node_host(ssh_host)
+    fields = resolve_ssh_connection_fields(node, body)
 
-    ssh_username_raw = body.ssh_username if "ssh_username" in updates else getattr(node, "ssh_username", None)
-    ssh_username = _normalize_optional_text(ssh_username_raw)
-    if not ssh_username:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_username обязателен для SSH transport",
-        )
-
-    ssh_port = (body.ssh_port if "ssh_port" in updates else node.ssh_port) or 22
-
-    ssh_remote_agent_host = _resolve_ssh_remote_agent_host(
-        body.ssh_remote_agent_host if "ssh_remote_agent_host" in updates else None,
-        current=node.ssh_remote_agent_host,
-    )
-    ssh_remote_agent_port = (
-        body.ssh_remote_agent_port if "ssh_remote_agent_port" in updates else node.ssh_remote_agent_port
-    ) or node.port
-
-    if "ssh_private_key" in updates:
-        ssh_private_key = _normalize_optional_text(body.ssh_private_key)
-        if not ssh_private_key:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для SSH transport нужен приватный ключ",
-            )
-        node.ssh_private_key_encrypted = encrypt_secret(ssh_private_key, settings.secret_key)
-    elif not node.ssh_private_key_encrypted.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Для SSH transport сначала задайте приватный ключ",
-        )
-
-    if "ssh_passphrase" in updates:
-        ssh_passphrase = _normalize_optional_text(body.ssh_passphrase)
-        if ssh_passphrase:
-            node.ssh_passphrase_encrypted = encrypt_secret(ssh_passphrase, settings.secret_key)
+    if fields.private_key_plain is not None:
+        node.ssh_private_key_encrypted = encrypt_secret(fields.private_key_plain, settings.secret_key)
+    if fields.passphrase_plain is not None:
+        node.ssh_passphrase_encrypted = encrypt_secret(fields.passphrase_plain, settings.secret_key)
 
     previous_ssh_host = _normalize_optional_text(getattr(node, "ssh_host", None))
     previous_ssh_port = node.ssh_port
-    node.ssh_host = ssh_host
-    node.ssh_port = ssh_port
-    node.ssh_username = ssh_username
-    node.ssh_remote_agent_host = ssh_remote_agent_host
-    node.ssh_remote_agent_port = ssh_remote_agent_port
-    if previous_ssh_host and (previous_ssh_host, previous_ssh_port) != (ssh_host, ssh_port):
+    node.ssh_host = fields.ssh_host
+    node.ssh_port = fields.ssh_port
+    node.ssh_username = fields.ssh_username
+    node.ssh_remote_agent_host = fields.ssh_remote_agent_host
+    node.ssh_remote_agent_port = fields.ssh_remote_agent_port
+    if previous_ssh_host and (previous_ssh_host, previous_ssh_port) != (fields.ssh_host, fields.ssh_port):
         forget_ssh_host_key(node)
     node.transport = TRANSPORT_SSH
     node.mtls_enabled = False
@@ -774,22 +725,27 @@ def _sync_destination_ip(node: Node, status_payload: dict, db: Session) -> None:
     db.refresh(node)
 
 
+def _proxy_status_response(node: Node, *, sync: bool, db: Session) -> ProxyStatusResponse:
+    adapter = get_proxy_adapter(node)
+    payload = adapter.proxy_status()
+    if sync:
+        _sync_destination_ip(node, payload, db)
+    return ProxyStatusResponse(
+        installed=bool(payload.get("installed")),
+        destination_ip=payload.get("destination_ip"),
+        detail=payload.get("detail"),
+    )
+
+
 @router.get("/{node_id}/proxy/status", response_model=ProxyStatusResponse)
 def get_proxy_status(
     node_id: int,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Fetch status from proxy_agent and sync cached destination_ip (same as PUT)."""
+    """Статус агента без записи в БД: кэш destination_ip обновляет PUT."""
     node = _require_proxy_node(node_id, db)
-    adapter = get_proxy_adapter(node)
-    payload = adapter.proxy_status()
-    _sync_destination_ip(node, payload, db)
-    return ProxyStatusResponse(
-        installed=bool(payload.get("installed")),
-        destination_ip=payload.get("destination_ip"),
-        detail=payload.get("detail"),
-    )
+    return _proxy_status_response(node, sync=False, db=db)
 
 
 @router.put("/{node_id}/proxy/status", response_model=ProxyStatusResponse)
@@ -798,9 +754,10 @@ def refresh_proxy_status(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Refresh status from proxy_agent and sync cached destination_ip."""
+    """Обновить статус с агента и синхронизировать кэш destination_ip."""
     _require_nodes_module(db)
-    return get_proxy_status(node_id, _, db)
+    node = _require_proxy_node(node_id, db)
+    return _proxy_status_response(node, sync=True, db=db)
 
 
 @router.put("/{node_id}/proxy/destination", response_model=ProxyStatusResponse)
@@ -846,6 +803,8 @@ def put_proxy_destination(
         installed=bool(status_payload.get("installed")),
         destination_ip=status_payload.get("destination_ip"),
         detail=status_payload.get("detail"),
+        persisted=status_payload.get("persisted") if isinstance(status_payload.get("persisted"), bool) else None,
+        warn=status_payload.get("warn") if isinstance(status_payload.get("warn"), str) else None,
     )
 
 

@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import BackgroundTask, NodeSyncGroup, SyncStatus
+from app.services.process_identity import is_owner_alive
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,8 @@ def recover_stuck_pending_groups(db: Session) -> int:
     recovered = 0
     for group in db.query(NodeSyncGroup).filter(NodeSyncGroup.sync_status == SyncStatus.pending).all():
         task = db.get(BackgroundTask, group.last_sync_task_id) if group.last_sync_task_id else None
-        if task is not None and task.status in ACTIVE_TASK_STATUSES:
+        # A task left ``running`` by a worker that died (leader takeover) is not active work.
+        if task is not None and task.status in ACTIVE_TASK_STATUSES and is_owner_alive(task.owner):
             continue
         group.sync_status = SyncStatus.failed
         detail = (task.error if task is not None else None) or "задача синхронизации завершилась без итогового статуса"

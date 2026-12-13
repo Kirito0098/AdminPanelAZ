@@ -36,6 +36,97 @@ class TransportPreflightResult:
     http_status: int = 400
 
 
+@dataclass(frozen=True)
+class SshConnectionFields:
+    """SSH settings resolved from the request with the same rules preflight and apply use."""
+
+    ssh_host: str
+    ssh_port: int
+    ssh_username: str
+    ssh_remote_agent_host: str
+    ssh_remote_agent_port: int
+    private_key_plain: str | None
+    passphrase_plain: str | None
+
+
+_URL_SCHEMES = ("http://", "https://", "ftp://", "file://")
+
+
+def resolve_ssh_connection_fields(node: Node, body: NodeTransportUpdate) -> SshConnectionFields:
+    """Single source of truth for SSH field validation — preflight promises what PATCH will do.
+
+    No ssh_host -> node.host fallback: the agent address is not the SSH address, and apply
+    has always required an explicit ssh_host.
+    """
+    updates = body.model_dump(exclude_unset=True)
+
+    ssh_host = _normalize(body.ssh_host if "ssh_host" in updates else node.ssh_host)
+    if not ssh_host:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ssh_host обязателен для SSH transport",
+        )
+    ssh_host = validate_node_host(ssh_host)
+
+    ssh_username = _normalize(body.ssh_username if "ssh_username" in updates else node.ssh_username)
+    if not ssh_username:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ssh_username обязателен для SSH transport",
+        )
+
+    ssh_port = (body.ssh_port if "ssh_port" in updates else node.ssh_port) or 22
+
+    remote_host = _normalize(
+        body.ssh_remote_agent_host
+        if "ssh_remote_agent_host" in updates
+        else node.ssh_remote_agent_host
+    ) or "127.0.0.1"
+    if remote_host.lower().startswith(_URL_SCHEMES):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ssh_remote_agent_host укажите без схемы URL",
+        )
+    remote_port = (
+        body.ssh_remote_agent_port
+        if "ssh_remote_agent_port" in updates
+        else node.ssh_remote_agent_port
+    ) or node.port
+    if remote_port <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ssh_remote_agent_port обязателен для SSH transport",
+        )
+
+    private_key_plain: str | None = None
+    if "ssh_private_key" in updates:
+        private_key_plain = _normalize(body.ssh_private_key)
+        if not private_key_plain:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Для SSH transport нужен приватный ключ",
+            )
+    elif not _normalize(node.ssh_private_key_encrypted):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Для SSH transport сначала задайте приватный ключ",
+        )
+
+    passphrase_plain: str | None = None
+    if "ssh_passphrase" in updates:
+        passphrase_plain = _normalize(body.ssh_passphrase) or None
+
+    return SshConnectionFields(
+        ssh_host=ssh_host,
+        ssh_port=ssh_port,
+        ssh_username=ssh_username,
+        ssh_remote_agent_host=remote_host,
+        ssh_remote_agent_port=remote_port,
+        private_key_plain=private_key_plain,
+        passphrase_plain=passphrase_plain,
+    )
+
+
 def _node_kind(node: Node) -> str:
     return (node.node_kind or "vpn").strip().lower()
 
@@ -92,72 +183,30 @@ def _probe_direct(
 
 def _build_ssh_probe_node(node: Node, body: NodeTransportUpdate) -> Any:
     settings = get_settings()
-    updates = body.model_dump(exclude_unset=True)
+    fields = resolve_ssh_connection_fields(node, body)
 
-    ssh_host = _normalize(body.ssh_host if "ssh_host" in updates else node.ssh_host)
-    if not ssh_host:
-        ssh_host = _normalize(node.host)
-    ssh_host = validate_node_host(ssh_host)
-
-    ssh_username = _normalize(
-        body.ssh_username if "ssh_username" in updates else node.ssh_username
+    key_enc = (
+        encrypt_secret(fields.private_key_plain, settings.secret_key)
+        if fields.private_key_plain is not None
+        else node.ssh_private_key_encrypted.strip()
     )
-    ssh_port = (body.ssh_port if "ssh_port" in updates else node.ssh_port) or 22
-    remote_host = _normalize(
-        body.ssh_remote_agent_host
-        if "ssh_remote_agent_host" in updates
-        else node.ssh_remote_agent_host
-    ) or "127.0.0.1"
-    remote_port = (
-        body.ssh_remote_agent_port
-        if "ssh_remote_agent_port" in updates
-        else node.ssh_remote_agent_port
-    ) or node.port
-
-    if "ssh_private_key" in updates:
-        key_plain = _normalize(body.ssh_private_key)
-        if not key_plain:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для SSH transport нужен приватный ключ",
-            )
-        key_enc = encrypt_secret(key_plain, settings.secret_key)
-    else:
-        key_enc = node.ssh_private_key_encrypted.strip()
-        if not key_enc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для SSH transport сначала задайте приватный ключ",
-            )
-
-    if "ssh_passphrase" in updates:
-        phrase = _normalize(body.ssh_passphrase)
-        phrase_enc = encrypt_secret(phrase, settings.secret_key) if phrase else ""
-    else:
-        phrase_enc = node.ssh_passphrase_encrypted
-
-    if not ssh_username:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_username обязателен для SSH transport",
-        )
-    if remote_port <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_remote_agent_port обязателен для SSH transport",
-        )
+    phrase_enc = (
+        encrypt_secret(fields.passphrase_plain, settings.secret_key)
+        if fields.passphrase_plain is not None
+        else node.ssh_passphrase_encrypted
+    )
 
     # Negative id keeps preflight tunnels out of the live node session map.
     return SimpleNamespace(
         id=-abs(node.id),
         port=node.port,
-        ssh_host=ssh_host,
-        ssh_port=ssh_port,
-        ssh_username=ssh_username,
+        ssh_host=fields.ssh_host,
+        ssh_port=fields.ssh_port,
+        ssh_username=fields.ssh_username,
         ssh_private_key_encrypted=key_enc,
         ssh_passphrase_encrypted=phrase_enc,
-        ssh_remote_agent_host=remote_host,
-        ssh_remote_agent_port=remote_port,
+        ssh_remote_agent_host=fields.ssh_remote_agent_host,
+        ssh_remote_agent_port=fields.ssh_remote_agent_port,
         ssh_host_key=node.ssh_host_key,
         node_metadata=node.node_metadata,
     )
@@ -264,26 +313,14 @@ def preflight_transport_switch(
         )
 
     if wanted == TRANSPORT_SSH:
-        updates = body.model_dump(exclude_unset=True)
-        has_key = bool(_normalize(body.ssh_private_key)) if "ssh_private_key" in updates else bool(
-            node.ssh_private_key_encrypted.strip()
-        )
-        if not has_key:
+        try:
+            resolve_ssh_connection_fields(node, body)
+        except HTTPException as exc:
             return TransportPreflightResult(
                 ok=False,
                 current=current,
                 wanted=wanted,
-                message="Для SSH transport сначала задайте приватный ключ",
-            )
-        username = _normalize(
-            body.ssh_username if "ssh_username" in updates else node.ssh_username
-        )
-        if not username:
-            return TransportPreflightResult(
-                ok=False,
-                current=current,
-                wanted=wanted,
-                message="ssh_username обязателен для SSH transport",
+                message=str(exc.detail),
             )
 
     api_key = get_api_key_plain(node)
