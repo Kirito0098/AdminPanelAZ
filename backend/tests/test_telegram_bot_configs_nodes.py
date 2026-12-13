@@ -181,6 +181,30 @@ def test_config_file_is_sent_from_the_config_node(ctx, nodes, configs, monkeypat
     assert adapters[germany.id].calls == []
 
 
+def test_config_file_send_reports_partial_delivery_honestly(ctx, nodes, configs, monkeypatch):
+    """При sent>0 и ошибке бот не утверждает, что файл отправлен, а передаёт отчёт."""
+    _local, remote = configs
+    germany, usa = nodes
+    adapters = {germany.id: FakeAdapter("Germany"), usa.id: FakeAdapter("USA")}
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
+    sent_messages: list[str] = []
+
+    async def fake_send_message(_token, _chat_id, text, **_kwargs):
+        sent_messages.append(text)
+        return True
+
+    monkeypatch.setattr(handler, "send_message", fake_send_message)
+    monkeypatch.setattr(
+        handler,
+        "send_config_for_user",
+        lambda *_a, **_k: (1, "⚠️ Отправлено 1 из 2, не ушло: VPN-ivan-tcp.ovpn"),
+    )
+
+    asyncio.run(handler.handle_config_file_send(ctx, remote.id, 0))
+
+    assert sent_messages == ["⚠️ Отправлено 1 из 2, не ушло: VPN-ivan-tcp.ovpn"]
+
+
 def test_empty_profile_file_is_not_sent_to_telegram(db, nodes, configs, monkeypatch):
     from app.models import User, UserRole
     from app.services import telegram_config_send as sender

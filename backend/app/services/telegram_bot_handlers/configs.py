@@ -729,12 +729,16 @@ async def handle_config_file_send(
         chat_id_override=ctx.chat_id,
         run_async=False,
     )
-    if sent == 0:
-        await send_message(
-            ctx.bot_token,
-            ctx.chat_id,
-            i18n.CONFIG_SEND_FAILED.format(detail=escape(error or i18n.CONFIG_SEND_UNKNOWN)),
-        )
+    if error:
+        if sent == 0:
+            await send_message(
+                ctx.bot_token,
+                ctx.chat_id,
+                i18n.CONFIG_SEND_FAILED.format(detail=escape(error or i18n.CONFIG_SEND_UNKNOWN)),
+            )
+        else:
+            # Частичная доставка: сервис уже вернул честный отчёт с именами файлов.
+            await send_message(ctx.bot_token, ctx.chat_id, escape(error))
         return
 
     await send_or_edit(

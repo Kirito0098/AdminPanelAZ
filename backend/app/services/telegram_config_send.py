@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from app.models import Node, User, VpnConfig, VpnType
+from app.services import telegram_bot_i18n as i18n
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename
@@ -86,15 +87,20 @@ def send_config_files_to_chat(
         return 0, str(exc)
 
     sent = 0
+    failed_names: list[str] = []
+    first_error: str | None = None
     last_file_item: dict | None = None
+    total = len(deliverable)
     for file_item, content in zip(deliverable, contents):
         selected_path = file_item["path"]
+        download_name = _download_name(config, file_item, selected_path)
         if not (content or "").strip():
             # Telegram отвечает «file must be non-empty» — понятнее сказать причину самим.
             logger.warning("empty profile file node=%s path=%s", config.node_id, selected_path)
-            return sent, EMPTY_PROFILE_FILE_ERROR
+            failed_names.append(download_name)
+            first_error = first_error or EMPTY_PROFILE_FILE_ERROR
+            continue
 
-        download_name = _download_name(config, file_item, selected_path)
         caption = file_caption(client_name=config.client_name, file_item=file_item)
 
         with tempfile.NamedTemporaryFile(mode="w", suffix=".tmp", delete=False) as handle:
@@ -117,9 +123,26 @@ def send_config_files_to_chat(
 
         if not ok:
             detail = send_error or "Не удалось отправить файл в Telegram"
-            return sent, detail
+            logger.warning(
+                "profile send failed node=%s path=%s error=%s",
+                config.node_id,
+                selected_path,
+                detail,
+            )
+            failed_names.append(download_name)
+            first_error = first_error or detail
+            continue
         sent += 1
         last_file_item = file_item
+
+    if failed_names:
+        # Ничего не ушло — говорим конкретную причину первого сбоя; часть ушла —
+        # честный отчёт с именами недоставленных файлов.
+        if sent == 0:
+            return 0, first_error
+        return sent, i18n.CONFIG_SEND_PARTIAL.format(
+            sent=sent, total=total, files=", ".join(failed_names)
+        )
 
     if install_platform and last_file_item and sent > 0:
         protocol = last_file_item.get("protocol", "")

@@ -364,6 +364,7 @@ CONFIG_NOT_FOUND = "Конфиг <code>{name}</code> не найден."
 CONFIG_NOT_FOUND_ID = "Конфигурация не найдена."
 CONFIG_SEND_OK_ONE = "✅ Файл конфига <b>{name}</b> отправлен в чат"
 CONFIG_SEND_FAILED = "❌ Не удалось отправить конфиг: {detail}"
+CONFIG_SEND_PARTIAL = "⚠️ Отправлено {sent} из {total}, не ушло: {files}"
 CONFIG_SEND_UNKNOWN = "неизвестная ошибка"
 CONFIG_PICK_PROTOCOL = (
     "📄 <b>{name}</b>\n"

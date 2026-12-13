@@ -69,7 +69,7 @@ export default function UnlockCodeCreateDialog({
   targetUserId,
   boundUser = null,
 }: UnlockCodeCreateDialogProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   const availableProtocolsKey = availableProtocols.join(',')
   const initialProtocolsKey = initialProtocols.join(',')
   const initialClientsKey = initialClientNames.map(normalizeClientName).filter(Boolean).join(',')
@@ -167,6 +167,7 @@ export default function UnlockCodeCreateDialog({
   }, [open, boundUserId])
 
   const profileBound = selectedClients.length > 0
+  const deliveryRequested = sendToTelegram && targetUserId != null
 
   const pickerClientOptions = useMemo(() => {
     // Allow picking a client first (profile key). Filter by protocol only for unrestricted codes.
@@ -251,7 +252,13 @@ export default function UnlockCodeCreateDialog({
       })
       setCreatedCode(created)
       setSentTelegram(Boolean(created.sent_to_telegram))
-      success(created.sent_to_telegram ? 'Ключ создан и отправлен в Telegram' : 'Unlock-ключ создан')
+      if (created.sent_to_telegram) {
+        success('Ключ создан и отправлен в Telegram')
+      } else if (deliveryRequested) {
+        warning('Ключ создан, но не доставлен в Telegram')
+      } else {
+        success('Unlock-ключ создан')
+      }
       await onCreated?.(created)
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Не удалось создать unlock-ключ')
@@ -332,7 +339,11 @@ export default function UnlockCodeCreateDialog({
                   </>
                 )}
                 <Badge variant="outline">До {formatDate(createdCode.code_expires_at)}</Badge>
-                {sentTelegram ? <Badge variant="success">Отправлен в Telegram</Badge> : null}
+                {sentTelegram ? (
+                  <Badge variant="success">Отправлен в Telegram</Badge>
+                ) : deliveryRequested ? (
+                  <Badge variant="warning">Не доставлен в Telegram</Badge>
+                ) : null}
               </div>
             </div>
           )}
