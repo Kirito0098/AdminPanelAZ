@@ -16,6 +16,7 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { SettingsCollapsible } from '@/components/settings/SettingsChrome'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
@@ -557,9 +558,19 @@ export default function VpnNetworkTab() {
 
   if (loadError && !settings) {
     return (
-      <SettingsAlert variant="danger" title="Не удалось загрузить настройки">
-        {loadError}
-      </SettingsAlert>
+      <div className="space-y-3">
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки">
+          {loadError}
+        </SettingsAlert>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void loadSettings({ syncSelectedMode: true })}
+        >
+          Повторить
+        </Button>
+      </div>
     )
   }
 

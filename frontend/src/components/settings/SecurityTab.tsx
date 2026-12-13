@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
@@ -172,6 +172,7 @@ export default function SecurityTab() {
   const [allowedIps, setAllowedIps] = useState('')
   const [bans, setBans] = useState<ScannerBan[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [clientIp, setClientIp] = useState<string | null>(null)
   const [tempHours, setTempHours] = useState<1 | 12 | 24>(1)
@@ -193,7 +194,9 @@ export default function SecurityTab() {
   const [testingAuditStream, setTestingAuditStream] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
     try {
       const s = await getSecuritySettings()
       setSettings(s)
@@ -218,14 +221,17 @@ export default function SecurityTab() {
         setAuditSyslogHost(audit.syslog_host)
       }
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
+      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки'
+      setLoadError(message)
+      notifyError(message)
+    } finally {
+      setLoading(false)
     }
-  }
+  }, [notifyError])
 
   useEffect(() => {
-    setLoading(true)
-    load().finally(() => setLoading(false))
-  }, [])
+    void load()
+  }, [load])
 
   const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
   const allowlistParse = parseAllowlistInput(allowedIps)
@@ -438,6 +444,19 @@ export default function SecurityTab() {
     return <Spinner label="Загрузка настроек безопасности..." className="py-12" />
   }
 
+  if (loadError && !settings) {
+    return (
+      <div className="space-y-3">
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки безопасности">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Повторить
+        </Button>
+      </div>
+    )
+  }
+
   if (!settings) return null
 
   return (
@@ -472,8 +491,8 @@ export default function SecurityTab() {
         description="Постоянный и временный список адресов, с которых открывается панель"
       />
 
-      <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full flex-col">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Network}
             title="Кто может открыть панель"
@@ -544,7 +563,7 @@ export default function SecurityTab() {
           </CardContent>
         </Card>
 
-        <Card className="flex h-full flex-col">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Clock}
             title="Временный доступ по IP"
@@ -660,7 +679,7 @@ export default function SecurityTab() {
           description="Автоматически блокируйте подозрительные подключения и злоумышленников, застрявших на странице отказа"
         />
         <CardContent className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ToggleRow
               id="block-scanners"
               label="Автоматически блокировать подозрительные подключения"
@@ -763,8 +782,8 @@ export default function SecurityTab() {
         description="Открытые вкладки панели и адреса, которым сейчас закрыт вход"
       />
 
-      <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full flex-col">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Monitor}
             title="Активные web-сессии"
@@ -820,7 +839,7 @@ export default function SecurityTab() {
           </CardContent>
         </Card>
 
-        <Card className="flex h-full flex-col">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Ban}
             title="Активные блокировки"
@@ -896,8 +915,8 @@ export default function SecurityTab() {
         description="Уведомления и пересылка журнала во внешние системы"
         icon={<Webhook size={16} />}
       >
-        <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-          <Card className="flex h-full flex-col">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+          <Card className="flex h-full min-w-0 flex-col">
             <CardHead
               icon={Webhook}
               title="Уведомления"
@@ -999,7 +1018,7 @@ export default function SecurityTab() {
             </CardContent>
           </Card>
 
-          <Card className="flex h-full flex-col">
+          <Card className="flex h-full min-w-0 flex-col">
             <CardHead
               icon={Shield}
               title="Журнал во внешнюю систему"

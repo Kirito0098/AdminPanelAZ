@@ -79,14 +79,14 @@ export default function SettingsSectionBrowser({
                       {group.label}
                     </p>
                     {group.description ? (
-                      <p className="text-[11px] text-muted-foreground/70">{group.description}</p>
+                      <p className="text-[11px] text-muted-foreground">{group.description}</p>
                     ) : null}
-                    <span className="ml-auto rounded-full border border-border/60 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground/70">
+                    <span className="ml-auto rounded-full border border-border/60 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
                       {group.items.length}
                     </span>
                   </div>
                 ) : filtered.length > 1 ? (
-                  <p className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+                  <p className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                     {group.label}
                   </p>
                 ) : null}
@@ -131,14 +131,15 @@ export default function SettingsSectionBrowser({
                           <span className="min-w-0 flex-1">
                             <span
                               className={cn(
-                                'block truncate',
-                                isHub ? 'text-[13px] font-medium' : '',
+                                'block',
+                                isHub ? 'truncate text-[13px] font-medium' : 'text-pretty',
                               )}
+                              title={item.label}
                             >
                               {item.label}
                             </span>
                             {isHub ? (
-                              <span className="mt-0.5 line-clamp-1 text-[11px] leading-snug text-muted-foreground">
+                              <span className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
                                 {item.description}
                               </span>
                             ) : null}

@@ -380,6 +380,27 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
+  const handleRestartService = () => {
+    confirm({
+      title: 'Перезапустить службу?',
+      description: (
+        <>
+          Служба <strong>{getVpnServiceLabel(service)}</strong> будет перезапущена.
+        </>
+      ),
+      alert: {
+        variant: 'danger',
+        title: 'Клиенты будут отключены',
+        children:
+          'Все клиенты выбранной службы потеряют соединение на несколько секунд и подключатся заново.',
+      },
+      confirmLabel: 'Перезапустить',
+      destructive: true,
+      onConfirm: () =>
+        run('restart', `Перезапуск ${getVpnServiceLabel(service)}...`, () => restartService(service)),
+    })
+  }
+
   const copyPath = async (path: string) => {
     try {
       await navigator.clipboard.writeText(path)
@@ -779,12 +800,19 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             <span>Все клиенты выбранной службы будут отключены на несколько секунд.</span>
           </div>
 
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <fieldset
+            className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+            aria-label="Служба для перезапуска"
+          >
+            <legend className="sr-only">Служба для перезапуска</legend>
             {SERVICES.map((s) => (
               <button
                 key={s}
                 type="button"
-                onClick={() => setService(s)}
+                aria-pressed={service === s}
+                onClick={() => {
+                  setService(s)
+                }}
                 className={cn(
                   'rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
                   service === s
@@ -795,17 +823,20 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 <span className="font-medium">{getVpnServiceLabel(s)}</span>
               </button>
             ))}
-          </div>
+          </fieldset>
 
           <Button
-            className="w-full"
+            className="w-full px-4"
             variant="destructive"
             size="lg"
             disabled={!!busy}
-            onClick={() => run('restart', `Перезапуск ${service}...`, () => restartService(service))}
+            onClick={handleRestartService}
           >
             <ServerCrash size={18} />
-            {busy === 'restart' ? 'Перезапуск...' : `Перезапустить: ${getVpnServiceLabel(service)}`}
+            <span className="flex min-w-0 flex-col items-start text-left leading-tight">
+              <span>{busy === 'restart' ? 'Перезапуск...' : 'Перезапустить службу'}</span>
+              <span className="text-xs font-normal opacity-90">{getVpnServiceLabel(service)}</span>
+            </span>
           </Button>
         </CardContent>
       </Card>

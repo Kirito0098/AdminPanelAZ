@@ -213,6 +213,20 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
   })
 })
 
+describe('SecurityTab load failure', () => {
+  it('keeps the reason on screen and reloads on retry instead of rendering nothing', async () => {
+    api.getSecuritySettings.mockRejectedValueOnce(new api.ApiError('Сервис недоступен'))
+    render(<SecurityTab />)
+
+    expect(await screen.findByText('Сервис недоступен')).toBeTruthy()
+    expect(screen.queryByLabelText('Разрешённые адреса')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByLabelText('Разрешённые адреса')).toBeTruthy()
+  })
+})
+
 describe('parseAllowlistInput', () => {
   it('separates valid addresses and subnets from typos', () => {
     expect(parseAllowlistInput('10.0.0.0/8, 192.168.1.5,::1, мусор, 10.0.0.0/33')).toEqual({

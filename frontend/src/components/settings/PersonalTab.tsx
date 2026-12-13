@@ -114,19 +114,26 @@ export default function PersonalTab({
             </div>
           </CardHeader>
           <CardContent className="flex flex-1 flex-col">
-            <div className="grid grid-cols-1 flex-1 gap-3 sm:grid-cols-2">
+            <fieldset className="grid min-w-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+              <legend className="sr-only">Тема интерфейса</legend>
               {THEME_OPTIONS.map(({ value, label, hint, icon: Icon, preview, bar, dot }) => (
-                <button
+                <label
                   key={value}
-                  type="button"
-                  onClick={() => onThemeChange(value)}
                   className={cn(
-                    'flex h-full flex-col gap-3 rounded-lg border p-3 text-left transition-all',
+                    'relative flex h-full cursor-pointer flex-col gap-3 rounded-lg border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
                     theme === value
                       ? 'border-primary/40 bg-primary/5 ring-1 ring-primary/30'
                       : 'border-border/70 bg-muted/10 hover:border-muted-foreground/30 hover:bg-muted/30',
                   )}
                 >
+                  <input
+                    type="radio"
+                    name="panel-theme"
+                    value={value}
+                    checked={theme === value}
+                    onChange={() => onThemeChange(value)}
+                    className="sr-only"
+                  />
                   <div
                     className={cn(
                       'relative min-h-[4.5rem] flex-1 overflow-hidden rounded-lg border border-border/60 bg-gradient-to-br',
@@ -151,9 +158,9 @@ export default function PersonalTab({
                       <p className="text-[11px] leading-snug text-muted-foreground">{hint}</p>
                     </div>
                   </div>
-                </button>
+                </label>
               ))}
-            </div>
+            </fieldset>
           </CardContent>
         </Card>
 

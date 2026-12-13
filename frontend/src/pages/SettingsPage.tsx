@@ -1,9 +1,11 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { Settings, User as UserIcon } from 'lucide-react'
+import { Lock, Save, Settings, User as UserIcon } from 'lucide-react'
 import { Navigate, NavLink, useParams } from 'react-router-dom'
 import { ApiError, changePassword, createUser, getSettings, getUsers } from '@/api/client'
 import { deleteProvisionedUser } from '@/api/users'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import EmptyState from '@/components/ui/EmptyState'
+import { Button } from '@/components/ui/button'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
@@ -199,7 +201,35 @@ export default function SettingsPage() {
   }
 
   if (sectionParam && !activeSection) {
-    return <Navigate to="/settings" replace />
+    if (!isValidSettingsSection(sectionParam)) {
+      return <Navigate to="/settings" replace />
+    }
+    const unavailableMeta = getSectionMeta(sectionParam)
+    return (
+      <div className="flex flex-col gap-6 orientation-compact-settings-page">
+        <HaReplicaBanner />
+        <PageSectionHeader
+          icon={Settings}
+          title={unavailableMeta.title}
+          description="Раздел недоступен для вашей учётной записи"
+          docsHref={DOCS.settings}
+        />
+        <EmptyState
+          icon={Lock}
+          title={isAdmin ? 'Раздел недоступен' : 'Раздел доступен администратору'}
+          description={
+            isAdmin
+              ? 'Раздел отключён в «Разделах панели» или недоступен на активном узле.'
+              : 'Этот раздел открывается только под учётной записью администратора.'
+          }
+          action={
+            <Button asChild>
+              <NavLink to="/settings">Все настройки</NavLink>
+            </Button>
+          }
+        />
+      </div>
+    )
   }
 
   if (!sectionParam) {
@@ -309,6 +339,10 @@ export default function SettingsPage() {
             hint={sectionMeta.hint}
             docsHref={sectionMeta.docsHref}
           />
+          <p className="flex items-start gap-1.5 px-1 text-[11px] text-muted-foreground">
+            <Save size={12} className="mt-0.5 shrink-0" aria-hidden />
+            <span>{sectionMeta.saveModeHint}</span>
+          </p>
           {renderSection()}
         </div>
       </div>

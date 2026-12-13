@@ -795,11 +795,13 @@ export default function FeatureTogglesTab() {
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0">
+        <legend className="sr-only">Фильтр модулей</legend>
         {SCENARIO_FILTERS.map((filter) => (
           <button
             key={filter.value}
             type="button"
+            aria-pressed={scenarioFilter === filter.value}
             onClick={() => setScenarioFilter(filter.value)}
             className={cn(
               'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
@@ -811,7 +813,7 @@ export default function FeatureTogglesTab() {
             {filter.label}
           </button>
         ))}
-      </div>
+      </fieldset>
 
       {grouped.length === 0 ? (
         <Card>
