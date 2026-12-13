@@ -111,6 +111,12 @@ jobs:
         working-directory: frontend
         run: npm run check:bundle
 
+      # Входной чанк Mini App отдаётся анонимному посетителю /tg-mini: гейт держит его в пределах
+      # согласованного набора слов (FE-46, docs/plans/2.27.2-full-audit).
+      - name: Mini App entry bundle gate
+        working-directory: frontend
+        run: npm run check:bundle:tg-mini
+
       # Метка сборки: по ней установщик и меню понимают, что интерфейс уже собран для этого коммита,
       # и не запускают npm на сервере. Тот же файл читает scripts/panel-frontend-deploy.sh.
       - name: Build info (для деплоя интерфейса из релиза)

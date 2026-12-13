@@ -30,7 +30,7 @@ def test_apply_controller_update_continues_when_systemd_refresh_fails(tmp_path: 
     monkeypatch.setattr(
         system_update,
         "build_frontend",
-        lambda _root: {"success": True, "skipped": False, "output": "built", "error": None},
+        lambda _root, **_kwargs: {"success": True, "skipped": False, "output": "built", "error": None},
     )
     monkeypatch.setattr(
         system_update,

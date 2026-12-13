@@ -3,6 +3,7 @@
 // i.e. on every page including /login, or by a page whose charts are not its main content;
 // when words revealing a VPN panel are visible without login (page, eager chunks, asset names);
 // and when the login or portal page lazy-loads a chunk the server hides from anonymous visitors.
+// `--mini-app` checks the Telegram Mini App bundle the same way (its entry is public by design).
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,13 +51,20 @@ export function staticClosure(distDir, roots) {
   return [...seen].sort()
 }
 
-/** Chunks loaded before any route renders: entry script, modulepreloads and their static imports. */
-export function eagerChunks(distDir) {
-  const html = readFileSync(join(distDir, 'index.html'), 'utf8')
+/** Chunks the given HTML entry loads before any route renders: script, modulepreloads, static imports. */
+export function entryChunks(distDir, htmlName = 'index.html') {
+  const htmlFile = join(distDir, htmlName)
+  if (!existsSync(htmlFile)) return []
+  const html = readFileSync(htmlFile, 'utf8')
   return staticClosure(
     distDir,
     [...html.matchAll(HTML_CHUNK_RE)].map((m) => m[1]),
   )
+}
+
+/** Chunks loaded before any route renders: entry script, modulepreloads and their static imports. */
+export function eagerChunks(distDir) {
+  return entryChunks(distDir, 'index.html')
 }
 
 function withChartCode(distDir, chunks) {
@@ -133,8 +141,79 @@ export function publicGateProblems(distDir) {
   return problems
 }
 
+// Words the owner accepted in the public Mini App entry: Configs statically imports AdminConfigs
+// (src/tg-mini/AGENTS.md, accepted) and both name the protocols, so an anonymous visitor of
+// /tg-mini downloads them. The list may only shrink: a word outside it fails the gate, and the
+// word disappears here when that screen moves behind sign-in. See docs/plans/2.27.2-full-audit
+// FE-46.
+export const MINI_APP_ACCEPTED_ENTRY_WORDS = [
+  'antizapret',
+  'zapret',
+  'openvpn',
+  'vpn',
+  'wireguard',
+  'amnezia',
+  'awg',
+  'proxy',
+]
+
 function firstStopWord(text) {
   return STOP_WORDS.find(([, re]) => re.test(text))?.[0]
+}
+
+// Every stop word present, not just the first: an allowlisted word must not hide a second one.
+function stopWordsIn(text) {
+  return STOP_WORDS.filter(([, re]) => re.test(text)).map(([word]) => word)
+}
+
+function assetFileNames(distDir) {
+  const assets = join(distDir, 'assets')
+  return existsSync(assets) ? readdirSync(assets).sort() : []
+}
+
+/**
+ * Stop words an anonymous visitor can read in `<htmlName>` and the chunks it imports statically.
+ * `index.html` text and asset file names are always checked; `allowedWords` only relaxes the entry
+ * chunks (the Mini App keeps the configs screen there for now).
+ */
+export function entryWordLeaks(distDir, { html = 'index.html', allowedWords = [], assetNames = 'entry' } = {}) {
+  const allowed = new Set(allowedWords)
+  const leaks = []
+  const htmlFile = join(distDir, html)
+  if (existsSync(htmlFile)) {
+    for (const word of stopWordsIn(readFileSync(htmlFile, 'utf8'))) leaks.push({ where: html, word })
+  }
+  const chunks = entryChunks(distDir, html)
+  for (const chunk of chunks) {
+    const file = join(distDir, chunk)
+    if (!existsSync(file)) continue
+    for (const word of stopWordsIn(readFileSync(file, 'utf8'))) {
+      if (!allowed.has(word)) leaks.push({ where: chunk, word })
+    }
+  }
+  const names = assetNames === 'all' ? assetFileNames(distDir) : chunks.map((chunk) => posix.basename(chunk))
+  for (const name of names) {
+    for (const word of stopWordsIn(name)) leaks.push({ where: `assets/${name} (file name)`, word })
+  }
+  return leaks
+}
+
+/**
+ * Structural problems of a public HTML entry: missing page, no entry script, a static import gone.
+ * The Mini App bundle has no Vite manifest (manifest: false), so it is checked by the HTML closure.
+ */
+export function entryGateProblems(distDir, html = 'index.html') {
+  if (!existsSync(join(distDir, html))) return [`${html} is missing`]
+  const chunks = entryChunks(distDir, html)
+  if (chunks.length === 0) return [`${html} has no entry script`]
+  return chunks
+    .filter((chunk) => !existsSync(join(distDir, chunk)))
+    .map((chunk) => `${chunk} is missing (static import of ${html})`)
+}
+
+/** Mini App public entry: the shell, navigation and configs screen an anonymous visitor gets. */
+export function miniAppWordLeaks(distDir) {
+  return entryWordLeaks(distDir, { allowedWords: MINI_APP_ACCEPTED_ENTRY_WORDS })
 }
 
 /** Stop words an anonymous visitor can see: index.html, eager chunks, and every asset file name. */
@@ -149,15 +228,29 @@ export function publicWordLeaks(distDir) {
     const file = join(distDir, chunk)
     if (existsSync(file)) check(chunk, readFileSync(file, 'utf8'))
   }
-  const assets = join(distDir, 'assets')
-  if (existsSync(assets)) {
-    for (const name of readdirSync(assets).sort()) check(`assets/${name} (file name)`, name)
-  }
+  for (const name of assetFileNames(distDir)) check(`assets/${name} (file name)`, name)
   return leaks
 }
 
+function runMiniAppGate(distDir) {
+  const leaks = miniAppWordLeaks(distDir)
+  for (const { where, word } of leaks) console.error(`"${word}" is visible without login in ${where}`)
+  const problems = entryGateProblems(distDir)
+  for (const problem of problems) console.error(problem)
+  if (leaks.length > 0 || problems.length > 0) process.exit(1)
+  console.log(
+    `ok: ${entryChunks(distDir).length} public entry chunks, no stop words outside the accepted Mini App list`,
+  )
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const distDir = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+  const args = process.argv.slice(2)
+  const positional = args.filter((arg) => !arg.startsWith('--'))
+  const distDir = positional[0] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+  if (args.includes('--mini-app')) {
+    runMiniAppGate(distDir)
+    process.exit(0)
+  }
   const eager = eagerChartChunks(distDir)
   const pages = pagesWithChartCode(distDir)
   if (eager.length > 0) console.error(`recharts is loaded on every page via: ${eager.join(', ')}`)

@@ -32,6 +32,10 @@ FRONTEND_ARTIFACT_PROBE_TIMEOUT = 10.0
 FRONTEND_BUILDS_CHANNEL = "frontend-builds"
 # Ниже этого RAM+swap vite обычно падает с JavaScript heap out of memory (2 GiB).
 FRONTEND_MIN_TOTAL_KB = 2 * 1024 * 1024
+LOW_MEMORY_BUILD_ERROR = (
+    "На сервере мало RAM/swap: локальная сборка интерфейса может упасть (JavaScript heap out of memory). "
+    "Дождитесь готовой сборки из GitHub или разрешите локальную сборку осознанно."
+)
 RESTART_DELAY_SECONDS = 2.0
 
 
@@ -108,7 +112,8 @@ def install_frontend_requirements(repo_root: Path) -> dict[str, Any]:
     return result
 
 
-def build_frontend(repo_root: Path, *, force: bool = False) -> dict[str, Any]:
+def build_frontend(repo_root: Path, *, force: bool = False, allow_low_memory: bool = False) -> dict[str, Any]:
+    """Собрать интерфейс на сервере; без allow_low_memory отказ, если RAM+swap меньше порога."""
     frontend_dir = repo_root / "frontend"
     package_json = frontend_dir / "package.json"
     if not package_json.is_file():
@@ -117,6 +122,16 @@ def build_frontend(repo_root: Path, *, force: bool = False) -> dict[str, Any]:
         reused = frontend_build_reused(repo_root)
         if reused:
             return {"skipped": True, "success": True, "output": f"{reused} — npm run build:all пропущен"}
+    memory = local_build_memory()
+    if memory["risky"] and not allow_low_memory:
+        return {
+            "success": False,
+            "skipped": False,
+            "returncode": None,
+            "output": "",
+            "error": LOW_MEMORY_BUILD_ERROR,
+            "memory": memory,
+        }
     result = _run_command(
         ["npm", "run", "build:all"],
         cwd=frontend_dir,
@@ -492,7 +507,7 @@ def apply_controller_update(
             }
 
         report(70, "Обновление: сборка frontend…")
-        npm_build = build_frontend(repo_root)
+        npm_build = build_frontend(repo_root, allow_low_memory=allow_local_build)
         detail["npm_build"] = npm_build
         if not _require_step(label="npm run build:all", result=npm_build, output_parts=output_parts, errors=errors):
             return {
@@ -538,8 +553,13 @@ def apply_controller_rebuild(
     *,
     repo_root: Path | None = None,
     progress: ProgressCallback = None,
+    allow_local_build: bool = False,
 ) -> dict[str, Any]:
-    """Переустановить интерфейс (готовый архив из GitHub, иначе npm run build:all) и перезапустить панель."""
+    """Переустановить интерфейс (готовый архив из GitHub, иначе npm run build:all) и перезапустить панель.
+
+    allow_local_build=False — на сервере с малым RAM/swap сборка не начинается: понятный отказ
+    вместо падения vite по памяти.
+    """
     repo_root = repo_root or resolve_repo_root()
     report = progress or _noop_progress
     output_parts: list[str] = []
@@ -566,7 +586,7 @@ def apply_controller_rebuild(
         if artifact.get("output") or artifact.get("error"):
             output_parts.append(f"[frontend] {artifact.get('output') or artifact.get('error')} — сборка на сервере")
         report(30, "Переустановка: сборка frontend…")
-        npm_build = build_frontend(repo_root, force=True)
+        npm_build = build_frontend(repo_root, force=True, allow_low_memory=allow_local_build)
         detail["npm_build"] = npm_build
         if not _require_step(label="npm run build:all", result=npm_build, output_parts=output_parts, errors=errors):
             return {

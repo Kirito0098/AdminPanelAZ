@@ -48,7 +48,8 @@ frontend/
 ## ANTI-PATTERNS (THIS PROJECT)
 - NEVER build into the served directory: `vite build --outDir dist.next` then `scripts/swap-build.mjs` (atomic, with rollback).
 - NEVER hardcode a CSP nonce; `%CSP_NONCE%` is a build-time placeholder the backend substitutes.
-- Entry bundle must stay neutral for anonymous visitors: no recharts, no VPN stop words (antizapret/openvpn/vpn/wireguard/amnezia/awg/warp/xray/proxy/tunnel); `check:bundle` fails the build.
+- Entry bundle must stay neutral for anonymous visitors: no recharts, no VPN stop words (antizapret/openvpn/vpn/wireguard/amnezia/awg/warp/xray/proxy/tunnel); `check:bundle` fails the build, and `build`/`build:tg-mini` run the gate on the `*.next` directory before the swap.
+- Mini App entry is public before Telegram sign-in: `check:bundle:tg-mini` accepts only `MINI_APP_ACCEPTED_ENTRY_WORDS` of `scripts/check-entry-chunks.mjs`; that list may only shrink (`Configs` still statically imports `AdminConfigs`, audit FE-46).
 - Never send the access token in an SSE URL; use `getStreamTicket` (`src/api/streamTicket.ts`).
 - Access JWT lives in memory only (`lib/accessToken.ts`); never persist to localStorage.
 - Do not create a second `NotificationBell`/SSE source; do not duplicate a page that already exists.
@@ -58,13 +59,14 @@ frontend/
 ## COMMANDS
 ```bash
 # from frontend/, Node >= 22
-npm run dev            # Vite :5173, proxies /api -> 127.0.0.1:8000 (X-Forwarded-Proto: https)
+npm run dev            # Vite :5173, proxies /api -> 127.0.0.1:8000 (X-Forwarded-Proto: https); VITE_DEV_BACKEND_PORT overrides the port for installs with another BACKEND_PORT
 npm run dev:tg-mini    # Mini App mode, /tg-mini.html
 npm run typecheck      # tsc --noEmit  (primary correctness gate)
 npm run lint           # eslint . --quiet
 npm test               # vitest run; env node by default, jsdom via // @vitest-environment jsdom per file
-npm run build          # dist.next + swap into the SERVED dist/ - NOT on this live host
-npm run build:tg-mini  # swaps ../backend/app/static/tg_mini - NOT on this live host
+npm run build          # vite -> dist.next, bundle gate on dist.next, then swap into the SERVED dist/ - NOT on this live host
+npm run build:tg-mini  # vite -> ../backend/app/static/tg_mini.next, gate --mini-app, swap last - NOT on this live host
+npm run check:bundle:tg-mini  # Mini App entry gate over the served tg_mini build
 npx vite build --outDir /tmp/az-build/dist --emptyOutDir && node scripts/check-entry-chunks.mjs /tmp/az-build/dist   # safe build + bundle gate here
 ```
 
