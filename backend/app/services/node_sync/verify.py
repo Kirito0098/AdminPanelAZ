@@ -180,6 +180,20 @@ def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -
     return result
 
 
+def _profile_cert_warning(
+    primary_issues: list[dict[str, str | None]],
+    replica_issues: dict[int, list[dict[str, str | None]]],
+) -> str | None:
+    """Warning line for .ovpn certificate findings: they never block DNS failover."""
+    names = {str(issue.get("client_name") or "").strip() for issue in primary_issues}
+    for issues in replica_issues.values():
+        names.update(str(issue.get("client_name") or "").strip() for issue in issues)
+    names.discard("")
+    if not names:
+        return None
+    return f"Предупреждение: сертификаты в .ovpn — затронуто клиентов: {len(names)}"
+
+
 def _fingerprint_mismatches(primary_fp: dict[str, str], replica_fp: dict[str, str]) -> list[dict[str, Any]]:
     config_prefix = f"{CONFIG_FP_PREFIX}/"
     skip_keys = {CONFIG_FP_PREFIX} | {
@@ -291,8 +305,6 @@ def verify_sync_group(
     replica_results: list[dict[str, Any]] = []
     replica_ids = parse_replica_node_ids(group.replica_node_ids)
     ready = True
-    if not profile_cert_ready:
-        ready = False
 
     replica_profile_issues: dict[int, list[dict[str, str | None]]] = {}
     file_detail_notes: list[dict[str, Any]] = []
@@ -381,15 +393,10 @@ def verify_sync_group(
                 )
 
         if not replica_profile_validation.ready:
-            ready = False
+            # Предупреждение, а не расхождение: .ovpn с отозванным/истёкшим сертификатом
+            # не мешает узлу принять DNS-трафик и не запускает авто-лечение.
             profile_cert_ready = False
             replica_profile_issues[replica_id] = profile_issues_payload(replica_profile_validation)
-            mismatches.append(
-                {
-                    "kind": "openvpn_profile_certs",
-                    "issues": profile_issues_payload(replica_profile_validation),
-                }
-            )
 
         if restart_pending:
             ready = False
@@ -412,7 +419,11 @@ def verify_sync_group(
             }
         )
 
+    primary_profile_issues = profile_issues_payload(primary_profile_validation)
     summary = "Готово к DNS-переключению" if ready else "Расхождения между основным узлом и репликой"
+    cert_warning = _profile_cert_warning(primary_profile_issues, replica_profile_issues)
+    if cert_warning:
+        summary = f"{summary}. {cert_warning}"
     result = {
         "ready": ready,
         "shared_domain": group.shared_domain,
@@ -422,7 +433,7 @@ def verify_sync_group(
         "summary": summary,
         "openvpn_profile_certs": {
             "ready": profile_cert_ready,
-            "primary_issues": profile_issues_payload(primary_profile_validation),
+            "primary_issues": primary_profile_issues,
             "replica_issues": {
                 str(node_id): issues for node_id, issues in replica_profile_issues.items()
             },

@@ -50,6 +50,9 @@ def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool
             if kind == "node_status":
                 has_unhealable = True
                 continue
+            if kind == "openvpn_profile_certs":
+                # Предупреждение, а не дрейф: сертификат внутри .ovpn не лечится репликацией.
+                continue
             if kind in _CLIENT_DRIFT_KINDS:
                 actions.add("crypto_sync")
                 actions.add("policy")

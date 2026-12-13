@@ -1,6 +1,6 @@
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -37,6 +37,7 @@ from app.services.node_sync.policy_sync import (
 )
 from app.services.notify_time import get_client_timezone_from_request
 from app.services.config_access import accessible_client_names
+from app.services.shared_helpers import utcnow_naive
 from app.services.traffic_limit import (
     TrafficLimitExceededError,
     parse_traffic_limit_bytes,
@@ -421,8 +422,11 @@ def openvpn_disconnect(payload: BlockRequest, request: Request, db: Session = De
 
 def _apply_openvpn_temp_block(
     db: Session, node: Node, client_name: str, minutes: int, actor: str | None
-) -> None:
-    """Короткая блокировка клиента на N минут: banned_clients + авто-снятие по сроку."""
+) -> datetime:
+    """Короткая блокировка клиента на N минут: banned_clients + авто-снятие по сроку.
+
+    Возвращает срок: реплики HA получают тот же срок, а не своё окно «N минут от сейчас».
+    """
     raw_path = node_metadata_dict(node).get("antizapret_path") or get_settings().antizapret_path
     service = AccessPolicyService(
         db,
@@ -431,7 +435,9 @@ def _apply_openvpn_temp_block(
         node_name=node.name,
         adapter=get_adapter_for_node(node),
     )
-    service.openvpn_temp_block_minutes(client_name, minutes, actor=actor)
+    until = utcnow_naive() + timedelta(minutes=int(minutes))
+    service.openvpn_temp_block_until(client_name, until, actor=actor)
+    return until
 
 
 @router.post("/openvpn/disconnect-session")
@@ -455,6 +461,9 @@ def openvpn_disconnect_session(
     node = db.get(Node, payload.node_id) if payload.node_id is not None else get_active_node(db)
     if node is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    if payload.block_minutes is not None:
+        # Блокировка — политика клиента: на реплике запрещена, срок уезжает на реплики.
+        require_ha_primary_for_client_ops(db, node=node)
 
     adapter = get_adapter_for_node(node)
     result = adapter.kill_openvpn_session(payload.profile, payload.client_id)
@@ -464,8 +473,9 @@ def openvpn_disconnect_session(
             detail=result.get("message", "Не удалось отключить устройство"),
         )
 
+    block_until: datetime | None = None
     if payload.block_minutes is not None and payload.client_name:
-        _apply_openvpn_temp_block(
+        block_until = _apply_openvpn_temp_block(
             db, node, payload.client_name, payload.block_minutes, user.username
         )
         result["block_minutes"] = payload.block_minutes
@@ -486,6 +496,16 @@ def openvpn_disconnect_session(
         ),
         remote_addr=request.client.host if request.client else None,
     )
+    if block_until is not None and payload.client_name:
+        maybe_replicate_policy_op(
+            db,
+            node_id=node.id,
+            client_name=payload.client_name,
+            vpn_type=VpnType.openvpn,
+            op="block_temp",
+            actor=user.username,
+            block_until=block_until,
+        )
     return result
 
 

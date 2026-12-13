@@ -70,16 +70,18 @@ describe('parseHaVerifyResult', () => {
 
     expect(view.variant).toBe('warning')
     expect(view.replicas[0].mismatches[0].title).toBe('Недействительный сертификат в .ovpn')
-    expect(view.replicas[0].mismatches[0].details[0]).toBe(
+    expect(view.replicas[0].mismatches[0].details[0]).toBe('Затронуто клиентов: 1')
+    expect(view.replicas[0].mismatches[0].details[1]).toBe(
       'ivan: ivan.ovpn — сертификат истёк (0A1B)',
     )
     expect(view.nextStep).toContain('Синхронизировать')
   })
 
-  it('renders primary profile issues separately', () => {
+  it('keeps a ready group ready and warns about a primary .ovpn certificate', () => {
     const result: NodeSyncVerifyResult = {
       ...readyResult(),
-      ready: false,
+      ready: true,
+      summary: 'Готово к DNS-переключению. Предупреждение: сертификаты в .ovpn — затронуто клиентов: 1',
       openvpn_profile_certs: {
         ready: false,
         primary_issues: [
@@ -97,10 +99,47 @@ describe('parseHaVerifyResult', () => {
 
     const view = parseHaVerifyResult(result, 'main', 'auto')
 
+    expect(view.variant).toBe('success')
+    expect(view.replicas[0].ok).toBe(true)
     expect(view.primaryProfileIssues).toHaveLength(1)
-    expect(view.primaryProfileIssues?.[0].details[0]).toBe(
+    expect(view.primaryProfileIssues?.[0].details[0]).toBe('Затронуто клиентов: 1')
+    expect(view.primaryProfileIssues?.[0].details[1]).toBe(
       'petr: petr.ovpn — сертификат отозван',
     )
+    expect(view.description).toContain('Предупреждение: сертификаты в .ovpn')
+    expect(view.description).toContain('затронуто клиентов: 1')
+  })
+
+  it('warns about replica .ovpn certificates without making the replica different', () => {
+    const result: NodeSyncVerifyResult = {
+      ...readyResult(),
+      ready: true,
+      summary: 'Готово к DNS-переключению. Предупреждение: сертификаты в .ovpn — затронуто клиентов: 1',
+      openvpn_profile_certs: {
+        ready: false,
+        primary_issues: [],
+        replica_issues: {
+          '2': [
+            {
+              client_name: 'ivan',
+              path: '/root/antizapret/client/ivan.ovpn',
+              filename: 'ivan.ovpn',
+              serial_hex: '0A1B',
+              status: 'expired',
+            },
+          ],
+        },
+      },
+    }
+
+    const view = parseHaVerifyResult(result, 'main', 'auto')
+
+    expect(view.variant).toBe('success')
+    expect(view.replicas[0].ok).toBe(true)
+    expect(view.replicas[0].mismatches).toHaveLength(0)
+    expect(view.replicas[0].summary).toContain('затронуто клиентов: 1')
+    expect(view.description).toContain('затронуто клиентов: 1')
+    expect(view.nextStep).toContain('DNS')
   })
 
   it('asks to restore an offline replica first', () => {

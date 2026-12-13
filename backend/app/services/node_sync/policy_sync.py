@@ -66,6 +66,10 @@ def _apply_policy_op(
 
     if primary_config.vpn_type == VpnType.openvpn:
         if op == "block_temp":
+            block_until = kwargs.get("block_until")
+            if block_until is not None:
+                # Короткий блок (минуты): реплика получает точный срок primary, а не своё окно.
+                return svc.openvpn_temp_block_until(client_name, block_until, actor=actor)
             return svc.openvpn_temp_block(client_name, int(kwargs["days"]), actor=actor)
         if op == "block_permanent":
             return svc.openvpn_permanent_block(client_name, actor=actor)
@@ -152,9 +156,11 @@ def _apply_policy_op(
     raise ValueError(f"Unsupported WireGuard policy op: {op}")
 
 
-def _validate_policy_op(primary_config: VpnConfig, op: PolicyOp) -> None:
+def _validate_policy_op(primary_config: VpnConfig, op: PolicyOp, *, block_until: Any = None) -> None:
     if op == "set_wg_expiry" and primary_config.vpn_type != VpnType.wireguard:
         raise ValueError("set_wg_expiry applies only to WireGuard clients")
+    if block_until is not None and (op != "block_temp" or primary_config.vpn_type != VpnType.openvpn):
+        raise ValueError("block_until applies only to OpenVPN block_temp")
 
 
 def replicate_policy_op(
@@ -170,7 +176,7 @@ def replicate_policy_op(
     if not get_settings().node_sync_auto_replicate_policies:
         return {"applied": [], "errors": [], "skipped": True}
 
-    _validate_policy_op(primary_config, op)
+    _validate_policy_op(primary_config, op, block_until=kwargs.get("block_until"))
 
     primary_node = db.get(Node, group.primary_node_id)
     if primary_node is None:

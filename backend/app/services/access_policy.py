@@ -754,6 +754,10 @@ class AccessPolicyService:
         window = int(minutes)
         if window <= 0:
             raise ValueError("minutes must be positive")
+        return self.openvpn_temp_block_until(client_name, _now() + timedelta(minutes=window), actor=actor)
+
+    def openvpn_temp_block_until(self, client_name: str, until: datetime, *, actor: str | None = None) -> dict:
+        """Short temporary block with an explicit expiry — HA replicas get the primary's deadline."""
         row = self._get_ovpn(client_name)
         now = _now()
         row.is_temp_blocked = True
@@ -761,7 +765,7 @@ class AccessPolicyService:
         row.block_reason = "manual_temp"
         row.block_started_at = now
         row.block_days = None
-        row.block_until = now + timedelta(minutes=window)
+        row.block_until = as_utc(until) or now
         row.updated_by = actor
         self.db.commit()
         self.reconcile_openvpn(client_name)
