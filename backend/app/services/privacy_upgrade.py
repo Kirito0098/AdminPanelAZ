@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services.app_setting_store import _get_setting, _set_setting
-from app.services.config_access import migrate_grants_to_explicit_prefix
+from app.services.config_access import migrate_grants_to_explicit_prefix, revert_grant_prefix_rewrite
 from app.services.telegram_api import get_webhook_info_sync, set_webhook_sync
 
 logger = logging.getLogger(__name__)
@@ -280,11 +280,19 @@ def run_privacy_upgrade(db: Session) -> dict[str, Any]:
     """Run Upgrade steps 1–5. Idempotent — second call is a no-op."""
     result: dict[str, Any] = {
         "grants_changed": 0,
+        "grants_restored": 0,
         "webhook": "skipped",
         "webhook_updates": "skipped",
         "backup_group_warned": False,
         "nginx": "skipped",
     }
+    try:
+        # Order is load-bearing: the counter-step recognises installs whose grants were
+        # rewritten to ``name*`` by the same marker the plain migration now only sets.
+        result["grants_restored"] = revert_grant_prefix_rewrite(db)
+    except Exception:
+        logger.exception("Privacy upgrade: grant prefix revert failed")
+
     try:
         result["grants_changed"] = migrate_grants_to_explicit_prefix(db)
     except Exception:
