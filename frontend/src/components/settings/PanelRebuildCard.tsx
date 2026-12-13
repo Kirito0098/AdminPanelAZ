@@ -1,4 +1,4 @@
-import { ApiError, rebuildPanel } from "@/api/client";
+import { ApiError, getRebuildPreflight, rebuildPanel } from "@/api/client";
 import SettingsAlert from "@/components/settings/SettingsAlert";
 import {
   SettingsCard as Card,
@@ -18,11 +18,14 @@ import {
 } from "@/components/settings/updateGuidance";
 import { ConfirmDialogHost } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { useNotifications } from "@/context/NotificationContext";
 import { useProgress } from "@/context/ProgressContext";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import { Hammer, Rocket, Server } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { formatBytes } from "@/lib/trafficFormat";
 
 const REBUILD_STEPS = [
   { icon: Hammer, label: "Готовая сборка", detail: "загрузка из GitHub без npm" },
@@ -34,12 +37,38 @@ export default function PanelRebuildCard() {
   const { trackBackgroundTask } = useProgress();
   const { confirm, dialogProps } = useConfirmDialog();
   const [rebuilding, setRebuilding] = useState(false);
+  const [preflight, setPreflight] = useState<{
+    local_build_risky: boolean;
+    mem_total_kb: number | null;
+    swap_total_kb: number | null;
+  } | null>(null);
+  const [allowLocalBuild, setAllowLocalBuild] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getRebuildPreflight()
+      .then((data) => {
+        if (!cancelled) setPreflight(data);
+      })
+      .catch(() => {
+        /* без предпроверки карточка работает по-прежнему */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const localBuildRisky = preflight?.local_build_risky === true;
+  const memoryLabel = preflight
+    ? `RAM ${formatBytes((preflight.mem_total_kb ?? 0) * 1024)}, swap ${formatBytes((preflight.swap_total_kb ?? 0) * 1024)}`
+    : null;
 
   const handleRebuild = () => {
     confirm({
       title: "Переустановить интерфейс и перезапустить?",
-      description:
-        "Загрузит готовую сборку интерфейса из GitHub и перезапустит сервис панели. Если сборки для текущего коммита нет, интерфейс будет собран на сервере (npm run build:all).",
+      description: allowLocalBuild
+        ? "Загрузит готовую сборку интерфейса из GitHub и перезапустит сервис панели. Если сборки для текущего коммита нет, интерфейс будет собран на сервере — локальная сборка разрешена для этого запуска."
+        : "Загрузит готовую сборку интерфейса из GitHub и перезапустит сервис панели. Если сборки для текущего коммита нет, интерфейс будет собран на сервере только при разрешённой локальной сборке (npm run build:all).",
       alert: {
         variant: "warning",
         title: "Панель будет недоступна",
@@ -47,6 +76,15 @@ export default function PanelRebuildCard() {
           <>
             Сервис перезапустится сразу после переустановки. Не запускайте одновременно
             с обновлением из Git.
+            {localBuildRisky && !allowLocalBuild ? (
+              <>
+                <br />
+                <br />
+                На сервере мало RAM/swap: если готовой сборки для текущего коммита нет,
+                локальная сборка не начнётся без «Собрать всё равно на сервере» — панель
+                останется на прежней сборке.
+              </>
+            ) : null}
             <br />
             <br />
             {UPDATE_CONFIRM_DURATION_NOTICE}
@@ -58,7 +96,7 @@ export default function PanelRebuildCard() {
       onConfirm: async () => {
         setRebuilding(true);
         try {
-          const resp = await rebuildPanel();
+          const resp = await rebuildPanel(allowLocalBuild);
           trackBackgroundTask(resp.task_id, {
             onComplete: () => {
               success(
@@ -102,7 +140,7 @@ export default function PanelRebuildCard() {
                 <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
                   {"npm run build:all"}
                 </code>{" "}
-                на сервере.
+                на сервере (на слабом VPS — только после явного согласия).
               </CardDescription>
             </div>
           </div>
@@ -134,6 +172,26 @@ export default function PanelRebuildCard() {
             Если UI не обновился после обновления или деплоя: переустановка заново
             ставит готовую сборку для текущего коммита.
           </SettingsAlert>
+          {localBuildRisky ? (
+            <SettingsAlert variant="warning" title="Мало RAM/swap для локальной сборки">
+              <p>
+                На сервере {memoryLabel} — меньше рекомендуемых 2 ГБ суммарно.
+                Если готовой сборки для текущего коммита нет на GitHub, сборка на
+                сервере (npm run build:all) может упасть с «JavaScript heap out of
+                memory», и панель останется на прежней сборке.
+              </p>
+              <div className="mt-2 flex items-center gap-2">
+                <Checkbox
+                  id="rebuild-allow-local-build"
+                  checked={allowLocalBuild}
+                  onCheckedChange={setAllowLocalBuild}
+                />
+                <Label htmlFor="rebuild-allow-local-build" className="cursor-pointer">
+                  Собрать всё равно на сервере
+                </Label>
+              </div>
+            </SettingsAlert>
+          ) : null}
           <SettingsDangerZone
             title="Переустановить и перезапустить"
             description="Сервис перезапустится после переустановки — дождитесь завершения процесса, не запускайте обновление параллельно."

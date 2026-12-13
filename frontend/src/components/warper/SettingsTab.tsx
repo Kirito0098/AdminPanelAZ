@@ -98,6 +98,17 @@ function keySourceLabel(source: string): string {
   return WARP_KEY_SOURCES.find((item) => item.value === source)?.label ?? source
 }
 
+/** Узел отдаёт путь к файлу ключа (`warp_keys_source`), панель — идентификатор источника. */
+export function resolveWarpKeySource(raw: unknown): WarperWarpKeySource | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const value = raw.trim()
+  if (value === 'local') return 'auto'
+  if (value.endsWith('/warp.conf') || value === 'warp.conf') return 'system'
+  if (value === '/root/wgcf-profile.conf') return 'root'
+  if (value.endsWith('wgcf-profile.conf')) return 'wgcf'
+  return null
+}
+
 function readOutbound(mode: Record<string, unknown>): Record<string, unknown> | null {
   const raw = mode.outbound
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
@@ -192,13 +203,14 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   const vlessError = linkError(vlessLink, ['vless'])
   const hy2Error = linkError(hy2Link, ['hy2', 'hysteria2'])
   const ovpnPasswordMissing = Boolean(ovpnUser.trim()) && !ovpnPassword
+  const ovpnPasswordWithoutUser = Boolean(ovpnPassword) && !ovpnUser.trim()
 
   const slaveManualReady = Boolean(slaveHost.trim() && slaveKey.trim()) && isValidPort(slavePort)
   const slaveReady = (Boolean(slaveLink.trim()) && !slaveLinkError) || slaveManualReady
   const wgReady = Boolean(wgConfigPath.trim())
   const vlessReady = Boolean(vlessLink.trim()) && !vlessError
   const hy2Ready = Boolean(hy2Link.trim()) && !hy2Error
-  const ovpnReady = Boolean(ovpnPath.trim()) && !ovpnPasswordMissing
+  const ovpnReady = Boolean(ovpnPath.trim()) && !ovpnPasswordMissing && !ovpnPasswordWithoutUser
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
   const logLevelDirty = logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
@@ -245,6 +257,8 @@ export default function SettingsTab({ health }: SettingsTabProps) {
         setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
         const active = normalizeOutboundMode(modeData.outbound_mode ?? modeData.mode)
         if (active) setModeDraft(active)
+        const keySource = resolveWarpKeySource(modeData.warp_keys_source)
+        if (keySource) setWarpKeySource(keySource)
         if (configs.length > 0) {
           setWgConfigPath((current) => (current && configs.includes(current) ? current : configs[0]))
         }
@@ -387,12 +401,12 @@ export default function SettingsTab({ health }: SettingsTabProps) {
 
   async function applyOpenVpnMode() {
     if (!ovpnPath.trim()) return
-    await runAction(
+    const ok = await runAction(
       () => setWarperModeOpenVpn(ovpnPath.trim(), ovpnUser.trim() || null, ovpnUser.trim() ? ovpnPassword : null),
       'Режим OpenVPN применён',
       'Не удалось переключить OpenVPN',
     )
-    setOvpnPassword('')
+    if (ok) setOvpnPassword('')
   }
 
   function forgetOvpn() {
@@ -833,10 +847,18 @@ export default function SettingsTab({ health }: SettingsTabProps) {
                       autoComplete="new-password"
                       value={ovpnPassword}
                       disabled={controlsDisabled || !ovpnUser.trim()}
-                      aria-invalid={ovpnPasswordMissing}
+                      aria-invalid={ovpnPasswordMissing || ovpnPasswordWithoutUser}
                       onChange={(e) => setOvpnPassword(e.target.value)}
                     />
-                    <FieldError message={ovpnPasswordMissing ? 'Введите пароль для этого логина' : null} />
+                    <FieldError
+                      message={
+                        ovpnPasswordWithoutUser
+                          ? 'Введите логин вместе с паролем'
+                          : ovpnPasswordMissing
+                            ? 'Введите пароль для этого логина'
+                            : null
+                      }
+                    />
                   </div>
                   <p className="text-xs text-muted-foreground sm:col-span-2">
                     Логин и пароль запоминаются для каждого .ovpn отдельно. Оставьте поля пустыми, чтобы

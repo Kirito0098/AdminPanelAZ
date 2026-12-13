@@ -111,7 +111,11 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
       title: 'Уведомления',
       icon: Bell,
       value: !tg.notifyEnabled ? 'Выключено' : tg.hasNotifyRecipients ? 'Включено' : 'Нет получателей',
-      sub: `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`,
+      sub: !tg.notifyEnabled
+        ? `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
+        : tg.notifyAllAdmins
+          ? `Все привязанные админы · событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
+          : `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`,
       accent:
         tg.notifyEnabled && tg.hasNotifyRecipients
           ? 'border-l-emerald-500'

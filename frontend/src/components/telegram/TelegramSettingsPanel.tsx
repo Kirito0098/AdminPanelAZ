@@ -17,7 +17,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
+import ToggleRow from '@/components/settings/ToggleRow'
 import { Switch } from '@/components/ui/switch'
+import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { applyGroupToggle, enabledCount, isIndeterminate } from './notifyGroups'
 import type { AdminNotifyEventItem } from '@/types'
@@ -27,34 +30,6 @@ interface TelegramSettingsPanelProps {
   tg: TelegramSettingsHook
   activeTab: TelegramSection
   onNavigate?: (tab: TelegramSection) => void
-}
-
-function ToggleRow({
-  id,
-  label,
-  description,
-  checked,
-  disabled,
-  onCheckedChange,
-}: {
-  id: string
-  label: string
-  description?: string
-  checked: boolean
-  disabled?: boolean
-  onCheckedChange: (checked: boolean) => void
-}) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 space-y-1">
-        <Label htmlFor={id} className="cursor-pointer font-medium">
-          {label}
-        </Label>
-        {description && <p className="text-xs text-muted-foreground">{description}</p>}
-      </div>
-      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
-    </div>
-  )
 }
 
 function CopyReadonlyField({
@@ -68,6 +43,7 @@ function CopyReadonlyField({
   hint: string
   value: string
 }) {
+  const { success, error: notifyError } = useNotifications()
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
@@ -79,7 +55,11 @@ function CopyReadonlyField({
           className="w-full shrink-0 sm:w-auto"
           disabled={!value}
           onClick={() => {
-            if (value) void navigator.clipboard.writeText(value)
+            if (!value) return
+            void copyText(value).then((ok) => {
+              if (ok) success('Скопировано в буфер обмена')
+              else notifyError('Не удалось скопировать — выделите текст вручную')
+            })
           }}
         >
           <Copy size={16} />
@@ -311,11 +291,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
   const panelDomain = typeof window !== 'undefined' ? window.location.hostname : 'ваш-домен.example'
 
   const copyDomain = async () => {
-    try {
-      await navigator.clipboard.writeText(panelDomain)
-    } catch {
-      /* ignore */
-    }
+    await copyText(panelDomain)
   }
 
   return (
@@ -845,6 +821,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 admins={tg.linkedAdmins}
                 notifyRecipientIds={tg.notifyRecipientIds}
                 onNotifyRecipientIdsChange={tg.setNotifyRecipientIds}
+                recipientsAll={tg.recipientsAll}
                 chatIds={tg.chatIds}
                 onChatIdsChange={tg.setChatIds}
               />

@@ -270,10 +270,12 @@ def _admin_notify_settings_response(db: Session, user: User) -> AdminNotifySetti
     from app.services.node_status_notify import get_node_offline_grace_seconds
 
     merged = user.merged_tg_notify_events()
-    recipient_user_ids = get_notify_recipient_user_ids(lambda key, default="": _get_setting(db, key, default)) or []
+    stored_recipients = get_notify_recipient_user_ids(lambda key, default="": _get_setting(db, key, default))
+    recipient_user_ids = stored_recipients or []
     return AdminNotifySettingsResponse(
         telegram_id=user.telegram_id or "",
         recipient_user_ids=recipient_user_ids,
+        recipient_user_ids_all=stored_recipients is None,
         notify_enabled=_get_setting(db, "telegram_notify_enabled", "false") == "true",
         bot_token_set=bool(_get_setting(db, "telegram_bot_token")),
         events=[

@@ -44,6 +44,7 @@ from app.schemas import (
     BulkUsersRequest,
     BulkUsersResult,
     ConfigAccessOpRequest,
+    DeleteUserResponse,
     GraceHoldView,
     MessageResponse,
     PresetCreate,
@@ -53,6 +54,7 @@ from app.schemas import (
     ProvisionPlanResponse,
     ProvisioningConfig,
     RejectRequest,
+    TelegramLinkedUser,
     TelegramLinkCodeResponse,
     UserConfigAccessResponse,
     UserConfigAccessUpdate,
@@ -89,6 +91,7 @@ from app.services.bulk_user_nodes import (
     build_bulk_nodes_preview,
     enqueue_bulk_user_nodes,
 )
+from app.services.user_provisioning import USER_DELETE_CLEANUP_TASK_TYPE
 from app.services.client_names import (
     assert_client_base_name_valid,
     assert_name_not_reserved_by_other_user,
@@ -435,6 +438,25 @@ def list_users(
     return users
 
 
+@router.get("/telegram-linked", response_model=list[TelegramLinkedUser])
+def list_telegram_linked_users(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """Лёгкий список пользователей с Telegram ID: странице Telegram не нужен полный UserResponse."""
+    rows = (
+        db.query(User)
+        .filter(User.telegram_id.isnot(None), User.telegram_id != "")
+        .order_by(User.id)
+        .all()
+    )
+    return [
+        TelegramLinkedUser(id=row.id, username=row.username, role=row.role, telegram_id=row.telegram_id or "")
+        for row in rows
+        if (row.telegram_id or "").strip()
+    ]
+
+
 def _user_list_traffic(
     db: Session, users: list[User]
 ) -> tuple[dict[int, int], dict[int, datetime | None]]:
@@ -771,6 +793,7 @@ def update_preset_endpoint(
         traffic_limit_bytes=payload.traffic_limit_bytes,
         access_days=payload.access_days,
         is_default=payload.is_default,
+        fields_set=set(payload.model_fields_set),
     )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Шаблон не найден")
@@ -1343,7 +1366,7 @@ _ADMIN_ONLY_FIELD_RULES: tuple[tuple[str, bool, str], ...] = (
     ("is_active", False, "статус"),
     ("panel_login_enabled", True, "вход в панель"),
     ("access_until", True, "срок доступа"),
-    ("config_quota", False, "квоту"),
+    ("config_quota", True, "квоту"),
     ("can_create_configs", False, "право создания конфигов"),
     ("can_manage_configs", False, "право управления конфигами"),
     ("visible_vpn_profiles", True, "видимость VPN-профилей"),
@@ -1410,7 +1433,6 @@ def update_user(
     _resolve_access_until_input(payload, current_user)
     if payload.config_quota is not None:
         _validate_config_quota_floor(payload.config_quota, plan_name_count(user))
-
     old_telegram_id = user.telegram_id
     access_until_updated = False
     pending_access_until = None
@@ -1452,6 +1474,11 @@ def update_user(
     if payload.theme is not None:
         user.theme = payload.theme
     if payload.is_active is not None:
+        if not payload.is_active and current_user.id == user.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя отключить собственную учётную запись — попросите другого администратора",
+            )
         if user.is_active and not payload.is_active:
             invalidate_user_sessions(db, user, reason="disabled", commit=False)
             active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
@@ -1509,7 +1536,7 @@ def update_user(
                 remote_addr=ip_restriction_service.get_client_ip(request),
                 details=f"target={user.username}",
             )
-    if payload.config_quota is not None:
+    if "config_quota" in payload.model_fields_set:
         user.config_quota = payload.config_quota
     if payload.can_create_configs is not None:
         user.can_create_configs = payload.can_create_configs
@@ -2508,7 +2535,7 @@ def bulk_users(
     )
 
 
-@router.delete("/{user_id}", response_model=MessageResponse)
+@router.delete("/{user_id}", response_model=DeleteUserResponse)
 @tg_mini_token_allowed
 def delete_user(
     user_id: int,
@@ -2521,8 +2548,11 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
     _name, pending = _delete_user_core(db, user, current_user, request)
     if pending:
+        task = background_task_service.find_active_task(
+            USER_DELETE_CLEANUP_TASK_TYPE, subject_key=f"user:{user_id}"
+        )
         return JSONResponse(
             status_code=status.HTTP_202_ACCEPTED,
-            content={"message": "Удаление запущено"},
+            content={"message": "Удаление запущено", "task_id": task.id if task else None},
         )
-    return MessageResponse(message="Пользователь удалён")
+    return DeleteUserResponse(message="Пользователь удалён")

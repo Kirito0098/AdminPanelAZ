@@ -839,6 +839,36 @@ def _listener_process_hint(listener: str) -> str:
     return "другой процесс"
 
 
+# Один снимок `ss -tlnp` обслуживает все проверки портов одного тика дебаунса
+# (форма публикации спрашивает до трёх портов сразу).
+_LISTEN_SNAPSHOT_TTL_SECONDS = 1.5
+_listen_snapshot_lock = threading.Lock()
+_listen_snapshot: tuple[float, subprocess.CompletedProcess] | None = None
+
+
+def _reset_listen_cache() -> None:
+    global _listen_snapshot
+    with _listen_snapshot_lock:
+        _listen_snapshot = None
+
+
+def _run_ss_tlnp() -> subprocess.CompletedProcess:
+    global _listen_snapshot
+    with _listen_snapshot_lock:
+        cached = _listen_snapshot
+        if cached is not None and time.monotonic() - cached[0] < _LISTEN_SNAPSHOT_TTL_SECONDS:
+            return cached[1]
+        result = subprocess.run(
+            ["ss", "-tlnp"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        _listen_snapshot = (time.monotonic(), result)
+        return result
+
+
 def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, str | bool | int | None]:
     """Check whether a TCP port is listening and who owns it."""
     if port < 1 or port > 65535:
@@ -851,13 +881,7 @@ def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, s
         }
 
     try:
-        ss = subprocess.run(
-            ["ss", "-tlnp"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        ss = _run_ss_tlnp()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
             "port": port,

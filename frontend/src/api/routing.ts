@@ -11,7 +11,17 @@ import type {
   AntifilterStatus,
   CidrDeployPreview,
   BackgroundTask,
+  RouteBudgetInfo,
 } from '../types'
+
+export interface CidrPipelineActionResponse {
+  success: boolean
+  queued?: boolean
+  task_id: string
+  message: string
+  /** Задача этого типа уже выполнялась: панель присоединилась к ней, новой работы не запущено. */
+  already_running?: boolean
+}
 
 export async function getRoutingOverview() {
   return apiFetch<RoutingOverview>('/routing/overview')
@@ -97,7 +107,7 @@ export async function refreshCidrDb(options?: {
   retryFailedMode?: 'last' | 'selected'
   dryRun?: boolean
 }) {
-  return apiFetch<{ success: boolean; task_id: string; message: string }>('/routing/cidr-db/refresh', {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/refresh', {
     method: 'POST',
     body: JSON.stringify({
       selected_files: options?.selectedFiles ?? null,
@@ -108,7 +118,7 @@ export async function refreshCidrDb(options?: {
 }
 
 export async function refreshAntifilter() {
-  return apiFetch<{ success: boolean; task_id: string; message: string }>('/routing/cidr-db/antifilter/refresh', {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/antifilter/refresh', {
     method: 'POST',
   })
 }
@@ -122,7 +132,7 @@ export async function generateCidrFromDb(options?: {
   target_node_id?: number | null
   sync_after?: boolean
 }) {
-  return apiFetch<{ success: boolean; task_id: string; message: string }>('/routing/cidr-db/generate', {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/generate', {
     method: 'POST',
     body: JSON.stringify({
       action: 'generate',
@@ -142,7 +152,7 @@ export async function estimateCidrFromDb(options?: {
   filter_by_antifilter?: boolean
   exclude_ru_cidrs?: boolean
 }) {
-  return apiFetch<{ success: boolean; queued: boolean; task_id: string; message: string }>(
+  return apiFetch<CidrPipelineActionResponse>(
     '/routing/cidr-db/generate',
     {
       method: 'POST',
@@ -164,7 +174,7 @@ export async function deployCidrToNode(options?: {
   apply_after?: boolean
   selected_files?: string[] | null
 }) {
-  return apiFetch<{ success: boolean; task_id: string; message: string }>('/routing/cidr-db/deploy', {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/deploy', {
     method: 'POST',
     body: JSON.stringify({
       target_node_id: options?.target_node_id ?? null,
@@ -204,7 +214,7 @@ export async function rollbackCidrFromBackup(options: {
   sync_after?: boolean
   apply_after?: boolean
 }) {
-  return apiFetch<{ success: boolean; task_id: string; message: string }>('/routing/cidr-db/rollback', {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/rollback', {
     method: 'POST',
     body: JSON.stringify({
       backup_stamp: options.backup_stamp,
@@ -244,4 +254,8 @@ export async function getCidrBackgroundTask(taskId: string) {
   if (resp?.task?.task_id) return resp.task
   if (resp?.task_id) return resp as BackgroundTask
   throw new ApiError('Некорректный ответ сервера о статусе задачи', 500)
+}
+
+export async function getRouteBudget() {
+  return apiFetch<RouteBudgetInfo>('/routing/cidr-db/route-budget')
 }

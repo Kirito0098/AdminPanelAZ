@@ -18,6 +18,7 @@ import type {
   DdnsActionResponse,
   CloudflareProxySettings,
   CloudflareProxySettingsUpdatePayload,
+  GeoIpStatus,
   CloudflareProxyRefreshResponse,
   TelegramSettings,
   TelegramLinkCodeResponse,
@@ -355,8 +356,19 @@ export async function getPendingServerReboots() {
   return apiFetch<ServerRebootPendingResponse>('/settings/reboot/pending')
 }
 
-export async function rebuildPanel() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/system/rebuild', { method: 'POST' })
+export async function rebuildPanel(allowLocalBuild = false) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/system/rebuild', {
+    method: 'POST',
+    body: JSON.stringify({ allow_local_build: allowLocalBuild }),
+  })
+}
+
+export async function getRebuildPreflight() {
+  return apiFetch<{
+    local_build_risky: boolean
+    mem_total_kb: number | null
+    swap_total_kb: number | null
+  }>('/system/rebuild/preflight')
 }
 
 export async function getScannerBans() {
@@ -393,4 +405,8 @@ export function downloadBackup(fileName: string) {
 /** POST /maintenance/chat-attachments/purge — убрать фото из переписок и очистить кэш превью. */
 export async function purgeChatAttachments() {
   return apiFetch<{ message: string }>('/maintenance/chat-attachments/purge', { method: 'POST' })
+}
+
+export async function getGeoIpStatus() {
+  return apiFetch<GeoIpStatus>('/maintenance/geoip-status')
 }

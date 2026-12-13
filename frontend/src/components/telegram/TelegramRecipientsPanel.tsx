@@ -1,5 +1,6 @@
-import { Archive, Bell, Users } from 'lucide-react'
+import { Archive, Bell, Info, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,17 +8,19 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
-import type { User } from '@/types'
+import type { TelegramLinkedUser } from '@/types'
 
 interface TelegramRecipientsPanelProps {
-  admins: User[]
+  admins: TelegramLinkedUser[]
   notifyRecipientIds: number[]
   onNotifyRecipientIdsChange: (ids: number[]) => void
+  /** Пустой список на сервере = «все привязанные администраторы». */
+  recipientsAll: boolean
   chatIds: string[]
   onChatIdsChange: (ids: string[]) => void
 }
 
-function adminTelegramIdSet(admins: User[]) {
+function adminTelegramIdSet(admins: TelegramLinkedUser[]) {
   return new Set(admins.map((admin) => admin.telegram_id!).filter(Boolean))
 }
 
@@ -25,6 +28,7 @@ export default function TelegramRecipientsPanel({
   admins,
   notifyRecipientIds,
   onNotifyRecipientIdsChange,
+  recipientsAll,
   chatIds,
   onChatIdsChange,
 }: TelegramRecipientsPanelProps) {
@@ -32,14 +36,14 @@ export default function TelegramRecipientsPanel({
   const manualChatIds = chatIds.filter((item) => !linkedTelegramIds.has(item))
   const adminChatIds = chatIds.filter((item) => linkedTelegramIds.has(item))
 
-  const toggleNotify = (admin: User, checked: boolean) => {
+  const toggleNotify = (admin: TelegramLinkedUser, checked: boolean) => {
     const next = checked
       ? [...new Set([...notifyRecipientIds, admin.id])]
       : notifyRecipientIds.filter((id) => id !== admin.id)
     onNotifyRecipientIdsChange(next)
   }
 
-  const toggleBackup = (admin: User, checked: boolean) => {
+  const toggleBackup = (admin: TelegramLinkedUser, checked: boolean) => {
     const tgId = admin.telegram_id!
     const next = checked
       ? [...new Set([...chatIds, tgId])]
@@ -66,6 +70,17 @@ export default function TelegramRecipientsPanel({
       .map((item) => item.trim())
       .filter(Boolean)
     onChatIdsChange([...new Set([...adminChatIds, ...manual])])
+  }
+
+  const manualValue = manualChatIds.join(', ')
+  const [manualDraft, setManualDraft] = useState(manualValue)
+  useEffect(() => {
+    setManualDraft(manualValue)
+  }, [manualValue])
+
+  const commitManualDraft = () => {
+    if (manualDraft === manualValue) return
+    setManualChatIds(manualDraft)
   }
 
   if (admins.length === 0) {
@@ -209,15 +224,30 @@ export default function TelegramRecipientsPanel({
         </Label>
         <Input
           id="manual-chat-ids"
-          value={manualChatIds.join(', ')}
-          onChange={(e) => setManualChatIds(e.target.value)}
+          value={manualDraft}
+          onChange={(e) => setManualDraft(e.target.value)}
+          onBlur={commitManualDraft}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            commitManualDraft()
+          }}
           placeholder="-1001234567890"
           className="h-9 w-full font-mono text-sm"
         />
         <p className="text-xs text-muted-foreground">
-          Chat ID через запятую — если архивы нужны в общий чат, а не в личку администратора.
+          Chat ID через запятую — применится после ухода из поля или Enter. Если архивы нужны в общий чат, а не в
+          личку администратора.
         </p>
       </div>
+
+      {notifyCount === 0 && recipientsAll && (
+        <p className="flex items-start gap-1.5 rounded-md bg-sky-500/10 px-2.5 py-2 text-xs text-muted-foreground">
+          <Info size={14} className="mt-0.5 shrink-0" />
+          Получатели не выбраны — уведомления уходят всем привязанным администраторам (сейчас {admins.length}).
+          Отметьте конкретных, чтобы ограничить рассылку.
+        </p>
+      )}
     </div>
   )
 }

@@ -8,6 +8,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { DOCS } from '@/lib/docsUrls'
 import type { WarperHealthResponse } from '@/types'
 import { cn } from '@/lib/utils'
+import { useState } from 'react'
 import { warperToggleLabel } from './utils'
 
 interface WarperHeroProps {
@@ -40,15 +41,20 @@ function statusMeta(health: WarperHealthResponse | null) {
 export default function WarperHero({ health, loading, nodeLabel, onRefresh, onToggled }: WarperHeroProps) {
   const { success, error: notifyError } = useNotifications()
   const status = statusMeta(health)
+  const [toggling, setToggling] = useState(false)
   const canToggle = Boolean(health?.installed && !health.conflict_antizapret_warp)
 
   async function handleToggle() {
+    if (toggling || !health) return
+    setToggling(true)
     try {
-      const result = await postWarperToggle()
+      const result = await postWarperToggle(!health.active)
       success(result.message ?? 'AZ-WARP переключён')
       onToggled()
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Не удалось переключить AZ-WARP')
+    } finally {
+      setToggling(false)
     }
   }
 
@@ -89,7 +95,7 @@ export default function WarperHero({ health, loading, nodeLabel, onRefresh, onTo
           <Button
             size="sm"
             variant={health?.active ? 'secondary' : 'default'}
-            disabled={loading || !canToggle}
+            disabled={loading || toggling || !canToggle}
             onClick={() => void handleToggle()}
           >
             <Power className="mr-1.5 h-4 w-4" />

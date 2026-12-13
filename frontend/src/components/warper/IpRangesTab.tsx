@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Network, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import {
   getWarperIpRanges,
+  getWarperSubnets,
   saveWarperIpRangesText,
   setWarperIpExport,
   setWarperIpRouteMode,
@@ -33,6 +34,12 @@ const ROUTE_MODES = [
   { value: 'all', label: 'Весь трафик узла' },
 ] as const
 
+type RouteMode = (typeof ROUTE_MODES)[number]['value']
+
+function isKnownRouteMode(value: string | undefined): value is RouteMode {
+  return ROUTE_MODES.some((mode) => mode.value === value)
+}
+
 interface IpRangesTabProps {
   health: WarperHealthResponse | null
 }
@@ -47,7 +54,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [routeMode, setRouteMode] = useState('antizapret')
+  const [routeMode, setRouteMode] = useState<RouteMode>('antizapret')
   const [busy, setBusy] = useState(false)
   const requests = useLatestRequest(activeNode?.id ?? null)
   const saveRequests = useLatestRequest(activeNode?.id ?? null)
@@ -66,19 +73,28 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
     }
     setLoading(true)
     setLoadError(null)
-    await runLatest(requests, getWarperIpRanges, {
-      apply: (data) => {
-        const content = data.content?.trim() || buildIpRangesTextFromItems(data.ranges ?? [])
-        setSavedText(content)
-        setDraftText(content)
+    await runLatest(
+      requests,
+      async () => ({
+        ranges: await getWarperIpRanges(),
+        subnets: await getWarperSubnets().catch(() => null),
+      }),
+      {
+        apply: ({ ranges, subnets }) => {
+          const content = ranges.content?.trim() || buildIpRangesTextFromItems(ranges.ranges ?? [])
+          setSavedText(content)
+          setDraftText(content)
+          const mode = subnets?.subnets?.route_mode
+          if (isKnownRouteMode(mode)) setRouteMode(mode)
+        },
+        fail: (err) => {
+          const message = err instanceof Error ? err.message : 'Не удалось загрузить подсети'
+          setLoadError(message)
+          notifyError(message)
+        },
+        settle: () => setLoading(false),
       },
-      fail: (err) => {
-        const message = err instanceof Error ? err.message : 'Не удалось загрузить подсети'
-        setLoadError(message)
-        notifyError(message)
-      },
-      settle: () => setLoading(false),
-    })
+    )
   }, [health?.installed, notifyError, requests])
 
   useEffect(() => {
@@ -151,7 +167,13 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
         <div className="mb-4 flex flex-wrap items-end gap-2">
           <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
             <label className="mb-1 block text-xs text-muted-foreground">Режим маршрутизации</label>
-            <Select value={routeMode} onValueChange={setRouteMode} disabled={disabled || busy || saving}>
+            <Select
+              value={routeMode}
+              onValueChange={(value) => {
+                if (isKnownRouteMode(value)) setRouteMode(value)
+              }}
+              disabled={disabled || busy || saving || loading}
+            >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
@@ -164,7 +186,12 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
               </SelectContent>
             </Select>
           </div>
-          <Button variant="secondary" size="sm" disabled={disabled || busy || saving} onClick={() => void handleModeApply()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled || busy || saving || loading}
+            onClick={() => void handleModeApply()}
+          >
             Применить режим
           </Button>
           <Button variant="outline" size="sm" disabled={disabled || busy || saving} onClick={() => void handleExport(true)}>

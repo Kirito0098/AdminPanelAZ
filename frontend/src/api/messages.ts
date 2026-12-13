@@ -10,9 +10,16 @@ function query(params: Record<string, string | number | undefined>): string {
   return suffix ? `?${suffix}` : ''
 }
 
-export async function getMessageThreads(params: { q?: string; unread?: boolean } = {}) {
+export async function getMessageThreads(
+  params: { q?: string; unread?: boolean; limit?: number; offset?: number } = {},
+) {
   return apiFetch<MessageThread[]>(
-    `/messages/threads${query({ q: params.q, unread: params.unread ? 1 : undefined })}`,
+    `/messages/threads${query({
+      q: params.q,
+      unread: params.unread ? 1 : undefined,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
   )
 }
 

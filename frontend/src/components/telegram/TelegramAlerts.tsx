@@ -40,13 +40,12 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
       )}
 
       {tg.notifyEnabled && !tg.hasNotifyRecipients && (
-        <SettingsAlert variant="info" title="Укажите получателей уведомлений">
-          Уведомления включены, но некуда отправлять — выберите администраторов на вкладке{' '}
-          <strong>Уведомления</strong> или привяжите Telegram в{' '}
+        <SettingsAlert variant="info" title="Уведомления включены, но получателей нет">
+          Ни у одного администратора не указан Telegram ID — уведомлять некого. Привяжите Telegram в{' '}
           <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
             Настройки → Пользователи панели
-          </Link>
-          .
+          </Link>{' '}
+          или отправьте боту <code>/link</code>.
         </SettingsAlert>
       )}
 

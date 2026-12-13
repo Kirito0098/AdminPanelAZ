@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom'
 import {
   Activity,
   AlertTriangle,
@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { ApiError, updateUser } from '@/api/client'
+import { ApiError, getBackgroundTask, updateUser } from '@/api/client'
 import {
   approveRequest,
   createProvisionedUser,
@@ -61,6 +61,7 @@ import { usePageTab } from '@/hooks/usePageTab'
 import { DOCS } from '@/lib/docsUrls'
 import { gridColsClass } from '@/lib/configCardViewPrefs'
 import { nodeLabelMap, userNodeLabels } from '@/lib/nodeLabels'
+import { pluralRu } from '@/lib/plural'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { cn } from '@/lib/utils'
 import {
@@ -123,6 +124,7 @@ export default function UsersPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { user: authUser } = useAuth()
+  const isAdmin = authUser?.role === 'admin'
   const { isEnabled } = useFeatureModules()
   const { success, warning, error: notifyError } = useNotifications()
   const { backgroundTask, trackBackgroundTask } = useProgress()
@@ -157,7 +159,7 @@ export default function UsersPage() {
     allPageSelected,
     somePageSelected,
     listMetrics,
-  } = useUsersList()
+  } = useUsersList({ enabled: isAdmin })
   const [createOpen, setCreateOpen] = useState(false)
   const [requestsOpen, setRequestsOpen] = useState(false)
   /** Заявка, которую одобряем через диалог «Создание пользователя». */
@@ -402,10 +404,14 @@ export default function UsersPage() {
   const handleDeleteUser = async (user: DeletableUser, opts?: { skipConfirm?: boolean }) => {
     if (!opts?.skipConfirm && !window.confirm(`Удалить пользователя «${user.username}»?`)) return
     try {
-      await deleteProvisionedUser(user.id)
+      const result = await deleteProvisionedUser(user.id)
       success(`Пользователь «${user.username}» удалён`)
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
+      if (result.task_id) {
+        await waitForDeleteTask(result.task_id)
+        await reloadUsers()
+      }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
     }
@@ -414,9 +420,10 @@ export default function UsersPage() {
   const handleRetryDelete = async (user: User) => {
     setCardBusyId(user.id)
     try {
-      await deleteProvisionedUser(user.id)
+      const result = await deleteProvisionedUser(user.id)
       success(`Удаление «${user.username}» запущено заново`)
-      window.setTimeout(() => void reloadUsers(), 2500)
+      if (result.task_id) await waitForDeleteTask(result.task_id)
+      await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось повторить удаление')
     } finally {
@@ -527,7 +534,7 @@ export default function UsersPage() {
     ]
     const esc = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
     const protocolsOf = (user: User) => (user.plan_protocols ?? []).join('|')
-    const rows = users.map((user) =>
+    const rows = filteredUsers.map((user) =>
       [
         user.id,
         user.username,
@@ -557,7 +564,7 @@ export default function UsersPage() {
     )
     const csv = [header.map((h) => `"${h}"`).join(','), ...rows].join('\n')
     triggerFileDownload(csv, `users-${new Date().toISOString().slice(0, 10)}.csv`)
-    success('CSV экспортирован')
+    success(`CSV экспортирован: ${filteredUsers.length} ${pluralRu(filteredUsers.length, ['абонент', 'абонента', 'абонентов'])}` )
   }
 
   const handleSaveUser = async (
@@ -574,10 +581,13 @@ export default function UsersPage() {
     }
   }
 
+  if (!isAdmin) return <Navigate to="/" replace />
+
   if (loading) return <Spinner label="Загрузка пользователей…" />
 
-  const requestsWord =
-    requestsCount === 1 ? 'заявка' : requestsCount < 5 ? 'заявки' : 'заявок'
+  const requestsWord = pluralRu(requestsCount, ['заявка', 'заявки', 'заявок'])
+  const requestsVerb =
+    requestsCount % 10 === 1 && requestsCount % 100 !== 11 ? 'ждёт' : 'ждут'
 
   return (
     <div className="space-y-4">
@@ -591,7 +601,7 @@ export default function UsersPage() {
             <Ticket size={16} />
           </span>
           <span className="min-w-0 flex-1 text-sm">
-            <b>{requestsCount}</b> {requestsWord} {requestsCount === 1 ? 'ждёт' : 'ждут'} решения
+            <b>{requestsCount}</b> {requestsWord} {requestsVerb} решения
             <span className="ml-2 font-medium text-primary">Открыть →</span>
           </span>
         </button>
@@ -646,7 +656,7 @@ export default function UsersPage() {
                 variant="outline"
                 className="bg-card/80"
                 icon={<Download size={16} />}
-                label="Экспорт CSV"
+                label={`Экспорт CSV (${filteredUsers.length})`}
                 shortLabel="CSV"
                 onClick={handleExportCsv}
               />
@@ -730,7 +740,7 @@ export default function UsersPage() {
                   </CardTitle>
                   <CardDescription className="mt-1">
                     {filteredUsers.length > 0
-                      ? `${users.length} пользовател${users.length === 1 ? 'ь' : users.length < 5 ? 'я' : 'ей'} · ${filteredUsers.length} на экране`
+                      ? `${users.length} ${pluralRu(users.length, ['пользователь', 'пользователя', 'пользователей'])} · ${filteredUsers.length} на экране`
                       : 'Абоненты не найдены'}
                   </CardDescription>
                 </div>
@@ -1149,6 +1159,21 @@ export const PROVISION_POLL_MAX_ATTEMPTS = 40
 
 export function nextPollDelayMs(attempt: number): number {
   return Math.min(PROVISION_POLL_BASE_MS * 2 ** attempt, PROVISION_POLL_MAX_MS)
+}
+
+/** Ждёт завершения фоновой очистки удаления: фиксированная пауза 2.5 с гонялась с перезапуском. */
+async function waitForDeleteTask(taskId: string): Promise<void> {
+  for (let attempt = 0; attempt < PROVISION_POLL_MAX_ATTEMPTS; attempt += 1) {
+    await new Promise((resolve) => {
+      window.setTimeout(resolve, nextPollDelayMs(attempt))
+    })
+    try {
+      const task = await getBackgroundTask(taskId)
+      if (task.status === 'completed' || task.status === 'failed') return
+    } catch {
+      // Панель могла перезапуститься в процессе очистки — следующий шаг повторит опрос.
+    }
+  }
 }
 
 function UserCardView({
