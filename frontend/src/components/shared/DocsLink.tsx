@@ -21,7 +21,7 @@ export default function DocsLink({
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground max-md:min-h-[44px]"
       >
         <BookOpen size={14} aria-hidden />
         {label}
