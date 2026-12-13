@@ -36,11 +36,11 @@ function geoipLabel(mode?: string | null): string {
 }
 
 function sourceLabel(source?: string | null): string {
-  if (source === 'management_socket') return `${protocolLabel('openvpn')}: management socket`
-  if (source === 'status_log') return `${protocolLabel('openvpn')}: status log`
+  if (source === 'management_socket') return `${protocolLabel('openvpn')}: сокет управления`
+  if (source === 'status_log') return `${protocolLabel('openvpn')}: журнал статусов`
   if (source === 'federated') return 'Сводка: все узлы'
   if (source === 'db_fallback') return `${protocolLabel('openvpn')}: сессии из БД`
-  return 'Источник: н/д'
+  return 'Источник данных: не определён'
 }
 
 export default function NocDataFreshness({
@@ -74,9 +74,9 @@ export default function NocDataFreshness({
         <Badge
           variant={globalStats.dco_enabled ? 'default' : 'outline'}
           className="text-[10px]"
-          title="Direct Crypto Offload: шифрование OpenVPN выполняется в ядре"
+          title="Ускорение шифрования OpenVPN в ядре (Direct Crypto Offload)"
         >
-          {globalStats.dco_enabled ? 'DCO: вкл' : 'DCO: выкл'}
+          {globalStats.dco_enabled ? 'Крипто-ускорение: вкл' : 'Крипто-ускорение: выкл'}
         </Badge>
       )}
       {globalStats?.max_bcast_mcast_queue != null && (
@@ -85,12 +85,12 @@ export default function NocDataFreshness({
           className="text-[10px]"
           title="Максимальная длина очереди broadcast/multicast: рост = перегрузка"
         >
-          очередь: {globalStats.max_bcast_mcast_queue}
+          Очередь пакетов: {globalStats.max_bcast_mcast_queue}
         </Badge>
       )}
       {servedFromCache && (
         <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400">
-          кэш
+          из кэша
         </Badge>
       )}
       {age != null && (
@@ -101,7 +101,7 @@ export default function NocDataFreshness({
             stale && 'border-amber-500/50 text-amber-700 dark:text-amber-400',
           )}
         >
-          {stale ? `stale · ${formatAge(age)}` : `данные ${formatAge(age)}`}
+          {stale ? `устарело · ${formatAge(age)}` : `данные ${formatAge(age)}`}
         </Badge>
       )}
     </div>

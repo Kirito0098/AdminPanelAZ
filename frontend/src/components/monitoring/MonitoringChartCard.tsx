@@ -20,7 +20,7 @@ export default function MonitoringChartCard({
   actions,
 }: MonitoringChartCardProps) {
   return (
-    <Card>
+    <Card className="min-w-0 overflow-hidden">
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -33,7 +33,7 @@ export default function MonitoringChartCard({
           {actions}
         </div>
       </CardHeader>
-      <CardContent className={cn('monitoring-chart-panel', panelClassName)}>{children}</CardContent>
+      <CardContent className={cn('monitoring-chart-panel min-w-0 overflow-hidden', panelClassName)}>{children}</CardContent>
     </Card>
   )
 }

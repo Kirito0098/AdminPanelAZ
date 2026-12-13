@@ -21,7 +21,7 @@ import {
   YAxis,
 } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
-import { MONITORING_PROTOCOL_COLORS } from '@/components/monitoring/monitoringChartTheme'
+import { MONITORING_LEGEND_LABEL_STYLE, MONITORING_PROTOCOL_COLORS } from '@/components/monitoring/monitoringChartTheme'
 import { getTrafficClientSessions, ApiError } from '@/api/client'
 import { formatBytes } from '@/lib/trafficFormat'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -691,7 +691,7 @@ export default function TrafficClientDetails({
                     }}
                     labelFormatter={(label) => `Период: ${label}`}
                   />
-                  <Legend formatter={(value) => seriesLabel(String(value))} />
+                  <Legend formatter={(value) => seriesLabel(String(value))} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
                   {showProtocolSeries ? (
                     <>
                       {/* Unstacked: stacked areas put the top series stroke at the total

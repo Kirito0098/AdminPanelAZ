@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import { ApiError, getPanelResourceCurrent, getPanelResourceHistory } from '@/api/client'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
@@ -20,6 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
+import { formatBytes } from '@/lib/trafficFormat'
 import {
   CHART_COLORS,
   CHART_GRID,
@@ -33,16 +35,22 @@ import {
 } from '@/components/monitoring/resourceChartShared'
 import type { PanelResourceCurrent, PanelResourceHistory, PanelResourceHistoryPoint } from '@/types'
 
+const PANEL_RESOURCE_COLORS = {
+  cpu: '#2563EB',
+  ram: '#16A34A',
+  disk: '#9333EA',
+} as const
+
 const HOST_PERCENT_SERIES: PercentAreaSeries[] = [
-  { key: 'hostCpu', color: CHART_COLORS.cpu, name: 'hostCpu', gradientId: 'panelHostCpu' },
-  { key: 'hostMemory', color: CHART_COLORS.ram, name: 'hostMemory', gradientId: 'panelHostRam' },
-  { key: 'hostDisk', color: CHART_COLORS.disk, name: 'hostDisk', gradientId: 'panelHostDisk' },
+  { key: 'hostCpu', color: PANEL_RESOURCE_COLORS.cpu, name: 'CPU', gradientId: 'panelHostCpu' },
+  { key: 'hostMemory', color: PANEL_RESOURCE_COLORS.ram, name: 'RAM', gradientId: 'panelHostRam' },
+  { key: 'hostDisk', color: PANEL_RESOURCE_COLORS.disk, name: 'Диск', gradientId: 'panelHostDisk' },
 ]
 
 const HOST_LEGEND_LABELS: Record<string, string> = {
-  hostCpu: 'CPU',
-  hostMemory: 'RAM',
-  hostDisk: 'Диск',
+  CPU: 'CPU',
+  RAM: 'RAM',
+  Диск: 'Диск',
 }
 
 const BACKEND_CPU_SERIES: PercentAreaSeries[] = [
@@ -216,7 +224,7 @@ export default function PanelResourceHistoryCharts({
             ))}
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="[&_.recharts-legend-item-text]:text-[13px]">
           {loading ? (
             <Spinner label="Загрузка ресурсов панели..." className="py-12" />
           ) : (
@@ -244,10 +252,15 @@ export default function PanelResourceHistoryCharts({
                           Backend RAM
                         </div>
                         <p className="mono mt-1 text-xl font-bold tabular-nums">
-                          {live?.backend_memory_mb ?? snap?.backend_memory_mb ?? 0} MB
+                          {formatBytes(
+                            (live?.backend_memory_mb ?? snap?.backend_memory_mb ?? 0) * 1024 * 1024,
+                          )}
                         </p>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          RSS {live?.backend_rss_mb ?? live?.backend_memory_mb ?? 0} MB
+                          RSS{' '}
+                          {formatBytes(
+                            (live?.backend_rss_mb ?? live?.backend_memory_mb ?? 0) * 1024 * 1024,
+                          )}
                         </p>
                       </div>
                       <div className="rounded-lg border p-3">
@@ -266,11 +279,15 @@ export default function PanelResourceHistoryCharts({
                           Итого панель
                         </div>
                         <p className="mono mt-1 text-xl font-bold tabular-nums">
-                          {live?.total_panel_memory_mb ?? snap?.total_panel_memory_mb ?? 0} MB
+                          {formatBytes(
+                            (live?.total_panel_memory_mb ?? snap?.total_panel_memory_mb ?? 0) * 1024 * 1024,
+                          )}
                         </p>
                         <p className="mt-1 text-xs text-muted-foreground">
                           {live?.frontend_note ?? 'Frontend — статика через backend'}
-                          {live && <> · сумма компонентов {sumLiveComponents(live)} MB</>}
+                          {live && (
+                            <> · сумма компонентов {formatBytes(sumLiveComponents(live) * 1024 * 1024)}</>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -301,8 +318,13 @@ export default function PanelResourceHistoryCharts({
                         <p className="mono mt-1 text-xl font-bold tabular-nums">
                           {Math.round(live?.host_memory_percent ?? snap?.host_memory_percent ?? 0)}%
                           <span className="ml-1 text-sm font-normal text-muted-foreground">
-                            ({((live?.host_memory_used_mb ?? snap?.host_memory_used_mb ?? 0) / 1024).toFixed(1)} /{' '}
-                            {((live?.host_memory_total_mb ?? snap?.host_memory_total_mb ?? 0) / 1024).toFixed(1)} GB)
+                            ({formatBytes(
+                              (live?.host_memory_used_mb ?? snap?.host_memory_used_mb ?? 0) * 1024 * 1024,
+                            )}{' '}
+                            /{' '}
+                            {formatBytes(
+                              (live?.host_memory_total_mb ?? snap?.host_memory_total_mb ?? 0) * 1024 * 1024,
+                            )})
                           </span>
                         </p>
                       </div>
@@ -325,19 +347,23 @@ export default function PanelResourceHistoryCharts({
                             Доп. процессы
                           </div>
                           <p className="mono mt-1 text-sm font-semibold tabular-nums">
-                            {live?.nginx_memory_mb != null && <>Nginx {live.nginx_memory_mb} MB</>}
+                            {live?.nginx_memory_mb != null && (
+                              <>Nginx {formatBytes(live.nginx_memory_mb * 1024 * 1024)}</>
+                            )}
                             {live?.nginx_memory_mb != null && live?.watchdog_memory_mb != null && ' · '}
-                            {live?.watchdog_memory_mb != null && <>Watchdog {live.watchdog_memory_mb} MB</>}
+                            {live?.watchdog_memory_mb != null && (
+                              <>Watchdog {formatBytes(live.watchdog_memory_mb * 1024 * 1024)}</>
+                            )}
                             {live?.frontend_dev_memory_mb != null && (
                               <>
                                 {(live?.nginx_memory_mb != null || live?.watchdog_memory_mb != null) && ' · '}
-                                Vite {live.frontend_dev_memory_mb} MB
+                                Vite {formatBytes(live.frontend_dev_memory_mb * 1024 * 1024)}
                               </>
                             )}
                             {live?.nginx_memory_mb == null &&
                               live?.watchdog_memory_mb == null &&
                               snap?.nginx_memory_mb != null &&
-                              <>Nginx {snap.nginx_memory_mb} MB</>}
+                              <>Nginx {formatBytes(snap.nginx_memory_mb * 1024 * 1024)}</>}
                           </p>
                         </div>
                       )}
@@ -348,7 +374,7 @@ export default function PanelResourceHistoryCharts({
 
               {live?.frontend_dev_memory_mb != null && (
                 <SettingsAlert variant="warning" title="Режим разработки">
-                  Обнаружен Vite dev-сервер ({live.frontend_dev_memory_mb} MB). В production frontend раздаётся как
+                  Обнаружен Vite dev-сервер ({formatBytes(live.frontend_dev_memory_mb * 1024 * 1024)}). В production frontend раздаётся как
                   статика через backend.
                 </SettingsAlert>
               )}
@@ -362,8 +388,8 @@ export default function PanelResourceHistoryCharts({
                   </div>
                   <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                     Итого RAM панели · {RANGE_LABELS[period]}: среднее{' '}
-                    <span className="mono font-medium text-foreground">{Math.round(stats.totalMemAvg)} MB</span>, пик{' '}
-                    <span className="mono font-medium text-foreground">{stats.totalMemMax} MB</span>
+                    <span className="mono font-medium text-foreground">{formatBytes(stats.totalMemAvg * 1024 * 1024)}</span>, пик{' '}
+                    <span className="mono font-medium text-foreground">{formatBytes(stats.totalMemMax * 1024 * 1024)}</span>
                   </div>
                   {showHostCharts && (
                     <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
@@ -409,7 +435,7 @@ export default function PanelResourceHistoryCharts({
                   </div>
 
                   <div>
-                    <p className="mb-2 text-sm font-medium">Память процессов панели (MB)</p>
+                    <p className="mb-2 text-sm font-medium">Память процессов панели</p>
                     <ChartResponsive height={240}>
                       {({ width, height }) => (
                     <AreaChart width={width} height={height} data={chartData} margin={CHART_MARGIN}>
@@ -425,12 +451,12 @@ export default function PanelResourceHistoryCharts({
                         </defs>
                         <CartesianGrid {...CHART_GRID} />
                         <TimeXAxis />
-                        <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} unit="MB" width={52} />
+                        <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} unit=" МБ" width={52} />
                         <Tooltip
                           formatter={(value, name) => {
                             const key = String(name)
                             return [
-                              `${Number(value ?? 0).toFixed(0)} MB`,
+                              formatBytes(Number(value ?? 0) * 1024 * 1024),
                               MEMORY_SERIES_LABELS[key] ?? key,
                             ]
                           }}
@@ -440,6 +466,7 @@ export default function PanelResourceHistoryCharts({
                           formatter={(value) => {
                             return MEMORY_SERIES_LABELS[value] ?? value
                           }}
+                          labelStyle={MONITORING_LEGEND_LABEL_STYLE}
                         />
                         <Area
                           type="monotone"

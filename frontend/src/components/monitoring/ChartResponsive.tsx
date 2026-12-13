@@ -16,11 +16,26 @@ export function ChartResponsive({ height, className, children }: ChartResponsive
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const update = () =>
+    const update = () => {
+      // Measure the parent's content width too: an SVG with an explicit width keeps its
+      // grid track's min-content large until ResizeObserver fires, so the own clientWidth
+      // can stay stale after the window shrinks. The parent cap releases the width at once.
+      const parent = el.parentElement
+      let available = el.clientWidth
+      if (parent) {
+        const style = window.getComputedStyle(parent)
+        const horizontalPadding =
+          (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+        const parentWidth = parent.clientWidth - horizontalPadding
+        if (parentWidth > 0) {
+          available = available > 0 ? Math.min(available, parentWidth) : parentWidth
+        }
+      }
       setSize({
-        width: Math.max(0, Math.floor(el.clientWidth)),
+        width: Math.max(0, Math.floor(available)),
         height: Math.max(0, Math.floor(el.clientHeight)) || Math.max(0, height ?? 0),
       })
+    }
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
@@ -31,7 +46,7 @@ export function ChartResponsive({ height, className, children }: ChartResponsive
     <div
       ref={ref}
       data-h={height != null ? String(height) : undefined}
-      className={cn('chart-responsive w-full', height == null && 'h-full', className)}
+      className={cn('chart-responsive w-full min-w-0 overflow-hidden', height == null && 'h-full', className)}
     >
       {size.width > 0 && size.height > 0 ? children(size) : null}
     </div>

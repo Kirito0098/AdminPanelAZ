@@ -43,6 +43,7 @@ import {
   ResourceMetricInline,
 } from '@/components/monitoring/nodeSummaryMetrics'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
+import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import ViewModeToggle from '@/components/shared/ViewModeToggle'
 import { DOCS } from '@/lib/docsUrls'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
@@ -53,6 +54,7 @@ import NocConnectionFilters, {
   minDurationSeconds,
   NOC_FILTER_NONE,
   type MinDurationFilter,
+  type NocSortDir,
   type NocSortKey,
 } from '@/components/noc/NocConnectionFilters'
 import NocDataFreshness from '@/components/noc/NocDataFreshness'
@@ -92,6 +94,7 @@ import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useConnectionRates } from '@/hooks/useConnectionRates'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -267,6 +270,7 @@ export default function MonitoringPage() {
   const serverMonitorEnabled = isEnabled('server_monitor')
   const actionLogsEnabled = isEnabled('action_logs')
   const isAdmin = user?.role === 'admin'
+  const haReplicaReadonly = useHaReplicaReadonly()
 
   // Вкладки фильтруются по флагам: пустых не показываем. Роль user в панели
   // видит только «Трафик» (раньше у неё был отдельный маршрут /traffic).
@@ -333,7 +337,7 @@ export default function MonitoringPage() {
   const [sortKey, setSortKey] = useState<NocSortKey>(
     () => storage.readChoice('sortKey', ['client', 'traffic', 'time', 'rate', 'duration'] as const) ?? 'traffic',
   )
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(
+  const [sortDir, setSortDir] = useState<NocSortDir>(
     () => storage.readChoice('sortDir', ['asc', 'desc'] as const) ?? 'desc',
   )
   const [restartingService, setRestartingService] = useState<string | null>(null)
@@ -748,8 +752,8 @@ export default function MonitoringPage() {
 
   const handleDisconnectOpenVpn = (clientName: string) => {
     confirm({
-      title: 'Отключить OpenVPN-сессию?',
-      description: `Клиент «${clientName}» будет отключён от VPN.`,
+      title: 'Отключить все устройства клиента?',
+      description: `Клиент «${clientName}» будет отключён от VPN на всех устройствах.`,
       confirmLabel: 'Отключить',
       destructive: true,
       onConfirm: async () => {
@@ -766,11 +770,15 @@ export default function MonitoringPage() {
 
   const handleDisconnectDevice = (target: DeviceDisconnectTarget, blockMinutes?: number) => {
     const blocking = blockMinutes != null
+    const deviceLabel =
+      target.address && target.address !== '—'
+        ? `Устройство ${target.address}`
+        : `Устройство (ID клиента ${target.clientId})`
     confirm({
       title: blocking ? `Отключить и заблокировать на ${blockMinutes} мин?` : 'Отключить одно устройство?',
       description: blocking
-        ? `Сессия Client ID ${target.clientId} (${target.profile}) будет отключена, а клиент «${target.clientName}» заблокирован на ${blockMinutes} мин — все его устройства не смогут подключиться до истечения срока.`
-        : `Сессия Client ID ${target.clientId} (${target.profile}) будет отключена. Остальные устройства клиента останутся на связи.`,
+        ? `${deviceLabel} будет отключено, а клиент «${target.clientName}» заблокирован на ${blockMinutes} мин — все его устройства не смогут подключиться до истечения срока.`
+        : `${deviceLabel} будет отключено. Остальные устройства клиента останутся на связи.`,
       confirmLabel: blocking ? 'Отключить и заблокировать' : 'Отключить устройство',
       destructive: true,
       onConfirm: async () => {
@@ -781,8 +789,8 @@ export default function MonitoringPage() {
           })
           success(
             blocking
-              ? `Устройство ${target.clientId} отключено, «${target.clientName}» заблокирован на ${blockMinutes} мин`
-              : `Устройство ${target.clientId} отключено`,
+              ? `${deviceLabel} отключено, «${target.clientName}» заблокирован на ${blockMinutes} мин`
+              : `${deviceLabel} отключено`,
           )
           await load({ manual: false })
         } catch (err) {
@@ -854,7 +862,7 @@ export default function MonitoringPage() {
           ? `Online ${protocolLabel('openvpn')} / ${protocolLabel('wireguard')} / ${protocolLabel('amneziawg2')}`
           : `Online ${protocolLabel('openvpn')} / ${protocolLabel('wireguard')}`,
       },
-      { key: 'services', label: 'Службы active/total' },
+      { key: 'services', label: 'Службы (работают / всего)' },
       { key: 'cpu', label: 'CPU' },
       { key: 'ram', label: 'RAM' },
       { key: 'traffic', label: 'Трафик (всего)' },
@@ -870,6 +878,7 @@ export default function MonitoringPage() {
   return (
     <div className="space-y-6">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      <HaReplicaBanner />
       <PageSectionHeader
         icon={Radio}
         title="Наблюдение"
@@ -888,11 +897,13 @@ export default function MonitoringPage() {
           nocActive ? (
             <div className="space-y-1">
               <div>
-                {isFederated
-                  ? 'Сводка активных VPN-подключений со всех узлов'
-                  : awg2Enabled
-                    ? `Активные VPN-подключения ${protocolLabel('openvpn')}, ${protocolLabel('wireguard')} и ${protocolLabel('amneziawg2')} в реальном времени`
-                    : `Активные VPN-подключения ${protocolLabel('openvpn')} и ${protocolLabel('wireguard')} в реальном времени`}
+                {tab === 'services'
+                  ? TAB_META.services.description
+                  : isFederated
+                    ? 'Сводка активных VPN-подключений со всех узлов'
+                    : awg2Enabled
+                      ? `Активные VPN-подключения ${protocolLabel('openvpn')}, ${protocolLabel('wireguard')} и ${protocolLabel('amneziawg2')} в реальном времени`
+                      : `Активные VPN-подключения ${protocolLabel('openvpn')} и ${protocolLabel('wireguard')} в реальном времени`}
                 {data?.timestamp && <> · обновлено {formatDateTime(data.timestamp)}</>}
               </div>
               <NocDataFreshness
@@ -1083,6 +1094,8 @@ export default function MonitoringPage() {
                     )}
                   </div>
 
+                  {tab === 'connections' && (
+                    <>
                   {isFederated && (data.nodes_summary?.length ?? 0) > 0 && (
                     <Card>
                       <CardHeader className="pb-3">
@@ -1407,6 +1420,9 @@ export default function MonitoringPage() {
                     )}
                   </div>
 
+                  </>
+                  )}
+
                   {tab === 'connections' ? (
                       <Card>
                         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -1443,7 +1459,7 @@ export default function MonitoringPage() {
                               <Input
                                 value={search}
                                 onChange={(e) => setSearch(e.target.value)}
-                                placeholder="Поиск по имени, пользователю, IP, городу..."
+                                placeholder="Поиск: имя, IP, город"
                                 className="h-9 pl-9 text-xs"
                               />
                             </div>
@@ -1484,6 +1500,7 @@ export default function MonitoringPage() {
                             filterIsp={filterIsp}
                             minDuration={minDuration}
                             sortKey={sortKey}
+                            sortDir={sortDir}
                             nodeOptions={nodeFilterOptions}
                             cityOptions={cityFilterOptions}
                             ispOptions={ispFilterOptions}
@@ -1495,6 +1512,7 @@ export default function MonitoringPage() {
                               setSortKey(key)
                               setSortDir(key === 'client' ? 'asc' : 'desc')
                             }}
+                            onSortDirChange={setSortDir}
                           />
                           {totalConnections === 0 ? (
                             <EmptyState
@@ -1518,8 +1536,8 @@ export default function MonitoringPage() {
                             <MonitoringUsersList
                               rows={connectionRows}
                               showNodeColumn={showNodeColumn}
-                              onDisconnectOpenVpn={handleDisconnectOpenVpn}
-                              onDisconnectDevice={handleDisconnectDevice}
+                              onDisconnectOpenVpn={haReplicaReadonly ? undefined : handleDisconnectOpenVpn}
+                              onDisconnectDevice={haReplicaReadonly ? undefined : handleDisconnectDevice}
                             />
                           ) : (
                             <MonitoringConnectionsList
@@ -1531,8 +1549,8 @@ export default function MonitoringPage() {
                                 setSortKey(key)
                                 setSortDir(dir)
                               }}
-                              onDisconnectOpenVpn={handleDisconnectOpenVpn}
-                              onDisconnectDevice={handleDisconnectDevice}
+                              onDisconnectOpenVpn={haReplicaReadonly ? undefined : handleDisconnectOpenVpn}
+                              onDisconnectDevice={haReplicaReadonly ? undefined : handleDisconnectDevice}
                             />
                           )}
                         </CardContent>
@@ -1547,7 +1565,7 @@ export default function MonitoringPage() {
                           <CardDescription>
                             {isFederated
                               ? 'Для детальной матрицы переключитесь на режим «Активный узел»'
-                              : `${activeServices} из ${totalServices} служб online`}
+                              : `Работают ${activeServices} из ${totalServices} служб`}
                             {!isFederated && data?.server_ip && <> · IP {data.server_ip}</>}
                           </CardDescription>
                         </CardHeader>
@@ -1611,7 +1629,7 @@ export default function MonitoringPage() {
                           ) : (
                             <ServiceMatrix
                               services={data.services}
-                              allowRestart={!isFederated}
+                              allowRestart={!isFederated && !haReplicaReadonly}
                               onRestart={handleRestartService}
                               restartingName={restartingService}
                             />
@@ -1648,8 +1666,8 @@ export default function MonitoringPage() {
                 <SettingsAlert variant="info" title="Ресурсы VPN-узла, не панели">
                   История CPU/RAM/диска относится к серверу AntiZapret (VPN, маршрутизация, службы), с которого
                   собираются данные. Снимки пишет панель с активного узла{' '}
-                  <strong>{activeNode?.name ?? data?.node_name ?? '—'}</strong> каждые ~60 с. Для live-метрик
-                  переключитесь на чип «Хост».
+                  <strong>{activeNode?.name ?? data?.node_name ?? '—'}</strong> каждые ~60 с. Текущие значения — на
+                  вкладке «Хост».
                 </SettingsAlert>
                 <Suspense fallback={<ChartFallback />}>
                   <ResourceHistoryCharts

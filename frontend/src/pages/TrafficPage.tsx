@@ -9,6 +9,7 @@ import {
   Database,
   HardDrive,
   Loader2,
+  MoreHorizontal,
   Network,
   RotateCcw,
   Search,
@@ -56,6 +57,7 @@ import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -63,6 +65,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Table,
   TableBody,
@@ -77,6 +85,7 @@ import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDateTime } from '@/lib/datetime'
 import {
@@ -112,6 +121,44 @@ function TrafficClientDetails(props: TrafficClientDetailsProps) {
 }
 
 type OverviewPreset = '1d' | '7d' | '30d'
+type TrafficResetScope = 'all' | 'openvpn' | 'wireguard' | 'amneziawg2'
+
+function ResetScopeField({
+  initial,
+  awg2Enabled,
+  onChange,
+}: {
+  initial: TrafficResetScope
+  awg2Enabled: boolean
+  onChange: (value: TrafficResetScope) => void
+}) {
+  const [value, setValue] = useState<TrafficResetScope>(initial)
+  return (
+    <div className="space-y-2">
+      <Label htmlFor="traffic-reset-scope">Что сбросить</Label>
+      <Select
+        value={value}
+        onValueChange={(next) => {
+          const scope = next as TrafficResetScope
+          setValue(scope)
+          onChange(scope)
+        }}
+      >
+        <SelectTrigger id="traffic-reset-scope" className="h-9 text-sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">Всю статистику (все протоколы)</SelectItem>
+          <SelectItem value="openvpn">Только {protocolLabel('openvpn')}</SelectItem>
+          <SelectItem value="wireguard">Только {protocolLabel('wireguard')}</SelectItem>
+          {awg2Enabled && (
+            <SelectItem value="amneziawg2">Только {protocolLabel('amneziawg2')}</SelectItem>
+          )}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
 
 function clampOverviewPreset(preset: OverviewPreset, retentionDays: number | null): OverviewPreset {
   if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
@@ -327,6 +374,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
+  const haReplicaReadonly = useHaReplicaReadonly()
   const [searchParams] = useSearchParams()
   const [data, setData] = useState<TrafficOverview | null>(null)
   const [chartData, setChartData] = useState<TrafficChartData | null>(null)
@@ -363,7 +411,9 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const [viewMode, setViewMode] = useState<TrafficViewMode>(() => readStoredViewMode())
   const [sortKey, setSortKey] = useState<SortKey>('total_bytes')
   const [resetting, setResetting] = useState(false)
-  const [resetScope, setResetScope] = useState<'all' | 'openvpn' | 'wireguard' | 'amneziawg2'>('all')
+  const [resetScope, setResetScope] = useState<TrafficResetScope>('all')
+  const resetScopeRef = useRef<TrafficResetScope>('all')
+  resetScopeRef.current = resetScope
   const [deletedRows, setDeletedRows] = useState<
     Array<{
       common_name: string
@@ -997,15 +1047,16 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   }
 
   const runReset = async () => {
+    const scope = resetScopeRef.current
     setResetting(true)
     try {
       await withInline(async () => {
-        await resetTraffic(resetScope)
+        await resetTraffic(scope)
         await load(false, true)
         await loadDeletedClients()
         await loadNeverConnectedClients()
       }, 'Сброс статистики трафика...')
-      success(`Статистика сброшена (${resetScope === 'all' ? 'всё' : protocolLabel(resetScope)})`)
+      success(`Статистика сброшена (${scope === 'all' ? 'всё' : protocolLabel(scope)})`)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сброса')
     } finally {
@@ -1019,15 +1070,16 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     confirm({
       title: 'Сбросить статистику трафика?',
       description:
-        resetScope === 'all'
-          ? 'Обнулятся счётчики трафика по всем клиентам и всем протоколам.'
-          : `Обнулятся счётчики трафика только для ${protocolLabel(resetScope)}.`,
+        'Будет удалена накопленная статистика за всё время. Счётчики обнулятся только в выбранной области.',
       alert: {
         variant: 'danger',
         children: 'Отменить нельзя — восстановить старые цифры невозможно.',
       },
       confirmLabel: 'Сбросить',
       destructive: true,
+      children: (
+        <ResetScopeField initial={resetScope} awg2Enabled={awg2Enabled} onChange={setResetScope} />
+      ),
       onConfirm: runReset,
     })
   }
@@ -1108,26 +1160,29 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         onBecomeVisible={() => void load()}
         resetKey={refreshSeq}
       />
-      {isAdmin && (
-        <>
-          <Select value={resetScope} onValueChange={(v) => setResetScope(v as typeof resetScope)}>
-            <SelectTrigger className="h-9 w-full text-xs sm:w-[160px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Сброс: всё</SelectItem>
-              <SelectItem value="openvpn">Сброс: {protocolLabel('openvpn')}</SelectItem>
-              <SelectItem value="wireguard">Сброс: {protocolLabel('wireguard')}</SelectItem>
-              {awg2Enabled && (
-                <SelectItem value="amneziawg2">Сброс: {protocolLabel('amneziawg2')}</SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" onClick={handleReset} disabled={resetting}>
-            {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
-            Сбросить
-          </Button>
-        </>
+      {isAdmin && !haReplicaReadonly && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="gap-1.5 text-muted-foreground"
+              disabled={resetting}
+              aria-label="Дополнительные действия"
+            >
+              {resetting ? <Loader2 size={14} className="animate-spin" /> : <MoreHorizontal size={16} />}
+              Ещё
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onSelect={handleReset}
+            >
+              <RotateCcw size={14} /> Сброс статистики
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
     </>
   )
@@ -1605,7 +1660,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                         <DeletedTrafficCard
                           key={`${row.common_name}-${row.protocol_type}`}
                           row={row}
-                          disabled={maintenanceLoading}
+                          disabled={maintenanceLoading || haReplicaReadonly}
                           onDelete={() => handleDeleteDeletedClient(row.common_name)}
                         />
                       ))}
@@ -1630,7 +1685,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                                     variant="ghost"
                                     size="sm"
                                     className="text-destructive"
-                                    disabled={maintenanceLoading}
+                                    disabled={maintenanceLoading || haReplicaReadonly}
                                     onClick={() => handleDeleteDeletedClient(row.common_name)}
                                   >
                                     <Trash2 size={14} />

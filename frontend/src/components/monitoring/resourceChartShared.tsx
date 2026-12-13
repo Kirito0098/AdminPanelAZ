@@ -1,5 +1,6 @@
 import { Area, AreaChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import { formatDate, formatDateTime, formatTime } from '@/lib/datetime'
 
 /** Период графиков ресурсов — общий для сервера и панели. */
@@ -119,7 +120,12 @@ export function PercentAreaChart({
             ]}
             labelFormatter={(label) => `Время: ${label}`}
           />
-          {legendLabels && <Legend formatter={(value) => legendLabels[String(value)] ?? String(value)} />}
+          {legendLabels && (
+            <Legend
+              formatter={(value) => legendLabels[String(value)] ?? String(value)}
+              labelStyle={MONITORING_LEGEND_LABEL_STYLE}
+            />
+          )}
           {series.map((item) => (
             <Area
               key={item.key}

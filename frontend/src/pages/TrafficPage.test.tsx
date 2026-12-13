@@ -128,19 +128,26 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('TrafficPage сброс статистики', () => {
-  it('требует подтверждения: клик «Сбросить» не вызывает resetTraffic, сброс проходит только после подтверждения', async () => {
+  async function openResetDialog() {
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Дополнительные действия' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Сброс статистики' }))
+    return screen.findByRole('dialog')
+  }
+
+  it('требует подтверждения: сброс открывается из меню «Ещё» и не срабатывает без подтверждения', async () => {
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Сбросить' }))
-
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openResetDialog()
     expect(within(dialog).getByText('Сбросить статистику трафика?')).toBeTruthy()
-    expect(
-      within(dialog).getByText('Обнулятся счётчики трафика по всем клиентам и всем протоколам.'),
-    ).toBeTruthy()
+    expect(within(dialog).getByText(/Будет удалена накопленная статистика за всё время/)).toBeTruthy()
     expect(
       within(dialog).getByText('Отменить нельзя — восстановить старые цифры невозможно.'),
     ).toBeTruthy()
+    expect(within(dialog).getByLabelText('Что сбросить')).toBeTruthy()
     expect(api.resetTraffic).not.toHaveBeenCalled()
     expect(progress.inlineLabels).toHaveLength(0)
 
@@ -155,8 +162,7 @@ describe('TrafficPage сброс статистики', () => {
   it('отмена закрытия диалога не сбрасывает статистику', async () => {
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Сбросить' }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openResetDialog()
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }))
 

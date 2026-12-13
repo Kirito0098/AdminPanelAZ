@@ -25,6 +25,7 @@ import {
   YAxis,
 } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import ResourceHistoryCharts from '@/components/monitoring/ResourceHistoryCharts'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
@@ -59,6 +60,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { formatDate, formatDateTime, formatTime } from '@/lib/datetime'
+import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import type { BandwidthChart, ResourceHistory, ServerMetrics } from '@/types'
 
@@ -159,8 +161,8 @@ function getUsageTextColor(percent: number) {
   return 'text-emerald-500'
 }
 
-function formatGb(bytes: number) {
-  return `${(bytes / 1e9).toFixed(1)} GB`
+function formatSize(bytes: number) {
+  return formatBytes(bytes)
 }
 
 function getInterfaceGroups(
@@ -511,7 +513,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   const ram = liveRam ?? metrics?.memory_percent ?? 0
   const disk = metrics?.disk_percent ?? 0
   const ramSub = metrics
-    ? `${formatGb(metrics.memory_used)} / ${formatGb(metrics.memory_total)}`
+    ? `${formatSize(metrics.memory_used)} / ${formatSize(metrics.memory_total)}`
     : undefined
 
   const chartData =
@@ -771,7 +773,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
                       ]}
                       labelFormatter={(label) => `Период: ${label}`}
                     />
-                    <Legend formatter={(value) => (value === 'rx' ? 'Приём (RX)' : 'Передача (TX)')} />
+                    <Legend formatter={(value) => (value === 'rx' ? 'Приём (RX)' : 'Передача (TX)')} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
                     <Area
                       type="monotone"
                       dataKey="rx"
@@ -810,7 +812,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Gauge size={18} />
-                Load average
+                Средняя загрузка
               </CardTitle>
               <CardDescription>Средняя загрузка системы за 1, 5 и 15 минут</CardDescription>
             </CardHeader>
