@@ -60,7 +60,7 @@ def dissolve_sync_group(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
 
 
 def clear_shadow_links_for_group(db: Session, group: NodeSyncGroup) -> int:
-    """Clear ha_primary_config_id on replica rows when switching auto → manual_full."""
+    """Switch auto → manual_full: replica rows stop pointing at the group, primary rows keep it."""
     shadows = (
         db.query(VpnConfig)
         .filter(
@@ -71,4 +71,6 @@ def clear_shadow_links_for_group(db: Session, group: NodeSyncGroup) -> int:
     )
     for shadow in shadows:
         shadow.ha_primary_config_id = None
+        if shadow.node_id != group.primary_node_id:
+            shadow.sync_group_id = None
     return len(shadows)

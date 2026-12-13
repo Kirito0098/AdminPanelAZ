@@ -455,6 +455,16 @@ def purge_node_related(db: Session, node_id: int) -> None:
 
 
 def _remove_local_node(db: Session, local: Node) -> None:
+    from app.services.node_sync.groups import find_group_for_node
+
+    group = find_group_for_node(db, local.id)
+    if group is not None:
+        logger.warning(
+            "local node %s is a member of HA group %s - kept; dissolve the group first",
+            local.id,
+            group.name,
+        )
+        return
     active_id = get_active_node_id(db)
     node_id = local.id
     purge_node_related(db, node_id)
@@ -496,7 +506,11 @@ def ensure_local_node(db: Session) -> Node:
 
 
 def sync_local_node(db: Session) -> Node | None:
-    """Создать или удалить локальный узел в соответствии с LOCAL_ANTIZAPRET_ENABLED."""
+    """Создать или удалить локальный узел в соответствии с LOCAL_ANTIZAPRET_ENABLED.
+
+    Узел в HA-группе не удаляется: группа осталась бы с висящим участником, поэтому
+    сначала её нужно расформировать (``_remove_local_node`` только логирует отказ).
+    """
     local = db.query(Node).filter(Node.is_local.is_(True)).first()
     if settings.local_antizapret_enabled:
         return local if local else ensure_local_node(db)

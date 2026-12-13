@@ -1171,6 +1171,30 @@ def _migrate_node_sync_groups_wireguard_domain() -> None:
         logger.info("DB migration: added node_sync_groups.shared_domain_wireguard")
 
 
+def _migrate_node_sync_groups_sync_mode() -> None:
+    """Keep only the two real sync modes: `auto`; everything else falls back to `manual_full`."""
+    inspector = inspect(engine)
+    if "node_sync_groups" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        result = conn.execute(
+            text(
+                """
+                UPDATE node_sync_groups
+                SET sync_mode = CASE
+                    WHEN lower(trim(COALESCE(sync_mode, ''))) = 'auto' THEN 'auto'
+                    ELSE 'manual_full'
+                END
+                WHERE sync_mode IS NULL OR sync_mode NOT IN ('auto', 'manual_full')
+                """
+            )
+        )
+        if result.rowcount:
+            logger.info(
+                "DB migration: normalized node_sync_groups.sync_mode (%s rows)", result.rowcount
+            )
+
+
 def _migrate_vpn_configs_ha_links() -> None:
     inspector = inspect(engine)
     if "vpn_configs" not in inspector.get_table_names():
@@ -1748,6 +1772,7 @@ def _run_db_migrations() -> None:
     _migrate_openvpn_buffer_guard_factory_thresholds()
     _migrate_node_sync_groups_table()
     _migrate_node_sync_groups_wireguard_domain()
+    _migrate_node_sync_groups_sync_mode()
     _migrate_vpn_configs_ha_links()
     _migrate_vpn_configs_node_scope()
     _migrate_access_policy_node_scope()

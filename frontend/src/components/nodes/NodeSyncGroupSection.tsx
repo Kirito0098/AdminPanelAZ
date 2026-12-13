@@ -78,7 +78,14 @@ import { cn } from '@/lib/utils'
 import { isHaSyncTaskFailed, parseHaSyncTaskResult, type HaSyncResultView } from '@/lib/haSyncSummary'
 import { parseHaVerifyResult, type HaVerifyResultView } from '@/lib/haVerifySummary'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
-import type { BackgroundTask, Node, NodeSyncGroup, NodeSyncVerifyResult, SyncStatus } from '@/types'
+import type {
+  BackgroundTask,
+  HaSyncMode,
+  Node,
+  NodeSyncGroup,
+  NodeSyncVerifyResult,
+  SyncStatus,
+} from '@/types'
 
 type NodeSyncGroupSectionProps = {
   nodes: Node[]
@@ -454,7 +461,7 @@ export default function NodeSyncGroupSection({
   const [sharedDomainWireguard, setSharedDomainWireguard] = useState('')
   const [primaryId, setPrimaryId] = useState<string>('')
   const [replicaIds, setReplicaIds] = useState<number[]>([])
-  const [syncMode, setSyncMode] = useState('manual_full')
+  const [syncMode, setSyncMode] = useState<HaSyncMode>('manual_full')
   const [autoSetup, setAutoSetup] = useState(true)
 
   const onlineNodes = useMemo(
@@ -1124,7 +1131,10 @@ export default function NodeSyncGroupSection({
                 </div>
                 <div className="grid gap-1.5">
                   <Label>Режим синхронизации</Label>
-                  <Select value={syncMode} onValueChange={setSyncMode}>
+                  <Select
+                    value={syncMode}
+                    onValueChange={(value) => setSyncMode(value as HaSyncMode)}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>

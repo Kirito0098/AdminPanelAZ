@@ -2222,7 +2222,7 @@ class NodeSyncGroupCreate(BaseModel):
     shared_domain_wireguard: str | None = Field(default=None, max_length=255)
     primary_node_id: int = Field(ge=1)
     replica_node_ids: list[int] = Field(min_length=1)
-    sync_mode: str = Field(default="manual_full", max_length=32)
+    sync_mode: Literal["auto", "manual_full"] = "manual_full"
 
 
 class NodeSyncGroupUpdate(BaseModel):
@@ -2231,7 +2231,7 @@ class NodeSyncGroupUpdate(BaseModel):
     shared_domain_wireguard: str | None = Field(default=None, max_length=255)
     primary_node_id: int | None = Field(default=None, ge=1)
     replica_node_ids: list[int] | None = None
-    sync_mode: str | None = Field(default=None, max_length=32)
+    sync_mode: Literal["auto", "manual_full"] | None = None
 
 
 class OpenVpnProfileCertIssue(BaseModel):

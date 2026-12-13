@@ -80,13 +80,15 @@ export interface HaGroupBase {
   shared_domain: string
 }
 
+export type HaSyncMode = 'auto' | 'manual_full'
+
 export interface NodeHaContext extends HaGroupBase {
   group_name: string
   shared_domain_wireguard?: string | null
   role: 'primary' | 'replica'
   primary_node_id: number
   primary_node_name?: string | null
-  sync_mode: string
+  sync_mode: HaSyncMode
   sync_status: SyncStatus
 }
 
@@ -165,7 +167,7 @@ export interface NodeSyncGroup {
   replica_node_names: string[]
   members?: NodeSyncGroupMember[]
   ready?: boolean | null
-  sync_mode: string
+  sync_mode: HaSyncMode
   sync_status: SyncStatus
   last_sync_at?: string | null
   last_verify_at?: string | null
@@ -364,7 +366,7 @@ export interface VpnConfigHaInfo extends HaGroupBase {
   shared_domain_wireguard?: string | null
   node_count: number
   sync_status: SyncStatus
-  sync_mode: string
+  sync_mode: HaSyncMode
 }
 
 export interface VpnConfig {

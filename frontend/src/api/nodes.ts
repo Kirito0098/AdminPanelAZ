@@ -16,6 +16,7 @@ import type {
   NodeTransportSshFields,
   NodeSyncGroup,
   NodeSyncVerifyResult,
+  HaSyncMode,
 } from '../types'
 
 export async function rotateNodeApiKey(nodeId: number) {
@@ -227,7 +228,7 @@ export async function createNodeSyncGroup(data: {
   shared_domain_wireguard?: string | null
   primary_node_id: number
   replica_node_ids: number[]
-  sync_mode?: string
+  sync_mode?: HaSyncMode
 }) {
   return apiFetch<NodeSyncGroup>('/nodes/sync-groups', {
     method: 'POST',
@@ -243,7 +244,7 @@ export async function updateNodeSyncGroup(
     shared_domain_wireguard: string | null
     primary_node_id: number
     replica_node_ids: number[]
-    sync_mode: string
+    sync_mode: HaSyncMode
   }>,
 ) {
   return apiFetch<NodeSyncGroup>(`/nodes/sync-groups/${id}`, {

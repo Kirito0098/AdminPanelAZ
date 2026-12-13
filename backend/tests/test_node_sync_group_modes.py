@@ -1,8 +1,9 @@
-"""HA sync-group sync_mode is an enum, not free text (core-06-F5).
+"""HA sync-group sync_mode is `Literal["auto", "manual_full"]` in Create/Update (HA-13).
 
 A typo (`auto_full`, Cyrillic `autо`, `AUTO `) silently made the group manual:
 `is_auto_sync_enabled` only matches `auto`, so replica mutations were never gated
-by auto-replication even though the admin believed they were.
+by auto-replication even though the admin believed they were. Values already stored
+in the DB are normalized at startup (``_migrate_node_sync_groups_sync_mode``).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -55,18 +56,14 @@ def _create_payload(sync_mode: str) -> NodeSyncGroupCreate:
     )
 
 
-@pytest.mark.parametrize("sync_mode", ["autо", "auto_full", "manual"])
-def test_create_rejects_unknown_sync_mode(db, sync_mode):
-    with pytest.raises(HTTPException) as exc:
-        node_sync_router.create_sync_group(_create_payload(sync_mode), None, db=db)
-
-    assert exc.value.status_code == 400
-    assert "режим" in exc.value.detail.lower()
-    assert db.query(NodeSyncGroup).count() == 0
+@pytest.mark.parametrize("sync_mode", ["autо", "auto_full", "manual", " AUTO ", "Auto"])
+def test_create_schema_rejects_unknown_sync_mode(sync_mode):
+    with pytest.raises(ValidationError):
+        _create_payload(sync_mode)
 
 
-def test_create_normalizes_case_and_spaces(db):
-    response = node_sync_router.create_sync_group(_create_payload(" AUTO "), None, db=db)
+def test_create_accepts_both_real_modes(db):
+    response = node_sync_router.create_sync_group(_create_payload("auto"), None, db=db)
 
     assert response.sync_mode == "auto"
     db.expire_all()
@@ -88,7 +85,7 @@ def test_create_defaults_to_manual_full(db):
     assert response.sync_mode == "manual_full"
 
 
-def test_update_rejects_unknown_sync_mode(db):
+def test_update_schema_rejects_unknown_sync_mode(db):
     group = NodeSyncGroup(
         name="ha",
         shared_domain="vpn.example.com",
@@ -102,17 +99,14 @@ def test_update_rejects_unknown_sync_mode(db):
     db.commit()
     db.refresh(group)
 
-    with pytest.raises(HTTPException) as exc:
-        node_sync_router.update_sync_group(
-            group.id, NodeSyncGroupUpdate(sync_mode="Auto!"), None, db=db
-        )
+    with pytest.raises(ValidationError):
+        NodeSyncGroupUpdate(sync_mode="Auto!")
 
-    assert exc.value.status_code == 400
     db.expire_all()
     assert db.get(NodeSyncGroup, group.id).sync_mode == "manual_full"
 
 
-def test_update_normalizes_alias(db, monkeypatch):
+def test_update_accepts_auto(db, monkeypatch):
     monkeypatch.setattr(node_sync_router, "_reject_if_pending", lambda _group: None)
     monkeypatch.setattr(node_sync_router, "parse_replica_node_ids", lambda _raw: [2])
     group = NodeSyncGroup(
@@ -129,7 +123,7 @@ def test_update_normalizes_alias(db, monkeypatch):
     db.refresh(group)
 
     response = node_sync_router.update_sync_group(
-        group.id, NodeSyncGroupUpdate(sync_mode="AUTO"), SimpleNamespace(), db=db
+        group.id, NodeSyncGroupUpdate(sync_mode="auto"), SimpleNamespace(), db=db
     )
 
     assert response.sync_mode == "auto"
