@@ -193,7 +193,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             <Shield size={20} strokeWidth={2} />
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold leading-tight">AntiZapret</h1>
+            <span className="block text-sm font-semibold leading-tight">AntiZapret</span>
             <p className="orientation-compact-sidebar-brand-sub text-xs leading-relaxed text-muted-foreground">
               NOC · VPN OPS
             </p>
@@ -259,7 +259,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
           <div className="flex items-center gap-3 rounded-xl border border-border/80 bg-muted/20 p-2.5">
             <Avatar className="h-9 w-9 shrink-0">
-              <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials}</AvatarFallback>
+              <AvatarFallback className="bg-primary/15 text-xs font-semibold text-foreground">{initials}</AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium leading-tight">{user?.username}</p>
@@ -271,7 +271,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
           <Button
             variant="ghost"
-            className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
             onClick={logout}
           >
             <LogOut size={16} />
@@ -297,14 +297,14 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
         <div className="orientation-compact-sidebar-footer-inline hidden items-center gap-2">
           <Avatar className="h-8 w-8 shrink-0">
-            <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials}</AvatarFallback>
+            <AvatarFallback className="bg-primary/15 text-xs font-semibold text-foreground">{initials}</AvatarFallback>
           </Avatar>
           <p className="min-w-0 flex-1 truncate text-sm font-medium">{user?.username}</p>
           {themeToggle}
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
             onClick={logout}
             aria-label="Выйти"
           >
@@ -317,7 +317,6 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export default function Layout() {
-  const { user } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
 
   return (
@@ -341,13 +340,24 @@ export default function Layout() {
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex h-14 items-center gap-4 border-b bg-background px-4 pt-safe lg:px-6 lg:pt-0 orientation-compact-header">
-          <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)}>
+        <header className="orientation-compact-header sticky top-0 z-40 flex min-h-14 items-center gap-1.5 border-b bg-background px-3 pt-safe sm:gap-4 sm:px-4 lg:px-6 lg:pt-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            aria-label="Открыть меню"
+            onClick={() => setMobileOpen(true)}
+          >
             <Menu size={20} />
           </Button>
           <div className="min-w-0 flex-1">
-            <p className="orientation-compact-header-subtitle text-xs text-muted-foreground">Network Operations Center</p>
-            <h1 className="truncate text-sm font-semibold leading-tight">AntiZapret VPN</h1>
+            <p className="orientation-compact-header-subtitle hidden text-xs text-muted-foreground sm:block">
+              Network Operations Center
+            </p>
+            {/* Бренд — не заголовок: единственный H1 страницы приходит из PageSectionHeader. */}
+            <span className="block truncate text-[13px] font-semibold leading-tight tracking-tight sm:text-sm">
+              AntiZapret<span className="hidden min-[380px]:inline"> VPN</span>
+            </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <div className="sm:hidden">
@@ -358,9 +368,6 @@ export default function Layout() {
             </div>
             {/* Один экземпляр: два колокола давали дубли тостов и SSE. */}
             <NotificationBell />
-            <span className="mono hidden text-xs text-muted-foreground sm:inline">
-              SESS · {user?.username?.toUpperCase()}
-            </span>
             <span className="orientation-compact-header-subtitle hidden sm:inline">
               <LiveClock />
             </span>

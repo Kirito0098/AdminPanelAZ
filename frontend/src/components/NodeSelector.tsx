@@ -60,8 +60,10 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
       .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка активации узла'))
   }
 
-  const triggerWidth = compact ? 'w-[130px]' : 'w-[200px]'
-  const haTriggerWidth = compact ? 'w-[140px]' : 'w-[220px]'
+  // Ширина не фиксируется: иначе бейдж «локальный» вытесняет имя узла до «G…».
+  // В compact-режиме (телефон) шире шапку не даёт бренд, поэтому отступы уже.
+  const triggerWidth = compact ? 'max-w-[7.5rem] gap-1.5 px-2.5' : 'max-w-[16rem] gap-2'
+  const haTriggerWidth = compact ? 'max-w-[8.5rem] gap-1.5 px-2.5' : 'max-w-[18rem] gap-2'
 
   if (loading || !activeNode) {
     return (
@@ -81,7 +83,13 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
         ) : (
           <Server size={14} className="text-muted-foreground" />
         )}
-        <span className={cn('truncate text-xs font-medium', compact ? 'max-w-[90px]' : 'max-w-[140px]')}>
+        <span
+          className={cn(
+            'truncate text-xs font-medium',
+            compact ? 'max-w-[7.5rem]' : 'max-w-[16rem]',
+          )}
+          title={label}
+        >
           {label}
         </span>
         {isHaScope && activeNodeHa ? (
@@ -130,20 +138,36 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
           }
         }}
       >
-        <SelectTrigger className={cn('h-8 gap-2 text-xs', haTriggerWidth)}>
+        <SelectTrigger
+          className={cn(
+            'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
+            haTriggerWidth,
+          )}
+        >
           <Layers size={14} className="shrink-0 text-muted-foreground" />
           <SelectValue placeholder="Выберите HA-группу">
             {activeGroup ? (
               <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate">{activeGroup.group_name}</span>
+                <span className="min-w-0 truncate" title={activeGroup.group_name}>
+                  {activeGroup.group_name}
+                </span>
                 {!compact && (
-                  <Badge variant="outline" className="h-4 max-w-[96px] truncate px-1 text-[10px] font-normal">
+                  <Badge
+                    variant="outline"
+                    className="h-4 max-w-[10rem] shrink-0 truncate whitespace-nowrap px-1 text-[10px] font-normal"
+                    title={activeGroup.shared_domain}
+                  >
                     {activeGroup.shared_domain}
                   </Badge>
                 )}
               </span>
             ) : (
-              <span className="truncate">{activeNode.name}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                <StatusDot status={activeNode.status} />
+                <span className="min-w-0 truncate" title={activeNode.name}>
+                  {activeNode.name}
+                </span>
+              </span>
             )}
           </SelectValue>
         </SelectTrigger>
@@ -167,18 +191,32 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
         handleActivate(id, node?.name ?? value)
       }}
     >
-      <SelectTrigger className={cn('h-8 gap-2 text-xs', triggerWidth)}>
-        <Server size={14} className="shrink-0 text-muted-foreground" />
-        <SelectValue placeholder="Выберите узел" />
+      <SelectTrigger
+        className={cn(
+          'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
+          triggerWidth,
+        )}
+      >
+        {!compact && <Server size={14} className="shrink-0 text-muted-foreground" />}
+        <SelectValue placeholder="Выберите узел">
+          <span className="flex min-w-0 items-center gap-2">
+            <StatusDot status={activeNode.status} />
+            <span className="min-w-0 truncate" title={activeNode.name}>
+              {activeNode.name}
+            </span>
+          </span>
+        </SelectValue>
       </SelectTrigger>
       <SelectContent>
         {nodes
           .filter((node) => (node.node_kind || 'vpn') !== 'proxy')
           .map((node) => (
           <SelectItem key={node.id} value={String(node.id)}>
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <StatusDot status={node.status} />
-              <span className="truncate">{node.name}</span>
+              <span className="min-w-0 truncate" title={node.name}>
+                {node.name}
+              </span>
               {node.is_local && (
                 <Badge variant="outline" className="ml-1 h-4 px-1 text-[10px]">
                   локальный
@@ -195,10 +233,16 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
 function HaSelectorOptionLabel({ option }: { option: HaSelectorOption }) {
   if (option.type === 'group') {
     return (
-      <span className="flex items-center gap-2">
+      <span className="flex min-w-0 items-center gap-2">
         <StatusDot status={option.primaryStatus} />
-        <span className="truncate">{option.label}</span>
-        <Badge variant="outline" className="ml-1 h-4 max-w-[120px] truncate px-1 text-[10px]">
+        <span className="min-w-0 truncate" title={option.label}>
+          {option.label}
+        </span>
+        <Badge
+          variant="outline"
+          className="ml-1 h-4 max-w-[120px] shrink-0 truncate px-1 text-[10px]"
+          title={option.sharedDomain}
+        >
           {option.sharedDomain}
         </Badge>
       </span>
@@ -206,9 +250,11 @@ function HaSelectorOptionLabel({ option }: { option: HaSelectorOption }) {
   }
 
   return (
-    <span className="flex items-center gap-2">
+    <span className="flex min-w-0 items-center gap-2">
       <StatusDot status={option.status} />
-      <span className="truncate">{option.label}</span>
+      <span className="min-w-0 truncate" title={option.label}>
+        {option.label}
+      </span>
       {option.isLocal && (
         <Badge variant="outline" className="ml-1 h-4 px-1 text-[10px]">
           локальный

@@ -24,7 +24,7 @@ export function SettingsToolbar({
       <div className="min-w-0">
         {hasHeading ? (
           <div className="flex flex-wrap items-center gap-2">
-            {title ? <h3 className="text-sm font-semibold tracking-tight">{title}</h3> : null}
+            {title ? <h2 className="text-sm font-semibold tracking-tight">{title}</h2> : null}
             {count != null && count !== '' ? (
               <Badge variant="secondary" className="tabular-nums">
                 {count}
@@ -158,13 +158,13 @@ export function SettingsSectionHeader({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
+              <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
             </div>
             {description ? (
               <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
             ) : null}
             {hint ? (
-              <p className="mt-1 flex items-start gap-1 text-[11px] text-muted-foreground/80">
+              <p className="mt-1 flex items-start gap-1 text-[11px] text-muted-foreground">
                 <Info size={12} className="mt-0.5 shrink-0 text-amber-500/80" aria-hidden />
                 <span>{hint}</span>
               </p>
