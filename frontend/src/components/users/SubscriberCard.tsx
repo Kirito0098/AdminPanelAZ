@@ -221,19 +221,21 @@ export default function SubscriberCard({
             />
           ) : null}
           <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-2">
+            {/* На телефоне бейджи уходят на вторую строку: логин — единственное,
+                чем карточки различаются, и он не должен усекаться. */}
+            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
               <CardTitle className="flex min-w-0 items-center gap-1.5 text-sm font-semibold leading-tight">
-                <span className="truncate">{user.username}</span>
+                <span className="break-words [overflow-wrap:anywhere]">{user.username}</span>
                 <button
                   type="button"
                   title="Копировать логин"
                   onClick={(e) => void copyName(e)}
-                  className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-primary"
+                  className="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
                 >
                   <Copy size={13} />
                 </button>
               </CardTitle>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
                 {user.online ? (
                   <Badge
                     variant="success"

@@ -59,7 +59,7 @@ export function UsersFilters({
           type="button"
           size="sm"
           variant={filter === item.id ? 'default' : 'outline'}
-          className="h-8 text-xs shrink-0"
+          className="h-8 text-xs shrink-0 max-md:min-h-[44px]"
           onClick={handleClick(item.id)}
           aria-pressed={filter === item.id}
         >
@@ -72,7 +72,7 @@ export function UsersFilters({
             type="button"
             size="sm"
             variant={stale == null ? 'outline' : 'default'}
-            className="h-8 shrink-0 gap-1 text-xs"
+            className="h-8 shrink-0 gap-1 text-xs max-md:min-h-[44px]"
             aria-pressed={stale != null}
             aria-label="Фильтр по последней активности"
           >

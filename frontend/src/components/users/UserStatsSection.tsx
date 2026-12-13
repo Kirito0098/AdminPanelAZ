@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Activity, ArrowDownToLine, ArrowUpFromLine, BarChart3, Clock, Database } from 'lucide-react'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import { getUserStats } from '@/api/users'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
@@ -125,7 +126,7 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} interval="preserveStartEnd" />
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip cursor={{ strokeDasharray: '3 3' }} />
-                <Legend />
+                <Legend labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
                 <Area
                   type="monotone"
                   dataKey="bytes"

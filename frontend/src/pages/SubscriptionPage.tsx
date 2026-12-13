@@ -448,7 +448,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
           <CardHeader>
             <CardTitle className="text-base">Модули отключены</CardTitle>
             <CardDescription>
-              Включите «Клиентский портал» и/или «Unlock-коды» в Настройки → Разделы панели.
+              Включите «Клиентский портал» и/или «Unlock-ключи» в Настройки → Разделы панели.
             </CardDescription>
           </CardHeader>
         </Card>

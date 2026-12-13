@@ -21,6 +21,8 @@ interface UsersListMetrics {
   active24h: number
 }
 
+const LOAD_ERROR_FALLBACK = 'Не удалось загрузить пользователей'
+
 /**
  * Загрузка, поиск, фильтр, сортировка, пагинация и выбор абонентов списка.
  * Клиентская обработка: список уже загружен целиком (десятки/сотни строк).
@@ -29,6 +31,9 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
   const { error: notifyError } = useNotifications()
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
+  /** Ошибка загрузки списка: страница обязана показать её вместо пустого состояния. */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloading, setReloading] = useState(false)
   const [initialListPrefs] = useState(() => loadUsersListPrefs(USERS_FILTER_IDS))
   const [filter, setFilter] = useState<string>(initialListPrefs.filter)
   const [search, setSearch] = useState('')
@@ -42,17 +47,24 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
   const [stale, setStale] = useState<StaleFilter>(null)
 
   const reloadUsers = useCallback(async () => {
+    setReloading(true)
     try {
       const list = await getUsers({ includeDeleting: true })
       setUsers(list)
+      setLoadError(null)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить пользователей')
+      const message = err instanceof ApiError ? err.message : LOAD_ERROR_FALLBACK
+      setLoadError(message)
+      notifyError(message)
+    } finally {
+      setReloading(false)
     }
   }, [notifyError])
 
   useEffect(() => {
     if (!enabled) {
       setLoading(false)
+      setLoadError(null)
       return
     }
     let cancelled = false
@@ -60,10 +72,15 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
       setLoading(true)
       try {
         const list = await getUsers({ includeDeleting: true })
-        if (!cancelled) setUsers(list)
+        if (!cancelled) {
+          setUsers(list)
+          setLoadError(null)
+        }
       } catch (err) {
         if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить пользователей')
+          const message = err instanceof ApiError ? err.message : LOAD_ERROR_FALLBACK
+          setLoadError(message)
+          notifyError(message)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -205,6 +222,8 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
     users,
     setUsers,
     loading,
+    loadError,
+    reloading,
     reloadUsers,
     filter,
     setFilter,
