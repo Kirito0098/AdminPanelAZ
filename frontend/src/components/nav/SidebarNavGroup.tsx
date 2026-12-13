@@ -27,7 +27,7 @@ export function SidebarNavGroup({ id, label, open, onToggle, children }: Sidebar
         onClick={onToggle}
         className={cn(
           'orientation-compact-sidebar-group-label flex w-full items-center gap-1 rounded-md px-3 pb-1 pt-3 text-left',
-          'text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 transition-colors',
+          'text-[10px] font-semibold uppercase tracking-wider text-muted-foreground transition-colors',
           'first:pt-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
         )}
       >

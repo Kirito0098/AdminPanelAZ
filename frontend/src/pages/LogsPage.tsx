@@ -295,7 +295,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
                 className="flex gap-3 hover:bg-zinc-900/60"
               >
                 {showLineNumbers && (
-                  <span className="w-8 shrink-0 select-none text-right text-zinc-600 tabular-nums">
+                  <span className="w-8 shrink-0 select-none text-right text-zinc-400 tabular-nums">
                     {lineNum}
                   </span>
                 )}

@@ -54,13 +54,12 @@ body.tg-mini-app {
 }
 
 .tg-mini-status.is-success {
-  color: hsl(142 76% 36%);
-  background: hsl(142 76% 36% / 0.12);
+  color: hsl(var(--success));
+  background: hsl(var(--success) / 0.12);
 }
 
 .dark .tg-mini-status.is-success {
-  color: hsl(142 70% 55%);
-  background: hsl(142 76% 36% / 0.18);
+  background: hsl(var(--success) / 0.18);
 }
 
 .tg-mini-main {
@@ -466,6 +465,22 @@ body.tg-mini-app {
   color: hsl(var(--primary));
 }
 
+@media (max-width: 767px) {
+  .tg-mini-segment {
+    min-height: 2.75rem;
+  }
+
+  .tg-mini-search-clear {
+    right: 0.375rem;
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .tg-mini-search-input {
+    padding-right: 3rem;
+  }
+}
+
 .tg-mini-config-card {
   transition: border-color 0.15s ease, transform 0.15s ease;
 }
@@ -810,12 +825,8 @@ body.tg-mini-app {
   width: 4.5rem;
   height: 4.5rem;
   border-radius: 999px;
-  background: hsl(142 76% 36% / 0.12);
-  color: hsl(142 70% 42%);
-}
-
-.dark .tg-mini-success-icon {
-  color: hsl(142 70% 55%);
+  background: hsl(var(--success) / 0.12);
+  color: hsl(var(--success));
 }
 
 .tg-mini-success-title {
@@ -1049,13 +1060,9 @@ body.tg-mini-app {
 }
 
 .tg-mini-feedback.is-success {
-  border-color: hsl(142 76% 36% / 0.35);
-  background: hsl(142 76% 36% / 0.1);
-  color: hsl(142 70% 40%);
-}
-
-.dark .tg-mini-feedback.is-success {
-  color: hsl(142 70% 55%);
+  border-color: hsl(var(--success) / 0.35);
+  background: hsl(var(--success) / 0.1);
+  color: hsl(var(--success));
 }
 
 .tg-mini-feedback.is-error {

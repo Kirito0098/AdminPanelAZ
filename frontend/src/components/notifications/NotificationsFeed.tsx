@@ -218,7 +218,7 @@ export default function NotificationsFeed() {
           <div className="flex flex-col gap-4">
             {groups.map((group) => (
               <section key={group.key} className="flex flex-col gap-2">
-                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {group.label}
                 </h2>
                 {group.items.map((item) => (
@@ -249,7 +249,7 @@ export default function NotificationsFeed() {
 
       <aside className="hidden flex-col gap-3 self-start xl:sticky xl:top-14 xl:flex">
         <section className="rounded-xl border border-border/60 bg-card/60 p-2">
-          <h2 className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+          <h2 className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             Категории
           </h2>
           <div className="flex flex-col gap-0.5">
@@ -273,7 +273,7 @@ export default function NotificationsFeed() {
                   <Icon size={14} className="shrink-0" />
                   <span className="min-w-0 flex-1 truncate text-left">{CATEGORY_LABEL[key]}</span>
                   {stat && stat.total > 0 && (
-                    <span className="text-[11px] tabular-nums text-muted-foreground/70">{stat.total}</span>
+                    <span className="text-[11px] tabular-nums text-muted-foreground">{stat.total}</span>
                   )}
                   {stat && stat.unread > 0 && (
                     <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
@@ -287,7 +287,7 @@ export default function NotificationsFeed() {
         </section>
 
         <section className="rounded-xl border border-border/60 bg-card/60 p-3">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">Сводка</h2>
+          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Сводка</h2>
           <dl className="mt-2 flex flex-col gap-1 text-sm">
             <div className="flex items-center justify-between">
               <dt className="text-muted-foreground">Новых</dt>

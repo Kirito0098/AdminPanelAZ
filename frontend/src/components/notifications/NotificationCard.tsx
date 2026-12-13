@@ -101,7 +101,7 @@ export default function NotificationCard({
                 key={`${detail.label}-${detail.value}`}
                 className="inline-flex max-w-full items-baseline gap-1 rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[11px] leading-tight"
               >
-                <span className="shrink-0 text-muted-foreground/80">{detail.label}</span>
+                <span className="shrink-0 text-muted-foreground">{detail.label}</span>
                 <span className="truncate font-semibold text-foreground">{detail.value}</span>
               </span>
             ))}
@@ -109,7 +109,7 @@ export default function NotificationCard({
         ) : item.message ? (
           <p className="line-clamp-2 text-xs text-muted-foreground">{item.message}</p>
         ) : null}
-        <p className="text-[11px] text-muted-foreground/70">
+        <p className="text-[11px] text-muted-foreground">
           {categoryLabel(item.category)}
           {snoozed && item.state.snoozed_until
             ? ` · отложено до ${formatDate(item.state.snoozed_until, { hour: '2-digit', minute: '2-digit' })}`

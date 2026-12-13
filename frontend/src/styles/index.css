@@ -10,16 +10,18 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 187 85% 38%;
+    --primary: 187 85% 30%;
     --primary-foreground: 0 0% 100%;
     --secondary: 210 16% 93%;
     --secondary-foreground: 222 47% 11%;
     --muted: 210 16% 93%;
-    --muted-foreground: 215 16% 47%;
+    --muted-foreground: 215 16% 45%;
     --accent: 187 60% 94%;
     --accent-foreground: 187 85% 28%;
-    --destructive: 0 84% 60%;
+    --destructive: 0 84% 48%;
     --destructive-foreground: 0 0% 100%;
+    /* Успех: текст на 12–15 % подложке того же цвета остаётся >= 4.5:1. */
+    --success: 161 94% 22%;
     --border: 214 20% 88%;
     --input: 214 20% 88%;
     --ring: 187 85% 38%;
@@ -53,6 +55,7 @@
     --accent-foreground: 187 72% 55%;
     --destructive: 0 62% 50%;
     --destructive-foreground: 210 20% 96%;
+    --success: 158 64% 52%;
     --border: 217 33% 18%;
     --input: 217 33% 18%;
     --ring: 187 72% 45%;
