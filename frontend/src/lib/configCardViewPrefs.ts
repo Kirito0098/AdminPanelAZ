@@ -141,16 +141,16 @@ export function gridColsClass(cols: CardGridCols): string {
 
 const accentButtonClasses: Record<Exclude<CardButtonAccent, 'default'>, string> = {
   cyan: 'border-primary/40 text-primary hover:bg-primary/10',
-  amber: 'border-amber-500/40 text-amber-600 hover:bg-amber-500/10 dark:text-amber-400',
-  emerald: 'border-emerald-500/40 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400',
+  amber: 'border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400',
+  emerald: 'border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400',
   red: 'border-destructive/40 text-destructive hover:bg-destructive/10',
   custom: 'border-[color:var(--card-accent-border)] text-[color:var(--card-accent)]',
 }
 
 const accentBadgeClasses: Record<Exclude<CardButtonAccent, 'default'>, string> = {
   cyan: 'border-primary/25 bg-primary/10 text-primary',
-  amber: 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400',
-  emerald: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+  amber: 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-400',
+  emerald: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   red: 'border-destructive/35 bg-destructive/10 text-destructive',
   custom: 'border-[color:var(--card-accent-badge-border)] bg-[color:var(--card-accent-bg)] text-[color:var(--card-accent)]',
 }

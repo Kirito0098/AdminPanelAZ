@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Download,
   FileKey,
   Loader2,
@@ -66,6 +67,10 @@ import type {
   VpnConfig,
 } from '@/types'
 
+/** Стабильные ключи плейсхолдеров скелетона: без индексов массива в key. */
+const SKELETON_TABS = ['tab-1', 'tab-2', 'tab-3', 'tab-4']
+const SKELETON_CARDS = ['card-1', 'card-2', 'card-3', 'card-4', 'card-5', 'card-6']
+
 export default function DashboardPage() {
   const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
@@ -101,6 +106,7 @@ export default function DashboardPage() {
   const [csvImporting, setCsvImporting] = useState(false)
   const [configs, setConfigs] = useState<VpnConfig[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loadingFiles, setLoadingFiles] = useState(false)
   const [summaryLoading, setSummaryLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
@@ -185,6 +191,7 @@ export default function DashboardPage() {
   const load = async (opts: { silent?: boolean } = {}) => {
     const isCurrent = requests.begin()
     if (!opts.silent) {
+      setLoadError(null)
       setLoading(true)
       setSummaryLoading(true)
       startGlobal()
@@ -250,16 +257,15 @@ export default function DashboardPage() {
         setConnectionMap(null)
       }
       setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
+      setLoadError(null)
       void loadProfileFiles(configsData, isCurrent)
     } catch (err) {
       if (!isCurrent()) return
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций')
-      try {
-        const monitoring = await monitoringPromise
-        setSummary(buildDashboardSummary([], monitoring, activeNode?.name))
-      } catch {
-        setSummary(null)
-      }
+      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций'
+      notifyError(message)
+      // Сводку из пустого списка не пересчитываем: «0 клиентов» маскирует
+      // потерю связи. Старые карточки и сводку оставляем до успешного повтора.
+      setLoadError(message)
     } finally {
       // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
       if (isCurrent()) setSummaryLoading(false)
@@ -578,9 +584,67 @@ export default function DashboardPage() {
         withProgress={withInline}
       />
 
-      {loading ? (
-        <div className="rounded-xl border bg-card p-6">
-          <Spinner label="Загрузка конфигураций..." className="py-16" />
+      {loadError && configs.length > 0 && (
+        <SettingsAlert variant="danger" title="Не удалось обновить список клиентов">
+          <p>{loadError}. Показаны данные предыдущей загрузки.</p>
+          <Button size="sm" variant="outline" className="mt-2" onClick={() => void load()}>
+            <RefreshCw size={16} />
+            Повторить
+          </Button>
+        </SettingsAlert>
+      )}
+
+      {loadError && configs.length === 0 ? (
+        <div className="overflow-hidden rounded-2xl border bg-card shadow-sm">
+          <div className="h-1 bg-gradient-to-r from-destructive/70 to-destructive/10" />
+          <div className="p-6">
+            <EmptyState
+              icon={AlertTriangle}
+              title="Не удалось загрузить клиентов"
+              description={`${loadError}. Проверьте связь с сервером и повторите попытку.`}
+              action={
+                <Button onClick={() => void load()}>
+                  <RefreshCw size={16} />
+                  Повторить
+                </Button>
+              }
+              className="py-8"
+            />
+          </div>
+        </div>
+      ) : loading ? (
+        <div
+          className="overflow-hidden rounded-2xl border border-border/80 bg-card shadow-sm"
+          role="status"
+          aria-busy="true"
+          aria-label="Загрузка клиентов"
+        >
+          <div className="h-1 bg-gradient-to-r from-primary/80 via-primary/40 to-transparent" />
+          <div className="border-b border-border/60 bg-muted/15 p-4 sm:p-5">
+            <div className="h-4 w-40 animate-pulse rounded bg-muted" />
+            <div className="mt-2 h-3 w-56 animate-pulse rounded bg-muted" />
+            <div className="mt-4 flex flex-wrap gap-2">
+              {SKELETON_TABS.map((slot) => (
+                <div key={slot} className="h-7 w-24 animate-pulse rounded bg-muted" />
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-2 lg:grid-cols-3">
+            {SKELETON_CARDS.map((slot) => (
+              <div key={slot} className="space-y-3 rounded-xl border bg-card p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="h-4 w-32 animate-pulse rounded bg-muted" />
+                  <div className="h-5 w-16 animate-pulse rounded-full bg-muted" />
+                </div>
+                <div className="space-y-2">
+                  <div className="h-3 w-3/4 animate-pulse rounded bg-muted" />
+                  <div className="h-3 w-2/3 animate-pulse rounded bg-muted" />
+                  <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />
+                </div>
+                <div className="h-9 w-full animate-pulse rounded-lg bg-muted" />
+              </div>
+            ))}
+          </div>
         </div>
       ) : configs.length === 0 ? (
         <div className="overflow-hidden rounded-2xl border bg-card shadow-sm">

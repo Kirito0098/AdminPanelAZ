@@ -96,8 +96,9 @@ interface MetaRow {
   label: string
   value: string
   tone?: 'default' | 'warning' | 'danger' | 'success'
-  wide?: boolean
   mono?: boolean
+  /** Значение — единый токен (IP, дата, статус): не переносится внутри. */
+  nowrap?: boolean
   /** Ссылка, если значение должно быть кликабельным (например, владелец → /users/:id). */
   href?: string
 }
@@ -120,11 +121,11 @@ function metaRow(
   label: string,
   value: string,
   tone: MetaRow['tone'] = 'default',
-  wide = false,
   mono = false,
   href?: string,
+  nowrap = false,
 ): MetaRow {
-  return { key, icon, label, value, tone, wide, mono, href }
+  return { key, icon, label, value, tone, mono, nowrap, href }
 }
 
 function isNoiseMetaLine(
@@ -179,12 +180,12 @@ function formatTrafficMeta(
 
 function formatBlockMeta(policy: ClientAccessPolicy | undefined): MetaRow {
   const block = formatBlockStatus(policy)
-  return metaRow('block', Shield, 'Блокировка', block.value, block.tone)
+  return metaRow('block', Shield, 'Блокировка', block.value, block.tone, false, undefined, true)
 }
 
 function formatConnectionMeta(online: boolean | null): MetaRow {
   if (online === null) {
-    return metaRow('connection', Wifi, 'Подключение', '—')
+    return metaRow('connection', Wifi, 'Подключение', '—', 'default', false, undefined, true)
   }
   return metaRow(
     'connection',
@@ -192,12 +193,15 @@ function formatConnectionMeta(online: boolean | null): MetaRow {
     'Подключение',
     online ? 'онлайн' : 'офлайн',
     online ? 'success' : 'default',
+    false,
+    undefined,
+    true,
   )
 }
 
 function formatLocalIpMeta(localIp?: string | null): MetaRow {
   const value = (localIp || '').trim()
-  return metaRow('localIp', Network, 'Локальный IP', value || '—', 'default', false, true)
+  return metaRow('localIp', Network, 'Локальный IP', value || '—', 'default', true, undefined, true)
 }
 
 function buildCompactMeta(
@@ -212,7 +216,7 @@ function buildCompactMeta(
   localIp?: string | null,
 ): MetaRow[] {
   const rows: MetaRow[] = [
-    metaRow('created', Calendar, 'Создан', formatCreatedAt(config.created_at), 'default', true),
+    metaRow('created', Calendar, 'Создан', formatCreatedAt(config.created_at), 'default', false, undefined, true),
   ]
 
   if (config.vpn_type === 'openvpn') {
@@ -223,6 +227,8 @@ function buildCompactMeta(
         'Сертификат',
         formatCertExpiry(config),
         tone === 'expired' ? 'danger' : tone === 'expiring' ? 'warning' : 'default',
+        false,
+        undefined,
         true,
       ),
     )
@@ -237,8 +243,8 @@ function buildCompactMeta(
         config.owner_username,
         undefined,
         undefined,
-        undefined,
         provisioningOn && config.owner_id != null ? `/users/${config.owner_id}` : undefined,
+        true,
       ),
     )
   }
@@ -264,6 +270,9 @@ function buildCompactMeta(
         parsed.label,
         parsed.value || parsed.label,
         tone === 'expired' ? 'danger' : tone === 'expiring' ? 'warning' : 'default',
+        false,
+        undefined,
+        true,
       ),
     )
   }
@@ -277,17 +286,19 @@ function MetaLine({ row }: { row: MetaRow }) {
     <div
       className={cn(
         'flex min-w-0 items-baseline gap-1.5 text-xs leading-snug',
-        row.wide && 'sm:col-span-2',
         row.tone === 'danger' && 'text-destructive',
         row.tone === 'warning' && 'text-amber-700 dark:text-amber-300',
-        row.tone === 'success' && 'text-emerald-600 dark:text-emerald-400',
+        row.tone === 'success' && 'text-emerald-700 dark:text-emerald-400',
       )}
     >
       <Icon size={12} className="mt-0.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 text-muted-foreground">{row.label}</span>
       <span
         className={cn(
-          'min-w-0 font-medium [overflow-wrap:anywhere]',
+          'min-w-0 font-medium',
+          // Токены (IP, дата, статус) не рвутся посреди значения: строка метаданных
+          // занимает всю ширину карточки, а хвост длинного значения усекается.
+          row.nowrap ? 'truncate' : 'break-words',
           row.mono && 'font-mono text-[11px]',
         )}
       >
@@ -509,15 +520,15 @@ export default function ConfigCard({
   )
   const azDownloadAccent = applyAccent(
     unifiedButtonAccent,
-    'border-amber-500/40 text-amber-600 hover:bg-amber-500/10 dark:text-amber-400',
+    'border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400',
   )
   const actionAccent = unifiedButtonAccent
     ? applyAccent(unifiedButtonAccent, '')
     : null
-  const vpnBadgeAccent = applyAccent(unifiedBadgeAccent, 'border-primary/25 bg-primary/10 text-primary')
+  const vpnBadgeAccent = applyAccent(unifiedBadgeAccent, 'border-primary/40 text-primary')
   const azBadgeAccent = applyAccent(
     unifiedBadgeAccent,
-    'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+    'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-400',
   )
 
   const runFileAction = (
@@ -576,7 +587,7 @@ export default function ConfigCard({
                     e.stopPropagation()
                     onCopyName()
                   }}
-                  className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-primary"
+                  className="flex shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
                 >
                   <Copy size={13} />
                 </button>
@@ -640,7 +651,7 @@ export default function ConfigCard({
 
       <CardContent className="flex flex-1 flex-col space-y-2.5 p-4 pt-0">
         {metaRows.length > 0 && (
-          <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-y-1.5">
             {metaRows.map((row) => (
               <MetaLine key={row.key} row={row} />
             ))}

@@ -47,6 +47,7 @@ import {
   type ProtocolTab,
 } from '@/lib/configCardUtils'
 import { protocolModuleLabel } from '@/lib/vpnTypes'
+import { pluralRu } from '@/lib/plural'
 import { configOwnerCandidates } from '@/lib/configOwners'
 import {
   copyConfigPortalLink,
@@ -496,7 +497,7 @@ export default function ConfigCardsSection({
               </CardTitle>
               <CardDescription className="mt-1">
                 {activeCount > 0
-                  ? `${configs.length} конфигураци${configs.length === 1 ? 'я' : configs.length < 5 ? 'и' : 'й'} · ${activeCount} в текущей вкладке`
+                  ? `${configs.length} ${pluralRu(configs.length, ['конфигурация', 'конфигурации', 'конфигураций'])} · ${activeCount} в текущей вкладке`
                   : 'Клиенты не найдены'}
               </CardDescription>
             </div>
@@ -529,12 +530,14 @@ export default function ConfigCardsSection({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Поиск по имени..."
+                  aria-label="Поиск по имени клиента"
                   className="h-10 bg-background pl-9 pr-9"
                 />
                 {search && (
                   <button
                     type="button"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    aria-label="Очистить поиск"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground max-md:before:absolute max-md:before:-inset-3"
                     onClick={() => setSearch('')}
                     title="Очистить поиск"
                   >
@@ -646,7 +649,7 @@ export default function ConfigCardsSection({
                       <span
                         key={tag.id}
                         className={cn(
-                          'inline-flex h-7 items-stretch overflow-hidden rounded-md border text-xs',
+                          'inline-flex h-7 items-stretch overflow-hidden rounded-md border text-xs max-md:h-11',
                           active
                             ? 'border-primary bg-primary text-primary-foreground'
                             : 'border-input bg-background',
@@ -654,7 +657,7 @@ export default function ConfigCardsSection({
                       >
                         <button
                           type="button"
-                          className={cn('px-2 transition-colors', !active && 'hover:bg-muted')}
+                          className={cn('px-2 transition-colors max-md:min-w-[44px]', !active && 'hover:bg-muted')}
                           onClick={() => toggleTagFilter(tag.id)}
                         >
                           {tag.name}
@@ -669,7 +672,7 @@ export default function ConfigCardsSection({
                           title={`Удалить тег «${tag.name}»`}
                           disabled={haReplicaReadonly || tagDeleteBusy}
                           className={cn(
-                            'border-l px-1.5 transition-colors disabled:opacity-50',
+                            'border-l px-1.5 transition-colors disabled:opacity-50 max-md:min-w-[44px]',
                             active
                               ? 'border-primary-foreground/25 hover:bg-primary-foreground/10'
                               : 'border-input hover:bg-destructive/10 hover:text-destructive',
@@ -686,7 +689,7 @@ export default function ConfigCardsSection({
                       value={newTagName}
                       onChange={(e) => setNewTagName(e.target.value)}
                       placeholder="Новый тег"
-                      className="h-7 w-28 text-xs"
+                      className="h-7 w-28 text-xs max-md:min-h-[44px]"
                     />
                     <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleCreateTag()}>
                       +
