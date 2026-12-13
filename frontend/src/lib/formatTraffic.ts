@@ -12,13 +12,17 @@ export function formatBitrate(
   return `${(bps / 1_000_000).toFixed(2)}${unit}Mbps`
 }
 
-/** Short human duration: 4ч 12м / 37м / <1м */
+/** Short human duration: 6 дн 1 ч / 4ч 12м / 37м / <1м */
 export function formatDurationShort(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
   const total = Math.floor(seconds)
   if (total < 60) return '<1м'
-  const hours = Math.floor(total / 3600)
+  const days = Math.floor(total / 86_400)
+  const hours = Math.floor((total % 86_400) / 3600)
   const minutes = Math.floor((total % 3600) / 60)
+  if (days > 0) {
+    return hours > 0 ? `${days} дн ${hours} ч` : `${days} дн`
+  }
   if (hours > 0) {
     return minutes > 0 ? `${hours}ч ${minutes}м` : `${hours}ч`
   }
