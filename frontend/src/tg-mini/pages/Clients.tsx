@@ -25,6 +25,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPlanFields from '@/tg-mini/components/MiniPlanFields'
 import {
   createProvisionedUser,
@@ -162,7 +164,7 @@ export default function Clients() {
         Создать клиента
       </Button>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       <div className="tg-mini-search-wrap">
         <Search size={15} className="tg-mini-search-icon" aria-hidden />
@@ -192,7 +194,7 @@ export default function Clients() {
 
       {loading && users.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : filtered.length === 0 ? (
+      ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <UserRound size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет клиентов</p>
@@ -319,7 +321,7 @@ function ClientActionsDialog({
   const [reason, setReason] = useState('Заблокирован администратором')
   const [limitGb, setLimitGb] = useState('')
   const [limitError, setLimitError] = useState<string | null>(null)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirm, setConfirm] = useState<'suspend' | 'delete' | null>(null)
   const [history, setHistory] = useState<UserHistoryEntry[]>([])
   const [stats, setStats] = useState<UserStatsResponse | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -335,7 +337,7 @@ function ClientActionsDialog({
   useEffect(() => {
     setTab('actions')
     setReason('Заблокирован администратором')
-    setConfirmDelete(false)
+    setConfirm(null)
     setLimitGb(
       user?.traffic_limit_bytes ? String(Math.round(user.traffic_limit_bytes / 1024 ** 3)) : '',
     )
@@ -455,7 +457,7 @@ function ClientActionsDialog({
                     variant="destructive"
                     className="w-full gap-2"
                     disabled={busy}
-                    onClick={() => onSuspend(reason.trim() || null)}
+                    onClick={() => setConfirm('suspend')}
                   >
                     {busy ? <Loader2 size={16} className="animate-spin" /> : <Ban size={16} />}
                     Заблокировать все конфиги
@@ -528,15 +530,9 @@ function ClientActionsDialog({
                 variant="outline"
                 className="w-full gap-2 text-destructive"
                 disabled={busy}
-                onClick={() => {
-                  if (!confirmDelete) {
-                    setConfirmDelete(true)
-                    return
-                  }
-                  onDelete()
-                }}
+                onClick={() => setConfirm('delete')}
               >
-                <Trash2 size={15} /> {confirmDelete ? 'Точно удалить?' : 'Удалить клиента'}
+                <Trash2 size={15} /> Удалить клиента
               </Button>
             </>
           )}
@@ -610,7 +606,7 @@ function ClientActionsDialog({
 
           {tab === 'rights' && (
             <div className="space-y-3">
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Создавать конфиги
                 <input
                   type="checkbox"
@@ -618,7 +614,7 @@ function ClientActionsDialog({
                   onChange={(e) => setCanCreate(e.target.checked)}
                 />
               </label>
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Управлять конфигами
                 <input
                   type="checkbox"
@@ -626,7 +622,7 @@ function ClientActionsDialog({
                   onChange={(e) => setCanManage(e.target.checked)}
                 />
               </label>
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Вход в панель
                 <input
                   type="checkbox"
@@ -693,6 +689,31 @@ function ClientActionsDialog({
             </div>
           )}
         </div>
+
+        <MiniConfirmDialog
+          open={confirm === 'suspend'}
+          title="Заблокировать все конфиги?"
+          description="Абонент потеряет доступ на всех конфигах сразу. Восстановить его можно только вручную."
+          confirmLabel="Заблокировать"
+          busy={busy}
+          onConfirm={() => {
+            setConfirm(null)
+            onSuspend(reason.trim() || null)
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+        <MiniConfirmDialog
+          open={confirm === 'delete'}
+          title="Удалить клиента?"
+          description="Аккаунт и все его конфиги будут удалены без возможности восстановления."
+          confirmLabel="Удалить"
+          busy={busy}
+          onConfirm={() => {
+            setConfirm(null)
+            onDelete()
+          }}
+          onCancel={() => setConfirm(null)}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -849,7 +870,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             availableProtocols={availableProtocols}
           />
 
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm max-md:min-h-[44px]">
             <input
               type="checkbox"
               checked={panelLogin}

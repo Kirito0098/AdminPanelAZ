@@ -7,6 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import {
   getTgMeMessages,
@@ -78,7 +79,7 @@ function ChatFeed({
       <div className="tg-mini-chat-feed" aria-live="polite">
         {loading && messages.length === 0 ? (
           <p className="tg-mini-chat-note">Загрузка…</p>
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && !error ? (
           <div className="tg-mini-chat-empty">
             <MessagesSquare size={22} className="text-muted-foreground" aria-hidden />
             <p className="text-sm font-medium">{emptyTitle}</p>
@@ -415,11 +416,11 @@ function AdminChat() {
         />
       </div>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void loadThreads()} retrying={loading} />}
 
       {loading && threads.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : threads.length === 0 ? (
+      ) : !error && threads.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <MessagesSquare size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">{query ? 'Ничего не найдено' : 'Нет диалогов'}</p>

@@ -11,6 +11,7 @@ import MiniListToolbar, {
   matchesSearchQuery,
   type ProtocolFilter,
 } from '@/tg-mini/components/MiniListToolbar'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import PortalLinkCard from '@/tg-mini/components/PortalLinkCard'
 import { guessInstallPlatform } from '@/tg-mini/lib/platformMeta'
@@ -484,7 +485,7 @@ function UserConfigs() {
         </p>
       )}
 
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       {allNodes.length > 0 && (
         <>
@@ -507,7 +508,7 @@ function UserConfigs() {
         </>
       )}
 
-      {visibleGroups.length === 0 ? (
+      {!error && visibleGroups.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <FileKey size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет конфигов</p>
@@ -515,7 +516,7 @@ function UserConfigs() {
             {canCreate ? 'Добавьте первый конфиг кнопкой выше' : 'Конфиги появятся после создания в панели'}
           </p>
         </div>
-      ) : filteredNodes.length === 0 ? (
+      ) : !error && filteredNodes.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <Search size={20} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Ничего не найдено</p>

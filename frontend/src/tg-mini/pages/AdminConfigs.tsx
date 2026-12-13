@@ -11,6 +11,7 @@ import MiniListToolbar, {
   type ProtocolFilter,
 } from '@/tg-mini/components/MiniListToolbar'
 import MiniNodeSelector from '@/tg-mini/components/MiniNodeSelector'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getTgConfigs, getTgAdminConfigFiles, sendTgAdminConfig } from '@/tg-mini/api'
@@ -173,7 +174,7 @@ export default function AdminConfigs() {
         Создать конфиг
       </Button>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading || refreshing} />}
 
       <MiniListToolbar
         search={search}
@@ -187,7 +188,7 @@ export default function AdminConfigs() {
 
       {loading && configs.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : filtered.length === 0 ? (
+      ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           {configs.length === 0 ? <FileKey size={22} className="text-muted-foreground" aria-hidden /> : <Search size={20} className="text-muted-foreground" aria-hidden />}
           <p className="text-sm font-medium">

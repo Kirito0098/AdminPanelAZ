@@ -146,6 +146,16 @@ describe('AccessRequests approval', () => {
   })
 })
 
+describe('AccessRequests error state', () => {
+  it('shows a retry and no empty state when the queue fails to load', async () => {
+    api.listRequests.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
+    render(<AccessRequests />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByText('Нет заявок')).toBeNull()
+  })
+})
+
 describe('AccessRequests queue header', () => {
   it('does not pretend a truncated list is whole', async () => {
     api.getRequestsCount.mockResolvedValueOnce(123)

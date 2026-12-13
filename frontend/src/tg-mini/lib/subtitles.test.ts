@@ -36,11 +36,11 @@ describe('Mini App subtitles', () => {
     expect(threadsSubtitle(2)).toBe('2 диалога')
   })
 
-  it('declines the unlock code counter', () => {
-    expect(unlockCodesSubtitle(1)).toBe('1 unlock-код')
-    expect(unlockCodesSubtitle(3)).toBe('3 unlock-кода')
-    expect(unlockCodesSubtitle(5)).toBe('5 unlock-кодов')
-    expect(unlockCodesSubtitle(21)).toBe('21 unlock-код')
+  it('declines the unlock key counter', () => {
+    expect(unlockCodesSubtitle(1)).toBe('1 unlock-ключ')
+    expect(unlockCodesSubtitle(3)).toBe('3 unlock-ключа')
+    expect(unlockCodesSubtitle(5)).toBe('5 unlock-ключей')
+    expect(unlockCodesSubtitle(21)).toBe('21 unlock-ключ')
   })
 
   it('reports a truncated request queue instead of pretending it is complete', () => {

@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import Configs from '@/tg-mini/pages/Configs'
+import { ApiError } from '@/api/client'
 
 const api = vi.hoisted(() => ({
   getTgMeConfigs: vi.fn(async () => ({
@@ -83,6 +84,16 @@ vi.stubGlobal(
 
 afterEach(() => {
   cleanup()
+})
+
+describe('UserConfigs error state', () => {
+  it('shows a retry and no empty state when the load fails', async () => {
+    api.getTgMeConfigs.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
+    render(<Configs />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByText('Нет конфигов')).toBeNull()
+  })
 })
 
 describe('UserConfigs', () => {

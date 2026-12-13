@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ApiError } from '@/api/client'
 import Messages from '@/tg-mini/pages/Messages'
 
 const feed = [
@@ -27,7 +28,9 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock('@/tg-mini/api', () => api)
-vi.mock('@/tg-mini/context/TgAuthContext', () => ({ useTgAuth: () => ({ isAdmin: false }) }))
+vi.mock('@/tg-mini/context/TgAuthContext', () => ({
+  useTgAuth: () => ({ isAdmin: auth.isAdmin }),
+}))
 
 Element.prototype.scrollIntoView = () => {}
 
@@ -37,8 +40,11 @@ async function flush() {
   })
 }
 
+const auth = vi.hoisted(() => ({ isAdmin: false }))
+
 beforeEach(() => {
   vi.useFakeTimers()
+  auth.isAdmin = false
   api.getTgMeMessages.mockResolvedValue(feed)
   api.markTgMeMessagesRead.mockClear()
 })
@@ -46,6 +52,18 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+})
+
+describe('Admin chat error state', () => {
+  it('shows a retry and no empty state when the thread list fails', async () => {
+    vi.useRealTimers()
+    auth.isAdmin = true
+    api.getTgMessageThreads.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
+    render(<Messages />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByText('Нет диалогов')).toBeNull()
+  })
 })
 
 describe('Subscriber chat polling', () => {

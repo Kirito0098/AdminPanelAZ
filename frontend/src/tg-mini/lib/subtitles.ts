@@ -25,5 +25,5 @@ export function requestsSubtitle(total: number, shown: number): string {
 }
 
 export function unlockCodesSubtitle(count: number): string {
-  return `${count} ${pluralRu(count, ['unlock-код', 'unlock-кода', 'unlock-кодов'])}`
+  return `${count} ${pluralRu(count, ['unlock-ключ', 'unlock-ключа', 'unlock-ключей'])}`
 }

@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiError } from '@/api/client'
+import Clients from '@/tg-mini/pages/Clients'
+import type { User } from '@/types'
+
+const user = (overrides: Partial<User> = {}): User => ({
+  id: 7,
+  username: 'ivan',
+  role: 'user',
+  theme: 'light',
+  is_active: true,
+  must_change_password: false,
+  created_at: '2026-12-12T10:00:00',
+  client_base_name: 'ivan',
+  telegram_id: '777',
+  access_until: null,
+  traffic_consumed_bytes: 0,
+  traffic_limit_bytes: null,
+  online: false,
+  suspended_at: null,
+  can_create_configs: true,
+  can_manage_configs: true,
+  panel_login_enabled: false,
+  config_quota: null,
+  visible_vpn_profiles: null,
+  ...overrides,
+})
+
+const api = vi.hoisted(() => ({
+  getUsers: vi.fn<() => Promise<User[]>>(),
+  createProvisionedUser: vi.fn(),
+  deleteProvisionedUser: vi.fn(async () => ({})),
+  extendUserAccess: vi.fn(),
+  getUserHistory: vi.fn(async () => []),
+  getUserStats: vi.fn(
+    async () => ({ totals: { bytes: 0, sessions: 0, received: 0, sent: 0 }, period_days: 30, rows: [] }),
+  ),
+  listPresets: vi.fn(async () => []),
+  resetUserTrafficCounter: vi.fn(),
+  resumeUser: vi.fn(),
+  setUserTrafficLimit: vi.fn(),
+  suspendUser: vi.fn(),
+  updateUser: vi.fn(),
+}))
+
+const ctx = vi.hoisted(() => ({ features: { openvpn: true, wireguard: true } }))
+
+vi.mock('@/api/users', () => api)
+vi.mock('@/tg-mini/api', () => ({
+  getTgNodes: vi.fn(async () => ({ active_node_id: 1, nodes: [] })),
+}))
+vi.mock('@/tg-mini/context/TgAuthContext', () => ({
+  useTgAuth: () => ({ features: ctx.features }),
+}))
+
+vi.stubGlobal(
+  'matchMedia',
+  (query: string): MediaQueryList =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList,
+)
+
+beforeEach(() => {
+  api.getUsers.mockResolvedValue([user()])
+})
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+describe('Clients error state', () => {
+  it('shows a retry and no empty state when the load fails', async () => {
+    api.getUsers.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
+    render(<Clients />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByText('Нет клиентов')).toBeNull()
+  })
+
+  it('loads the list after pressing «Повторить»', async () => {
+    api.getUsers.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText('ivan')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull()
+  })
+})
+
+describe('Clients destructive actions', () => {
+  it('blocks all configs only after an in-app confirmation with the consequence', async () => {
+    api.getUsers.mockResolvedValue([user()])
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
+    expect(api.suspendUser).not.toHaveBeenCalled()
+
+    expect(await screen.findByText('Заблокировать все конфиги?')).toBeTruthy()
+    expect(screen.getByText(/потеряет доступ на всех конфигах/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Заблокировать' }))
+
+    await waitFor(() =>
+      expect(api.suspendUser).toHaveBeenCalledWith(7, { reason: 'Заблокирован администратором' }),
+    )
+  })
+
+  it('cancels the block-all confirmation without calling the API', async () => {
+    api.getUsers.mockResolvedValue([user()])
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отмена' }))
+
+    expect(api.suspendUser).not.toHaveBeenCalled()
+    expect(screen.queryByText('Заблокировать все конфиги?')).toBeNull()
+  })
+
+  it('deletes the client only after an in-app confirmation', async () => {
+    api.getUsers.mockResolvedValue([user()])
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Удалить клиента' }))
+    expect(api.deleteProvisionedUser).not.toHaveBeenCalled()
+
+    expect(await screen.findByText('Удалить клиента?')).toBeTruthy()
+    expect(screen.getByText(/удалены без возможности восстановления/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
+
+    await waitFor(() => expect(api.deleteProvisionedUser).toHaveBeenCalledWith(7))
+  })
+
+  it('keeps the client when the delete confirmation is cancelled', async () => {
+    api.getUsers.mockResolvedValue([user()])
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Удалить клиента' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отмена' }))
+
+    expect(api.deleteProvisionedUser).not.toHaveBeenCalled()
+    expect(within(document.body).queryByText('Удалить клиента?')).toBeNull()
+  })
+})

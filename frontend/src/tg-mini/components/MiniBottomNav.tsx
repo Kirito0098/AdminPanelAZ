@@ -60,7 +60,7 @@ function adminTabs(pendingRequests: number, unreadMessages: number): MiniTabItem
       badgeLabel: 'непрочитанных',
       featureKey: 'user_messaging',
     },
-    { to: '/unlock-codes', label: 'Коды', shortLabel: 'Коды', icon: KeyRound, featureKey: 'unlock_codes' },
+    { to: '/unlock-codes', label: 'Unlock-ключи', shortLabel: 'Ключи', icon: KeyRound, featureKey: 'unlock_codes' },
     { to: '/settings', label: 'Настройки', shortLabel: 'Настр.', icon: Settings },
   ]
 }

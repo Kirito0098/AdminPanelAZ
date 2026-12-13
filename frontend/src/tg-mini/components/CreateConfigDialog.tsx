@@ -340,7 +340,7 @@ export default function CreateConfigDialog({
                       aria-pressed={checked}
                       className={cn(
                         'rounded-lg border px-3 py-2.5 text-left text-sm transition-colors',
-                        checked ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted/50',
+                        checked ? 'border-primary bg-primary/10 text-foreground' : 'hover:bg-muted/50',
                       )}
                     >
                       <span className="block font-medium">{protocolLabel(type)}</span>

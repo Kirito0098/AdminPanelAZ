@@ -13,6 +13,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPlanFields from '@/tg-mini/components/MiniPlanFields'
 import { approveRequest, getRequestReceipt, getRequestsCount, listPresets, listRequests, rejectRequest } from '@/api/users'
 import { getTgNodes } from '@/tg-mini/api'
@@ -151,11 +152,11 @@ export default function AccessRequests() {
         refreshing={loading}
       />
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       {loading && requests.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : requests.length === 0 ? (
+      ) : !error && requests.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <MessageSquare size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет заявок</p>
