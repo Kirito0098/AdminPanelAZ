@@ -286,7 +286,7 @@ export function getRoutingWorkflowState(
     nextAction = {
       label: 'Выбрать провайдеров',
       tab: 'providers',
-      hint: 'Включите нужные списки, затем на вкладке «Провайдеры» выполните doall + client.sh 7.',
+      hint: 'Включите нужные списки, затем на вкладке «Провайдеры» примените маршрутизацию.',
     }
   }
 

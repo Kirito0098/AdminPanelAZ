@@ -76,9 +76,6 @@ export default function ConnectionAddressesCard({
                     ? "Первый адрес списка remote при сохранении записывается в OPENVPN_HOST. Поле setup здесь только для просмотра."
                     : fieldDisplay(openvpnField).description}
                 </p>
-                <p className="font-mono text-[10px] text-muted-foreground/70">
-                  {openvpnField.param_label || openvpnField.env}
-                </p>
               </div>
               <Input
                 id={openvpnField.html_id || openvpnField.key}
@@ -87,7 +84,7 @@ export default function ConnectionAddressesCard({
                 }
                 disabled={disabled || listSynced}
                 readOnly={listSynced}
-                placeholder={openvpnField.env}
+                placeholder="Укажите адрес подключения"
                 onChange={(e) => onDraftChange("openvpn_host", e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
@@ -132,9 +129,6 @@ export default function ConnectionAddressesCard({
                     ? `Первый адрес списка remote при сохранении записывается в WIREGUARD_HOST (прокси для ${protocolLabel("wireguard")}). Поле setup здесь только для просмотра.`
                     : fieldDisplay(wireguardField).description}
                 </p>
-                <p className="font-mono text-[10px] text-muted-foreground/70">
-                  {wireguardField.param_label || wireguardField.env}
-                </p>
               </div>
               <Input
                 id={wireguardField.html_id || wireguardField.key}
@@ -145,7 +139,7 @@ export default function ConnectionAddressesCard({
                 }
                 disabled={disabled || wireguardSynced}
                 readOnly={wireguardSynced}
-                placeholder={wireguardField.env}
+                placeholder="Укажите адрес подключения"
                 onChange={(e) => onDraftChange("wireguard_host", e.target.value)}
               />
               <p className="text-xs text-muted-foreground">

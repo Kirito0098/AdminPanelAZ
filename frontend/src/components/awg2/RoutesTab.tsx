@@ -23,6 +23,8 @@ import { AWG2_INSTALL_CMD } from './utils'
 
 interface RoutesTabProps {
   health: Awg2HealthResponse | null
+  /** HA replica: пересчёт маршрутов только для просмотра. */
+  readonly?: boolean
 }
 
 function RouteBadges({ client }: { client: Awg2RouteClientResult }) {
@@ -35,7 +37,7 @@ function RouteBadges({ client }: { client: Awg2RouteClientResult }) {
   return <Badge variant="secondary">Актуален</Badge>
 }
 
-export default function RoutesTab({ health }: RoutesTabProps) {
+export default function RoutesTab({ health, readonly = false }: RoutesTabProps) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const installed = Boolean(health?.installed)
@@ -140,7 +142,7 @@ export default function RoutesTab({ health }: RoutesTabProps) {
             <Search className="h-4 w-4" />
             Проверить
           </Button>
-          <Button size="sm" onClick={askRefresh} disabled={loading || busy || changed === 0}>
+          <Button size="sm" onClick={askRefresh} disabled={loading || busy || changed === 0 || readonly}>
             <RefreshCw className="h-4 w-4" />
             Обновить маршруты
           </Button>

@@ -14,7 +14,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { createLatestRequest } from '@/lib/latestRequest'
 
-const READONLY_HINT = 'HA replica: файл провайдера можно изменить только на primary.'
+const READONLY_HINT = 'HA-реплика: файл провайдера можно изменить только на главном узле.'
 
 interface ProviderEditorDialogProps {
   filename: string | null
@@ -148,7 +148,7 @@ export default function ProviderEditorDialog({
         open={confirmEmpty}
         onOpenChange={setConfirmEmpty}
         title="Очистить файл провайдера?"
-        description={`Содержимое ${filename ?? ''} будет сохранено пустым. Маршруты провайдера исчезнут после следующего применения (doall.sh), а для custom-ips.txt пустой список выгрузится в CIDR-БД.`}
+        description={`Содержимое ${filename ?? ''} будет сохранено пустым. Маршруты провайдера исчезнут после следующего применения маршрутизации, а для custom-ips.txt пустой список выгрузится в CIDR-БД.`}
         destructive
         confirmLabel="Сохранить пустым"
         onConfirm={async () => {

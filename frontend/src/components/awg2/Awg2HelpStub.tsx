@@ -36,7 +36,7 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
             </p>
             <p>
               <span className="font-medium text-foreground">HA:</span> репликация клиентов {protocolLabel('amneziawg2')} на
-              replica поддерживается. Если на replica не установлен слой AZ-AWG2, sync завершится
+              HA-реплику поддерживается. Если на HA-реплике не установлен слой AZ-AWG2, синхронизация завершится
               ошибкой и вернёт команду установки для этого узла. <code className="text-xs">stats.db</code>{' '}
               в HA-архив не входит (локальная статистика узла).
             </p>
@@ -47,9 +47,8 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
               вкладки клиентов на `/awg2` нет.
             </p>
             <p>
-              <span className="font-medium text-foreground">Обфускация:</span> вкладка меняет preset /
-              template через <code className="text-xs">awg-obfuscation</code>; после apply переимпортируйте
-              клиентские профили.
+              <span className="font-medium text-foreground">Обфускация:</span> вкладка меняет пресет / шаблон через{' '}
+              <code className="text-xs">awg-obfuscation</code>; после применения переимпортируйте клиентские профили.
             </p>
             <p>
               <span className="font-medium text-foreground">Статистика:</span> live-пиры AWG 2.0 — в{' '}
@@ -69,7 +68,7 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
           </div>
           <p className="text-muted-foreground">
             Вкладки: обфускация, бэкап, справка. Если слой не установлен на текущем узле или на
-            HA replica, сначала выполните установку по SSH либо запустите install.sh из панели. install-base и
+            HA-реплике, сначала выполните установку по SSH либо запустите install.sh из панели. Базовая установка и
             возможная перезагрузка остаются только в SSH.
           </p>
           <div>

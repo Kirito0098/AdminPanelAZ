@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import RoutingOverviewTab from './RoutingOverviewTab'
@@ -144,5 +144,21 @@ describe('RoutingOverviewTab бюджет маршрутов', () => {
 
     expect(screen.queryByText(/на узле 222 из 300/)).toBeTruthy()
     expect(screen.queryByText(/111/)).toBeNull()
+  })
+
+  it('ошибка бюджета остаётся на экране с «Повторить» и перезапрашивает', async () => {
+    api.getRouteBudget
+      .mockRejectedValueOnce(new Error('Агент узла не ответил'))
+      .mockResolvedValueOnce(budget(10))
+
+    renderTab()
+
+    expect(await screen.findByText('Бюджет маршрутов OpenVPN недоступен')).toBeTruthy()
+    expect(screen.getByText('Агент узла не ответил')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText(/на узле 10 из 300/)).toBeTruthy()
+    expect(api.getRouteBudget).toHaveBeenCalledTimes(2)
   })
 })

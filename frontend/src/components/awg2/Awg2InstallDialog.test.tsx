@@ -50,6 +50,20 @@ describe('помощники лога установки AWG 2.0', () => {
   })
 })
 
+describe('Awg2InstallDialog доступность', () => {
+  it('disabled не открывает диалог и не запускает поток', () => {
+    render(<Awg2InstallDialog mode="install" triggerLabel="Установить AWG 2.0" disabled />)
+
+    const trigger = screen.getByRole('button', { name: 'Установить AWG 2.0' }) as HTMLButtonElement
+    expect(trigger.disabled).toBe(true)
+
+    fireEvent.click(trigger)
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.openAwg2InstallStream).not.toHaveBeenCalled()
+  })
+})
+
 describe('Awg2InstallDialog зависший поток', () => {
   it('даёт прервать просмотр, когда события замолчали', async () => {
     const close = vi.fn()

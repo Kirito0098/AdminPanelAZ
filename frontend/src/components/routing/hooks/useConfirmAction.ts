@@ -58,7 +58,7 @@ export function useConfirmAction({
     try {
       switch (action) {
       case 'apply-doall':
-        await withBackgroundTask(applyRouting, 'doall + client.sh 7 выполнены')
+        await withBackgroundTask(applyRouting, 'Маршрутизация применена')
         break
       case 'sync-providers':
         await withBackgroundTask(syncRoutingProviders, 'Синхронизация выполнена')

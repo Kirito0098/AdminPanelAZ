@@ -14,10 +14,22 @@ const api = vi.hoisted(() => ({
 }))
 
 const auth = vi.hoisted(() => ({ role: 'admin' }))
+const ha = vi.hoisted(() => ({
+  activeNodeHa: null as null | {
+    role: string
+    primary_node_name?: string
+    group_name?: string
+    shared_domain?: string
+  },
+}))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/NodeContext', () => ({
-  useNode: () => ({ activeNode: { id: 1, name: 'node-1', is_local: true }, loading: false }),
+  useNode: () => ({
+    activeNode: { id: 1, name: 'node-1', is_local: true },
+    activeNodeHa: ha.activeNodeHa,
+    loading: false,
+  }),
 }))
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 1, role: auth.role } }),
@@ -45,6 +57,7 @@ vi.stubGlobal(
 beforeEach(() => {
   vi.clearAllMocks()
   auth.role = 'admin'
+  ha.activeNodeHa = null
 })
 
 afterEach(cleanup)
@@ -98,5 +111,21 @@ describe('WarperPage: роль', () => {
     renderPage()
 
     expect(api.getWarperHealth).not.toHaveBeenCalled()
+  })
+})
+
+describe('WarperPage: HA-реплика', () => {
+  it('показывает баннер «только просмотр»', async () => {
+    ha.activeNodeHa = {
+      role: 'replica',
+      primary_node_name: 'node-primary',
+      group_name: 'grp',
+      shared_domain: 'domain',
+    }
+    api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })
+
+    renderPage()
+
+    expect(await screen.findByText(/только просмотр/i)).toBeTruthy()
   })
 })

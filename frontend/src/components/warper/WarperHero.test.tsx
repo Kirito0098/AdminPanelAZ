@@ -37,4 +37,21 @@ describe('WarperHero: тумблер AZ-WARP', () => {
     await waitFor(() => expect(api.postWarperToggle).toHaveBeenCalledTimes(1))
     expect(api.postWarperToggle).toHaveBeenCalledWith(false)
   })
+
+  it('на HA-реплике переключатель заблокирован', () => {
+    render(
+      <MemoryRouter>
+        <WarperHero
+          health={health}
+          loading={false}
+          nodeLabel="node"
+          readonly
+          onRefresh={vi.fn()}
+          onToggled={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+
+    expect((screen.getByRole('button', { name: /Выключить/i }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })

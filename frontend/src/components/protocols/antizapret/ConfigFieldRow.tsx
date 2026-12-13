@@ -85,9 +85,6 @@ export default function ConfigFieldRow({
             {display.description}
           </p>
         )}
-        <p className="font-mono text-[10px] text-muted-foreground/70">
-          {field.param_label || field.env}
-        </p>
       </div>
 
       {isSwitchRow && (
@@ -104,7 +101,7 @@ export default function ConfigFieldRow({
       {isSelectRow && (
         <Select value={value} onValueChange={onChange} disabled={disabled}>
           <SelectTrigger id={id} className="w-full">
-            <SelectValue placeholder={field.env} />
+            <SelectValue placeholder="Выберите значение" />
           </SelectTrigger>
           <SelectContent>
             {!knownOption && value && (
@@ -134,8 +131,8 @@ export default function ConfigFieldRow({
             isNumber
               ? field.placeholder
                 ? `По умолчанию ${field.placeholder}`
-                : field.env
-              : field.placeholder || field.env
+                : 'Укажите число'
+              : field.placeholder || 'Укажите значение'
           }
           onChange={(e) => onChange(e.target.value)}
         />

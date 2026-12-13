@@ -1,8 +1,9 @@
 import { AlertTriangle, CloudDownload, Database, FileOutput, Rocket, Shield } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { pluralRu } from '@/lib/plural'
 import type { AntifilterStatus, CidrDbStatus, CidrDegradationAlert } from '@/types'
 import { STAGE_BUILD, STAGE_DEPLOY, STAGE_LOAD } from './routingLabels'
-import { formatDt, statusBadgeVariant, statusLabel } from './utils'
+import { formatDt, pluralFiles, statusBadgeVariant, statusLabel } from './utils'
 
 function alertKey(alert: CidrDegradationAlert, index: number): string {
   return `${alert.scope}-${alert.provider_key ?? 'global'}-${alert.level}-${index}`
@@ -47,7 +48,7 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
           </div>
           <div className="min-w-0">
             <div className="text-xs text-muted-foreground">CIDR в БД</div>
-            <div className="mono text-lg font-bold">{cidrDb?.total_cidrs ?? 0}</div>
+            <div className="mono text-lg font-bold tabular-nums">{(cidrDb?.total_cidrs ?? 0).toLocaleString('ru-RU')}</div>
             <Badge variant={statusBadgeVariant(cidrDb?.last_refresh_status)} className="mt-1">
               {statusLabel(cidrDb?.last_refresh_status)}
             </Badge>
@@ -63,7 +64,7 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
               <span className="sm:hidden">{STAGE_LOAD}</span>
               <span className="hidden sm:inline">Последняя {STAGE_LOAD.toLowerCase()}</span>
             </div>
-            <div className="text-sm font-medium">{formatDt(cidrDb?.last_refresh_finished)}</div>
+            <div className="text-sm font-medium tabular-nums">{formatDt(cidrDb?.last_refresh_finished)}</div>
             <div className="text-xs text-muted-foreground truncate">
               {cidrDb?.last_refresh_triggered_by ?? '—'}
             </div>
@@ -81,10 +82,9 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
             </div>
             {lastCompile ? (
               <>
-                <div className="text-sm font-medium">{formatDt(lastCompile.finished_at)}</div>
-                <div className="text-xs text-muted-foreground">
-                  {lastCompile.files_updated ?? 0} файл(ов)
-                  {lastCompile.artifact_stamp && ` · ${lastCompile.artifact_stamp.slice(0, 8)}`}
+                <div className="text-sm font-medium tabular-nums">{formatDt(lastCompile.finished_at)}</div>
+                <div className="text-xs text-muted-foreground tabular-nums">
+                  {pluralFiles(lastCompile.files_updated ?? 0)}
                 </div>
                 <Badge variant={statusBadgeVariant(lastCompile.status)} className="mt-1">
                   {statusLabel(lastCompile.status)}
@@ -107,12 +107,15 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
             </div>
             {lastDeploy ? (
               <>
-                <div className="text-sm font-medium">{formatDt(lastDeploy.finished_at)}</div>
-                <div className="text-xs text-muted-foreground">
-                  {(lastDeploy.nodes_deployed ?? 0) > 0 && `${lastDeploy.nodes_deployed} узел(ов), `}
-                  {lastDeploy.pushed_count ?? 0} файл(ов)
-                  {(lastDeploy.nodes_skipped ?? 0) > 0 && `, пропущено: ${lastDeploy.nodes_skipped}`}
-                  {(lastDeploy.failed_count ?? 0) > 0 && `, ошибок: ${lastDeploy.failed_count}`}
+                <div className="text-sm font-medium tabular-nums">{formatDt(lastDeploy.finished_at)}</div>
+                <div className="text-xs text-muted-foreground tabular-nums">
+                  {(lastDeploy.nodes_deployed ?? 0) > 0 &&
+                    `${pluralRu(lastDeploy.nodes_deployed ?? 0, ['узел', 'узла', 'узлов'])}, `}
+                  {pluralFiles(lastDeploy.pushed_count ?? 0)}
+                  {(lastDeploy.nodes_skipped ?? 0) > 0 &&
+                    `, пропущено: ${(lastDeploy.nodes_skipped ?? 0).toLocaleString('ru-RU')}`}
+                  {(lastDeploy.failed_count ?? 0) > 0 &&
+                    `, ошибок: ${(lastDeploy.failed_count ?? 0).toLocaleString('ru-RU')}`}
                 </div>
                 {nodeSummary && (
                   <div className="text-xs text-muted-foreground truncate" title={nodeSummary}>
@@ -138,13 +141,13 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
               <span className="sm:hidden">Antifilter</span>
               <span className="hidden sm:inline">Antifilter.download</span>
             </div>
-            <div className="mono text-lg font-bold">{antifilter?.cidr_count ?? 0}</div>
-            <div className="text-xs text-muted-foreground">{formatDt(antifilter?.last_refreshed_at)}</div>
+            <div className="mono text-lg font-bold tabular-nums">{(antifilter?.cidr_count ?? 0).toLocaleString('ru-RU')}</div>
+            <div className="text-xs text-muted-foreground tabular-nums">{formatDt(antifilter?.last_refreshed_at)}</div>
           </div>
         </div>
 
         <div className="flex items-start gap-3">
-          <div className={`rounded-md p-2 ${hasAlerts ? 'bg-amber-500/10 text-amber-600' : 'bg-muted text-muted-foreground'}`}>
+          <div className={`rounded-md p-2 ${hasAlerts ? 'bg-amber-500/10 text-amber-700' : 'bg-muted text-muted-foreground'}`}>
             <AlertTriangle size={16} />
           </div>
           <div className="min-w-0">
@@ -157,7 +160,7 @@ export default function PipelineStatusBar({ cidrDb, antifilter }: PipelineStatus
                 {cidrDb!.alerts!.length} активных
               </div>
             ) : (
-              <div className="text-sm font-medium text-emerald-600 dark:text-emerald-400">Нет ошибок</div>
+              <div className="text-sm font-medium text-emerald-700 dark:text-emerald-400">Нет ошибок</div>
             )}
           </div>
         </div>

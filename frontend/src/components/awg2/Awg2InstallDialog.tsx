@@ -42,6 +42,8 @@ interface Awg2InstallDialogProps {
   mode: 'install' | 'update'
   triggerLabel: string
   triggerVariant?: ButtonProps['variant']
+  /** HA replica: установка/обновление слоя недоступны. */
+  disabled?: boolean
   onCompleted?: () => void
 }
 
@@ -49,6 +51,7 @@ export default function Awg2InstallDialog({
   mode,
   triggerLabel,
   triggerVariant = 'default',
+  disabled = false,
   onCompleted,
 }: Awg2InstallDialogProps) {
   const { success, error: notifyError } = useNotifications()
@@ -156,7 +159,7 @@ export default function Awg2InstallDialog({
 
   return (
     <>
-      <Button variant={triggerVariant} size="sm" onClick={() => setOpen(true)}>
+      <Button variant={triggerVariant} size="sm" onClick={() => setOpen(true)} disabled={disabled}>
         {running ? <Loader2 className="animate-spin" /> : <TerminalSquare className="h-4 w-4" />}
         {triggerLabel}
       </Button>
@@ -174,14 +177,14 @@ export default function Awg2InstallDialog({
 
           <div className="space-y-4">
             <SettingsAlert variant="warning" title="Только через SSH">
-              Перезагрузка узла и базовая установка AntiZapret (`install-base`) остаются только в SSH.
-              Панель не показывает и не запускает `--install-base`.
+              Перезагрузка узла и базовая установка AntiZapret остаются только в SSH.
+              Панель не запускает базовую установку.
             </SettingsAlert>
 
             {mode === 'install' && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="awg2-install-preset">Preset</Label>
+                  <Label htmlFor="awg2-install-preset">Пресет</Label>
                   <Select value={preset} onValueChange={setPreset} disabled={running}>
                     <SelectTrigger id="awg2-install-preset">
                       <SelectValue />
@@ -196,7 +199,7 @@ export default function Awg2InstallDialog({
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="awg2-install-template">Template</Label>
+                  <Label htmlFor="awg2-install-template">Шаблон</Label>
                   <Select value={template} onValueChange={setTemplate} disabled={running}>
                     <SelectTrigger id="awg2-install-template">
                       <SelectValue />

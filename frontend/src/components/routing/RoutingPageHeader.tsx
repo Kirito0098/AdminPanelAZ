@@ -1,7 +1,7 @@
 import { GitBranch, Play, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
-import { NodeBadge } from '@/components/NodeSelector'
+import { NodeBadge, NodeStatusBadge } from '@/components/NodeSelector'
 import { Button } from '@/components/ui/button'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
@@ -64,7 +64,12 @@ export default function RoutingPageHeader({
       card
       icon={GitBranch}
       title="Маршрутизация / CIDR"
-      titleAddon={<NodeBadge name={nodeName} status={nodeStatus} />}
+      titleAddon={
+        <>
+          <NodeBadge name={nodeName} />
+          {nodeStatus && <NodeStatusBadge status={nodeStatus} />}
+        </>
+      }
       description="CIDR-списки провайдеров, обновление списков и маршруты AntiZapret"
       docsHref={DOCS.routing}
       actions={
@@ -94,7 +99,7 @@ export default function RoutingPageHeader({
             onClick={onApplyDoall}
           >
             <Play size={14} className="mr-1.5" />
-            Применить doall + client.sh 7
+            Применить маршрутизацию
           </Button>
         </>
       }

@@ -42,7 +42,7 @@ type ConfigWorkflowStepsProps = {
   pendingApply: boolean;
 };
 
-/** Шаги «Изменить → Сохранить → doall.sh»: подсвечивают текущий этап. */
+/** Шаги «Изменить → Сохранить → Применить на узле»: подсвечивают текущий этап. */
 export default function ConfigWorkflowSteps({
   dirty,
   pendingApply,
@@ -54,7 +54,7 @@ export default function ConfigWorkflowSteps({
       <ArrowRight className="hidden h-3.5 w-3.5 text-muted-foreground/50 sm:block" />
       <WorkflowStep step={2} label="Сохранить" active={dirty} done={pendingApply} />
       <ArrowRight className="hidden h-3.5 w-3.5 text-muted-foreground/50 sm:block" />
-      <WorkflowStep step={3} label="doall.sh" active={pendingApply} done={false} />
+      <WorkflowStep step={3} label="Применить на узле" active={pendingApply} done={false} />
     </div>
   );
 }

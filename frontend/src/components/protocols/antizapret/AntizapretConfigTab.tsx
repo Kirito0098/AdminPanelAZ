@@ -198,7 +198,7 @@ export default function AntizapretConfigTab() {
               >
                 Настройки → Адрес сайта и HTTPS
               </Link>
-              , иначе после «Применить» (doall.sh) панель станет недоступна.
+              , иначе после «Применить на узле» панель станет недоступна.
             </>
           ),
           confirmLabel: "Всё равно включить",
@@ -267,7 +267,7 @@ export default function AntizapretConfigTab() {
       if (refreshed.node_id != null && targetNodeId != null && refreshed.node_id !== targetNodeId) {
         resetNodeState();
         setLoadError("Активный узел сменился во время сохранения — обновите настройки");
-        notifyWarning("Правки записаны в узел, который стал активным. Проверьте настройки перед «Применить doall.sh».");
+        notifyWarning("Правки записаны в узел, который стал активным. Проверьте настройки перед «Применить на узле».");
         return;
       }
       setSaved(refreshed.settings);
@@ -302,7 +302,7 @@ export default function AntizapretConfigTab() {
         onComplete: () => {
           finishApply();
           setNeedsApply(false);
-          success(resp.message || "Маршрутизация применена (doall.sh)");
+          success(resp.message || "Маршрутизация применена");
           setApplyOpen(false);
         },
         onError: (task, message) => {
@@ -345,7 +345,7 @@ export default function AntizapretConfigTab() {
     <div className="space-y-6">
       <HaReplicaBanner />
       <InlineProgressBar active={saving} label="Сохранение настроек..." />
-      <InlineProgressBar active={applying} label="Применение doall.sh..." />
+      <InlineProgressBar active={applying} label="Применение на узле…" />
 
       {loadError ? (
         <div className="space-y-4">
@@ -361,7 +361,7 @@ export default function AntizapretConfigTab() {
         <EmptyState
           icon={Settings2}
           title="Нет параметров конфигурации"
-          description="API не вернул схему настроек AntiZapret."
+          description="Не удалось получить список параметров. Обновите страницу или проверьте активный узел."
         />
       ) : (
         <>
@@ -395,7 +395,7 @@ export default function AntizapretConfigTab() {
                         variant="outline"
                         className="border-amber-500/50 text-amber-700 dark:text-amber-300"
                       >
-                        ждёт doall.sh
+                        ждёт применения
                       </Badge>
                     )}
                   </>
@@ -459,7 +459,7 @@ export default function AntizapretConfigTab() {
                     перед применением.
                   </>
                 ) : (
-                  <>Настройки сохранены — осталось выполнить doall.sh на узле.</>
+                  <>Настройки сохранены — осталось применить их на узле.</>
                 )}
               </p>
               <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap">
@@ -483,7 +483,7 @@ export default function AntizapretConfigTab() {
                     disabled={controlsDisabled}
                   >
                     <Play className="mr-1.5 h-4 w-4" />
-                    Применить doall.sh
+                    Применить на узле
                   </Button>
                 )}
               </div>
@@ -503,7 +503,7 @@ export default function AntizapretConfigTab() {
               >
                 Настройки → Адрес сайта и HTTPS
               </Link>{" "}
-              перед применением doall.sh, иначе панель станет недоступна.
+              перед применением на узле, иначе панель станет недоступна.
             </SettingsAlert>
           )}
 
@@ -541,15 +541,15 @@ export default function AntizapretConfigTab() {
         open={applyOpen}
         onOpenChange={setApplyOpen}
         title="Применить конфигурацию AntiZapret?"
-        description="Будет выполнен doall.sh на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."
-        confirmLabel="Выполнить doall.sh"
+        description="Панель применит конфигурацию на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."
+        confirmLabel="Применить на узле"
         destructive
         loading={applying}
         onConfirm={() => void apply()}
         alert={{
           variant: "warning",
           title: "Длительная операция",
-          children: "Не закрывайте вкладку до завершения doall.sh.",
+          children: "Не закрывайте вкладку до завершения операции.",
         }}
       />
     </div>

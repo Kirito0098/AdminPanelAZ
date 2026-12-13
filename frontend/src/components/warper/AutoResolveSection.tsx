@@ -25,14 +25,16 @@ import { isWarperDisabled } from './utils'
 
 interface AutoResolveSectionProps {
   health: WarperHealthResponse | null
+  /** HA replica: авто-резолв только для просмотра. */
+  readonly?: boolean
   onRangesChanged: () => void
 }
 
-export default function AutoResolveSection({ health, onRangesChanged }: AutoResolveSectionProps) {
+export default function AutoResolveSection({ health, readonly = false, onRangesChanged }: AutoResolveSectionProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
 
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
@@ -159,6 +161,7 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
               <Switch
                 checked={Boolean(enabled)}
                 disabled={controlsDisabled}
+                aria-label={`Авто-резолв: ${enabled ? 'включён' : 'выключен'}`}
                 onCheckedChange={(checked) =>
                   void run(() => setWarperAutoResolve(checked), checked ? 'Авто-резолв включён' : 'Авто-резолв выключен')
                 }

@@ -163,7 +163,7 @@ export default function CidrPipelineTab({
     <div className="space-y-6">
       {readonly && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-950 dark:text-amber-100">
-          HA replica: изменения только на primary. Этапы доступны только для просмотра.
+          HA-реплика: изменения только на главном узле. Этапы доступны только для просмотра.
         </div>
       )}
 
@@ -259,7 +259,7 @@ export default function CidrPipelineTab({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-medium">CIDR провайдеров</div>
-                <div className="text-xs text-muted-foreground">RIPE, BGP и др. → таблицы cidr_* в SQLite</div>
+                <div className="text-xs text-muted-foreground">Блоки адресов провайдеров (RIPE, BGP и др.) загружаются в локальную базу CIDR</div>
               </div>
               <div className="flex flex-wrap gap-2">
                 {failedProviderCount > 0 && (
@@ -313,7 +313,7 @@ export default function CidrPipelineTab({
               </div>
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">CIDR в БД</div>
-                <div className="mono text-xl font-bold">{cidrDb?.total_cidrs ?? 0}</div>
+                <div className="mono text-xl font-bold tabular-nums">{(cidrDb?.total_cidrs ?? 0).toLocaleString('ru-RU')}</div>
               </div>
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">Инициатор</div>
@@ -344,7 +344,7 @@ export default function CidrPipelineTab({
             <div className="grid gap-4 sm:grid-cols-2 text-sm">
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">Подсетей в БД</div>
-                <div className="mono text-xl font-bold">{antifilter?.cidr_count ?? 0}</div>
+                <div className="mono text-xl font-bold tabular-nums">{(antifilter?.cidr_count ?? 0).toLocaleString('ru-RU')}</div>
               </div>
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">Последнее обновление</div>
@@ -500,16 +500,16 @@ export default function CidrPipelineTab({
             </div>
             <div className="rounded-md border p-3">
               <div className="text-xs text-muted-foreground">Узлов успешно</div>
-              <div className="mono text-xl font-bold">{cidrDb.last_deploy.nodes_deployed ?? 0}</div>
+              <div className="mono text-xl font-bold tabular-nums">{(cidrDb.last_deploy.nodes_deployed ?? 0).toLocaleString('ru-RU')}</div>
             </div>
             <div className="rounded-md border p-3">
               <div className="text-xs text-muted-foreground">Отправлено файлов</div>
-              <div className="mono text-xl font-bold">{cidrDb.last_deploy.pushed_count ?? 0}</div>
+              <div className="mono text-xl font-bold tabular-nums">{(cidrDb.last_deploy.pushed_count ?? 0).toLocaleString('ru-RU')}</div>
             </div>
             <div className="rounded-md border p-3">
               <div className="text-xs text-muted-foreground">Пропущено / ошибки</div>
-              <div className="mono text-xl font-bold">
-                {(cidrDb.last_deploy.nodes_skipped ?? 0) + (cidrDb.last_deploy.nodes_failed ?? 0)}
+              <div className="mono text-xl font-bold tabular-nums">
+                {((cidrDb.last_deploy.nodes_skipped ?? 0) + (cidrDb.last_deploy.nodes_failed ?? 0)).toLocaleString('ru-RU')}
               </div>
             </div>
           </div>
@@ -536,8 +536,8 @@ export default function CidrPipelineTab({
           <Info size={14} className="mt-0.5 shrink-0" />
           <span>
             {STAGE_DEPLOY} только отправляет файлы на узел. После включения провайдеров на вкладке «Провайдеры»
-            выполните <strong className="text-foreground">doall + client.sh 7</strong>, чтобы применить
-            правила маршрутизации и обновить профили WireGuard/AmneziaWG.
+            примените <strong className="text-foreground">маршрутизацию</strong>, чтобы правила вступили в силу и
+            профили WireGuard/AmneziaWG обновились.
           </span>
         </div>
       </StatusPanel>
@@ -564,7 +564,7 @@ export default function CidrPipelineTab({
                     <TableCell>
                       <Badge variant={statusBadgeVariant(h.status)}>{statusLabel(h.status)}</Badge>
                     </TableCell>
-                    <TableCell className="text-right font-mono text-xs">{h.total_cidrs ?? '—'}</TableCell>
+                    <TableCell className="text-right font-mono text-xs tabular-nums">{(h.total_cidrs ?? 0).toLocaleString('ru-RU')}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{h.triggered_by ?? '—'}</TableCell>
                   </TableRow>
                 ))}

@@ -15,6 +15,8 @@ interface WarperHeroProps {
   health: WarperHealthResponse | null
   loading: boolean
   nodeLabel: string
+  /** HA replica: переключение AZ-WARP недоступно, кнопка только просмотра. */
+  readonly?: boolean
   onRefresh: () => void
   onToggled: () => void
 }
@@ -38,7 +40,7 @@ function statusMeta(health: WarperHealthResponse | null) {
   return { label: 'Выключен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
 }
 
-export default function WarperHero({ health, loading, nodeLabel, onRefresh, onToggled }: WarperHeroProps) {
+export default function WarperHero({ health, loading, nodeLabel, readonly = false, onRefresh, onToggled }: WarperHeroProps) {
   const { success, error: notifyError } = useNotifications()
   const status = statusMeta(health)
   const [toggling, setToggling] = useState(false)
@@ -90,12 +92,12 @@ export default function WarperHero({ health, loading, nodeLabel, onRefresh, onTo
         <>
           <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
             <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} />
-            Обновить
+            Обновить данные
           </Button>
           <Button
             size="sm"
             variant={health?.active ? 'secondary' : 'default'}
-            disabled={loading || toggling || !canToggle}
+            disabled={loading || toggling || !canToggle || readonly}
             onClick={() => void handleToggle()}
           >
             <Power className="mr-1.5 h-4 w-4" />

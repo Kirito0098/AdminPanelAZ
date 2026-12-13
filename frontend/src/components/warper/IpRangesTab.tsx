@@ -42,12 +42,14 @@ function isKnownRouteMode(value: string | undefined): value is RouteMode {
 
 interface IpRangesTabProps {
   health: WarperHealthResponse | null
+  /** HA replica: подсети только для просмотра. */
+  readonly?: boolean
 }
 
-export default function IpRangesTab({ health }: IpRangesTabProps) {
+export default function IpRangesTab({ health, readonly = false }: IpRangesTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
 
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
@@ -237,7 +239,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
         </div>
       </StatusPanel>
 
-      <AutoResolveSection health={health} onRangesChanged={() => void load()} />
+      <AutoResolveSection health={health} readonly={readonly} onRangesChanged={() => void load()} />
     </div>
   )
 }

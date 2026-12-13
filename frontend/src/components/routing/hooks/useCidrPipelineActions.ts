@@ -73,7 +73,7 @@ export function useCidrPipelineActions({
   // Single HA gate for every routing mutation (pipeline, inline, background, clear, custom provider).
   const guardMutation = useCallback((): boolean => {
     if (!readonly) return false
-    notifyError('HA replica: изменения маршрутизации только на primary')
+    notifyError('HA-реплика: изменения маршрутизации только на главном узле')
     return true
   }, [readonly, notifyError])
 

@@ -1,6 +1,6 @@
 import { Download, Eye, Route, Shield } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, Navigate } from 'react-router-dom'
+import { Navigate } from 'react-router-dom'
 import { getAwg2Health, getAwg2Status } from '@/api/client'
 import Awg2Hero from '@/components/awg2/Awg2Hero'
 import Awg2OverviewCards from '@/components/awg2/Awg2OverviewCards'
@@ -9,12 +9,13 @@ import Awg2HelpStub from '@/components/awg2/Awg2HelpStub'
 import Awg2InstallPrompt from '@/components/awg2/Awg2InstallPrompt'
 import ObfuscationTab from '@/components/awg2/ObfuscationTab'
 import RoutesTab from '@/components/awg2/RoutesTab'
+import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import { formatAwg2NodeLabel, type Awg2Tab } from '@/components/awg2/utils'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { protocolLabel } from '@/lib/vpnTypes'
 import type { Awg2HealthResponse, Awg2StatusResponse } from '@/types'
@@ -23,6 +24,7 @@ export default function Awg2Page() {
   const { activeNode, loading: nodeLoading } = useNode()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
+  const haReplicaReadonly = useHaReplicaReadonly()
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
   const requests = useLatestRequest(activeNodeId)
@@ -82,10 +84,12 @@ export default function Awg2Page() {
 
   return (
     <div className="space-y-6">
+      <HaReplicaBanner />
       <Awg2Hero
         health={health}
         loading={loading}
         nodeLabel={nodeLabel}
+        readonly={haReplicaReadonly}
         onRefresh={() => void load()}
         onUpdated={() => void load()}
       />
@@ -100,12 +104,8 @@ export default function Awg2Page() {
         <SettingsAlert variant="info" title="Данные активного узла">
           Слой {protocolLabel('amneziawg2')} управляется на{' '}
           <strong>{activeNode?.name ?? nodeLabel}</strong>
-          {activeNode?.is_local ? ' (локальный controller)' : ' (удалённый node agent)'}.
-          Клиенты — на странице{' '}
-          <Link to="/" className="font-medium text-foreground underline-offset-2 hover:underline">
-            Клиенты
-          </Link>{' '}
-          (вкладка {protocolLabel('amneziawg2')}). install-base и перезагрузка — только по SSH.
+          {activeNode?.is_local ? ' (локальный контроллер)' : ' (удалённый агент узла)'}.
+          Базовая установка и перезагрузка узла — только по SSH.
         </SettingsAlert>
       )}
 
@@ -113,32 +113,27 @@ export default function Awg2Page() {
 
       {ready ? (
         <Tabs value={tab} onValueChange={(v) => setTab(v as Awg2Tab)} className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
-              <TabsTrigger value="obfuscation" className="gap-1.5">
-                <Eye className="h-4 w-4" />
-                Обфускация
-              </TabsTrigger>
-              <TabsTrigger value="backup" className="gap-1.5">
-                <Download className="h-4 w-4" />
-                Бэкап
-              </TabsTrigger>
-              <TabsTrigger value="routes" className="gap-1.5">
-                <Route className="h-4 w-4" />
-                Маршруты
-              </TabsTrigger>
-              <TabsTrigger value="help" className="gap-1.5">
-                <Shield className="h-4 w-4" />
-                Справка
-              </TabsTrigger>
-            </TabsList>
-            <Button asChild variant="outline" size="sm">
-              <Link to="/">Клиенты · {protocolLabel('amneziawg2')}</Link>
-            </Button>
-          </div>
+          <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
+            <TabsTrigger value="obfuscation" className="gap-1.5">
+              <Eye className="h-4 w-4" />
+              Обфускация
+            </TabsTrigger>
+            <TabsTrigger value="backup" className="gap-1.5">
+              <Download className="h-4 w-4" />
+              Бэкап
+            </TabsTrigger>
+            <TabsTrigger value="routes" className="gap-1.5">
+              <Route className="h-4 w-4" />
+              Маршруты
+            </TabsTrigger>
+            <TabsTrigger value="help" className="gap-1.5">
+              <Shield className="h-4 w-4" />
+              Справка
+            </TabsTrigger>
+          </TabsList>
 
           <TabsContent value="obfuscation" className="mt-0 focus-visible:outline-none">
-            <ObfuscationTab health={health} />
+            <ObfuscationTab health={health} readonly={haReplicaReadonly} />
           </TabsContent>
 
           <TabsContent value="backup" className="mt-0 focus-visible:outline-none">
@@ -146,7 +141,7 @@ export default function Awg2Page() {
           </TabsContent>
 
           <TabsContent value="routes" className="mt-0 focus-visible:outline-none">
-            <RoutesTab key={activeNodeId ?? 'none'} health={health} />
+            <RoutesTab key={activeNodeId ?? 'none'} health={health} readonly={haReplicaReadonly} />
           </TabsContent>
 
           <TabsContent value="help" className="mt-0 focus-visible:outline-none">
@@ -154,7 +149,7 @@ export default function Awg2Page() {
           </TabsContent>
         </Tabs>
       ) : !loading ? (
-        <Awg2InstallPrompt health={health} activeNode={activeNode} onInstalled={() => void load()} />
+        <Awg2InstallPrompt health={health} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={() => void load()} />
       ) : null}
     </div>
   )

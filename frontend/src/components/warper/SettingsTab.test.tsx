@@ -93,4 +93,11 @@ describe('SettingsTab черновики при смене узла', () => {
     const fresh = (await screen.findByLabelText('Пароль')) as HTMLInputElement
     expect(fresh.value).toBe('')
   })
+
+  it('у тумблеров FullVPN и автопатча есть доступные имена', async () => {
+    render(<SettingsTab health={HEALTH} />)
+
+    expect(await screen.findByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Автопатч DNS: выключен' })).toBeTruthy()
+  })
 })

@@ -378,13 +378,13 @@ export default function ProvidersTab({
                   {enabledCount > 0 ? (
                     <>
                       <strong>{enabledCount}</strong> {enabledCount === 1 ? 'провайдер включён' : 'провайдеров включено'}.
-                      Примените doall, чтобы активировать маршруты с новыми CIDR на узле{' '}
+                      Примените маршрутизацию, чтобы активировать маршруты с новыми CIDR на узле{' '}
                       <strong>{nodeLabel}</strong>.
                     </>
                   ) : (
                     <>
                       Файлы списков уже на узле <strong>{nodeLabel}</strong>. Включите нужных провайдеров
-                      ниже — затем примените doall + client.sh 7.
+                      ниже — затем примените маршрутизацию.
                     </>
                   )}
                 </div>
@@ -396,7 +396,7 @@ export default function ProvidersTab({
                     className="shrink-0"
                   >
                     <Play size={14} className="mr-1.5" />
-                    Применить doall + client.sh 7
+                    Применить маршрутизацию
                   </Button>
                 )}
               </div>
