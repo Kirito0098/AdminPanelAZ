@@ -95,6 +95,41 @@ def decrypt_backup_bytes(data: bytes, password: str) -> bytes:
         raise ValueError("Неверный пароль бэкапа") from exc
 
 
+PASSWORD_REQUIRED_MESSAGE = "Для этого архива нужен пароль бэкапа"
+
+
+def archive_is_encrypted(path: Path) -> bool:
+    """Encryption is detected by the archive header, not by the file name."""
+    try:
+        with path.open("rb") as fh:
+            return is_encrypted_backup_bytes(fh.read(len(ENCRYPTED_MAGIC)))
+    except OSError:
+        return False
+
+
+@contextmanager
+def decrypted_backup_archive(path: Path, password: str | None):
+    """Yield a readable .tar.gz path: the archive itself, or a temp decrypted copy.
+
+    The temp copy lives only for the duration of a restore/upload check — the stored
+    archive keeps the password. Raises ValueError with a Russian message otherwise.
+    """
+    if not archive_is_encrypted(path):
+        yield path
+        return
+    secret = (password or "").strip()
+    if not secret:
+        raise ValueError(PASSWORD_REQUIRED_MESSAGE)
+    plain = decrypt_backup_bytes(path.read_bytes(), secret)
+    tmp = tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False)
+    try:
+        tmp.write(plain)
+        tmp.close()
+        yield Path(tmp.name)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
 def encrypted_telegram_filename(original_name: str) -> str:
     name = (original_name or "backup.tar.gz").strip() or "backup.tar.gz"
     if name.endswith(ENCRYPTED_SUFFIX):

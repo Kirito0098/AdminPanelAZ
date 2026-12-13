@@ -4,6 +4,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -36,8 +37,7 @@ from app.services.backup_scheduler import collect_awg2_backup_archive
 from app.services.backup_telegram_privacy import (
     GROUP_PAUSE_MESSAGE,
     backup_password_is_set,
-    decrypt_backup_bytes,
-    is_encrypted_backup_bytes,
+    decrypted_backup_archive,
     set_backup_password,
     telegram_backup_payload,
 )
@@ -52,6 +52,9 @@ router = APIRouter(prefix="/backups", tags=["backups"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
 MAX_BACKUP_UPLOAD_BYTES = 200 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+# Content-Length counts the multipart boundary and form fields on top of the file itself.
+UPLOAD_HEADER_OVERHEAD_BYTES = 1024 * 1024
 RESTORE_RESTART_MESSAGE = "Восстановление выполнено. Панель будет перезапущена через несколько секунд."
 RESTORE_PAUSE_TIMEOUT_SECONDS = 30
 RESTORE_BUSY_MESSAGE = (
@@ -132,9 +135,57 @@ def _get_backup_manager() -> BackupManager:
     )
 
 
+def _too_large_detail() -> str:
+    return f"Размер архива превышает {MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024)} МБ"
+
+
+def _is_encrypted_name(file_name: str) -> bool:
+    return str(file_name).lower().endswith(".enc")
+
+
+def _backup_entry(result: dict) -> BackupEntry:
+    data = dict(result)
+    data["encrypted"] = _is_encrypted_name(data.get("file_name", ""))
+    return BackupEntry(**data)
+
+
+def _reject_oversized_upload(request: Request, file: UploadFile) -> None:
+    """Refuse by the declared size so a huge body is never pulled into memory to be rejected."""
+    declared = file.size
+    if declared is None:
+        raw = request.headers.get("content-length")
+        try:
+            total = int(raw) if raw else None
+        except (TypeError, ValueError):
+            total = None
+        declared = total - UPLOAD_HEADER_OVERHEAD_BYTES if total is not None else None
+    if declared is not None and declared > MAX_BACKUP_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=_too_large_detail(),
+        )
+
+
+def _stream_upload(source: BinaryIO, destination: Path, limit: int) -> int:
+    """Spool the upload to disk in bounded chunks; stop as soon as it outgrows the limit."""
+    written = 0
+    with destination.open("wb") as dst:
+        while True:
+            chunk = source.read(UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                return written
+            written += len(chunk)
+            if written > limit:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=_too_large_detail(),
+                )
+            dst.write(chunk)
+
+
 @router.get("", response_model=list[BackupEntry])
 def list_backups(_: User = Depends(require_admin)):
-    return _get_backup_manager().list_backups()
+    return [_backup_entry(row) for row in _get_backup_manager().list_backups()]
 
 
 def _backup_settings_response(db: Session) -> BackupSettingsResponse:
@@ -330,7 +381,7 @@ def create_backup(
         subject_name=result["file_name"],
         client_timezone=get_client_timezone_from_request(request),
     )
-    return BackupEntry(**result)
+    return _backup_entry(result)
 
 
 @router.post("/upload", response_model=BackupEntry)
@@ -344,49 +395,22 @@ def upload_backup(
 ):
     original_name = os.path.basename(file.filename or "")
     lower_name = original_name.lower()
-    if not (
-        lower_name.endswith((".tar.gz", ".tgz"))
-        or lower_name.endswith(".enc")
-        or lower_name.endswith(".tar.gz.enc")
-    ):
+    if not (lower_name.endswith((".tar.gz", ".tgz")) or lower_name.endswith(".enc")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Ожидается архив .tar.gz или зашифрованный .enc",
         )
 
-    content = file.file.read()
-    if not content:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл пуст")
-    if len(content) > MAX_BACKUP_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Размер архива превышает {MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024)} МБ",
-        )
-
-    if is_encrypted_backup_bytes(content):
-        if not (password or "").strip():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для этого архива нужен пароль бэкапа",
-            )
-        try:
-            content = decrypt_backup_bytes(content, password.strip())
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        if lower_name.endswith(".enc"):
-            original_name = original_name[: -len(".enc")]
-            if not original_name.lower().endswith((".tar.gz", ".tgz")):
-                original_name = f"{original_name}.tar.gz"
-            lower_name = original_name.lower()
-
-    manager = _get_backup_manager()
-    suffix = ".tar.gz" if lower_name.endswith(".tar.gz") else ".tgz"
+    _reject_oversized_upload(request, file)
+    suffix = ".enc" if lower_name.endswith(".enc") else ".tar.gz"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(content)
         tmp_path = Path(tmp.name)
-
     try:
-        result = manager.import_uploaded_backup(tmp_path, original_name=original_name)
+        written = _stream_upload(file.file, tmp_path, MAX_BACKUP_UPLOAD_BYTES)
+        if not written:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл пуст")
+        manager = _get_backup_manager()
+        result = manager.import_uploaded_backup(tmp_path, original_name=original_name, password=password)
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -406,6 +430,7 @@ def upload_backup(
             created_at=result["created_at"],
             components=result.get("components") or [],
             summary=result.get("summary") or "",
+            encrypted=_is_encrypted_name(result["file_name"]),
             restore_message=msg.message,
             restore_detail=msg.detail,
         )
@@ -418,7 +443,7 @@ def upload_backup(
         client_timezone=get_client_timezone_from_request(request),
     )
 
-    return BackupEntry(**result)
+    return _backup_entry(result)
 
 
 @contextmanager
@@ -443,31 +468,20 @@ def _restore_panel_and_restart(
     password: str | None = None,
 ) -> dict:
     archive_path = manager.get_backup_path(file_name)
-    raw = archive_path.read_bytes()
-    decrypt_tmp: Path | None = None
     try:
-        if is_encrypted_backup_bytes(raw):
-            if not (password or "").strip():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Для этого архива нужен пароль бэкапа",
-                )
-            try:
-                plain = decrypt_backup_bytes(raw, password.strip())
-            except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-            with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-                tmp.write(plain)
-                decrypt_tmp = Path(tmp.name)
-            payload = manager.load_restore_payload(str(decrypt_tmp), allow_absolute_path=True)
-        else:
-            payload = manager.load_restore_payload(file_name)
-        with _background_work_paused(manager):
-            apply_backup_overlays(payload, mode="adapter", db=db)
-            return _apply_local_restore_and_restart(manager, payload)
-    finally:
-        if decrypt_tmp is not None:
-            decrypt_tmp.unlink(missing_ok=True)
+        with decrypted_backup_archive(archive_path, password) as source:
+            decrypted_copy = source != archive_path
+            payload = (
+                manager.load_restore_payload(str(source), allow_absolute_path=True)
+                if decrypted_copy
+                else manager.load_restore_payload(file_name)
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    payload["file_name"] = file_name
+    with _background_work_paused(manager):
+        apply_backup_overlays(payload, mode="adapter", db=db)
+        return _apply_local_restore_and_restart(manager, payload)
 
 
 def _rollback_and_restart(manager: BackupManager, snapshot_id: str) -> dict:
@@ -580,7 +594,12 @@ def delete_backup(file_name: str, _: User = Depends(require_admin)):
 @router.get("/{file_name}/download")
 def download_backup(file_name: str, _: User = Depends(require_admin)):
     path = _get_backup_manager().get_backup_path(file_name)
-    return FileResponse(path, filename=file_name, media_type="application/gzip")
+    media_type = (
+        "application/octet-stream"
+        if path.name.endswith(BackupManager.ENCRYPTED_ARCHIVE_SUFFIX)
+        else "application/gzip"
+    )
+    return FileResponse(path, filename=file_name, media_type=media_type)
 
 
 def test_backup_telegram(

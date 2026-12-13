@@ -1,4 +1,5 @@
 import glob
+import itertools
 import json
 import logging
 import os
@@ -14,6 +15,11 @@ from pathlib import Path
 from fastapi import HTTPException, status
 
 from app.services.atomic_file import atomic_write_bytes
+from app.services.backup_telegram_privacy import (
+    ENCRYPTED_SUFFIX,
+    archive_is_encrypted,
+    decrypted_backup_archive,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +70,11 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
 
 
 def backup_meta_path(archive_path: Path) -> Path:
-    """Sidecar JSON next to a .tar.gz archive (not Path.with_suffix, which yields .tar.json)."""
+    """Sidecar JSON next to an archive (not Path.with_suffix, which yields .tar.json)."""
     name = archive_path.name
-    if name.endswith(".tar.gz"):
-        return archive_path.with_name(name[: -len(".tar.gz")] + ".json")
+    for suffix in (".tar.gz.enc", ".tar.gz"):
+        if name.endswith(suffix):
+            return archive_path.with_name(name[: -len(suffix)] + ".json")
     return archive_path.with_suffix(".json")
 
 
@@ -87,6 +94,8 @@ class BackupManager:
     RESTORE_FREE_SPACE_MARGIN = 64 * 1024 * 1024
     PARTIAL_SUFFIX = ".partial"
     STALE_PARTIAL_SECONDS = 24 * 3600
+    ARCHIVE_SUFFIX = ".tar.gz"
+    ENCRYPTED_ARCHIVE_SUFFIX = ARCHIVE_SUFFIX + ENCRYPTED_SUFFIX
 
     def __init__(
         self,
@@ -115,7 +124,10 @@ class BackupManager:
     def list_backups(self) -> list[dict]:
         self._ensure_backup_root()
         archives = sorted(
-            self.backup_root.glob("*.tar.gz"),
+            itertools.chain(
+                self.backup_root.glob(f"*{self.ARCHIVE_SUFFIX}"),
+                self.backup_root.glob(f"*{self.ENCRYPTED_ARCHIVE_SUFFIX}"),
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -278,16 +290,32 @@ class BackupManager:
             "created_at": created_at,
         }
 
-    def import_uploaded_backup(self, source_path: Path, *, original_name: str | None = None) -> dict:
+    def import_uploaded_backup(
+        self,
+        source_path: Path,
+        *,
+        original_name: str | None = None,
+        password: str | None = None,
+    ) -> dict:
+        """Add an uploaded archive; an encrypted one is validated with the password and stored as-is."""
         source = source_path.resolve()
-        metadata = self.inspect_backup_archive(source)
+        encrypted = archive_is_encrypted(source)
+        if encrypted:
+            try:
+                with decrypted_backup_archive(source, password) as plain:
+                    metadata = self.inspect_backup_archive(Path(plain))
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            metadata = self.inspect_backup_archive(source)
         self._ensure_backup_root()
 
-        target_name = self._upload_target_name(original_name)
+        target_name = self._upload_target_name(original_name, encrypted=encrypted)
         target_path = self.backup_root / target_name
         if target_path.exists():
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            target_name = f"adminpanelaz_{stamp}_upload.tar.gz"
+            suffix = self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX
+            target_name = f"adminpanelaz_{stamp}_upload{suffix}"
             target_path = self.backup_root / target_name
 
         shutil.move(str(source), str(target_path))
@@ -576,12 +604,12 @@ class BackupManager:
         backup_meta_path(archive_path).unlink(missing_ok=True)
         archive_path.with_suffix(".json").unlink(missing_ok=True)
 
-    def get_backup_path(self, file_name: str) -> Path:
-        return self._resolve_archive(file_name)
+    def get_backup_path(self, file_name: str, *, allow_absolute_path: bool = False) -> Path:
+        return self._resolve_archive(file_name, allow_absolute_path=allow_absolute_path)
 
     def _resolve_archive(self, file_name: str, *, allow_absolute_path: bool = False) -> Path:
         safe_name = os.path.basename(file_name)
-        if not safe_name.endswith(".tar.gz"):
+        if not safe_name.endswith((self.ARCHIVE_SUFFIX, self.ENCRYPTED_ARCHIVE_SUFFIX)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Недопустимое имя архива")
 
         if os.path.isabs(file_name):
@@ -601,12 +629,17 @@ class BackupManager:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Архив не найден")
         return path
 
-    def _upload_target_name(self, original_name: str | None) -> str:
-        safe_name = os.path.basename(original_name or "").strip()
-        if safe_name.endswith(".tar.gz") and safe_name.startswith("adminpanelaz_"):
-            return safe_name
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        return f"adminpanelaz_{stamp}_upload.tar.gz"
+    def _upload_target_name(self, original_name: str | None, *, encrypted: bool) -> str:
+        stem = os.path.basename(original_name or "").strip()
+        for suffix in (self.ENCRYPTED_ARCHIVE_SUFFIX, self.ARCHIVE_SUFFIX, ".tgz", ENCRYPTED_SUFFIX):
+            if stem.lower().endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        stem = stem.strip()
+        if not stem.startswith("adminpanelaz_"):
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            stem = f"adminpanelaz_{stamp}_upload"
+        return f"{stem}{self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX}"
 
     def _add_sqlite_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
         fd, tmp_name = tempfile.mkstemp(prefix="adminpanelaz-bak-", suffix=".db")
@@ -664,11 +697,12 @@ class BackupManager:
                 pass
 
         dated: list[tuple[float, str]] = []
-        for name in glob.glob(str(self.backup_root / "*.tar.gz")):
-            try:
-                dated.append((os.path.getmtime(name), name))
-            except OSError:
-                continue
+        for pattern in (self.ARCHIVE_SUFFIX, self.ENCRYPTED_ARCHIVE_SUFFIX):
+            for name in glob.glob(str(self.backup_root / f"*{pattern}")):
+                try:
+                    dated.append((os.path.getmtime(name), name))
+                except OSError:
+                    continue
         dated.sort(reverse=True)
         complete = [(mtime, name) for mtime, name in dated if self._has_metadata(Path(name))]
         if len(complete) <= count:

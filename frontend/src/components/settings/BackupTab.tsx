@@ -35,6 +35,7 @@ import {
   uploadBackup,
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import AppDialog from '@/components/shared/AppDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import {
   SettingsCard as Card,
@@ -211,10 +212,19 @@ export default function BackupTab() {
   const [loading, setLoading] = useState(true)
   const [savingSettings, setSavingSettings] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const backupBusyRef = useRef(false)
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [backupPasswordDraft, setBackupPasswordDraft] = useState('')
   const [clearBackupPassword, setClearBackupPassword] = useState(false)
   const uploadInputRef = useRef<HTMLInputElement>(null)
+  const [passwordDialog, setPasswordDialog] = useState<{
+    title: string
+    description: string
+    confirmLabel: string
+  } | null>(null)
+  const [passwordInput, setPasswordInput] = useState('')
+  const passwordResolverRef = useRef<((value: string | null) => void) | null>(null)
   const pendingRestoreRef = useRef(false)
 
   const load = async () => {
@@ -314,6 +324,9 @@ export default function BackupTab() {
   }, [includeAntizapretBackup, includeAwg2Backup])
 
   const handleSendTelegram = async () => {
+    if (backupBusyRef.current) return
+    backupBusyRef.current = true
+    setBackupBusy(true)
     try {
       await withInline(async () => {
         await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
@@ -326,10 +339,16 @@ export default function BackupTab() {
       )
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки в Telegram')
+    } finally {
+      backupBusyRef.current = false
+      setBackupBusy(false)
     }
   }
 
   const handleCreate = async () => {
+    if (backupBusyRef.current) return
+    backupBusyRef.current = true
+    setBackupBusy(true)
     try {
       await withInline(async () => {
         await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
@@ -338,13 +357,31 @@ export default function BackupTab() {
       success('Резервная копия создана')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось создать копию')
+    } finally {
+      backupBusyRef.current = false
+      setBackupBusy(false)
     }
   }
 
-  const handleRestore = (fileName: string) => {
+  const askPassword = (title: string, description: string, confirmLabel: string) =>
+    new Promise<string | null>((resolve) => {
+      passwordResolverRef.current = resolve
+      setPasswordInput('')
+      setPasswordDialog({ title, description, confirmLabel })
+    })
+
+  const resolvePassword = (value: string | null) => {
+    const resolve = passwordResolverRef.current
+    passwordResolverRef.current = null
+    setPasswordDialog(null)
+    setPasswordInput('')
+    resolve?.(value)
+  }
+
+  const handleRestore = (entry: BackupEntry) => {
     confirm({
       title: 'Восстановить из копии?',
-      description: <>Содержимое архива «{fileName}» заменит текущие данные на сервере.</>,
+      description: <>Содержимое архива «{entry.file_name}» заменит текущие данные на сервере.</>,
       alert: {
         variant: 'danger',
         title: 'Внимание',
@@ -353,24 +390,19 @@ export default function BackupTab() {
       confirmLabel: 'Восстановить и перезапустить',
       destructive: true,
       onConfirm: async () => {
+        const password = entry.encrypted
+          ? await askPassword(
+              'Введите пароль бэкапа',
+              `Архив «${entry.file_name}» зашифрован (.tar.gz.enc).`,
+              'Восстановить',
+            )
+          : null
+        if (entry.encrypted && !password) return
         try {
-          const resp = await withInline(async () => {
-            let result
-            try {
-              result = await restoreBackup(fileName)
-            } catch (err) {
-              const msg = err instanceof ApiError ? err.message : ''
-              if (msg.toLowerCase().includes('пароль')) {
-                const password = window.prompt('Введите пароль бэкапа для этого архива')
-                if (!password) throw err
-                result = await restoreBackup(fileName, password)
-              } else {
-                throw err
-              }
-            }
-            await load()
-            return result
-          }, 'Восстановление и перезапуск...')
+          const resp = await withInline(
+            () => restoreBackup(entry.file_name, password || undefined),
+            'Восстановление и перезапуск...',
+          )
           const hint =
             typeof resp.detail?.hint === 'string' && resp.detail.hint.trim()
               ? ` ${resp.detail.hint.trim()}`
@@ -396,11 +428,10 @@ export default function BackupTab() {
       destructive: true,
       onConfirm: async () => {
         try {
-          const resp = await withInline(async () => {
-            const result = await rollbackToPreRestoreSnapshot(snapshot.snapshot_id)
-            await load()
-            return result
-          }, 'Откат и перезапуск...')
+          const resp = await withInline(
+            () => rollbackToPreRestoreSnapshot(snapshot.snapshot_id),
+            'Откат и перезапуск...',
+          )
           success(resp.message || RESTORE_SUCCESS_MESSAGE)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка отката')
@@ -447,17 +478,22 @@ export default function BackupTab() {
       file.name.toLowerCase().endsWith('.enc') ||
       file.name.toLowerCase().includes('.tar.gz.enc')
     const uploadPassword = needsPassword
-      ? window.prompt('Архив зашифрован. Введите пароль бэкапа') || undefined
+      ? (
+          await askPassword(
+            'Архив зашифрован',
+            `Введите пароль бэкапа для «${file.name}».`,
+            'Загрузить',
+          )
+        ) ?? undefined
       : undefined
     if (needsPassword && !uploadPassword) {
-      notifyError('Для зашифрованного архива нужен пароль бэкапа')
       return
     }
     const runUpload = async () => {
       try {
         const uploaded = await withInline(async () => {
           const entry = await uploadBackup(file, restoreAfterUpload, uploadPassword)
-          await load()
+          if (!restoreAfterUpload) await load()
           return entry
         }, restoreAfterUpload ? 'Загрузка, восстановление и перезапуск...' : 'Загрузка архива...')
         if (restoreAfterUpload) {
@@ -524,6 +560,47 @@ export default function BackupTab() {
   return (
     <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      <AppDialog
+        open={passwordDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) resolvePassword(null)
+        }}
+        title={passwordDialog?.title ?? ''}
+        description={passwordDialog?.description}
+        size="sm"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => resolvePassword(null)}>
+              Отмена
+            </Button>
+            <Button
+              type="submit"
+              form="backup-password-form"
+              disabled={!passwordInput.trim()}
+            >
+              {passwordDialog?.confirmLabel ?? 'Продолжить'}
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="backup-password-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (passwordInput.trim()) resolvePassword(passwordInput.trim())
+          }}
+        >
+          <Label htmlFor="backup-password-input">Пароль</Label>
+          <Input
+            id="backup-password-input"
+            type="password"
+            autoComplete="current-password"
+            value={passwordInput}
+            onChange={(event) => setPasswordInput(event.target.value)}
+            className="mt-2"
+          />
+        </form>
+      </AppDialog>
       <InlineProgressBar active={savingSettings} label="Сохранение настроек..." />
 
       <SettingsToolbar
@@ -727,13 +804,13 @@ export default function BackupTab() {
                 <Save size={16} />
                 {savingSettings ? 'Сохранение...' : 'Сохранить настройки'}
               </Button>
-              <Button variant="outline" className="gap-1.5" onClick={() => void handleSendTelegram()}>
+              <Button variant="outline" className="gap-1.5" onClick={() => void handleSendTelegram()} disabled={backupBusy}>
                 <Send size={16} />
                 {includeAntizapretBackup
                   ? `Отправить в Telegram (${telegramDeliveryPlan.length} ${pluralRu(telegramDeliveryPlan.length, ['файл', 'файла', 'файлов'])})`
                   : 'Отправить в Telegram (1 файл)'}
               </Button>
-              <Button onClick={() => void handleCreate()} className="gap-1.5">
+              <Button onClick={() => void handleCreate()} className="gap-1.5" disabled={backupBusy}>
                 <Archive size={16} />
                 Создать копию
               </Button>
@@ -752,7 +829,7 @@ export default function BackupTab() {
               <CardTitle>Архивы AdminPanel</CardTitle>
               <CardDescription className="mt-1">
                 {backups.length > 0
-                  ? `${backups.length} файл${backups.length === 1 ? '' : backups.length < 5 ? 'а' : 'ов'} adminpanelaz_*.tar.gz — полные архивы AntiZapret хранятся на VPN-сервере`
+                  ? `${backups.length} файл${backups.length === 1 ? '' : backups.length < 5 ? 'а' : 'ов'} adminpanelaz_*.tar.gz (зашифрованные — .tar.gz.enc) — полные архивы AntiZapret хранятся на VPN-сервере`
                   : 'Только копии панели; архивы AntiZapret создаются на VPN-сервере отдельно'}
               </CardDescription>
             </div>
@@ -761,7 +838,7 @@ export default function BackupTab() {
             <input
               ref={uploadInputRef}
               type="file"
-              accept=".tar.gz,.tgz,.enc,application/gzip,application/x-gzip"
+              accept=".tar.gz,.tgz,.tar.gz.enc,.enc,application/gzip,application/x-gzip,application/octet-stream"
               className="hidden"
               onChange={(event) => void handleUploadFileSelected(event)}
             />
@@ -786,15 +863,18 @@ export default function BackupTab() {
           </div>
         </CardHeader>
         <CardContent>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Загрузка — до 200 МБ. Зашифрованный .tar.gz.enc хранится под паролем и спросит его при восстановлении.
+          </p>
           {backups.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-muted/10 px-4 py-10 text-center">
               <ArchiveX className="mb-2 h-8 w-8 text-muted-foreground/70" />
               <p className="text-sm font-medium">Копий пока нет</p>
               <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                Создайте первую резервную копию или загрузите ранее скачанный архив adminpanelaz_*.tar.gz
+                Создайте первую резервную копию или загрузите ранее скачанный архив adminpanelaz_*.tar.gz или зашифрованный .tar.gz.enc
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <Button onClick={() => void handleCreate()} variant="outline" className="gap-1.5">
+                <Button onClick={() => void handleCreate()} variant="outline" className="gap-1.5" disabled={backupBusy}>
                   <Archive size={16} />
                   Создать копию
                 </Button>
@@ -850,7 +930,7 @@ export default function BackupTab() {
                         variant="outline"
                         size="sm"
                         className="gap-1.5"
-                        onClick={() => handleRestore(b.file_name)}
+                        onClick={() => handleRestore(b)}
                       >
                         <RotateCcw size={14} />
                         Восстановить

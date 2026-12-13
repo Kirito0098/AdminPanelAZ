@@ -33,7 +33,9 @@ server {
     ssl_session_cache shared:AdminPanelAZSSL:10m;
     ssl_session_tickets off;
 
-    client_max_body_size 32m;
+    # Лимит загрузки архива бэкапа: MAX_BACKUP_UPLOAD_BYTES (200 МБ) плюс запас на multipart —
+    # иначе nginx отдал бы свой HTML-413 раньше, чем панель покажет русское сообщение.
+    client_max_body_size 210m;
     access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
 
 __PANEL_LOCATION_BLOCKS__
