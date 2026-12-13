@@ -1,5 +1,8 @@
 """Mini App chat: доступ админа, фича-гард и изоляция диалога абонента."""
 
+import asyncio
+import threading
+
 import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
@@ -7,11 +10,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth import get_tg_mini_user
+from app.auth import get_tg_mini_user, require_tg_mini_admin
 from app.database import Base, get_db
 from app.models import User, UserMessage, UserRole
 from app.routers.tg_mini import messages as tg_messages
 from app.routers.tg_mini.messages import router as messages_router
+from app.schemas import SendMessageRequest
 from app.services.feature_guards import module_disabled_message
 
 
@@ -109,3 +113,57 @@ def test_me_messages_only_own_dialog(client, db):
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert {row["text"] for row in response.json()} == {"от ивана", "ответ ивану"}
+
+
+def test_send_my_message_runs_db_off_the_event_loop_and_closes_transaction(db, monkeypatch):
+    ivan = _user(db, "ivan", telegram_id="111")
+    worker_threads: list[str] = []
+    notify_state: dict[str, bool] = {}
+
+    real_record = tg_messages.chat.record_inbound
+    real_unread = tg_messages.chat.unread_for_user
+
+    def record_spy(*args, **kwargs):
+        worker_threads.append(threading.current_thread().name)
+        return real_record(*args, **kwargs)
+
+    def unread_spy(*args, **kwargs):
+        worker_threads.append(threading.current_thread().name)
+        return real_unread(*args, **kwargs)
+
+    async def notify_spy(session, *, user, message, first_in_thread):
+        notify_state["in_transaction"] = session.in_transaction()
+
+    monkeypatch.setattr(tg_messages.chat, "record_inbound", record_spy)
+    monkeypatch.setattr(tg_messages.chat, "unread_for_user", unread_spy)
+    monkeypatch.setattr(tg_messages, "notify_admins_new_message", notify_spy)
+
+    result = asyncio.run(
+        tg_messages.send_my_message(SendMessageRequest(text="привет"), user=ivan, db=db)
+    )
+
+    assert result.text == "привет"
+    assert result.direction == "in"
+    assert len(worker_threads) == 2
+    assert notify_state["in_transaction"] is False
+    assert all(name != threading.main_thread().name for name in worker_threads), worker_threads
+    assert db.query(UserMessage).filter(UserMessage.user_id == ivan.id).count() == 1
+
+
+def test_admin_thread_poll_can_skip_mark_read(client, db, monkeypatch):
+    ivan = _user(db, "ivan", telegram_id="111")
+    admin = _user(db, "boss", role=UserRole.admin, telegram_id="999")
+    db.add(UserMessage(user_id=ivan.id, direction="in", text="от ивана"))
+    db.commit()
+    client.app.dependency_overrides[require_tg_mini_admin] = lambda: admin
+    marked: list[int] = []
+    monkeypatch.setattr(
+        tg_messages.chat, "mark_read", lambda session, user_id: marked.append(user_id) or 0
+    )
+
+    quiet = client.get(f"/api/tg-mini/messages/{ivan.id}?mark_read=0")
+    opening = client.get(f"/api/tg-mini/messages/{ivan.id}")
+
+    assert quiet.status_code == status.HTTP_200_OK, quiet.text
+    assert opening.status_code == status.HTTP_200_OK, opening.text
+    assert marked == [ivan.id], marked

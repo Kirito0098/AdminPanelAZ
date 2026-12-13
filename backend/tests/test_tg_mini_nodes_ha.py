@@ -143,3 +143,18 @@ def test_primary_can_be_activated(client, ha_nodes):
 
     assert resp.status_code == 200
     assert resp.json()["node"]["ha_role"] == "primary"
+
+
+def test_nodes_endpoints_are_closed_when_the_nodes_module_is_disabled(client, ha_nodes, monkeypatch):
+    from app.routers.tg_mini import nodes as nodes_module
+    from app.services.feature_guards import module_disabled_message
+
+    primary, _ = ha_nodes
+    monkeypatch.setattr(nodes_module, "is_nodes_enabled", lambda db=None: False)
+
+    list_resp = client.get("/nodes")
+    activate_resp = client.post(f"/nodes/{primary.id}/activate")
+
+    for resp in (list_resp, activate_resp):
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == module_disabled_message("nodes")

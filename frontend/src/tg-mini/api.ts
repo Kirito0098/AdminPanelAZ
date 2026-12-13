@@ -1,4 +1,11 @@
-import { apiFetch, apiFetchAtBase, API_BASE as PANEL_API_BASE, setApiTransport } from '@/api/http'
+import {
+  apiFetch,
+  apiFetchAtBase,
+  ApiError,
+  API_BASE as PANEL_API_BASE,
+  SERVER_UNREACHABLE_MESSAGE,
+  setApiTransport,
+} from '@/api/http'
 import {
   applyExpectedNodeHeader,
   isActiveNodeChangedPayload,
@@ -77,6 +84,7 @@ setApiTransport({
     }
   },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),
+  networkError: () => new ApiError(SERVER_UNREACHABLE_MESSAGE, 0),
   onConflict(payload) {
     if (isActiveNodeChangedPayload(payload)) notifyActiveNodeChanged()
   },
@@ -190,8 +198,8 @@ export async function getTgConfigFiles(configId: number): Promise<{ files: TgMin
 export async function sendTgConfig(
   configId: number,
   data: { path?: string; destination: 'self' | 'owner'; platform?: InstallPlatform },
-): Promise<{ message: string }> {
-  return tgFetch<{ message: string }>(`/me/configs/${configId}/send`, {
+): Promise<{ message: string; sent: boolean }> {
+  return tgFetch<{ message: string; sent: boolean }>(`/me/configs/${configId}/send`, {
     method: 'POST',
     body: JSON.stringify(data),
   })
@@ -290,8 +298,8 @@ export async function getTgAdminConfigFiles(
 export async function sendTgAdminConfig(
   configId: number,
   data: { path?: string; destination: 'self' | 'owner'; platform?: InstallPlatform },
-): Promise<{ message: string }> {
-  return tgFetch<{ message: string }>(`/configs/${configId}/send`, {
+): Promise<{ message: string; sent: boolean }> {
+  return tgFetch<{ message: string; sent: boolean }>(`/configs/${configId}/send`, {
     method: 'POST',
     body: JSON.stringify(data),
   })
@@ -334,10 +342,14 @@ export async function getTgMessageThreads(
 
 export async function getTgMessageThread(
   userId: number,
-  params: { beforeId?: number; limit?: number } = {},
+  params: { beforeId?: number; limit?: number; markRead?: boolean } = {},
 ): Promise<UserMessageItem[]> {
   return tgFetch<UserMessageItem[]>(
-    `/messages/${userId}${queryString({ before_id: params.beforeId, limit: params.limit })}`,
+    `/messages/${userId}${queryString({
+      before_id: params.beforeId,
+      limit: params.limit,
+      mark_read: params.markRead === false ? 0 : undefined,
+    })}`,
   )
 }
 

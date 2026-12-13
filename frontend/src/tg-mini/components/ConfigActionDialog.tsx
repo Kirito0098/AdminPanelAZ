@@ -20,10 +20,10 @@ import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import MiniPlatformPicker from '@/tg-mini/components/MiniPlatformPicker'
 import MiniProfileFilePicker from '@/tg-mini/components/MiniProfileFilePicker'
 import ConfigManagePanel from '@/tg-mini/components/ConfigManagePanel'
-import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile } from '@/types'
+import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile, User } from '@/types'
 import { useEffect, useState, type ReactNode } from 'react'
 
-export type ConfigFeedback = { tone: 'success' | 'error' | 'info'; text: string }
+export type ConfigFeedback = { tone: 'success' | 'error' | 'info'; text: string; sent?: boolean }
 
 type SheetTab = 'delivery' | 'manage'
 
@@ -41,6 +41,7 @@ interface ConfigActionDialogProps {
   ownerLabel: string | null
   canManage: boolean
   isAdmin: boolean
+  users: User[]
   onClose: () => void
   onSend: (destination: 'self' | 'owner') => void
   onConfigDeleted: () => void
@@ -104,6 +105,7 @@ export default function ConfigActionDialog({
   ownerLabel,
   canManage,
   isAdmin,
+  users,
   onClose,
   onSend,
   onConfigDeleted,
@@ -118,7 +120,7 @@ export default function ConfigActionDialog({
   }, [config?.id])
 
   useEffect(() => {
-    if (feedback?.tone === 'success' && /telegram/i.test(feedback.text)) {
+    if (feedback?.tone === 'success' && feedback.sent) {
       setSentSuccess(true)
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
     }
@@ -238,6 +240,7 @@ export default function ConfigActionDialog({
               <ConfigManagePanel
                 config={config}
                 isAdmin={isAdmin}
+                users={users}
                 onDeleted={onConfigDeleted}
                 onUpdated={onConfigUpdated}
               />

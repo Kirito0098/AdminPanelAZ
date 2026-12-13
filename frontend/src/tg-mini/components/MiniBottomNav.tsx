@@ -12,6 +12,7 @@ import { NavLink, useLocation } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { getRequestsCount } from '@/api/users'
 import { getTgMeMessagesUnread, getTgMessagesUnreadTotal } from '@/tg-mini/api'
+import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 
 interface MiniTabItem {
   to: string
@@ -94,48 +95,36 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
   const { pathname } = useLocation()
   const chatEnabled = Boolean(features?.user_messaging)
 
-  useEffect(() => {
-    if (!isAdmin) return
-    let alive = true
-    const load = () => {
-      void getRequestsCount('pending')
-        .then((count) => {
-          if (alive) setPendingRequests(count)
-        })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 60_000)
-    return () => {
-      alive = false
-      window.clearInterval(timer)
-    }
-    // pathname в зависимостях: после одобрения заявки счётчик не должен
-    // ждать следующего опроса (Fider #46).
-  }, [isAdmin, pathname])
+  // restartKey: после одобрения заявки счётчик не должен ждать следующего
+  // опроса — смена экрана обновляет бейдж сразу (Fider #46).
+  const loadPending = () => {
+    void getRequestsCount('pending')
+      .then((count) => setPendingRequests(count))
+      .catch(() => {})
+  }
+  useIntervalWhenVisible(loadPending, 60_000, {
+    enabled: isAdmin,
+    runOnMount: true,
+    onBecomeVisible: loadPending,
+    restartKey: pathname,
+  })
 
   useEffect(() => {
-    if (!chatEnabled) {
-      setUnreadMessages(0)
-      return
-    }
-    let alive = true
-    const load = () => {
-      const request = isAdmin ? getTgMessagesUnreadTotal() : getTgMeMessagesUnread()
-      void request
-        .then((data) => {
-          if (alive) setUnreadMessages(data.count)
-        })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 30_000)
-    return () => {
-      alive = false
-      window.clearInterval(timer)
-    }
-    // pathname в зависимостях: бейдж обновляется при переходе между экранами.
-  }, [chatEnabled, isAdmin, pathname])
+    if (!chatEnabled) setUnreadMessages(0)
+  }, [chatEnabled])
+
+  const loadUnread = () => {
+    const request = isAdmin ? getTgMessagesUnreadTotal() : getTgMeMessagesUnread()
+    void request
+      .then((data) => setUnreadMessages(data.count))
+      .catch(() => {})
+  }
+  useIntervalWhenVisible(loadUnread, 30_000, {
+    enabled: chatEnabled,
+    runOnMount: true,
+    onBecomeVisible: loadUnread,
+    restartKey: pathname,
+  })
 
   const tabs = miniTabsForRole(isAdmin, pendingRequests, unreadMessages, features)
   const compact = tabs.length > 3

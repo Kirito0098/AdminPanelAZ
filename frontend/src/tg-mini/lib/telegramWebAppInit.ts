@@ -11,7 +11,9 @@ const THEME_PARAM_KEYS = [
   'secondary_bg_color',
 ] as const
 
-function syncTelegramThemeParams(tg: NonNullable<ReturnType<typeof getTelegramWebApp>>): void {
+type TgWebApp = NonNullable<ReturnType<typeof getTelegramWebApp>>
+
+function syncTelegramThemeParams(tg: TgWebApp): void {
   applyThemeClass(tg.colorScheme === 'light' ? 'light' : 'dark')
 
   const root = document.documentElement
@@ -25,6 +27,20 @@ function syncTelegramThemeParams(tg: NonNullable<ReturnType<typeof getTelegramWe
   root.classList.toggle('tg-main-button-visible', mainButtonVisible)
 }
 
+let boundTg: TgWebApp | null = null
+
+const onThemeChanged = () => {
+  if (boundTg) syncTelegramThemeParams(boundTg)
+}
+
+const onViewportChanged = () => {
+  if (boundTg) syncTelegramThemeParams(boundTg)
+}
+
+/**
+ * Идемпотентна: main.tsx и TgAuthProvider зовут её оба (медленный WebView может
+ * отдать WebApp позже первого кадра), но подписка на события остаётся ровно одна.
+ */
 export function initTelegramWebApp(): void {
   const tg = getTelegramWebApp()
   if (!tg) return
@@ -33,6 +49,12 @@ export function initTelegramWebApp(): void {
   tg.expand()
   syncTelegramThemeParams(tg)
 
-  tg.onEvent('themeChanged', () => syncTelegramThemeParams(tg))
-  tg.onEvent('viewportChanged', () => syncTelegramThemeParams(tg))
+  if (boundTg === tg) return
+  if (boundTg) {
+    boundTg.offEvent?.('themeChanged', onThemeChanged)
+    boundTg.offEvent?.('viewportChanged', onViewportChanged)
+  }
+  tg.onEvent('themeChanged', onThemeChanged)
+  tg.onEvent('viewportChanged', onViewportChanged)
+  boundTg = tg
 }

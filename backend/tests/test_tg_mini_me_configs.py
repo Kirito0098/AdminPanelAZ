@@ -222,6 +222,102 @@ def test_me_files_uses_config_node(tg_client, db, nodes, monkeypatch):
     assert any(file_item["path"] == "client.conf" for file_item in response.json()["files"]), response.json()
 
 
+# --- P3: сетевые вызовы к узлу без открытой SQLite-транзакции ---
+
+def _no_files_stub(*, db, seen: list[bool]) -> SimpleNamespace:
+    def _files(client_name, vpn_type):
+        seen.append(db.in_transaction())
+        return []
+
+    return SimpleNamespace(get_profile_files=_files)
+
+
+def test_me_files_closes_transaction_before_node_call(tg_client, db, nodes, monkeypatch):
+    ivan = _me_user(db, telegram_id="111")
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    config = _config(db, ivan, nodes[1], "ivan")
+    seen: list[bool] = []
+
+    monkeypatch.setattr(
+        "app.routers.tg_mini.me_configs.get_adapter_for_node",
+        lambda node: _no_files_stub(db=db, seen=seen),
+    )
+    with patch(
+        "app.routers.tg_mini.me_configs.resolve_effective_visible_vpn_profiles",
+        return_value={"routes": ["vpn"], "protocols": ["wireguard"], "openvpn_groups": []},
+    ):
+        tg_client.get(f"/api/tg-mini/me/configs/{config.id}/files")
+
+    assert seen == [False], seen
+
+
+def test_me_send_closes_transaction_before_node_call(tg_client, db, nodes, monkeypatch):
+    ivan = _me_user(db, telegram_id="111")
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    config = _config(db, ivan, nodes[1], "ivan")
+    seen: list[bool] = []
+
+    monkeypatch.setattr(
+        "app.routers.tg_mini.me_configs.get_adapter_for_node",
+        lambda node: _no_files_stub(db=db, seen=seen),
+    )
+    with patch(
+        "app.routers.tg_mini.me_configs.resolve_effective_visible_vpn_profiles",
+        return_value={"routes": ["vpn"], "protocols": ["wireguard"], "openvpn_groups": []},
+    ):
+        tg_client.post(f"/api/tg-mini/me/configs/{config.id}/send", json={"path": "client.conf"})
+
+    assert seen == [False], seen
+
+
+def test_admin_config_files_closes_transaction_before_node_call(tg_client, db, admin, nodes, monkeypatch):
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: admin
+    config = _config(db, admin, nodes[0], "admin", vpn_type=VpnType.openvpn)
+    seen: list[bool] = []
+
+    monkeypatch.setattr(
+        "app.routers.tg_mini.configs.get_active_adapter",
+        lambda _db: _no_files_stub(db=db, seen=seen),
+    )
+    with patch(
+        "app.routers.tg_mini.configs.resolve_effective_visible_vpn_profiles",
+        return_value={"routes": ["vpn"], "protocols": ["openvpn"], "openvpn_groups": []},
+    ):
+        tg_client.get(f"/api/tg-mini/configs/{config.id}/files")
+
+    assert seen == [False], seen
+
+
+def test_me_send_reports_machine_readable_delivery(tg_client, db, nodes, monkeypatch):
+    ivan = _me_user(db, telegram_id="111")
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    config = _config(db, ivan, nodes[1], "ivan")
+    stub = SimpleNamespace(
+        get_profile_files=lambda client_name, vpn_type: [
+            {"path": "client.conf", "protocol": "wireguard", "variant": ""}
+        ]
+    )
+    monkeypatch.setattr("app.routers.tg_mini.me_configs.get_adapter_for_node", lambda node: stub)
+    monkeypatch.setattr("app.routers.tg_mini._get_bot_token", lambda db: "token")
+    outcomes = iter([(1, None), (1, "Второй файл не отправлен")])
+    monkeypatch.setattr(
+        "app.services.telegram_config_send.send_config_for_user",
+        lambda *args, **kwargs: next(outcomes),
+    )
+
+    with patch(
+        "app.routers.tg_mini.me_configs.resolve_effective_visible_vpn_profiles",
+        return_value={"routes": ["vpn"], "protocols": ["wireguard"], "openvpn_groups": []},
+    ):
+        full = tg_client.post(f"/api/tg-mini/me/configs/{config.id}/send", json={"path": "client.conf"})
+        partial = tg_client.post(f"/api/tg-mini/me/configs/{config.id}/send", json={"path": "client.conf"})
+
+    assert full.status_code == status.HTTP_200_OK, full.text
+    assert full.json()["sent"] is True, full.json()
+    assert partial.status_code == status.HTTP_200_OK, partial.text
+    assert partial.json() == {"message": "Второй файл не отправлен", "sent": False}, partial.json()
+
+
 # --- Task 11.2: самосервис /me/plan-configs (квота D3) ---
 
 def test_plan_configs_self_service_quota(me_client, db, nodes):

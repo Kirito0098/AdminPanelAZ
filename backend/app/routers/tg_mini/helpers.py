@@ -14,11 +14,9 @@ from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.models import User, VpnConfig
 from app.services.app_setting_store import _get_setting, _set_setting  # noqa: F401 (_set_setting re-exported via __init__)
 
-settings = get_settings()
 _STATIC_DIR = Path(__file__).resolve().parents[2] / "static" / "tg_mini"
 
 
@@ -32,6 +30,13 @@ class SendConfigV2Request(BaseModel):
     path: str | None = None
     destination: Literal["self", "owner"] = "self"
     platform: Literal["ios", "mac", "windows", "android", "linux"] | None = None
+
+
+class SendConfigResponse(BaseModel):
+    """Результат отправки конфига: `sent` — машинно-читаемый успех, `message` — текст для человека."""
+
+    message: str
+    sent: bool = True
 
 
 def _verify_telegram_init_data(init_data: str, bot_token: str, *, max_age: int = 300) -> dict:
@@ -85,7 +90,6 @@ def _send_config_file(
     install_platform: Literal["ios", "mac", "windows", "android", "linux"] | None = None,
 ):
     from app.routers import tg_mini as root
-    from app.schemas import MessageResponse
     from app.services.telegram_config_send import send_config_for_user
 
     token = root._get_bot_token(db)
@@ -93,6 +97,7 @@ def _send_config_file(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Telegram не настроен")
     if destination == "owner" and current_user.role.value != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    db.commit()  # отправка в Telegram не идёт при открытой read-транзакции SQLite
     sent, error = send_config_for_user(
         db,
         config,
@@ -118,14 +123,14 @@ def _send_config_file(
             status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         raise HTTPException(status_code=status_code, detail=error or "Не удалось отправить конфиг")
     if error:
-        return MessageResponse(message=error)
+        return SendConfigResponse(message=error, sent=False)
     if destination == "owner":
         if install_platform:
-            return MessageResponse(message="Конфиг и инструкция отправлены пользователю в Telegram")
-        return MessageResponse(message="Конфиг отправлен пользователю в Telegram")
+            return SendConfigResponse(message="Конфиг и инструкция отправлены пользователю в Telegram")
+        return SendConfigResponse(message="Конфиг отправлен пользователю в Telegram")
     if install_platform:
-        return MessageResponse(message="Конфиг и инструкция отправлены в Telegram")
-    return MessageResponse(message="Конфиг отправлен в Telegram")
+        return SendConfigResponse(message="Конфиг и инструкция отправлены в Telegram")
+    return SendConfigResponse(message="Конфиг отправлен в Telegram")
 
 
 def _serialize_tg_node(node, *, active_id: int | None, db) -> dict:

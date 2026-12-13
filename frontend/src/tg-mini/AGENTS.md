@@ -10,7 +10,7 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 | Route guards | `AdminGate.tsx` (admin-only routes), `FeatureGate.tsx` |
 | Pages | `pages/` — `Configs` (entry, static) dispatches `AdminConfigs` vs `UserConfigs` by role; `AccessRequests`, `Clients`, `Messages`, `Settings`, `UnlockCodes` lazy via `lazyWithRetry` |
 | Shared mini UI | `components/` — `MiniPageHeader` (8 importers; contract: `onRefresh`, `refreshing`, `title`, `subtitle`), `MiniListToolbar`, `MiniBottomNav`, `ConfigManagePanel` 540, `CreateConfigDialog` 514, `PortalLinkCard` |
-| Pure helpers | `lib/` — `telegramInitData`, `telegramWebAppInit`, `startParam`, `profileFiles`, `vpnVisibility`, `shareDownloadLink`, `platformMeta` |
+| Pure helpers | `lib/` — `telegramInitData`, `telegramWebAppInit` (idempotent: `main.tsx` and the provider both call it), `startParam`, `profileFiles`, `vpnVisibility`, `shareDownloadLink`, `platformMeta`, `localDate`, `clientStatus`, `trafficLimit`, `messageLimits`, `limitsFeedback`, `subtitles` |
 | Styles | `styles/tg-mini.css` (one global file, 152 selectors, `hsl(var(--token))` on app theme vars, safe-area vars `--tg-mini-safe-*`, `.is-*` state classes) |
 
 ## CONVENTIONS
@@ -20,7 +20,7 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 - Role split happens in-page (`Configs`, `Messages` branch on `useTgAuth().isAdmin`); admin routes additionally wrapped in `AdminGate`.
 - Protocol/feature gates are mandatory before rendering protocol UI: `featureEnabledProtocols(features)`, `isVpnTypeVisibleInPolicy(type, settings.visible_vpn_profiles, isAdmin)`, `protocolFiltersForPolicy`, `selectablePlanNodes(nodes)`; check `featuresReady` first.
 - Telegram WebApp APIs called directly: haptics `notificationOccurred('success')` after save/copy/create.
-- Tests: `AdminGate.test.tsx`, `api.test.ts` (scope: `npx vitest run src/tg-mini`); page screens have none.
+- Tests: `AdminGate.test.tsx`, `api.test.ts`, `lib/*.test.ts` (limits, statuses, subtitles, platform, Telegram init), component/page tests for `ConfigActionDialog`, `CreateConfigDialog`, `ConfigManagePanel`, `Configs`, `AccessRequests`, `Messages` (scope: `npx vitest run src/tg-mini`).
 
 ## ANTI-PATTERNS
 - NEVER persist the Mini App JWT: `api.ts` keeps it in a module variable and deletes legacy `localStorage['tg_token']`.

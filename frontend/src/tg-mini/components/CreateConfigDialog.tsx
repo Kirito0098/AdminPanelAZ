@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Loader2, Plus } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import ConfigOwnerSelect from '@/components/dashboard/ConfigOwnerSelect'
@@ -21,8 +21,8 @@ import {
 } from '@/components/ui/select'
 import { CLIENT_NAME_HINT, isValidClientName } from '@/lib/clientName'
 import { accessDateToIso } from '@/lib/accessUntil'
+import { localIsoDate } from '@/tg-mini/lib/localDate'
 import { createConfig } from '@/api/configs'
-import { getUsers } from '@/api/settings'
 import { setClientAccessUntil } from '@/api/unlockCodes'
 import {
   awg2SetTrafficLimit,
@@ -61,6 +61,7 @@ interface CreateConfigDialogProps {
   wireguardEnabled: boolean
   awg2Enabled: boolean
   quota: SelfServiceQuota | null
+  users: User[]
   onCreated: () => void
 }
 
@@ -73,6 +74,7 @@ export default function CreateConfigDialog({
   wireguardEnabled,
   awg2Enabled,
   quota,
+  users,
   onCreated,
 }: CreateConfigDialogProps) {
   const availableProtocols = useMemo(
@@ -92,7 +94,6 @@ export default function CreateConfigDialog({
   const [ttl, setTtl] = useState<string>('none')
   const [accessUntilDate, setAccessUntilDate] = useState('')
   const [ownerId, setOwnerId] = useState<number | null>(currentUserId ?? null)
-  const [users, setUsers] = useState<User[]>([])
   const [trafficLimitEnabled, setTrafficLimitEnabled] = useState(false)
   const [limitValue, setLimitValue] = useState('50')
   const [limitUnit, setLimitUnit] = useState('GB')
@@ -100,9 +101,12 @@ export default function CreateConfigDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const availableProtocolsRef = useRef(availableProtocols)
+  availableProtocolsRef.current = availableProtocols
+
   useEffect(() => {
     if (!open) return
-    setSelectedProtocols(availableProtocols)
+    setSelectedProtocols(availableProtocolsRef.current)
     setTtl('none')
     setAccessUntilDate('')
     setOwnerId(currentUserId ?? null)
@@ -111,19 +115,19 @@ export default function CreateConfigDialog({
     setLimitUnit('GB')
     setLimitPeriodDays('')
     setError(null)
-  }, [open, availableProtocols, currentUserId])
+  }, [open, currentUserId])
 
   useEffect(() => {
-    if (!open || !isAdmin) return
-    void getUsers()
-      .then(setUsers)
-      .catch(() => setUsers([]))
-  }, [open, isAdmin])
+    setSelectedProtocols((prev) => {
+      const kept = prev.filter((protocol) => availableProtocols.includes(protocol))
+      return kept.length > 0 ? kept : availableProtocols
+    })
+  }, [availableProtocols])
 
   const resetForm = () => {
     setClientName('')
     setDescription('')
-    setSelectedProtocols(availableProtocols)
+    setSelectedProtocols(availableProtocolsRef.current)
     setCertDays('3650')
     setTtl('none')
     setAccessUntilDate('')
@@ -453,7 +457,7 @@ export default function CreateConfigDialog({
                   id="tg-mini-access-until"
                   type="date"
                   value={accessUntilDate}
-                  min={new Date().toISOString().slice(0, 10)}
+                  min={localIsoDate()}
                   onChange={(e) => setAccessUntilDate(e.target.value)}
                   disabled={busy || quotaReached}
                 />

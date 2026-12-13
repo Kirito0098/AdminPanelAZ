@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import get_tg_mini_user, require_tg_mini_admin
+from app.config import get_settings
 from app.database import get_db
 from app.models import User, UserMessage
 from app.schemas import (
@@ -20,6 +22,7 @@ from app.schemas import (
 )
 from app.services import user_messages as chat
 from app.services.feature_guards import get_feature_service, module_disabled_message
+from app.services.panel_paths import api_prefix
 from app.services.user_message_notify import notify_admins_new_message
 
 
@@ -32,6 +35,7 @@ def _require_user_messaging() -> None:
 
 
 router = APIRouter(dependencies=[Depends(_require_user_messaging)])
+settings = get_settings()
 
 
 def _message_out(user_id: int, row: UserMessage) -> UserMessageOut:
@@ -44,7 +48,9 @@ def _message_out(user_id: int, row: UserMessage) -> UserMessageOut:
         read_by_admin_at=row.read_by_admin_at,
         read_by_user_at=row.read_by_user_at,
         attachment_url=(
-            f"/messages/{user_id}/{row.id}/attachment" if row.attachment_file_id else None
+            f"{api_prefix(settings)}/messages/{user_id}/{row.id}/attachment"
+            if row.attachment_file_id
+            else None
         ),
     )
 
@@ -79,12 +85,28 @@ async def send_my_message(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Текст длиннее {chat.MESSAGE_MAX_LEN} символов",
         )
-    stored = chat.record_inbound(db, user=user, text=text, telegram_message_id=None)
-    first_in_thread = chat.unread_for_user(db, user_id=user.id) == 1
+    stored, first_in_thread = await run_in_threadpool(_store_my_message, db, user, text)
     await notify_admins_new_message(
         db, user=user, message=stored, first_in_thread=first_in_thread
     )
     return _message_out(user.id, stored)
+
+
+def _store_my_message(db: Session, user: User, text: str) -> tuple[UserMessage | None, bool]:
+    """Сохранить сообщение и посчитать непрочитанные в рабочем потоке, вне event loop.
+
+    Перед уведомлением админов (сетевые вызовы Telegram) транзакция SQLite закрыта, а
+    объекты отсоединены с загруженными полями — иначе ответ и уведомление сделали бы
+    ленивые SELECT уже на event loop.
+    """
+    stored = chat.record_inbound(db, user=user, text=text, telegram_message_id=None)
+    first_in_thread = chat.unread_for_user(db, user_id=user.id) == 1
+    if stored is not None and stored in db:
+        db.expunge(stored)
+    if user in db:
+        db.expunge(user)
+    db.commit()
+    return stored, first_in_thread
 
 
 @router.get("/me/messages/unread")
@@ -130,15 +152,17 @@ def admin_messages(
     user_id: int,
     limit: int = Query(default=50, ge=1, le=200),
     before_id: int | None = Query(default=None, ge=1),
+    mark_read: bool = Query(default=True),
     db: Session = Depends(get_db),
     _: User = Depends(require_tg_mini_admin),
 ):
-    """Лента диалога абонента; открытие помечает ответы админа прочитанными."""
+    """Лента диалога абонента; открытие помечает ответы админа прочитанными (`mark_read=0` — тихий опрос)."""
     if db.get(User, user_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
     rows = chat.list_messages(db, user_id=user_id, limit=limit, before_id=before_id)
     result = [_message_out(user_id, row) for row in rows]
-    chat.mark_read(db, user_id=user_id)
+    if mark_read:
+        chat.mark_read(db, user_id=user_id)
     return result
 
 

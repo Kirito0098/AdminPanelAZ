@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import ConfigActionDialog, { type ConfigFeedback } from '@/tg-mini/components/ConfigActionDialog'
-import CreateConfigDialog from '@/tg-mini/components/CreateConfigDialog'
 import { splitProfileFilesByRoute } from '@/tg-mini/lib/profileFiles'
 import MiniListToolbar, {
   matchesProtocolFilter,
@@ -34,6 +33,7 @@ import {
 import { closedAccessCopy } from '@/lib/closedAccess'
 import { formatDate } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
+import { configsSubtitle } from '@/tg-mini/lib/subtitles'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
@@ -47,7 +47,6 @@ import type {
   TgMeStatus,
   TgMiniConfigFile,
 } from '@/types'
-import { Badge } from '@/components/ui/badge'
 
 function ConfigsSkeleton() {
   return (
@@ -72,7 +71,6 @@ function UserConfigs() {
   const [closedAccess, setClosedAccess] = useState<ClosedAccessView | null>(null)
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
   const [status, setStatus] = useState<TgMeStatus | null>(null)
-  const [showCreate, setShowCreate] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -252,7 +250,7 @@ function UserConfigs() {
         destination,
         platform,
       })
-      setFeedback({ tone: 'success', text: result.message })
+      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
     } catch (err) {
       setFeedback({
         tone: 'error',
@@ -358,11 +356,7 @@ function UserConfigs() {
       <MiniPageHeader
         title="Конфиги"
         subtitle={
-          nodeCount > 0
-            ? `${nodeCount} конфиг${nodeCount === 1 ? '' : 'а'} на ${groupCount} имени${
-                groupCount !== 1 ? 'ах' : ''
-              }`
-            : 'Создайте или получите конфиг'
+          nodeCount > 0 ? configsSubtitle(nodeCount, groupCount) : 'Создайте или получите конфиг'
         }
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
@@ -459,14 +453,6 @@ function UserConfigs() {
         </div>
       )}
 
-      {/* Админ создаёт конфиги напрямую, без плана и тарифа; абонент — именем из своего плана. */}
-      {isAdmin && anyProtocolEnabled && (
-        <Button type="button" className="w-full gap-2" onClick={() => setShowCreate(true)}>
-          <Plus size={18} aria-hidden />
-          Создать конфиг
-        </Button>
-      )}
-
       {!isAdmin && canCreate && (
         <Button type="button" className="w-full gap-2" onClick={handlePlanAdd} disabled={planAdding}>
           <Plus size={18} aria-hidden />
@@ -549,31 +535,25 @@ function UserConfigs() {
                     </div>
                   </div>
                   <div className="divide-y divide-border/80">
-                    {visibleNodes.map((entry) => {
-                      const created = entry.config_id != null
-                      return (
-                        <button
-                          key={`${group.name}-${entry.config_id ?? entry.node_id}`}
-                          type="button"
-                          className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
-                          onClick={() => void openActions({ ...entry, clientName: group.name })}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium">{entry.node_label}</span>
-                              <ProtocolBadge protocol={entry.vpn_type} />
-                              <Badge variant={created ? 'success' : 'secondary'} className="text-[10px]">
-                                {created ? 'создан' : 'не создан'}
-                              </Badge>
-                            </div>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              узел ID {entry.node_id}{created ? ` · конфиг #${entry.config_id}` : ''}
-                            </p>
+                    {visibleNodes.map((entry) => (
+                      <button
+                        key={`${group.name}-${entry.config_id}`}
+                        type="button"
+                        className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
+                        onClick={() => void openActions({ ...entry, clientName: group.name })}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium">{entry.node_label}</span>
+                            <ProtocolBadge protocol={entry.vpn_type} />
                           </div>
-                          <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
-                        </button>
-                      )
-                    })}
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            узел ID {entry.node_id} · конфиг #{entry.config_id}
+                          </p>
+                        </div>
+                        <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+                      </button>
+                    ))}
                   </div>
                 </CardContent>
               </Card>
@@ -603,24 +583,13 @@ function UserConfigs() {
         feedback={feedback}
         isForeignConfig={false}
         ownerLabel={null}
-        canManage={Boolean(isAdmin || settings?.can_manage_configs)}
+        canManage={Boolean(settings?.can_manage_configs)}
         isAdmin={isAdmin}
+        users={[]}
         onClose={closeSheet}
         onSend={(destination) => void handleSend(destination)}
         onConfigDeleted={handleConfigDeleted}
         onConfigUpdated={handleConfigUpdated}
-      />
-
-      <CreateConfigDialog
-        open={showCreate}
-        onOpenChange={setShowCreate}
-        isAdmin={isAdmin}
-        currentUserId={settings?.user_id}
-        openvpnEnabled={openvpnEnabled}
-        wireguardEnabled={wireguardEnabled}
-        awg2Enabled={awg2Enabled}
-        quota={quota}
-        onCreated={() => void load({ silent: true })}
       />
     </div>
   )

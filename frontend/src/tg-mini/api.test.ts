@@ -302,3 +302,32 @@ describe('Mini App owner config actions', () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain('/tg-mini/me/configs/132/send')
   })
 })
+
+describe('Mini App network failures', () => {
+  let api: Awaited<ReturnType<typeof loadApi>>
+
+  beforeEach(async () => {
+    initData.value = 'init-data'
+    api = await loadApi()
+    await signIn(api)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('turns an unreachable server into status 0 with the shared Russian text', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+
+    await expect(api.getTgConfigs()).rejects.toMatchObject({
+      status: 0,
+      message: expect.stringContaining('связаться с сервером'),
+    })
+  })
+})

@@ -37,10 +37,14 @@ import {
   resumeUser,
   setUserTrafficLimit,
   suspendUser,
+  getUsers,
+  updateUser,
 } from '@/api/users'
-import { getUsers, updateUser } from '@/api/settings'
 import { getTgNodes } from '@/tg-mini/api'
 import { formatDate, formatDateTime } from '@/lib/datetime'
+import { clientStatus } from '@/tg-mini/lib/clientStatus'
+import { clientsSubtitle } from '@/tg-mini/lib/subtitles'
+import { parseTrafficLimitGb } from '@/tg-mini/lib/trafficLimit'
 import { formatBytes } from '@/lib/trafficFormat'
 import { selectablePlanNodes } from '@/tg-mini/lib/planNodes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
@@ -65,20 +69,8 @@ const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
   { value: 'expired', label: 'Истекли' },
 ]
 
-function isExpired(user: User): boolean {
-  if (!user.access_until) return false
-  const until = new Date(user.access_until).getTime()
-  return Number.isFinite(until) && until < Date.now()
-}
-
-function statusOf(user: User): StatusFilter {
-  if (user.suspended_at) return 'suspended'
-  if (isExpired(user)) return 'expired'
-  return 'active'
-}
-
 function statusBadge(user: User) {
-  const status = statusOf(user)
+  const status = clientStatus(user)
   if (status === 'suspended') {
     return <Badge variant="destructive">Заблокирован</Badge>
   }
@@ -128,7 +120,7 @@ export default function Clients() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     return subscribers.filter((user) => {
-      if (status !== 'all' && statusOf(user) !== status) return false
+      if (status !== 'all' && clientStatus(user) !== status) return false
       if (!query) return true
       return (
         user.username.toLowerCase().includes(query) ||
@@ -160,7 +152,7 @@ export default function Clients() {
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Клиенты"
-        subtitle={`${subscribers.length} абонент${subscribers.length === 1 ? '' : 'ов'}`}
+        subtitle={clientsSubtitle(subscribers.length)}
         onRefresh={() => void load()}
         refreshing={loading}
       />
@@ -326,6 +318,7 @@ function ClientActionsDialog({
   const [tab, setTab] = useState<ClientTab>('actions')
   const [reason, setReason] = useState('Заблокирован администратором')
   const [limitGb, setLimitGb] = useState('')
+  const [limitError, setLimitError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [history, setHistory] = useState<UserHistoryEntry[]>([])
   const [stats, setStats] = useState<UserStatsResponse | null>(null)
@@ -346,6 +339,7 @@ function ClientActionsDialog({
     setLimitGb(
       user?.traffic_limit_bytes ? String(Math.round(user.traffic_limit_bytes / 1024 ** 3)) : '',
     )
+    setLimitError(null)
     setHistory([])
     setStats(null)
     setDetailError(null)
@@ -495,7 +489,7 @@ function ClientActionsDialog({
                 <div className="flex gap-2">
                   <Input
                     id="traffic-limit"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     value={limitGb}
                     onChange={(e) => setLimitGb(e.target.value)}
                     placeholder="без лимита"
@@ -505,13 +499,19 @@ function ClientActionsDialog({
                     variant="outline"
                     disabled={busy}
                     onClick={() => {
-                      const gb = Number.parseInt(limitGb, 10)
-                      onLimit(Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : null)
+                      const parsed = parseTrafficLimitGb(limitGb)
+                      if (parsed.kind === 'invalid') {
+                        setLimitError('Укажите число больше 0')
+                        return
+                      }
+                      setLimitError(null)
+                      onLimit(parsed.kind === 'unset' ? null : parsed.bytes)
                     }}
                   >
                     <Gauge size={15} /> ОК
                   </Button>
                 </div>
+                {limitError && <p className="text-xs text-destructive">{limitError}</p>}
                 <Button
                   type="button"
                   variant="ghost"

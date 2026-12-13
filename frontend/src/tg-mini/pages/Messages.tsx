@@ -17,10 +17,11 @@ import {
   sendTgMessageThread,
 } from '@/tg-mini/api'
 import { formatRelative, formatTime } from '@/lib/datetime'
+import { feedMaxLength } from '@/tg-mini/lib/messageLimits'
+import { threadsSubtitle } from '@/tg-mini/lib/subtitles'
 import { cn } from '@/lib/utils'
 import type { MessageThread, UserMessageItem } from '@/types'
 
-const MESSAGE_LIMIT = 4096
 const FEED_LIMIT = 50
 const POLL_MS = 7_000
 
@@ -118,7 +119,7 @@ function ChatFeed({
               onSubmit()
             }
           }}
-          maxLength={MESSAGE_LIMIT}
+          maxLength={feedMaxLength(ownDirection)}
           rows={2}
           placeholder={placeholder}
           aria-label={placeholder}
@@ -140,6 +141,7 @@ function SubscriberChat() {
   const [sending, setSending] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const feedKeyRef = useRef<string | null>(null)
 
   const markRead = useCallback(() => {
     void markTgMeMessagesRead().catch(() => {
@@ -152,9 +154,13 @@ function SubscriberChat() {
       if (!silent) setLoading(true)
       try {
         const next = await getTgMeMessages({ limit: FEED_LIMIT })
+        const key = next.length ? `${next.length}:${next[next.length - 1].id}` : '0'
+        const changed = key !== feedKeyRef.current
+        feedKeyRef.current = key
         setMessages((prev) => (sameFeed(prev, next) ? prev : next))
         setError(null)
-        markRead()
+        // Тихий опрос раз в 7 с не должен писать «прочитано», если ничего не пришло.
+        if (changed) markRead()
       } catch (err) {
         if (!silent) setError(errorText(err, 'Не удалось загрузить переписку'))
       } finally {
@@ -246,7 +252,10 @@ function AdminThreadFeed({ thread, onActivity }: AdminThreadFeedProps) {
     async (silent = false) => {
       if (!silent) setLoading(true)
       try {
-        const next = await getTgMessageThread(thread.user_id, { limit: FEED_LIMIT })
+        const next = await getTgMessageThread(thread.user_id, {
+          limit: FEED_LIMIT,
+          markRead: !silent,
+        })
         setMessages((prev) => (sameFeed(prev, next) ? prev : next))
         setError(null)
         // Открытие диалога помечает входящие прочитанными на сервере — обновляем список.
@@ -390,7 +399,7 @@ function AdminChat() {
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Чат"
-        subtitle={`${threads.length} диалог${threads.length === 1 ? '' : 'ов'}`}
+        subtitle={threadsSubtitle(threads.length)}
         onRefresh={() => void refresh()}
         refreshing={refreshing}
       />

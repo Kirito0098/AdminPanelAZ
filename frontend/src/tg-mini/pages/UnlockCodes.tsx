@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -15,12 +15,15 @@ import {
   unlockCodeStatusLabel,
 } from '@/lib/unlockCodeStatus'
 import { cn } from '@/lib/utils'
-import { PROTOCOL_ORDER, protocolLabel } from '@/lib/vpnTypes'
+import { unlockCodesSubtitle } from '@/tg-mini/lib/subtitles'
+import { protocolLabel } from '@/lib/vpnTypes'
+import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import type { UnlockCodeRecord } from '@/types'
 import { Ban, CalendarClock, Copy, KeyRound, Loader2, RefreshCw, ShieldCheck, Trash2, Users } from 'lucide-react'
 
-const ALL_PROTOCOLS: UnlockCodeProtocol[] = [...PROTOCOL_ORDER]
+const UNLOCK_CODES_PAGE_SIZE = 50
+const UNLOCK_CODES_MAX_LIMIT = 500
 
 /** Человеческие подписи режима выдачи вместо сырых single/multi. */
 const UNLOCK_MODE_LABELS: Record<string, string> = {
@@ -77,16 +80,11 @@ export default function UnlockCodes() {
   const [codeExpiresAt, setCodeExpiresAt] = useState('')
   const [selectedProtocols, setSelectedProtocols] = useState<UnlockCodeProtocol[]>([])
   const [allowedClientsRaw, setAllowedClientsRaw] = useState('')
+  const [visibleLimit, setVisibleLimit] = useState(UNLOCK_CODES_PAGE_SIZE)
+  const [hasMore, setHasMore] = useState(false)
+  const loadedOnceRef = useRef(false)
 
-  const availableProtocols = useMemo(
-    () =>
-      ALL_PROTOCOLS.filter((protocol) => {
-        if (protocol === 'amneziawg2') return Boolean(features.awg2)
-        if (protocol === 'wireguard') return Boolean(features.wireguard || features.amneziawg)
-        return Boolean(features[protocol])
-      }),
-    [features],
-  )
+  const availableProtocols = useMemo(() => featureEnabledProtocols(features), [features])
 
   useEffect(() => {
     setSelectedProtocols((prev) => {
@@ -96,26 +94,32 @@ export default function UnlockCodes() {
     })
   }, [availableProtocols])
 
-  const load = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent ?? false
-    if (silent) {
-      setRefreshing(true)
-    } else {
-      setLoading(true)
-    }
-    setError(null)
-    try {
-      setCodes(await getUnlockCodes())
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-кодов')
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [])
+  const load = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false
+      if (silent) {
+        setRefreshing(true)
+      } else {
+        setLoading(true)
+      }
+      setError(null)
+      try {
+        const rows = await getUnlockCodes({ limit: visibleLimit })
+        setCodes(rows)
+        setHasMore(rows.length >= visibleLimit)
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-кодов')
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [visibleLimit],
+  )
 
   useEffect(() => {
-    void load()
+    void load({ silent: loadedOnceRef.current })
+    loadedOnceRef.current = true
   }, [load])
 
   const toggleProtocol = (protocol: UnlockCodeProtocol) => {
@@ -198,7 +202,7 @@ export default function UnlockCodes() {
     }
   }
 
-  if (loading) {
+  if (loading && codes.length === 0) {
     return <UnlockCodesSkeleton />
   }
 
@@ -206,7 +210,7 @@ export default function UnlockCodes() {
     <div className="tg-mini-dashboard space-y-4">
       <MiniPageHeader
         title="Unlock-коды"
-        subtitle="Создание ключей продления и отзыв из Telegram"
+        subtitle={unlockCodesSubtitle(codes.length)}
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
       />
@@ -229,7 +233,7 @@ export default function UnlockCodes() {
               </p>
             </div>
             <Badge variant="secondary" className="shrink-0">
-              {codes.length} {codes.length === 1 ? 'код' : codes.length < 5 ? 'кода' : 'кодов'}
+              {unlockCodesSubtitle(codes.length)}
             </Badge>
           </div>
 
@@ -483,6 +487,21 @@ export default function UnlockCodes() {
                   </div>
                 )
               })}
+              {hasMore && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={visibleLimit >= UNLOCK_CODES_MAX_LIMIT}
+                  onClick={() =>
+                    setVisibleLimit((current) =>
+                      Math.min(current + UNLOCK_CODES_PAGE_SIZE, UNLOCK_CODES_MAX_LIMIT),
+                    )
+                  }
+                >
+                  Показать ещё
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
