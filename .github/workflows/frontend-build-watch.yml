@@ -1,0 +1,60 @@
+name: frontend build watch
+
+# Установки на main ставят готовый интерфейс из pre-release «frontend-builds» по sha своего HEAD
+# (scripts/panel-frontend-deploy.sh --commit). Если push в main не породил прогон CI (так было
+# с 934cf788 в 2.27.1), ассета нет, и каждый сервер собирает интерфейс npm — на малых VPS с OOM.
+# Здесь раз в несколько часов проверяем, что сборка для верхушки main есть, и иначе запускаем CI.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: frontend-build-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ensure-main-build:
+    name: main has a frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+
+    steps:
+      - name: Check asset for main HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          sha="$(gh api "repos/$repo/commits/main" --jq .sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::не удалось получить sha main: $sha"; exit 1; }
+          name="adminpanelaz-frontend-$sha.tar.gz"
+
+          assets="$(gh release view frontend-builds --repo "$repo" --json assets --jq '.assets[].name' || true)"
+          if grep -qxF "$name" <<<"$assets" && grep -qxF "$name.sha256" <<<"$assets"; then
+            echo "Сборка для main ${sha:0:12} на месте."
+            exit 0
+          fi
+
+          runs="$(gh run list --repo "$repo" --workflow ci.yml --commit "$sha" --limit 50 --json status,event)"
+          active="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
+          dispatched="$(jq '[.[] | select(.status == "completed" and .event == "workflow_dispatch")] | length' <<<"$runs")"
+          if ((active > 0)); then
+            echo "CI для ${sha:0:12} ещё идёт — ассет появится по его завершении."
+            exit 0
+          fi
+          # Ручной/наш прогон уже был и ассета не дал (упал frontend): повтор не поможет, нужен человек.
+          if ((dispatched > 0)); then
+            echo "::error::Для main ${sha:0:12} нет сборки интерфейса, и повторный прогон CI её не дал — смотрите job frontend."
+            exit 1
+          fi
+
+          echo "::warning::Для main ${sha:0:12} нет сборки интерфейса — запускаю CI на main."
+          gh workflow run ci.yml --repo "$repo" --ref main
