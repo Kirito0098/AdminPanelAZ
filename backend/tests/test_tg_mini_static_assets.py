@@ -188,7 +188,7 @@ def test_public_chunks_follow_index_html_after_a_rebuild(static_dir):
 def auth_client(monkeypatch):
     app = FastAPI()
     app.include_router(root.router, prefix="/api")
-    user = SimpleNamespace(username="alice", is_active=True, token_version=0, telegram_id="12345")
+    user = SimpleNamespace(id=1, username="alice", is_active=True, token_version=0, telegram_id="12345")
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = user
     app.dependency_overrides[get_db] = lambda: db

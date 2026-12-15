@@ -99,6 +99,7 @@ class User(Base):
     totp_secret_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     totp_backup_codes_encrypted: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    totp_last_used_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     telegram_id: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
     tg_notify_events: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     bell_notify_categories: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

@@ -127,6 +127,10 @@ class TelegramOidcTokenRequest(BaseModel):
     id_token: str = Field(min_length=20)
 
 
+class TwoFASetupRequest(BaseModel):
+    current_password: str | None = Field(default=None, max_length=256)
+
+
 class TwoFASetupResponse(BaseModel):
     secret: str
     otpauth_uri: str
@@ -135,10 +139,12 @@ class TwoFASetupResponse(BaseModel):
 
 class TwoFAEnableRequest(BaseModel):
     code: str = Field(min_length=6, max_length=8)
+    current_password: str | None = Field(default=None, max_length=256)
 
 
 class TwoFADisableRequest(BaseModel):
     code: str = Field(min_length=6, max_length=16)
+    current_password: str | None = Field(default=None, max_length=256)
 
 
 class TwoFAStatusResponse(BaseModel):
@@ -150,6 +156,11 @@ class TwoFABackupCodesResponse(BaseModel):
     backup_codes: list[str]
 
 
+class PasskeyRegisterOptionsRequest(BaseModel):
+    current_password: str | None = Field(default=None, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
+
+
 class PasskeyRegisterOptionsResponse(BaseModel):
     options: dict[str, Any]
 
@@ -158,6 +169,8 @@ class PasskeyRegisterVerifyRequest(BaseModel):
     credential: dict[str, Any]
     session_key: str
     nickname: str | None = Field(default=None, max_length=128)
+    current_password: str | None = Field(default=None, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
 
 
 class PasskeyAuthOptionsRequest(BaseModel):
@@ -221,6 +234,7 @@ class NodeSshFields(BaseModel):
     ssh_passphrase: str | None = None
     ssh_remote_agent_host: str | None = Field(default=None, max_length=255)
     ssh_remote_agent_port: int | None = Field(default=None, ge=1, le=65535)
+    ssh_host_key_fingerprint: str | None = Field(default=None, max_length=128)
 
     @field_validator(
         # transport живёт в наследниках, у базовой модели такого поля нет
@@ -230,6 +244,7 @@ class NodeSshFields(BaseModel):
         "ssh_private_key",
         "ssh_passphrase",
         "ssh_remote_agent_host",
+        "ssh_host_key_fingerprint",
         mode="before",
         check_fields=False,
     )
@@ -244,6 +259,15 @@ class NodeTransportUpdate(NodeSshFields):
     transport: str
 
 
+class NodeSshHostKeyProbe(BaseModel):
+    ssh_host: str = Field(min_length=1, max_length=255)
+    ssh_port: int = Field(default=22, ge=1, le=65535)
+
+
+class NodeSshHostKeyProbeResponse(BaseModel):
+    fingerprint: str
+
+
 class NodeTransportPreflightResponse(BaseModel):
     ok: bool
     current: str
@@ -252,6 +276,8 @@ class NodeTransportPreflightResponse(BaseModel):
     hint: str | None = None
     probe_status: str | None = None
     probe_error: str | None = None
+    ssh_host_key_fingerprint: str | None = None
+    requires_host_key_confirmation: bool = False
 
 
 class NodeRemoteHostsBody(BaseModel):
@@ -2140,6 +2166,7 @@ class NodeResponse(NodeBase):
     ssh_key_configured: bool = False
     ssh_remote_agent_host: str | None = None
     ssh_remote_agent_port: int | None = None
+    ssh_host_key_fingerprint: str | None = None
     destination_ip: str | None = None
     linked_vpn_node_id: int | None = None
     portal_label: str | None = None
@@ -2180,14 +2207,14 @@ class ActiveNodeResponse(BaseModel):
 
 
 class NodeHaContext(BaseModel):
-    sync_group_id: int
-    group_name: str
-    shared_domain: str
+    sync_group_id: int | None = None
+    group_name: str | None = None
+    shared_domain: str | None = None
     shared_domain_wireguard: str | None = None
     role: str
-    primary_node_id: int
+    primary_node_id: int | None = None
     primary_node_name: str | None = None
-    sync_mode: str
+    sync_mode: str | None = None
     sync_status: SyncStatus
 
 

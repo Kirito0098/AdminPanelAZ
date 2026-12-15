@@ -51,6 +51,19 @@ def _store_challenge(key: str, *, challenge: bytes, purpose: str, user_id: int |
         }
 
 
+def has_registration_challenge(session_key: str, *, user_id: int) -> bool:
+    if not session_key:
+        return False
+    now = time.time()
+    with CHALLENGE_LOCK:
+        entry = CHALLENGE_STORE.get(session_key)
+    if not entry:
+        return False
+    if entry.get("purpose") != "register" or entry.get("user_id") != user_id:
+        return False
+    return now - float(entry.get("created", 0)) <= CHALLENGE_TTL
+
+
 def _pop_challenge(key: str, *, purpose: str, user_id: int | None = None) -> bytes:
     _cleanup_challenges()
     with CHALLENGE_LOCK:
@@ -74,10 +87,9 @@ def get_webauthn_rp_config(request: Request) -> tuple[str, str, str]:
     if settings.webauthn_origin:
         origin = settings.webauthn_origin.rstrip("/")
     else:
-        scheme = request.url.scheme
-        forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-        if forwarded:
-            scheme = forwarded
+        from app.services.ip_restriction import request_scheme
+
+        scheme = request_scheme(request) or request.url.scheme
         if settings.is_production or settings.enforce_https or settings.behind_nginx:
             scheme = "https"
         origin = f"{scheme}://{host_header}"

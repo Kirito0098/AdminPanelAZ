@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -267,10 +268,32 @@ def run_leader_startup_actions() -> None:
         logger.exception("Failed to run privacy upgrade on startup")
 
 
+def _startup_sensitive_paths(
+    app_root: Path, env_path: Path, db_path: Path, cidr_db_path: Path
+) -> list[Path]:
+    from app.services.ddns_settings import ddns_config_path
+    from app.services.node_agent_env import node_agent_env_targets
+
+    paths = [
+        env_path,
+        db_path,
+        cidr_db_path,
+        *node_agent_env_targets(),
+        app_root / "backend" / "proxy_agent.env",
+        Path("/etc/adminpanelaz/proxy_agent.env"),
+        ddns_config_path(),
+    ]
+    mtls_dir = getattr(settings, "node_agent_mtls_dir", None)
+    if mtls_dir is not None:
+        paths.append(Path(mtls_dir) / "agent.key")
+    client_key = getattr(settings, "node_agent_mtls_client_key", None)
+    if client_key:
+        paths.append(Path(client_key))
+    return paths
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    from pathlib import Path
-
     from app.services.health_checks import mark_app_started
 
     mark_app_started()
@@ -280,7 +303,9 @@ async def lifespan(_: FastAPI):
     env_path = app_root / ".env"
     from app.cidr_database import resolve_cidr_db_path
 
-    restrict_sensitive_file_permissions([env_path, db_path, resolve_cidr_db_path()])
+    restrict_sensitive_file_permissions(
+        _startup_sensitive_paths(app_root, env_path, db_path, resolve_cidr_db_path())
+    )
     restrict_backup_dir_permissions(Path(settings.backup_root))
 
     def _start_workers() -> dict:
@@ -332,7 +357,6 @@ app.add_middleware(
     ],
     expose_headers=["Content-Disposition"],
 )
-app.add_middleware(ApiRateLimitMiddleware)
 
 app.include_router(auth.router, prefix=_API_PREFIX)
 app.include_router(session.router, prefix=_API_PREFIX)
@@ -398,6 +422,8 @@ async def portal_host_path_gate_middleware(request, call_next):
         normalize_request_host,
     )
 
+    from starlette.concurrency import run_in_threadpool
+
     host = normalize_request_host(request.headers.get("host"))
     if not host:
         return await call_next(request)
@@ -405,7 +431,7 @@ async def portal_host_path_gate_middleware(request, call_next):
     if is_portal_path_allowed(path):
         return await call_next(request)
 
-    portal = get_cached_portal_domain()
+    portal = await run_in_threadpool(get_cached_portal_domain)
     if portal and host == portal:
         return PlainTextResponse("Not Found", status_code=404)
     return await call_next(request)
@@ -414,10 +440,14 @@ async def portal_host_path_gate_middleware(request, call_next):
 @app.middleware("http")
 async def feature_guard_middleware(request, call_next):
     path = request.url.path
+    normalized = None
     if is_api_path(path, settings):
+        normalized = strip_access_path(path, settings)
+    elif _ACCESS_PREFIX and (path == "/api" or path.startswith("/api/")):
+        normalized = path
+    if normalized is not None:
         from app.services.feature_guards import blocked_json_response, check_path_access, get_feature_service
 
-        normalized = strip_access_path(path, settings)
         blocked = check_path_access(normalized, service=get_feature_service())
         if blocked is not None:
             module_key, _ = blocked
@@ -441,10 +471,6 @@ async def ip_restriction_middleware(request, call_next):
         or path.startswith(f"{api}/tg-mini")
         or path.startswith(f"{api}/telegram/webhook/")
         or path.startswith(f"{api}/ip-blocked")
-        or path.startswith(f"{api}/auth/captcha")
-        or path.startswith(f"{api}/auth/telegram")
-        or path.startswith(f"{api}/auth/refresh")
-        or path.startswith(f"{api}/auth/login")
         or path.startswith("/p/")
         or path == "/p"
         or (_ACCESS_PREFIX and (path.startswith(f"{_ACCESS_PREFIX}/p/") or path == f"{_ACCESS_PREFIX}/p"))
@@ -454,7 +480,6 @@ async def ip_restriction_middleware(request, call_next):
         or path
         in (
             f"{api}/health",
-            f"{api}/health/deep",
             with_access_path(settings, "/ip-blocked"),
         )
     )
@@ -465,6 +490,8 @@ async def ip_restriction_middleware(request, call_next):
     from starlette.concurrency import run_in_threadpool
 
     client_ip = ip_restriction_service.get_client_ip(request)
+    if path == f"{api}/health/deep" and _is_loopback_ip(client_ip):
+        return await call_next(request)
     # Runs on every non-exempt request: SQLite must not block the event loop.
     verdict = await run_in_threadpool(
         _ip_restriction_verdict, client_ip, path, hard_deny_only=tg_mini_hard_deny_only
@@ -477,6 +504,18 @@ async def ip_restriction_middleware(request, call_next):
             return JSONResponse(status_code=403, content={"detail": "Доступ запрещён с вашего IP"})
         return RedirectResponse(url=with_access_path(settings, "/ip-blocked"), status_code=302)
     return await call_next(request)
+
+
+def _is_loopback_ip(value: str) -> bool:
+    import ipaddress
+
+    raw = (value or "").strip()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        return ipaddress.ip_address(raw).is_loopback
+    except ValueError:
+        return False
 
 
 def _ip_restriction_verdict(client_ip: str, path: str, *, hard_deny_only: bool = False) -> str | None:
@@ -505,6 +544,9 @@ def _ip_restriction_verdict(client_ip: str, path: str, *, hard_deny_only: bool =
         return None
     finally:
         db.close()
+
+
+app.add_middleware(ApiRateLimitMiddleware)
 
 
 def _register_openapi_docs_routes() -> None:
@@ -634,8 +676,6 @@ def _mount_frontend(app: FastAPI) -> None:
 
     @app.get(spa_route, include_in_schema=False)
     async def serve_spa(full_path: str, request: Request):
-        from app.services.html_csp import serve_html_with_nonce
-
         api_segment = _API_PREFIX[len(spa_prefix) :].strip("/")
         if full_path.startswith(f"{api_segment}/") or full_path == api_segment or is_scanner_probe_path(full_path):
             from fastapi import HTTPException
@@ -644,11 +684,27 @@ def _mount_frontend(app: FastAPI) -> None:
         # When ACCESS_PATH is set (unless it is /p itself), /p/… is handled by serve_portal_spa_root.
         # Without ACCESS_PATH, portal pages share this catch-all at domain root.
         portal_root = (not spa_prefix) and (full_path == "p" or full_path.startswith("p/"))
-        if full_path and "\x00" not in full_path:
-            candidate = (dist_root / full_path).resolve()
-            if candidate.is_relative_to(dist_root) and candidate.is_file():
-                return FileResponse(candidate)
-        return serve_html_with_nonce(request, index_file, portal_root=portal_root)
+        return _spa_file_response(
+            request,
+            full_path,
+            dist_root=dist_root,
+            index_file=index_file,
+            portal_root=portal_root,
+        )
+
+
+def _spa_file_response(request, full_path: str, *, dist_root, index_file, portal_root: bool = False):
+    from fastapi.responses import FileResponse
+
+    from app.services.html_csp import serve_html_with_nonce
+
+    if full_path and "\x00" not in full_path:
+        candidate = (dist_root / full_path).resolve()
+        if candidate.is_relative_to(dist_root) and candidate.is_file():
+            if candidate == index_file.resolve() or candidate.suffix.lower() == ".html":
+                return serve_html_with_nonce(request, index_file, portal_root=portal_root)
+            return FileResponse(candidate)
+    return serve_html_with_nonce(request, index_file, portal_root=portal_root)
 
 
 if settings.serve_frontend:

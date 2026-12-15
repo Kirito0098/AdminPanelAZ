@@ -4,14 +4,16 @@ import json
 import os
 import secrets
 import time
+from datetime import timezone
 from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from app.auth import (
+    PANEL_LOGIN_DISABLED_DETAIL,
     access_token_session_id,
     allowed_before_password_change,
     assert_panel_login_allowed,
@@ -23,11 +25,12 @@ from app.auth import (
     get_current_user,
     get_password_hash,
     oauth2_scheme,
+    require_sensitive_reauth,
     verify_current_password,
 )
 from app.config import get_settings
 from app.database import get_db
-from app.models import AppSetting, User
+from app.models import ActiveWebSession, AppSetting, User
 from app.schemas import (
     Login2FARequest,
     Login2FARequired,
@@ -37,6 +40,7 @@ from app.schemas import (
     PasskeyAuthVerifyRequest,
     PasskeyCredentialResponse,
     PasskeyListResponse,
+    PasskeyRegisterOptionsRequest,
     PasskeyRegisterOptionsResponse,
     PasskeyRegisterVerifyRequest,
     PasskeyRenameRequest,
@@ -47,6 +51,7 @@ from app.schemas import (
     TwoFABackupCodesResponse,
     TwoFADisableRequest,
     TwoFAEnableRequest,
+    TwoFASetupRequest,
     TwoFASetupResponse,
     TwoFAStatusResponse,
     UserResponse,
@@ -56,7 +61,7 @@ from app.services.admin_bootstrap import (
     scrub_admin_bootstrap_secret_from_env,
     should_scrub_env_after_password_change,
 )
-from app.services.auth_rate_limit import auth_rate_limit_service
+from app.services.auth_rate_limit import auth_rate_limit_service, login_account_key
 from app.services.captcha import captcha_service
 from app.services.ip_restriction import ip_restriction_service
 from app.services.password_policy import validate_password
@@ -64,6 +69,7 @@ from app.services.refresh_token import (
     create_refresh_token,
     invalidate_user_sessions,
     refresh_token_family,
+    revoke_all_user_tokens,
     revoke_refresh_token,
     rotate_refresh_token,
 )
@@ -84,6 +90,7 @@ from app.services.telegram_oidc import (
     telegram_id_from_claims,
     verify_id_token,
 )
+from app.services.shared_state import pop_state, put_state
 from app.services.totp_service import (
     encrypt_backup_codes,
     encrypt_totp_secret,
@@ -94,12 +101,19 @@ from app.services.totp_service import (
     require_valid_totp,
     verify_totp_code,
 )
-from app.services.webauthn_service import list_passkeys, user_has_passkeys, webauthn_service
+from app.services.webauthn_service import (
+    has_registration_challenge,
+    list_passkeys,
+    user_has_passkeys,
+    webauthn_service,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
 
 OIDC_STATE_COOKIE = "tg_oidc_state"
+LEGACY_LOGIN_NONCE_COOKIE = "tg_login_nonce"
+LEGACY_LOGIN_NONCE_NAMESPACE = "tg_legacy_login_nonce"
 
 
 def _get_telegram_auth_settings(db: Session) -> tuple[str, str, int]:
@@ -138,14 +152,7 @@ def _legacy_login_enabled(db: Session) -> bool:
 
 
 def _resolve_user_by_telegram_id(db: Session, tg_id: str) -> User | None:
-    user = db.query(User).filter(User.telegram_id == tg_id).first()
-    if user:
-        return user
-    user = db.query(User).filter(User.username == f"tg_{tg_id}").first()
-    if user and not user.telegram_id:
-        user.telegram_id = tg_id
-        db.commit()
-    return user
+    return db.query(User).filter(User.telegram_id == tg_id).first()
 
 
 def _telegram_login_redirect(user: User, db: Session, request: Request) -> RedirectResponse:
@@ -177,6 +184,8 @@ def _complete_telegram_login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Этот Telegram аккаунт не привязан ни к одному пользователю панели",
         )
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=PANEL_LOGIN_DISABLED_DETAIL)
     # Mini App signs in through Telegram and is not gated by panel_login_enabled.
     assert_panel_login_allowed(user, mini=mini)
     admin_notify_service.send_login_success(
@@ -192,6 +201,25 @@ def _complete_telegram_login(
 
 def _oidc_login_error_redirect(message: str) -> RedirectResponse:
     return RedirectResponse(url=f"{with_access_path(settings, '/login')}?tg_error={quote(message)}", status_code=302)
+
+
+def _set_legacy_login_nonce_cookie(response: Response, nonce: str, request: Request, *, max_age: int) -> None:
+    response.set_cookie(
+        key=LEGACY_LOGIN_NONCE_COOKIE,
+        value=nonce,
+        httponly=True,
+        secure=refresh_token_cookie_secure(settings, request),
+        samesite="lax",
+        max_age=max_age,
+        path=auth_cookie_path(settings),
+    )
+
+
+def _consume_legacy_login_nonce(request: Request) -> bool:
+    nonce = (request.cookies.get(LEGACY_LOGIN_NONCE_COOKIE) or "").strip()
+    if not nonce:
+        return False
+    return pop_state(LEGACY_LOGIN_NONCE_NAMESPACE, nonce) is not None
 
 
 def _set_oidc_state_cookie(response: Response, state: str, request: Request) -> None:
@@ -259,7 +287,7 @@ def _issue_token_pair(
 ) -> Token:
     # One login = one web session = one refresh-token family, so revoking the session ends all of it.
     web_session_id = active_web_session_service.generate_session_id()
-    access = create_user_access_token(user, session_id=web_session_id)
+    access = create_user_access_token(user, session_id=web_session_id, auth_time=int(time.time()))
     raw_refresh, _ = create_refresh_token(db, user, family_id=web_session_id)
     if response is not None:
         _set_refresh_cookie(response, raw_refresh, request)
@@ -272,6 +300,18 @@ def _issue_token_pair(
             force=True,
         )
     return Token(access_token=access, web_session_id=web_session_id)
+
+
+def _session_auth_time(db: Session, session_id: str | None) -> int | None:
+    if not session_id:
+        return None
+    row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()
+    if row is None or row.created_at is None:
+        return None
+    created = row.created_at
+    if created.tzinfo is None:
+        return int(created.replace(tzinfo=timezone.utc).timestamp())
+    return int(created.timestamp())
 
 
 def _clear_refresh_cookie(response: Response, request: Request | None = None) -> None:
@@ -290,14 +330,22 @@ def _requires_2fa(db: Session, user: User) -> bool:
     return bool(user.totp_enabled or user_has_passkeys(db, user.id))
 
 
+def _record_failed_auth_attempt(client_ip: str, username: str | None = None) -> None:
+    ip_restriction_service.record_login_attempt(client_ip, success=False)
+    auth_rate_limit_service.record_failure(client_ip)
+    if username:
+        auth_rate_limit_service.record_failure(login_account_key(username))
+
+
 def _user_from_2fa_token(db: Session, temp_token: str, client_ip: str) -> User:
     username = decode_2fa_pending_token(temp_token)
+    auth_rate_limit_service.check(login_account_key(username))
     user = db.query(User).filter(User.username == username).first()
     if not user or not user.is_active:
-        auth_rate_limit_service.record_failure(client_ip)
+        _record_failed_auth_attempt(client_ip, username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный код 2FA")
     if not _requires_2fa(db, user):
-        auth_rate_limit_service.record_failure(client_ip)
+        _record_failed_auth_attempt(client_ip, username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="2FA не настроена")
     return user
 
@@ -305,7 +353,7 @@ def _user_from_2fa_token(db: Session, temp_token: str, client_ip: str) -> User:
 def _complete_2fa_login(user: User, db: Session, request: Request, response: Response, *, details: str) -> Token:
     client_ip = ip_restriction_service.get_client_ip(request)
     ip_restriction_service.record_login_attempt(client_ip, success=True)
-    auth_rate_limit_service.record_success(client_ip)
+    auth_rate_limit_service.record_success(login_account_key(user.username))
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -336,18 +384,20 @@ def _login_with_checks(
     response: Response | None = None,
 ) -> Token | Login2FARequired:
     client_ip = ip_restriction_service.get_client_ip(request)
+    account_key = login_account_key(username)
     auth_rate_limit_service.check(client_ip)
+    auth_rate_limit_service.check(account_key)
     if ip_restriction_service.login_needs_captcha(client_ip):
         if not captcha_id or not captcha_text:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Требуется капча")
         if not captcha_service.verify(captcha_id, captcha_text):
-            ip_restriction_service.record_login_attempt(client_ip, success=False)
-            auth_rate_limit_service.record_failure(client_ip)
+            _record_failed_auth_attempt(client_ip, username)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Неверный код капчи")
     user = authenticate_user(db, username, password)
     if not user:
         attempts = ip_restriction_service.record_login_attempt(client_ip, success=False)
         auth_rate_limit_service.record_failure(client_ip)
+        auth_rate_limit_service.record_failure(account_key)
         if settings.audit_log_enabled:
             log_action(
                 db,
@@ -375,7 +425,7 @@ def _login_with_checks(
         )
 
     ip_restriction_service.record_login_attempt(client_ip, success=True)
-    auth_rate_limit_service.record_success(client_ip)
+    auth_rate_limit_service.record_success(account_key)
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -411,9 +461,14 @@ def captcha_required(request: Request):
 
 
 @router.get("/telegram/config")
-def telegram_login_config(request: Request, db: Session = Depends(get_db)):
+def telegram_login_config(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     from app.services.feature_guards import get_feature_service
 
+    response.headers["Cache-Control"] = "no-store"
     if not get_feature_service().is_enabled("telegram"):
         return {
             "module_enabled": False,
@@ -432,6 +487,12 @@ def telegram_login_config(request: Request, db: Session = Depends(get_db)):
     oidc_ready = oidc_enabled and bool(oidc_client_id and oidc_secret)
     legacy_ready = legacy_enabled and bool(token and username)
     auth_method = "oidc" if oidc_enabled else ("legacy" if legacy_enabled else "none")
+    if legacy_ready:
+        from datetime import timedelta
+
+        nonce = secrets.token_urlsafe(24)
+        put_state(LEGACY_LOGIN_NONCE_NAMESPACE, nonce, {}, ttl=timedelta(seconds=max_age))
+        _set_legacy_login_nonce_cookie(response, nonce, request, max_age=max_age)
     root = resolve_request_url_root(request, behind_nginx=settings.behind_nginx).rstrip("/")
     return {
         "module_enabled": True,
@@ -570,6 +631,11 @@ def telegram_login_callback(request: Request, db: Session = Depends(get_db)):
     ok, err = _verify_telegram_login(payload, token, max_age)
     if not ok:
         raise HTTPException(status_code=401, detail=err)
+    if not _consume_legacy_login_nonce(request):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Вход через Telegram устарел — откройте страницу входа заново",
+        )
     tg_id = str(payload.get("id", ""))
     user = _complete_telegram_login(db, request, tg_id, mini=False)
     return _telegram_login_redirect(user, db, request)
@@ -612,10 +678,10 @@ def login_2fa(payload: Login2FARequest, request: Request, response: Response, db
     auth_rate_limit_service.check(client_ip)
     user = _user_from_2fa_token(db, payload.temp_token, client_ip)
     if not user.totp_enabled:
-        auth_rate_limit_service.record_failure(client_ip)
+        _record_failed_auth_attempt(client_ip, user.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="TOTP не настроен")
     if not verify_totp_code(user, payload.code):
-        auth_rate_limit_service.record_failure(client_ip)
+        _record_failed_auth_attempt(client_ip, user.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный код 2FA")
     return _complete_2fa_login(user, db, request, response, details="2fa")
 
@@ -636,11 +702,17 @@ def refresh_token(request: Request, response: Response, db: Session = Depends(ge
     try:
         assert_panel_login_allowed(user)
     except HTTPException as exc:
+        revoke_all_user_tokens(db, user.id, reason="panel_login_disabled")
         failed = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         _clear_refresh_cookie(failed, request)
         return failed
     # A pre-upgrade token has no family; its successor starts one, and the access token must name it.
-    access = create_user_access_token(user, session_id=refresh_token_family(db, new_raw or raw))
+    family_id = refresh_token_family(db, new_raw or raw)
+    access = create_user_access_token(
+        user,
+        session_id=family_id,
+        auth_time=_session_auth_time(db, family_id),
+    )
     if new_raw is not None:
         _set_refresh_cookie(response, new_raw, request)
     return Token(access_token=access)
@@ -653,7 +725,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     proven = {refresh_token_family(db, raw) if raw else None, bearer_session_id(request)} - {None}
     for session_id in proven:
         try:
-            active_web_session_service.revoke_session(db, session_id)
+            active_web_session_service.revoke_session(db, session_id, create_if_missing=True)
         except Exception:
             db.rollback()
     if raw:
@@ -688,7 +760,7 @@ def change_password(
     current_user.must_change_password = False
     invalidate_user_sessions(db, current_user, reason="password")
     session_id = access_token_session_id(token)
-    access = create_user_access_token(current_user, session_id=session_id)
+    access = create_user_access_token(current_user, session_id=session_id, auth_time=int(time.time()))
     raw_refresh, _ = create_refresh_token(db, current_user, family_id=session_id)
     _set_refresh_cookie(response, raw_refresh, request)
     if should_scrub_env_after_password_change(current_user.username):
@@ -719,11 +791,23 @@ def twofa_status(current_user: User = Depends(get_current_user)):
 
 
 @router.post("/2fa/setup", response_model=TwoFASetupResponse)
-def twofa_setup(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def twofa_setup(
+    request: Request,
+    payload: TwoFASetupRequest | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
+):
     if current_user.totp_enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA уже включена")
+    require_sensitive_reauth(
+        current_user,
+        token=token,
+        current_password=payload.current_password if payload else None,
+    )
     secret = generate_totp_secret()
     current_user.totp_secret_encrypted = encrypt_totp_secret(secret)
+    current_user.totp_last_used_step = None
     db.commit()
     uri = get_totp_uri(current_user, secret)
     return TwoFASetupResponse(secret=secret, otpauth_uri=uri, qr_data_url=generate_qr_data_url(uri))
@@ -735,11 +819,13 @@ def twofa_enable(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
     if current_user.totp_enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA уже включена")
     if not current_user.totp_secret_encrypted:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Сначала выполните /2fa/setup")
+    require_sensitive_reauth(current_user, token=token, current_password=payload.current_password)
     require_valid_totp(current_user, payload.code)
     backup_codes = generate_backup_codes()
     current_user.totp_enabled = True
@@ -762,13 +848,22 @@ def twofa_disable(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
     if not current_user.totp_enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA не включена")
+    require_sensitive_reauth(
+        current_user,
+        token=token,
+        current_password=payload.current_password,
+        allow_current_totp=True,
+        current_totp_present=bool(payload.code),
+    )
     require_valid_totp(current_user, payload.code)
     current_user.totp_enabled = False
     current_user.totp_secret_encrypted = None
     current_user.totp_backup_codes_encrypted = None
+    current_user.totp_last_used_step = None
     db.commit()
     if settings.audit_log_enabled:
         log_action(
@@ -786,9 +881,17 @@ def twofa_regenerate_backup(
     payload: TwoFADisableRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
     if not current_user.totp_enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA не включена")
+    require_sensitive_reauth(
+        current_user,
+        token=token,
+        current_password=payload.current_password,
+        allow_current_totp=True,
+        current_totp_present=bool(payload.code),
+    )
     require_valid_totp(current_user, payload.code)
     backup_codes = generate_backup_codes()
     current_user.totp_backup_codes_encrypted = encrypt_backup_codes(backup_codes)
@@ -796,12 +899,40 @@ def twofa_regenerate_backup(
     return TwoFABackupCodesResponse(backup_codes=backup_codes)
 
 
+def _require_passkey_reauth(
+    user: User,
+    *,
+    token: str,
+    current_password: str | None = None,
+    totp_code: str | None = None,
+    session_key: str | None = None,
+) -> None:
+    if current_password:
+        require_sensitive_reauth(user, token=token, current_password=current_password)
+        return
+    if totp_code:
+        if not verify_totp_code(user, totp_code):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Неверный код 2FA")
+        return
+    if session_key and has_registration_challenge(session_key, user_id=user.id):
+        return
+    require_sensitive_reauth(user, token=token)
+
+
 @router.post("/passkeys/register/options", response_model=PasskeyRegisterOptionsResponse)
 def passkey_register_options(
     request: Request,
+    payload: PasskeyRegisterOptionsRequest | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
+    _require_passkey_reauth(
+        current_user,
+        token=token,
+        current_password=payload.current_password if payload else None,
+        totp_code=payload.totp_code if payload else None,
+    )
     options = webauthn_service.registration_options(db, current_user, request)
     return PasskeyRegisterOptionsResponse(options=options)
 
@@ -812,7 +943,15 @@ def passkey_register_verify(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
+    _require_passkey_reauth(
+        current_user,
+        token=token,
+        current_password=payload.current_password,
+        totp_code=payload.totp_code,
+        session_key=payload.session_key,
+    )
     row = webauthn_service.registration_verify(
         db,
         current_user,

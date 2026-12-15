@@ -204,7 +204,9 @@ def resolve_request_url_root(
         access_path = access_path_value or ""
 
     if behind_nginx:
-        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+        from app.services.ip_restriction import request_scheme
+
+        proto = request_scheme(request) or "http"
         host = (
             request.headers.get("x-forwarded-host")
             or request.headers.get("host")

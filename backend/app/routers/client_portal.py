@@ -75,6 +75,28 @@ def _configs_for_client(db: Session, client_name: str) -> list[VpnConfig]:
     )
 
 
+def _audit_link_action(
+    db: Session,
+    request: Request,
+    *,
+    actor: User,
+    action: str,
+    details: str,
+    target_user_id: int | None = None,
+) -> None:
+    if not settings.audit_log_enabled:
+        return
+    log_action(
+        db,
+        action=action,
+        user_id=actor.id,
+        username=actor.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=details,
+        target_user_id=target_user_id,
+    )
+
+
 def _assert_can_manage_client(user: User, db: Session, client_name: str) -> None:
     configs = _configs_for_client(db, client_name)
     if not configs:
@@ -118,6 +140,7 @@ def put_app_links(
 @router.post("/clients/{client_name}/link")
 def create_portal_link(
     client_name: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -125,12 +148,20 @@ def create_portal_link(
     _require_portal_domain(db)
     _assert_can_manage_client(current_user, db, client_name)
     row = get_or_create_portal_token(db, client_name=client_name, creator=current_user)
+    _audit_link_action(
+        db,
+        request,
+        actor=current_user,
+        action="portal_link_create",
+        details=f"kind=client client_name={client_name}",
+    )
     return link_response(db, row)
 
 
 @router.post("/clients/{client_name}/rotate")
 def rotate_portal_link(
     client_name: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -138,18 +169,33 @@ def rotate_portal_link(
     _require_portal_domain(db)
     _assert_can_manage_client(current_user, db, client_name)
     row = rotate_portal_token(db, client_name=client_name, creator=current_user)
+    _audit_link_action(
+        db,
+        request,
+        actor=current_user,
+        action="portal_link_rotate",
+        details=f"kind=client client_name={client_name}",
+    )
     return link_response(db, row)
 
 
 @router.post("/clients/{client_name}/revoke")
 def revoke_portal_link(
     client_name: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _require_portal_enabled()
     _assert_can_manage_client(current_user, db, client_name)
     revoke_portal_token(db, client_name=client_name)
+    _audit_link_action(
+        db,
+        request,
+        actor=current_user,
+        action="portal_link_revoke",
+        details=f"kind=client client_name={client_name}",
+    )
     return {"ok": True, "client_name": client_name}
 
 
@@ -171,6 +217,7 @@ def get_user_portal_link(
 @router.post("/users/{user_id}/link")
 def create_user_portal_link(
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -178,12 +225,21 @@ def create_user_portal_link(
     _require_portal_domain(db)
     ensure_portal_user(db, user_id)
     row = get_or_create_user_portal_token(db, user_id=user_id, creator=admin)
+    _audit_link_action(
+        db,
+        request,
+        actor=admin,
+        action="portal_user_link_create",
+        details=f"kind=user user_id={user_id}",
+        target_user_id=user_id,
+    )
     return user_link_response(db, row)
 
 
 @router.post("/users/{user_id}/rotate")
 def rotate_user_portal_link(
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -191,16 +247,33 @@ def rotate_user_portal_link(
     _require_portal_domain(db)
     ensure_portal_user(db, user_id)
     row = rotate_user_portal_token(db, user_id=user_id, creator=admin)
+    _audit_link_action(
+        db,
+        request,
+        actor=admin,
+        action="portal_user_link_rotate",
+        details=f"kind=user user_id={user_id}",
+        target_user_id=user_id,
+    )
     return user_link_response(db, row)
 
 
 @router.post("/users/{user_id}/revoke")
 def revoke_user_portal_link(
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     _require_portal_enabled()
     ensure_portal_user(db, user_id)
     revoke_user_portal_token(db, user_id=user_id)
+    _audit_link_action(
+        db,
+        request,
+        actor=admin,
+        action="portal_user_link_revoke",
+        details=f"kind=user user_id={user_id}",
+        target_user_id=user_id,
+    )
     return {"ok": True, "user_id": user_id}

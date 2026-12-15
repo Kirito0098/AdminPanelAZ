@@ -102,7 +102,12 @@ def sync_portal_domain_after_restore(*, db_path: Path | str, env_path: Path | st
     """Align ``PORTAL_DOMAIN`` in ``.env`` with restored DB; do not run nginx/certbot."""
     from app.services.env_file import EnvFileService
 
-    host = read_portal_domain_from_sqlite(db_path)
+    raw_host = read_portal_domain_from_sqlite(db_path)
+    try:
+        host = normalize_portal_domain(raw_host) if raw_host else ""
+    except ValueError:
+        logger.warning("Restored portal_domain is invalid; clearing PORTAL_DOMAIN")
+        host = ""
     env = EnvFileService(env_path)
     if not host:
         env.remove_env_key("PORTAL_DOMAIN")
@@ -539,6 +544,7 @@ def _revoke_orphaned_client_portal_links(db: Session, config: VpnConfig) -> None
         .filter(
             VpnConfig.node_id == node_id,
             VpnConfig.client_name == client_name,
+            VpnConfig.owner_id == config.owner_id,
             VpnConfig.ha_primary_config_id.is_(None),
             VpnConfig.id != config_id,
         )
@@ -811,7 +817,18 @@ def _list_files_for_configs(db: Session, configs: list[VpnConfig]) -> list[dict]
             policy_cache[cache_key] = _portal_visibility_policy(db, owner)
         policy = policy_cache[cache_key]
         if files_by_key is None:
-            files = adapter.get_profile_files(config.client_name, config.vpn_type)
+            try:
+                files = adapter.get_profile_files(config.client_name, config.vpn_type)
+            except Exception as exc:  # noqa: BLE001 - one unhealthy client must not break the whole list
+                log = logger.info if isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS) else logger.warning
+                log(
+                    "Profile files read failed for node_id=%s client=%s (%s)",
+                    config.node_id,
+                    config.client_name,
+                    type(exc).__name__,
+                    exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
+                )
+                files = []
         else:
             files = files_by_key.get(profile_files_batch_key(config.client_name, config.vpn_type), [])
         files = enrich_profile_files(config.client_name, files)
@@ -1150,17 +1167,17 @@ def _build_node_portal_entries(
     node_id: int,
     client_names: list[str],
     base: str,
+    owner_id: int | None = None,
 ) -> list[dict]:
     """Portal entries of every requested client of one node: one config query, one file batch."""
-    configs = (
-        db.query(VpnConfig)
-        .filter(
-            VpnConfig.node_id == node_id,
-            VpnConfig.client_name.in_(client_names),
-            VpnConfig.ha_primary_config_id.is_(None),
-        )
-        .all()
+    query = db.query(VpnConfig).filter(
+        VpnConfig.node_id == node_id,
+        VpnConfig.client_name.in_(client_names),
+        VpnConfig.ha_primary_config_id.is_(None),
     )
+    if owner_id is not None:
+        query = query.filter(VpnConfig.owner_id == owner_id)
+    configs = query.all()
     configs_by_name: dict[str, list[VpnConfig]] = {}
     for config in configs:
         configs_by_name.setdefault(config.client_name, []).append(config)
@@ -1300,6 +1317,7 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
                     node_id=node_id,
                     client_names=client_names,
                     base=base,
+                    owner_id=user.id,
                 )
             except Exception as exc:
                 failed_nodes.add(node_id)
@@ -1358,6 +1376,7 @@ def _read_client_portal_profile(
     client_name: str,
     path: str | None = None,
     file_id: str | None = None,
+    owner_id: int | None = None,
 ) -> tuple[str, str | bytes]:
     path = (path or "").strip()
     file_id = (file_id or "").strip()
@@ -1365,15 +1384,14 @@ def _read_client_portal_profile(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Не указан файл")
     if path and ".." in path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректный путь")
-    configs = (
-        db.query(VpnConfig)
-        .filter(
-            VpnConfig.node_id == node_id,
-            VpnConfig.client_name == client_name,
-            VpnConfig.ha_primary_config_id.is_(None),
-        )
-        .all()
+    query = db.query(VpnConfig).filter(
+        VpnConfig.node_id == node_id,
+        VpnConfig.client_name == client_name,
+        VpnConfig.ha_primary_config_id.is_(None),
     )
+    if owner_id is not None:
+        query = query.filter(VpnConfig.owner_id == owner_id)
+    configs = query.all()
     with node_request_timeout_cap(PORTAL_NODE_TIMEOUT_SECONDS):
         allowed_files = _list_files_for_configs(db, configs)
         if file_id:
@@ -1422,8 +1440,11 @@ def read_portal_profile(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     if not ((path or "").strip() or (file_id or "").strip()):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Не указан файл")
+    if path and ".." in path:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректный путь")
 
     targets = _owned_portal_targets(db, user_id=resolution.user_row.user_id)
+    node_info = _portal_node_info(db, sorted({node_id for node_id, _ in targets}))
     hint_name = (client_name or "").strip().lower()
 
     def hint_misses(target: tuple[int, str]) -> tuple[int, int]:
@@ -1433,6 +1454,9 @@ def read_portal_profile(
         return (node_miss, name_miss)
 
     for target_node_id, target_client_name in sorted(targets, key=hint_misses):
+        info = node_info.get(target_node_id)
+        if info is not None and info.offline:
+            continue
         try:
             return _read_client_portal_profile(
                 db,
@@ -1440,10 +1464,27 @@ def read_portal_profile(
                 client_name=target_client_name,
                 path=path,
                 file_id=file_id,
+                owner_id=resolution.user_row.user_id,
             )
         except HTTPException as exc:
-            if exc.status_code != status.HTTP_404_NOT_FOUND:
-                raise
+            if exc.status_code == status.HTTP_404_NOT_FOUND or exc.status_code >= 500:
+                logger.warning(
+                    "User portal: skipping node_id=%s client=%s after HTTP %s",
+                    target_node_id,
+                    target_client_name,
+                    exc.status_code,
+                )
+                continue
+            raise
+        except _EXPECTED_PORTAL_NODE_ERRORS as exc:
+            logger.warning(
+                "User portal: skipping node_id=%s client=%s (%s)",
+                target_node_id,
+                target_client_name,
+                type(exc).__name__,
+                exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
+            )
+            continue
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Файл не найден")
 
 

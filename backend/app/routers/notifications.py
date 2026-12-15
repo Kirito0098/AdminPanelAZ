@@ -43,7 +43,11 @@ from app.services.admin_panel_notifications import (
     wait_for_stream_update,
 )
 from app.services.feature_guards import get_feature_service
-from app.services.stream_ticket import admin_from_stream_ticket
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
 from app.services.user_access_requests import expire_stale_pending_requests
 
 logger = logging.getLogger(__name__)
@@ -259,12 +263,19 @@ async def notifications_stream(
     request: Request,
     ticket: str = Query(..., description="Разовый ticket из POST /api/stream-ticket"),
 ):
-    # Билет разовый: проверяем один раз при подключении на короткой сессии.
     auth_db = _db_session_factory()
     try:
-        admin_from_stream_ticket(auth_db, ticket, _STREAM_NAME)
+        stream_admin = admin_from_stream_ticket(auth_db, ticket, _STREAM_NAME)
+        stream_ctx = stream_ticket_context(stream_admin)
     finally:
         auth_db.close()
+
+    def _stream_access_ok() -> bool:
+        check_db = _db_session_factory()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
 
     async def event_generator() -> str:
         previous: str | None = None
@@ -272,6 +283,14 @@ async def notifications_stream(
         while True:
             if await request.is_disconnected():
                 break
+            if stream_ctx is not None:
+                try:
+                    still_allowed = await asyncio.to_thread(_stream_access_ok)
+                except Exception as exc:  # noqa: BLE001 - fail closed if auth storage fails
+                    logger.warning("notifications stream auth check failed: %s", exc)
+                    still_allowed = False
+                if not still_allowed:
+                    break
             now = monotonic()
             if now - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
                 yield ": heartbeat\n\n"

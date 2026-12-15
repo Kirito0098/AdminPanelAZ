@@ -19,29 +19,57 @@ def _fail(message: str) -> None:
     raise SystemExit(1)
 
 
+def _redis_reachable(redis_url: str) -> bool:
+    try:
+        import redis
+
+        client = redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3)
+        return bool(client.ping())
+    except Exception:  # noqa: BLE001 - startup check reports a readable failure instead of raising
+        return False
+
+
 def _validate_redis_rate_limit(settings: Settings) -> None:
     import os
 
-    workers = max(1, int(os.environ.get("UVICORN_WORKERS", settings.uvicorn_workers or 1)))
-    needs_redis = workers > 1 or settings.auth_rate_limit_backend == "redis" or settings.api_rate_limit_backend == "redis"
-    if not needs_redis:
+    raw_workers = os.environ.get("UVICORN_WORKERS")
+    if raw_workers is None or not str(raw_workers).strip():
+        raw_workers = settings.uvicorn_workers or 1
+    try:
+        workers = max(1, int(raw_workers))
+    except (TypeError, ValueError):
+        workers = 1
+    if workers > 1:
+        if not (settings.redis_url or "").strip():
+            _fail(
+                "Для UVICORN_WORKERS>1 или *_RATE_LIMIT_BACKEND=redis задайте REDIS_URL "
+                "(см. SECURITY.md)."
+            )
+        if settings.auth_rate_limit_backend != "redis":
+            logger.warning(
+                "UVICORN_WORKERS=%d, AUTH_RATE_LIMIT_BACKEND=%s — принудительно включён redis",
+                workers,
+                settings.auth_rate_limit_backend,
+            )
+            settings.auth_rate_limit_backend = "redis"
+        if settings.api_rate_limit_backend != "redis":
+            logger.warning(
+                "UVICORN_WORKERS=%d, API_RATE_LIMIT_BACKEND=%s — принудительно включён redis",
+                workers,
+                settings.api_rate_limit_backend,
+            )
+            settings.api_rate_limit_backend = "redis"
+        if not _redis_reachable(settings.redis_url.strip()):
+            _fail(
+                "Redis недоступен по REDIS_URL при UVICORN_WORKERS>1: лимиты нельзя "
+                "считать общими без Redis (см. SECURITY.md)."
+            )
         return
-    if not (settings.redis_url or "").strip():
+    needs_redis = settings.auth_rate_limit_backend == "redis" or settings.api_rate_limit_backend == "redis"
+    if needs_redis and not (settings.redis_url or "").strip():
         _fail(
             "Для UVICORN_WORKERS>1 или *_RATE_LIMIT_BACKEND=redis задайте REDIS_URL "
             "(см. SECURITY.md)."
-        )
-    if workers > 1 and settings.auth_rate_limit_backend != "redis":
-        logger.warning(
-            "UVICORN_WORKERS=%d, но AUTH_RATE_LIMIT_BACKEND=%s — используйте redis",
-            workers,
-            settings.auth_rate_limit_backend,
-        )
-    if workers > 1 and settings.api_rate_limit_backend != "redis":
-        logger.warning(
-            "UVICORN_WORKERS=%d, но API_RATE_LIMIT_BACKEND=%s — используйте redis",
-            workers,
-            settings.api_rate_limit_backend,
         )
 
 
@@ -101,11 +129,51 @@ def restrict_backup_dir_permissions(backup_root: Path) -> None:
             logger.warning("Could not restrict permissions on %s: %s", path, exc)
 
 
+_WEAK_API_KEY_MARKERS = (
+    "adminpanelaz",
+    "change-me",
+    "changeme",
+    "password",
+    "qwerty",
+    "secret",
+    "default",
+    "example",
+    "node-agent",
+    "node_agent",
+    "node-key",
+    "proxy-agent",
+    "proxy_agent",
+    "0123456789",
+)
+
+
+def api_key_strength_error(api_key: str, *, default_key: str | None = None) -> str | None:
+    """Return a human-readable reason when a node/proxy agent key is too weak, else None."""
+    value = api_key or ""
+    if not value:
+        return "ключ не задан"
+    if default_key is not None and value == default_key:
+        return "используется ключ по умолчанию"
+    if len(value) < 24:
+        return "нужно минимум 24 символа"
+    if len(set(value)) < 8:
+        return "слишком мало разных символов"
+    lowered = value.lower()
+    for marker in _WEAK_API_KEY_MARKERS:
+        if marker in lowered:
+            return f"содержит предсказуемый фрагмент «{marker}»"
+    for size in range(1, len(value) // 2 + 1):
+        if len(value) % size == 0 and value == value[:size] * (len(value) // size):
+            return "состоит из повтора короткой строки"
+    return None
+
+
 def validate_node_agent_key(api_key: str, *, production: bool) -> None:
     if not production:
         return
-    if not api_key or api_key == DEFAULT_NODE_AGENT_KEY or len(api_key) < 24:
+    problem = api_key_strength_error(api_key, default_key=DEFAULT_NODE_AGENT_KEY)
+    if problem:
         _fail(
-            "В production задайте NODE_AGENT_API_KEY (минимум 24 случайных символа). "
-            "Пример: openssl rand -hex 32"
+            "В production задайте NODE_AGENT_API_KEY (минимум 24 случайных символа): "
+            f"{problem}. Пример: openssl rand -hex 32"
         )

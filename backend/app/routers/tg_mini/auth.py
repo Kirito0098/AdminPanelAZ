@@ -56,7 +56,12 @@ def tg_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Этот Telegram аккаунт не привязан ни к одному пользователю панели",
         )
-    access_token = root.create_tg_mini_token(user.username, tg_id, token_version=user.token_version or 0)
+    access_token = root.create_tg_mini_token(
+        user.username,
+        tg_id,
+        token_version=user.token_version or 0,
+        user_id=user.id,
+    )
     # Admin screens are separate chunks; without the marker the backend hides them.
     set_tg_mini_asset_marker_cookie(response, get_settings(), tg_id, request)
     return {"access_token": access_token, "token_type": "bearer", "telegram_id": tg_id}

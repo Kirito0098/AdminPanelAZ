@@ -50,8 +50,16 @@ def session_heartbeat(
 
 
 @router.post("/stream-ticket", response_model=StreamTicketResponse)
-def create_stream_ticket(payload: StreamTicketRequest, current_user: User = Depends(require_admin)):
+def create_stream_ticket(
+    payload: StreamTicketRequest,
+    current_user: User = Depends(require_admin),
+    token: str = Depends(oauth2_scheme),
+):
     return StreamTicketResponse(
-        ticket=issue_stream_ticket(current_user, payload.stream),
+        ticket=issue_stream_ticket(
+            current_user,
+            payload.stream,
+            session_id=access_token_session_id(token),
+        ),
         expires_in_seconds=int(STREAM_TICKET_TTL.total_seconds()),
     )

@@ -109,7 +109,10 @@ def test_both_redirect_endpoints_open_a_session(db, user, monkeypatch, endpoint)
         monkeypatch.setattr(auth_router, "_get_telegram_auth_settings", lambda _db: ("bot", "name", 86400))
         monkeypatch.setattr(auth_router, "_legacy_login_enabled", lambda _db: True)
         monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (True, ""))
-        response = auth_router.telegram_login_callback(_request(), db)
+        monkeypatch.setattr(auth_router, "pop_state", lambda *_a, **_k: {})
+        request = _request()
+        request.scope["headers"] = [*request.scope["headers"], (b"cookie", b"tg_login_nonce=test-nonce")]
+        response = auth_router.telegram_login_callback(request, db)
     else:
         monkeypatch.setattr(auth_router, "_get_telegram_oidc_settings", lambda _db: (True, "cid", "secret"))
         monkeypatch.setattr(auth_router, "pop_oidc_state", lambda _s: {"redirect_uri": "x", "code_verifier": "v"})

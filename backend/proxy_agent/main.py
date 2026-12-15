@@ -64,8 +64,24 @@ def _validate_api_key_or_exit() -> None:
 
 _validate_api_key_or_exit()
 
+def _agent_sensitive_paths() -> list[Path]:
+    from app.services.node_update import resolve_repo_root
+
+    paths = [Path("/etc/adminpanelaz/proxy_agent.env"), Path(PROXY_AGENT_MTLS_SERVER_KEY)]
+    root = resolve_repo_root()
+    if root is not None:
+        paths.insert(0, root / "backend" / "proxy_agent.env")
+    return paths
+
+
 @asynccontextmanager
 async def _proxy_agent_lifespan(_: FastAPI):
+    try:
+        from app.services.security_bootstrap import restrict_sensitive_file_permissions
+
+        restrict_sensitive_file_permissions(_agent_sensitive_paths())
+    except Exception:  # noqa: BLE001 - permission tightening must not prevent the agent from starting
+        pass
     try:
         from app.services.node_update import resolve_repo_root
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup

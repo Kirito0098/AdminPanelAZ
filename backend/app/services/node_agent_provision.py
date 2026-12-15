@@ -9,7 +9,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.services.atomic_file import atomic_write_text
-from app.services.node_agent_env import node_agent_env_targets
+from app.services.node_agent_env import node_agent_env_lock, node_agent_env_targets
 from app.services.node_update import resolve_repo_root, schedule_agent_restart
 
 _DIR_MODE = 0o700
@@ -82,28 +82,29 @@ def _env_set_line(key: str, value: str) -> str:
 
 
 def _write_env_updates(env_file: Path, updates: dict[str, str]) -> None:
-    lines: list[str] = []
-    if env_file.is_file():
-        lines = env_file.read_text(encoding="utf-8").splitlines()
+    with node_agent_env_lock(env_file):
+        lines: list[str] = []
+        if env_file.is_file():
+            lines = env_file.read_text(encoding="utf-8").splitlines()
 
-    result: list[str] = []
-    seen: set[str] = set()
-    key_pattern = re.compile(r"^([A-Z0-9_]+)=")
+        result: list[str] = []
+        seen: set[str] = set()
+        key_pattern = re.compile(r"^([A-Z0-9_]+)=")
 
-    for line in lines:
-        match = key_pattern.match(line)
-        if match and match.group(1) in updates:
-            key = match.group(1)
-            result.append(_env_set_line(key, updates[key]))
-            seen.add(key)
-        else:
-            result.append(line)
+        for line in lines:
+            match = key_pattern.match(line)
+            if match and match.group(1) in updates:
+                key = match.group(1)
+                result.append(_env_set_line(key, updates[key]))
+                seen.add(key)
+            else:
+                result.append(line)
 
-    for key, value in updates.items():
-        if key not in seen:
-            result.append(_env_set_line(key, value))
+        for key, value in updates.items():
+            if key not in seen:
+                result.append(_env_set_line(key, value))
 
-    atomic_write_text(env_file, "\n".join(result) + "\n")
+        atomic_write_text(env_file, "\n".join(result) + "\n")
 
 
 def persist_node_agent_env_mtls(paths: dict[str, str]) -> None:

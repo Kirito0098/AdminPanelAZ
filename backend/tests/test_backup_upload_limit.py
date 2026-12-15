@@ -111,7 +111,16 @@ def test_upload_streams_archive_to_disk_in_bounded_chunks(tmp_path, monkeypatch)
 
 def test_panel_nginx_template_accepts_the_backup_upload_limit():
     template = REPO_ROOT / "deploy" / "nginx" / "adminpanelaz.conf.template"
-    match = re.search(r"client_max_body_size\s+(\d+)m;", template.read_text(encoding="utf-8"))
+    template_text = template.read_text(encoding="utf-8")
+    common_text = (REPO_ROOT / "scripts" / "nginx-common.sh").read_text(encoding="utf-8")
+    subpath_text = (REPO_ROOT / "deploy" / "nginx" / "adminpanelaz-subpath.conf.template").read_text(
+        encoding="utf-8"
+    )
+    combined = template_text + common_text + subpath_text
+    sizes = [int(value) for value in re.findall(r"client_max_body_size\s+(\d+)m;", combined)]
 
-    assert match, "в шаблоне панели нет client_max_body_size"
-    assert int(match.group(1)) * 1024 * 1024 >= backups_mod.MAX_BACKUP_UPLOAD_BYTES
+    assert sizes, "в шаблоне панели нет client_max_body_size"
+    assert max(sizes) * 1024 * 1024 >= backups_mod.MAX_BACKUP_UPLOAD_BYTES
+    assert re.search(r"client_max_body_size\s+16m;", template_text), "лимит по умолчанию должен быть небольшим"
+    assert "location = __ACCESS_PATH__/api/backups/upload" in subpath_text
+    assert '"backups/upload:210m"' in common_text

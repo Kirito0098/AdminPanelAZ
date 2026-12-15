@@ -654,6 +654,7 @@ def create_provisioned_user(
         access_until=payload.access_until,
         config_quota=payload.config_quota,
         telegram_id=(payload.telegram_id or "").strip() or None,
+        must_change_password=password_change_required_on_admin_set(db),
         provision_state="unmanaged",
     )
     db.add(user)
@@ -1485,10 +1486,17 @@ def update_user(
             active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
         user.is_active = payload.is_active
     if "panel_login_enabled" in payload.model_fields_set:
+        if (
+            payload.panel_login_enabled is False
+            and user.panel_login_enabled
+            and current_user.id == user.id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя выключить собственный вход в панель — попросите другого администратора",
+            )
         if payload.panel_login_enabled is False and user.panel_login_enabled:
-            # Existing access/refresh sessions stop working: token_version bumps all JWTs,
-            # revoke_user_sessions ends the active web sessions.
-            user.token_version = (user.token_version or 0) + 1
+            invalidate_user_sessions(db, user, reason="panel_login_disabled", commit=False)
             active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
         user.panel_login_enabled = payload.panel_login_enabled
     if "access_until" in payload.model_fields_set:
@@ -2061,6 +2069,11 @@ def config_download(
     current_user: User = Depends(get_current_user),
 ):
     """D2: скачать файл профиля с узла конфига."""
+    if not get_feature_service().is_enabled("qr_downloads"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("qr_downloads"),
+        )
     config = _get_owned_config(db, user_id, config_id)
     if not is_config_owner(current_user, config):
         # Тот же 404, что у соседнего маршрута «Ссылка» (client_portal: _assert_can_manage_client):

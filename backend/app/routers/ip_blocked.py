@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.services.ip_restriction import ip_restriction_service
+from app.services.ip_restriction import ip_restriction_service, rate_limit_ip_key
 from app.services.panel_paths import api_prefix, with_access_path
+from app.services.rate_limit.sliding_window import LazyRateLimiter
 
 router = APIRouter(tags=["ip-blocked"])
 settings = get_settings()
@@ -18,12 +19,27 @@ _BLOCKED_PAGE_PATH = with_access_path(settings, "/ip-blocked")
 _BLOCKED_PING_PATH = f"{api_prefix(settings)}/ip-blocked/ping"
 _LOGIN_PATH = with_access_path(settings, "/login")
 
+class _IpBlockedPingRateLimiter(LazyRateLimiter):
+    _prefix = "ip_blocked_ping:"
+    _label = "IP blocked ping"
+
+    def consume(self, client_ip: str) -> None:
+        self._get_limiter().consume(
+            rate_limit_ip_key(client_ip),
+            30,
+            60.0,
+            detail="Слишком много запросов. Повторите позже.",
+        )
+
+
+_ip_blocked_ping_limiter = _IpBlockedPingRateLimiter()
+
 BLOCKED_HTML = """<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Доступ ограничен</title>
-<style>
+<style nonce="{nonce}">
 body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}}
 .container{{max-width:480px;text-align:center}}
 .lock{{font-size:48px;margin-bottom:16px}}
@@ -43,7 +59,7 @@ h1{{color:#f87171;margin:0 0 8px}}
 <p class="info">Время: {current_time}</p>
 </div>
 <div class="toast" id="toast">Доступ заблокирован на уровне сервера</div>
-<script>
+<script nonce="{nonce}">
 const dwellEnabled={dwell_enabled};
 const dwellSeconds={dwell_seconds};
 const pingUrl="{ping_url}";
@@ -74,7 +90,13 @@ def ip_blocked_page(request: Request, db: Session = Depends(get_db)):
     if dwell.get("banned"):
         return JSONResponse(status_code=403, content={"detail": "Доступ заблокирован"})
     scanner_settings = ip_restriction_service._scanner_runtime_settings(db)
+    nonce = getattr(request.state, "csp_nonce", None)
+    if not nonce:
+        from app.middleware.http_security import generate_csp_nonce
+
+        nonce = generate_csp_nonce()
     html = BLOCKED_HTML.format(
+        nonce=escape(nonce, quote=True),
         client_ip=escape(client_ip),
         current_time=time.strftime("%Y-%m-%d %H:%M:%S"),
         dwell_enabled="true" if scanner_settings["block_ip_blocked_dwell"] else "false",
@@ -90,6 +112,7 @@ def ip_blocked_ping(request: Request, db: Session = Depends(get_db)):
     if not ip_settings.get("ip_restriction_enabled"):
         return JSONResponse(status_code=404, content={"success": False, "message": "IP-ограничения выключены"})
     client_ip = ip_restriction_service.get_client_ip(request)
+    _ip_blocked_ping_limiter.consume(client_ip)
     if ip_restriction_service.is_ip_allowed(db, client_ip):
         return {"banned": False, "tracking": False}
     dwell = ip_restriction_service.touch_ip_blocked_presence(db, client_ip)

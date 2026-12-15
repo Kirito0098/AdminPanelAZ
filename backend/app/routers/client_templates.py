@@ -26,6 +26,7 @@ from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.notify_time import get_client_timezone_from_request
 from app.services.self_service import enforce_user_can_create_config
+from app.services.user_provisioning import user_has_plan
 from app.services.vpn_profile_visibility import enforce_can_create_vpn_type
 
 router = APIRouter(prefix="/client-templates", tags=["client-templates"])
@@ -116,6 +117,12 @@ def apply_client_template(
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Шаблон не найден")
 
+    if current_user.role != UserRole.admin and user_has_plan(current_user):
+        if get_feature_service().is_enabled("user_provisioning"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Добавьте конфиг через Мои конфиги или запросите у админа",
+            )
     enforce_user_can_create_config(db, current_user)
     enforce_can_create_vpn_type(db, current_user, row.vpn_type)
     require_ha_primary_for_client_ops(db)

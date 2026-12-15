@@ -18,6 +18,11 @@ export interface NodeTransportSshFields {
   ssh_passphrase?: string | null
   ssh_remote_agent_host?: string | null
   ssh_remote_agent_port?: number | null
+  ssh_host_key_fingerprint?: string | null
+}
+
+export interface NodeSshHostKeyProbeResult {
+  fingerprint: string
 }
 
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
@@ -32,6 +37,8 @@ export interface NodeTransportPreflightResult {
   hint?: string | null
   probe_status?: string | null
   probe_error?: string | null
+  ssh_host_key_fingerprint?: string | null
+  requires_host_key_confirmation?: boolean
 }
 
 export interface Node {
@@ -50,6 +57,7 @@ export interface Node {
   ssh_key_configured?: boolean
   ssh_remote_agent_host?: string | null
   ssh_remote_agent_port?: number | null
+  ssh_host_key_fingerprint?: string | null
   node_kind?: NodeKind | (string & {})
   destination_ip?: string | null
   linked_vpn_node_id?: number | null

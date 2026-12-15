@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
     secret_key: str = DEFAULT_SECRET_KEY
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    sensitive_reauth_window_seconds: int = 300
     refresh_token_expire_days: int = 7
     refresh_token_cookie_name: str = "refresh_token"
     refresh_token_cookie_secure: bool = False
@@ -263,7 +265,26 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        origins: list[str] = []
+        for raw in self.cors_origins.split(","):
+            origin = raw.strip().rstrip("/")
+            if not origin or origin in {"*", "null"}:
+                continue
+            parsed = urlsplit(origin)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                continue
+            if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+                continue
+            if (
+                self.is_production
+                and parsed.scheme == "http"
+                and (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}
+            ):
+                continue
+            normalized = f"{parsed.scheme}://{parsed.netloc}"
+            if normalized not in origins:
+                origins.append(normalized)
+        return origins
 
     @property
     def trusted_proxy_ip_list(self) -> list[str]:

@@ -4,12 +4,15 @@ import asyncio
 import ipaddress
 import io
 import json
+import logging
 import os
 import secrets
 import tempfile
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
@@ -27,7 +30,7 @@ from app.services.cidr.service import CidrRoutingService
 from app.services.file_editor import KRESD_CUSTOM_UNITS
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
 from app.services.node_agent_provision import provision_mtls
-from app.services.node_agent_env import resolve_node_agent_env_file
+from app.services.node_agent_env import node_agent_env_lock, resolve_node_agent_env_file
 from app.services.node_update import (
     apply_node_update,
     check_agent_updates,
@@ -62,8 +65,9 @@ ANTIZAPRET_PATH = Path(os.environ.get("ANTIZAPRET_PATH", "/root/antizapret"))
 NODE_AGENT_PORT = int(os.environ.get("NODE_AGENT_PORT", "9100"))
 NODE_AGENT_MODE = os.environ.get("NODE_AGENT_MODE", "prod").strip().lower()
 
-MAX_ARCHIVE_UPLOAD_BYTES = 1024 * 1024 * 1024
+MAX_ARCHIVE_UPLOAD_BYTES = 512 * 1024 * 1024
 _UPLOAD_CHUNK_SIZE = 1024 * 1024
+logger = logging.getLogger("node_agent")
 
 
 def _upload_too_large_error() -> HTTPException:
@@ -81,6 +85,19 @@ def _read_upload_bytes(archive: UploadFile) -> bytes:
     if len(data) > MAX_ARCHIVE_UPLOAD_BYTES:
         raise _upload_too_large_error()
     return data
+
+
+async def _read_request_body_limited(request: Request) -> bytes:
+    """Stream a raw request body into memory with the archive cap, even without Content-Length."""
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_ARCHIVE_UPLOAD_BYTES:
+        raise _upload_too_large_error()
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_ARCHIVE_UPLOAD_BYTES:
+            raise _upload_too_large_error()
+        data.extend(chunk)
+    return bytes(data)
 
 
 def _spool_upload_to_temp(archive: UploadFile, suffix: str) -> str:
@@ -116,7 +133,7 @@ NODE_AGENT_MTLS_SERVER_KEY = os.environ.get("NODE_AGENT_MTLS_SERVER_KEY", "/etc/
 NODE_AGENT_MTLS_CA_CERT = os.environ.get("NODE_AGENT_MTLS_CA_CERT", "/etc/adminpanelaz/mtls/ca.crt")
 NODE_AGENT_ENV_FILE = resolve_node_agent_env_file()
 
-from app.services.security_bootstrap import validate_node_agent_key
+from app.services.security_bootstrap import api_key_strength_error, validate_node_agent_key
 
 validate_node_agent_key(NODE_AGENT_API_KEY, production=NODE_AGENT_MODE == "prod")
 
@@ -127,6 +144,15 @@ monitor = ServerMonitorService()
 
 @asynccontextmanager
 async def _node_agent_lifespan(_: FastAPI):
+    try:
+        from app.services.node_agent_env import node_agent_env_targets
+        from app.services.security_bootstrap import restrict_sensitive_file_permissions
+
+        restrict_sensitive_file_permissions(
+            [NODE_AGENT_ENV_FILE, *node_agent_env_targets(), Path(NODE_AGENT_MTLS_SERVER_KEY)]
+        )
+    except Exception:  # noqa: BLE001 - permission tightening must not prevent the agent from starting
+        pass
     try:
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup
 
@@ -174,9 +200,49 @@ class NodeUpdateRequest(BaseModel):
     pass
 
 
-def verify_api_key(x_node_key: str = Header(..., alias="X-Node-Key")) -> None:
-    if not x_node_key or not secrets.compare_digest(x_node_key, NODE_AGENT_API_KEY):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный API-ключ узла")
+AUTH_FAILURE_LIMIT = 10
+AUTH_FAILURE_WINDOW_SECONDS = 300.0
+_AUTH_FAILURES: dict[str, list[float]] = {}
+_AUTH_LOCK = threading.Lock()
+
+
+def _auth_failures_for(ip: str, now: float) -> list[float]:
+    cutoff = now - AUTH_FAILURE_WINDOW_SECONDS
+    entries = [stamp for stamp in _AUTH_FAILURES.get(ip, []) if stamp > cutoff]
+    if entries:
+        _AUTH_FAILURES[ip] = entries
+    else:
+        _AUTH_FAILURES.pop(ip, None)
+    return entries
+
+
+def verify_api_key(
+    request: Request,
+    x_node_key: str = Header(..., alias="X-Node-Key"),
+) -> None:
+    source_ip = request.client.host if request.client else "unknown"
+    now = monotonic()
+    with _AUTH_LOCK:
+        failures = _auth_failures_for(source_ip, now)
+        if len(failures) >= AUTH_FAILURE_LIMIT:
+            retry_after = max(1, int(AUTH_FAILURE_WINDOW_SECONDS - (now - failures[0])))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Слишком много неверных попыток API-ключа узла",
+                headers={"Retry-After": str(retry_after)},
+            )
+    if x_node_key and secrets.compare_digest(x_node_key, NODE_AGENT_API_KEY):
+        with _AUTH_LOCK:
+            _AUTH_FAILURES.pop(source_ip, None)
+        return
+    with _AUTH_LOCK:
+        failures = _auth_failures_for(source_ip, now)
+        failures.append(now)
+        _AUTH_FAILURES[source_ip] = failures[-AUTH_FAILURE_LIMIT:]
+        locked = len(failures) >= AUTH_FAILURE_LIMIT
+    if locked:
+        logger.warning("Node agent API key lockout for %s after %d failures", source_ip, AUTH_FAILURE_LIMIT)
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный API-ключ узла")
 
 
 class ConfigContent(BaseModel):
@@ -310,19 +376,20 @@ class ProvisionMtlsRequest(BaseModel):
 def _persist_api_key(new_key: str) -> None:
     global NODE_AGENT_API_KEY
     # The unit no longer carries the key: switching before the file is written could lose it on restart.
-    existing = NODE_AGENT_ENV_FILE.read_text(encoding="utf-8") if NODE_AGENT_ENV_FILE.is_file() else ""
-    lines: list[str] = []
-    replaced = False
-    for line in existing.splitlines():
-        if line.startswith("NODE_AGENT_API_KEY="):
+    with node_agent_env_lock(NODE_AGENT_ENV_FILE):
+        existing = NODE_AGENT_ENV_FILE.read_text(encoding="utf-8") if NODE_AGENT_ENV_FILE.is_file() else ""
+        lines: list[str] = []
+        replaced = False
+        for line in existing.splitlines():
+            if line.startswith("NODE_AGENT_API_KEY="):
+                lines.append(f"NODE_AGENT_API_KEY={new_key}")
+                replaced = True
+            else:
+                lines.append(line)
+        if not replaced:
             lines.append(f"NODE_AGENT_API_KEY={new_key}")
-            replaced = True
-        else:
-            lines.append(line)
-    if not replaced:
-        lines.append(f"NODE_AGENT_API_KEY={new_key}")
-    atomic_write_text(NODE_AGENT_ENV_FILE, "\n".join(lines) + "\n")
-    NODE_AGENT_API_KEY = new_key
+        atomic_write_text(NODE_AGENT_ENV_FILE, "\n".join(lines) + "\n")
+        NODE_AGENT_API_KEY = new_key
 
 
 @app.get("/health")
@@ -1108,11 +1175,8 @@ def awg2_export_archive(_: None = Depends(verify_api_key)):
 
 @app.post("/awg2/state/archive")
 async def awg2_import_archive(request: Request, _: None = Depends(verify_api_key)):
-    length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > MAX_ARCHIVE_UPLOAD_BYTES:
-        raise _upload_too_large_error()
     try:
-        data = await request.body()
+        data = await _read_request_body_limited(request)
         await asyncio.to_thread(Awg2Service().import_state_archive, data)
     except Awg2NotInstalledError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -1565,7 +1629,18 @@ def system_ensure_openvpn_ban_check(_: None = Depends(verify_api_key)):
 
 
 @app.post("/system/rotate-api-key")
-def rotate_api_key(payload: RotateApiKeyRequest, _: None = Depends(verify_api_key)):
+def rotate_api_key(
+    payload: RotateApiKeyRequest,
+    request: Request,
+    _: None = Depends(verify_api_key),
+):
+    if NODE_AGENT_MODE == "prod":
+        problem = api_key_strength_error(payload.new_api_key)
+        if problem:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Недопустимый новый API-ключ узла: {problem}",
+            )
     try:
         _persist_api_key(payload.new_api_key)
     except OSError as exc:
@@ -1573,6 +1648,8 @@ def rotate_api_key(payload: RotateApiKeyRequest, _: None = Depends(verify_api_ke
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Не удалось записать новый API-ключ в {NODE_AGENT_ENV_FILE}: {exc}. Ключ не изменён.",
         ) from exc
+    source_ip = request.client.host if request.client else "unknown"
+    logger.info("API-ключ узла изменён через /system/rotate-api-key (источник %s)", source_ip)
     return {"message": "API-ключ обновлён", "success": True}
 
 

@@ -10,7 +10,11 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.services.node_manager import get_active_adapter, get_active_node
-from app.services.stream_ticket import admin_from_stream_ticket
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +80,21 @@ async def monitor_ws(websocket: WebSocket):
     ticket = websocket.query_params.get("ticket", "")
     auth_db = SessionLocal()
     try:
-        admin_from_stream_ticket(auth_db, ticket, "server_monitor")
+        stream_admin = admin_from_stream_ticket(auth_db, ticket, "server_monitor")
+        stream_ctx = stream_ticket_context(stream_admin)
     except HTTPException:
         await websocket.close(code=1008)
         return
     finally:
         auth_db.close()
     iface = (websocket.query_params.get("iface") or "eth0").strip() or "eth0"
+
+    def _stream_access_ok() -> bool:
+        check_db = SessionLocal()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
 
     def _read_metrics() -> tuple[dict, dict]:
         db = SessionLocal()
@@ -101,6 +113,9 @@ async def monitor_ws(websocket: WebSocket):
     try:
         while True:
             if not _is_server_monitor_enabled():
+                await websocket.close(code=1008)
+                return
+            if stream_ctx is not None and not await asyncio.to_thread(_stream_access_ok):
                 await websocket.close(code=1008)
                 return
 

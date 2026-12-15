@@ -992,6 +992,28 @@ nginx_cloudflare_realip_apply() {
 
 nginx_root_panel_location_blocks() {
   local backend_port="$1"
+  local upload_item upload_path upload_limit
+  for upload_item in "backups/upload:210m" "awg2/restore:210m" "configs/import:12m"; do
+    upload_path="${upload_item%%:*}"
+    upload_limit="${upload_item##*:}"
+    cat <<EOF
+    # Upload keeps its own body limit; the server default stays small.
+    location = /api/${upload_path} {
+        client_max_body_size ${upload_limit};
+$(nginx_realip_include_line)
+$(nginx_origin_lock_include_line)
+        proxy_pass http://127.0.0.1:${backend_port};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+EOF
+  done
   cat <<EOF
     # Telegram Bot API webhook
     location ^~ /api/telegram/webhook/ {
@@ -1250,6 +1272,13 @@ nginx_install_subpath_snippet() {
   local snippet_name snippet_path content
   snippet_name="$(nginx_subpath_snippet_basename "$domain" "$access_path")"
   snippet_path="$(nginx_snippets_dir)/${snippet_name}.conf"
+  nginx_install_txn_remember_contents "$(nginx_privacy_log_dest)"
+  nginx_ensure_privacy_log
+  if [[ -n "${NGINX_PRIVACY_LOG_BAK:-}" && -f "$NGINX_PRIVACY_LOG_BAK" ]]; then
+    rm -f "$NGINX_PRIVACY_LOG_BAK"
+  fi
+  NGINX_PRIVACY_LOG_BAK=""
+  NGINX_PRIVACY_LOG_CHANGED=false
   nginx_ensure_cloudflare_realip_snippet
   nginx_ensure_cloudflare_origin_snippets
   mkdir -p "$(nginx_snippets_dir)" "$(nginx_backups_dir)"
@@ -1555,9 +1584,6 @@ nginx_update_cors_for_domain() {
   backend_port="${backend_port:-8000}"
   local origins="http://127.0.0.1:${backend_port},http://localhost:${backend_port}"
   origins+=",${scheme}://${public_host}"
-  if [[ "$scheme" == "https" ]]; then
-    origins+=",http://${public_host}"
-  fi
   origins+=",http://127.0.0.1:5173,http://localhost:5173"
   nginx_env_set CORS_ORIGINS "$origins"
 }
@@ -2216,24 +2242,6 @@ nginx_cors_add_origin() {
   nginx_env_set CORS_ORIGINS "${current},${origin}"
 }
 
-nginx_cors_add_portal_origins() {
-  local portal_domain="$1"
-  local scheme="${2:-https}"
-  local port="${3:-}"
-  portal_domain="$(nginx_normalize_host "$portal_domain")"
-  [[ -n "$portal_domain" ]] || return 0
-  local host="$portal_domain"
-  if [[ -n "$port" && "$port" != "443" && "$scheme" == "https" ]]; then
-    host="${portal_domain}:${port}"
-  elif [[ -n "$port" && "$port" != "80" && "$scheme" == "http" ]]; then
-    host="${portal_domain}:${port}"
-  fi
-  nginx_cors_add_origin "${scheme}://${host}"
-  if [[ "$scheme" == "https" ]]; then
-    nginx_cors_add_origin "http://${host}"
-  fi
-}
-
 # 0 = cert covers hostname (CN or SAN).
 nginx_cert_covers_host() {
   local cert="$1"
@@ -2460,7 +2468,6 @@ nginx_provision_portal_domain() {
       ssl_cert="/etc/letsencrypt/live/${portal_domain}/fullchain.pem"
       ssl_key="/etc/letsencrypt/live/${portal_domain}/privkey.pem"
       nginx_install_portal_vhost "$portal_domain" "$backend_port" "$ssl_cert" "$ssl_key" "$https_port" "$http_port"
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$https_port"
       ;;
     nginx_selfsigned)
       nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
@@ -2471,7 +2478,6 @@ nginx_provision_portal_domain() {
       fi
       nginx_install_portal_vhost "$portal_domain" "$backend_port" \
         "$NGINX_SELF_SIGNED_CERT" "$NGINX_SELF_SIGNED_KEY" "$https_port" "$http_port"
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$https_port"
       ;;
     nginx_custom)
       nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
@@ -2481,7 +2487,6 @@ nginx_provision_portal_domain() {
         nginx_die "Сертификат не покрывает хост портала ${portal_domain}. Добавьте SAN или укажите другой cert."
       fi
       nginx_install_portal_vhost "$portal_domain" "$backend_port" "$ssl_cert" "$ssl_key" "$https_port" "$http_port"
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$https_port"
       ;;
     uvicorn_le)
       [[ -n "$panel_domain" ]] || nginx_die "DOMAIN панели обязателен для uvicorn_le + портал"
@@ -2490,7 +2495,6 @@ nginx_provision_portal_domain() {
       ssl_key="/etc/letsencrypt/live/${panel_domain}/privkey.pem"
       nginx_env_set SSL_CERT "$ssl_cert"
       nginx_env_set SSL_KEY "$ssl_key"
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$backend_port"
       nginx_log "SAN-сертификат обновлён для uvicorn; перезапустите панель"
       ;;
     uvicorn_selfsigned)
@@ -2500,7 +2504,6 @@ nginx_provision_portal_domain() {
       nginx_generate_selfsigned_hosts "$NGINX_SELF_SIGNED_CERT" "$NGINX_SELF_SIGNED_KEY" "${names[@]}"
       nginx_env_set SSL_CERT "$NGINX_SELF_SIGNED_CERT"
       nginx_env_set SSL_KEY "$NGINX_SELF_SIGNED_KEY"
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$backend_port"
       ;;
     uvicorn_custom)
       [[ -n "$ssl_cert" && -n "$ssl_key" ]] || nginx_die "Для uvicorn_custom нужны SSL_CERT и SSL_KEY"
@@ -2508,11 +2511,9 @@ nginx_provision_portal_domain() {
       if ! nginx_cert_covers_host "$ssl_cert" "$portal_domain"; then
         nginx_die "Сертификат не покрывает хост портала ${portal_domain}. Добавьте SAN."
       fi
-      nginx_cors_add_portal_origins "$portal_domain" "https" "$backend_port"
       ;;
     http_direct|"")
       if [[ -z "$mode" || "$mode" == "http_direct" ]]; then
-        nginx_cors_add_portal_origins "$portal_domain" "http" "$backend_port"
         nginx_warn "Режим http_direct: TLS не настраивается. Портал: http://${portal_domain}:${backend_port}/p/…"
       else
         nginx_die "Неизвестный PUBLISH_MODE=${mode}"

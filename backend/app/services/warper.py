@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -28,6 +29,7 @@ WARPER_DOMAINS_FILE = WARPER_DIR / "domains.txt"
 WARPER_TRAFFIC_FILE = WARPER_DIR / "traffic.json"
 WARPER_VERSION_FILE = WARPER_DIR / "version"
 WARPER_UPDATE_MARKER = WARPER_DIR / ".update-complete"
+WARPER_CONFIG_ROOTS: tuple[Path, ...] = (Path("/root"), Path("/root/warper"))
 WARP_KEY_SOURCES = ("system", "wgcf", "root", "generate")
 SINGBOX_ACTIONS = ("start", "stop", "restart", "enable", "disable", "upgrade")
 _BUILTIN_LIST_MARKERS = {
@@ -41,9 +43,37 @@ _DOMAIN_RE = re.compile(
 )
 _PROXY_LINK_RE = re.compile(r"(?:ss|vless|hy2|hysteria2)://[^\s\"']+")
 
+logger = logging.getLogger(__name__)
+
 
 class WarperNotInstalledError(Exception):
     """WARPER is not installed on this node."""
+
+
+def _validate_warper_config_path(config_path: str, *, suffix: str, empty_detail: str) -> str:
+    raw = (config_path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=empty_detail)
+    suffix_detail = f"Укажите путь к файлу {suffix}"
+    if not raw.endswith(suffix):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=suffix_detail)
+    candidate = Path(raw)
+    allowed_parents = {root.resolve(strict=False) for root in WARPER_CONFIG_ROOTS}
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Некорректный путь к файлу конфигурации",
+        ) from exc
+    if not candidate.is_absolute() or resolved.parent not in allowed_parents:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Допустимы только файлы конфигурации в /root или /root/warper",
+        )
+    if not resolved.name.endswith(suffix):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=suffix_detail)
+    return str(resolved)
 
 
 def detect_warper_installation() -> dict[str, Any]:
@@ -1088,6 +1118,7 @@ class WarperService:
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Ссылка ss:// поддерживается с AZ-WARP 1.5.0 — обновите AZ-WARP на узле",
                 )
+            logger.info("Warper slave mode requested from proxy link")
             return _result_or_raise(setter(link_value), default={"message": "OK"})
         host_value = (host or "").strip()
         key_value = (key or "").strip()
@@ -1095,6 +1126,7 @@ class WarperService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите ссылку ss:// или host, port и key")
         if not 1 <= int(port) <= 65535:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Порт должен быть 1–65535")
+        logger.info("Warper slave mode requested host=%s port=%s", host_value, int(port))
         return _result_or_raise(setter(host_value, int(port), key_value), default={"message": "OK"})
 
     def set_mode_vless(self, link: str) -> dict[str, Any]:
@@ -1115,9 +1147,9 @@ class WarperService:
         username: str | None = None,
         password: str | None = None,
     ) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value.endswith(".ovpn"):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к файлу .ovpn")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".ovpn", empty_detail="Укажите путь к файлу .ovpn"
+        )
         user_value = (username or "").strip() or None
         if user_value and not password:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите пароль OpenVPN")
@@ -1128,15 +1160,15 @@ class WarperService:
         )
 
     def forget_ovpn_credentials(self, config_path: str) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к файлу .ovpn")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".ovpn", empty_detail="Укажите путь к файлу .ovpn"
+        )
         return _result_or_raise(self._api_method("forget_ovpn_credentials")(path_value), default={"message": "OK"})
 
     def set_mode_wg(self, config_path: str) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к .conf")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".conf", empty_detail="Укажите путь к .conf"
+        )
         api = self._api_client()
         setter = getattr(api, "set_mode_wg", None)
         if not callable(setter):

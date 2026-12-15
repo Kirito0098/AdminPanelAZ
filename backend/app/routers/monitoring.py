@@ -36,7 +36,11 @@ from app.services.panel_resource_collector import collect_panel_metrics
 from app.services.panel_resource_metrics import VALID_PERIODS as PANEL_VALID_PERIODS
 from app.services.panel_resource_metrics import query_history as query_panel_history
 from app.services.resource_metrics import VALID_PERIODS, query_history
-from app.services.stream_ticket import admin_from_stream_ticket
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +157,17 @@ async def monitoring_stream(
 ):
     db = SessionLocal()
     try:
-        admin_from_stream_ticket(db, ticket, "monitoring")
+        stream_admin = admin_from_stream_ticket(db, ticket, "monitoring")
+        stream_ctx = stream_ticket_context(stream_admin)
     finally:
         db.close()
+
+    def _stream_access_ok() -> bool:
+        check_db = SessionLocal()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
 
     def _overview_payload(coalesce_ttl: float) -> dict:
         db = SessionLocal()
@@ -175,6 +187,8 @@ async def monitoring_stream(
     async def event_generator():
         while True:
             if await request.is_disconnected():
+                break
+            if stream_ctx is not None and not await asyncio.to_thread(_stream_access_ok):
                 break
             # Re-read each tick so env/settings changes apply without reconnect.
             tick_interval = _stream_interval_seconds()

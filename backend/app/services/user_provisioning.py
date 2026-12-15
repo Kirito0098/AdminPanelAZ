@@ -554,6 +554,11 @@ def move_user_node_assignments(
 def purge_user_before_delete(db: Session, user: User, successor: User) -> None:
     """Переносит владение оставшимися (off-plan) конфигами на successeur и
     обнуляет ссылки на удаляемого пользователя в смежных таблицах."""
+    from app.auth import record_purged_username_tombstone
+    from app.services.active_web_session import active_web_session_service
+
+    record_purged_username_tombstone(db, user.username)
+    active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
     db.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete(synchronize_session=False)
     db.query(UserConfigAccess).filter(UserConfigAccess.user_id == user.id).delete(synchronize_session=False)
     db.query(UserReminderLog).filter(UserReminderLog.user_id == user.id).delete(synchronize_session=False)

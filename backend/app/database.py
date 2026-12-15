@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import Connection, create_engine, event, inspect, text
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import SingletonThreadPool, StaticPool
 
 from app.config import get_settings
@@ -1881,6 +1881,8 @@ def _run_db_migrations() -> None:
     _migrate_user_config_access_table()
     _migrate_viewer_role_to_user()
     _migrate_user_telegram_backfill()
+    _migrate_revoke_ambiguous_client_portal_links()
+    _migrate_user_totp_last_used_step()
     _migrate_user_access_until_backfill()
     _migrate_users_provisioning()
     _migrate_user_provisioning_stage2()
@@ -2989,18 +2991,37 @@ def _migrate_user_access_until_backfill() -> None:
         )
 
 
+_USER_TELEGRAM_BACKFILL_MARKER = "migration_user_telegram_backfill_done"
+_PORTAL_AMBIGUOUS_NAMES_MARKER = "migration_portal_ambiguous_client_names_done"
+
+
 def _migrate_user_telegram_backfill() -> None:
-    """Backfill telegram_id from tg_* usernames for existing Telegram-login users."""
+    """One-shot: backfill telegram_id from tg_* usernames for legacy Telegram-login users.
+
+    The marker keeps an admin's later unlink from being undone on the next start; ids already
+    held by another account are skipped instead of tripping the unique index.
+    """
     inspector = inspect(engine)
-    if "users" not in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "users" not in tables or "app_settings" not in tables:
         return
     cols = {col["name"] for col in inspector.get_columns("users")}
     if "telegram_id" not in cols:
         return
     with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _USER_TELEGRAM_BACKFILL_MARKER},
+        ).scalar():
+            return
         rows = conn.execute(
             text("SELECT id, username, telegram_id FROM users WHERE username LIKE 'tg_%'")
         ).mappings().all()
+        taken = {
+            str(value)
+            for value in conn.execute(text("SELECT telegram_id FROM users WHERE telegram_id IS NOT NULL")).scalars()
+            if value
+        }
         for row in rows:
             if row["telegram_id"]:
                 continue
@@ -3008,13 +3029,93 @@ def _migrate_user_telegram_backfill() -> None:
             if not username.startswith("tg_"):
                 continue
             tg_id = username[3:].strip()
-            if not tg_id:
+            if not tg_id or tg_id in taken:
                 continue
+            taken.add(tg_id)
             conn.execute(
                 text("UPDATE users SET telegram_id = :tg_id WHERE id = :id"),
                 {"tg_id": tg_id, "id": row["id"]},
             )
             logger.info("DB migration: backfilled telegram_id for user id=%s", row["id"])
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _USER_TELEGRAM_BACKFILL_MARKER},
+        )
+
+
+def _migrate_user_totp_last_used_step() -> None:
+    inspector = inspect(engine)
+    if "users" not in inspector.get_table_names():
+        return
+    if "totp_last_used_step" in {col["name"] for col in inspector.get_columns("users")}:
+        return
+    with _migration_transaction() as conn:
+        if "totp_last_used_step" not in _table_columns(conn, "users"):
+            conn.execute(text("ALTER TABLE users ADD COLUMN totp_last_used_step INTEGER"))
+            logger.info("DB migration: added users.totp_last_used_step")
+
+
+def _migrate_revoke_ambiguous_client_portal_links() -> None:
+    """One-shot: revoke client portal links whose name is held by several owners on one node.
+
+    Such a link resolves by node + client_name and would expose every owner's profiles.
+    The admin gets a bell notification and must rename one of the clients.
+    """
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not {"client_portal_tokens", "vpn_configs", "app_settings"} <= tables:
+        return
+    with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _PORTAL_AMBIGUOUS_NAMES_MARKER},
+        ).scalar():
+            return
+        groups = conn.execute(
+            text(
+                """
+                SELECT node_id, lower(client_name) AS lowered
+                FROM vpn_configs
+                WHERE ha_primary_config_id IS NULL
+                GROUP BY node_id, lower(client_name)
+                HAVING COUNT(DISTINCT COALESCE(owner_id, -1)) > 1
+                """
+            )
+        ).all()
+        revoked = 0
+        for node_id, lowered in groups:
+            revoked += conn.execute(
+                text(
+                    """
+                    UPDATE client_portal_tokens
+                    SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE revoked_at IS NULL AND node_id = :node_id AND lower(client_name) = :lowered
+                    """
+                ),
+                {"node_id": node_id, "lowered": lowered},
+            ).rowcount
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _PORTAL_AMBIGUOUS_NAMES_MARKER},
+        )
+    if not groups:
+        return
+    logger.warning("DB migration: ambiguous client names=%s, revoked portal links=%s", len(groups), revoked)
+    if "admin_panel_notifications" not in tables:
+        return
+    from app.services.admin_panel_notifications import write_admin_panel_notification
+
+    with Session(bind=engine) as session:
+        write_admin_panel_notification(
+            session,
+            event_type="portal_ambiguous_client_names",
+            title="Одноимённые клиенты у разных владельцев",
+            message=(
+                f"Найдено имён: {len(groups)}. Ссылки портала этих клиентов отозваны ({revoked}): "
+                "переименуйте одного из клиентов и выпустите ссылку заново."
+            ),
+            level="warning",
+        )
 
 
 def get_db():

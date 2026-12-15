@@ -223,9 +223,9 @@ async def handle_query(
     if not query_id:
         return
     data = str(query.get("data") or "").strip()
-    user = db.get(User, row.ref_id) if row.ref_id else None
-    if user is None:
-        user = db.query(User).filter(User.telegram_id == str(row.telegram_id)).first()
+    user = db.query(User).filter(User.telegram_id == str(row.telegram_id), User.is_active.is_(True)).first()
+    if user is not None and row.ref_id and user.id != row.ref_id:
+        user = None
     if user is None:
         if bot_token:
             db.commit()

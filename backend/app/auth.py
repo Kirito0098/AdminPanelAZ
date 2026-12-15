@@ -1,5 +1,7 @@
+import hashlib
+import time
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
 import bcrypt
@@ -10,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models import ActiveWebSession, User, UserRole
+from app.models import ActiveWebSession, AppSetting, User, UserRole
 from app.services.auth_rate_limit import auth_rate_limit_service
 
 # bcrypt accepts at most 72 bytes; passlib historically truncated — keep that behaviour
@@ -37,6 +39,11 @@ _CURRENT_PASSWORD_LOCKED = "Слишком много попыток ввода 
 # panel_login_enabled rejection must look identical to wrong credentials:
 # same status and detail, no "login is disabled" leakage.
 PANEL_LOGIN_DISABLED_DETAIL = "Неверный логин или пароль"
+SENSITIVE_REAUTH_DETAIL = "Подтвердите личность: введите текущий пароль или войдите в панель заново"
+
+# Cost-12 bcrypt hash of a throwaway password: equalizes timing for unknown usernames.
+_DUMMY_PASSWORD_HASH = "$2b$12$nsfd0QPMQ56WzCbTsSJrl.3p7VWkEG8La/PYvlO3k6grB5r7O9VMS"
+_DUMMY_TIMING_PASSWORD = "az-dummy-timing-password"
 
 
 def verify_current_password(user: User, password: str) -> None:
@@ -59,14 +66,101 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
 
 
-def create_user_access_token(user: User, *, session_id: str | None = None) -> str:
-    data: dict[str, Any] = {"sub": user.username, "role": user.role.value, "tv": user.token_version or 0}
+def create_user_access_token(
+    user: User,
+    *,
+    session_id: str | None = None,
+    auth_time: int | None = None,
+) -> str:
+    data: dict[str, Any] = {
+        "sub": user.username,
+        "uid": user.id,
+        "role": user.role.value,
+        "tv": user.token_version or 0,
+    }
     if session_id:
         data["sid"] = session_id
+    if auth_time is not None:
+        data["auth_time"] = int(auth_time)
     return create_access_token(
         data=data,
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
     )
+
+
+def _legacy_username_tombstone_key(username: str) -> str:
+    digest = hashlib.sha256((username or "").strip().lower().encode("utf-8")).hexdigest()[:32]
+    return f"legacy_jwt_revoked:{digest}"
+
+
+def record_purged_username_tombstone(db: Session, username: str) -> None:
+    key = _legacy_username_tombstone_key(username)
+    if db.query(AppSetting.id).filter(AppSetting.key == key).first() is None:
+        db.add(AppSetting(key=key, value="1"))
+
+
+def _legacy_token_identity_ok(db: Session, payload: dict, user: User) -> bool:
+    key = _legacy_username_tombstone_key(user.username)
+    if db.query(AppSetting.id).filter(AppSetting.key == key).first() is not None:
+        return False
+    exp = payload.get("exp")
+    created_at = getattr(user, "created_at", None)
+    if isinstance(exp, (int, float)) and created_at is not None:
+        issued_at = int(float(exp)) - int(get_settings().access_token_expire_minutes * 60)
+        created = created_at
+        if created.tzinfo is None:
+            created_ts = int(created.replace(tzinfo=timezone.utc).timestamp())
+        else:
+            created_ts = int(created.timestamp())
+        if issued_at < created_ts:
+            return False
+    return True
+
+
+def _payload_uid_matches_user(db: Session, payload: dict, user: User) -> bool:
+    if "uid" in payload:
+        try:
+            return int(payload.get("uid")) == int(user.id)
+        except (TypeError, ValueError):
+            return False
+    return _legacy_token_identity_ok(db, payload, user)
+
+
+def access_token_auth_time(token: str) -> int | None:
+    payload = _decode_access_payload(token)
+    value = payload.get("auth_time") if payload else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def is_recent_auth_token(token: str | None, *, window_seconds: int | None = None) -> bool:
+    if not token:
+        return False
+    auth_time = access_token_auth_time(token)
+    if auth_time is None:
+        return False
+    window = int(window_seconds if window_seconds is not None else settings.sensitive_reauth_window_seconds)
+    age = int(time.time()) - auth_time
+    return 0 <= age <= max(0, window)
+
+
+def require_sensitive_reauth(
+    user: User,
+    *,
+    token: str | None,
+    current_password: str | None = None,
+    allow_current_totp: bool = False,
+    current_totp_present: bool = False,
+) -> None:
+    if current_password:
+        verify_current_password(user, current_password)
+        return
+    if allow_current_totp and current_totp_present and getattr(user, "totp_enabled", False):
+        return
+    if is_recent_auth_token(token):
+        return
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=SENSITIVE_REAUTH_DETAIL)
 
 
 def _decode_access_payload(token: str) -> dict | None:
@@ -134,7 +228,13 @@ def allowed_before_password_change(endpoint: _EndpointT) -> _EndpointT:
     return endpoint
 
 
-def create_tg_mini_token(username: str, telegram_id: str, *, token_version: int = 0) -> str:
+def create_tg_mini_token(
+    username: str,
+    telegram_id: str,
+    *,
+    token_version: int = 0,
+    user_id: int | None = None,
+) -> str:
     expire = datetime.utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
     payload = {
         "sub": username,
@@ -143,6 +243,8 @@ def create_tg_mini_token(username: str, telegram_id: str, *, token_version: int 
         "exp": expire,
         "type": TG_MINI_TOKEN_TYPE,
     }
+    if user_id is not None:
+        payload["uid"] = int(user_id)
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -202,7 +304,10 @@ def assert_panel_login_allowed(user: User, *, mini: bool = False) -> None:
 
 def authenticate_user(db: Session, username: str, password: str) -> User | None:
     user = db.query(User).filter(User.username == username).first()
-    if not user or not verify_password(password, user.password_hash):
+    if not user:
+        verify_password(_DUMMY_TIMING_PASSWORD, _DUMMY_PASSWORD_HASH)
+        return None
+    if not verify_password(password, user.password_hash):
         return None
     if not user.is_active:
         return None
@@ -224,6 +329,8 @@ def get_active_user_from_access_token(db: Session, token: str) -> User | None:
     user = db.query(User).filter(User.username == username).first()
     if user is None or not user.is_active or not _token_version_current(payload, user):
         return None
+    if not _payload_uid_matches_user(db, payload, user):
+        return None
     if _web_session_revoked(db, payload.get("sid")):
         return None
     return user
@@ -244,6 +351,8 @@ def _get_active_user_from_tg_mini_token(db: Session, token: str) -> User | None:
     if user is None or not user.is_active or (user.telegram_id or "").strip() != telegram_id:
         return None
     if not _token_version_current(payload, user):
+        return None
+    if not _payload_uid_matches_user(db, payload, user):
         return None
     return user
 

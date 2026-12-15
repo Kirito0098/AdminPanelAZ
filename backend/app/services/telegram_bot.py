@@ -140,17 +140,25 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
         else:
             await handle_link(ctx, args)
         return
+    rate_error = telegram_bot_command_rate_limit_service.consume(ctx.db, ctx.telegram_user_id)
     if command == "/admin":
+        if rate_error:
+            if ctx.user is not None:
+                from app.services.telegram_api import send_message
+
+                await send_message(ctx.bot_token, ctx.chat_id, rate_error)
+            return
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
         await handle_admin_chat(ctx)
         return
 
     if ctx.user is None:
+        if rate_error:
+            return
         await send_guest_unlinked(ctx)
         return
 
-    rate_error = telegram_bot_command_rate_limit_service.consume(ctx.db, ctx.telegram_user_id)
     if rate_error:
         from app.services.telegram_api import send_message
 
@@ -283,6 +291,9 @@ class TelegramBotService:
 
         widget_query = update.get("widget_query")
         if widget_query:
+            widget_user = str((widget_query.get("from") or {}).get("id") or "")
+            if widget_user and telegram_bot_command_rate_limit_service.consume(db, widget_user):
+                return
             from app.services.telegram_widgets import handle_widget_query
 
             await handle_widget_query(
@@ -297,6 +308,9 @@ class TelegramBotService:
 
         inline_query = update.get("inline_query")
         if inline_query:
+            inline_user = str((inline_query.get("from") or {}).get("id") or "")
+            if inline_user and telegram_bot_command_rate_limit_service.consume(db, inline_user):
+                return
             await self._handle_inline_query(db, inline_query, mini_app_url=mini_app_url, settings=snap)
             return
 
@@ -415,6 +429,8 @@ class TelegramBotService:
         # Stage 2 privacy 6.9: заявки и админские колбэки — только из личного чата,
         # когда chat.id == from.id (никогда не чужой/групповой id).
         if chat.get("id") != from_user.get("id"):
+            return
+        if telegram_bot_command_rate_limit_service.consume(db, telegram_user_id):
             return
 
         tg_username, tg_name = _profile_from_user(from_user)

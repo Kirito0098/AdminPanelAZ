@@ -57,7 +57,7 @@ export default function LoginPage() {
       if (webSessionId) storeWebSessionId(webSessionId)
       else clearWebSessionId()
       setToken(token)
-      if (window.location.hash.startsWith('#token=')) {
+      if (window.location.hash) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search)
       }
     }

@@ -364,7 +364,7 @@ def _import_single_row(
     if existing:
         return {"line": row.get("_line"), "client_name": client_name, "ok": False, "error": "уже существует"}
     try:
-        validate_new_client_name(db, node_id=node_id, client_name=client_name)
+        validate_new_client_name(db, node_id=node_id, client_name=client_name, owner_id=owner_id)
     except ValueError as exc:
         return {"line": row.get("_line"), "client_name": client_name, "ok": False, "error": str(exc)}
 

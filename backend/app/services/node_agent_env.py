@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.config import get_settings
 from app.services.node_update import resolve_repo_root
 from app.services.shared_helpers import read_kv_file
+
+
+@contextmanager
+def node_agent_env_lock(env_file: Path) -> Iterator[None]:
+    """Serialize read-modify-write updates of one agent env file across threads and processes."""
+    target = env_file.resolve()
+    lock_path = target.with_name(target.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def resolve_node_agent_env_file() -> Path:

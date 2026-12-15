@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import secrets
+from datetime import datetime
+from io import BytesIO
 
 import pyotp
 import qrcode
 from fastapi import HTTPException, status
-from io import BytesIO
-import base64
+from sqlalchemy import or_, update
+from sqlalchemy.orm import object_session
 
 from app.config import get_settings
 from app.models import User
@@ -49,30 +53,85 @@ def generate_qr_data_url(uri: str) -> str:
     return f"data:image/png;base64,{b64}"
 
 
-def verify_totp_code(user: User, code: str) -> bool:
-    if not user.totp_secret_encrypted:
-        return False
-    secret = decrypt_totp_secret(user.totp_secret_encrypted)
+def _now() -> datetime:
+    return datetime.now()
+
+
+def _match_totp_step(secret: str, normalized: str) -> int | None:
+    if not normalized or not normalized.isdigit():
+        return None
     totp = pyotp.TOTP(secret)
+    current_step = totp.timecode(_now())
+    for offset in (0, -1, 1):
+        step = current_step + offset
+        if hmac.compare_digest(str(normalized), str(totp.generate_otp(step))):
+            return step
+    return None
+
+
+def verify_totp_code(user: User, code: str) -> bool:
     normalized = (code or "").strip().replace(" ", "")
-    if totp.verify(normalized, valid_window=1):
-        return True
+    if user.totp_secret_encrypted:
+        secret = decrypt_totp_secret(user.totp_secret_encrypted)
+        step = _match_totp_step(secret, normalized)
+        if step is not None:
+            last_step = getattr(user, "totp_last_used_step", None)
+            if last_step is not None and step <= int(last_step):
+                return False
+            session = object_session(user)
+            if session is None:
+                user.totp_last_used_step = step
+                return True
+            result = session.execute(
+                update(User)
+                .where(
+                    User.id == user.id,
+                    or_(User.totp_last_used_step.is_(None), User.totp_last_used_step < step),
+                )
+                .values(totp_last_used_step=step)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return False
+            session.expire(user, ["totp_last_used_step"])
+            return True
     return _verify_backup_code(user, normalized)
 
 
 def _verify_backup_code(user: User, code: str) -> bool:
     if not user.totp_backup_codes_encrypted:
         return False
+    old_encrypted = user.totp_backup_codes_encrypted
     try:
-        codes = json.loads(decrypt_secret(user.totp_backup_codes_encrypted, _settings().secret_key))
+        codes = json.loads(decrypt_secret(old_encrypted, _settings().secret_key))
     except Exception:
         return False
+    if not isinstance(codes, list):
+        return False
     code_upper = code.upper()
-    if code_upper in codes:
-        codes.remove(code_upper)
-        user.totp_backup_codes_encrypted = _encrypt_secret(json.dumps(codes), _settings().secret_key)
+    matched = None
+    for candidate in codes:
+        if hmac.compare_digest(str(candidate).upper(), code_upper):
+            matched = candidate
+            break
+    if matched is None:
+        return False
+    new_codes = [item for item in codes if item != matched]
+    new_encrypted = _encrypt_secret(json.dumps(new_codes), _settings().secret_key)
+    session = object_session(user)
+    if session is None:
+        user.totp_backup_codes_encrypted = new_encrypted
         return True
-    return False
+    result = session.execute(
+        update(User)
+        .where(User.id == user.id, User.totp_backup_codes_encrypted == old_encrypted)
+        .values(totp_backup_codes_encrypted=new_encrypted)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        return False
+    session.expire(user, ["totp_backup_codes_encrypted"])
+    return True
 
 
 def generate_backup_codes() -> list[str]:

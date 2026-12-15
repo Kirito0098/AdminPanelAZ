@@ -45,6 +45,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const [credentials, setCredentials] = useState<PasskeyCredential[]>([])
   const [loading, setLoading] = useState(false)
   const [nickname, setNickname] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
   const [renameTarget, setRenameTarget] = useState<PasskeyCredential | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [renaming, setRenaming] = useState(false)
@@ -65,10 +66,12 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const handleRegister = async () => {
     setLoading(true)
     try {
-      const { options } = await getPasskeyRegisterOptions()
+      const password = currentPassword.trim() || undefined
+      const { options } = await getPasskeyRegisterOptions(password)
       const { sessionKey, credential } = await registerPasskey(options)
-      await verifyPasskeyRegister(sessionKey, credential, nickname.trim() || undefined)
+      await verifyPasskeyRegister(sessionKey, credential, nickname.trim() || undefined, password)
       setNickname('')
+      setCurrentPassword('')
       success('Passkey добавлен')
       await load()
     } catch (err) {
@@ -154,7 +157,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
         <InlineProgressBar active={loading} label="Обработка..." />
 
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3 sm:p-4">
-          <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
             <div className="space-y-2">
               <Label htmlFor="passkey-nickname">Название (необязательно)</Label>
               <Input
@@ -165,11 +168,24 @@ export default function PasskeysTab({ className }: { className?: string }) {
                 maxLength={128}
               />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="passkey-password">Текущий пароль от панели</Label>
+              <Input
+                id="passkey-password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
             <Button type="button" onClick={() => void handleRegister()} disabled={loading} className="gap-1.5">
               <Plus size={16} />
               Добавить
             </Button>
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Если у аккаунта нет пароля — войдите в панель заново и повторите добавление.
+          </p>
         </div>
 
         {credentials.length > 0 ? (

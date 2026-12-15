@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from collections.abc import Iterator
+from time import monotonic
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
@@ -20,9 +22,32 @@ from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
-from app.services.stream_ticket import admin_from_stream_ticket
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
 
 router = APIRouter(prefix="/awg2", tags=["awg2"])
+MAX_AWG2_RESTORE_BYTES = 200 * 1024 * 1024
+
+
+def _read_limited_archive(archive: UploadFile, limit: int) -> bytes:
+    limit_mb = max(1, limit // (1024 * 1024))
+    size = getattr(archive, "size", None)
+    if size is not None and int(size) > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Размер архива превышает {limit_mb} МБ",
+        )
+    archive.file.seek(0)
+    data = archive.file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Размер архива превышает {limit_mb} МБ",
+        )
+    return data
 
 
 def _node_meta(node) -> dict:
@@ -130,9 +155,10 @@ def awg2_restore(
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
+    content = _read_limited_archive(archive, MAX_AWG2_RESTORE_BYTES)
     try:
         runtime = get_active_adapter(db).restore_awg2_backup(
-            archive.file.read(),
+            content,
             archive.filename or "az-awg2-backup.tar.gz",
         )
     except Exception as exc:  # noqa: BLE001
@@ -205,12 +231,21 @@ async def awg2_install_stream(
 ):
     db = SessionLocal()
     try:
-        admin_from_stream_ticket(db, ticket, "awg2_install")
+        stream_admin = admin_from_stream_ticket(db, ticket, "awg2_install")
+        stream_ctx = stream_ticket_context(stream_admin)
     finally:
         db.close()
 
+    def _stream_access_ok() -> bool:
+        check_db = SessionLocal()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
+
     async def event_generator():
         db = SessionLocal()
+        last_auth_check = 0.0
         try:
             adapter = get_active_adapter(db)
             chunks = iterate_in_thread(
@@ -226,6 +261,10 @@ async def awg2_install_stream(
                 async for chunk in chunks:
                     if await request.is_disconnected():
                         break
+                    if stream_ctx is not None and monotonic() - last_auth_check >= 5.0:
+                        last_auth_check = monotonic()
+                        if not await asyncio.to_thread(_stream_access_ok):
+                            break
                     yield chunk
             finally:
                 await chunks.aclose()

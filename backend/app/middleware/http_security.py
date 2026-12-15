@@ -181,10 +181,9 @@ class HttpSecurityMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _is_secure(request: Request) -> bool:
-        if request.url.scheme == "https":
-            return True
-        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-        return proto == "https"
+        from app.services.ip_restriction import request_is_https
+
+        return request_is_https(request)
 
     @staticmethod
     def _apply_headers(response: Response, settings, path: str, request: Request) -> None:

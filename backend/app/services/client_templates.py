@@ -167,7 +167,7 @@ def apply_template(
     )
     if existing:
         raise ValueError("Конфигурация уже существует")
-    validate_new_client_name(db, node_id=node.id, client_name=client_name)
+    validate_new_client_name(db, node_id=node.id, client_name=client_name, owner_id=owner_id)
 
     owner = db.query(User).filter(User.id == owner_id).first()
     if not owner:

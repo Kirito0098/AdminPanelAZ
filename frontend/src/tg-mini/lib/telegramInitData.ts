@@ -18,9 +18,6 @@ export function resolveTelegramInitData(tg: TgWebApp | null | undefined): string
     if (fromHash) return fromHash
   }
 
-  const fromSearch = new URLSearchParams(window.location.search).get('tgWebAppData')?.trim()
-  if (fromSearch) return fromSearch
-
   return ''
 }
 

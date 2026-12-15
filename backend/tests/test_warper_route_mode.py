@@ -36,6 +36,7 @@ def client(adapter, monkeypatch):
         "get_active_node",
         lambda _db: SimpleNamespace(id=1, name="node", host="10.0.0.1"),
     )
+    monkeypatch.setattr(warper_router, "require_ha_primary_for_config_ops", lambda _db, **kw: None)
     app = FastAPI()
     app.include_router(warper_router.router, prefix="/api")
     app.dependency_overrides[get_db] = lambda: MagicMock()

@@ -15,6 +15,7 @@ from app.auth import get_current_user, tg_mini_token_allowed
 from app.database import get_db
 from app.models import User, UserNodeAssignment, UserRole
 from app.schemas import UserProvisionedResponse
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.self_service import enforce_user_can_create_config
 from app.services.user_provisioning import (
     enqueue_user_provision,
@@ -48,6 +49,8 @@ def add_me_plan_config(
     current_user: User = Depends(get_current_user),
 ):
     """Добавить в свой план самое свободное имя (индекс 1..20) и поставить задачу применения."""
+    if not get_feature_service().is_enabled("user_provisioning"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("user_provisioning"))
     user = db.get(User, current_user.id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
@@ -87,6 +90,8 @@ def remove_me_plan_config(
 
     Последнее имя → 409 ``last_config_name``; удаления без ``confirm_deletions`` → 409 ``confirm_deletions``.
     """
+    if not get_feature_service().is_enabled("user_provisioning"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("user_provisioning"))
     user = db.get(User, current_user.id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")

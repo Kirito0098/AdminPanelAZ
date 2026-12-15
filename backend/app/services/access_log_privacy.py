@@ -8,13 +8,17 @@ import re
 _TOKEN_PATH_RE = re.compile(
     r"((?:/p(?:/u)?/|/api/public/portal/|/api/telegram/webhook/))([^/?\s\"']+)"
 )
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:ticket|code|state|hash|token|key|secret|tgwebappdata)=)([^&\s\"']*)"
+)
 
 # uvicorn.access logs '%s - "%s %s HTTP/%s" %d': client, method, full_path, http_version, status_code.
 _ACCESS_LOG_ARGS = 5
 
 
 def mask_token_paths(message: str) -> str:
-    return _TOKEN_PATH_RE.sub(r"\1***", message or "")
+    masked = _TOKEN_PATH_RE.sub(r"\1***", message or "")
+    return _SENSITIVE_QUERY_RE.sub(r"\1***", masked)
 
 
 class TokenPathAccessLogFilter(logging.Filter):
