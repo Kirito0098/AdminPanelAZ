@@ -5,6 +5,9 @@ on:
     branches: ["main", "release/**"]
     tags: ["v*"]
   pull_request:
+  # Ручной перезапуск и frontend-build-watch.yml: push иногда не порождает прогон, и у верхушки
+  # main не оказывается готового интерфейса — установки тогда собирают его npm на сервере.
+  workflow_dispatch:
 
 # Cancel superseded runs on the same ref to save runner minutes.
 concurrency:
@@ -188,7 +191,9 @@ jobs:
   # старые ассеты удаляются — сервер качает ассет для своего HEAD (panel-frontend-deploy.sh --commit).
   frontend-builds:
     name: publish frontend build per commit
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -218,9 +223,14 @@ jobs:
                  --target "$GITHUB_SHA" --title "frontend builds" \
                  --notes "Сборки интерфейса по коммитам: scripts/panel-frontend-deploy.sh --commit."
           gh release upload "$channel" "$name" "$name.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          # Верхушку main не вытесняем: release/** пушится десятки раз за цикл, main — раз в релиз,
+          # и без этого установки на main через ~20 пушей в релизную ветку теряют готовую сборку.
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha 2>/dev/null || true)"
+          [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || main_sha="no-main-sha"
           gh release view "$channel" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq '.assets | sort_by(.createdAt) | reverse | .[].name' \
-            | grep -E '\.tar\.gz$' | tail -n +"$((KEEP_BUILDS + 1))" \
+            | grep -E '\.tar\.gz$' | grep -vF "adminpanelaz-frontend-$main_sha.tar.gz" \
+            | tail -n +"$((KEEP_BUILDS + 1))" \
             | while read -r old; do
                 gh release delete-asset "$channel" "$old" --repo "$GITHUB_REPOSITORY" --yes
                 gh release delete-asset "$channel" "$old.sha256" --repo "$GITHUB_REPOSITORY" --yes || true
