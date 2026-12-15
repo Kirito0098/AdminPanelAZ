@@ -181,7 +181,7 @@ async def _schedule_reboot(ctx: BotContext, node_id: int) -> None:
 
 
 async def handle_settings_maintenance(ctx: BotContext, *, message_id: int | None = None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="maintenance"):
         return
     await _send_or_edit(
         ctx,
@@ -192,7 +192,7 @@ async def handle_settings_maintenance(ctx: BotContext, *, message_id: int | None
 
 
 async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="maintenance"):
         return
 
     rest = data[len("st:mnt") :].lstrip(":")

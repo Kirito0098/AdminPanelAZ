@@ -490,6 +490,21 @@ def test_view_matrix_honors_feature_toggles(monkeypatch):
     assert any("/warper" in label for label in labels)
 
 
+def test_nodes_view_hidden_when_nodes_module_disabled(monkeypatch):
+    monkeypatch.setattr(hub, "_feature_on", lambda key: key != "nodes")
+    monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
+
+    assert hub._view_allowed("admin", "nodes") is False
+    assert hub._view_allowed("admin", "more") is True
+    targets = [item[2] for item in hub._menu_items(_FakeDb(), "admin", 0) + hub._help_items(_FakeDb(), "admin")]
+    assert "v:nodes" not in targets
+    assert "nodes" not in hub._allowed_actions(_FakeDb(), None, "admin")
+
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    assert hub._view_allowed("admin", "nodes") is True
+    assert "nodes" in hub._allowed_actions(_FakeDb(), None, "admin")
+
+
 # --- telegram-03-F10: истёкшая заявка видна гостю ---
 
 def test_expired_guest_request_is_reported_as_expired(monkeypatch):

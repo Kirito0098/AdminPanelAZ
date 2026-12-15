@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from html import escape
 
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.tg_mini_status import build_cidr_status_payload
 from app.services.telegram_bot_handlers.base import BotContext, is_admin, unlinked_message
 from app.services.telegram_bot_handlers.ui import nav_footer_keyboard, send_or_edit
@@ -41,6 +42,11 @@ async def handle_cidr_status(ctx: BotContext, *, message_id: int | None = None) 
         from app.services.telegram_api import send_message
 
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return
+    if not get_feature_service().is_enabled("routing"):
+        from app.services.telegram_api import send_message
+
+        await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message("routing"))
         return
 
     try:

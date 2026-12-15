@@ -47,7 +47,7 @@ _KIND_CODES = {"new_user": "nu", "add_config": "ac", "extend_access": "ex"}
 # Снимки, которые ходят на узел/Telegram, строятся вне bot-loop в своей сессии.
 _SNAPSHOT_TIMEOUT_SECONDS = 15.0
 _SNAPSHOT_KEYS = {"status": "st", "traffic": "tr", "configs": "cf", "warper": "wp", "awg2": "aw"}
-_VIEW_FEATURE = {"cidr": "routing", "warper": "warper", "awg2": "awg2"}
+_VIEW_FEATURE = {"nodes": "nodes", "cidr": "routing", "warper": "warper", "awg2": "awg2"}
 
 # HTML неизменен после отправки; всё изменяемое — в chatData. Кнопки рисуются
 # из состояния (сервер присылает готовый список), поэтому один шаблон на все роли.
@@ -338,7 +338,7 @@ def _view_allowed(role: str, view: str) -> bool:
         return role == "admin"
     if view == "configs":
         return role == "user"
-    if view in ("nodes", "more"):
+    if view == "more":
         return role == "admin"
     if view in _VIEW_FEATURE:
         return role == "admin" and _view_enabled(view)
@@ -575,6 +575,8 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
             ["🖥", "/nodes — узлы", "v:nodes"],
             ["⚙️", "/settings — настройки", "a:settings"],
         ]
+        if not _view_enabled("nodes"):
+            items = [item for item in items if item[2] != "v:nodes"]
         if _feature_on("client_portal"):
             items.append(["🔗", "/portal — ссылка портала", "a:portal"])
         if _view_enabled("cidr"):
@@ -620,7 +622,7 @@ def _more_items() -> list[list[str]]:
 
 def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
     if role == "admin":
-        return [
+        items = [
             ["📊", "Статус", "v:status"],
             ["📈", "Трафик", "v:traffic"],
             ["📥", "Заявки", "v:requests", pending],
@@ -630,6 +632,7 @@ def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
             ["⋯", "Ещё", "v:more"],
             ["❓", "Помощь", "v:help"],
         ]
+        return [item for item in items if item[2] != "v:nodes" or _view_enabled("nodes")]
     if role == "user":
         items = [
             ["📈", "Трафик", "v:traffic"],
@@ -833,10 +836,11 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
             actions.add("request_access")
         return actions
     if role == "admin":
-        actions = {"configs", "nodes", "settings", "more", "help", "home"}
+        actions = {"configs", "settings", "more", "help", "home"}
         if _feature_on("client_portal"):
             actions.add("portal")
         for key, action in (
+            ("nodes", "nodes"),
             ("routing", "cidr"),
             ("warper", "warper"),
             ("awg2", "awg2"),

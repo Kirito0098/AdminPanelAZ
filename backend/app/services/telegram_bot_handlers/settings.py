@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from app.schemas import TelegramSettingsUpdate
 from app.services.action_log import log_action
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.telegram_api import get_webhook_info_result, send_message
 from app.services.telegram_bot_handlers.base import (
     BotContext,
@@ -286,29 +287,38 @@ def _telegram_keyboard(settings) -> dict:
 
 
 def _settings_root_keyboard() -> dict:
-    return inline_keyboard(
+    features = get_feature_service()
+    rows: list[list[dict]] = [
         [
-            [
-                inline_button(
-                    i18n.BTN_SETTINGS_TELEGRAM_WEBHOOK,
-                    callback_data="st:tg:wh:status",
-                )
-            ],
-            [
-                inline_button(i18n.BTN_SETTINGS_TELEGRAM, callback_data="st:tg"),
-                inline_button(i18n.BTN_SETTINGS_NOTIFY, callback_data="st:an"),
-            ],
-            [
-                inline_button(i18n.BTN_SETTINGS_BACKUPS, callback_data="st:bk"),
-                inline_button(i18n.BTN_SETTINGS_MONITOR, callback_data="st:mon"),
-            ],
-            [
-                inline_button(i18n.BTN_SETTINGS_SECURITY, callback_data="st:sec"),
-                inline_button(i18n.BTN_SETTINGS_MAINTENANCE, callback_data="st:mnt"),
-            ],
-            [inline_button(i18n.BTN_BACK, callback_data="st:back")],
-        ]
-    )
+            inline_button(
+                i18n.BTN_SETTINGS_TELEGRAM_WEBHOOK,
+                callback_data="st:tg:wh:status",
+            )
+        ],
+        [
+            inline_button(i18n.BTN_SETTINGS_TELEGRAM, callback_data="st:tg"),
+            inline_button(i18n.BTN_SETTINGS_NOTIFY, callback_data="st:an"),
+        ],
+    ]
+    monitoring_row = [
+        inline_button(i18n.BTN_SETTINGS_MONITOR, callback_data="st:mon"),
+    ]
+    if features.is_enabled("backups"):
+        monitoring_row.insert(
+            0, inline_button(i18n.BTN_SETTINGS_BACKUPS, callback_data="st:bk")
+        )
+    rows.append(monitoring_row)
+    module_row: list[dict] = []
+    if features.is_enabled("security"):
+        module_row.append(inline_button(i18n.BTN_SETTINGS_SECURITY, callback_data="st:sec"))
+    if features.is_enabled("maintenance"):
+        module_row.append(
+            inline_button(i18n.BTN_SETTINGS_MAINTENANCE, callback_data="st:mnt")
+        )
+    if module_row:
+        rows.append(module_row)
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:back")])
+    return inline_keyboard(rows)
 
 
 def _webhook_health_keyboard() -> dict:
@@ -339,8 +349,6 @@ async def _require_admin_ctx(ctx: BotContext, *, feature: str | None = None) -> 
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
         return False
     if feature is not None:
-        from app.services.feature_guards import get_feature_service, module_disabled_message
-
         if not get_feature_service().is_enabled(feature):
             await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message(feature))
             return False

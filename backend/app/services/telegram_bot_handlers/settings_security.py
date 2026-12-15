@@ -108,7 +108,7 @@ def _security_keyboard(settings: dict) -> dict:
 
 
 async def handle_settings_security(ctx: BotContext, *, message_id: int | None = None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="security"):
         return
     settings = _get_security(ctx)
     bans = _get_scanner_bans()
@@ -169,7 +169,7 @@ async def _show_scanner_bans(ctx: BotContext, *, message_id: int | None) -> None
 
 
 async def handle_security_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="security"):
         return
 
     rest = data[len("st:sec") :].lstrip(":")
@@ -286,7 +286,7 @@ async def handle_security_text(ctx: BotContext, text: str) -> bool:
     if pending is None or not pending.field.startswith("sec_"):
         return False
 
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="security"):
         settings_fsm.clear_pending(ctx.telegram_user_id)
         return True
 

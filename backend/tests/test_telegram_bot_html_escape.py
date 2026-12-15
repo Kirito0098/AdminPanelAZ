@@ -17,7 +17,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import User, UserAccessRequest, UserRole
+from app.models import User, UserAccessRequest, UserMessage, UserRole
+from app.services import user_message_notify as notify_module
+from app.services import user_messages
+from app.services.app_setting_store import _set_setting
 from app.services.telegram_bot_handlers import access_requests, chat
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
 
@@ -118,3 +121,89 @@ def test_approval_card_escapes_the_admin_username(db, monkeypatch):
     assert handled is True
     assert "a&lt;b" in captured["text"]
     assert "a<b" not in captured["text"]
+
+
+def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
+    admin = User(
+        id=1,
+        username="root",
+        password_hash="x",
+        role=UserRole.admin,
+        telegram_id="100",
+        is_active=True,
+    )
+    subscriber = User(
+        id=2,
+        username="a<b>&c",
+        password_hash="x",
+        role=UserRole.user,
+        telegram_id="2",
+        is_active=True,
+    )
+    db.add_all([admin, subscriber])
+    db.commit()
+    _set_setting(db, notify_module.SETTING_BOT_TOKEN, "bot-token", commit=True)
+    message = UserMessage(
+        user_id=subscriber.id,
+        direction="in",
+        text='<a href="https://evil.example">Открыть панель</a>',
+    )
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    payloads: list[dict] = []
+
+    async def fake_call(_token, method, payload):
+        assert method == "sendMessage"
+        payloads.append(payload)
+        return {"message_id": 77}
+
+    monkeypatch.setattr(notify_module.telegram_api, "call_bot_api", fake_call)
+    monkeypatch.setattr(notify_module, "write_admin_panel_notification", lambda *_a, **_k: None)
+
+    asyncio.run(
+        notify_module.notify_admins_new_message(
+            db, user=subscriber, message=message, first_in_thread=True
+        )
+    )
+
+    assert len(payloads) == 1
+    text = payloads[0]["text"]
+    assert payloads[0]["parse_mode"] == "HTML"
+    assert "a&lt;b&gt;&amp;c" in text
+    assert '&lt;a href=&quot;https://evil.example&quot;&gt;' in text
+    assert '<a href="https://evil.example">' not in text
+
+
+def test_admin_reply_escapes_html_before_telegram_delivery(db, monkeypatch):
+    subscriber = User(
+        id=2,
+        username="ivan",
+        password_hash="x",
+        role=UserRole.user,
+        telegram_id="2",
+        is_active=True,
+    )
+    db.add(subscriber)
+    db.commit()
+    _set_setting(db, user_messages.SETTING_BOT_TOKEN, "bot-token", commit=True)
+    sent: list[str] = []
+
+    def fake_send(_token, _chat_id, text):
+        sent.append(text)
+        return True, None
+
+    monkeypatch.setattr(user_messages, "send_tg_message_result", fake_send)
+    monkeypatch.setattr(
+        "app.services.feature_guards.get_feature_service",
+        lambda: SimpleNamespace(is_enabled=lambda _key: True),
+    )
+
+    ok, warning = user_messages.deliver_to_user(
+        db, user=subscriber, text="<b>привет</b> & <script>alert(1)</script>"
+    )
+
+    assert (ok, warning) == (True, None)
+    assert sent == [
+        "Сообщение от администратора:\n&lt;b&gt;привет&lt;/b&gt; &amp; &lt;script&gt;alert(1)&lt;/script&gt;"
+    ]

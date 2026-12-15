@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from app.services.feature_guards import get_feature_service
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import (
     BotContext,
@@ -60,6 +60,8 @@ def _action_visible(ctx: BotContext, action: str) -> bool:
     """Модульные действия скрыты, если их фича выключена (как и раньше в меню)."""
     if action in _ADMIN_ACTIONS and not is_admin(ctx.user):
         return False
+    if action in {"nodes", "hub_nodes"}:
+        return get_feature_service().is_enabled("nodes")
     if action == "cidr":
         return get_feature_service().is_enabled("routing")
     if action == "warper":
@@ -201,6 +203,10 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
         return
     if action in _ADMIN_ACTIONS and not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return
+    if action in {"nodes", "hub_nodes", "cidr"} and not _action_visible(ctx, action):
+        module_key = "routing" if action == "cidr" else "nodes"
+        await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message(module_key))
         return
 
     # Любая кнопка/навигация выводит из режима переписки (кроме входа в него).

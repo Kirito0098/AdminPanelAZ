@@ -15,9 +15,16 @@ INLINE_RESULTS_TTL_SECONDS = 60
 INLINE_RESULTS_MAX_ENTRIES = 1000
 
 
-def inline_results_cache_key(telegram_user_id: str, query: str) -> str:
+def inline_results_cache_key(
+    telegram_user_id: str,
+    query: str,
+    *,
+    user_id: int | None = None,
+    role: str | None = None,
+) -> str:
     normalized = (query or "").strip().lower()
-    return f"{telegram_user_id}:{normalized}"
+    binding = f"{user_id if user_id is not None else ''}:{role or ''}"
+    return f"{telegram_user_id}:{binding}:{normalized}"
 
 
 def get_cached_inline_results(

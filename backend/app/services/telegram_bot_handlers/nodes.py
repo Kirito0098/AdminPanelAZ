@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.node_manager import (
     check_node_health,
     get_active_node_id,
@@ -142,12 +143,21 @@ def _detach_node_for_network(db: Session, node: Node) -> None:
     db.commit()
 
 
-async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int | None = None) -> None:
+async def _require_nodes_admin_ctx(ctx: BotContext) -> bool:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
+        return False
     if not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return False
+    if not get_feature_service().is_enabled("nodes"):
+        await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message("nodes"))
+        return False
+    return True
+
+
+async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int | None = None) -> None:
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     nodes = _list_nodes(ctx.db)
@@ -172,11 +182,7 @@ async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int |
 
 
 async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)
@@ -194,11 +200,7 @@ async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int |
 
 
 async def handle_node_health(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)
@@ -215,11 +217,7 @@ async def handle_node_health(ctx: BotContext, node_id: int, *, message_id: int |
 
 
 async def handle_node_activate(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)

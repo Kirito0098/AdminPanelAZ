@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from sqlalchemy.orm import Session
 
@@ -53,8 +54,8 @@ async def notify_admins_new_message(
         admins, lambda key, default="": _get_setting(db, key, default)
     )
     text = (
-        f"✉️ {user.username}: новое сообщение\n"
-        f"{message.text[:PREVIEW_LEN]}\n\n"
+        f"✉️ {escape(user.username)}: новое сообщение\n"
+        f"{escape(message.text[:PREVIEW_LEN])}\n\n"
         "Ответить — реплаем на это сообщение или в панели, раздел «Сообщения»."
     )
     for admin in admins:

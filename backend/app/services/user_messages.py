@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from html import escape
 from typing import Any
 
 from sqlalchemy import func
@@ -83,7 +84,9 @@ def deliver_to_user(db: Session, *, user: User, text: str) -> tuple[bool, str | 
 
     if not get_feature_service().is_enabled("telegram"):
         return False, "модуль Telegram выключен"
-    ok, code = send_tg_message_result(token, str(user.telegram_id), f"{REPLY_PREFIX}\n{text}")
+    ok, code = send_tg_message_result(
+        token, str(user.telegram_id), f"{REPLY_PREFIX}\n{escape(text)}"
+    )
     if ok:
         return True, None
     if code == 403:

@@ -235,7 +235,7 @@ def _backup_list_keyboard(backups, *, page: int) -> dict:
 
 
 async def handle_settings_backups(ctx: BotContext, *, message_id: int | None = None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         return
     settings = _get_backup_settings(ctx)
     backups = _list_backups()
@@ -258,7 +258,7 @@ async def _show_backup_list(ctx: BotContext, *, page: int, message_id: int | Non
 
 
 async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         return
 
     rest = data[len("st:bk") :].lstrip(":")
@@ -498,7 +498,7 @@ async def handle_backups_text(ctx: BotContext, text: str) -> bool:
     if pending is None or not pending.field.startswith("bk_"):
         return False
 
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         settings_fsm.clear_pending(ctx.telegram_user_id)
         return True
 

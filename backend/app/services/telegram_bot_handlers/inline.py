@@ -141,13 +141,23 @@ async def handle_inline_query(ctx: BotContext, inline_query: dict[str, Any]) -> 
 
     query = str(inline_query.get("query") or "")
     chat_type = str(inline_query.get("chat_type") or "") or None
-    # Cache only private (sender) results so a group query never reuses config articles.
-    cache_key = inline_results_cache_key(ctx.telegram_user_id, f"{chat_type or ''}|{query}")
 
     def _fetch() -> list[dict[str, Any]]:
         return build_inline_results(ctx, query, chat_type=chat_type)
 
-    results = get_cached_inline_results(cache_key, INLINE_RESULTS_TTL_SECONDS, _fetch)
+    user = ctx.user
+    if user is None:
+        results = _fetch()
+    else:
+        # Cache only private (sender) results and bind them to the current Telegram link.
+        role = getattr(user.role, "value", user.role)
+        cache_key = inline_results_cache_key(
+            str(ctx.telegram_user_id),
+            f"{chat_type or ''}|{query}",
+            user_id=getattr(user, "id", None),
+            role=str(role or ""),
+        )
+        results = get_cached_inline_results(cache_key, INLINE_RESULTS_TTL_SECONDS, _fetch)
 
     switch_pm_text = None
     switch_pm_parameter = None
