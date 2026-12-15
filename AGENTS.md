@@ -48,6 +48,7 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 | _API_PREFIX | runtime mount | backend/app/routers/ | panel may live under ACCESS_PATH; never literal /api |
 
 ## CONVENTIONS
+- Free project with many user installs: this host is one atypical install, "works here" is not done. Fix in the repo and ship via install + CLI update + web update, never by hand on this host; check other OS/install types/scenarios/publish modes/old DBs/older node agents (az-all-installs skill).
 - Thin routers; all logic in backend/app/services/. Frontend calls API only via frontend/src/api/client.ts.
 - Routers mount with runtime _API_PREFIX; /api/nodes is ALWAYS_ALLOWED - self-checks feature toggles at handler level.
 - Respect feature toggles + active node (FeatureModulesContext, NodeContext); UI read-only on HA replicas; writes carry X-Expected-Node-Id (409 active_node_changed).
@@ -86,7 +87,7 @@ cd backend && .venv/bin/python -m compileall -q app node_agent   # compile check
 CI runs Python 3.13 while ruff targets py312 - keep both valid. Full local gate = az-checks skill, before release->main PR only.
 
 ## AGENT TOOLING
-MCP: github, graphify (code graph: query_graph/get_node; `graphify update .` to rebuild), shadcn, sqlite (read-only DBHub on live DBs), context7. Project skills: cli-toolbox, az-checks, az-release, az-host-boundaries, az-db-migrations, az-security-zones, az-docs-sync, az-install-sh - read them before related work instead of re-deriving here.
+MCP: github, graphify (code graph: query_graph/get_node; `graphify update .` to rebuild), shadcn, sqlite (read-only DBHub on live DBs), context7. Project skills: az-all-installs (every change), cli-toolbox, az-checks, az-release, az-host-boundaries, az-db-migrations, az-security-zones, az-docs-sync, az-install-sh - read them before related work instead of re-deriving here.
 
 ## NOTES
 - install.sh is a thin orchestrator; hidden coupling to scripts/ function names - rename script functions only with tests.
