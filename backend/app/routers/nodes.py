@@ -23,6 +23,8 @@ from app.schemas import (
     NodeRemoteHostsResponse,
     NodeResponse,
     NodeRotateKeyResponse,
+    NodeSshHostKeyProbe,
+    NodeSshHostKeyProbeResponse,
     NodeTransportUpdate,
     NodeTransportPreflightResponse,
     NodeTransportsResponse,
@@ -72,7 +74,16 @@ from app.services.ip_restriction import ip_restriction_service
 from app.services.node_update_roll import enqueue_node_update_roll
 from app.services.background_tasks import background_task_service
 from app.services.geo_routing_hint import build_geo_routing_hint
-from app.services.ssh_tunnel_pool import forget_ssh_host_key, get_ssh_tunnel_pool
+from app.services.ssh_tunnel_pool import (
+    SshTunnelError,
+    SshTunnelPool,
+    discover_ssh_host_key_text,
+    forget_ssh_host_key,
+    get_ssh_tunnel_pool,
+    normalize_ssh_host_key_fingerprint,
+    ssh_host_key_fingerprint as compute_ssh_host_key_fingerprint,
+    stored_ssh_host_key_text,
+)
 from app.services.node_transport_preflight import preflight_transport_switch, resolve_ssh_connection_fields
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import (
@@ -192,6 +203,7 @@ def _to_response(node: Node) -> NodeResponse:
         ssh_key_configured=bool(node.ssh_private_key_encrypted.strip()),
         ssh_remote_agent_host=node.ssh_remote_agent_host,
         ssh_remote_agent_port=getattr(node, "ssh_remote_agent_port", None),
+        ssh_host_key_fingerprint=compute_ssh_host_key_fingerprint(stored_ssh_host_key_text(node)),
         destination_ip=getattr(node, "destination_ip", None),
         linked_vpn_node_id=getattr(node, "linked_vpn_node_id", None),
         portal_label=getattr(node, "portal_label", None),
@@ -252,27 +264,65 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
             "ssh_passphrase",
             "ssh_remote_agent_host",
             "ssh_remote_agent_port",
+            "ssh_host_key_fingerprint",
         )
     )
     if _node_transport_value(node) == TRANSPORT_SSH and not has_ssh_field_updates:
         return node
 
     fields = resolve_ssh_connection_fields(node, body)
+    previous_ssh_host = _normalize_optional_text(getattr(node, "ssh_host", None))
+    previous_ssh_port = node.ssh_port
+    endpoint_changed = bool(previous_ssh_host) and (
+        (previous_ssh_host, previous_ssh_port) != (fields.ssh_host, fields.ssh_port)
+    )
+    stored_pin = stored_ssh_host_key_text(node)
+    pin_usable = bool(stored_pin) and not endpoint_changed
+    requested_fp = normalize_ssh_host_key_fingerprint(body.ssh_host_key_fingerprint)
+    new_pin_text: str | None = None
+    if requested_fp or not pin_usable:
+        if not requested_fp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Подтвердите отпечаток SSH-сервера: получите отпечаток (SHA256) и передайте "
+                    "его в поле ssh_host_key_fingerprint"
+                ),
+            )
+        try:
+            discovered_text = discover_ssh_host_key_text(fields.ssh_host, fields.ssh_port)
+        except SshTunnelError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Не удалось получить отпечаток SSH-сервера: {exc}",
+            ) from exc
+        discovered_fp = compute_ssh_host_key_fingerprint(discovered_text)
+        if not discovered_fp:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Не удалось вычислить отпечаток SSH-сервера",
+            )
+        if requested_fp != discovered_fp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Отпечаток SSH-сервера не совпадает (сервер: {discovered_fp})",
+            )
+        new_pin_text = discovered_text
 
     if fields.private_key_plain is not None:
         node.ssh_private_key_encrypted = encrypt_secret(fields.private_key_plain, settings.secret_key)
     if fields.passphrase_plain is not None:
         node.ssh_passphrase_encrypted = encrypt_secret(fields.passphrase_plain, settings.secret_key)
 
-    previous_ssh_host = _normalize_optional_text(getattr(node, "ssh_host", None))
-    previous_ssh_port = node.ssh_port
     node.ssh_host = fields.ssh_host
     node.ssh_port = fields.ssh_port
     node.ssh_username = fields.ssh_username
     node.ssh_remote_agent_host = fields.ssh_remote_agent_host
     node.ssh_remote_agent_port = fields.ssh_remote_agent_port
-    if previous_ssh_host and (previous_ssh_host, previous_ssh_port) != (fields.ssh_host, fields.ssh_port):
+    if endpoint_changed or new_pin_text is not None:
         forget_ssh_host_key(node)
+    if new_pin_text is not None:
+        SshTunnelPool.store_expected_host_key_text(node, new_pin_text)
     node.transport = TRANSPORT_SSH
     node.mtls_enabled = False
     node.updated_at = datetime.utcnow()
@@ -285,8 +335,10 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
 
 def _active_node_response(db: Session, node: Node, current_user: User) -> ActiveNodeResponse:
     ha_data = build_ha_node_context(db, node.id)
+    is_admin = current_user.role == UserRole.admin
     node_response = _to_response(node)
-    if current_user.role != UserRole.admin:
+    ha = NodeHaContext(**ha_data) if ha_data else None
+    if not is_admin:
         node_response = node_response.model_copy(
             update={
                 "host": "hidden",
@@ -296,14 +348,23 @@ def _active_node_response(db: Session, node: Node, current_user: User) -> Active
                 "ssh_key_configured": False,
                 "ssh_remote_agent_host": None,
                 "ssh_remote_agent_port": None,
+                "ssh_host_key_fingerprint": None,
                 "destination_ip": None,
                 "metadata": {},
             }
         )
-    return ActiveNodeResponse(
-        node=node_response,
-        ha=NodeHaContext(**ha_data) if ha_data else None,
-    )
+        if ha is not None:
+            ha = ha.model_copy(
+                update={
+                    "sync_group_id": 0,
+                    "group_name": "",
+                    "shared_domain": "",
+                    "shared_domain_wireguard": None,
+                    "primary_node_id": 0,
+                    "primary_node_name": None,
+                }
+            )
+    return ActiveNodeResponse(node=node_response, ha=ha)
 
 
 @router.get("", response_model=list[NodeResponse])
@@ -397,6 +458,14 @@ def create_node(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Для SSH transport нужен приватный ключ",
             )
+        if not (payload.ssh_host_key_fingerprint or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Подтвердите отпечаток SSH-сервера: получите отпечаток (SHA256) и передайте "
+                    "его в поле ssh_host_key_fingerprint"
+                ),
+            )
 
     key_hash, key_encrypted = store_api_key(payload.api_key)
     node = Node(
@@ -443,6 +512,8 @@ def create_node(
                 ssh_data["ssh_remote_agent_host"] = payload.ssh_remote_agent_host
             if payload.ssh_remote_agent_port is not None:
                 ssh_data["ssh_remote_agent_port"] = payload.ssh_remote_agent_port
+            if payload.ssh_host_key_fingerprint is not None:
+                ssh_data["ssh_host_key_fingerprint"] = payload.ssh_host_key_fingerprint
             node = _apply_ssh_transport_update(node, NodeTransportUpdate(**ssh_data), db)
         elif wanted_transport == TRANSPORT_MTLS:
             try:
@@ -519,6 +590,35 @@ def node_mtls_status(_: User = Depends(require_admin)):
 @router.get("/transports", response_model=NodeTransportsResponse)
 def list_node_transports(_: User = Depends(require_admin)):
     return NodeTransportsResponse(items=list_transports())
+
+
+@router.post("/ssh-host-key/discover", response_model=NodeSshHostKeyProbeResponse)
+def discover_node_ssh_host_key(
+    payload: NodeSshHostKeyProbe,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _require_nodes_module(db)
+    if not is_node_ssh_transport_enabled(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("node_ssh_transport"),
+        )
+    host = validate_node_host(payload.ssh_host)
+    try:
+        key_text = discover_ssh_host_key_text(host, payload.ssh_port)
+    except SshTunnelError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Не удалось получить отпечаток SSH-сервера: {exc}",
+        ) from exc
+    fingerprint = compute_ssh_host_key_fingerprint(key_text)
+    if not fingerprint:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Не удалось вычислить отпечаток SSH-сервера",
+        )
+    return NodeSshHostKeyProbeResponse(fingerprint=fingerprint)
 
 
 @router.get("/{node_id}", response_model=NodeResponse)
@@ -900,6 +1000,8 @@ def preflight_node_transport(
         hint=result.hint,
         probe_status=result.probe_status,
         probe_error=result.probe_error,
+        ssh_host_key_fingerprint=result.ssh_host_key_fingerprint,
+        requires_host_key_confirmation=result.requires_host_key_confirmation,
     )
 
 

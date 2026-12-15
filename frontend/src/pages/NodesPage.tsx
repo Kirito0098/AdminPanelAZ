@@ -19,6 +19,7 @@ import {
   ApiError,
   checkNodeHealth,
   createNode,
+  discoverSshHostKey,
   listNodeTransports,
   patchNodeTransport,
   preflightNodeTransport,
@@ -123,6 +124,7 @@ type SshTransportFormState = {
   ssh_username: string
   ssh_private_key: string
   ssh_passphrase: string
+  ssh_host_key_fingerprint: string
 }
 
 const EMPTY_SSH_FORM: SshTransportFormState = {
@@ -131,6 +133,7 @@ const EMPTY_SSH_FORM: SshTransportFormState = {
   ssh_username: 'root',
   ssh_private_key: '',
   ssh_passphrase: '',
+  ssh_host_key_fingerprint: '',
 }
 
 export default function NodesPage() {
@@ -181,7 +184,9 @@ export default function NodesPage() {
   const [confirmLoading, setConfirmLoading] = useState(false)
   const [sshDialogNode, setSshDialogNode] = useState<Node | null>(null)
   const [sshForm, setSshForm] = useState<SshTransportFormState>(EMPTY_SSH_FORM)
+  const [sshHostKeyNotice, setSshHostKeyNotice] = useState<string | null>(null)
   const [sshSubmitting, setSshSubmitting] = useState(false)
+  const [discoverSshLoading, setDiscoverSshLoading] = useState(false)
   const [mtlsStatus, setMtlsStatus] = useState<NodeMtlsStatus | null>(null)
   const [selectedNodeIds, setSelectedNodeIds] = useState<number[]>([])
   const [rollingUpdating, setRollingUpdating] = useState(false)
@@ -362,6 +367,7 @@ export default function NodesPage() {
           ssh_username: string
           ssh_private_key: string
           ssh_passphrase?: string
+          ssh_host_key_fingerprint: string
         }
       | undefined
     if (!editing && createTransport === 'ssh') {
@@ -385,11 +391,17 @@ export default function NodesPage() {
         notifyError('Добавьте приватный SSH-ключ')
         return
       }
+      const sshHostKeyFingerprint = createSshForm.ssh_host_key_fingerprint.trim()
+      if (!sshHostKeyFingerprint) {
+        notifyError('Получите и подтвердите отпечаток SSH-сервера')
+        return
+      }
       createSshPayload = {
         ssh_host: sshHost,
         ssh_port: sshPort,
         ssh_username: sshUsername,
         ssh_private_key: sshPrivateKey,
+        ssh_host_key_fingerprint: sshHostKeyFingerprint,
       }
       const sshPassphrase = createSshForm.ssh_passphrase.trim()
       if (sshPassphrase) {
@@ -476,17 +488,65 @@ export default function NodesPage() {
   const closeSshDialog = () => {
     setSshDialogNode(null)
     setSshForm(EMPTY_SSH_FORM)
+    setSshHostKeyNotice(null)
   }
 
   const openSshDialog = (node: Node) => {
     setSshDialogNode(node)
+    setSshHostKeyNotice(null)
     setSshForm({
       ssh_host: (node.ssh_host || node.host || '').trim(),
       ssh_port: String(node.ssh_port || 22),
       ssh_username: (node.ssh_username || 'root').trim() || 'root',
       ssh_private_key: '',
       ssh_passphrase: '',
+      ssh_host_key_fingerprint: '',
     })
+  }
+
+  const requestSshFingerprint = async (sshHost: string, sshPortRaw: string) => {
+    const trimmedHost = sshHost.trim()
+    const sshPort = Number(sshPortRaw)
+    if (!trimmedHost) {
+      notifyError('Укажите SSH-хост')
+      return null
+    }
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+      notifyError('Укажите корректный SSH-порт (1–65535)')
+      return null
+    }
+    setDiscoverSshLoading(true)
+    try {
+      const result = await discoverSshHostKey({ ssh_host: trimmedHost, ssh_port: sshPort })
+      return result.fingerprint
+    } catch (err) {
+      notifyError(
+        err instanceof ApiError ? err.message : 'Не удалось получить отпечаток SSH-сервера',
+      )
+      return null
+    } finally {
+      setDiscoverSshLoading(false)
+    }
+  }
+
+  const handleDiscoverCreateSsh = async () => {
+    const fingerprint = await requestSshFingerprint(
+      createSshForm.ssh_host.trim() || host.trim(),
+      createSshForm.ssh_port,
+    )
+    if (fingerprint) {
+      setCreateSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: fingerprint }))
+    }
+  }
+
+  const handleDiscoverDialogSsh = async () => {
+    const fingerprint = await requestSshFingerprint(sshForm.ssh_host, sshForm.ssh_port)
+    if (fingerprint) {
+      setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: fingerprint }))
+      setSshHostKeyNotice(
+        `Сервер работает с отпечатком ${fingerprint}. Сверьте его на сервере и нажмите «Сохранить SSH», чтобы подтвердить.`,
+      )
+    }
   }
 
   const handleDelete = (node: Node) => {
@@ -567,14 +627,29 @@ export default function NodesPage() {
       if (sshPassphrase) {
         body.ssh_passphrase = sshPassphrase
       }
+      const requestedFingerprint = sshForm.ssh_host_key_fingerprint.trim()
+      if (requestedFingerprint) {
+        body.ssh_host_key_fingerprint = requestedFingerprint
+      }
       const preflight = await preflightNodeTransport(target.id, body)
       if (!preflight.ok) {
+        if (preflight.requires_host_key_confirmation && preflight.ssh_host_key_fingerprint) {
+          const discovered = preflight.ssh_host_key_fingerprint
+          setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: discovered }))
+          setSshHostKeyNotice(
+            requestedFingerprint
+              ? `Отпечаток SSH-сервера не совпадает. Сервер предлагает ${discovered}. Сверьте его на сервере (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) и нажмите «Сохранить SSH» ещё раз, чтобы подтвердить.`
+              : `Сервер работает с отпечатком ${discovered}. Сверьте его на сервере (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) и нажмите «Сохранить SSH» ещё раз, чтобы подтвердить.`,
+          )
+          return
+        }
         const detail = [preflight.message, preflight.hint, preflight.probe_error]
           .filter(Boolean)
           .join(' — ')
         notifyError(detail || 'Переключение на SSH сейчас невозможно')
         return
       }
+      setSshHostKeyNotice(null)
       await patchNodeTransport(target.id, body)
       closeSshDialog()
       success(`Способ связи «${target.name}»: SSH`)
@@ -1666,7 +1741,11 @@ export default function NodesPage() {
                         id="create-ssh-host"
                         value={createSshForm.ssh_host}
                         onChange={(e) =>
-                          setCreateSshForm((prev) => ({ ...prev, ssh_host: e.target.value }))
+                          setCreateSshForm((prev) => ({
+                            ...prev,
+                            ssh_host: e.target.value,
+                            ssh_host_key_fingerprint: '',
+                          }))
                         }
                         placeholder={host || '203.0.113.10'}
                         disabled={submitting}
@@ -1681,7 +1760,11 @@ export default function NodesPage() {
                         max={65535}
                         value={createSshForm.ssh_port}
                         onChange={(e) =>
-                          setCreateSshForm((prev) => ({ ...prev, ssh_port: e.target.value }))
+                          setCreateSshForm((prev) => ({
+                            ...prev,
+                            ssh_port: e.target.value,
+                            ssh_host_key_fingerprint: '',
+                          }))
                         }
                         placeholder="22"
                         className="tabular-nums"
@@ -1726,6 +1809,39 @@ export default function NodesPage() {
                       placeholder="Необязательно"
                       disabled={submitting}
                     />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="create-ssh-host-key-fingerprint">
+                        Отпечаток SSH-сервера (SHA256)
+                      </Label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleDiscoverCreateSsh()}
+                        disabled={submitting || discoverSshLoading}
+                      >
+                        {discoverSshLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                        Получить отпечаток
+                      </Button>
+                    </div>
+                    <Input
+                      id="create-ssh-host-key-fingerprint"
+                      value={createSshForm.ssh_host_key_fingerprint}
+                      onChange={(e) =>
+                        setCreateSshForm((prev) => ({
+                          ...prev,
+                          ssh_host_key_fingerprint: e.target.value,
+                        }))
+                      }
+                      placeholder="SHA256:…"
+                      className="font-mono text-xs"
+                      disabled={submitting}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+                    </p>
                   </div>
                 </section>
               )}
@@ -1794,7 +1910,14 @@ export default function NodesPage() {
               <Input
                 id="ssh-host"
                 value={sshForm.ssh_host}
-                onChange={(e) => setSshForm((prev) => ({ ...prev, ssh_host: e.target.value }))}
+                onChange={(e) => {
+                  setSshForm((prev) => ({
+                    ...prev,
+                    ssh_host: e.target.value,
+                    ssh_host_key_fingerprint: '',
+                  }))
+                  setSshHostKeyNotice(null)
+                }}
                 placeholder={sshDialogNode?.host || '203.0.113.10'}
                 disabled={sshSubmitting}
               />
@@ -1807,7 +1930,14 @@ export default function NodesPage() {
                 min={1}
                 max={65535}
                 value={sshForm.ssh_port}
-                onChange={(e) => setSshForm((prev) => ({ ...prev, ssh_port: e.target.value }))}
+                onChange={(e) => {
+                  setSshForm((prev) => ({
+                    ...prev,
+                    ssh_port: e.target.value,
+                    ssh_host_key_fingerprint: '',
+                  }))
+                  setSshHostKeyNotice(null)
+                }}
                 placeholder="22"
                 className="tabular-nums"
                 disabled={sshSubmitting}
@@ -1853,6 +1983,52 @@ export default function NodesPage() {
               placeholder="Необязательно"
               disabled={sshSubmitting}
             />
+          </div>
+
+          <div className="grid gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="ssh-host-key-fingerprint">Отпечаток SSH-сервера (SHA256)</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleDiscoverDialogSsh()}
+                disabled={sshSubmitting || discoverSshLoading}
+              >
+                {discoverSshLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                Получить отпечаток
+              </Button>
+            </div>
+            {sshDialogNode?.ssh_host_key_fingerprint ? (
+              <p className="text-xs text-muted-foreground">
+                Закреплённый отпечаток:{' '}
+                <span className="font-mono">{sshDialogNode.ssh_host_key_fingerprint}</span>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Отпечаток ещё не подтверждён — панель не подключится к узлу, пока вы не подтвердите
+                отпечаток сервера.
+              </p>
+            )}
+            <Input
+              id="ssh-host-key-fingerprint"
+              value={sshForm.ssh_host_key_fingerprint}
+              onChange={(e) =>
+                setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: e.target.value }))
+              }
+              placeholder="SHA256:…"
+              className="font-mono text-xs"
+              disabled={sshSubmitting}
+            />
+            <p className="text-xs text-muted-foreground">
+              Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Если хост и
+              порт не меняются, поле можно оставить пустым.
+            </p>
+            {sshHostKeyNotice && (
+              <SettingsAlert variant="warning" title="Подтвердите отпечаток SSH-сервера">
+                {sshHostKeyNotice}
+              </SettingsAlert>
+            )}
           </div>
         </div>
       </ConfirmDialog>

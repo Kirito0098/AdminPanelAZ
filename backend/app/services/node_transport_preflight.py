@@ -19,7 +19,14 @@ from app.services.node_adapter import RemoteNodeAdapter
 from app.services.node_manager import get_api_key_plain, validate_node_host
 from app.services.node_transport import TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH, resolve_transport_id
 from app.services.proxy_node_adapter import ProxyNodeAdapter
-from app.services.ssh_tunnel_pool import get_ssh_tunnel_pool
+from app.services.ssh_tunnel_pool import (
+    SshTunnelError,
+    discover_ssh_host_key_text,
+    get_ssh_tunnel_pool,
+    normalize_ssh_host_key_fingerprint,
+    ssh_host_key_fingerprint,
+    stored_ssh_host_key_text,
+)
 
 NODE_KIND_PROXY = "proxy"
 
@@ -34,6 +41,8 @@ class TransportPreflightResult:
     probe_status: str | None = None
     probe_error: str | None = None
     http_status: int = 400
+    ssh_host_key_fingerprint: str | None = None
+    requires_host_key_confirmation: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,9 +190,15 @@ def _probe_direct(
         return False, "offline", str(exc)
 
 
-def _build_ssh_probe_node(node: Node, body: NodeTransportUpdate) -> Any:
+def _build_ssh_probe_node(
+    node: Node,
+    body: NodeTransportUpdate,
+    *,
+    ssh_host_key_text: str | None = None,
+) -> Any:
     settings = get_settings()
     fields = resolve_ssh_connection_fields(node, body)
+    pin = stored_ssh_host_key_text(node) if ssh_host_key_text is None else ssh_host_key_text
 
     key_enc = (
         encrypt_secret(fields.private_key_plain, settings.secret_key)
@@ -207,14 +222,21 @@ def _build_ssh_probe_node(node: Node, body: NodeTransportUpdate) -> Any:
         ssh_passphrase_encrypted=phrase_enc,
         ssh_remote_agent_host=fields.ssh_remote_agent_host,
         ssh_remote_agent_port=fields.ssh_remote_agent_port,
-        ssh_host_key=node.ssh_host_key,
-        node_metadata=node.node_metadata,
+        ssh_host_key=pin,
+        node_metadata="{}",
     )
 
 
-def _probe_via_ssh(node: Node, body: NodeTransportUpdate, *, api_key: str) -> tuple[bool, str | None, str | None]:
+def _probe_via_ssh(
+    node: Node,
+    body: NodeTransportUpdate,
+    *,
+    api_key: str,
+    probe_node: Any | None = None,
+) -> tuple[bool, str | None, str | None]:
     pool = get_ssh_tunnel_pool()
-    probe_node = _build_ssh_probe_node(node, body)
+    if probe_node is None:
+        probe_node = _build_ssh_probe_node(node, body)
     try:
         ensured = pool.ensure(probe_node)
         local_port = ensured.local_port if hasattr(ensured, "local_port") else int(ensured)
@@ -312,9 +334,10 @@ def preflight_transport_switch(
             hint="Сначала переключите на HTTP (публичный host:port), затем на HTTPS + mTLS.",
         )
 
+    fields: SshConnectionFields | None = None
     if wanted == TRANSPORT_SSH:
         try:
-            resolve_ssh_connection_fields(node, body)
+            fields = resolve_ssh_connection_fields(node, body)
         except HTTPException as exc:
             return TransportPreflightResult(
                 ok=False,
@@ -385,9 +408,77 @@ def preflight_transport_switch(
             probe_error=probe_error,
         )
 
-    # wanted == SSH
+    assert fields is not None
+    previous_host = _normalize(node.ssh_host)
+    endpoint_changed = bool(previous_host) and (
+        (previous_host, node.ssh_port) != (fields.ssh_host, fields.ssh_port)
+    )
+    stored_pin = stored_ssh_host_key_text(node)
+    pin_usable = bool(stored_pin) and not endpoint_changed
+    requested_fp = normalize_ssh_host_key_fingerprint(body.ssh_host_key_fingerprint)
+    discovered_fp: str | None = None
+    if pin_usable and not requested_fp:
+        pin_text = stored_pin
+    else:
+        try:
+            discovered_text = discover_ssh_host_key_text(fields.ssh_host, fields.ssh_port)
+        except SshTunnelError as exc:
+            return TransportPreflightResult(
+                ok=False,
+                current=current,
+                wanted=wanted,
+                message="Не удалось получить отпечаток SSH-сервера",
+                hint="Проверьте ssh_host, ssh_port и доступность SSH на сервере.",
+                probe_status="offline",
+                probe_error=str(exc),
+            )
+        discovered_fp = ssh_host_key_fingerprint(discovered_text)
+        if not discovered_fp:
+            return TransportPreflightResult(
+                ok=False,
+                current=current,
+                wanted=wanted,
+                message="Не удалось вычислить отпечаток SSH-сервера",
+                probe_status="offline",
+            )
+        if not requested_fp:
+            return TransportPreflightResult(
+                ok=False,
+                current=current,
+                wanted=wanted,
+                message="Отпечаток SSH-сервера не подтверждён",
+                hint=(
+                    "Сверьте отпечаток с сервером (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) "
+                    "и подтвердите его."
+                ),
+                probe_status="offline",
+                ssh_host_key_fingerprint=discovered_fp,
+                requires_host_key_confirmation=True,
+            )
+        if requested_fp != discovered_fp:
+            return TransportPreflightResult(
+                ok=False,
+                current=current,
+                wanted=wanted,
+                message="Отпечаток SSH-сервера не совпадает",
+                hint=(
+                    "Проверьте отпечаток на сервере; если ключ сервера изменён, "
+                    "подтвердите новый отпечаток."
+                ),
+                probe_status="offline",
+                ssh_host_key_fingerprint=discovered_fp,
+                requires_host_key_confirmation=True,
+            )
+        pin_text = discovered_text
+
+    probe_node = _build_ssh_probe_node(node, body, ssh_host_key_text=pin_text)
     try:
-        ok, probe_status, probe_error = _probe_via_ssh(node, body, api_key=api_key)
+        ok, probe_status, probe_error = _probe_via_ssh(
+            node,
+            body,
+            api_key=api_key,
+            probe_node=probe_node,
+        )
     except HTTPException as exc:
         detail = str(exc.detail)
         return TransportPreflightResult(
@@ -404,6 +495,7 @@ def preflight_transport_switch(
             wanted=wanted,
             message="SSH-туннель и HTTP к агенту на 127.0.0.1 работают — переключение возможно",
             probe_status=probe_status,
+            ssh_host_key_fingerprint=discovered_fp or ssh_host_key_fingerprint(pin_text),
         )
     return TransportPreflightResult(
         ok=False,
@@ -416,4 +508,5 @@ def preflight_transport_switch(
         ),
         probe_status=probe_status,
         probe_error=probe_error,
+        ssh_host_key_fingerprint=discovered_fp or ssh_host_key_fingerprint(pin_text),
     )

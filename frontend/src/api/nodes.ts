@@ -41,6 +41,13 @@ export async function patchNodeTransport(
   })
 }
 
+export async function discoverSshHostKey(data: { ssh_host: string; ssh_port?: number }) {
+  return apiFetch<{ fingerprint: string }>('/nodes/ssh-host-key/discover', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
 export async function preflightNodeTransport(
   nodeId: number,
   transportOrBody: NodeTransportId | NodeTransportPatchBody,
