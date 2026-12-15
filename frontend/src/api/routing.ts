@@ -117,6 +117,12 @@ export async function refreshCidrDb(options?: {
   })
 }
 
+export async function downloadCidrSnapshot() {
+  return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/snapshot/download', {
+    method: 'POST',
+  })
+}
+
 export async function refreshAntifilter() {
   return apiFetch<CidrPipelineActionResponse>('/routing/cidr-db/antifilter/refresh', {
     method: 'POST',

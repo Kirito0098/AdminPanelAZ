@@ -1,4 +1,4 @@
-import { ArrowRight, CloudDownload, Gauge, Info, PlusCircle, Rocket, Shield, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowRight, CloudDownload, Download, Gauge, Info, PlusCircle, Rocket, Shield, Sparkles, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import ProviderFileSelection from '@/components/routing/ProviderFileSelection'
 import { PIPELINE_STAGES } from '@/components/routing/routingWorkflow'
@@ -39,6 +39,7 @@ interface CidrPipelineTabProps {
   onDeployTargetNodeIdsChange: (ids: number[]) => void
   onSelectedProviderFilesChange: (files: string[]) => void
   onRefreshDb: () => void
+  onDownloadSnapshot: () => void
   onRetryFailedProviders: () => void
   onRefreshOne?: (filename: string) => void
   onRefreshAntifilter: () => void
@@ -92,6 +93,7 @@ export default function CidrPipelineTab({
   onDeployTargetNodeIdsChange,
   onSelectedProviderFilesChange,
   onRefreshDb,
+  onDownloadSnapshot,
   onRetryFailedProviders,
   onRefreshOne,
   onRefreshAntifilter,
@@ -275,6 +277,16 @@ export default function CidrPipelineTab({
                 <Button size="sm" disabled={refreshDisabled} onClick={onRefreshDb}>
                   <CloudDownload size={14} className="mr-1.5" />
                   {refreshLabel}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pipelineBusy || readonly}
+                  onClick={onDownloadSnapshot}
+                  title="Скачать готовую базу провайдеров, собранную на GitHub за сутки: быстрее обхода RIPE и облаков. Маршруты по своим настройкам панель соберёт сама"
+                >
+                  <Download size={14} className="mr-1.5" />
+                  Готовая БД с GitHub
                 </Button>
                 <Button
                   size="sm"

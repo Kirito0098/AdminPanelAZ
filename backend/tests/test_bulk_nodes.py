@@ -78,6 +78,7 @@ def db():
 def _patch(monkeypatch):
     monkeypatch.setattr(bulk_user_nodes, "forget_confirmed_node", lambda: None)
     monkeypatch.setattr(bulk_user_nodes, "get_feature_service", lambda: _FeatureService())
+    monkeypatch.setattr(bulk_user_nodes, "background_task_service", _TaskService())
     monkeypatch.setattr(
         "app.services.user_provisioning.get_feature_service", lambda: _FeatureService()
     )

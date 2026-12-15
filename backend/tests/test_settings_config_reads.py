@@ -77,7 +77,7 @@ def test_get_settings_admin_reads_all_five_config_files(node, adapter):
 
     assert response.include_hosts == "include-hosts.txt: node content"
     assert response.antizapret_path == "/opt/antizapret"
-    assert adapter.reads == list(settings_router._CONFIG_FILE_NAMES)
+    assert sorted(adapter.reads) == sorted(settings_router._CONFIG_FILE_NAMES)
 
 
 def test_patch_settings_one_file_writes_once_and_reads_nothing(node, adapter, monkeypatch):

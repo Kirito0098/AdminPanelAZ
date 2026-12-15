@@ -27,7 +27,7 @@ from app.services import user_access_requests as uar
 
 class _FeatureService:
     def is_enabled(self, key: str) -> bool:
-        return key == "telegram"
+        return key in {"telegram", "user_provisioning"}
 
 
 class _SessionTracker:
@@ -112,6 +112,7 @@ def telegram(db, monkeypatch):
 
     monkeypatch.setattr(telegram_api, "call_bot_api", fake_call_bot_api)
     monkeypatch.setattr(uar, "get_feature_service", lambda: _FeatureService())
+    monkeypatch.setattr(users_router, "get_feature_service", lambda: _FeatureService())
     monkeypatch.setattr(uar, "_bot_token", lambda _db: "bot-token")
     return chats
 

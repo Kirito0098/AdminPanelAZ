@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { LogOut, Menu, Moon, Radio, Shield, Sun, User } from 'lucide-react'
+import { LogOut, Menu, Moon, Radio, Shield, Star, Sun, User } from 'lucide-react'
 import NodeSelector from '@/components/NodeSelector'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import ActiveNodeChangedBanner from '@/components/ActiveNodeChangedBanner'
@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { DOCS, FEEDBACK_URL } from '@/lib/docsUrls'
+import { DOCS, FEEDBACK_URL, REPO_URL } from '@/lib/docsUrls'
 import { ApiError } from '@/api/client'
 import { getMessageUnreadCount } from '@/api/messages'
 import { useAuth } from '@/context/AuthContext'
@@ -304,9 +304,19 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             href={FEEDBACK_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="block px-1 pb-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            className="block px-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
             Обратная связь
+          </a>
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Понравился проект? Поставьте звезду на GitHub"
+            className="flex items-center justify-center gap-1 px-1 pb-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          >
+            <Star size={12} />
+            Поддержать звездой на GitHub
           </a>
         </div>
 

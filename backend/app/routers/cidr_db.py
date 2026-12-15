@@ -376,6 +376,58 @@ def cidr_db_refresh(
         }
 
 
+@router.post("/snapshot/download", status_code=status.HTTP_202_ACCEPTED)
+def cidr_db_snapshot_download(
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    require_ha_primary_for_config_ops(db)
+    triggered_by = f"snapshot:{user.username}"
+    message = "Загрузка готовой CIDR БД с GitHub запущена в фоне"
+
+    task_id, active = start_pipeline_task("cidr_db_snapshot", message)
+    if active:
+        return {
+            "success": True,
+            "queued": True,
+            "already_running": True,
+            "task_id": active["task_id"],
+            "message": "Обновление CIDR БД уже выполняется",
+        }
+
+    def _runner(progress_callback):
+        import tempfile
+
+        from app.database import SessionLocal
+        from app.services.cidr.snapshot import SnapshotError, download_snapshot, import_snapshot
+
+        progress_callback(5, "Скачивание снимка с GitHub…")
+        inner_db = SessionLocal()
+        try:
+            with tempfile.TemporaryDirectory(prefix="cidr-snapshot-") as tmp_dir:
+                try:
+                    archive = download_snapshot(Path(tmp_dir))
+                    return import_snapshot(
+                        inner_db,
+                        archive,
+                        triggered_by=triggered_by,
+                        progress_callback=progress_callback,
+                    )
+                except SnapshotError as exc:
+                    return {"success": False, "message": str(exc)}
+        finally:
+            inner_db.close()
+
+    start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_db_snapshot_queued",
+        user_id=user.id,
+        username=user.username,
+    )
+    return {"success": True, "queued": True, "task_id": task_id, "message": message}
+
+
 @router.post("/generate", status_code=status.HTTP_202_ACCEPTED)
 def cidr_db_generate(
     payload: CidrDbGenerateRequest,

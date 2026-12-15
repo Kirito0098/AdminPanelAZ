@@ -143,6 +143,7 @@ def me_client(db, monkeypatch, nodes):
             return True
 
     monkeypatch.setattr("app.services.user_provisioning.get_feature_service", lambda: Features())
+    monkeypatch.setattr("app.routers.me.get_feature_service", lambda: Features())
     monkeypatch.setattr(admin_notify_service, "send", lambda *a, **k: None)
 
     app = FastAPI()

@@ -68,6 +68,7 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   settings_cidr_custom_provider: 'Изменение провайдера CIDR',
   settings_cidr_update_queued: 'Обновление CIDR в очереди',
   settings_cidr_db_refresh_queued: 'Обновление CIDR из базы в очереди',
+  settings_cidr_db_snapshot_queued: 'Загрузка готовой CIDR БД с GitHub в очереди',
   settings_cidr_db_clear: 'Очистка базы CIDR',
   settings_cidr_generate_from_db: 'Генерация CIDR из базы',
 

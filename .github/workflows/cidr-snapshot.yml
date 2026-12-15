@@ -1,0 +1,74 @@
+name: CIDR snapshot
+
+# Самая долгая часть CIDR-конвейера — обход RIPE Stat и списков облаков для каждой установки.
+# Раз в сутки собираем пулы провайдеров здесь и кладём в pre-release «cidr-snapshots»; кнопка
+# «Готовая БД с GitHub» в панели скачивает снимок и заменяет им пулы (backend/app/services/cidr/snapshot.py).
+# Маршруты по своим настройкам панель по-прежнему собирает сама, обычное обновление не меняется.
+# schedule и workflow_dispatch работают только с файла в ветке по умолчанию (main).
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: cidr-snapshot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    name: build and publish CIDR snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Build snapshot
+        working-directory: backend
+        env:
+          NODE_AGENT_MODE: dev
+          PYTHONPATH: .
+          DATABASE_URL: sqlite:////tmp/cidr-snapshot/main.db
+          CIDR_DATABASE_URL: sqlite:////tmp/cidr-snapshot/cidr.db
+          CIDR_DB_STAGING_DIR: /tmp/cidr-snapshot/staging
+          CIDR_LIST_DIR: /tmp/cidr-snapshot/list
+        run: |
+          mkdir -p /tmp/cidr-snapshot/staging /tmp/cidr-snapshot/list
+          python -m app.services.cidr.snapshot \
+            --out "$RUNNER_TEMP/adminpanelaz-cidr-snapshot.zip" --commit "$GITHUB_SHA"
+
+      - name: Publish snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          channel="cidr-snapshots"
+          name="adminpanelaz-cidr-snapshot.zip"
+          cd "$RUNNER_TEMP"
+          sha256sum "$name" >"$name.sha256"
+          gh release view "$channel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$channel" --repo "$GITHUB_REPOSITORY" --prerelease \
+                 --target "$GITHUB_SHA" --title "CIDR snapshots" \
+                 --notes "Готовая база провайдеров CIDR, собирается раз в сутки: кнопка «Готовая БД с GitHub» на странице маршрутизации."
+          gh release upload "$channel" "$name" "$name.sha256" --repo "$GITHUB_REPOSITORY" --clobber

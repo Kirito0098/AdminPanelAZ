@@ -31,6 +31,7 @@ import SettingsSectionBrowser from '@/components/settings/SettingsSectionBrowser
 import { getSectionMeta } from '@/components/settings/settingsLabels'
 import PanelOpsTab from '@/components/settings/PanelOpsTab'
 import DiagnosticsTabs from '@/components/settings/DiagnosticsTabs'
+import SupportTab from '@/components/settings/SupportTab'
 import UpdatesTab from '@/components/settings/UpdatesTab'
 import UsersTab from '@/components/settings/UsersTab'
 import VpnNetworkTab from '@/components/settings/VpnNetworkTab'
@@ -304,6 +305,8 @@ export default function SettingsPage() {
         return <PanelOpsTab />
       case 'tests':
         return <DiagnosticsTabs />
+      case 'support':
+        return <SupportTab />
       case 'vpn_network':
         return <VpnNetworkTab />
     }

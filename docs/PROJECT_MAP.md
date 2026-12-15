@@ -98,6 +98,7 @@
 │   ├── nastrojki/               # инструкции по подразделам Настроек
 │   │   ├── README.md
 │   │   ├── profil.md … diagnostika.md
+│   ├── vozmozhnosti.md          # обзор всех возможностей, эксплуатация, версии node agent
 │   ├── Telegram.md              # Telegram (пользователь + setup)
 │   ├── GeoIP.md                 # локальная GeoIP (MaxMind)
 │   ├── NodeSync.md              # HA / sync groups (разработчик)
@@ -160,8 +161,9 @@
 | `updates` | `UpdatesTab` | [`nastrojki/obnovleniya.md`](nastrojki/obnovleniya.md) |
 | `panel_ops` | `PanelOpsTab` | [`nastrojki/perezapusk-i-peresborka.md`](nastrojki/perezapusk-i-peresborka.md) |
 | `tests` | `RunbookTab` | [`nastrojki/diagnostika.md`](nastrojki/diagnostika.md) |
+| `support` — «Поддержка проекта» | `SupportTab` | — (только ссылки на GitHub и обратную связь) |
 
-Разделы сгруппированы: **Личное** (`personal`), **Доступ** (`users`, `security`), **VPN** (`config_delivery`, `maintenance`), **Сервер** (`vpn_network`, `backup`, `monitoring`), **Панель** (`panel_notify`, `modules`, `updates`, `panel_ops`, `tests`); список — `components/settings/SettingsNav.tsx`. Раздела `notifications` больше нет: получатели и события Telegram — вкладка «Уведомления» на `/telegram`, матрица колокольчика — `panel_notify`; `/settings/notifications` редиректит на `/settings/panel_notify`.
+Разделы сгруппированы: **Личное** (`personal`), **Доступ** (`users`, `security`), **VPN** (`config_delivery`, `maintenance`), **Сервер** (`vpn_network`, `backup`, `monitoring`), **Панель** (`panel_notify`, `modules`, `updates`, `panel_ops`, `tests`, `support`); список — `components/settings/SettingsNav.tsx`. Раздела `notifications` больше нет: получатели и события Telegram — вкладка «Уведомления» на `/telegram`, матрица колокольчика — `panel_notify`; `/settings/notifications` редиректит на `/settings/panel_notify`.
 
 ---
 
@@ -261,6 +263,7 @@
 - `services/cidr/` — pipeline, scheduler, deploy, `route_budget.py` (бюджет маршрутов: оценка → артефакты)
 - `services/cidr/pipeline/` — orchestrator, db_pipeline, file_pipeline (в т.ч. `runtime_backups`), csv import, `provider_sources.py`
 - `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR
+- `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`) и загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`)
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
 - `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
 

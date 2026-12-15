@@ -54,6 +54,7 @@ describe('stage task types', () => {
   it('maps task types to numeric stages', () => {
     expect(getPipelineStage('cidr_db_refresh')).toBe(1)
     expect(getPipelineStage('cidr_db_refresh_dry_run')).toBe(1)
+    expect(getPipelineStage('cidr_db_snapshot')).toBe(1)
     expect(getPipelineStage('antifilter_refresh')).toBe(1)
     expect(getPipelineStage('cidr_generate_from_db')).toBe(2)
     expect(getPipelineStage('cidr_estimate_from_db')).toBe(2)
@@ -83,6 +84,7 @@ describe('stage task types', () => {
   it('separates ingest kinds', () => {
     expect(getIngestKind('cidr_db_refresh')).toBe('providers')
     expect(getIngestKind('cidr_db_refresh_dry_run')).toBe('providers')
+    expect(getIngestKind('cidr_db_snapshot')).toBe('providers')
     expect(getIngestKind('antifilter_refresh')).toBe('antifilter')
     expect(getIngestKind('cidr_deploy')).toBeNull()
     expect(getIngestKind('')).toBeNull()

@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import {
   addCustomCidrProviderEntries,
   clearCidrDb,
+  downloadCidrSnapshot,
   estimateCidrFromDb,
   previewCidrDeploy,
   refreshAntifilter,
@@ -124,6 +125,11 @@ export function useCidrPipelineActions({
       )
     },
     [resolveSelectedProviderPayload, selectedProviderFiles, providersCount, withPipelineAction],
+  )
+
+  const downloadSnapshot = useCallback(
+    () => withPipelineAction(downloadCidrSnapshot, 'Готовая CIDR БД загружена с GitHub', 1, 'providers'),
+    [withPipelineAction],
   )
 
   const refreshOneProvider = useCallback(
@@ -293,6 +299,7 @@ export function useCidrPipelineActions({
     withAction,
     toggleProvider,
     refreshCidrDb: () => runRefreshCidrDb(),
+    downloadSnapshot,
     refreshOneProvider,
     retryFailedProviders,
     estimateCidr,

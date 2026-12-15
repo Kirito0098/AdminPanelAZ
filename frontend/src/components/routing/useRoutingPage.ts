@@ -108,6 +108,7 @@ export function useRoutingPage() {
     executeConfirm: confirm.executeConfirm,
     toggleProvider: actions.toggleProvider,
     refreshCidrDb: actions.refreshCidrDb,
+    downloadSnapshot: actions.downloadSnapshot,
     refreshOneProvider: actions.refreshOneProvider,
     retryFailedProviders: actions.retryFailedProviders,
     estimateCidr: actions.estimateCidr,

@@ -9,7 +9,7 @@ touches a profile file only for a client the map does not know.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -62,10 +62,13 @@ def _node(db) -> Node:
     return node
 
 
+def _expires_in_days(days: int) -> datetime:
+    return (datetime.now(timezone.utc) + timedelta(days=days)).replace(microsecond=0)
+
+
 def _expiry_map(count: int) -> dict[str, datetime]:
-    return {
-        f"client{index}": datetime(2027, 1, 1, tzinfo=timezone.utc) for index in range(count)
-    }
+    expires_at = _expires_in_days(19)
+    return {f"client{index}": expires_at for index in range(count)}
 
 
 def _adapter(count: int) -> MagicMock:
@@ -94,6 +97,7 @@ def _select_count(engine, callback) -> tuple[int, list[str]]:
 
 
 def test_existing_clients_cost_one_query_and_one_node_round_trip(db, engine, monkeypatch):
+    expires_at = _expires_in_days(19)
     node = _node(db)
     for index in range(CLIENT_COUNT - 1):
         db.add(
@@ -103,11 +107,14 @@ def test_existing_clients_cost_one_query_and_one_node_round_trip(db, engine, mon
                 vpn_type=VpnType.openvpn,
                 owner_id=1,
                 cert_expire_days=100,
-                cert_expires_at=datetime(2027, 1, 1),
+                cert_expires_at=expires_at.replace(tzinfo=None),
             )
         )
     db.commit()
     adapter = _adapter(CLIENT_COUNT)
+    adapter.get_openvpn_cert_expiry_map.return_value = {
+        f"client{index}": expires_at for index in range(CLIENT_COUNT)
+    }
     monkeypatch.setattr(config_import, "get_adapter_for_node", lambda _node: adapter)
 
     result: dict = {}
@@ -130,7 +137,7 @@ def test_existing_clients_cost_one_query_and_one_node_round_trip(db, engine, mon
         .filter(VpnConfig.client_name == f"client{CLIENT_COUNT - 1}")
         .one()
     )
-    assert imported.cert_expires_at == datetime(2027, 1, 1)
+    assert imported.cert_expires_at == expires_at.replace(tzinfo=None)
     assert imported.cert_expire_days == pytest.approx(19, abs=2)
 
 
@@ -148,7 +155,7 @@ def _selects_for_existing_rows(client_count: int, monkeypatch) -> tuple[int, lis
                     vpn_type=VpnType.openvpn,
                     owner_id=1,
                     cert_expire_days=100,
-                    cert_expires_at=datetime(2027, 1, 1),
+                    cert_expires_at=_expires_in_days(19).replace(tzinfo=None),
                 )
             )
         db.commit()

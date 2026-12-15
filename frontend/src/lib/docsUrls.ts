@@ -47,3 +47,11 @@ export const AZ_PROXY_SH_DOCS_URL =
   'https://github.com/GubernievS/AntiZapret-VPN#настроить-прокси-сервер'
 
 export const FEEDBACK_URL = 'https://claymore0098.fider.io/'
+
+export const REPO_URL = 'https://github.com/Kirito0098/AdminPanelAZ'
+
+export const DONATE_URL = 'https://pay.cloudtips.ru/p/3c6704ca'
+
+export const PRIVATE_GROUP_URL = 'https://t.me/+XJwXHTmMvUk3NTli'
+
+export const AUTHOR_CONTACT_URL = 'https://t.me/Claymore0098'

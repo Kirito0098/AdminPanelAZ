@@ -676,6 +676,7 @@ def test_preflight_ssh_without_ssh_host_matches_patch_rejection(db, monkeypatch)
 
     monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "is_node_ssh_transport_enabled", lambda _db=None: True)
     monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
     monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
     monkeypatch.setattr(pf, "_probe_via_ssh", lambda *_a, **_k: (True, "online", None))
@@ -705,6 +706,7 @@ def test_preflight_ssh_rejects_remote_agent_host_scheme_like_patch(db, monkeypat
 
     monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "is_node_ssh_transport_enabled", lambda _db=None: True)
     monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
     monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
     probed = MagicMock(return_value=(True, "online", None))
@@ -739,6 +741,7 @@ def test_preflight_ssh_uses_the_requested_ssh_host_not_node_host(db, monkeypatch
     key_text, fingerprint = _ssh_key_and_fp()
     monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(pf, "is_node_ssh_transport_enabled", lambda _db=None: True)
     monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
     monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
     monkeypatch.setattr(pf, "discover_ssh_host_key_text", lambda host, port: key_text)

@@ -1,0 +1,23 @@
+name: PR guards
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-guards:
+    name: secrets and weakened gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check diff for secrets and weakened gates
+        run: bash scripts/pr-guards.sh "origin/${{ github.base_ref }}"

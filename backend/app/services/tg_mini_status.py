@@ -226,6 +226,7 @@ def _cidr_task_type_label(task_type: str) -> str:
     labels = {
         "cidr_db_refresh": "Загрузка провайдеров",
         "cidr_db_refresh_dry_run": "Пробная загрузка",
+        "cidr_db_snapshot": "Готовая база с GitHub",
         "antifilter_refresh": "Обновление AntiFilter",
         "cidr_generate_from_db": "Сборка из SQLite",
         "cidr_estimate_from_db": "Оценка сборки",

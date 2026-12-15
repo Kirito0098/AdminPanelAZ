@@ -6,6 +6,7 @@ import {
   Download,
   FlaskConical,
   Globe,
+  Heart,
   Puzzle,
   RefreshCw,
   Router,
@@ -31,6 +32,7 @@ export type SettingsSection =
   | 'updates'
   | 'panel_ops'
   | 'tests'
+  | 'support'
 
 type SettingsTabKey =
   | 'backup'
@@ -124,6 +126,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
       navItem('updates', Download, { settingsTab: 'updates' }),
       navItem('panel_ops', RefreshCw, { settingsTab: 'panel_ops' }),
       navItem('tests', FlaskConical, { settingsTab: 'tests' }),
+      navItem('support', Heart),
     ],
   },
 ]

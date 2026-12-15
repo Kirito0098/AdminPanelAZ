@@ -153,6 +153,7 @@ function RoutingPageContent() {
     executeConfirm,
     toggleProvider,
     refreshCidrDb,
+    downloadSnapshot,
     refreshOneProvider,
     retryFailedProviders,
     estimateCidr,
@@ -284,6 +285,7 @@ function RoutingPageContent() {
             onDeployTargetNodeIdsChange={setDeployTargetNodeIds}
             onSelectedProviderFilesChange={setSelectedProviderFiles}
             onRefreshDb={refreshCidrDb}
+            onDownloadSnapshot={downloadSnapshot}
             onRetryFailedProviders={retryFailedProviders}
             onRefreshOne={refreshOneProvider}
             onRefreshAntifilter={refreshAntifilter}

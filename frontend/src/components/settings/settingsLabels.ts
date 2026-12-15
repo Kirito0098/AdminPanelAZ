@@ -104,6 +104,12 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
     saveModeHint: 'Проверка запускается сразу',
     docsHref: DOCS.diagnostics,
   },
+  support: {
+    title: 'Поддержка проекта',
+    description: 'Обратная связь, донат, Telegram и звезда на GitHub',
+    hint: 'AdminPanelAZ — свободный проект. Отзывы, поддержка и звезда на GitHub помогают ему развиваться.',
+    saveModeHint: 'Здесь нечего сохранять — только ссылки',
+  },
 }
 
 export function getSectionMeta(section: SettingsSection): SectionMeta {
