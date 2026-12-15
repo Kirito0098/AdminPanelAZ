@@ -34,12 +34,12 @@ hunk_re='^@@ -[0-9]+(,[0-9]+)? \+([0-9]+)(,[0-9]+)? @@'
 check_added_line() {
   local file="$1" lineno="$2" content="$3"
   if [[ "$content" =~ $sk_re ]]; then
-    secret_findings+=("$file:$lineno: pattern=sk-key")
+    secret_findings+=("$file:$lineno: pattern=openai-style-key")
   fi
-  if [[ "$content" == *ghp_* ]]; then
+  if [[ "$content" == *ghp''_* ]]; then
     secret_findings+=("$file:$lineno: pattern=ghp-token")
   fi
-  if [[ "$content" == *github_pat_* ]]; then
+  if [[ "$content" == *github''_pat''_* ]]; then
     secret_findings+=("$file:$lineno: pattern=github_pat-token")
   fi
   if [[ "$content" =~ AKIA[0-9A-Z]{16} ]]; then
