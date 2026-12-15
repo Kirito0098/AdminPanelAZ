@@ -1342,7 +1342,9 @@ setup_env() {
     die "Не найден $ENV_EXAMPLE"
   fi
 
+  local env_existed=false
   if [[ -f "$ENV_FILE" && "$FORCE" != true ]]; then
+    env_existed=true
     log "backend/.env уже существует — не перезаписываем (флаг --force для перезаписи)"
   elif [[ -f "$ENV_FILE" && "$FORCE" == true ]]; then
     log "Перезапись backend/.env из .env.example (--force)"
@@ -1373,7 +1375,12 @@ setup_env() {
 
     if [[ "$NON_INTERACTIVE" == true ]]; then
       env_set LOCAL_ANTIZAPRET_ENABLED "false"
-      env_set APP_ENV "development"
+      local app_env="${WIZ_APP_ENV:-}"
+      if [[ -z "$app_env" && "$env_existed" == true ]]; then
+        app_env="$(env_get APP_ENV || true)"
+      fi
+      [[ -n "$app_env" ]] || app_env="production"
+      env_set APP_ENV "$app_env"
       local admin_user admin_pw
       admin_user="$(env_get DEFAULT_ADMIN_USERNAME)"
       admin_pw="$(env_get DEFAULT_ADMIN_PASSWORD)"

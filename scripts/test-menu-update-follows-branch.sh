@@ -68,7 +68,8 @@ checkout_release() {
 # GIT_STATUS_FAILS=1 — `git status` завершается ошибкой.
 run_update() {
   AFTER_LOG="$AFTER_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" \
-    GIT_STATUS_FAILS="${GIT_STATUS_FAILS:-}" bash -c '
+    GIT_STATUS_FAILS="${GIT_STATUS_FAILS:-}" \
+    ADMINPANELAZ_REQUIRE_SIGNED_COMMITS="${ADMINPANELAZ_REQUIRE_SIGNED_COMMITS:-}" bash -c '
     set -euo pipefail
     source "$1/scripts/adminpanel-menu.sh"
     shift
@@ -345,6 +346,26 @@ run_update_rc --update
 [[ "$(rev "$TMP/install" HEAD)" == "$before" ]] || fail "HEAD изменился"
 grep -q "local edit" "$TMP/install/$edit_file" || fail "локальная правка потеряна"
 grep -qF "локальные изменения" "$TMP/out" || fail "нет объяснения про локальные изменения"
+echo "  OK"
+
+echo "[test] обновление выводит полный SHA нового коммита"
+setup_repos
+upstream_commit main
+tip="$(rev "$TMP/origin.git" main)"
+run_update_rc
+[[ "$rc" == 0 ]] || fail "обновление завершилось ошибкой ($rc)"
+grep -qF "$tip" "$TMP/out" || fail "полный SHA не напечатан: $(cat "$TMP/out")"
+echo "  OK"
+
+echo "[test] ADMINPANELAZ_REQUIRE_SIGNED_COMMITS=1: неподписанный коммит не ставится"
+setup_repos
+upstream_commit main
+before="$(rev "$TMP/install" HEAD)"
+ADMINPANELAZ_REQUIRE_SIGNED_COMMITS=1 run_update_rc
+[[ "$rc" != 0 ]] || fail "неподписанный коммит установлен без ошибки"
+grep -q "подпис" "$TMP/out" || fail "нет объяснения про подпись: $(cat "$TMP/out")"
+[[ "$(rev "$TMP/install" HEAD)" == "$before" ]] || fail "HEAD изменился"
+[[ ! -s "$AFTER_LOG" ]] || fail "шаги после обновления запущены"
 echo "  OK"
 
 echo "All menu branch update checks passed."

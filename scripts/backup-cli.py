@@ -32,6 +32,7 @@ def _default_install_dir() -> str:
 def _env_value(env_path: Path, key: str, default: str) -> str:
     if not env_path.is_file():
         return default
+    found: str | None = None
     for line in env_path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
@@ -39,8 +40,8 @@ def _env_value(env_path: Path, key: str, default: str) -> str:
         name, value = stripped.split("=", 1)
         if name.strip() != key:
             continue
-        return value.strip().strip('"').strip("'")
-    return default
+        found = value.strip().strip('"').strip("'")
+    return default if found is None else found
 
 
 def _sqlite_path_from_env(env_path: Path, key: str, default: Path, backend_root: Path) -> Path:

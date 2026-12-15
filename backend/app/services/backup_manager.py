@@ -1,4 +1,5 @@
 import glob
+import io
 import itertools
 import json
 import logging
@@ -252,7 +253,7 @@ class BackupManager:
                 summary_parts.append("AWG2:1")
 
     def inspect_backup_archive(self, archive_path: Path) -> dict:
-        path = archive_path.resolve()
+        path = Path(archive_path)
         if not path.is_file():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл архива не найден")
         try:
@@ -618,7 +619,7 @@ class BackupManager:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Укажите имя архива из каталога резервных копий",
                 )
-            candidate = Path(file_name).resolve()
+            candidate = Path(file_name)
             if candidate.is_file():
                 return candidate
 
@@ -642,24 +643,19 @@ class BackupManager:
         return f"{stem}{self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX}"
 
     def _add_sqlite_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
-        fd, tmp_name = tempfile.mkstemp(prefix="adminpanelaz-bak-", suffix=".db")
-        os.close(fd)
-        tmp = Path(tmp_name)
+        src = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
+        dst = sqlite3.connect(":memory:")
         try:
-            src = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
-            try:
-                dst = sqlite3.connect(str(tmp))
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close()
-            finally:
-                src.close()
-            tar.add(tmp, arcname=arcname)
+            src.backup(dst)
+            data = dst.serialize()
         finally:
-            tmp.unlink(missing_ok=True)
-            Path(f"{tmp}-wal").unlink(missing_ok=True)
-            Path(f"{tmp}-shm").unlink(missing_ok=True)
+            dst.close()
+            src.close()
+        info = tarfile.TarInfo(name=arcname)
+        info.size = len(data)
+        info.mode = 0o600
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(data))
 
     def _validate_tar_members(self, tar: tarfile.TarFile) -> None:
         for member in tar.getmembers():

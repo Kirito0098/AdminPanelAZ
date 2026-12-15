@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
+import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,8 +23,11 @@ GROUP_PAUSE_SETTINGS_KEY = "settings_backup_group_paused"
 GROUP_PAUSE_MESSAGE = (
     "Бэкапы в группу приостановлены: задайте пароль бэкапа или укажите личный чат"
 )
-ENCRYPTED_MAGIC = b"APAZBK1\n"
+ENCRYPTED_MAGIC = b"APAZBK2\n"
+LEGACY_ENCRYPTED_MAGIC = b"APAZBK1\n"
 ENCRYPTED_SUFFIX = ".enc"
+_SALT_BYTES = 16
+_MAX_KDF_ITERATIONS = 5_000_000
 
 
 def get_settings_secret_key() -> str:
@@ -74,25 +80,47 @@ def set_backup_password(db: Session, password: str | None) -> None:
 
 
 def is_encrypted_backup_bytes(data: bytes) -> bool:
-    return data.startswith(ENCRYPTED_MAGIC)
+    return data.startswith(ENCRYPTED_MAGIC) or data.startswith(LEGACY_ENCRYPTED_MAGIC)
 
 
 def encrypt_backup_bytes(plain: bytes, password: str) -> bytes:
-    from app.services.crypto import encrypt_bytes
+    from app.services.crypto import BACKUP_KDF_ITERATIONS, derive_password_fernet
 
-    return ENCRYPTED_MAGIC + encrypt_bytes(plain, password)
+    salt = os.urandom(_SALT_BYTES)
+    header = (
+        ENCRYPTED_MAGIC
+        + f"{BACKUP_KDF_ITERATIONS}\n".encode("ascii")
+        + base64.urlsafe_b64encode(salt)
+        + b"\n"
+    )
+    return header + derive_password_fernet(password, salt).encrypt(plain)
 
 
 def decrypt_backup_bytes(data: bytes, password: str) -> bytes:
-    from app.services.crypto import decrypt_bytes
+    from app.services.crypto import decrypt_bytes, derive_password_fernet
     from cryptography.fernet import InvalidToken
 
-    if not is_encrypted_backup_bytes(data):
+    if data.startswith(LEGACY_ENCRYPTED_MAGIC):
+        logger.warning("Legacy APAZBK1 backup archive decrypted without KDF; re-encrypt it with a backup password")
+        try:
+            return decrypt_bytes(data[len(LEGACY_ENCRYPTED_MAGIC) :], password)
+        except InvalidToken as exc:
+            raise ValueError("Неверный пароль бэкапа") from exc
+    if not data.startswith(ENCRYPTED_MAGIC):
         raise ValueError("Архив не зашифрован паролем бэкапа")
     try:
-        return decrypt_bytes(data[len(ENCRYPTED_MAGIC) :], password)
+        _, iterations_raw, salt_b64, token = data.split(b"\n", 3)
+        iterations = int(iterations_raw)
+        salt = base64.urlsafe_b64decode(salt_b64)
+        if len(salt) != _SALT_BYTES or not 1 <= iterations <= _MAX_KDF_ITERATIONS:
+            raise ValueError("повреждён заголовок")
+        return derive_password_fernet(password, salt, iterations=iterations).decrypt(token)
     except InvalidToken as exc:
         raise ValueError("Неверный пароль бэкапа") from exc
+    except (ValueError, TypeError) as exc:
+        if str(exc) == "Неверный пароль бэкапа":
+            raise
+        raise ValueError("Повреждён заголовок архива бэкапа") from exc
 
 
 PASSWORD_REQUIRED_MESSAGE = "Для этого архива нужен пароль бэкапа"
@@ -102,17 +130,34 @@ def archive_is_encrypted(path: Path) -> bool:
     """Encryption is detected by the archive header, not by the file name."""
     try:
         with path.open("rb") as fh:
-            return is_encrypted_backup_bytes(fh.read(len(ENCRYPTED_MAGIC)))
+            return is_encrypted_backup_bytes(fh.read(max(len(ENCRYPTED_MAGIC), len(LEGACY_ENCRYPTED_MAGIC))))
     except OSError:
         return False
 
 
 @contextmanager
-def decrypted_backup_archive(path: Path, password: str | None):
-    """Yield a readable .tar.gz path: the archive itself, or a temp decrypted copy.
+def _anonymous_path_for_bytes(data: bytes, *, suffix: str):
+    tmp_dir = Path(tempfile.mkdtemp(prefix="adminpanelaz-tmp-"))
+    os.chmod(tmp_dir, 0o700)
+    handle = tempfile.TemporaryFile()
+    try:
+        handle.write(data)
+        handle.flush()
+        link = tmp_dir / f"archive{suffix}"
+        os.symlink(f"/proc/{os.getpid()}/fd/{handle.fileno()}", link)
+        yield link
+    finally:
+        handle.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    The temp copy lives only for the duration of a restore/upload check — the stored
-    archive keeps the password. Raises ValueError with a Russian message otherwise.
+
+@contextmanager
+def decrypted_backup_archive(path: Path, password: str | None):
+    """Yield a readable .tar.gz path: the archive itself, or an anonymous decrypted copy.
+
+    Plaintext never sits in a named file: it lives in an unlinked TemporaryFile behind a
+    short-lived symlink, so a crash leaves no recoverable backup on disk. Raises ValueError
+    with a Russian message otherwise.
     """
     if not archive_is_encrypted(path):
         yield path
@@ -121,13 +166,8 @@ def decrypted_backup_archive(path: Path, password: str | None):
     if not secret:
         raise ValueError(PASSWORD_REQUIRED_MESSAGE)
     plain = decrypt_backup_bytes(path.read_bytes(), secret)
-    tmp = tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False)
-    try:
-        tmp.write(plain)
-        tmp.close()
-        yield Path(tmp.name)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    with _anonymous_path_for_bytes(plain, suffix=".tar.gz") as anonymous:
+        yield anonymous
 
 
 def encrypted_telegram_filename(original_name: str) -> str:
@@ -190,14 +230,9 @@ def telegram_backup_payload(
         return
 
     enc_name = encrypted_telegram_filename(display_name)
-    tmp = tempfile.NamedTemporaryFile(suffix=ENCRYPTED_SUFFIX, delete=False)
-    tmp_path = Path(tmp.name)
-    try:
-        tmp.write(encrypt_backup_bytes(archive_path.read_bytes(), password))
-        tmp.close()
+    encrypted = encrypt_backup_bytes(archive_path.read_bytes(), password)
+    with _anonymous_path_for_bytes(encrypted, suffix=ENCRYPTED_SUFFIX) as tmp_path:
         yield allowed, tmp_path, enc_name
-    finally:
-        tmp_path.unlink(missing_ok=True)
 
 
 def warn_if_group_recipients_without_password(db: Session, *, force: bool = False) -> bool:

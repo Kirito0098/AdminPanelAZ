@@ -939,12 +939,26 @@ panel_update() {
     return 0
   fi
 
+  local require_signed=false
+  case "${ADMINPANELAZ_REQUIRE_SIGNED_COMMITS:-}" in
+    1 | true | yes | on) require_signed=true ;;
+  esac
+  if [[ "$require_signed" != true \
+    && "$(git -C "$INSTALL_DIR" config --bool --get adminpanelaz.requireSignedCommits 2>/dev/null || true)" == true ]]; then
+    require_signed=true
+  fi
+  if [[ "$require_signed" == true ]] && ! git -C "$INSTALL_DIR" verify-commit "$remote_rev" >/dev/null 2>&1; then
+    ui_fail "Коммит $remote_rev не подписан или подпись не проверена — обновление отменено (ADMINPANELAZ_REQUIRE_SIGNED_COMMITS)"
+    return 1
+  fi
+
   # Проверка до изменений: без готовой сборки и с малым запасом RAM обновление начинать нельзя.
   if [[ -f "$INSTALL_DIR/frontend/package.json" && -d "$INSTALL_DIR/frontend/dist" ]] \
     && ! frontend_build_for_commit "$remote_rev"; then
     panel_frontend_preflight "$remote_rev" || return 1
   fi
 
+  ui_info "Коммит: $remote_rev"
   ui_info "Найдены обновления в $ref (отставание: $behind). git merge --ff-only $ref…"
   local merge_out status_out unpushed
   # 2.26.5: install.sh делает chmod +x файлам, которые в git лежат 644, — дерево «грязное» только

@@ -63,7 +63,7 @@ jobs:
         run: pip-audit -r backend/requirements.txt --ignore-vuln PYSEC-2026-4146
 
       - name: Bandit (security scan)
-        run: bandit -c backend/bandit.yaml -r backend/app backend/node_agent -ll
+        run: bandit -c backend/bandit.yaml -r backend/app backend/node_agent backend/proxy_agent -ll
 
   frontend:
     name: frontend (node ${{ matrix.node }})

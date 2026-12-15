@@ -26,8 +26,10 @@ UNIT_ROOT="${ADMINPANELAZ_UNIT_ROOT:-$ROOT_DIR}"
 source "$ROOT_DIR/scripts/systemd-unit-lib.sh"
 
 render_unit() {
+  local port
+  port="$(systemd_unit_escape "${NODE_AGENT_PORT:-9100}")" || return 1
   systemd_unit_render "$UNIT_SRC" /var/lib/adminpanelaz-node "$STATE_DIR" \
-    "s|Environment=NODE_AGENT_PORT=9100|Environment=NODE_AGENT_PORT=${NODE_AGENT_PORT:-9100}|"
+    "s|Environment=NODE_AGENT_PORT=9100|Environment=NODE_AGENT_PORT=${port}|"
 }
 
 # Unit на пробу (предпросмотр полного обновления): только stdout, без root и записей.

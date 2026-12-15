@@ -61,6 +61,26 @@ def rev_parse(repo_path: Path, ref: str, *, timeout: float = 30.0) -> str:
     return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
+def _require_signed_commits(repo_path: Path) -> bool:
+    raw = os.environ.get("ADMINPANELAZ_REQUIRE_SIGNED_COMMITS", "").strip().lower()
+    if raw:
+        return raw in {"1", "true", "yes", "on"}
+    result = _git_run(["config", "--bool", "--get", "adminpanelaz.requireSignedCommits"], repo_path, timeout=10.0)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def _verify_update_commit(repo_path: Path, target: str) -> str | None:
+    if not _require_signed_commits(repo_path):
+        return None
+    result = _git_run(["verify-commit", target], repo_path, timeout=30.0)
+    if result.returncode == 0:
+        return None
+    return (
+        f"Коммит {target} не подписан или подпись не проверена — обновление отменено "
+        "(ADMINPANELAZ_REQUIRE_SIGNED_COMMITS)"
+    )
+
+
 def resolve_update_ref(repo_path: Path) -> tuple[str | None, str | None]:
     """Remote-tracking ref the checked-out branch updates from, or why there is none.
 
@@ -212,10 +232,18 @@ def git_pull(repo_path: Path) -> dict[str, Any]:
         if ref is None:
             return {"success": False, "output": "", "error": ref_error}
 
-        result = _git_run(["merge", "--ff-only", ref], repo_path)
+        target = rev_parse(repo_path, ref)
+        if not target:
+            return {"success": False, "output": "", "error": f"Не удалось определить коммит {ref}", "method": "fast-forward"}
+        signature_error = _verify_update_commit(repo_path, target)
+        if signature_error:
+            return {"success": False, "output": "", "error": signature_error, "method": "fast-forward"}
+
+        result = _git_run(["merge", "--ff-only", target], repo_path)
         output = ((result.stdout or "") + (result.stderr or "")).strip()
         if result.returncode == 0:
-            return {"success": True, "output": output, "error": None, "method": "fast-forward"}
+            combined = "\n".join(part for part in (output, f"Коммит: {target}") if part)
+            return {"success": True, "output": combined, "error": None, "method": "fast-forward"}
 
         # After force-push on origin the node copy may diverge while the tree is still clean.
         if _working_tree_clean(repo_path):
@@ -227,11 +255,18 @@ def git_pull(repo_path: Path) -> dict[str, Any]:
                     "error": _unpushed_commits_error(unpushed, ref),
                     "method": "fast-forward",
                 }
-            reset = _git_run(["reset", "--hard", ref], repo_path)
+            reset = _git_run(["reset", "--hard", target], repo_path)
             reset_output = ((reset.stdout or "") + (reset.stderr or "")).strip()
             if reset.returncode == 0:
                 combined = "\n".join(
-                    part for part in (output, f"История переписана: reset --hard {ref}", reset_output) if part
+                    part
+                    for part in (
+                        output,
+                        f"История переписана: reset --hard {ref}",
+                        f"Коммит: {target}",
+                        reset_output,
+                    )
+                    if part
                 )
                 return {
                     "success": True,

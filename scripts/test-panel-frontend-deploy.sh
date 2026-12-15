@@ -88,6 +88,12 @@ make_archive() {
   printf '{"version":"test","commit":"%s"}\n' "$commit" >"$TMP/build/frontend/dist/.build-info.json"
   echo new >"$TMP/build/backend/app/static/tg_mini/index.html"
   tar czf "$TMP/$name" -C "$TMP/build" frontend/dist backend/app/static/tg_mini
+  seal_archive "$name"
+}
+
+seal_archive() {
+  local name="$1"
+  (cd "$TMP" && sha256sum "$name" >"$name.sha256")
 }
 
 echo "[test] сборка для текущего коммита: каталоги подменяются, старые файлы уходят"
@@ -144,6 +150,7 @@ mkdir -p "$TMP/build2/frontend/dist" "$TMP/build2/backend/app/static/tg_mini"
 echo new >"$TMP/build2/frontend/dist/index.html"
 echo new >"$TMP/build2/backend/app/static/tg_mini/index.html"
 tar czf "$TMP/broken.tar.gz" -C "$TMP/build2" frontend/dist backend/app/static/tg_mini
+seal_archive broken.tar.gz
 set +e
 bash "$SCRIPT" --file "$TMP/broken.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
 rc=$?
@@ -236,6 +243,7 @@ printf '{"commit":"%s"}\n' "$(head_commit)" >"$TMP/build-link/frontend/dist/.bui
 ln -s /etc/passwd "$TMP/build-link/frontend/dist/evil"
 echo new >"$TMP/build-link/backend/app/static/tg_mini/index.html"
 tar czf "$TMP/link.tar.gz" -C "$TMP/build-link" frontend/dist backend/app/static/tg_mini
+seal_archive link.tar.gz
 set +e
 bash "$SCRIPT" --file "$TMP/link.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
 rc=$?
@@ -258,6 +266,7 @@ echo new >"$TMP/build-many/backend/app/static/tg_mini/index.html"
 # Ссылка — первым членом архива, чтобы `grep -q` вышел на первой строке и tar ещё писал остальное.
 (cd "$TMP/build-many" && tar czf "$TMP/link-big.tar.gz" \
   frontend/dist/evil frontend/dist backend/app/static/tg_mini)
+seal_archive link-big.tar.gz
 set +e
 bash "$SCRIPT" --file "$TMP/link-big.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
 rc=$?
@@ -275,12 +284,66 @@ mkdir -p "$TMP/build-extra"
 cp -a "${TMP:?}/build/." "$TMP/build-extra/"
 echo x >"$TMP/build-extra/README"
 tar czf "$TMP/extra.tar.gz" -C "$TMP/build-extra" frontend/dist backend/app/static/tg_mini README
+seal_archive extra.tar.gz
 set +e
 bash "$SCRIPT" --file "$TMP/extra.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
 rc=$?
 set -e
 [[ "$rc" == 1 ]] || fail "архив с посторонним путём принят: $(cat "$TMP/out")"
 grep -q "неожиданный путь" "$TMP/out" || fail "нет объяснения про путь: $(cat "$TMP/out")"
+echo "  OK"
+
+echo "[test] --file без .sha256 — отказ, старый интерфейс цел"
+install_tree
+make_archive "$(head_commit)" nosum.tar.gz
+rm -f "$TMP/nosum.tar.gz.sha256"
+set +e
+bash "$SCRIPT" --file "$TMP/nosum.tar.gz" --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
+rc=$?
+set -e
+[[ "$rc" == 1 ]] || fail "ожидался код 1 (нет суммы), получен $rc: $(cat "$TMP/out")"
+grep -q "sha256" "$TMP/out" || fail "нет объяснения про сумму: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == old ]] || fail "интерфейс подменён без суммы"
+echo "  OK"
+
+echo "[test] --file без .sha256 с --force — ставится с предупреждением"
+install_tree
+make_archive "$(head_commit)" nosumforce.tar.gz
+rm -f "$TMP/nosumforce.tar.gz.sha256"
+bash "$SCRIPT" --file "$TMP/nosumforce.tar.gz" --dir "$TMP/install" --force --no-restart >"$TMP/out" 2>&1 \
+  || fail "деплой с --force завершился ошибкой: $(cat "$TMP/out")"
+grep -q "без проверки суммы" "$TMP/out" || fail "нет предупреждения: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == new ]] || fail "интерфейс не обновлён с --force"
+echo "  OK"
+
+echo "[test] --file с несовпавшей .sha256 — отказ даже с --force"
+install_tree
+make_archive "$(head_commit)" badsum.tar.gz
+printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" badsum.tar.gz \
+  >"$TMP/badsum.tar.gz.sha256"
+set +e
+bash "$SCRIPT" --file "$TMP/badsum.tar.gz" --dir "$TMP/install" --force --no-restart >"$TMP/out" 2>&1
+rc=$?
+set -e
+[[ "$rc" == 1 ]] || fail "ожидался код 1 (сумма не совпала), получен $rc: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == old ]] || fail "интерфейс подменён с неверной суммой"
+echo "  OK"
+
+echo "[test] --tag: без .sha256 — отказ, с .sha256 — ставится"
+install_tree
+make_archive "$(head_commit)" adminpanelaz-frontend-v1.2.3.tar.gz
+cp "$TMP/adminpanelaz-frontend-v1.2.3.tar.gz" "$CURL_FILES/"
+set +e
+bash "$SCRIPT" --tag v1.2.3 --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1
+rc=$?
+set -e
+[[ "$rc" == 1 ]] || fail "ожидался код 1 (нет суммы у тега), получен $rc: $(cat "$TMP/out")"
+grep -q "sha256" "$TMP/out" || fail "нет объяснения про сумму: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == old ]] || fail "интерфейс подменён без суммы тега"
+(cd "$CURL_FILES" && sha256sum adminpanelaz-frontend-v1.2.3.tar.gz >adminpanelaz-frontend-v1.2.3.tar.gz.sha256)
+bash "$SCRIPT" --tag v1.2.3 --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1 \
+  || fail "деплой по тегу с суммой завершился ошибкой: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/install/frontend/dist/index.html")" == new ]] || fail "интерфейс не обновлён по тегу"
 echo "  OK"
 
 echo "All frontend deploy checks passed."
