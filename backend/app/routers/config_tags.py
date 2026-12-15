@@ -14,6 +14,7 @@ from app.services.config_tags import (
     update_tag,
 )
 from app.services.node_manager import get_active_node
+from app.services.node_sync.groups import require_ha_primary_for_config_ops
 
 router = APIRouter(prefix="/config-tags", tags=["config-tags"])
 
@@ -43,6 +44,7 @@ def create_config_tag(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    require_ha_primary_for_config_ops(db)
     try:
         tag = create_tag(db, _active_node_id(db), name=payload.name, color=payload.color)
     except ValueError as exc:
@@ -57,6 +59,7 @@ def update_config_tag(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    require_ha_primary_for_config_ops(db)
     tag = get_tag(db, _active_node_id(db), tag_id)
     if not tag:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Тег не найден")
@@ -81,6 +84,7 @@ def delete_config_tag(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    require_ha_primary_for_config_ops(db)
     tag = get_tag(db, _active_node_id(db), tag_id)
     if not tag:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Тег не найден")
@@ -95,6 +99,7 @@ def set_config_tags(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    require_ha_primary_for_config_ops(db)
     node_id = _active_node_id(db)
     config = db.query(VpnConfig).filter(VpnConfig.id == config_id, VpnConfig.node_id == node_id).first()
     if not config:

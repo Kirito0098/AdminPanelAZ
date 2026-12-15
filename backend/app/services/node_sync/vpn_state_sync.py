@@ -24,6 +24,7 @@ from app.services.openvpn_pki import validate_all_openvpn_profiles
 logger = logging.getLogger(__name__)
 
 WIREGUARD_INTERFACES = ("antizapret", "vpn")
+MAX_HA_CRYPTO_ARCHIVE_BYTES = 256 * 1024 * 1024
 
 
 class Awg2NotInstalledError(RuntimeError):
@@ -42,6 +43,16 @@ AWG2_PRIMARY_EMPTY_STATE_MSG = (
     "На primary нет состояния AWG 2.0 (пустые конфиги сервера или клиентов). "
     "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
 )
+
+
+def _ensure_crypto_archive_size(archive: bytes, *, source: str) -> bytes:
+    if len(archive) > MAX_HA_CRYPTO_ARCHIVE_BYTES:
+        limit_mb = MAX_HA_CRYPTO_ARCHIVE_BYTES // (1024 * 1024)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Архив криптосостояния {source} превышает допустимый размер ({limit_mb} МБ)",
+        )
+    return archive
 
 
 def _archive_has_awg2_state_files(data: bytes) -> bool:
@@ -117,7 +128,10 @@ def _copy_all_wireguard_profiles_from_primary(
     *,
     client_name: str | None = None,
 ) -> None:
-    archive = primary_adapter.export_wireguard_client_profiles_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_wireguard_client_profiles_archive(),
+        source="WG/AWG 1.5",
+    )
     if _archive_has_wireguard_profile_files(archive):
         replica_adapter.import_wireguard_client_profiles_archive(archive)
         return
@@ -256,7 +270,10 @@ def copy_openvpn_profiles_from_primary(
         )
         if copied:
             return
-    archive = primary_adapter.export_openvpn_client_profiles_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_openvpn_client_profiles_archive(),
+        source="OpenVPN",
+    )
     if not archive:
         raise RuntimeError(
             "Пустой архив OpenVPN-профилей с primary — копия на реплику невозможна"
@@ -290,7 +307,11 @@ def _copy_client_openvpn_profiles_from_primary(
 
 def _replica_pki_state(replica_adapter) -> PkiState | None:
     try:
-        return read_pki_state(replica_adapter.export_easyrsa3_archive())
+        archive = _ensure_crypto_archive_size(
+            replica_adapter.export_easyrsa3_archive(),
+            source="OpenVPN PKI на реплике",
+        )
+        return read_pki_state(archive)
     except Exception as exc:
         logger.warning("HA crypto sync: replica PKI state unavailable, OpenVPN will restart: %s", exc)
         return None
@@ -376,7 +397,10 @@ def sync_openvpn_pki_from_primary(
     whole-group check walks every profile on the node (Push full validates on its own).
     """
     before = _replica_pki_state(replica_adapter)
-    archive = primary_adapter.export_easyrsa3_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_easyrsa3_archive(),
+        source="OpenVPN PKI",
+    )
     after = read_pki_state(archive)
     restart_needed = server_identity_changed(before, after)
     if restart_needed:
@@ -491,7 +515,10 @@ def sync_amneziawg2_state_from_primary(
     if not health.get("installed"):
         raise Awg2NotInstalledError(AWG2_REPLICA_NOT_INSTALLED_MSG)
 
-    archive = primary_adapter.export_awg2_state_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_awg2_state_archive(),
+        source="AZ-AWG2",
+    )
     if not _archive_has_awg2_state_files(archive):
         raise Awg2EmptyStateError(AWG2_PRIMARY_EMPTY_STATE_MSG)
 

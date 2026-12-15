@@ -82,3 +82,29 @@ def test_updates_status_is_cached_and_force_refetches(db, monkeypatch, tmp_path)
     calls.clear()
     assert client.get("/api/system/latest-changelog").status_code == 200
     assert _fetch_calls(calls) == 0
+
+
+def test_update_status_sets_timeout_on_every_git_call(monkeypatch, tmp_path):
+    calls: list[tuple[list[str], dict]] = []
+    rev_parse_results = iter(["aaa1111\n", "bbb2222\n"])
+
+    def fake_run(args, **kwargs):
+        calls.append((list(args), dict(kwargs)))
+        if args[:2] == ["git", "rev-parse"]:
+            return SimpleNamespace(returncode=0, stdout=next(rev_parse_results), stderr="")
+        if args[:2] == ["git", "rev-list"]:
+            return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(system_router, "subprocess", SimpleNamespace(run=fake_run))
+    import app.services.node_update as node_update
+
+    monkeypatch.setattr(node_update, "resolve_update_ref", lambda repo: ("origin/release/2.27.2", None))
+
+    status = system_router._git_update_status(tmp_path)
+
+    assert status["local_hash"] == "aaa1111"
+    assert status["remote_hash"] == "bbb2222"
+    git_calls = [(args, kwargs) for args, kwargs in calls if args[:1] == ["git"]]
+    assert len(git_calls) == 4
+    assert all(kwargs.get("timeout") == 30 for _args, kwargs in git_calls), git_calls

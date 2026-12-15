@@ -60,8 +60,12 @@ def _git_update_status(repo_root: Path) -> dict:
         ref, ref_error = resolve_update_ref(repo_root)
         if ref is None:
             return {"error": ref_error, "updates_available": False}
-        local = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=False)
-        remote = subprocess.run(["git", "rev-parse", ref], cwd=repo_root, capture_output=True, text=True, check=False)
+        local = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=False, timeout=30
+        )
+        remote = subprocess.run(
+            ["git", "rev-parse", ref], cwd=repo_root, capture_output=True, text=True, check=False, timeout=30
+        )
         local_hash = local.stdout.strip()
         remote_hash = remote.stdout.strip()
         behind = 0
@@ -72,6 +76,7 @@ def _git_update_status(repo_root: Path) -> dict:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
             behind = int(count.stdout.strip() or "0")
         payload = {

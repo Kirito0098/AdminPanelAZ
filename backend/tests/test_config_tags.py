@@ -18,7 +18,17 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
 from app.database import Base, get_db
-from app.models import ConfigTag, Node, NodeStatus, User, UserRole, VpnConfig, VpnConfigTagLink, VpnType
+from app.models import (
+    ConfigTag,
+    Node,
+    NodeStatus,
+    NodeSyncGroup,
+    User,
+    UserRole,
+    VpnConfig,
+    VpnConfigTagLink,
+    VpnType,
+)
 from app.routers import config_tags as config_tags_router
 
 
@@ -286,3 +296,64 @@ def test_update_reports_config_count_of_the_tag(client, db, env):
 
     assert response.status_code == 200, response.text
     assert response.json()["config_count"] == 1
+
+
+# ── HA: запись только на primary ──────────────────────────────────────────
+
+
+def _make_ha_group(db, primary: Node, replica: Node) -> None:
+    db.add(
+        NodeSyncGroup(
+            name="main",
+            shared_domain="vpn.example.com",
+            primary_node_id=primary.id,
+            replica_node_ids=f"[{replica.id}]",
+            sync_mode="auto",
+        )
+    )
+    db.commit()
+
+
+def _activate(monkeypatch, node: Node) -> None:
+    monkeypatch.setattr(config_tags_router, "get_active_node", lambda _db: node)
+    monkeypatch.setattr("app.services.node_manager.get_active_node", lambda _db: node)
+
+
+def test_mutating_tags_on_ha_replica_is_forbidden(client, db, env, monkeypatch):
+    _make_ha_group(db, env.active, env.other)
+    _activate(monkeypatch, env.other)
+    replica_tag = _tag(db, env.other, "vip")
+
+    create = client.post("/api/config-tags", json={"name": "new"})
+    update = client.patch(f"/api/config-tags/{replica_tag.id}", json={"name": "gold"})
+    delete = client.delete(f"/api/config-tags/{replica_tag.id}")
+    assign = client.put(
+        f"/api/config-tags/configs/{env.other_config.id}/tags", json={"tag_ids": []}
+    )
+
+    for response in (create, update, delete, assign):
+        assert response.status_code == 403, response.text
+        assert "replica" in response.json()["detail"]
+    db.expire_all()
+    assert db.get(ConfigTag, replica_tag.id) is not None
+    assert db.get(ConfigTag, replica_tag.id).name == "vip"
+
+
+def test_list_tags_stays_readable_on_ha_replica(client, db, env, monkeypatch):
+    _make_ha_group(db, env.active, env.other)
+    _activate(monkeypatch, env.other)
+    _tag(db, env.other, "vip")
+
+    response = client.get("/api/config-tags")
+
+    assert response.status_code == 200, response.text
+    assert [item["name"] for item in response.json()] == ["vip"]
+
+
+def test_mutating_tags_on_ha_primary_still_works(client, db, env, monkeypatch):
+    _make_ha_group(db, env.active, env.other)
+    _activate(monkeypatch, env.active)
+
+    response = client.post("/api/config-tags", json={"name": "vip"})
+
+    assert response.status_code == 201, response.text

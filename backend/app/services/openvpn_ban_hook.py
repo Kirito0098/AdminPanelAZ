@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import shlex
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -29,11 +30,11 @@ MIRROR_FILENAME = "banned_clients"
 
 
 def build_ban_check_block(banned_clients_path: Path) -> str:
-    p = str(banned_clients_path)
+    quoted_path = shlex.quote(str(banned_clients_path))
     return (
         f"{BAN_CHECK_START}\n"
-        f'if [ -f "{p}" ]; then\n'
-        f'  if grep -qxF "$common_name" "{p}" 2>/dev/null; then\n'
+        f"if [ -f {quoted_path} ]; then\n"
+        f'  if grep -qxF "$common_name" {quoted_path} 2>/dev/null; then\n'
         '    echo "Client $common_name is banned" >&2\n'
         "    exit 1\n"
         "  fi\n"

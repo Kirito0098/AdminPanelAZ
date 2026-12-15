@@ -1,5 +1,6 @@
 import atexit
 import ipaddress
+import json
 import logging
 import tempfile
 import threading
@@ -61,6 +62,10 @@ logger = logging.getLogger(__name__)
 HTTP_TIMEOUT = 120.0
 _STREAM_CHUNK_SIZE = 1024 * 1024
 _TELEGRAM_OIDC_RELAY_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+MAX_AGENT_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_AGENT_BINARY_RESPONSE_BYTES = 256 * 1024 * 1024
+MAX_MONITORING_OVERVIEW_BYTES = 8 * 1024 * 1024
+_MAX_AGENT_ERROR_BODY_BYTES = 1024 * 1024
 
 _request_timeout_cap: ContextVar[float | None] = ContextVar("node_request_timeout_cap", default=None)
 
@@ -173,6 +178,80 @@ def node_request_slot(gate_key: str, timeout: float | httpx.Timeout | None) -> I
         raise_link_error(CODE_BUSY, "Узел занят другой операцией — повторите через несколько секунд")
 
 
+class _AgentResponseTooLargeError(Exception):
+    def __init__(self, limit: int) -> None:
+        super().__init__(limit)
+        self.limit = limit
+
+
+def _read_limited_response_body(
+    response: httpx.Response,
+    max_bytes: int,
+    *,
+    truncate: bool = False,
+) -> bytes:
+    declared = response.headers.get("content-length")
+    if declared is not None and declared.strip().isdigit() and int(declared) > max_bytes:
+        if not truncate:
+            raise _AgentResponseTooLargeError(max_bytes)
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes(_STREAM_CHUNK_SIZE):
+        if total + len(chunk) > max_bytes:
+            if not truncate:
+                raise _AgentResponseTooLargeError(max_bytes)
+            remaining = max_bytes - total
+            if remaining > 0:
+                chunks.append(chunk[:remaining])
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+def _bounded_bytes(data: bytes, max_bytes: int, *, truncate: bool = False) -> bytes:
+    if len(data) <= max_bytes:
+        return data
+    if truncate:
+        return data[:max_bytes]
+    raise _AgentResponseTooLargeError(max_bytes)
+
+
+def _decode_success_body(status_code: int, body: bytes, *, raw: bool) -> Any:
+    if raw:
+        return body
+    if status_code == 204 or not body:
+        return None
+    return json.loads(body)
+
+
+def _raise_agent_http_error(status_code: int, body: bytes, *, mtls_enabled: bool) -> None:
+    from app.services.node_link_errors import classify_http_status, raise_link_error
+
+    detail = body.decode("utf-8", errors="replace")
+    from_agent = False
+    try:
+        data = json.loads(body)
+        detail = data.get("detail", detail)
+        from_agent = True
+    except Exception:
+        pass
+    code, message = classify_http_status(
+        status_code,
+        detail,
+        mtls_enabled=mtls_enabled,
+        from_agent=from_agent,
+    )
+    raise_link_error(code, message, upstream_status=status_code)
+
+
+def _raise_response_too_large(limit: int) -> None:
+    from app.services.node_link_errors import CODE_ERROR, raise_link_error
+
+    limit_mb = max(1, limit // (1024 * 1024))
+    raise_link_error(CODE_ERROR, f"Ответ агента узла превышает допустимый размер ({limit_mb} МБ)")
+
+
 def node_agent_request(
     method: str,
     url: str,
@@ -184,6 +263,7 @@ def node_agent_request(
     gate_key: str | None = None,
     raw: bool = False,
     stream_to: Path | None = None,
+    max_response_bytes: int | None = None,
     agent_label: str | None = None,
     **kwargs: Any,
 ) -> Any:
@@ -193,17 +273,16 @@ def node_agent_request(
     ``stream_to`` copies the body to that file instead of holding it in memory, and
     ``agent_label`` rewrites «агенту узла» in error texts (proxy_agent).
     """
-    from app.services.node_link_errors import (
-        CODE_ERROR,
-        classify_http_status,
-        classify_request_error,
-        raise_link_error,
-    )
+    from app.services.node_link_errors import CODE_ERROR, classify_request_error, raise_link_error
 
+    limit = max_response_bytes if max_response_bytes is not None else (
+        MAX_AGENT_BINARY_RESPONSE_BYTES if raw else MAX_AGENT_JSON_RESPONSE_BYTES
+    )
     slot = node_request_slot(gate_key, timeout) if gate_key is not None else nullcontext()
+    supports_stream = callable(getattr(client, "stream", None))
     with slot:
         try:
-            if stream_to is None:
+            if not supports_stream:
                 response = client.request(
                     method,
                     url,
@@ -211,20 +290,49 @@ def node_agent_request(
                     timeout=timeout,
                     **kwargs,
                 )
-            else:
-                with client.stream(method, url, headers=headers, timeout=timeout, **kwargs) as streamed:
-                    response = streamed
-                    if streamed.status_code < 400:
-                        sink_path = Path(stream_to)
-                        try:
-                            with sink_path.open("wb") as sink:
-                                for chunk in streamed.iter_bytes(_STREAM_CHUNK_SIZE):
-                                    sink.write(chunk)
-                        except BaseException:
-                            sink_path.unlink(missing_ok=True)
-                            raise
-                        return None
-                    streamed.read()
+                if response.status_code >= 400:
+                    error_body = _bounded_bytes(
+                        response.content or b"", _MAX_AGENT_ERROR_BODY_BYTES, truncate=True
+                    )
+                    _raise_agent_http_error(
+                        response.status_code, error_body, mtls_enabled=mtls_enabled
+                    )
+                if stream_to is not None:
+                    sink_path = Path(stream_to)
+                    try:
+                        sink_path.write_bytes(response.content or b"")
+                    except BaseException:
+                        sink_path.unlink(missing_ok=True)
+                        raise
+                    return None
+                body = _bounded_bytes(response.content or b"", limit)
+                return _decode_success_body(response.status_code, body, raw=raw)
+            if stream_to is None:
+                with client.stream(method, url, headers=headers, timeout=timeout, **kwargs) as response:
+                    if response.status_code >= 400:
+                        error_body = _read_limited_response_body(
+                            response, _MAX_AGENT_ERROR_BODY_BYTES, truncate=True
+                        )
+                        _raise_agent_http_error(
+                            response.status_code, error_body, mtls_enabled=mtls_enabled
+                        )
+                    body = _read_limited_response_body(response, limit)
+                    return _decode_success_body(response.status_code, body, raw=raw)
+            with client.stream(method, url, headers=headers, timeout=timeout, **kwargs) as streamed:
+                if streamed.status_code < 400:
+                    sink_path = Path(stream_to)
+                    try:
+                        with sink_path.open("wb") as sink:
+                            for chunk in streamed.iter_bytes(_STREAM_CHUNK_SIZE):
+                                sink.write(chunk)
+                    except BaseException:
+                        sink_path.unlink(missing_ok=True)
+                        raise
+                    return None
+                error_body = _read_limited_response_body(
+                    streamed, _MAX_AGENT_ERROR_BODY_BYTES, truncate=True
+                )
+                _raise_agent_http_error(streamed.status_code, error_body, mtls_enabled=mtls_enabled)
         except httpx.InvalidURL:
             # Not a RequestError: an unbuildable URL used to escape as an unhandled 500.
             raise_link_error(CODE_ERROR, f"Некорректный адрес узла: {url}")
@@ -233,29 +341,8 @@ def node_agent_request(
             if agent_label:
                 message = message.replace("агенту узла", agent_label).replace("агента узла", agent_label)
             raise_link_error(code, message)
-
-        if response.status_code >= 400:
-            detail = response.text
-            from_agent = False
-            try:
-                data = response.json()
-                detail = data.get("detail", detail)
-                from_agent = True
-            except Exception:
-                pass
-            code, message = classify_http_status(
-                response.status_code,
-                detail,
-                mtls_enabled=mtls_enabled,
-                from_agent=from_agent,
-            )
-            raise_link_error(code, message, upstream_status=response.status_code)
-
-        if raw:
-            return response.content
-        if response.status_code == 204 or not response.content:
-            return None
-        return response.json()
+        except _AgentResponseTooLargeError as exc:
+            _raise_response_too_large(exc.limit)
 
 
 class NodeAdapter(ABC):
@@ -1426,7 +1513,11 @@ class RemoteNodeAdapter(NodeAdapter):
         overview, _from_cache = get_cached_monitoring_overview(
             self._overview_cache_key,
             ttl,
-            lambda: self._request("GET", "/monitoring/overview"),
+            lambda: self._request(
+                "GET",
+                "/monitoring/overview",
+                max_response_bytes=MAX_MONITORING_OVERVIEW_BYTES,
+            ),
         )
         return overview
 
@@ -1439,7 +1530,15 @@ class RemoteNodeAdapter(NodeAdapter):
             kwargs["verify"] = self._verify
         return kwargs
 
-    def _request(self, method: str, path: str, *, raw: bool = False, **kwargs) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        raw: bool = False,
+        max_response_bytes: int | None = None,
+        **kwargs,
+    ) -> Any:
         timeout = _effective_timeout(kwargs.pop("timeout", HTTP_TIMEOUT))
         return node_agent_request(
             method,
@@ -1450,6 +1549,7 @@ class RemoteNodeAdapter(NodeAdapter):
             mtls_enabled=self._mtls_enabled,
             gate_key=self._http_gate_key,
             raw=raw,
+            max_response_bytes=max_response_bytes,
             **kwargs,
         )
 
