@@ -206,7 +206,7 @@
 | `auth`, `session`, `users` | Аутентификация, 2FA, пользователи, роли |
 | `configs`, `configs_bulk`, `config_tags`, `client_templates`, `client_access` | VPN-клиенты, массовые операции, теги, шаблоны, блокировки, лимиты, сроки (`access_until`) |
 | `client_portal`, `public_portal`, `unlock_codes` | Подписка: admin API ссылок портала (`/portal`, `c_…` / `u_…`), публичный портал без входа (`/public/portal/{token}`, redeem), unlock-ключи |
-| `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle — `/api/nodes` в ALWAYS_ALLOWED) |
+| `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); **admin** `POST /nodes/ssh-host-key/discover` (отпечаток SSH host key для подтверждения) и поле `ssh_host_key_fingerprint` в `NodeResponse`; при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle, `/api/nodes` в ALWAYS_ALLOWED) |
 | `node_sync` | HA / sync groups (`/nodes/sync-groups`) |
 | `monitoring`, `alert_rules` | NOC: подключения, гео, службы; правила алертов |
 | `openvpn_buffer_guard` | OpenVPN Buffer Guard (`/openvpn-buffer-guard`) |
@@ -237,9 +237,9 @@
 
 ### VPN и узлы
 - `node_manager.py` — активный узел, CRUD узлов; activate / `get_active_node` только `node_kind=vpn`
-- `node_adapter.py` — абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100)
+- `node_adapter.py`: абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100); потоковое чтение ответов с лимитами (JSON 16 МБ, monitoring overview 8 МБ, бинарные/архивы 256 МБ)
 - `proxy_node_adapter.py` — HTTP к **proxy_agent** `:9101` (health, `/proxy/status`, `/proxy/destination`, `/proxy/mappings`)
-- `node_transport.py` — единственный реестр способов связи узла (`http` / `mtls` / `ssh`) и TLS-флага; `node_transport_preflight.py` — пробы перед переключением и общий `resolve_ssh_connection_fields` (preflight и `PATCH /nodes/{id}/transport` проверяют SSH-поля одинаково)
+- `node_transport.py`: единственный реестр способов связи узла (`http` / `mtls` / `ssh`) и TLS-флага; `node_transport_preflight.py`: пробы перед переключением и общий `resolve_ssh_connection_fields` (preflight и `PATCH /nodes/{id}/transport` проверяют SSH-поля одинаково); `ssh_tunnel_pool.py`: SSH-туннель, проверка подтверждённого host key (`discover_ssh_host_key_text`, `ssh_host_key_fingerprint`), без молчаливого TOFU
 - `backend/proxy_agent/` — отдельный FastAPI-агент на RU; systemd `adminpanelaz-proxy`, install: `scripts/install-proxy-systemd.sh`; user: [`proxy-agent.md`](proxy-agent.md)
 - Feature toggle `proxy_nodes` (`FEATURE_PROXY_NODES_ENABLED`, default off) — `feature_toggles.py` / `is_proxy_nodes_enabled`
 - sync groups / HA — UI: `NodeSyncGroupSection.tsx`, API: `nodes` router; см. [`NodeSync.md`](NodeSync.md), user: [`uzly.md`](uzly.md)
@@ -272,6 +272,10 @@
 
 ### Безопасность
 - `security.py`, `totp_service.py`, `ip_restriction.py`
+- `auth_rate_limit.py`, `active_web_session.py`, `stream_ticket.py`: лимит входа по IP и логину, отзыв web-сессий и stream-ticket
+- `outbound_target_validation.py`: SSRF-валидация webhook и audit stream (HTTP/syslog, opt-in `ALLOW_INTERNAL_NODES`)
+- `portal_redeem_lockout.py`: lockout погашения портала по SHA-256 токена
+- `openapi_docs_gate.py`: доступ к `/openapi*` с учётом `must_change_password`
 - `feature_guards.py`, `feature_toggles.py`
 - `middleware/` — rate limit, CSP, active sessions
 
@@ -298,9 +302,9 @@
 
 | Модель | Назначение |
 |--------|------------|
-| `User`, `RefreshToken`, `ActiveWebSession` | Пользователи, сессии; у `User` личные NOC-поля: `noc_daily_time`, `noc_weekly_dow`, `noc_weekly_time` (+ `timezone` / `last_client_timezone`) |
+| `User`, `RefreshToken`, `ActiveWebSession` | Пользователи, сессии; у `User` личные NOC-поля: `noc_daily_time`, `noc_weekly_dow`, `noc_weekly_time` (+ `timezone` / `last_client_timezone`) и `totp_last_used_step` для одноразового TOTP |
 | `VpnConfig` | Привязка клиента к узлу и владельцу |
-| `Node` | Узел: `node_kind` ∈ {`vpn`,`proxy`} (default `vpn`); local/remote, API key, mTLS; `openvpn_remote_hosts` — JSON remote OpenVPN (VPN); `openvpn_multihome` — bool, multi-IP OpenVPN reply (VPN, node-local); у proxy — `destination_ip` (кэш DESTINATION); `linked_vpn_node_id` (опц. FK на VPN-узел; UI «Привязан к» HA-группа/сервер) |
+| `Node` | Узел: `node_kind` ∈ {`vpn`,`proxy`} (default `vpn`); local/remote, API key, mTLS; `ssh_host_key` (подтверждённый SSH host key); `openvpn_remote_hosts`: JSON remote OpenVPN (VPN); `openvpn_multihome`: bool, multi-IP OpenVPN reply (VPN, node-local); у proxy `destination_ip` (кэш DESTINATION); `linked_vpn_node_id` (опц. FK на VPN-узел; UI «Привязан к» HA-группа/сервер) |
 | `WgAccessPolicy`, `OpenVpnAccessPolicy`, `AmneziaWg2AccessPolicy` | Блокировки, лимиты трафика, сроки доступа по протоколам |
 | `UnlockCode`, `UnlockCodeRedemption` | Unlock-ключи и их погашения (на клиента + узел или на пользователя) |
 | `ClientPortalToken`, `UserPortalToken` | Ссылки портала клиента (`c_…`) и пользователя (`u_…`) |

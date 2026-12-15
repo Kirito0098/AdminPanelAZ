@@ -25,7 +25,7 @@
 
 - Для AZ-AWG2 в HA используется crypto-sync через byte-copy, а не `awg-client add` на replica.
 - Архивируются пути `/etc/amnezia/amneziawg` и `/opt/antizapret-awg/clients`; из архива исключаются `stats.db`, `venv/` и `__pycache__/`. Локальный `stats.db` на узле остаётся для мониторинга и в HA не копируется.
-- Если на replica нет слоя `az-awg2`, синхронизация завершается ошибкой и панель показывает `install_command`.
+- Если на replica нет слоя `az-awg2`, синхронизация завершается ошибкой и панель показывает `install_command`. Криптоархив больше 256 МБ отклоняется с ошибкой 502 «Архив криптосостояния … превышает допустимый размер (256 МБ)».
 - После restore на replica выполняется `apply_runtime`, чтобы применить состояние узла. Если `apply_runtime` не прошёл, файлы на реплике уже новые, а группа получает `sync_status=drift` («есть расхождения») и уведомление админу.
 
 ## API
@@ -44,6 +44,8 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 
 ## Ограничения
 
+- **HA-контекст для не-админа.** `GET /api/nodes/active` возвращает пользователю только роль узла в HA, статус и режим синхронизации; домены, имя группы, id и имя primary, id группы и отпечаток SSH-хоста скрыты. Администратор видит ответ полностью.
+- **Лимит криптоархива.** При HA-синхронизации архивы больше 256 МБ не передаются (502). `GET /api/nodes/active` для не-админа также не раскрывает отпечаток SSH-ключа (`ssh_host_key_fingerprint`).
 - DNS панель не настраивает — второй IP добавляется у регистратора вручную **после Verify ready=true**
 - Оба сервера должны быть установлены одинаковым `setup.sh`
 - Push full **destructive** на replica для **VPN/crypto** (wipe-and-replace, не merge). `config/` остаётся merge; `warper-include-ips.txt` — node-local (excluded из fingerprint parity)
@@ -75,7 +77,7 @@ API принимает ровно два значения — `auto` и `manual_
 
 **Операционные правила (оба режима):**
 
-- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках**, настройки OpenVPN (MTU/DCO/протоколы/патч), **AZ-AWG2 restore и обфускация** — **403**).
+- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках**, настройки OpenVPN (MTU/DCO/протоколы/патч), **AZ-AWG2 restore и обфускация**, **все изменения AZ-WARP** и **теги конфигов** отвечают **403**; чтение и SSE-потоки доступны).
 - Правки по SSH вне панели → drift; устранение: Push full или (в `auto`, opt-in) incremental auto-heal.
 - После split-brain, смены primary или состава группы — **Push full**.
 - DNS панель не настраивает — второй A-record добавляется у регистратора **после Verify ready=true**.

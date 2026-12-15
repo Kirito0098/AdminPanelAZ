@@ -108,6 +108,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/az-awg2/main/
 2. Для экспорта нажмите **«Скачать backup»**
 3. Для восстановления выберите архив `az-awg2-backup.tar.gz` через **«Загрузить и восстановить»**
 
+Архив для восстановления должен быть не больше **200 МБ**; больший панель отклоняет с ошибкой 413 «Размер архива превышает 200 МБ». Node agent при передаче архива на узел ограничивает загрузку 512 МБ.
+
 Это **узкий** backup только для AZ-AWG2. Он не заменяет:
 
 - `awg-backup`
@@ -147,7 +149,7 @@ API `GET /api/awg2/monitoring` остаётся для NOC / Telegram Mini App (
 
 В срезе 2a клиенты `amneziawg2` реплицируются в HA как crypto-sync: с primary копируются `/etc/amnezia/amneziawg` и `/opt/antizapret-awg/clients`, при архивировании исключаются `stats.db`, `venv/` и `__pycache__/`.
 
-Если на replica нет слоя `az-awg2`, синхронизация завершается ошибкой и страница показывает `install_command`.
+Если на replica нет слоя `az-awg2`, синхронизация завершается ошибкой и страница показывает `install_command`. Криптоархив AZ-AWG2 (и другие криптоархивы HA) больше **256 МБ** не отправляется: панель отвечает 502 с ошибкой «Архив криптосостояния … превышает допустимый размер (256 МБ)».
 
 Применяется byte-copy + `apply_runtime`, а не `awg-client add` на replica.
 
