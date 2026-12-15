@@ -6,10 +6,12 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.orm import Session
@@ -19,6 +21,7 @@ from app.database import SessionLocal
 from app.models import UserActionLog, WebhookDelivery
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.audit_stream import AUDIT_STREAM_KEYS, audit_stream_service
+from app.services.outbound_target_validation import validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +94,10 @@ class EventWebhookService:
 
     def update_settings(self, db: Session, payload: dict[str, Any]) -> dict[str, Any]:
         if "url" in payload and payload["url"] is not None:
-            _set_setting(db, WEBHOOK_SETTING_KEYS["url"], str(payload["url"]).strip())
+            raw_url = str(payload["url"]).strip()
+            if raw_url:
+                validate_http_url(raw_url, label="Адрес webhook")
+            _set_setting(db, WEBHOOK_SETTING_KEYS["url"], raw_url)
         if "secret" in payload and payload["secret"] is not None:
             _set_setting(db, WEBHOOK_SETTING_KEYS["secret"], str(payload["secret"]))
         if "enabled" in payload and payload["enabled"] is not None:
@@ -185,12 +191,16 @@ class EventWebhookService:
                 db.close()
 
     def _post_once(self, url: str, body: bytes, secret: str) -> tuple[bool, int | None, str | None]:
+        try:
+            validate_http_url(url, label="URL назначения")
+        except ValueError as exc:
+            return False, None, str(exc)
         headers = {"Content-Type": "application/json", "User-Agent": "AdminPanelAZ-Webhook/1.0"}
         if secret:
             headers["X-Webhook-Signature"] = self._sign_payload(secret, body)
         settings = get_settings()
         try:
-            with httpx.Client(timeout=settings.event_webhook_timeout_seconds) as client:
+            with httpx.Client(timeout=settings.event_webhook_timeout_seconds, follow_redirects=False) as client:
                 response = client.post(url, content=body, headers=headers)
             if 200 <= response.status_code < 300:
                 return True, response.status_code, None
@@ -198,7 +208,7 @@ class EventWebhookService:
                 return False, response.status_code, response.text[:500]
             return True, response.status_code, None
         except Exception as exc:
-            return False, None, str(exc)
+            return False, None, _safe_delivery_error(exc, url)
 
     def process_pending_deliveries(self, *, limit: int = 20) -> int:
         db = SessionLocal()
@@ -250,6 +260,37 @@ class EventWebhookService:
             .delete(synchronize_session=False)
         )
         db.commit()
+
+
+_URL_IN_TEXT_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*)://[^\s'\"<>]+")
+
+
+def _redact_urls(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return f"{match.group(1)}://<url>"
+        if parsed.hostname:
+            return f"{parsed.scheme}://{parsed.hostname}"
+        return f"{parsed.scheme}://<url>"
+
+    redacted = _URL_IN_TEXT_RE.sub(_replace, text)
+    return re.sub(r"//[^/\s@]+@", "//", redacted)
+
+
+def _safe_delivery_error(exc: Exception, url: str) -> str:
+    raw = str(exc) or ""
+    try:
+        parsed = urlsplit(url)
+        safe_target = f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else "<url>"
+    except ValueError:
+        safe_target = "<url>"
+    if url and url in raw:
+        raw = raw.replace(url, safe_target)
+    returned = f"{type(exc).__name__}: {_redact_urls(raw)}".strip()
+    return returned[:500]
 
 
 event_webhook_service = EventWebhookService()

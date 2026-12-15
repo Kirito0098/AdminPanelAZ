@@ -88,9 +88,8 @@ def _panel_env_path() -> Path:
 def _mask_secret(value: str) -> str:
     if not value:
         return "(не задан)"
-    if len(value) <= 8:
-        return "••••••••"
-    return f"{value[:4]}…{value[-4:]}"
+    digest = hashlib.sha256(value.encode()).digest().hex()[:8]
+    return f"sha256:{digest}"
 
 
 def _hash_value(value: str) -> str:

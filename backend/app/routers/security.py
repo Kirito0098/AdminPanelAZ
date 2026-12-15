@@ -23,6 +23,7 @@ from app.services.active_web_session import active_web_session_service
 from app.services.secrets_rotation import SecretsRotationEnvWriteError, SecretsRotationService
 from app.services.event_webhooks import event_webhook_service
 from app.services.audit_stream import audit_stream_service
+from app.services.outbound_target_validation import build_syslog_destination
 from app.services.security import SecurityService
 
 router = APIRouter(prefix="/security", tags=["security"])
@@ -320,7 +321,10 @@ def update_event_webhooks(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    result = event_webhook_service.update_settings(db, payload.model_dump(exclude_none=True))
+    try:
+        result = event_webhook_service.update_settings(db, payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -390,7 +394,7 @@ def test_audit_stream(
         if not host:
             results["syslog"] = "skipped: host не задан"
         else:
-            dest = f"{cfg['syslog_protocol']}://{host}:{cfg['syslog_port']}"
+            dest = build_syslog_destination(cfg["syslog_protocol"], host, cfg["syslog_port"])
             ok, err = audit_stream_service.send_syslog(dest, message)
             results["syslog"] = "ok" if ok else f"failed: {err}"
     if settings.audit_log_enabled:
