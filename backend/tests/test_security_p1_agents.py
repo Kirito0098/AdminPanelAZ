@@ -45,6 +45,8 @@ def agent_main(monkeypatch, tmp_path):
 
     monkeypatch.setattr(agent_main, "_AUTH_FAILURES", {}, raising=False)
     monkeypatch.setattr(agent_main, "NODE_AGENT_ENV_FILE", tmp_path / "node_agent.env")
+    monkeypatch.setattr(agent_main, "build_health_payload", lambda *_a, **_k: {})
+    monkeypatch.setattr(agent_main, "is_awg2_installed", lambda: False)
     return agent_main
 
 
