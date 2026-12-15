@@ -45,7 +45,7 @@ import {
   PUBLISH_START_LOST_CONNECTION_NOTICE,
   resolvePublishTaskErrorMessage,
 } from '@/components/settings/publishWizardUi'
-import { apiBase, apiBaseForAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
+import { apiBase, apiBaseForAccessPath, isValidAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
 
 const MODE_LABELS: Record<string, string> = {
   reverse_proxy: 'Через Nginx с HTTPS',
@@ -184,7 +184,7 @@ export default function VpnNetworkTab() {
       setSslKey(keyVal)
       suppressSslAutofillRef.current = Boolean(certVal && keyVal)
       const accessPathVal = envRowValue(data.env_rows, 'ACCESS_PATH')
-      setAccessPath(accessPathVal)
+      setAccessPath(isValidAccessPath(accessPathVal) ? normalizeAccessPathInput(accessPathVal) : accessPathVal)
       if (data.portal_domain || data.suggested_portal_domain) {
         setPortalDomain((current) => current.trim() || data.portal_domain || data.suggested_portal_domain || '')
       }
@@ -364,7 +364,15 @@ export default function VpnNetworkTab() {
         return
       }
     }
-    if (accessPath.trim() && !selectedMode.startsWith('nginx_')) {
+    const rawAccessPath = accessPath.trim()
+    if (rawAccessPath && !isValidAccessPath(rawAccessPath)) {
+      notifyError(
+        'Некорректный путь доступа (ACCESS_PATH). Допустимы латинские буквы, цифры, «_» и «-» в сегментах через «/».',
+      )
+      return
+    }
+    const normalizedAccessPath = normalizeAccessPathInput(rawAccessPath)
+    if (normalizedAccessPath && !selectedMode.startsWith('nginx_')) {
       notifyError('Путь доступа (ACCESS_PATH) поддерживается только с режимами Nginx')
       return
     }
@@ -377,7 +385,7 @@ export default function VpnNetworkTab() {
       backendPort,
       httpsPublicPort,
       domainLetsEncrypt,
-      accessPath,
+      normalizedAccessPath,
       nginxSubpathIntegrate,
     )
     confirm({
@@ -432,7 +440,7 @@ export default function VpnNetworkTab() {
       onConfirm: async () => {
         userPickedModeRef.current = false
         const expectedAccessUrl = confirmPlan.accessUrl?.trim() || ''
-        const fallbackApiBase = accessPath.trim() ? apiBaseForAccessPath(accessPath) : null
+        const fallbackApiBase = normalizedAccessPath ? apiBaseForAccessPath(normalizedAccessPath) : null
         const publishTaskFetcher = async (taskId: string) => {
           try {
             return await getBackgroundTask(taskId)
@@ -518,7 +526,7 @@ export default function VpnNetworkTab() {
             http_acme_port: httpPort,
             ssl_cert: sslCert.trim() || null,
             ssl_key: sslKey.trim() || null,
-            access_path: accessPath.trim() || null,
+            access_path: normalizedAccessPath || null,
             nginx_subpath_integrate: nginxSubpathIntegrate,
             configure_portal: clientPortalEnabled && configurePortal,
             portal_domain:
@@ -592,7 +600,7 @@ export default function VpnNetworkTab() {
     backendPort,
     httpsPublicPort,
     settings,
-    accessPath,
+    isValidAccessPath(accessPath) ? normalizeAccessPathInput(accessPath) : '',
   )
   const showAccessPathField = selectedMode.startsWith('nginx_')
   const domainHostForShared = domain.trim().split(':')[0]
@@ -734,7 +742,9 @@ export default function VpnNetworkTab() {
             }}
             accessPath={accessPath}
             onAccessPathChange={setAccessPath}
-            onAccessPathBlur={() => setAccessPath((value) => normalizeAccessPathInput(value))}
+            onAccessPathBlur={() =>
+              setAccessPath((value) => (isValidAccessPath(value) ? normalizeAccessPathInput(value) : value))
+            }
             nginxSubpathIntegrate={nginxSubpathIntegrate}
             onIntegrateChange={setNginxSubpathIntegrate}
             portStatuses={portStatuses}

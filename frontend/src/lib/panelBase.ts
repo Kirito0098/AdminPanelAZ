@@ -4,11 +4,37 @@ declare global {
   }
 }
 
+const RESERVED_ACCESS_PATH_PREFIXES = ['/api', '/assets', '/.well-known', '/metrics', '/robots.txt']
+const ACCESS_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+
+function canonicalAccessPath(raw: string | undefined | null): { value: string; valid: boolean } {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed === '/') return { value: '', valid: true }
+  if (trimmed.includes('//')) return { value: '', valid: false }
+  if (/[?#:.]/.test(trimmed)) return { value: '', valid: false }
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const value = withSlash.replace(/\/+$/, '')
+  if (!value) return { value: '', valid: false }
+  const segments = value.slice(1).split('/')
+  if (!segments.every((segment) => ACCESS_PATH_SEGMENT_RE.test(segment))) {
+    return { value: '', valid: false }
+  }
+  if (
+    RESERVED_ACCESS_PATH_PREFIXES.some(
+      (reserved) => value === reserved || value.startsWith(`${reserved}/`),
+    )
+  ) {
+    return { value: '', valid: false }
+  }
+  return { value, valid: true }
+}
+
 function normalizeAccessPath(raw: string | undefined | null): string {
-  const value = (raw ?? '').trim()
-  if (!value || value === '/') return ''
-  const withSlash = value.startsWith('/') ? value : `/${value}`
-  return withSlash.replace(/\/+$/, '')
+  return canonicalAccessPath(raw).value
+}
+
+export function isValidAccessPath(raw: string | undefined | null): boolean {
+  return canonicalAccessPath(raw).valid
 }
 
 export function normalizeAccessPathInput(raw: string | undefined | null): string {

@@ -11,10 +11,12 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { DOCS, FEEDBACK_URL } from '@/lib/docsUrls'
+import { ApiError } from '@/api/client'
 import { getMessageUnreadCount } from '@/api/messages'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
+import { useNotifications } from '@/context/NotificationContext'
 import { useTheme } from '@/context/ThemeContext'
 import {
   getVisibleSidebarNav,
@@ -99,7 +101,20 @@ function SidebarNavLink({
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { user, logout } = useAuth()
+  const { error: notifyError } = useNotifications()
   const { isEnabled, loading: featuresLoading, features } = useFeatureModules()
+  const handleLogout = async () => {
+    try {
+      await logout()
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.message : ''
+      notifyError(
+        detail
+          ? `Не удалось выйти. Сессия остаётся активной. ${detail}`
+          : 'Не удалось выйти. Сессия остаётся активной — проверьте подключение и попробуйте ещё раз.',
+      )
+    }
+  }
   const { theme, toggleTheme } = useTheme()
   // Живой счётчик из общего SSE-потока: не застывает до перезагрузки страницы.
   const { pendingRequestsCount } = useNotificationCenter()
@@ -272,7 +287,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           <Button
             variant="ghost"
             className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
-            onClick={logout}
+            onClick={() => void handleLogout()}
           >
             <LogOut size={16} />
             Выйти
@@ -305,7 +320,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             variant="ghost"
             size="icon"
             className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
-            onClick={logout}
+            onClick={() => void handleLogout()}
             aria-label="Выйти"
           >
             <LogOut size={16} />

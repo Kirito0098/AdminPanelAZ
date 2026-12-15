@@ -53,6 +53,18 @@ def normalize_access_path(raw: str | None) -> str:
     return normalized
 
 
+def normalize_access_path_input(raw: str | None) -> str:
+    """Validate admin-supplied ACCESS_PATH without silently collapsing protocol-relative slashes."""
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if not value or value == "/":
+        return ""
+    if value.startswith("//") or "//" in value.rstrip("/"):
+        raise AccessPathError("ACCESS_PATH must not contain '//'")
+    return normalize_access_path(value)
+
+
 def access_path(settings: Settings) -> str:
     return normalize_access_path(settings.access_path)
 

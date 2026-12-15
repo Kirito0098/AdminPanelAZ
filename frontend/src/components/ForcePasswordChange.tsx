@@ -17,6 +17,19 @@ export default function ForcePasswordChange() {
   const [confirmPwd, setConfirmPwd] = useState('')
   const [saving, setSaving] = useState(false)
 
+  const handleLogout = async () => {
+    try {
+      await logout()
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.message : ''
+      notifyError(
+        detail
+          ? `Не удалось выйти. Сессия остаётся активной. ${detail}`
+          : 'Не удалось выйти. Сессия остаётся активной — проверьте подключение и попробуйте ещё раз.',
+      )
+    }
+  }
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!currentPwd.trim()) {
@@ -87,7 +100,7 @@ export default function ForcePasswordChange() {
             <Button type="submit" className="w-full" disabled={saving}>
               {saving ? 'Сохранение...' : 'Сохранить пароль'}
             </Button>
-            <Button type="button" variant="ghost" className="w-full" onClick={logout}>
+            <Button type="button" variant="ghost" className="w-full" onClick={() => void handleLogout()}>
               Выйти
             </Button>
           </form>

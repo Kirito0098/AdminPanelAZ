@@ -292,6 +292,28 @@ describe('apiFetch renews the session on /auth paths except the sign-in flow', (
   })
 })
 
+describe('apiFetchAtBase rejects unsafe bases', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it.each(['//evil/api', 'https://evil.example/api', 'javascript:alert(1)', '/\\evil/api', 'api']) (
+    'refuses to send a request or bearer token to %s',
+    async (base) => {
+      vi.spyOn(accessToken, 'getAccessToken').mockReturnValue('secret-jwt')
+      vi.spyOn(webSession, 'getWebSessionId').mockReturnValue(null)
+      const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(apiFetchAtBase(base, '/tasks/1', {}, true)).rejects.toMatchObject({
+        status: 0,
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+  )
+})
+
 describe('apiFetchResponse', () => {
   beforeEach(() => {
     accessToken.setAccessToken('old-jwt')

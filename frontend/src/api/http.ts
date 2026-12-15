@@ -216,13 +216,26 @@ function parseBody(body: string): unknown {
   }
 }
 
+function resolveSafeApiBase(base: string): string {
+  const resolvedBase = base.endsWith('/') ? base.slice(0, -1) : base
+  const unsafe =
+    !resolvedBase.startsWith('/') ||
+    resolvedBase.startsWith('//') ||
+    resolvedBase.includes('\\') ||
+    /[\s?#]/.test(resolvedBase) ||
+    Array.from(resolvedBase).some((ch) => ch.charCodeAt(0) < 0x20) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(resolvedBase)
+  if (unsafe) throw new ApiError('Некорректный базовый адрес API', 0)
+  return resolvedBase
+}
+
 async function requestAtBase(
   base: string,
   path: string,
   options: RequestInit,
   retry: boolean,
 ): Promise<Response> {
-  const resolvedBase = base.endsWith('/') ? base.slice(0, -1) : base
+  const resolvedBase = resolveSafeApiBase(base)
   const headers = new Headers(options.headers)
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')

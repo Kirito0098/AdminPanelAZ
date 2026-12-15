@@ -55,6 +55,22 @@ router = APIRouter(tags=["maintenance"])
 logger = logging.getLogger(__name__)
 
 
+def _vpn_network_env_rows(rows: list[dict]) -> list[VpnNetworkEnvRow]:
+    from app.services.panel_paths import AccessPathError, normalize_access_path
+
+    result: list[VpnNetworkEnvRow] = []
+    for row in rows:
+        item = dict(row)
+        if str(item.get("label", "")).startswith("ACCESS_PATH"):
+            raw = "" if item.get("value") in (None, "—") else str(item.get("value"))
+            try:
+                item["value"] = normalize_access_path(raw) or "—"
+            except AccessPathError:
+                pass
+        result.append(VpnNetworkEnvRow(**item))
+    return result
+
+
 def _require_vpn_network_feature() -> None:
     if not get_feature_service().is_enabled("vpn_network"):
         raise HTTPException(
@@ -146,7 +162,7 @@ def get_vpn_network_settings(
         bullet_points=ctx["bullet_points"],
         internal_url=ctx["internal_url"],
         primary_urls=ctx["primary_urls"],
-        env_rows=[VpnNetworkEnvRow(**row) for row in ctx["env_rows"]],
+        env_rows=_vpn_network_env_rows(ctx["env_rows"]),
         backend_port=ctx["backend_port"],
         publish_modes=publish_modes,
         active_publish_mode=ctx.get("active_publish_mode"),
@@ -373,12 +389,12 @@ def publish_vpn_network(
     if az_conflict:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=az_conflict)
 
-    from app.services.panel_paths import AccessPathError, normalize_access_path
+    from app.services.panel_paths import AccessPathError, normalize_access_path_input
 
     normalized_access_path = ""
     if payload.access_path:
         try:
-            normalized_access_path = normalize_access_path(payload.access_path)
+            normalized_access_path = normalize_access_path_input(payload.access_path)
         except AccessPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if normalized_access_path and payload.mode.startswith("uvicorn_"):

@@ -11,6 +11,47 @@ afterEach(() => {
   window.__PANEL_ACCESS_PATH__ = undefined
 })
 
+describe('panelBase access path validation', () => {
+  it('нормализует корректный ACCESS_PATH как backend', async () => {
+    const { normalizeAccessPathInput, apiBaseForAccessPath } = await loadPanelBase(undefined)
+
+    expect(normalizeAccessPathInput(' panel/ ')).toBe('/panel')
+    expect(normalizeAccessPathInput('/panel/')).toBe('/panel')
+    expect(normalizeAccessPathInput('/panel/sub_1')).toBe('/panel/sub_1')
+    expect(normalizeAccessPathInput('/')).toBe('')
+    expect(apiBaseForAccessPath('/panel')).toBe('/panel/api')
+    expect(apiBaseForAccessPath('')).toBe('/api')
+  })
+
+  it.each([
+    '//evil',
+    '//evil.example',
+    'https://evil.example',
+    'javascript:alert(1)',
+    '/panel//sub',
+    '/panel/../sub',
+    '/a.b',
+    '/a?b',
+    '/a#b',
+    '/api',
+    '/assets',
+    '/metrics',
+    '/панель',
+  ])('отклоняет небезопасный ACCESS_PATH %s', async (raw) => {
+    const { normalizeAccessPathInput, apiBaseForAccessPath } = await loadPanelBase(undefined)
+
+    expect(normalizeAccessPathInput(raw)).toBe('')
+    expect(apiBaseForAccessPath(raw)).toBe('/api')
+  })
+
+  it('не строит protocol-relative API-базу из внедрённого пути', async () => {
+    const { apiBase, routerBasename } = await loadPanelBase('//evil')
+
+    expect(apiBase).toBe('/api')
+    expect(routerBasename).toBeUndefined()
+  })
+})
+
 describe('panelBase.publicApiUrl', () => {
   it('учитывает ACCESS_PATH панели', async () => {
     const { publicApiUrl } = await loadPanelBase('/panel')

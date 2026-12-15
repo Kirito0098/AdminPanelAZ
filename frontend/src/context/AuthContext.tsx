@@ -21,7 +21,7 @@ interface AuthContextValue {
   sessionEnded: boolean
   login: (username: string, password: string) => Promise<api.LoginResult>
   setToken: (token: string) => Promise<void>
-  logout: () => void
+  logout: () => Promise<void>
   refreshUser: () => Promise<void>
 }
 
@@ -100,8 +100,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, silentRefresh])
 
-  const logout = useCallback(() => {
-    api.logoutApi().catch(() => {})
+  const clearLocalSession = useCallback(() => {
     clearAccessToken()
     try {
       localStorage.removeItem('token')
@@ -110,6 +109,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setSession((prev) => reduceAuthSession(prev, { type: 'signed-out' }))
   }, [])
+
+  const logout = useCallback(async () => {
+    await api.logoutApi()
+    clearLocalSession()
+  }, [clearLocalSession])
 
   useEffect(
     () =>
@@ -123,8 +127,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const endRevokedSession = useCallback(() => {
     setSessionEnded(true)
-    logout()
-  }, [logout])
+    clearLocalSession()
+    api.logoutApi().catch(() => {})
+  }, [clearLocalSession])
 
   useSessionHeartbeat(!!user, endRevokedSession)
 
