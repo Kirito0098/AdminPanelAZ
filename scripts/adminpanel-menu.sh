@@ -598,7 +598,7 @@ panel_frontend_preflight() {
     return 0
   fi
   ui_fail "Обновление не начато: нет готовой сборки интерфейса, сборка на сервере не разрешена"
-  ui_info "Повторите, когда CI опубликует сборку, или разрешите сборку: PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 sudo $INSTALL_DIR/install.sh --update"
+  ui_info "Повторите, когда CI опубликует сборку, или разрешите сборку: sudo PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 $INSTALL_DIR/install.sh --update"
   return 1
 }
 
@@ -650,6 +650,7 @@ panel_build_frontend() {
         4) ui_info "GitHub-канал недоступен — собираем на сервере" ;;
         *) ui_warn "Готовая сборка не прошла проверку (код $channel_rc) — собираем на сервере" ;;
       esac
+      [[ "$(panel_frontend_artifact_status "$head_commit")" == unmanaged ]] || PANEL_FRONTEND_PREFLIGHTED=1
     fi
   fi
   # Защита от молчаливой сборки: после проверки канала без согласия собираем только при запасе RAM.
@@ -657,7 +658,7 @@ panel_build_frontend() {
     && "${PANEL_FRONTEND_LOCAL_BUILD:-0}" != "1" ]] && frontend_local_build_risky; then
     if ! panel_frontend_allow_local_build "готовой сборки нет"; then
       ui_fail "Готовой сборки нет, а сборка на сервере не разрешена — интерфейс не пересобран"
-      ui_info "Повторите позже или разрешите сборку: PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 sudo $INSTALL_DIR/install.sh --update"
+      ui_info "Повторите позже или разрешите сборку: sudo PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 $INSTALL_DIR/install.sh --update"
       return 1
     fi
   fi

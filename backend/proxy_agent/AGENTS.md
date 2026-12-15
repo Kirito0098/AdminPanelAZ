@@ -12,7 +12,7 @@ Standalone FastAPI app under systemd `adminpanelaz-proxy`. Monitors the RU proxy
 
 ## CONTRACT WITH THE PANEL
 - `validate_destination_ip` is the ONLY agent function the panel imports (`app/routers/nodes.py:621,805`); changing its signature or semantics breaks the panel and `tests/test_proxy_agent_destination.py` (21 refs).
-- `PROXY_AGENT_VERSION` (`__init__.py`, currently 1.1.0) feeds `/health` and docs version gates.
+- `PROXY_AGENT_VERSION` (`__init__.py`, currently 1.1.1) feeds `/health` and docs version gates.
 
 ## CONVENTIONS
 - Auth reuses the node header name `X-Node-Key` (deliberate, not `X-Proxy-Key`) with `secrets.compare_digest`; local `_validate_api_key_or_exit` exits (SystemExit) in prod on empty/default/<24-char keys.

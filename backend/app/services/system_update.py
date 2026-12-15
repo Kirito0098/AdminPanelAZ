@@ -482,7 +482,7 @@ def apply_controller_update(
         # Канала нет (нет сборки, не GitHub, нет сети) — прежняя сборка на сервере.
         if artifact.get("output") or artifact.get("error"):
             output_parts.append(f"[frontend] {artifact.get('output') or artifact.get('error')}")
-        if not allow_local_build:
+        if not allow_local_build and (preflight.get("artifact") or {}).get("status") != "unmanaged":
             reason = str(artifact.get("error") or artifact.get("output") or "готового интерфейса нет")
             errors.append(f"{reason}; сборка на сервере не разрешена")
             return {

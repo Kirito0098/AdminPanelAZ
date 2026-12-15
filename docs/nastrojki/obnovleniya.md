@@ -104,7 +104,7 @@ sudo adminpanelaz --restart
 
 ```bash
 sudo ./scripts/panel-frontend-deploy.sh                       # сборка для HEAD из канала
-sudo ./scripts/panel-frontend-deploy.sh --tag v2.27.1         # архив релиза по тегу
+sudo ./scripts/panel-frontend-deploy.sh --tag v2.27.2         # архив релиза по тегу
 sudo ./scripts/panel-frontend-deploy.sh --file ~/dist.tar.gz  # офлайн: принести архив с другой машины
 ```
 

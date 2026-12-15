@@ -20,7 +20,7 @@ ARCHIVE_FROM_FILE=false
 FORCE=false
 RESTART=true
 # Пуш и обновление подряд — обычный сценарий: CI публикует сборку через несколько минут, поэтому ждём.
-WAIT_ATTEMPTS="${FRONTEND_ARTIFACT_ATTEMPTS:-6}"
+WAIT_ATTEMPTS="${FRONTEND_ARTIFACT_ATTEMPTS:-12}"
 WAIT_SECONDS="${FRONTEND_ARTIFACT_RETRY_DELAY:-20}"
 
 usage() {

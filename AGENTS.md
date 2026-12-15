@@ -5,7 +5,7 @@
 **Branch:** release/2.27.2
 
 ## OVERVIEW
-AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, Telegram bot + Mini App, CIDR route pipeline. FastAPI + SQLAlchemy 2 (sync, SQLite WAL: backend/data/adminpanel.db + cidr/cidr.db, no Alembic - hand-rolled idempotent startup migrations), React 18 + Vite 6 + Tailwind 3 + shadcn/Radix. Panel 2.27.x, node agent 1.18.0. Deployment: install.sh + systemd + nginx (scripts/*.sh).
+AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, Telegram bot + Mini App, CIDR route pipeline. FastAPI + SQLAlchemy 2 (sync, SQLite WAL: backend/data/adminpanel.db + cidr/cidr.db, no Alembic - hand-rolled idempotent startup migrations), React 18 + Vite 6 + Tailwind 3 + shadcn/Radix. Panel 2.27.x, node agent 1.18.1. Deployment: install.sh + systemd + nginx (scripts/*.sh).
 
 **LIVE PRODUCTION SERVER** - this checkout IS the running deployment (serves frontend/dist directly). Never run install.sh, scripts/*.sh (except run-shell-tests.sh), systemctl, nginx, migrations, npm run build / build:all. Build into /tmp; never write backend/data, /root/antizapret, /etc/nginx; never restart adminpanelaz* units without explicit request.
 
