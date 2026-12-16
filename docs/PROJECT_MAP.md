@@ -256,7 +256,7 @@
 - `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py` — NOC-сводка, GeoIP ([`GeoIP.md`](GeoIP.md))
 - `noc_schedule.py`, `noc_report.py`, `noc_report_scheduler.py` — персональное расписание и доставка NOC-сводок в Telegram
 - `admin_panel_notifications.py`, `admin_notify.py`, `admin_notify_settings_text.py`, `notify_backends.py`, `notify_time.py` — колокольчик панели (лента, состояние и SSE-снимок), доставка уведомлений администраторам в Telegram, тексты изменений настроек, часовые пояса получателей
-- `traffic/` — collector, sessions, chart, worker
+- `traffic/` — collector, sessions, chart, worker, `rollup.py` (свёртка поминутных сэмплов старше `TRAFFIC_SAMPLE_RAW_DAYS` (7) в 15-минутные; вызывается из `retention_worker`)
 - `traffic_limit.py`, `traffic_limit_reconcile.py` — лимиты
 - `resource_metrics*.py`, `panel_resource_metrics*.py` — CPU/RAM узлов и панели
 
@@ -294,7 +294,7 @@
 ### Прочее
 - `openvpn_buffer_guard.py`, `openvpn_buffer_guard_worker.py` — OpenVPN Buffer Guard
 - `kresd_aaaa.py` — переключатель AAAA-ответов Knot Resolver (блок NODATA в `custom.lua` / `custom2.lua`)
-- `backup_manager.py`, `backup_scheduler.py`
+- `backup_manager.py`, `backup_scheduler.py` — архив без `cidr.db` (старые архивы с ним восстанавливаются), копия `user_traffic_sample` только за 31 день; `backup_telegram_privacy.py` — лимит файла Telegram 50 МБ
 - `warper.py` — AZ-WARP
 - `awg2.py` — AZ-AWG2 detect/health/status, клиенты `awg-client`, obfuscation, monitoring (`awg_stats` / dump)
 - `background_tasks.py` — long-running задачи с polling

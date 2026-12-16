@@ -2014,6 +2014,7 @@ def _run_db_migrations() -> None:
     _migrate_users_commercial()
     _migrate_user_action_logs_user_id_index()
     _migrate_user_traffic_sample_name_norm_index()
+    _migrate_user_traffic_sample_drop_node_id_index()
     _migrate_config_quota_floor()
     _migrate_user_messages()
     _migrate_user_messages_read_by_user()
@@ -2750,6 +2751,24 @@ def _migrate_user_action_logs_user_id_index() -> None:
             )
         )
     logger.info("DB migration: added user_action_logs.user_id index")
+
+
+def _migrate_user_traffic_sample_drop_node_id_index() -> None:
+    """ix_user_traffic_sample_node_id is a strict prefix of ix_user_traffic_sample_node_created."""
+    with _migration_transaction() as conn:
+        index_names = {
+            row[0]
+            for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'user_traffic_sample'"
+            )
+        }
+        if (
+            "ix_user_traffic_sample_node_id" not in index_names
+            or "ix_user_traffic_sample_node_created" not in index_names
+        ):
+            return
+        conn.execute(text("DROP INDEX IF EXISTS ix_user_traffic_sample_node_id"))
+    logger.info("DB migration: dropped redundant ix_user_traffic_sample_node_id index")
 
 
 def _migrate_user_traffic_sample_name_norm_index() -> None:

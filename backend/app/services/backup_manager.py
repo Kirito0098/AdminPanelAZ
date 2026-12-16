@@ -1,5 +1,4 @@
 import glob
-import io
 import itertools
 import json
 import logging
@@ -10,7 +9,7 @@ import sqlite3
 import tarfile
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, status
@@ -21,8 +20,12 @@ from app.services.backup_telegram_privacy import (
     archive_is_encrypted,
     decrypted_backup_archive,
 )
+from app.services.traffic_limit import TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED
 
 logger = logging.getLogger(__name__)
+
+# A traffic limit counts at most the longest allowed window back; one extra day covers the window's partial day.
+BACKUP_TRAFFIC_SAMPLE_DAYS = max(TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED) + 1
 
 
 def remove_sqlite_sidecars(db_path: Path) -> None:
@@ -95,6 +98,7 @@ class BackupManager:
     RESTORE_FREE_SPACE_MARGIN = 64 * 1024 * 1024
     PARTIAL_SUFFIX = ".partial"
     STALE_PARTIAL_SECONDS = 24 * 3600
+    SNAPSHOT_TMP_PREFIX = ".tmp_dbsnap_"
     ARCHIVE_SUFFIX = ".tar.gz"
     ENCRYPTED_ARCHIVE_SUFFIX = ARCHIVE_SUFFIX + ENCRYPTED_SUFFIX
 
@@ -213,14 +217,9 @@ class BackupManager:
     ) -> None:
         with tarfile.open(archive_path, "w:gz") as tar:
             if self.db_path.exists():
-                self._add_sqlite_snapshot(tar, self.db_path, "data/adminpanel.db")
+                self._add_trimmed_db_snapshot(tar, self.db_path, "data/adminpanel.db")
                 components.append("db")
                 summary_parts.append("DB:1")
-
-            if self.cidr_db_path is not None and self.cidr_db_path.exists():
-                self._add_sqlite_snapshot(tar, self.cidr_db_path, "data/cidr/cidr.db")
-                components.append("cidr_db")
-                summary_parts.append("CIDR_DB:1")
 
             if self.env_path.exists():
                 tar.add(self.env_path, arcname="env/.env")
@@ -642,20 +641,59 @@ class BackupManager:
             stem = f"adminpanelaz_{stamp}_upload"
         return f"{stem}{self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX}"
 
-    def _add_sqlite_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
-        src = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
-        dst = sqlite3.connect(":memory:")
+    def _add_trimmed_db_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
+        """Archive a compact copy of the panel DB; the live file is only read."""
+        self._ensure_snapshot_space(db_path)
+        work_dir = Path(tempfile.mkdtemp(prefix=self.SNAPSHOT_TMP_PREFIX, dir=self.backup_root))
         try:
-            src.backup(dst)
-            data = dst.serialize()
+            copy = work_dir / "adminpanel.db"
+            self._copy_trimmed_db(db_path, copy)
+            info = tar.gettarinfo(str(copy), arcname=arcname)
+            info.mode = 0o600
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = int(time.time())
+            with copy.open("rb") as fh:
+                tar.addfile(info, fh)
         finally:
-            dst.close()
-            src.close()
-        info = tarfile.TarInfo(name=arcname)
-        info.size = len(data)
-        info.mode = 0o600
-        info.mtime = int(time.time())
-        tar.addfile(info, io.BytesIO(data))
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _ensure_snapshot_space(self, db_path: Path) -> None:
+        """The temp copy takes one DB size and VACUUM up to as much again."""
+        size = sum(p.stat().st_size for p in (db_path, Path(f"{db_path}-wal")) if p.exists())
+        required = 2 * size + self.RESTORE_FREE_SPACE_MARGIN
+        if shutil.disk_usage(self.backup_root).free < required:
+            raise HTTPException(
+                status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                detail=(
+                    f"Недостаточно места на диске для резервной копии ({self.backup_root}): "
+                    f"нужно около {required // (1024 * 1024)} МБ свободного места"
+                ),
+            )
+
+    @staticmethod
+    def _copy_trimmed_db(src: Path, dest: Path) -> None:
+        source = sqlite3.connect(f"file:{src.resolve().as_posix()}?mode=ro", uri=True)
+        try:
+            target = sqlite3.connect(str(dest))
+            try:
+                source.backup(target)
+                target.execute("PRAGMA journal_mode=DELETE")
+                cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=BACKUP_TRAFFIC_SAMPLE_DAYS)
+                has_samples = target.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_traffic_sample'"
+                ).fetchone()
+                if has_samples:
+                    target.execute(
+                        "DELETE FROM user_traffic_sample WHERE created_at < ?",
+                        (cutoff.strftime("%Y-%m-%d %H:%M:%S.%f"),),
+                    )
+                    target.commit()
+                target.execute("VACUUM")
+            finally:
+                target.close()
+        finally:
+            source.close()
 
     def _validate_tar_members(self, tar: tarfile.TarFile) -> None:
         for member in tar.getmembers():
@@ -689,6 +727,13 @@ class BackupManager:
             try:
                 if partial.stat().st_mtime < stale_before:
                     partial.unlink()
+            except OSError:
+                pass
+
+        for leftover in self.backup_root.glob(f"{self.SNAPSHOT_TMP_PREFIX}*"):
+            try:
+                if leftover.stat().st_mtime < stale_before:
+                    shutil.rmtree(leftover, ignore_errors=True)
             except OSError:
                 pass
 

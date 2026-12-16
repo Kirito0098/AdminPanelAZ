@@ -744,7 +744,7 @@ class UserTrafficSample(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"))
     common_name: Mapped[str] = mapped_column(String(128))
     network_type: Mapped[str] = mapped_column(String(16), default="vpn")
     protocol_type: Mapped[str] = mapped_column(String(16), default="openvpn")

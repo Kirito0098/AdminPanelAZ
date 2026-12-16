@@ -153,7 +153,7 @@ def test_cli_include_awg2_exports_overlay(tmp_path: Path, monkeypatch):
 
 
 def test_backup_telegram_sends_synchronously():
-    create_src = inspect.getsource(backup_scheduler._run_auto_backup_once)
+    create_src = inspect.getsource(backup_scheduler._send_archive_to_telegram)
     from app.routers import backups as backups_mod
 
     router_src = inspect.getsource(backups_mod._create_backup_with_optional_telegram)

@@ -160,6 +160,7 @@ class Settings(BaseSettings):
     retention_enabled: bool = True
     retention_interval_hours: int = 24
     traffic_sample_retention_days: int = 90
+    traffic_sample_raw_days: int = 7
     traffic_session_retention_days: int = 30
     action_log_retention_days: int = 365
     user_messages_retention_days: int = 180

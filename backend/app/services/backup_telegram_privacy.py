@@ -28,6 +28,26 @@ LEGACY_ENCRYPTED_MAGIC = b"APAZBK1\n"
 ENCRYPTED_SUFFIX = ".enc"
 _SALT_BYTES = 16
 _MAX_KDF_ITERATIONS = 5_000_000
+# Bot API sendDocument limit; the panel reaches api.telegram.org only (directly or via a relay node that caps bodies at 50 MB too).
+TELEGRAM_UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024
+_ENCRYPTED_HEADER_MAX_BYTES = 64
+_FERNET_OVERHEAD_BYTES = 1 + 8 + 16 + 32
+
+
+class TelegramBackupTooLarge(Exception):
+    """The payload would exceed the Telegram upload limit; the archive stays on the server only."""
+
+
+def telegram_payload_size(archive_size: int, *, encrypted: bool) -> int:
+    """Upper bound of the bytes sent to Telegram: Fernet pads to 16 and adds a 57-byte envelope, then base64."""
+    if not encrypted:
+        return archive_size
+    token_size = (archive_size // 16 + 1) * 16 + _FERNET_OVERHEAD_BYTES
+    return _ENCRYPTED_HEADER_MAX_BYTES + 4 * -(-token_size // 3)
+
+
+def _mb(size: int) -> int:
+    return -(-size // (1024 * 1024))
 
 
 def get_settings_secret_key() -> str:
@@ -224,6 +244,13 @@ def telegram_backup_payload(
     if not allowed:
         yield [], archive_path, display_name
         return
+
+    payload_size = telegram_payload_size(archive_path.stat().st_size, encrypted=password_set)
+    if payload_size > TELEGRAM_UPLOAD_LIMIT_BYTES:
+        raise TelegramBackupTooLarge(
+            f"Бэкап {_mb(payload_size)} МБ больше лимита Telegram {_mb(TELEGRAM_UPLOAD_LIMIT_BYTES)} МБ — "
+            "в Telegram не отправлен, архив сохранён на сервере"
+        )
 
     if not password:
         yield allowed, archive_path, display_name

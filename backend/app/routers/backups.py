@@ -36,6 +36,7 @@ from app.services.backup_overlays import apply_backup_overlays
 from app.services.backup_scheduler import collect_awg2_backup_archive
 from app.services.backup_telegram_privacy import (
     GROUP_PAUSE_MESSAGE,
+    TelegramBackupTooLarge,
     backup_password_is_set,
     decrypted_backup_archive,
     set_backup_password,
@@ -237,6 +238,12 @@ def _telegram_credentials(db: Session) -> tuple[str, list[str]] | None:
     return None
 
 
+def _reject_oversize_telegram_backup(exc: TelegramBackupTooLarge, *, send_to_telegram: bool) -> None:
+    if send_to_telegram:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    logger.warning("Бэкап не отправлен в Telegram: %s", exc)
+
+
 def _create_backup_with_optional_telegram(
     db: Session,
     *,
@@ -286,36 +293,39 @@ def _create_backup_with_optional_telegram(
     if tg:
         bot_token, chat_ids = tg
         archive_path = manager.get_backup_path(result["file_name"])
-        with telegram_backup_payload(db, chat_ids, archive_path, original_filename=result["file_name"]) as (
-            recipients,
-            send_path,
-            send_name,
-        ):
-            if send_to_telegram and not recipients:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=GROUP_PAUSE_MESSAGE,
-                )
-            for chat_id in recipients:
-                sent = send_tg_document(
-                    bot_token,
-                    chat_id,
-                    str(send_path),
-                    caption=f"{panel_caption_prefix}: {result['file_name']}",
-                    run_async=False,
-                    filename=send_name,
-                )
-                if not sent:
-                    if send_to_telegram:
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail="Не удалось отправить архив в Telegram",
-                        )
-                    logger.warning(
-                        "Не удалось отправить архив в Telegram: chat_id=%s file=%s",
-                        chat_id,
-                        send_path,
+        try:
+            with telegram_backup_payload(db, chat_ids, archive_path, original_filename=result["file_name"]) as (
+                recipients,
+                send_path,
+                send_name,
+            ):
+                if send_to_telegram and not recipients:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=GROUP_PAUSE_MESSAGE,
                     )
+                for chat_id in recipients:
+                    sent = send_tg_document(
+                        bot_token,
+                        chat_id,
+                        str(send_path),
+                        caption=f"{panel_caption_prefix}: {result['file_name']}",
+                        run_async=False,
+                        filename=send_name,
+                    )
+                    if not sent:
+                        if send_to_telegram:
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail="Не удалось отправить архив в Telegram",
+                            )
+                        logger.warning(
+                            "Не удалось отправить архив в Telegram: chat_id=%s file=%s",
+                            chat_id,
+                            send_path,
+                        )
+        except TelegramBackupTooLarge as exc:
+            _reject_oversize_telegram_backup(exc, send_to_telegram=send_to_telegram)
 
     if include_antizapret_backup:
         try:
@@ -324,29 +334,32 @@ def _create_backup_with_optional_telegram(
             if tg and az_result.get("archive_path"):
                 archive_name = az_result.get("archive_name") or Path(az_result["archive_path"]).name
                 with adapter.antizapret_backup_file(az_result) as local_archive:
-                    with telegram_backup_payload(
-                        db, tg[1], Path(local_archive), original_filename=archive_name
-                    ) as (recipients, send_path, send_name):
-                        for chat_id in recipients:
-                            sent = send_tg_document(
-                                tg[0],
-                                chat_id,
-                                str(send_path),
-                                caption=f"{az_caption_prefix}: {archive_name}",
-                                run_async=False,
-                                filename=send_name,
-                            )
-                            if not sent:
-                                if send_to_telegram:
-                                    raise HTTPException(
-                                        status_code=status.HTTP_502_BAD_GATEWAY,
-                                        detail="Не удалось отправить архив AntiZapret в Telegram",
-                                    )
-                                logger.warning(
-                                    "Не удалось отправить архив AntiZapret в Telegram: chat_id=%s file=%s",
+                    try:
+                        with telegram_backup_payload(
+                            db, tg[1], Path(local_archive), original_filename=archive_name
+                        ) as (recipients, send_path, send_name):
+                            for chat_id in recipients:
+                                sent = send_tg_document(
+                                    tg[0],
                                     chat_id,
-                                    archive_name,
+                                    str(send_path),
+                                    caption=f"{az_caption_prefix}: {archive_name}",
+                                    run_async=False,
+                                    filename=send_name,
                                 )
+                                if not sent:
+                                    if send_to_telegram:
+                                        raise HTTPException(
+                                            status_code=status.HTTP_502_BAD_GATEWAY,
+                                            detail="Не удалось отправить архив AntiZapret в Telegram",
+                                        )
+                                    logger.warning(
+                                        "Не удалось отправить архив AntiZapret в Telegram: chat_id=%s file=%s",
+                                        chat_id,
+                                        archive_name,
+                                    )
+                    except TelegramBackupTooLarge as exc:
+                        _reject_oversize_telegram_backup(exc, send_to_telegram=send_to_telegram)
         except HTTPException:
             raise
         except Exception as exc:
