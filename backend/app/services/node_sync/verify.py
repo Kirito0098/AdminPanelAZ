@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
 from app.services.node_adapter import NodeAdapter
-from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout
+from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout, node_http_gate_nonblocking
 from app.services.node_manager import check_node_health, get_adapter_for_node, update_node_from_health
 from app.services.node_sync.fingerprints import CONFIG_FP_PREFIX
 from app.services.node_sync.group_status import group_is_pending
@@ -26,7 +26,8 @@ def _refresh_node_online(db: Session, node: Node | None) -> bool:
     """Live health check before parity verify — avoids stale offline status in DB."""
     if not node:
         return False
-    health = check_node_health(node)
+    with node_http_gate_nonblocking():
+        health = check_node_health(node)
     update_node_from_health(node, health, db)
     db.refresh(node)
     return node.status == NodeStatus.online

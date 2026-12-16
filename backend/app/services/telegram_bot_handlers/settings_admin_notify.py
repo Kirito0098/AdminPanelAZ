@@ -70,7 +70,7 @@ def _group_mark(enabled: int, total: int) -> str:
 def _format_admin_notify_menu(settings, *, group: str | None = None) -> str:
     events = _events_map(settings)
     enabled_count = sum(1 for key in _EVENT_KEYS if events.get(key))
-    tg_id = settings.telegram_id or "(не задан)"
+    tg_id = escape(str(settings.telegram_id or "(не задан)"))
     header = (
         "🔔 <b>Уведомления администратору</b>\n\n"
         f"Telegram ID: <code>{tg_id}</code>\n"
@@ -223,7 +223,10 @@ async def handle_admin_notify_callback(ctx: BotContext, data: str, *, message_id
             return
 
         if rest.startswith("all:"):
-            enabled = rest.endswith(":1")
+            if rest not in {"all:0", "all:1"}:
+                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестная команда.")
+                return
+            enabled = rest == "all:1"
             events = {key: enabled for key in _EVENT_KEYS}
             _apply_admin_notify_patch(
                 ctx,
@@ -260,6 +263,8 @@ async def handle_admin_notify_callback(ctx: BotContext, data: str, *, message_id
             _log_bot_action(ctx, "settings_admin_notify_test", "action=test")
             await send_message(ctx.bot_token, ctx.chat_id, "✅ Тестовое уведомление отправлено.")
             return
+
+        await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестная команда.")
 
     except ValueError as exc:
         await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(str(exc))}")

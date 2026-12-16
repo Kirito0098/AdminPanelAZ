@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Bell, ChevronRight } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Bell, ChevronRight, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ApiError, getAdminNotifySettings } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -12,33 +12,33 @@ import { useNotifications } from '@/context/NotificationContext'
 export default function NodeOfflineNotifyCard() {
   const { error: notifyError } = useNotifications()
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [eventEnabled, setEventEnabled] = useState(false)
   const [graceMinutes, setGraceMinutes] = useState(3)
   const [notifyGlobalEnabled, setNotifyGlobalEnabled] = useState(false)
   const [botTokenSet, setBotTokenSet] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-    getAdminNotifySettings()
-      .then((data) => {
-        if (cancelled) return
-        setEventEnabled(data.events.find((item) => item.key === 'node_offline')?.enabled ?? false)
-        setGraceMinutes(Math.max(1, Math.round((data.node_offline_grace_seconds ?? 180) / 60)))
-        setNotifyGlobalEnabled(data.notify_enabled)
-        setBotTokenSet(data.bot_token_set)
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить настройки уведомлений')
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await getAdminNotifySettings()
+      setEventEnabled(data.events.find((item) => item.key === 'node_offline')?.enabled ?? false)
+      setGraceMinutes(Math.max(1, Math.round((data.node_offline_grace_seconds ?? 180) / 60)))
+      setNotifyGlobalEnabled(data.notify_enabled)
+      setBotTokenSet(data.bot_token_set)
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить настройки уведомлений'
+      setError(message)
+      notifyError(message)
+    } finally {
+      setLoading(false)
     }
   }, [notifyError])
+
+  useEffect(() => {
+    void load()
+  }, [load])
 
   const active = eventEnabled && notifyGlobalEnabled && botTokenSet
 
@@ -49,6 +49,16 @@ export default function NodeOfflineNotifyCard() {
           <div className="flex justify-center py-4">
             <Spinner />
           </div>
+        ) : error ? (
+          <SettingsAlert variant="danger" title="Не удалось загрузить настройки уведомлений">
+            <div className="space-y-3">
+              <p>{error}</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+                <RefreshCw size={14} aria-hidden />
+                Повторить
+              </Button>
+            </div>
+          </SettingsAlert>
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -59,7 +69,7 @@ export default function NodeOfflineNotifyCard() {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold tracking-tight">Telegram · offline</p>
                   <p className="text-xs text-muted-foreground">
-                    Алерт после порога {graceMinutes} мин · настраивается в Настройках → Уведомления
+                    Алерт после порога {graceMinutes} мин · настраивается на вкладке Telegram → Уведомления
                   </p>
                 </div>
               </div>
@@ -68,7 +78,7 @@ export default function NodeOfflineNotifyCard() {
                   {active ? 'Включены' : 'Выключены'}
                 </Badge>
                 <Button variant="outline" size="sm" asChild>
-                  <Link to="/settings/notifications">
+                  <Link to="/telegram?tab=notify">
                     Настроить
                     <ChevronRight size={14} aria-hidden />
                   </Link>

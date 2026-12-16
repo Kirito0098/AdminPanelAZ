@@ -13,13 +13,10 @@ logger = logging.getLogger(__name__)
 
 
 def _is_alert_rules_runtime_enabled() -> bool:
-    """Runtime gate — ALERT_RULES_ENABLED + telegram can flip without restart."""
-    settings = get_settings()
-    if not settings.alert_rules_enabled:
-        return False
+    """Runtime gate — the alert_rules feature toggle is re-checked every tick."""
     from app.services.feature_guards import get_feature_service
 
-    return get_feature_service().is_enabled("telegram")
+    return get_feature_service().is_enabled("alert_rules")
 
 
 async def run_alert_rules_loop() -> None:
@@ -30,7 +27,7 @@ async def run_alert_rules_loop() -> None:
         try:
             await asyncio.sleep(interval)
             if not _is_alert_rules_runtime_enabled():
-                logger.debug("alert_rules skipped — disabled or telegram off")
+                logger.debug("alert_rules skipped — alert_rules disabled")
                 continue
             result = await run_background_step(run_alert_rules_tick) or {}
             if result.get("triggered"):

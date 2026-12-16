@@ -40,7 +40,7 @@ from app.services.expected_node import confirmed_node_id, ensure_expected_node, 
 from app.services.antizapret import AntiZapretService
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.node_adapter import LocalNodeAdapter, NodeAdapter, RemoteNodeAdapter
-from app.services.node_http_gate import NodeHttpBusy
+from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout
 from app.services.node_health import HEALTH_METADATA_KEYS
 from app.services.node_transport import TRANSPORT_SSH, get_transport, node_uses_tls, resolve_transport_id
 from app.services.proxy_node_adapter import ProxyNodeAdapter
@@ -546,6 +546,17 @@ def check_node_health(node: Node, api_key_override: str | None = None) -> dict:
     except NodeHttpBusy:
         # Slot held by create/UI — caller must skip status update (do not mark offline).
         raise
+    except NodeHttpTimeout:
+        return {
+            "status": "busy",
+            "error": "Агент занят другим запросом, повторите позже",
+            "error_code": "node_busy",
+            "link_error": {
+                "code": "node_busy",
+                "message": "Агент занят другим запросом",
+                "hint": "Повторите проверку позже.",
+            },
+        }
     except ValueError as exc:
         from app.services.node_link_errors import classify_ssh_error, link_error_detail
 
@@ -605,6 +616,8 @@ def _awg2_probe_due(meta: dict, *, now: datetime) -> bool:
 def update_node_from_health(node: Node, health: dict, db: Session) -> None:
     from app.services.node_status_notify import evaluate_node_offline_notify
 
+    if health.get("status") == "busy":
+        return
     prev_status = node.status
     status_str = health.get("status", "offline")
     new_status = NodeStatus.online if status_str == "online" else NodeStatus.offline
@@ -613,26 +626,41 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
     if status_str == "online":
         node.last_seen_at = datetime.utcnow()
         meta = node_metadata_dict(node)
+        updates: dict = {}
+        deletes: list[str] = []
+
+        def set_meta(key: str, value) -> None:
+            meta[key] = value
+            updates[key] = value
+            if key in deletes:
+                deletes.remove(key)
+
+        def del_meta(key: str) -> None:
+            meta.pop(key, None)
+            updates.pop(key, None)
+            if key not in deletes:
+                deletes.append(key)
+
         for key in HEALTH_METADATA_KEYS:
             if key in health and health[key] is not None:
-                meta[key] = health[key]
-        meta["last_health_ok_at"] = now_iso
-        meta.pop("last_link_error", None)
+                set_meta(key, health[key])
+        set_meta("last_health_ok_at", now_iso)
+        del_meta("last_link_error")
         if health.get("error"):
-            meta["last_error"] = health["error"]
-        elif "last_error" in meta:
-            meta.pop("last_error", None)
-        expected_tls = node_uses_tls(node)
-        meta["expected_tls"] = expected_tls
-        if "listen_tls" in health and health["listen_tls"] is not None:
-            meta["tls_mismatch"] = bool(expected_tls) != bool(health["listen_tls"])
+            set_meta("last_error", health["error"])
         else:
-            meta.pop("tls_mismatch", None)
+            del_meta("last_error")
+        expected_tls = node_uses_tls(node)
+        set_meta("expected_tls", expected_tls)
+        if "listen_tls" in health and health["listen_tls"] is not None:
+            set_meta("tls_mismatch", bool(expected_tls) != bool(health["listen_tls"]))
+        else:
+            del_meta("tls_mismatch")
         if _node_kind(node) == NODE_KIND_VPN:
             if health.get("awg2_installed") is not None:
                 # New agents report it in /health; no second round-trip and no stale "not installed".
-                meta["awg2_installed"] = bool(health["awg2_installed"])
-                meta["awg2_checked_at"] = now_iso
+                set_meta("awg2_installed", bool(health["awg2_installed"]))
+                set_meta("awg2_checked_at", now_iso)
             elif _awg2_probe_due(meta, now=datetime.utcnow()):
                 from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
 
@@ -644,13 +672,21 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
                 except Exception as exc:  # noqa: BLE001 - a probe failure must not flip a known value
                     logger.warning("awg2 probe failed on node %s: %s", node.id, exc)
                     # Keep the last known value; only the check time moves, so the probe backs off.
-                    meta["awg2_checked_at"] = now_iso
+                    set_meta("awg2_checked_at", now_iso)
                 else:
-                    meta["awg2_installed"] = bool(awg2_health.get("installed"))
-                    meta["awg2_checked_at"] = now_iso
-        node.node_metadata = json.dumps(meta)
+                    set_meta("awg2_installed", bool(awg2_health.get("installed")))
+                    set_meta("awg2_checked_at", now_iso)
+        if isinstance(db, Session):
+            from app.services.node_status_notify import _update_meta
+
+            if updates or deletes:
+                _update_meta(db, node, updates=updates, deletes=deletes)
+        else:
+            node.node_metadata = json.dumps(meta)
     elif health.get("error") or health.get("link_error"):
         meta = node_metadata_dict(node)
+        updates = {}
+        deletes = []
         link_error = health.get("link_error")
         if isinstance(link_error, dict) and link_error.get("code"):
             meta["last_link_error"] = {
@@ -669,7 +705,13 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
                 "hint": "",
                 "at": now_iso,
             }
-        node.node_metadata = json.dumps(meta)
+        updates = {key: meta[key] for key in ("last_link_error", "last_error") if key in meta}
+        if isinstance(db, Session):
+            from app.services.node_status_notify import _update_meta
+
+            _update_meta(db, node, updates=updates)
+        else:
+            node.node_metadata = json.dumps(meta)
     node.updated_at = datetime.utcnow()
     db.add(node)
     db.commit()

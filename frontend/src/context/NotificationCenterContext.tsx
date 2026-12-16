@@ -10,6 +10,7 @@ import {
   type NotificationLevel,
   type NotificationStatePatch,
 } from '@/api/notifications'
+import type { StreamHandle } from '@/api/streamTicket'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 
@@ -45,6 +46,12 @@ export const BELL_PREVIEW_LIMIT = 8
 /** Запрашиваем с запасом: отложенные отсеиваются уже в панели и не должны съедать слоты. */
 const BELL_FETCH_LIMIT = 12
 
+const SSE_REFRESH_DEBOUNCE_MS = 300
+const STREAM_FALLBACK_POLL_MS = 60_000
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647
+const MAX_SEARCH_LENGTH = 100
+const MAX_TRACKED_SNOOZES = 200
+
 interface NotificationCenterValue {
   items: NotificationItem[]
   /**
@@ -58,22 +65,39 @@ interface NotificationCenterValue {
   query: NotificationQuery
   setQuery: (patch: Partial<NotificationQuery>) => void
   loading: boolean
+  loadingMore: boolean
   hasMore: boolean
+  /** Ошибка загрузки ленты — показывается в интерфейсе с кнопкой повтора. */
+  feedError: boolean
   refetch: () => Promise<void>
   /** Загрузка и ошибка превью колокола — отдельные от ленты. */
   bellLoading: boolean
   bellError: boolean
   refetchBell: () => Promise<void>
+  /** Поток обновлений недоступен; интерфейс показывает баннер и переключается на редкий опрос. */
+  streamError: boolean
+  retryStream: () => void
   loadMore: () => Promise<void>
   markAllRead: () => Promise<void>
-  markReadUpTo: (id: number) => Promise<void>
   setState: (id: number, patch: NotificationStatePatch) => Promise<void>
 }
 
 const NotificationCenterContext = createContext<NotificationCenterValue | null>(null)
 
+interface TrackedSnooze {
+  id: number
+  title: string
+  snoozed_until: string
+  read: boolean
+  hidden: boolean
+}
+
 function snoozeToastKey(userId: number) {
   return `nc:snooze-notified:${userId}`
+}
+
+function snoozeTrackedKey(userId: number) {
+  return `nc:snooze-tracked:${userId}`
 }
 
 function readSnoozeSeen(userId: number): Set<number> {
@@ -96,6 +120,75 @@ function writeSnoozeSeen(userId: number, seen: Set<number>) {
   }
 }
 
+function isTrackedSnooze(value: unknown): value is TrackedSnooze {
+  if (!value || typeof value !== 'object') return false
+  const raw = value as Record<string, unknown>
+  return (
+    typeof raw.id === 'number' &&
+    Number.isFinite(raw.id) &&
+    typeof raw.title === 'string' &&
+    typeof raw.snoozed_until === 'string' &&
+    typeof raw.read === 'boolean' &&
+    typeof raw.hidden === 'boolean'
+  )
+}
+
+function readTrackedSnoozes(userId: number): Map<number, TrackedSnooze> {
+  const map = new Map<number, TrackedSnooze>()
+  try {
+    const raw = window.localStorage.getItem(snoozeTrackedKey(userId))
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    if (!Array.isArray(parsed)) return map
+    for (const value of parsed) {
+      if (isTrackedSnooze(value)) map.set(value.id, value)
+    }
+  } catch {
+    // приватный режим/битые данные — работаем без сохранённого трекера
+  }
+  return map
+}
+
+function writeTrackedSnoozes(userId: number, map: Map<number, TrackedSnooze>) {
+  try {
+    const list = [...map.values()].slice(-MAX_TRACKED_SNOOZES)
+    window.localStorage.setItem(snoozeTrackedKey(userId), JSON.stringify(list))
+  } catch {
+    // приватный режим браузера: трекер живёт только в памяти
+  }
+}
+
+function collectSnoozes(
+  known: Map<number, NotificationItem>,
+  tracked: Map<number, TrackedSnooze>,
+): TrackedSnooze[] {
+  const result = new Map<number, TrackedSnooze>(tracked)
+  for (const item of known.values()) {
+    const until = item.state.snoozed_until
+    if (!until) {
+      result.delete(item.id)
+      continue
+    }
+    result.set(item.id, {
+      id: item.id,
+      title: item.title,
+      snoozed_until: until,
+      read: item.state.read,
+      hidden: item.state.hidden,
+    })
+  }
+  return [...result.values()]
+}
+
+function streamSnapshotKey(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null
+  const raw = data as Record<string, unknown>
+  if (typeof raw.max_notification_id !== 'number') return null
+  const pending = Array.isArray(raw.pending_request_ids)
+    ? raw.pending_request_ids.filter((id): id is number => typeof id === 'number').join(',')
+    : ''
+  return `${raw.max_notification_id}|${pending}`
+}
+
 export function NotificationCenterProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
   const { info, error: notifyError } = useNotifications()
@@ -108,54 +201,97 @@ export function NotificationCenterProvider({ children }: { children: React.React
   const [counts, setCounts] = useState<NotificationCounts>(EMPTY_NOTIFICATION_COUNTS)
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   const [bellLoading, setBellLoading] = useState(false)
   const [bellError, setBellError] = useState(false)
+  const [feedError, setFeedError] = useState(false)
+  const [streamError, setStreamError] = useState(false)
 
   const queryRef = useRef<NotificationQuery>(DEFAULT_NOTIFICATION_QUERY)
   const prevPendingRef = useRef<number | null>(null)
+  const feedGenerationRef = useRef(0)
   const bellGenerationRef = useRef(0)
+  const loadMoreSeqRef = useRef(0)
+  const loadingMoreRef = useRef(false)
+  const countsSeqRef = useRef(0)
+  const countsAppliedRef = useRef(0)
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const skipInitialSnapshotRef = useRef(true)
+  const streamFailedRef = useRef(false)
+  const lastSnapshotKeyRef = useRef<string | null>(null)
+  const streamRef = useRef<StreamHandle | null>(null)
+  const snoozeTrackRef = useRef<Map<number, TrackedSnooze>>(new Map())
+
+  const knownItems = useMemo(() => {
+    const map = new Map<number, NotificationItem>()
+    for (const item of bellItems) map.set(item.id, item)
+    for (const item of items) map.set(item.id, item)
+    return map
+  }, [bellItems, items])
+  const knownItemsRef = useRef(knownItems)
+  knownItemsRef.current = knownItems
+
+  useEffect(() => {
+    snoozeTrackRef.current = userId ? readTrackedSnoozes(userId) : new Map()
+  }, [userId])
+
+  const applyCounts = useCallback((next: NotificationCounts, seq: number) => {
+    // Счётчики пишут и лента, и колокол: применяем ответ только если он не старше
+    // уже применённого (сравнение по порядку старта запросов).
+    if (seq <= countsAppliedRef.current) return
+    countsAppliedRef.current = seq
+    setCounts(next)
+  }, [])
 
   const buildParams = useCallback((beforeId?: number) => {
     const current = queryRef.current
+    const q = current.q.trim().slice(0, MAX_SEARCH_LENGTH)
     return {
       ...(current.category === 'all' ? {} : { category: current.category }),
       ...(current.level === 'all' ? {} : { level: current.level }),
       ...(current.unreadOnly ? { unread_only: true } : {}),
       ...(current.hiddenOnly ? { hidden_only: true } : {}),
-      ...(current.q.trim() ? { q: current.q.trim() } : {}),
+      ...(q ? { q } : {}),
       ...(beforeId ? { before_id: beforeId } : {}),
       limit: PAGE_SIZE,
     }
   }, [])
 
   const notifySnoozedDue = useCallback(
-    (next: NotificationItem[]) => {
+    (entries: TrackedSnooze[]) => {
+      if (!userId) return
       const now = Date.now()
       const seen = readSnoozeSeen(userId)
-      const due = next.filter(
-        (item) =>
-          item.state.snoozed_until !== null &&
-          Date.parse(item.state.snoozed_until) <= now &&
-          !seen.has(item.id),
-      )
-      if (!due.length) return
-      due.forEach((item) => {
-        info(`Отложенное: ${item.title}`)
-        seen.add(item.id)
+      const due = entries.filter((entry) => {
+        if (entry.read || entry.hidden) return false
+        const ts = Date.parse(entry.snoozed_until)
+        return Number.isFinite(ts) && ts <= now && !seen.has(entry.id)
       })
+      if (!due.length) return
+      for (const entry of due) seen.add(entry.id)
       writeSnoozeSeen(userId, seen)
+      if (due.length === 1) info(`Отложенное: ${due[0].title}`)
+      else info(`Просрочено отложенных: ${due.length}`)
     },
     [info, userId],
   )
 
   const refetch = useCallback(async () => {
     if (!isAdmin) return
+    const generation = ++feedGenerationRef.current
+    // Новый список отменяет незавершённую догрузку старого фильтра.
+    loadMoreSeqRef.current += 1
+    loadingMoreRef.current = false
+    setLoadingMore(false)
+    const countsSeq = ++countsSeqRef.current
     setLoading(true)
+    setFeedError(false)
     try {
       const data = await fetchNotifications(buildParams())
+      if (generation !== feedGenerationRef.current) return
       setItems(data.items)
-      setCounts(data.counts)
+      applyCounts(data.counts, countsSeq)
       setHasMore(data.items.length >= PAGE_SIZE)
       setPendingRequestsCount(data.pending_requests_count)
       const prev = prevPendingRef.current
@@ -163,27 +299,26 @@ export function NotificationCenterProvider({ children }: { children: React.React
         info(`Новых заявок на доступ: ${data.pending_requests_count - prev}`)
       }
       prevPendingRef.current = data.pending_requests_count
-      notifySnoozedDue(data.items)
     } catch {
-      notifyError('Не удалось загрузить уведомления')
+      if (generation === feedGenerationRef.current) setFeedError(true)
     } finally {
-      setLoading(false)
+      if (generation === feedGenerationRef.current) setLoading(false)
     }
-  }, [buildParams, info, isAdmin, notifyError, notifySnoozedDue])
+  }, [applyCounts, buildParams, info, isAdmin])
 
   const refetchBell = useCallback(async () => {
     if (!isAdmin) return
     // Колокол дёргают SSE, фокус и действия пользователя: ответы могут прийти в обратном
     // порядке, и устаревший не должен перезаписать свежий список.
     const generation = ++bellGenerationRef.current
+    const countsSeq = ++countsSeqRef.current
     setBellLoading(true)
     setBellError(false)
     try {
       const data = await fetchNotifications({ limit: BELL_FETCH_LIMIT })
       if (generation === bellGenerationRef.current) {
         setBellItems(data.items)
-        // Счётчики глобальные: шапка и бейдж обновляются вместе со списком.
-        setCounts(data.counts)
+        applyCounts(data.counts, countsSeq)
       }
     } catch {
       // Колокол — вторичный список: при сбое остаются прошлые карточки, тост не поднимаем.
@@ -192,24 +327,48 @@ export function NotificationCenterProvider({ children }: { children: React.React
       // Устаревший ответ не должен гасить скелетон свежего запроса.
       if (generation === bellGenerationRef.current) setBellLoading(false)
     }
-  }, [isAdmin])
+  }, [applyCounts, isAdmin])
 
   const refetchAll = useCallback(async () => {
     await Promise.all([refetch(), refetchBell()])
   }, [refetch, refetchBell])
 
-  const setQuery = useCallback((patch: Partial<NotificationQuery>) => {
-    setQueryState((prev) => {
-      const next = { ...prev, ...patch }
+  const setQuery = useCallback(
+    (patch: Partial<NotificationQuery>) => {
+      // Смена фильтра сразу обесценивает ответы старой ленты и её догрузки.
+      feedGenerationRef.current += 1
+      loadMoreSeqRef.current += 1
+      loadingMoreRef.current = false
+      setLoadingMore(false)
+      const next = { ...queryRef.current, ...patch }
       queryRef.current = next
-      return next
-    })
-  }, [])
+      setQueryState(next)
+      void refetch()
+    },
+    [refetch],
+  )
+
+  const scheduleRefresh = useCallback(
+    (delay = SSE_REFRESH_DEBOUNCE_MS) => {
+      if (!isAdmin) return
+      if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null
+        void refetchAll()
+      }, delay)
+    },
+    [isAdmin, refetchAll],
+  )
+
+  const retryStream = useCallback(() => {
+    streamRef.current?.reconnect()
+    void refetchAll()
+  }, [refetchAll])
 
   useEffect(() => {
     if (!isAdmin) return
     void refetch()
-  }, [isAdmin, query, refetch])
+  }, [isAdmin, refetch])
 
   useEffect(() => {
     if (!isAdmin) return
@@ -218,28 +377,140 @@ export function NotificationCenterProvider({ children }: { children: React.React
 
   useEffect(() => {
     if (!isAdmin) return
-    const stream = openNotificationsStream(() => void refetchAll())
+    const stream = openNotificationsStream(
+      (data) => {
+        const key = streamSnapshotKey(data)
+        if (skipInitialSnapshotRef.current && !streamFailedRef.current) {
+          // Сервер всегда шлёт стартовый снимок при подключении; первая загрузка
+          // уже сделана эффектами выше, поэтому её не дублируем.
+          skipInitialSnapshotRef.current = false
+          lastSnapshotKeyRef.current = key
+          return
+        }
+        skipInitialSnapshotRef.current = false
+        streamFailedRef.current = false
+        if (key !== null && key === lastSnapshotKeyRef.current) return
+        lastSnapshotKeyRef.current = key
+        scheduleRefresh()
+      },
+      {
+        onOpen: () => setStreamError(false),
+        onError: () => {
+          streamFailedRef.current = true
+          setStreamError(true)
+        },
+      },
+    )
+    streamRef.current = stream
     const onFocus = () => void refetchAll()
     window.addEventListener('focus', onFocus)
     return () => {
       window.removeEventListener('focus', onFocus)
+      if (streamRef.current === stream) streamRef.current = null
       stream.close()
     }
-  }, [isAdmin, refetchAll])
+  }, [isAdmin, refetchAll, scheduleRefresh])
+
+  useEffect(() => {
+    if (!isAdmin || !streamError) return
+    // Пока поток недоступен, список обновляется редким опросом; после открытия
+    // потока onOpen снимает streamError и опрос останавливается.
+    void refetchAll()
+    const timer = setInterval(() => void refetchAll(), STREAM_FALLBACK_POLL_MS)
+    return () => clearInterval(timer)
+  }, [isAdmin, streamError, refetchAll])
+
+  useEffect(
+    () => () => {
+      if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (!isAdmin || !userId) return
+    const tracked = snoozeTrackRef.current
+    let changed = false
+    for (const item of knownItems.values()) {
+      const until = item.state.snoozed_until
+      if (!until) {
+        if (tracked.delete(item.id)) changed = true
+        continue
+      }
+      const prev = tracked.get(item.id)
+      if (
+        !prev ||
+        prev.title !== item.title ||
+        prev.snoozed_until !== until ||
+        prev.read !== item.state.read ||
+        prev.hidden !== item.state.hidden
+      ) {
+        tracked.set(item.id, {
+          id: item.id,
+          title: item.title,
+          snoozed_until: until,
+          read: item.state.read,
+          hidden: item.state.hidden,
+        })
+        changed = true
+      }
+    }
+    if (changed) writeTrackedSnoozes(userId, tracked)
+
+    const entries = collectSnoozes(knownItems, tracked)
+    notifySnoozedDue(entries)
+
+    const now = Date.now()
+    let nextDeadline: number | null = null
+    for (const entry of entries) {
+      const ts = Date.parse(entry.snoozed_until)
+      if (!Number.isFinite(ts) || ts <= now) continue
+      if (nextDeadline === null || ts < nextDeadline) nextDeadline = ts
+    }
+    if (nextDeadline === null) return
+    const delay = Math.min(Math.max(nextDeadline - now, 0) + 250, MAX_TIMEOUT_DELAY_MS)
+    const timer = setTimeout(() => {
+      notifySnoozedDue(collectSnoozes(knownItemsRef.current, snoozeTrackRef.current))
+      void refetchAll()
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [isAdmin, userId, knownItems, notifySnoozedDue, refetchAll])
 
   const loadMore = useCallback(async () => {
-    if (!isAdmin || !items.length) return
-    const lastId = items[items.length - 1].id
+    if (!isAdmin || loadingMoreRef.current) return
+    const lastId = items[items.length - 1]?.id
+    if (lastId === undefined) return
+    const generation = feedGenerationRef.current
+    const token = ++loadMoreSeqRef.current
+    const countsSeq = ++countsSeqRef.current
+    loadingMoreRef.current = true
+    setLoadingMore(true)
     try {
       const data = await fetchNotifications(buildParams(lastId))
-      setItems((prev) => [...prev, ...data.items])
+      if (generation !== feedGenerationRef.current || token !== loadMoreSeqRef.current) return
+      setItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        const fresh: NotificationItem[] = []
+        for (const item of data.items) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          fresh.push(item)
+        }
+        return fresh.length > 0 ? [...prev, ...fresh] : prev
+      })
+      applyCounts(data.counts, countsSeq)
       setHasMore(data.items.length >= PAGE_SIZE)
-      setCounts(data.counts)
     } catch {
-      notifyError('Не удалось загрузить следующую страницу')
+      if (generation === feedGenerationRef.current && token === loadMoreSeqRef.current) {
+        notifyError('Не удалось загрузить следующую страницу')
+      }
+    } finally {
+      if (token === loadMoreSeqRef.current) {
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      }
     }
-  }, [buildParams, isAdmin, items, notifyError])
-
+  }, [applyCounts, buildParams, isAdmin, items, notifyError])
 
   const markAllRead = useCallback(async () => {
     if (!isAdmin) return
@@ -255,18 +526,32 @@ export function NotificationCenterProvider({ children }: { children: React.React
     }
   }, [isAdmin, notifyError, refetchAll])
 
-  const markReadUpTo = useCallback(
-    async (id: number) => {
-      if (!isAdmin || id < 1) return
-      try {
-        await markNotificationsRead(id)
-      } catch {
-        notifyError('Не удалось отметить уведомление прочитанным')
-      } finally {
-        await refetchAll()
+  const updateTrackedSnooze = useCallback(
+    (id: number, patch: NotificationStatePatch) => {
+      if (!userId) return
+      const map = snoozeTrackRef.current
+      const existing = map.get(id)
+      if ('snoozed_until' in patch && (patch.snoozed_until === null || patch.snoozed_until === undefined)) {
+        if (map.delete(id)) writeTrackedSnoozes(userId, map)
+        return
       }
+      const hasSnoozePatch = typeof patch.snoozed_until === 'string'
+      if (!existing && !hasSnoozePatch) return
+      const known = knownItemsRef.current.get(id)
+      const snoozedUntil = hasSnoozePatch
+        ? String(patch.snoozed_until)
+        : existing?.snoozed_until ?? ''
+      if (!snoozedUntil) return
+      map.set(id, {
+        id,
+        title: known?.title ?? existing?.title ?? `#${id}`,
+        snoozed_until: snoozedUntil,
+        read: patch.read ?? existing?.read ?? known?.state.read ?? false,
+        hidden: patch.hidden ?? existing?.hidden ?? known?.state.hidden ?? false,
+      })
+      writeTrackedSnoozes(userId, map)
     },
-    [isAdmin, notifyError, refetchAll],
+    [userId],
   )
 
   const setState = useCallback(
@@ -274,13 +559,22 @@ export function NotificationCenterProvider({ children }: { children: React.React
       if (!isAdmin) return
       try {
         await setNotificationState(id, patch)
+        // Повторное откладывание снова разрешает тост, даже если он уже был для этого id.
+        if (
+          typeof patch.snoozed_until === 'string' &&
+          Date.parse(patch.snoozed_until) > Date.now()
+        ) {
+          const seen = readSnoozeSeen(userId)
+          if (seen.delete(id)) writeSnoozeSeen(userId, seen)
+        }
+        updateTrackedSnooze(id, patch)
       } catch {
         notifyError('Не удалось изменить состояние уведомления')
       } finally {
         await refetchAll()
       }
     },
-    [isAdmin, notifyError, refetchAll],
+    [isAdmin, notifyError, refetchAll, updateTrackedSnooze, userId],
   )
 
   const value = useMemo<NotificationCenterValue>(
@@ -293,14 +587,17 @@ export function NotificationCenterProvider({ children }: { children: React.React
       query,
       setQuery,
       loading,
+      loadingMore,
       hasMore,
+      feedError,
       refetch,
       bellLoading,
       bellError,
       refetchBell,
+      streamError,
+      retryStream,
       loadMore,
       markAllRead,
-      markReadUpTo,
       setState,
     }),
     [
@@ -311,14 +608,17 @@ export function NotificationCenterProvider({ children }: { children: React.React
       query,
       setQuery,
       loading,
+      loadingMore,
       hasMore,
+      feedError,
       refetch,
       bellLoading,
       bellError,
       refetchBell,
+      streamError,
+      retryStream,
       loadMore,
       markAllRead,
-      markReadUpTo,
       setState,
     ],
   )

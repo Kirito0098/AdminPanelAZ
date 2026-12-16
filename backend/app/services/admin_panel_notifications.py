@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, case, desc, func, or_
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, aliased
 
 from app.models import (
@@ -44,13 +45,18 @@ def wait_for_stream_update(timeout: float) -> bool:
 def clear_stream_update() -> None:
     _stream_update_event.clear()
 
+
+def stream_update_pending() -> bool:
+    return _stream_update_event.is_set()
+
+
 # Человеческий заголовок в колокольчике: event_type видит только разработчик.
 BELL_TITLES: dict[str, str] = {
     "login_success": "Вход в панель",
     "login_failed": "Неудачный вход",
-    "tg_unlinked": "Telegram отвязан",
-    "tg_login_unlinked": "Вход через Telegram отвязан",
-    "tg_mini_login_unlinked": "Mini App: Telegram отвязан",
+    "tg_unlinked": "Вход с непривязанным Telegram",
+    "tg_login_unlinked": "Вход с непривязанным Telegram",
+    "tg_mini_login_unlinked": "Mini App: вход с непривязанным Telegram",
     "node_offline": "Узел недоступен",
     "node_online": "Узел снова в сети",
     "node_sync_drift": "HA: расхождение узлов",
@@ -60,20 +66,31 @@ BELL_TITLES: dict[str, str] = {
     "high_cpu": "Высокая нагрузка CPU",
     "high_ram": "Высокое потребление RAM",
     "traffic_limit": "Лимит трафика",
+    "traffic_limit_block": "Лимит трафика: блокировка",
+    "traffic_limit_unblock": "Лимит трафика: разблокировка",
     "settings_change": "Изменены настройки",
     "config_access_grants_reverted": "Гранты доступа к конфигам сужены",
     "alert_rule": "Сработало правило алерта",
     "openvpn_buffer_guard_triggered": "OpenVPN: перегрузка буфера",
     "noc_report": "NOC-отчёт",
     "config_create": "Создан конфиг",
+    "config_recreate": "Пересоздан конфиг",
     "config_delete": "Удалён конфиг",
     "user_create": "Создан пользователь",
     "user_delete": "Удалён пользователь",
-    "client_ban": "Клиент заблокирован",
+    "client_ban": "Блокировка / разблокировка клиента",
+    "bulk_user_nodes": "Массовая операция с серверами",
+    "user_message": "Новое сообщение абонента",
+    "user_grace_cleanup": "Истёк доступ: удалить конфиги?",
     "user_provision_summary": "Итог выдачи конфигов",
     "user_provision_applied": "Выдача конфигов",
+    "user_cert_expiry_reminder": "Напоминание: сертификат пользователя",
+    "user_access_expiry_reminder": "Напоминание: доступ пользователя",
+    "user_traffic_limit_reminder": "Напоминание: лимит трафика пользователя",
+    "user_temp_block_reminder": "Напоминание: временная блокировка пользователя",
     "openvpn_buffer_guard": "OpenVPN: перегрузка буфера",
     "panel_update_available": "Вышло обновление панели",
+    "portal_ambiguous_client_names": "Одноимённые клиенты у разных владельцев",
     "access_request_new_user": "Заявка: новый пользователь",
     "access_request_add_config": "Заявка: новый конфиг",
     "access_request_extend_access": "Заявка: продление доступа",
@@ -110,6 +127,16 @@ DETAIL_LABELS: dict[str, str] = {
 }
 
 _KEY_VALUE_RE = re.compile(r"(\w+)=([^,\s]+)")
+_PART_SPLIT_RE = re.compile(r"\s*·\s*|\n+")
+_TELEGRAM_HTML_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|span|blockquote|tg-spoiler)(?:\s[^>]*)?>",
+    re.IGNORECASE,
+)
+_SETTINGS_KEY_RE = re.compile(r"(?:^|\n| · )Объект: (settings_[a-z0-9_]+)")
+
+
+def _strip_bell_html(text: str) -> str:
+    return _TELEGRAM_HTML_TAG_RE.sub("", text)
 
 
 def parse_bell_details(message: str | None) -> list[dict[str, str]]:
@@ -120,11 +147,12 @@ def parse_bell_details(message: str | None) -> list[dict[str, str]]:
     «· Последний ответ 4 мин назад») отбрасываются, чтобы клиент не гадал.
     """
     details: list[dict[str, str]] = []
-    for part in (message or "").split(" · "):
-        label, separator, value = part.partition(": ")
+    for part in _PART_SPLIT_RE.split(message or ""):
+        label, separator, value = part.strip().partition(": ")
         if not separator:
             continue
-        label, value = label.strip(), value.strip()
+        label = _strip_bell_html(label.strip())
+        value = _strip_bell_html(value.strip())
         if label and value:
             details.append({"label": label, "value": value})
     return details
@@ -171,7 +199,7 @@ def humanize_bell_message(details: str | None, *, max_len: int = 2000) -> str:
         text = _KEY_VALUE_RE.sub(
             lambda match: f"{_detail_label(match.group(1))}: {match.group(2)}", text
         )
-    return text[:max_len]
+    return _strip_bell_html(text)[:max_len]
 
 
 EVENT_CATEGORY: dict[str, str] = {
@@ -189,27 +217,67 @@ EVENT_CATEGORY: dict[str, str] = {
     "high_cpu": "services",
     "high_ram": "services",
     "traffic_limit": "services",
+    "traffic_limit_block": "services",
+    "traffic_limit_unblock": "services",
     "settings_change": "services",
     "config_access_grants_reverted": "security",
     "alert_rule": "services",
     "openvpn_buffer_guard_triggered": "services",
     "noc_report": "services",
     "panel_update_available": "services",
+    "portal_ambiguous_client_names": "security",
     "config_create": "tasks",
+    "config_recreate": "tasks",
     "config_delete": "tasks",
     "user_create": "tasks",
     "user_delete": "tasks",
     "client_ban": "tasks",
+    "bulk_user_nodes": "tasks",
+    "user_grace_cleanup": "tasks",
     "user_provision_summary": "tasks",
     "user_provision_applied": "tasks",
+    "user_cert_expiry_reminder": "services",
+    "user_access_expiry_reminder": "services",
+    "user_traffic_limit_reminder": "services",
+    "user_temp_block_reminder": "services",
     "openvpn_buffer_guard": "services",
     "access_request_new_user": "requests",
     "access_request_add_config": "requests",
     "access_request_extend_access": "requests",
+    "access_request_cap": "requests",
     "user_message": "requests",
     "access_request_delivery_failed": "requests",
     "unlock_redeem": "requests",
 }
+
+ATTENTION_LEVELS: tuple[str, ...] = ("warning", "error")
+_LEVEL_RANK = {"info": 0, "warning": 1, "error": 2}
+_EVENT_MIN_LEVEL: dict[str, str] = {
+    "login_failed": "error",
+    "cidr_deploy_failed": "error",
+    "cidr_rollback_failed": "error",
+    "node_offline": "warning",
+    "node_sync_drift": "warning",
+    "high_cpu": "warning",
+    "high_ram": "warning",
+    "alert_rule": "warning",
+    "openvpn_buffer_guard": "warning",
+    "openvpn_buffer_guard_triggered": "warning",
+    "cidr_ingest_partial": "warning",
+    "access_request_cap": "warning",
+    "access_request_delivery_failed": "warning",
+    "config_access_grants_reverted": "warning",
+    "portal_ambiguous_client_names": "warning",
+}
+
+
+def notification_level(event_type: str, level: str) -> str:
+    """At least the importance an event deserves, while honouring a stricter caller."""
+    normalized = level if level in _LEVEL_RANK else "info"
+    minimum = _EVENT_MIN_LEVEL.get(event_type)
+    if minimum and _LEVEL_RANK[minimum] > _LEVEL_RANK[normalized]:
+        return minimum
+    return normalized
 
 
 def category_for_event(event_type: str) -> str:
@@ -217,6 +285,28 @@ def category_for_event(event_type: str) -> str:
     if event_type.startswith("access_request_"):
         return "requests"
     return EVENT_CATEGORY.get(event_type, "tasks")
+
+
+def _title_for_message(event_type: str, title: str, message: str) -> str:
+    if event_type != "settings_change":
+        return title
+    match = _SETTINGS_KEY_RE.search(message or "")
+    if not match:
+        return title
+    from app.services.admin_notify import SETTINGS_TG_TITLES
+
+    specific = SETTINGS_TG_TITLES.get(match.group(1))
+    return f"Настройки: {specific}" if specific else title
+
+
+def _has_uncommitted_writes(db: Session) -> bool:
+    if db.new or db.dirty or db.deleted:
+        return True
+    try:
+        raw = db.connection().connection.dbapi_connection
+        return bool(getattr(raw, "in_transaction", False))
+    except Exception:  # noqa: BLE001 - unknown backend/session: keep caller's transaction untouched
+        return True
 
 
 def write_admin_panel_notification(
@@ -233,46 +323,58 @@ def write_admin_panel_notification(
 
     ``read_for_username`` — автор действия: строка пишется для всех админов, но у него
     сразу помечена прочитанной, и в той же транзакции, чтобы SSE-поток не успел отдать
-    её как новую.
+    её как новую. Вставка идёт в savepoint и коммитится только если у вызывающего нет
+    собственных незакоммиченных изменений; чужие pending-строки не коммитятся и не
+    откатываются.
     """
+    effective_level = notification_level(event_type, level)
+    effective_title = _title_for_message(event_type, title, message)
+    had_uncommitted = _has_uncommitted_writes(db)
     try:
-        row = AdminPanelNotification(
-            category=category_for_event(event_type),
-            level=level,
-            event_type=event_type,
-            title=(title or event_type)[:200],
-            message=message or "",
-            action_payload=json.dumps(action_payload, ensure_ascii=False)
-            if action_payload
-            else None,
-        )
-        db.add(row)
-        db.flush()
-        if read_for_username:
-            author = db.query(User).filter(User.username == read_for_username).first()
-            if author is not None and author.role == UserRole.admin:
-                db.add(
-                    AdminPanelNotificationState(
-                        user_id=author.id,
-                        notification_id=row.id,
-                        read_at=datetime.utcnow(),
+        with db.begin_nested():
+            row = AdminPanelNotification(
+                category=category_for_event(event_type),
+                level=effective_level,
+                event_type=event_type,
+                title=(effective_title or event_type)[:200],
+                message=message or "",
+                action_payload=json.dumps(action_payload, ensure_ascii=False)
+                if action_payload
+                else None,
+            )
+            db.add(row)
+            db.flush()
+            if read_for_username:
+                author = db.query(User).filter(User.username == read_for_username).first()
+                if author is not None and author.role == UserRole.admin:
+                    now = datetime.utcnow()
+                    db.add(
+                        AdminPanelNotificationState(
+                            user_id=author.id,
+                            notification_id=row.id,
+                            read_at=now,
+                            updated_at=now,
+                        )
                     )
-                )
-        db.commit()
+                    db.flush()
+        if not had_uncommitted:
+            db.commit()
+            db.refresh(row)
         notify_stream_update()
-        db.refresh(row)
         return row
-    except Exception as exc:
-        logger.warning("admin panel notification write failed: %s", exc)
-        try:
-            db.rollback()
-        except Exception:
-            pass
+    except Exception as exc:  # noqa: BLE001 - bell failure must not break business/Telegram flow
+        logger.warning("admin panel notification write failed: %s", exc, exc_info=True)
+        if not had_uncommitted:
+            try:
+                db.rollback()
+            except Exception as rollback_exc:  # noqa: BLE001 - best-effort cleanup of our failed write
+                logger.warning("admin panel notification rollback failed: %s", rollback_exc)
         return None
 
 
 _UNSET: Any = object()
-SEARCH_WINDOW = 2000
+SEARCH_WINDOW = 500
+_ID_CHUNK_SIZE = 500
 
 
 def _iso_utc(value: datetime | None) -> str | None:
@@ -299,14 +401,19 @@ def is_unread(
 def _states_by_notification(
     db: Session, admin_id: int, notification_ids: list[int] | None = None
 ) -> dict[int, AdminPanelNotificationState]:
-    query = db.query(AdminPanelNotificationState).filter(
+    base = db.query(AdminPanelNotificationState).filter(
         AdminPanelNotificationState.user_id == admin_id
     )
-    if notification_ids is not None:
-        if not notification_ids:
-            return {}
-        query = query.filter(AdminPanelNotificationState.notification_id.in_(notification_ids))
-    return {row.notification_id: row for row in query.all()}
+    if notification_ids is None:
+        return {row.notification_id: row for row in base.all()}
+    if not notification_ids:
+        return {}
+    result: dict[int, AdminPanelNotificationState] = {}
+    for start in range(0, len(notification_ids), _ID_CHUNK_SIZE):
+        chunk = notification_ids[start : start + _ID_CHUNK_SIZE]
+        for row in base.filter(AdminPanelNotificationState.notification_id.in_(chunk)).all():
+            result[row.notification_id] = row
+    return result
 
 
 def _state_payload(state: AdminPanelNotificationState | None) -> dict[str, object]:
@@ -344,24 +451,27 @@ def set_notification_state(
     )
     if row is None:
         return None
+    now = datetime.utcnow()
+    db.execute(
+        sqlite_insert(AdminPanelNotificationState)
+        .values(user_id=admin.id, notification_id=notification_id, updated_at=now)
+        .on_conflict_do_nothing(index_elements=["user_id", "notification_id"])
+    )
     state = (
         db.query(AdminPanelNotificationState)
         .filter(
             AdminPanelNotificationState.user_id == admin.id,
             AdminPanelNotificationState.notification_id == notification_id,
         )
-        .one_or_none()
+        .one()
     )
-    if state is None:
-        state = AdminPanelNotificationState(user_id=admin.id, notification_id=notification_id)
-        db.add(state)
-    now = datetime.utcnow()
     if read is not None:
         state.read_at = now if read else None
     if hidden is not None:
         state.hidden_at = now if hidden else None
     if snoozed_until is not _UNSET:
         state.snoozed_until = snoozed_until
+    state.updated_at = now
     db.commit()
     db.refresh(state)
     return _state_payload(state)
@@ -398,7 +508,9 @@ def _notification_counts(
         db.query(
             AdminPanelNotification.category,
             func.count().label("unread"),
-            func.sum(case((AdminPanelNotification.level == "error", 1), else_=0)).label("attention"),
+            func.sum(
+                case((AdminPanelNotification.level.in_(ATTENTION_LEVELS), 1), else_=0)
+            ).label("attention"),
         )
         .outerjoin(
             state_row,
@@ -469,8 +581,16 @@ def list_notifications_for_admin(
     last_read = admin.last_read_notification_id or 0
     enabled = enabled_bell_categories(admin)
 
+    state_row = aliased(AdminPanelNotificationState)
     query = (
         db.query(AdminPanelNotification)
+        .outerjoin(
+            state_row,
+            and_(
+                state_row.notification_id == AdminPanelNotification.id,
+                state_row.user_id == admin.id,
+            ),
+        )
         .filter(AdminPanelNotification.category.in_(sorted(enabled)))
         .order_by(desc(AdminPanelNotification.id))
     )
@@ -480,20 +600,16 @@ def list_notifications_for_admin(
         query = query.filter(AdminPanelNotification.level == level)
     if before_id is not None:
         query = query.filter(AdminPanelNotification.id < before_id)
+    if hidden_only:
+        query = query.filter(state_row.hidden_at.isnot(None))
+    else:
+        query = query.filter(or_(state_row.hidden_at.is_(None), state_row.id.is_(None)))
     if unread_only:
         # «Непрочитано» считается в Python (is_unread), но колоколу нужны ровно limit строк:
         # отдаём фильтр в SQL по тем же правилам — водяной знак, прочтение, скрытие, отложенное.
         # Состояние уникально по (user_id, notification_id), поэтому join не размножает строки.
-        state_row = aliased(AdminPanelNotificationState)
         query = (
-            query.outerjoin(
-                state_row,
-                and_(
-                    state_row.notification_id == AdminPanelNotification.id,
-                    state_row.user_id == admin.id,
-                ),
-            )
-            .filter(AdminPanelNotification.id > last_read)
+            query.filter(AdminPanelNotification.id > last_read)
             .filter(state_row.read_at.is_(None))
             .filter(state_row.hidden_at.is_(None))
             .filter(or_(state_row.snoozed_until.is_(None), state_row.snoozed_until <= now))
@@ -541,24 +657,31 @@ def list_notifications_for_admin(
 
 
 def mark_notifications_read(db: Session, admin: User, up_to_id: int) -> None:
-    """last_read = max(existing or 0, up_to_id). Только растёт, никогда не откатывается."""
+    """last_read = max(existing or 0, up_to_id), с зажимом по MAX(id). Только растёт."""
     if up_to_id < 1:
         return
+    max_id = int(db.query(func.max(AdminPanelNotification.id)).scalar() or 0)
+    if max_id < 1:
+        return
+    target = min(int(up_to_id), max_id)
     current = admin.last_read_notification_id or 0
-    admin.last_read_notification_id = max(current, int(up_to_id))
+    if current > max_id:
+        current = 0
+    admin.last_read_notification_id = max(current, target)
     db.add(admin)
     db.commit()
 
 
-def notifications_stream_snapshot(db: Session) -> dict:
-    """Снимок состояния для SSE-потока: верхнее id уведомлений, заявки, задачи."""
+def notifications_stream_snapshot(db: Session, admin_id: int | None = None) -> dict:
+    """Снимок состояния для SSE-потока: id уведомлений, заявки, задачи, личное состояние."""
     # Тик потока — только чтение: просроченные заявки отсекаем по cutoff,
     # статус им ставит рабочий путь (список/count/cap).
     from datetime import timedelta
 
     from app.services.user_access_requests import PENDING_REQUEST_TTL_DAYS
 
-    pending_cutoff = datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS)
+    now = datetime.utcnow()
+    pending_cutoff = now - timedelta(days=PENDING_REQUEST_TTL_DAYS)
     max_n = db.query(func.max(AdminPanelNotification.id)).scalar() or 0
     pending = [
         int(r[0])
@@ -579,7 +702,7 @@ def notifications_stream_snapshot(db: Session) -> dict:
         .filter(BackgroundTask.status.in_(("pending", "running")))
         .all()
     )
-    return {
+    snapshot: dict[str, Any] = {
         "max_notification_id": int(max_n),
         "pending_request_ids": pending,
         "tasks": [
@@ -592,3 +715,29 @@ def notifications_stream_snapshot(db: Session) -> dict:
             for t in tasks
         ],
     }
+    if admin_id is not None:
+        admin = db.get(User, admin_id)
+        count, updated_at, snoozed_active = (
+            db.query(
+                func.count(AdminPanelNotificationState.id),
+                func.max(AdminPanelNotificationState.updated_at),
+                func.sum(
+                    case(
+                        (AdminPanelNotificationState.snoozed_until > now, 1),
+                        else_=0,
+                    )
+                ),
+            )
+            .filter(AdminPanelNotificationState.user_id == admin_id)
+            .one()
+        )
+        snapshot["viewer_state"] = {
+            "last_read": int(admin.last_read_notification_id or 0) if admin else 0,
+            "bell_categories": json.dumps(admin.bell_categories(), sort_keys=True)
+            if admin
+            else "",
+            "state_count": int(count or 0),
+            "state_updated_at": _iso_utc(updated_at),
+            "snoozed_active": int(snoozed_active or 0),
+        }
+    return snapshot

@@ -86,18 +86,51 @@ def test_broadcast_event_checks_notify_prefs_only_for_admins(db, monkeypatch):
     assert [user.username for user in recipients] == ["root"]
 
 
-def test_owner_reminder_still_reaches_a_non_admin_owner(db, monkeypatch):
+def test_owner_reminder_reaches_only_the_explicit_owner(db, monkeypatch):
+    owner = _user(7, "ivan", UserRole.user, "3007")
+    owner.tg_notify_events = json.dumps({"cert_expiry_reminder": True})
+    other = _user(8, "petr", UserRole.user, "3008")
+    other.tg_notify_events = json.dumps({"cert_expiry_reminder": True})
+    db.add_all([owner, other])
+    db.commit()
+    _patch_telegram(monkeypatch)
+    monkeypatch.setattr(admin_notify.AdminNotifyService, "_build_text", lambda *_a, **_k: "text")
+
+    admin_notify.admin_notify_service.send(
+        db,
+        "cert_expiry_reminder",
+        target_name="ivan-cert",
+        details="days=5",
+        recipient_user_id=owner.id,
+    )
+
+    recipients = admin_notify.dispatch_admin_notify.call_args.kwargs["recipients"]
+    assert [user.username for user in recipients] == ["ivan"]
+
+
+def test_owner_reminder_without_explicit_recipient_is_not_broadcast(db, monkeypatch):
     owner = _user(7, "ivan", UserRole.user, "3007")
     owner.tg_notify_events = json.dumps({"cert_expiry_reminder": True})
     db.add(owner)
     db.commit()
     _patch_telegram(monkeypatch)
-    # Владельцу напоминание собирает user_reminder_service; здесь важен только круг получателей.
     monkeypatch.setattr(admin_notify.AdminNotifyService, "_build_text", lambda *_a, **_k: "text")
 
-    admin_notify.admin_notify_service.send(
-        db, "cert_expiry_reminder", target_name="ivan-cert", details="days=5"
-    )
+    admin_notify.admin_notify_service.send(db, "cert_expiry_reminder", target_name="ivan-cert")
+
+    assert admin_notify.dispatch_admin_notify.call_count == 0
+
+
+def test_inactive_or_blank_telegram_admin_is_not_a_recipient(db, monkeypatch):
+    _patch_telegram(monkeypatch)
+    active_admin = _user(1, "root", UserRole.admin, "1001")
+    inactive = _user(2, "oldadmin", UserRole.admin, "1002")
+    inactive.is_active = False
+    blank = _user(3, "blankadmin", UserRole.admin, "   ")
+    db.add_all([active_admin, inactive, blank])
+    db.commit()
+
+    admin_notify.admin_notify_service.send(db, "login_success", actor_username="someone")
 
     recipients = admin_notify.dispatch_admin_notify.call_args.kwargs["recipients"]
-    assert [user.username for user in recipients] == ["ivan"]
+    assert [user.username for user in recipients] == ["root"]

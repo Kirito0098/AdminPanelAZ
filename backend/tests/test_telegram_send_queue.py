@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 
@@ -90,3 +91,81 @@ def test_queue_does_not_block_the_caller(monkeypatch):
     assert time.monotonic() - started < 2.0
     release.set()
     assert _wait_until(lambda: len(done) >= 20), done
+
+
+def test_429_retry_after_is_retried(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_post(_token, _method, *, json, **_kwargs):
+        calls.append(json)
+        if len(calls) == 1:
+            return {"ok": False, "error_code": 429, "parameters": {"retry_after": 7}}
+        return {"ok": True, "result": {"message_id": 55}}
+
+    monkeypatch.setattr(telegram_transport, "bot_api_post_sync", fake_post)
+    sleeps: list[float] = []
+    monkeypatch.setattr(telegram, "_sleep", lambda seconds: sleeps.append(seconds))
+
+    ok = telegram._deliver_with_retries(("message", "bot", "42", "ping"), None)
+
+    assert ok is True
+    assert len(calls) == 2
+    assert sleeps == [7.0]
+
+
+def test_403_is_not_retried(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_post(_token, _method, *, json, **_kwargs):
+        calls.append(json)
+        return {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"}
+
+    monkeypatch.setattr(telegram_transport, "bot_api_post_sync", fake_post)
+    sleeps: list[float] = []
+    monkeypatch.setattr(telegram, "_sleep", lambda seconds: sleeps.append(seconds))
+
+    ok = telegram._deliver_with_retries(("message", "bot", "42", "ping"), None)
+
+    assert ok is False
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_queue_overflow_returns_false_and_counts_drop(monkeypatch):
+    small_queue: queue.Queue = queue.Queue(maxsize=1)
+    small_queue.put_nowait(("message", "bot", "1", "occupies the slot"))
+    monkeypatch.setattr(telegram, "_outbound_queue", small_queue)
+    monkeypatch.setattr(telegram, "_ensure_workers", lambda: None)
+    monkeypatch.setattr(telegram, "_outbound_enabled", lambda: True)
+    monkeypatch.setattr(telegram, "_overflow_drops", 0)
+
+    assert telegram.send_tg_message("bot", "2", "lost") is False
+    assert telegram.outbound_queue_stats()["overflow_drops"] == 1
+
+
+def test_overlong_html_message_is_truncated_with_closed_tag(monkeypatch):
+    payloads: list[dict] = []
+
+    def fake_post(_token, _method, *, json, **_kwargs):
+        payloads.append(json)
+        return {"ok": True, "result": {"message_id": 1}}
+
+    monkeypatch.setattr(telegram_transport, "bot_api_post_sync", fake_post)
+    text = "<b>" + ("x" * 5000) + "</b>"
+
+    ok, _code = telegram._send_message_sync("bot", "42", text)
+
+    assert ok is True
+    sent = payloads[0]["text"]
+    assert len(sent) <= telegram._TELEGRAM_MESSAGE_MAX
+    assert sent.startswith("<b>")
+    assert sent.endswith("</b>")
+
+
+def test_flush_outbound_queue_waits_for_unfinished_jobs(monkeypatch):
+    fresh: queue.Queue = queue.Queue()
+    monkeypatch.setattr(telegram, "_outbound_queue", fresh)
+    fresh.put_nowait(("message", "bot", "1", "x"))
+    assert telegram.flush_outbound_queue(0.05) is False
+    fresh.task_done()
+    assert telegram.flush_outbound_queue(0.05) is True

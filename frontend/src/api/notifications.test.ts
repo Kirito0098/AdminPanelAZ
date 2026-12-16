@@ -66,4 +66,36 @@ describe('openNotificationsStream', () => {
 
     handle.close()
   })
+
+  it('сообщает об ошибке серверного события error и зовёт onOpen при открытии', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onError = vi.fn()
+    const onOpen = vi.fn()
+    const handle = openNotificationsStream(vi.fn(), { onError, onOpen })
+
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const source = FakeEventSource.instances[0]
+
+    source.emit('open', new Event('open'))
+    source.emit('error', new MessageEvent('error', { data: '{"detail":"db fail"}' }))
+
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('Ошибка обновления уведомлений')
+    expect(consoleError).toHaveBeenCalledTimes(1)
+
+    handle.close()
+  })
+
+  it('сообщает об обрыве соединения и планирует переподключение', async () => {
+    const onError = vi.fn()
+    const handle = openNotificationsStream(vi.fn(), { onError })
+
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    FakeEventSource.instances[0].emit('error', new Event('error'))
+
+    expect(onError).toHaveBeenCalledWith('Соединение с потоком прервано')
+    expect(FakeEventSource.instances[0].closed).toBe(true)
+
+    handle.close()
+  })
 })

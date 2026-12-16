@@ -32,6 +32,11 @@ const STRIP_CLASS: Record<string, string> = {
   warning: 'bg-amber-500',
 }
 
+const LEVEL_LABEL: Record<string, string> = {
+  error: 'сбой',
+  warning: 'важно',
+}
+
 export default function NotificationCard({
   item,
   compact = false,
@@ -49,6 +54,7 @@ export default function NotificationCard({
   const target = pathForNotification(item)
   const dimmed = snoozed || item.state.hidden
   const actionable = target !== null || unread
+  const levelLabel = LEVEL_LABEL[item.level]
 
   const open = () => {
     // Переход по уведомлению — это и есть прочтение: иначе карточка, по которой уже
@@ -65,18 +71,7 @@ export default function NotificationCard({
         'relative flex gap-3 rounded-xl border border-border/70 bg-card p-3 transition-colors',
         unread && 'border-primary/25 bg-primary/[0.04]',
         dimmed && 'opacity-60',
-        actionable && 'cursor-pointer hover:bg-muted/40',
       )}
-      onClick={actionable ? open : undefined}
-      role={actionable ? 'button' : undefined}
-      tabIndex={actionable ? 0 : undefined}
-      onKeyDown={(event) => {
-        if (!actionable) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          open()
-        }
-      }}
     >
       <span
         className={cn(
@@ -91,7 +86,19 @@ export default function NotificationCard({
             <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" aria-label="Непрочитано" />
           )}
           <Icon size={14} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden />
-          <h3 className="min-w-0 flex-1 text-sm font-semibold leading-snug">{item.title}</h3>
+          <h3 className="min-w-0 flex-1 text-sm font-semibold leading-snug">
+            {actionable ? (
+              <button
+                type="button"
+                onClick={open}
+                className="w-full rounded-sm text-left font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              >
+                {item.title}
+              </button>
+            ) : (
+              item.title
+            )}
+          </h3>
           <span className="shrink-0 text-[11px] text-muted-foreground">{formatRelative(item.created_at)}</span>
         </div>
         {item.details.length > 0 ? (
@@ -111,6 +118,7 @@ export default function NotificationCard({
         ) : null}
         <p className="text-[11px] text-muted-foreground">
           {categoryLabel(item.category)}
+          {levelLabel ? ` · ${levelLabel}` : ''}
           {snoozed && item.state.snoozed_until
             ? ` · отложено до ${formatDate(item.state.snoozed_until, { hour: '2-digit', minute: '2-digit' })}`
             : ''}
@@ -123,14 +131,12 @@ export default function NotificationCard({
           // В колоколе живёт внешнее Radix-меню: вложенное меню оно закрывает вместе с собой,
           // поэтому здесь одна явная кнопка. Отложить и скрыть — на странице уведомлений.
           <Button
+            type="button"
             variant="ghost"
             size="icon"
             className="h-7 w-7 shrink-0"
             aria-label="Отметить прочитанным"
-            onClick={(event) => {
-              event.stopPropagation()
-              onMarkRead(item.id)
-            }}
+            onClick={() => onMarkRead(item.id)}
           >
             <Check size={16} />
           </Button>
@@ -139,16 +145,16 @@ export default function NotificationCard({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
+              type="button"
               variant="ghost"
               size="icon"
               className="h-7 w-7 shrink-0"
               aria-label="Действия с уведомлением"
-              onClick={(event) => event.stopPropagation()}
             >
               <MoreHorizontal size={16} />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+          <DropdownMenuContent align="end">
             {!item.state.read && (
               <DropdownMenuItem onSelect={() => onMarkRead(item.id)}>Отметить прочитанным</DropdownMenuItem>
             )}

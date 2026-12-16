@@ -255,6 +255,7 @@
 ### Мониторинг и трафик
 - `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py` — NOC-сводка, GeoIP ([`GeoIP.md`](GeoIP.md))
 - `noc_schedule.py`, `noc_report.py`, `noc_report_scheduler.py` — персональное расписание и доставка NOC-сводок в Telegram
+- `admin_panel_notifications.py`, `admin_notify.py`, `admin_notify_settings_text.py`, `notify_backends.py`, `notify_time.py` — колокольчик панели (лента, состояние и SSE-снимок), доставка уведомлений администраторам в Telegram, тексты изменений настроек, часовые пояса получателей
 - `traffic/` — collector, sessions, chart, worker
 - `traffic_limit.py`, `traffic_limit_reconcile.py` — лимиты
 - `resource_metrics*.py`, `panel_resource_metrics*.py` — CPU/RAM узлов и панели
@@ -266,6 +267,7 @@
 - `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`) и загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`)
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
 - `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
+- `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
 
 ### Telegram
 - `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
@@ -297,7 +299,7 @@
 - `awg2.py` — AZ-AWG2 detect/health/status, клиенты `awg-client`, obfuscation, monitoring (`awg_stats` / dump)
 - `background_tasks.py` — long-running задачи с polling
 - `task_conflicts.py` — единый реестр взаимно исключающих фоновых задач (`update_system`, `rebuild_frontend`, `server_config`, `vpn_network_publish`, `portal_publish`) → 409 с `active_task_id`
-- `admin_notify.py` — уведомления админам в Telegram
+- `admin_notify.py` — уведомления администраторам в Telegram и в колокольчик панели
 
 ---
 
@@ -312,7 +314,8 @@
 | `UnlockCode`, `UnlockCodeRedemption` | Unlock-ключи и их погашения (на клиента + узел или на пользователя) |
 | `ClientPortalToken`, `UserPortalToken` | Ссылки портала клиента (`c_…`) и пользователя (`u_…`) |
 | `TrafficSessionState`, `UserTrafficStatProtocol`, `UserTrafficSample` | Трафик |
-| `NodeResourceSample`, `PanelResourceSample` | Метрики ресурсов |
+| `NodeResourceSample`, `PanelResourceSample` | Метрики ресурсов; у `PanelResourceSample` поле `source` различает снимки хоста (`host_snapshot`) и процесса панели (`panel_full`) |
+| `AdminPanelNotification`, `AdminPanelNotificationState` | Записи колокольчика и личное состояние администратора (прочитано, скрыто, отложено до, `updated_at` для SSE) |
 | `OpenVpnBufferGuardSettings`, `OpenVpnBufferGuardEvent` | OpenVPN Buffer Guard: настройки по узлу и события |
 | `ServerRebootRecord` | Запланированные перезагрузки ОС узла (общие для всех uvicorn-воркеров) |
 | `TelegramProcessedUpdate` | Уже обработанные update Telegram (защита от повторной обработки) |

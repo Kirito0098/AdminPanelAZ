@@ -677,10 +677,33 @@ class ConnectionCountSample(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 
+PANEL_SAMPLE_SOURCE_FULL = "panel_full"
+PANEL_SAMPLE_SOURCE_HOST = "host_snapshot"
+
+
+def _panel_sample_source(context) -> str:
+    params = context.get_current_parameters() or {}
+    if params.get("source"):
+        return str(params["source"])
+    has_backend = any(
+        params.get(key)
+        for key in ("backend_memory_mb", "backend_workers", "total_panel_memory_mb")
+    )
+    has_host = bool(params.get("host_cpu_percent") or params.get("host_memory_percent"))
+    if has_host and not has_backend:
+        return PANEL_SAMPLE_SOURCE_HOST
+    return PANEL_SAMPLE_SOURCE_FULL
+
+
 class PanelResourceSample(Base):
     __tablename__ = "panel_resource_sample"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(
+        String(32),
+        default=_panel_sample_source,
+        server_default=PANEL_SAMPLE_SOURCE_FULL,
+    )
     backend_cpu_percent: Mapped[float] = mapped_column(Float, default=0.0)
     backend_memory_mb: Mapped[int] = mapped_column(Integer, default=0)
     backend_workers: Mapped[int] = mapped_column(Integer, default=0)
@@ -1001,6 +1024,10 @@ class SharedState(Base):
 
 class AdminPanelNotification(Base):
     __tablename__ = "admin_panel_notifications"
+    __table_args__ = (
+        Index("ix_admin_panel_notifications_category_id", "category", "id"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     category: Mapped[str] = mapped_column(String(16), index=True)
@@ -1030,6 +1057,9 @@ class AdminPanelNotificationState(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=True
+    )
 
 
 class ProvisioningPreset(Base):

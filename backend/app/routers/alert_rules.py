@@ -11,12 +11,22 @@ from app.schemas import (
     AlertRuleUpdate,
     MessageResponse,
 )
+from app.services.action_log import log_action
 from app.services.alert_rules import (
     METRICS_REQUIRING_NODE,
     metric_catalog,
 )
+from app.services.feature_guards import get_feature_service, module_disabled_message
 
 router = APIRouter(prefix="/alert-rules", tags=["alert-rules"])
+
+
+def _ensure_alert_rules_enabled() -> None:
+    if not get_feature_service().is_enabled("alert_rules"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("alert_rules"),
+        )
 
 
 def _to_response(rule: AlertRule) -> AlertRuleResponse:
@@ -60,11 +70,13 @@ def _validate_rule_payload(
 
 @router.get("/metrics", response_model=list[AlertMetricInfo])
 def list_alert_metrics(_: User = Depends(require_admin)):
+    _ensure_alert_rules_enabled()
     return [AlertMetricInfo.model_validate(item) for item in metric_catalog()]
 
 
 @router.get("", response_model=list[AlertRuleResponse])
 def list_alert_rules(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    _ensure_alert_rules_enabled()
     rules = db.query(AlertRule).order_by(AlertRule.id.asc()).all()
     return [_to_response(rule) for rule in rules]
 
@@ -73,8 +85,9 @@ def list_alert_rules(db: Session = Depends(get_db), _: User = Depends(require_ad
 def create_alert_rule(
     payload: AlertRuleCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    _ensure_alert_rules_enabled()
     metric = _parse_metric(payload.metric)
     _validate_rule_payload(metric=metric, node_id=payload.node_id, db=db)
     rule = AlertRule(
@@ -89,6 +102,15 @@ def create_alert_rule(
     db.add(rule)
     db.commit()
     db.refresh(rule)
+    log_action(
+        db,
+        action="alert_rule_create",
+        username=admin.username,
+        details=(
+            f"id={rule.id} name={rule.name} metric={rule.metric.value} "
+            f"operator={rule.operator.value} threshold={rule.threshold:g} enabled={rule.enabled}"
+        ),
+    )
     return _to_response(rule)
 
 
@@ -97,8 +119,9 @@ def update_alert_rule(
     rule_id: int,
     payload: AlertRuleUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    _ensure_alert_rules_enabled()
     rule = db.query(AlertRule).filter(AlertRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Правило не найдено")
@@ -119,6 +142,15 @@ def update_alert_rule(
         setattr(rule, key, value)
     db.commit()
     db.refresh(rule)
+    log_action(
+        db,
+        action="alert_rule_update",
+        username=admin.username,
+        details=(
+            f"id={rule.id} name={rule.name} metric={rule.metric.value} "
+            f"operator={rule.operator.value} threshold={rule.threshold:g} enabled={rule.enabled}"
+        ),
+    )
     return _to_response(rule)
 
 
@@ -126,12 +158,20 @@ def update_alert_rule(
 def delete_alert_rule(
     rule_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    _ensure_alert_rules_enabled()
     rule = db.query(AlertRule).filter(AlertRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Правило не найдено")
+    rule_name = rule.name
     db.delete(rule)
     db.commit()
+    log_action(
+        db,
+        action="alert_rule_delete",
+        username=admin.username,
+        details=f"id={rule_id} name={rule_name}",
+    )
     return MessageResponse(message="Правило удалено")
 

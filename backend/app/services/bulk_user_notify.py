@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
+
+from fastapi import HTTPException, status
 
 from app.database import SessionLocal
 from app.models import User
@@ -25,8 +28,15 @@ BULK_NOTIFY_SUBJECT = "bulk_notify"
 ProgressUpdater = Callable[[int, str], None]
 
 
+@dataclass(frozen=True)
+class _BulkNotifyRecipient:
+    id: int
+    username: str
+    telegram_id: str | None
+
+
 def _run_bulk_notify(
-    users: list[User],
+    users: list[User | _BulkNotifyRecipient],
     text: str,
     bot_token: str,
     updater: ProgressUpdater,
@@ -86,6 +96,18 @@ def start_bulk_user_notify(
     add_signature: bool = True,
 ) -> str:
     """Поставить фоновую задачу и вернуть её id."""
+    active = background_task_service.find_active_task(
+        BULK_NOTIFY_TASK_TYPE, subject_key=BULK_NOTIFY_SUBJECT
+    )
+    if active is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "bulk_notify_running",
+                "task_id": active.id,
+                "message": "Уже выполняется массовая рассылка уведомлений",
+            },
+        )
     task_id = background_task_service.create_queued_task(
         BULK_NOTIFY_TASK_TYPE,
         f"Уведомление: {len(user_ids)} абонентов",
@@ -95,23 +117,28 @@ def start_bulk_user_notify(
     )
 
     def worker(progress_updater: Callable[[int, str, str | None], None]) -> dict[str, Any]:
-        db = SessionLocal()
-        try:
-            users = (
+        with SessionLocal() as db:
+            rows = (
                 db.query(User)
                 .filter(User.id.in_(user_ids))
                 .order_by(User.id)
                 .all()
             )
-            return _run_bulk_notify(
-                users,
-                text,
-                bot_token,
-                lambda percent, stage: progress_updater(percent, stage, None),
-                add_signature=add_signature,
-            )
-        finally:
-            db.close()
+            recipients = [
+                _BulkNotifyRecipient(
+                    id=row.id,
+                    username=row.username,
+                    telegram_id=row.telegram_id,
+                )
+                for row in rows
+            ]
+        return _run_bulk_notify(
+            recipients,
+            text,
+            bot_token,
+            lambda percent, stage: progress_updater(percent, stage, None),
+            add_signature=add_signature,
+        )
 
     _submit_in_current_context(background_task_service.run_background_task, task_id, worker)
     return task_id

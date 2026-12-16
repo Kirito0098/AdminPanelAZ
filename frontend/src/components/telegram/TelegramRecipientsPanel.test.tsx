@@ -13,17 +13,22 @@ function renderPanel(overrides: {
   chatIds?: string[]
   onChatIdsChange?: (ids: string[]) => void
   recipientsAll?: boolean
+  admins?: typeof admins
+  linkedUsersError?: string | null
+  onRetryLinkedUsers?: () => void
 }) {
   const onChatIdsChange = overrides.onChatIdsChange ?? vi.fn()
   render(
     <MemoryRouter>
       <TelegramRecipientsPanel
-        admins={admins}
+        admins={overrides.admins ?? admins}
         notifyRecipientIds={[]}
         onNotifyRecipientIdsChange={vi.fn()}
         recipientsAll={overrides.recipientsAll ?? false}
         chatIds={overrides.chatIds ?? []}
         onChatIdsChange={onChatIdsChange}
+        linkedUsersError={overrides.linkedUsersError}
+        onRetryLinkedUsers={overrides.onRetryLinkedUsers}
       />
     </MemoryRouter>,
   )
@@ -55,5 +60,21 @@ describe('TelegramRecipientsPanel: поле Chat ID через запятую', 
   it('пустой список при серверной семантике «все» объясняет, кто получит уведомления', () => {
     renderPanel({ recipientsAll: true })
     expect(screen.getByText(/уходят всем привязанным администраторам/i)).toBeTruthy()
+  })
+})
+
+describe('TelegramRecipientsPanel: ошибка загрузки администраторов', () => {
+  it('без админов при ошибке показывает ошибку и повтор, а не «нет администраторов»', () => {
+    const onRetry = vi.fn()
+    renderPanel({
+      admins: [],
+      linkedUsersError: 'Ошибка списка',
+      onRetryLinkedUsers: onRetry,
+    })
+
+    expect(screen.getByText('Не удалось загрузить администраторов')).toBeTruthy()
+    expect(screen.queryByText('Нет администраторов с Telegram ID')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 })

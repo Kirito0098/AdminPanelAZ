@@ -33,6 +33,7 @@ from app.schemas import (
     NotificationStateUpdate,
     NotificationsListResponse,
 )
+from app.services.action_log import log_action
 from app.services.admin_panel_notifications import (
     _UNSET,
     clear_stream_update,
@@ -40,9 +41,10 @@ from app.services.admin_panel_notifications import (
     mark_notifications_read,
     notifications_stream_snapshot,
     set_notification_state,
-    wait_for_stream_update,
+    stream_update_pending,
 )
 from app.services.feature_guards import get_feature_service
+from app.services.ip_restriction import ip_restriction_service
 from app.services.stream_ticket import (
     admin_from_stream_ticket,
     stream_access_allowed,
@@ -60,6 +62,7 @@ _STREAM_NAME = "notifications"
 # прогресс user_provision) лента обновляется не реже этого интервала.
 _POLL_INTERVAL_SECONDS = 15.0
 _HEARTBEAT_INTERVAL_SECONDS = 15
+_STREAM_SIGNAL_POLL_SECONDS = 0.25
 
 # Фабрика сессий для тиков SSE-потока. В проде — SessionLocal (живая БД),
 # в тестах подменяется на тестовую sqlite-сессию через monkeypatch.
@@ -118,30 +121,45 @@ def get_notification_preferences(admin: User = Depends(require_admin)):
     return {"categories": admin.bell_categories()}
 
 
+def _merged_bell_categories(existing: dict[str, bool], patch: dict[str, bool]) -> dict[str, bool]:
+    unknown = set(patch) - set(BELL_NOTIFY_CATEGORIES)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
+        )
+    merged = {key: bool(existing.get(key, True)) for key in BELL_NOTIFY_CATEGORIES}
+    for key, value in patch.items():
+        merged[key] = bool(value)
+    return merged
+
+
 @router.put(
     "/preferences",
     response_model=NotificationPreferences,
     summary="Сохранить подписку на категории уведомлений",
 )
 def put_notification_preferences(
+    request: Request,
     body: NotificationPreferencesUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    unknown = set(body.categories) - set(BELL_NOTIFY_CATEGORIES)
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
-        )
-    admin.bell_notify_categories = json.dumps(
-        {key: bool(body.categories.get(key, True)) for key in BELL_NOTIFY_CATEGORIES},
-        ensure_ascii=False,
-    )
+    merged = _merged_bell_categories(admin.bell_categories(), body.categories)
+    admin.bell_notify_categories = json.dumps(merged, ensure_ascii=False)
     db.add(admin)
     db.commit()
     db.refresh(admin)
-    return {"categories": admin.bell_categories()}
+    result = {"categories": admin.bell_categories()}
+    log_action(
+        db,
+        action="bell_prefs_update",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=f"target={admin.username} categories={json.dumps(merged, sort_keys=True)}",
+    )
+    return result
 
 
 @router.get(
@@ -178,6 +196,7 @@ def get_bell_notify_admins(
 )
 def put_bell_notify_admin(
     user_id: int,
+    request: Request,
     body: NotificationPreferencesUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -185,24 +204,25 @@ def put_bell_notify_admin(
     target = db.get(User, user_id)
     if target is None or target.role != UserRole.admin:
         raise HTTPException(status_code=404, detail="Админ не найден")
-    unknown = set(body.categories) - set(BELL_NOTIFY_CATEGORIES)
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
-        )
-    target.bell_notify_categories = json.dumps(
-        {key: bool(body.categories.get(key, True)) for key in BELL_NOTIFY_CATEGORIES},
-        ensure_ascii=False,
-    )
+    merged = _merged_bell_categories(target.bell_categories(), body.categories)
+    target.bell_notify_categories = json.dumps(merged, ensure_ascii=False)
     db.add(target)
     db.commit()
     db.refresh(target)
-    return {
+    result = {
         "user_id": target.id,
         "username": target.username,
         "categories": target.bell_categories(),
     }
+    log_action(
+        db,
+        action="bell_prefs_update",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=f"target={target.username} categories={json.dumps(merged, sort_keys=True)}",
+    )
+    return result
 
 
 @router.post(
@@ -277,6 +297,23 @@ async def notifications_stream(
         finally:
             check_db.close()
 
+    stream_user_id: int | None = None
+    if isinstance(stream_ctx, dict):
+        try:
+            stream_user_id = int(stream_ctx.get("user_id"))
+        except (TypeError, ValueError):
+            stream_user_id = None
+
+    async def _wait_for_stream_signal() -> bool:
+        deadline = monotonic() + _POLL_INTERVAL_SECONDS
+        while True:
+            if stream_update_pending():
+                return True
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(_STREAM_SIGNAL_POLL_SECONDS, remaining))
+
     async def event_generator() -> str:
         previous: str | None = None
         last_heartbeat = monotonic()
@@ -300,7 +337,9 @@ async def notifications_stream(
             clear_stream_update()
             db = _db_session_factory()
             try:
-                snap = await asyncio.to_thread(notifications_stream_snapshot, db)
+                snap = await asyncio.to_thread(
+                    notifications_stream_snapshot, db, stream_user_id
+                )
             except Exception as exc:  # тик потока не должен рвать соединение
                 logger.warning("notifications stream tick failed: %s", exc)
                 yield f"event: error\ndata: {json.dumps({'detail': str(exc)}, default=str)}\n\n"
@@ -311,7 +350,7 @@ async def notifications_stream(
                     yield f"event: update\ndata: {payload}\n\n"
             finally:
                 db.close()
-            await asyncio.to_thread(wait_for_stream_update, _POLL_INTERVAL_SECONDS)
+            await _wait_for_stream_signal()
 
     return StreamingResponse(
         event_generator(),

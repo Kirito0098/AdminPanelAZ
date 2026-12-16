@@ -249,6 +249,7 @@ def reconcile_sync_groups_once() -> dict:
     db = SessionLocal()
     checked = 0
     drift_groups: list[dict] = []
+    healthy_groups: list[dict] = []
     try:
         recover_stuck_pending_groups(db)
         groups = db.query(NodeSyncGroup).order_by(NodeSyncGroup.id).all()
@@ -268,10 +269,23 @@ def reconcile_sync_groups_once() -> dict:
                 continue
             if drift_item is not None:
                 drift_groups.append(drift_item)
+            elif not stop_tick and not group_is_pending(db, group):
+                healthy_groups.append(
+                    {
+                        "group_id": group_id,
+                        "name": group.name,
+                        "shared_domain": group.shared_domain,
+                    }
+                )
             if stop_tick:
                 logger.info("Node sync reconcile stopped: backup restore in progress")
                 break
-        return {"node_sync_reconcile": "ok", "checked": checked, "drift": drift_groups}
+        return {
+            "node_sync_reconcile": "ok",
+            "checked": checked,
+            "drift": drift_groups,
+            "healthy": healthy_groups,
+        }
     except Exception as exc:
         logger.warning("Node sync reconcile failed: %s", exc)
         return {"node_sync_reconcile": "error", "error": str(exc)}
@@ -284,6 +298,7 @@ def reconcile_sync_groups_safe() -> dict:
     result = reconcile_sync_groups_once()
     if result.get("node_sync_reconcile") == "ok":
         drift = result.get("drift") or []
+        healthy = result.pop("healthy", [])
         logger.info(
             "Node sync reconcile: checked=%d drift=%d duration_ms=%d",
             result.get("checked", 0),
@@ -291,23 +306,22 @@ def reconcile_sync_groups_safe() -> dict:
             int((time.perf_counter() - started) * 1000),
         )
         to_notify = [item for item in drift if item.get("notify", True)]
-        if to_notify:
-            _notify_drift(to_notify)
+        if to_notify or healthy:
+            _notify_drift(to_notify, healthy)
     return result
 
 
-def _notify_drift(drift_groups: list[dict]) -> None:
+def _notify_drift(drift_groups: list[dict], healthy_groups: list[dict] | None = None) -> None:
     try:
-        from app.services.admin_notify import admin_notify_service
+        from app.services.node_sync.drift_notify import notify_reconcile_outcome
 
         db = SessionLocal()
         try:
-            for item in drift_groups:
-                admin_notify_service.send(
-                    db,
-                    "node_sync_drift",
-                    details=json.dumps(item, ensure_ascii=False),
-                )
+            notify_reconcile_outcome(
+                db,
+                drift_items=drift_groups,
+                healthy_groups=healthy_groups or [],
+            )
         finally:
             db.close()
     except Exception as exc:

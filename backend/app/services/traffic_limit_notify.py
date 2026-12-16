@@ -28,6 +28,11 @@ _POLICY_MODELS = (
     ("wg", WgAccessPolicy),
     ("awg2", AmneziaWg2AccessPolicy),
 )
+_PROTOCOL_STATE_KEYS = {
+    "openvpn": "openvpn",
+    "wg": "wireguard",
+    "awg2": "amneziawg2",
+}
 
 
 def _state_client_name(protocol_scope: str, client_name: str | None) -> str:
@@ -47,37 +52,69 @@ class TrafficLimitNotifyService:
         node: Node,
         access_svc: AccessPolicyService,
     ) -> None:
+        """Failures stay per-node; per-node alerts are intentional for HA replicas."""
         node_id = node.id
         limited: set[tuple[str, str]] = set()
+        ordered_entries: list[tuple[str, object, str]] = []
+        client_names: list[str] = []
+        seen_names: set[str] = set()
         for protocol_scope, model in _POLICY_MODELS:
-            client_names = [
-                row.client_name
-                for row in db.query(model)
+            rows = (
+                db.query(model)
                 .filter_by(node_id=node_id)
                 .filter(model.traffic_limit_bytes.isnot(None))
                 .all()
-                if not is_node_default_policy_client(row.client_name)
-            ]
-            for client_name in client_names:
-                limited.add((protocol_scope, _state_client_name(protocol_scope, client_name)))
-                try:
-                    self.process_client(
-                        db,
-                        node=node,
-                        protocol_scope=protocol_scope,
-                        client_name=client_name,
-                        access_svc=access_svc,
-                    )
-                except Exception as exc:
-                    db.rollback()
-                    self.logger.warning(
-                        "Traffic limit notify error for node=%s %s/%s: %s",
-                        node_id,
-                        protocol_scope,
-                        client_name,
-                        exc,
-                    )
-        self._drop_stale_states(db, node_id, limited)
+            )
+            for row in rows:
+                if is_node_default_policy_client(row.client_name):
+                    continue
+                name = _state_client_name(protocol_scope, row.client_name)
+                if not name:
+                    continue
+                limited.add((protocol_scope, name))
+                ordered_entries.append((protocol_scope, row, name))
+                if row.client_name not in seen_names:
+                    seen_names.add(row.client_name)
+                    client_names.append(row.client_name)
+
+        states_by_key = {
+            (row.protocol, row.client_name): row
+            for row in db.query(TrafficLimitNotifyState).filter_by(node_id=node_id).all()
+        }
+        policies = access_svc.get_all_policies(client_names) if client_names else {}
+        notifications: list[tuple[str, Node, str, str, dict]] = []
+        stale: list[TrafficLimitNotifyState] = []
+        for protocol_scope, policy_row, name in ordered_entries:
+            state = policies.get(policy_row.client_name, {}).get(
+                _PROTOCOL_STATE_KEYS[protocol_scope], {}
+            )
+            row = states_by_key.get((protocol_scope, name))
+            if not state.get("traffic_limit_bytes"):
+                if row is not None:
+                    db.delete(row)
+                continue
+            if row is None:
+                row = TrafficLimitNotifyState(
+                    node_id=node_id, protocol=protocol_scope, client_name=name
+                )
+                db.add(row)
+                states_by_key[(protocol_scope, name)] = row
+            self._apply_transition(
+                node=node,
+                protocol_scope=protocol_scope,
+                client_name=name,
+                row=row,
+                state=state,
+                notifications=notifications,
+            )
+        for key, row in states_by_key.items():
+            if key not in limited:
+                stale.append(row)
+        for row in stale:
+            db.delete(row)
+        if db.new or db.dirty or db.deleted:
+            db.commit()
+        self._dispatch_notifications(db, notifications)
 
     def process_client(
         self,
@@ -111,48 +148,71 @@ class TrafficLimitNotifyService:
                 db.delete(row)
                 db.commit()
             return
-
-        period_days = state.get("traffic_limit_period_days")
-        period_start = self._period_start_key(period_days)
-        traffic_blocked = bool(
-            state.get("traffic_limit_exceeded")
-            and state.get("block_mode") == "traffic_limit"
-        )
-        target_type = normalize_protocol(protocol_scope)
-        prev_blocked = bool(row is not None and row.traffic_blocked)
         if row is None:
             row = TrafficLimitNotifyState(node_id=node.id, protocol=protocol_scope, client_name=name)
             db.add(row)
+        notifications: list[tuple[str, Node, str, str, dict]] = []
+        self._apply_transition(
+            node=node,
+            protocol_scope=protocol_scope,
+            client_name=name,
+            row=row,
+            state=state,
+            notifications=notifications,
+        )
+        db.commit()
+        self._dispatch_notifications(db, notifications)
 
+    def _apply_transition(
+        self,
+        *,
+        node: Node,
+        protocol_scope: str,
+        client_name: str,
+        row: TrafficLimitNotifyState,
+        state: dict,
+        notifications: list[tuple[str, Node, str, str, dict]],
+    ) -> None:
+        period_days = state.get("traffic_limit_period_days")
+        period_start = self._period_start_key(period_days)
+        traffic_blocked = bool(
+            state.get("traffic_limit_exceeded") and state.get("block_mode") == "traffic_limit"
+        )
+        prev_blocked = bool(row.traffic_blocked)
+        target_type = normalize_protocol(protocol_scope)
         if not prev_blocked and traffic_blocked:
-            if row.notified_block_period != period_start:
-                self._send_block_notification(
-                    db,
-                    node=node,
-                    target_type=target_type,
-                    client_name=name,
-                    state=state,
-                )
-                row.notified_block_period = period_start
+            notifications.append(("block", node, target_type, client_name, state))
+            row.notified_block_period = period_start
         elif prev_blocked and not traffic_blocked:
-            if (
-                period_days in TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED
-                and row.last_period_start
-                and period_start != row.last_period_start
-                and row.notified_unblock_period != period_start
-            ):
-                self._send_unblock_notification(
-                    db,
-                    node=node,
-                    target_type=target_type,
-                    client_name=name,
-                    state=state,
-                )
-                row.notified_unblock_period = period_start
-
+            notifications.append(("unblock", node, target_type, client_name, state))
+            row.notified_unblock_period = period_start
+            row.notified_block_period = None
         row.traffic_blocked = traffic_blocked
         row.last_period_start = period_start
-        db.commit()
+
+    def _dispatch_notifications(
+        self,
+        db: Session,
+        notifications: list[tuple[str, Node, str, str, dict]],
+    ) -> None:
+        for kind, node, target_type, client_name, state in notifications:
+            try:
+                if kind == "block":
+                    self._send_block_notification(
+                        db, node=node, target_type=target_type, client_name=client_name, state=state
+                    )
+                else:
+                    self._send_unblock_notification(
+                        db, node=node, target_type=target_type, client_name=client_name, state=state
+                    )
+            except Exception as exc:  # noqa: BLE001 - one alert failure must not stop other clients
+                self.logger.warning(
+                    "Traffic limit notify error for node=%s %s/%s: %s",
+                    node.id,
+                    target_type,
+                    client_name,
+                    exc,
+                )
 
     def _drop_stale_states(self, db: Session, node_id: int, limited: set[tuple[str, str]]) -> None:
         stale = [

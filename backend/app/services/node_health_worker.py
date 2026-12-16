@@ -40,7 +40,9 @@ def _poll_all_nodes():
 
     db = SessionLocal()
     try:
+        db.expire_on_commit = False
         nodes = db.query(Node).all()
+        db.commit()
         for node in nodes:
             try:
                 with node_http_gate_nonblocking():

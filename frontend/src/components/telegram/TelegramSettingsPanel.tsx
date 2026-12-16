@@ -22,7 +22,7 @@ import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
-import { applyGroupToggle, enabledCount, isIndeterminate } from './notifyGroups'
+import { applyGroupToggle, enabledCount, isIndeterminate, notifyGroupTitle } from './notifyGroups'
 import type { AdminNotifyEventItem } from '@/types'
 import type { TelegramAuthMethod, TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
 
@@ -177,8 +177,8 @@ function NodeOfflineGraceBlock({ tg }: { tg: TelegramSettingsHook }) {
     <div className="flex flex-col gap-2 border-t border-dashed pt-3">
       <Label htmlFor="nodeOfflineGraceMinutes">Не уведомлять, пока узел offline меньше (мин)</Label>
       <p className="text-xs text-muted-foreground">
-        Алерт уйдёт только после непрерывного offline дольше порога. То же значение настраивается на
-        странице Узлы.
+        Алерт уйдёт только после непрерывного offline дольше порога. Значение также показывается в
+        карточке на странице Узлы.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Input
@@ -229,13 +229,14 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
         const indeterminate = isIndeterminate(visibleKeys, tg.eventToggles)
         const isCollapsed = collapsed[group.group] === true
         const GroupIcon = GROUP_ICONS[group.group] ?? null
+        const title = notifyGroupTitle(group.group, group.title)
         return (
           <div key={group.group} className="py-1">
             <div className="flex items-center gap-2 py-1.5">
               <button
                 type="button"
                 aria-expanded={!isCollapsed}
-                aria-label={`${group.title}: включено ${on} из ${total}`}
+                aria-label={`${title}: включено ${on} из ${total}`}
                 onClick={() =>
                   setCollapsed((prev) => ({ ...prev, [group.group]: !isCollapsed }))
                 }
@@ -248,7 +249,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
                     group.icon
                   )}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{group.title}</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {on}/{total}
                 </Badge>
@@ -264,7 +265,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
               <Switch
                 checked={allOn}
                 aria-checked={indeterminate ? 'mixed' : allOn}
-                aria-label={`${group.title}: все события группы`}
+                aria-label={`${title}: все события группы`}
                 data-indeterminate={indeterminate || undefined}
                 onCheckedChange={(next) =>
                   tg.setEventToggles((prev) => applyGroupToggle(prev, group.keys, next))
@@ -879,6 +880,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 recipientsAll={tg.recipientsAll}
                 chatIds={tg.chatIds}
                 onChatIdsChange={tg.setChatIds}
+                linkedUsersError={tg.linkedUsersError}
+                onRetryLinkedUsers={() => void tg.load()}
               />
 
               <div className="space-y-3 border-t pt-4">
@@ -927,8 +930,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   <div className="space-y-1">
                     <p className="text-sm font-medium">NOC сводка — предпросмотр</p>
                     <p className="text-xs text-muted-foreground">
-                      Текстовая сводка — ежедневно или еженедельно. Еженедельный отчёт также
-                      приходит одной картинкой-дашбордом (понедельник 09:00 UTC). Предпросмотр
+                      Текстовая сводка — ежедневно или еженедельно по расписанию из профиля.
+                      Еженедельный отчёт также приходит одной картинкой-дашбордом. Предпросмотр
                       отправляется выбранным получателям.
                     </p>
                   </div>

@@ -9,10 +9,9 @@ export interface NotifyRecipientSummary {
  */
 export function notifyRecipientsSummary(
   recipientIds: number[],
-  allAdmins: boolean,
   linkedAdminCount: number,
 ): NotifyRecipientSummary {
   if (recipientIds.length > 0) return { hasRecipients: true, usesAllAdmins: false }
-  if (allAdmins && linkedAdminCount > 0) return { hasRecipients: true, usesAllAdmins: true }
+  if (linkedAdminCount > 0) return { hasRecipients: true, usesAllAdmins: true }
   return { hasRecipients: false, usesAllAdmins: false }
 }

@@ -25,9 +25,21 @@ async def run_panel_resource_metrics_loop():
                 logger.debug("panel_resource_metrics skipped — resource_monitor disabled")
             else:
                 await run_background_step(_collect_sample)
+            # Host snapshots may be written even when the panel worker is off, and
+            # retention.py only runs when retention is enabled.
+            if not settings.retention_enabled:
+                await run_background_step(_purge_samples)
         except Exception as exc:
             logger.warning("Panel resource metrics collector error: %s", exc)
         await asyncio.sleep(interval)
+
+
+def _purge_samples() -> None:
+    db = SessionLocal()
+    try:
+        purge_old_samples(db)
+    finally:
+        db.close()
 
 
 def _collect_sample():

@@ -40,7 +40,7 @@
 | Сервер | **Адрес сайта и HTTPS** | HTTPS, домен, Cloudflare, StatusOpenVPN | [set-i-publikaciya.md](set-i-publikaciya.md) |
 | Сервер | **Резервные копии** | Бэкапы, расписание, копии перед восстановлением | [rezervnye-kopii.md](rezervnye-kopii.md) |
 | Сервер | **Нагрузка и уведомления** | Пороги CPU/RAM, уведомления | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
-| Панель | **Уведомления в панели** | Матрица колокольчика: события для каждого админа | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
+| Панель | **Уведомления в панели** | Матрица колокольчика: категории уведомлений для каждого админа | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
 | Панель | **Разделы панели** | Модули, профили ресурсов | [moduli.md](moduli.md) |
 | Панель | **Обновление панели** | Проверка и установка версий | [obnovleniya.md](obnovleniya.md) |
 | Панель | **Перезапуск и пересборка** | Restart / rebuild UI | [perezapusk-i-peresborka.md](perezapusk-i-peresborka.md) |

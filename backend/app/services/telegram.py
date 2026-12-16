@@ -1,8 +1,13 @@
+import atexit
 import logging
 import os
 import queue
+import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any, Callable
 
 import httpx
 
@@ -12,12 +17,18 @@ logger = logging.getLogger(__name__)
 
 OUTBOUND_WORKER_NAME = "telegram-outbound"
 _OUTBOUND_WORKERS = 2
+_OUTBOUND_CONCURRENCY = 4
 _OUTBOUND_QUEUE_MAX = 500
 _BATCH_SETTLE_SECONDS = 0.05
-_BATCH_MAX = 100
+_BATCH_MAX = 20
 _RELAY_SAMPLE_TTL_SECONDS = 1.0
 _BACKOFF_MIN_FAILURES = 3
 _BACKOFF_MAX_SECONDS = 30.0
+_MAX_DELIVERY_ATTEMPTS = 4
+_RETRY_NETWORK_BASE_SECONDS = 0.5
+_RETRY_MAX_SECONDS = 30.0
+_TELEGRAM_MESSAGE_MAX = 4096
+_SHUTDOWN_DRAIN_SECONDS = 5.0
 
 _outbound_queue: queue.Queue = queue.Queue(maxsize=_OUTBOUND_QUEUE_MAX)
 _workers_lock = threading.Lock()
@@ -28,6 +39,75 @@ _failures_lock = threading.Lock()
 _failed_batches = 0
 _toggle_error_lock = threading.Lock()
 _toggle_error_logged = False
+_stats_lock = threading.Lock()
+_overflow_drops = 0
+_in_flight_jobs = 0
+_send_meta = threading.local()
+_sleep = time.sleep
+_send_pool = ThreadPoolExecutor(max_workers=_OUTBOUND_CONCURRENCY, thread_name_prefix="telegram-sender")
+
+
+@dataclass(frozen=True)
+class _DeliveryOutcome:
+    ok: bool
+    error_code: int | None = None
+    retry_after: float | None = None
+    retriable: bool = False
+    message_id: int | None = None
+
+
+def _reset_send_meta() -> None:
+    _send_meta.retry_after = None
+    _send_meta.message_id = None
+
+
+def _take_send_meta() -> tuple[float | None, int | None]:
+    retry_after = getattr(_send_meta, "retry_after", None)
+    message_id = getattr(_send_meta, "message_id", None)
+    _reset_send_meta()
+    return retry_after, message_id
+
+
+def _truncate_html_message(text: str, limit: int = _TELEGRAM_MESSAGE_MAX) -> str:
+    """Keep Telegram sendMessage under the 4096-char limit without breaking HTML tags."""
+    if len(text) <= limit:
+        return text
+    reserved = 32
+    truncated = text[: max(0, limit - reserved)]
+    amp = truncated.rfind("&")
+    if amp != -1 and ";" not in truncated[amp:]:
+        truncated = truncated[:amp]
+    last_lt = truncated.rfind("<")
+    last_gt = truncated.rfind(">")
+    if last_lt > last_gt:
+        truncated = truncated[:last_lt]
+    stack: list[str] = []
+    for match in re.finditer(r"<(/?)([a-zA-Z0-9]+)[^>]*>", truncated):
+        tag = match.group(2)
+        if match.group(1):
+            if tag in stack:
+                while stack and stack[-1] != tag:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+        else:
+            stack.append(tag)
+    suffix = "…" + "".join(f"</{tag}>" for tag in reversed(stack))
+    return truncated + suffix
+
+
+def _extract_retry_after(body: dict[str, Any]) -> float | None:
+    params = body.get("parameters")
+    raw = params.get("retry_after") if isinstance(params, dict) else None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _is_retriable_message_code(code: int | None) -> bool:
+    return code is None or code == 429 or 500 <= int(code) < 600
 
 
 def _outbound_enabled() -> bool:
@@ -45,21 +125,21 @@ def _outbound_enabled() -> bool:
         return False
 
 
-def _send_message_sync(
+def _send_message_outcome(
     bot_token: str,
     chat_id: str,
     text: str,
     *,
     node_ids: list[int] | None = None,
-) -> tuple[bool, int | None]:
-    """Отправить сообщение: (доставлено, код ошибки Telegram)."""
+) -> _DeliveryOutcome:
+    safe_text = _truncate_html_message(text)
     try:
         body = telegram_transport.bot_api_post_sync(
             bot_token,
             "sendMessage",
             json={
                 "chat_id": chat_id,
-                "text": text,
+                "text": safe_text,
                 "parse_mode": "HTML",
                 "link_preview_options": {"is_disabled": True},
             },
@@ -70,15 +150,39 @@ def _send_message_sync(
         from app.services.telegram_api import redact_bot_token
 
         logger.warning("TG notify failed chat_id=%s: %s", chat_id, redact_bot_token(str(exc)))
-        return False, None
+        return _DeliveryOutcome(False, None, None, retriable=True)
     if not body.get("ok"):
         logger.warning("TG notify failed chat_id=%s: %s", chat_id, body.get("description"))
         try:
             code = int(body.get("error_code") or 0)
         except (TypeError, ValueError):
             code = 0
-        return False, code or None
-    return True, None
+        error_code = code or None
+        return _DeliveryOutcome(
+            False,
+            error_code,
+            _extract_retry_after(body),
+            retriable=_is_retriable_message_code(error_code),
+        )
+    result = body.get("result")
+    raw_message_id = result.get("message_id") if isinstance(result, dict) else None
+    message_id = int(raw_message_id) if isinstance(raw_message_id, int) else None
+    return _DeliveryOutcome(True, None, None, False, message_id)
+
+
+def _send_message_sync(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    *,
+    node_ids: list[int] | None = None,
+) -> tuple[bool, int | None]:
+    """Отправить сообщение: (доставлено, код ошибки Telegram)."""
+    _reset_send_meta()
+    outcome = _send_message_outcome(bot_token, chat_id, text, node_ids=node_ids)
+    _send_meta.retry_after = outcome.retry_after
+    _send_meta.message_id = outcome.message_id
+    return outcome.ok, outcome.error_code
 
 
 def _send_document_sync(
@@ -192,11 +296,20 @@ def reset_relay_sample_cache_for_tests() -> None:
         _relay_sample = None
 
 
-def _deliver(job: tuple, node_ids: list[int] | None) -> bool:
+def _deliver(job: tuple, node_ids: list[int] | None) -> _DeliveryOutcome:
     kind = job[0]
-    if kind == "message":
-        _, bot_token, chat_id, text = job
-        return _send_message_sync(bot_token, chat_id, text, node_ids=node_ids)[0]
+    if kind in ("message", "message_cb"):
+        _, bot_token, chat_id, text = job[:4]
+        _reset_send_meta()
+        ok, code = _send_message_sync(bot_token, chat_id, text, node_ids=node_ids)
+        retry_after, message_id = _take_send_meta()
+        return _DeliveryOutcome(
+            ok,
+            code,
+            retry_after,
+            retriable=(not ok and _is_retriable_message_code(code)),
+            message_id=message_id,
+        )
     if kind == "document":
         (
             _,
@@ -210,7 +323,7 @@ def _deliver(job: tuple, node_ids: list[int] | None) -> bool:
             delete_after,
         ) = job
         try:
-            return _send_document_sync(
+            ok = _send_document_sync(
                 bot_token,
                 chat_id,
                 file_path,
@@ -220,6 +333,7 @@ def _deliver(job: tuple, node_ids: list[int] | None) -> bool:
                 timeout_seconds=timeout_seconds,
                 node_ids=node_ids,
             )[0]
+            return _DeliveryOutcome(ok)
         finally:
             if delete_after:
                 try:
@@ -227,7 +341,7 @@ def _deliver(job: tuple, node_ids: list[int] | None) -> bool:
                 except OSError:
                     pass
     _, bot_token, chat_id, file_path, caption, filename, timeout_seconds = job
-    return _send_photo_sync(
+    ok = _send_photo_sync(
         bot_token,
         chat_id,
         file_path,
@@ -236,6 +350,43 @@ def _deliver(job: tuple, node_ids: list[int] | None) -> bool:
         timeout_seconds=timeout_seconds,
         node_ids=node_ids,
     )
+    return _DeliveryOutcome(ok)
+
+
+def _deliver_with_retries(job: tuple, node_ids: list[int] | None) -> bool:
+    attempt = 0
+    outcome = _DeliveryOutcome(False)
+    while attempt < _MAX_DELIVERY_ATTEMPTS:
+        attempt += 1
+        try:
+            outcome = _deliver(job, node_ids)
+        except Exception:  # noqa: BLE001 - один сбойный job не должен убивать воркер
+            logger.warning("Telegram outbound job failed: %s", job[0], exc_info=True)
+            outcome = _DeliveryOutcome(False, None, None, retriable=True)
+        if outcome.ok or not outcome.retriable or attempt >= _MAX_DELIVERY_ATTEMPTS:
+            break
+        delay = (
+            outcome.retry_after
+            if outcome.retry_after is not None
+            else _RETRY_NETWORK_BASE_SECONDS * (2 ** (attempt - 1))
+        )
+        delay = max(0.0, min(float(delay), _RETRY_MAX_SECONDS))
+        logger.warning(
+            "Telegram outbound retry job=%s attempt=%s/%s delay=%.2fs code=%s",
+            job[0],
+            attempt,
+            _MAX_DELIVERY_ATTEMPTS,
+            delay,
+            outcome.error_code,
+        )
+        if delay:
+            _sleep(delay)
+    if job[0] == "message_cb" and callable(job[4]):
+        try:
+            job[4](outcome.ok, outcome.error_code, outcome.message_id)
+        except Exception:  # noqa: BLE001 - callback failure must not kill the worker
+            logger.warning("Telegram outbound callback failed", exc_info=True)
+    return outcome.ok
 
 
 def _ensure_workers() -> None:
@@ -255,13 +406,24 @@ def _ensure_workers() -> None:
 
 
 def _enqueue(job: tuple) -> bool:
+    global _overflow_drops
     _ensure_workers()
     try:
         _outbound_queue.put_nowait(job)
         return True
     except queue.Full:
         # Очередь ограничена: лучше потерять уведомление с записью в лог, чем копить память.
-        logger.warning("Telegram outbound queue is full, dropping %s", job[0])
+        with _stats_lock:
+            _overflow_drops += 1
+            drops = _overflow_drops
+        chat_id = job[2] if len(job) > 2 else ""
+        logger.warning(
+            "Telegram outbound queue is full (max=%s, drops=%s), dropping %s chat_id=%s",
+            _OUTBOUND_QUEUE_MAX,
+            drops,
+            job[0],
+            chat_id,
+        )
         return False
 
 
@@ -274,11 +436,11 @@ def _backoff_seconds() -> float:
 
 
 def _worker_loop() -> None:
-    global _failed_batches
+    global _failed_batches, _in_flight_jobs
     while True:
         pause = _backoff_seconds()
         if pause:
-            time.sleep(pause)
+            _sleep(pause)
         batch = [_outbound_queue.get()]
         deadline = time.monotonic() + _BATCH_SETTLE_SECONDS
         while len(batch) < _BATCH_MAX:
@@ -294,17 +456,57 @@ def _worker_loop() -> None:
         except Exception:  # noqa: BLE001 - настройка недоступна: отправим напрямую, без батчевого снимка
             logger.warning("Telegram relay settings read failed, sending per request", exc_info=True)
             node_ids = None
+        with _stats_lock:
+            _in_flight_jobs += len(batch)
+        futures = [_send_pool.submit(_deliver_with_retries, job, node_ids) for job in batch]
         batch_ok = False
-        for job in batch:
+        for job, future in zip(batch, futures):
             try:
-                ok = _deliver(job, node_ids)
+                ok = future.result()
             except Exception:  # noqa: BLE001 - один сбойный job не должен убивать воркер
                 logger.warning("Telegram outbound job failed: %s", job[0], exc_info=True)
                 ok = False
             batch_ok = batch_ok or ok
+            with _stats_lock:
+                _in_flight_jobs = max(0, _in_flight_jobs - 1)
             _outbound_queue.task_done()
         with _failures_lock:
             _failed_batches = 0 if batch_ok else _failed_batches + 1
+
+
+def outbound_queue_stats() -> dict[str, int]:
+    with _stats_lock:
+        drops = _overflow_drops
+    return {
+        "queued": _outbound_queue.qsize(),
+        "max": _OUTBOUND_QUEUE_MAX,
+        "overflow_drops": drops,
+    }
+
+
+def flush_outbound_queue(timeout: float = _SHUTDOWN_DRAIN_SECONDS) -> bool:
+    """Wait for queued outbound jobs to finish (best effort, bounded)."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        if _outbound_queue.unfinished_tasks == 0:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
+def _drain_on_exit() -> None:
+    if not _workers_started:
+        return
+    if not flush_outbound_queue(_SHUTDOWN_DRAIN_SECONDS):
+        logger.warning(
+            "Telegram outbound queue not drained on shutdown: %s pending",
+            _outbound_queue.qsize(),
+        )
+
+
+atexit.register(_drain_on_exit)
 
 
 def send_tg_message_result(bot_token: str, chat_id: str, text: str) -> tuple[bool, int | None]:
@@ -318,17 +520,36 @@ def send_tg_message_result(bot_token: str, chat_id: str, text: str) -> tuple[boo
     return _send_message_sync(bot_token, chat_id, text)
 
 
-def send_tg_message(bot_token: str, chat_id: str, text: str, *, run_async: bool = True) -> bool | None:
+def send_tg_message(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    *,
+    run_async: bool = True,
+    on_result: Callable[[bool, int | None, int | None], None] | None = None,
+) -> bool | None:
     """Фоновая (run_async=True) отправка ставится в очередь и возвращает None.
 
     Результата доставки у фонового варианта нет по определению: «отправлено»
-    можно утверждать только при run_async=False.
+    можно утверждать только при run_async=False. ``on_result`` вызывается один раз
+    после финальной попытки (в воркере очереди) с (ok, error_code, message_id).
     """
     if not _outbound_enabled():
         return False
     if run_async:
-        return None if _enqueue(("message", bot_token, chat_id, text)) else False
-    ok, _ = _send_message_sync(bot_token, chat_id, text)
+        if on_result is not None:
+            job: tuple = ("message_cb", bot_token, chat_id, text, on_result)
+        else:
+            job = ("message", bot_token, chat_id, text)
+        return None if _enqueue(job) else False
+    _reset_send_meta()
+    ok, code = _send_message_sync(bot_token, chat_id, text)
+    _, message_id = _take_send_meta()
+    if on_result is not None:
+        try:
+            on_result(ok, code, message_id)
+        except Exception:  # noqa: BLE001 - callback failure must not change delivery result
+            logger.warning("Telegram send callback failed", exc_info=True)
     return ok
 
 

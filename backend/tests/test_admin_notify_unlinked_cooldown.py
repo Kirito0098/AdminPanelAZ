@@ -1,6 +1,8 @@
 """Unlinked Telegram login alerts must stay damped across panel restarts."""
 
 import json
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -16,7 +18,7 @@ from app.services.app_setting_store import _get_setting, _set_setting
 
 
 @pytest.fixture
-def session_factory(monkeypatch):
+def session_factory(monkeypatch, tmp_path):
     """Same on-disk DB for every state session, like the real SessionLocal."""
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -24,6 +26,7 @@ def session_factory(monkeypatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(admin_notify, "_open_notify_state_session", lambda: factory())
+    monkeypatch.setattr(admin_notify, "_state_lock_path", lambda _db: tmp_path / "notify-state.lock")
     return factory
 
 
@@ -189,3 +192,35 @@ def test_blank_telegram_id_is_ignored(session_factory, sent):
 
     assert calls == []
     assert _read_state(session_factory) == {}
+
+
+def test_concurrent_unlinked_reserve_allows_only_one(session_factory, sent):
+    service, calls = sent
+    original_load = admin_notify._load_unlinked_state
+
+    def slow_load(*args, **kwargs):
+        time.sleep(0.2)
+        return original_load(*args, **kwargs)
+
+    admin_notify._load_unlinked_state = slow_load
+    try:
+        start = threading.Barrier(2)
+        results: list[bool] = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            start.wait(timeout=5)
+            allowed = service._reserve_unlinked_notify("777", mini=True)
+            with lock:
+                results.append(allowed)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+    finally:
+        admin_notify._load_unlinked_state = original_load
+
+    assert sorted(results) == [False, True]
+    assert "777" in _read_state(session_factory)["cooldowns"]

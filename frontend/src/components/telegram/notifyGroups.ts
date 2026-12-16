@@ -26,3 +26,9 @@ export function applyGroupToggle(
 export function shouldShowGroupToggle(groupCount: number): boolean {
   return groupCount > 1
 }
+
+export function notifyGroupTitle(groupId: string, fallback: string): string {
+  if (groupId === 'reminders') return 'Личные напоминания владельцу'
+  if (groupId === 'owner_reminders') return 'Напоминания пользователей'
+  return fallback
+}

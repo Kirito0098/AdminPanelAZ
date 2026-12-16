@@ -37,7 +37,6 @@ export function useTelegramSettings() {
   const [chatIds, setChatIds] = useState<string[]>([])
   const [telegramId, setTelegramId] = useState('')
   const [notifyRecipientIds, setNotifyRecipientIds] = useState<number[]>([])
-  const [recipientsAll, setRecipientsAll] = useState(false)
   const [notifyEnabled, setNotifyEnabled] = useState(false)
   const [notifyOnBackup, setNotifyOnBackup] = useState(false)
   const [interactiveEnabled, setInteractiveEnabled] = useState(false)
@@ -59,6 +58,7 @@ export function useTelegramSettings() {
   const [deletingWebhook, setDeletingWebhook] = useState(false)
   const [linkedAdmins, setLinkedAdmins] = useState<TelegramLinkedUser[]>([])
   const [linkedAccounts, setLinkedAccounts] = useState<TelegramLinkedUser[]>([])
+  const [linkedUsersError, setLinkedUsersError] = useState<string | null>(null)
   const [unlinkingUserId, setUnlinkingUserId] = useState<number | null>(null)
 
   const applyUsers = useCallback((users: TelegramLinkedUser[]) => {
@@ -71,33 +71,56 @@ export function useTelegramSettings() {
     setLoading(true)
     setLoadError(null)
     try {
-      const [tg, notify, users] = await Promise.all([
+      const [tgResult, notifyResult, usersResult] = await Promise.allSettled([
         getTelegramSettings(),
         getAdminNotifySettings(),
-        getTelegramLinkedUsers().catch(() => [] as TelegramLinkedUser[]),
+        getTelegramLinkedUsers(),
       ])
-      applyUsers(users)
-      setSettings(tg)
-      setBotUsername(tg.bot_username)
-      setAuthMaxAge(String(tg.auth_max_age_seconds || 300))
-      setAuthMethod(tg.auth_method === 'oidc' ? 'oidc' : 'legacy')
-      setOidcClientId(tg.oidc_client_id || '')
-      setChatIds(tg.chat_ids?.length ? tg.chat_ids : tg.chat_id ? [tg.chat_id] : [])
-      setNotifyEnabled(tg.notify_enabled)
-      setNotifyOnBackup(tg.notify_on_backup)
-      setInteractiveEnabled(tg.interactive_enabled)
-      setAcceptAccessRequests(Boolean(tg.accept_access_requests))
-      setPendingRequestCap(tg.pending_request_cap ?? 50)
-      setAdminNotify(notify)
-      setTelegramId(notify.telegram_id)
-      setNotifyRecipientIds(notify.recipient_user_ids ?? [])
-      setRecipientsAll(Boolean(notify.recipient_user_ids_all))
-      setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
-      setNodeOfflineGraceMinutes(String(Math.max(1, Math.round((notify.node_offline_grace_seconds ?? 180) / 60))))
-    } catch (err) {
-      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки'
-      setLoadError(message)
-      notifyError(message)
+      const errors: string[] = []
+      if (tgResult.status === 'fulfilled') {
+        const tg = tgResult.value
+        setSettings(tg)
+        setBotUsername(tg.bot_username)
+        setAuthMaxAge(String(tg.auth_max_age_seconds || 300))
+        setAuthMethod(tg.auth_method === 'oidc' ? 'oidc' : 'legacy')
+        setOidcClientId(tg.oidc_client_id || '')
+        setChatIds(tg.chat_ids?.length ? tg.chat_ids : tg.chat_id ? [tg.chat_id] : [])
+        setNotifyEnabled(tg.notify_enabled)
+        setNotifyOnBackup(tg.notify_on_backup)
+        setInteractiveEnabled(tg.interactive_enabled)
+        setAcceptAccessRequests(Boolean(tg.accept_access_requests))
+        setPendingRequestCap(tg.pending_request_cap ?? 50)
+      } else {
+        errors.push(tgResult.reason instanceof ApiError ? tgResult.reason.message : 'Ошибка загрузки')
+      }
+      if (notifyResult.status === 'fulfilled') {
+        const notify = notifyResult.value
+        setAdminNotify(notify)
+        setTelegramId(notify.telegram_id)
+        setNotifyRecipientIds(notify.recipient_user_ids ?? [])
+        setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
+        setNodeOfflineGraceMinutes(
+          String(Math.max(1, Math.round((notify.node_offline_grace_seconds ?? 180) / 60))),
+        )
+      } else {
+        errors.push(
+          notifyResult.reason instanceof ApiError ? notifyResult.reason.message : 'Ошибка загрузки',
+        )
+      }
+      if (usersResult.status === 'fulfilled') {
+        applyUsers(usersResult.value)
+        setLinkedUsersError(null)
+      } else {
+        setLinkedUsersError(
+          usersResult.reason instanceof ApiError
+            ? usersResult.reason.message
+            : 'Не удалось загрузить список администраторов',
+        )
+      }
+      if (errors.length > 0) {
+        setLoadError(errors[0])
+        notifyError(errors[0])
+      }
     } finally {
       setLoading(false)
     }
@@ -128,11 +151,8 @@ export function useTelegramSettings() {
     () => Object.values(eventToggles).filter(Boolean).length,
     [eventToggles],
   )
-  const notifyRecipients = notifyRecipientsSummary(
-    notifyRecipientIds,
-    recipientsAll,
-    linkedAdmins.length,
-  )
+  const recipientsAll = notifyRecipientIds.length === 0
+  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdmins.length)
   const hasNotifyRecipients = notifyRecipients.hasRecipients
   const notifyAllAdmins = notifyRecipients.usesAllAdmins
   const hasBackupRecipients = chatIds.length > 0
@@ -186,26 +206,49 @@ export function useTelegramSettings() {
     setSavingNotify(true)
     try {
       const graceMinutes = Math.max(1, Math.min(1440, Number.parseInt(nodeOfflineGraceMinutes, 10) || 3))
-      const [updated, updatedTg] = await Promise.all([
+      const serverChatIds = settings?.chat_ids?.length
+        ? settings.chat_ids
+        : settings?.chat_id
+          ? [settings.chat_id]
+          : []
+      const tgPatch: Parameters<typeof updateTelegramSettings>[0] = {}
+      if (!settings || notifyEnabled !== settings.notify_enabled) {
+        tgPatch.notify_enabled = notifyEnabled
+      }
+      if (!settings || notifyOnBackup !== settings.notify_on_backup) {
+        tgPatch.notify_on_backup = notifyOnBackup
+      }
+      if (
+        serverChatIds.length !== chatIds.length ||
+        serverChatIds.some((id, index) => id !== chatIds[index])
+      ) {
+        tgPatch.chat_ids = chatIds
+      }
+      const tgChanged = Object.keys(tgPatch).length > 0
+      const [updated, updatedTgResult] = await Promise.all([
         updateAdminNotifySettings({
           recipient_user_ids: notifyRecipientIds,
           events: eventToggles,
           node_offline_grace_seconds: graceMinutes * 60,
         }),
-        updateTelegramSettings({
-          chat_ids: chatIds,
-          notify_enabled: notifyEnabled,
-          notify_on_backup: notifyOnBackup,
-        }),
+        tgChanged ? updateTelegramSettings(tgPatch) : Promise.resolve(settings),
       ])
+      const updatedTg = updatedTgResult ?? settings
       setAdminNotify(updated)
-      setSettings(updatedTg)
+      if (updatedTg) {
+        setSettings(updatedTg)
+        setChatIds(
+          updatedTg.chat_ids?.length
+            ? updatedTg.chat_ids
+            : updatedTg.chat_id
+              ? [updatedTg.chat_id]
+              : [],
+        )
+        setNotifyEnabled(updatedTg.notify_enabled)
+        setNotifyOnBackup(updatedTg.notify_on_backup)
+      }
       setTelegramId(updated.telegram_id)
       setNotifyRecipientIds(updated.recipient_user_ids ?? [])
-      setRecipientsAll(Boolean(updated.recipient_user_ids_all))
-      setChatIds(updatedTg.chat_ids?.length ? updatedTg.chat_ids : updatedTg.chat_id ? [updatedTg.chat_id] : [])
-      setNotifyEnabled(updatedTg.notify_enabled)
-      setNotifyOnBackup(updatedTg.notify_on_backup)
       setEventToggles(Object.fromEntries(updated.events.map((item) => [item.key, item.enabled])))
       setNodeOfflineGraceMinutes(String(Math.max(1, Math.round((updated.node_offline_grace_seconds ?? 180) / 60))))
       success('Настройки уведомлений сохранены')
@@ -419,6 +462,7 @@ export function useTelegramSettings() {
     deletingWebhook,
     linkedAdmins,
     linkedAccounts,
+    linkedUsersError,
     unlinkingUserId,
     acceptAccessRequests,
     setAcceptAccessRequests,

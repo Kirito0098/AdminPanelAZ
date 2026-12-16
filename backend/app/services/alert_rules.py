@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.models import AlertRule, AlertRuleMetric, AlertRuleOperator, Node, NodeStatus, TrafficSessionState
 from app.services.admin_notify import admin_notify_service
 from app.services.noc_report import _wg_profile
+from app.services.shared_helpers import as_utc, utcnow_naive
 
 logger = logging.getLogger(__name__)
 
@@ -78,16 +79,24 @@ def _session_counts(db: Session) -> tuple[int, int]:
     return total_ovpn, total_wg
 
 
+def _naive_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return utcnow_naive()
+    if value.tzinfo is None:
+        return value
+    normalized = as_utc(value)
+    return normalized.replace(tzinfo=None) if normalized is not None else utcnow_naive()
+
+
 def _traffic_collector_lag_seconds(db: Session) -> float:
     from app.models import UserTrafficSample
 
     last_sample = db.query(func.max(UserTrafficSample.created_at)).scalar()
     if last_sample is None:
         return -1.0
-    if last_sample.tzinfo is None:
-        last_sample = last_sample.replace(tzinfo=timezone.utc)
-    now = datetime.now(timezone.utc)
-    return float(max(0, int((now - last_sample).total_seconds())))
+    last_naive = _naive_utc(last_sample)
+    now = utcnow_naive()
+    return float(max(0, int((now - last_naive).total_seconds())))
 
 
 def _node_offline_seconds(node: Node, now: datetime) -> float:
@@ -96,39 +105,73 @@ def _node_offline_seconds(node: Node, now: datetime) -> float:
     anchor = node.last_seen_at or node.updated_at
     if anchor is None:
         return 0.0
-    if anchor.tzinfo is None:
-        anchor = anchor.replace(tzinfo=timezone.utc)
-    return float(max(0, int((now - anchor).total_seconds())))
+    return float(max(0, int((now - _naive_utc(anchor)).total_seconds())))
 
 
-def resolve_metric_value(db: Session, metric: AlertRuleMetric | str, node_id: int | None) -> float | None:
+def _cached_value(cache: dict | None, key, loader):
+    if cache is None:
+        return loader()
+    if key not in cache:
+        cache[key] = loader()
+    return cache[key]
+
+
+def resolve_metric_value(
+    db: Session,
+    metric: AlertRuleMetric | str,
+    node_id: int | None,
+    *,
+    now: datetime | None = None,
+    cache: dict | None = None,
+) -> float | None:
     metric_key = metric.value if isinstance(metric, AlertRuleMetric) else str(metric)
-    now = datetime.now(timezone.utc)
+    current = _naive_utc(now)
 
     if metric_key == AlertRuleMetric.ovpn_online_total.value:
-        ovpn, _ = _session_counts(db)
-        return float(ovpn)
+        counts = _cached_value(cache, "session_counts", lambda: _session_counts(db))
+        return float(counts[0])
     if metric_key == AlertRuleMetric.wg_online_total.value:
-        _, wg = _session_counts(db)
-        return float(wg)
+        counts = _cached_value(cache, "session_counts", lambda: _session_counts(db))
+        return float(counts[1])
     if metric_key == AlertRuleMetric.nodes_online.value:
-        count = db.query(func.count(Node.id)).filter(Node.status == NodeStatus.online).scalar() or 0
+        count = _cached_value(
+            cache,
+            metric_key,
+            lambda: db.query(func.count(Node.id)).filter(Node.status == NodeStatus.online).scalar() or 0,
+        )
         return float(count)
     if metric_key == AlertRuleMetric.nodes_offline.value:
-        count = db.query(func.count(Node.id)).filter(Node.status == NodeStatus.offline).scalar() or 0
+        count = _cached_value(
+            cache,
+            metric_key,
+            lambda: db.query(func.count(Node.id)).filter(Node.status == NodeStatus.offline).scalar() or 0,
+        )
         return float(count)
     if metric_key == AlertRuleMetric.traffic_collector_lag_seconds.value:
-        return _traffic_collector_lag_seconds(db)
+        lag = _cached_value(
+            cache,
+            metric_key,
+            lambda: _traffic_collector_lag_seconds(db),
+        )
+        return float(lag)
     if metric_key == AlertRuleMetric.node_offline_seconds.value:
         if node_id is not None:
-            node = db.query(Node).filter(Node.id == node_id).first()
+            node = _cached_value(
+                cache,
+                ("node", node_id),
+                lambda: db.query(Node).filter(Node.id == node_id).first(),
+            )
             if not node:
                 return None
-            return _node_offline_seconds(node, now)
-        offline_nodes = db.query(Node).filter(Node.status == NodeStatus.offline).all()
+            return _node_offline_seconds(node, current)
+        offline_nodes = _cached_value(
+            cache,
+            "offline_nodes",
+            lambda: db.query(Node).filter(Node.status == NodeStatus.offline).all(),
+        )
         if not offline_nodes:
             return 0.0
-        return max(_node_offline_seconds(node, now) for node in offline_nodes)
+        return max(_node_offline_seconds(node, current) for node in offline_nodes)
 
     return None
 
@@ -143,23 +186,25 @@ def format_rule_condition(rule: AlertRule, value: float | None = None) -> str:
 def _cooldown_active(rule: AlertRule, now: datetime) -> bool:
     if not rule.last_triggered_at:
         return False
-    last = rule.last_triggered_at
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-    from datetime import timedelta
-
-    return (now - last) < timedelta(minutes=max(1, rule.cooldown_minutes))
+    last = _naive_utc(rule.last_triggered_at)
+    current = _naive_utc(now)
+    return (current - last) < timedelta(minutes=max(1, rule.cooldown_minutes))
 
 
-def evaluate_rule(db: Session, rule: AlertRule, *, now: datetime | None = None) -> dict:
-    now = now or datetime.now(timezone.utc)
+def evaluate_rule(
+    db: Session,
+    rule: AlertRule,
+    *,
+    now: datetime | None = None,
+    cache: dict | None = None,
+) -> dict:
+    now = _naive_utc(now)
     metric_key = rule.metric.value
-    value = resolve_metric_value(db, metric_key, rule.node_id)
     result = {
         "rule_id": rule.id,
         "name": rule.name,
         "metric": metric_key,
-        "value": value,
+        "value": None,
         "threshold": rule.threshold,
         "operator": rule.operator.value,
         "triggered": False,
@@ -168,6 +213,8 @@ def evaluate_rule(db: Session, rule: AlertRule, *, now: datetime | None = None) 
     if not rule.enabled:
         result["skipped_reason"] = "disabled"
         return result
+    value = resolve_metric_value(db, metric_key, rule.node_id, now=now, cache=cache)
+    result["value"] = value
     if value is None:
         result["skipped_reason"] = "metric_unavailable"
         return result
@@ -197,18 +244,35 @@ def notify_rule_trigger(db: Session, rule: AlertRule, value: float) -> None:
 
 
 def evaluate_alert_rules(db: Session, *, notify: bool = True, now: datetime | None = None) -> list[dict]:
-    now = now or datetime.now(timezone.utc)
+    current = _naive_utc(now)
     rules = db.query(AlertRule).order_by(AlertRule.id.asc()).all()
     results: list[dict] = []
+    cache: dict = {}
     for rule in rules:
-        result = evaluate_rule(db, rule, now=now)
-        if result["triggered"]:
-            if notify:
-                notify_rule_trigger(db, rule, float(result["value"]))
-                rule.last_triggered_at = now
-        results.append(result)
-    if notify:
-        db.commit()
+        try:
+            result = evaluate_rule(db, rule, now=current, cache=cache)
+            if result["triggered"]:
+                if notify:
+                    notify_rule_trigger(db, rule, float(result["value"]))
+                    rule.last_triggered_at = current
+                    db.commit()
+            results.append(result)
+        except Exception as exc:  # noqa: BLE001 - one broken rule must not stop the rest of the tick
+            db.rollback()
+            logger.warning("Alert rule evaluation failed rule_id=%s: %s", getattr(rule, "id", None), exc)
+            results.append(
+                {
+                    "rule_id": getattr(rule, "id", None),
+                    "name": getattr(rule, "name", None),
+                    "metric": getattr(getattr(rule, "metric", None), "value", None),
+                    "value": None,
+                    "threshold": getattr(rule, "threshold", None),
+                    "operator": getattr(getattr(rule, "operator", None), "value", None),
+                    "triggered": False,
+                    "skipped_reason": "error",
+                    "error": str(exc),
+                }
+            )
     return results
 
 

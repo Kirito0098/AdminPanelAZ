@@ -6,7 +6,6 @@ or died with the panel process must not leave it behind.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -70,23 +69,23 @@ def try_claim_pending(db: Session, group_id: int) -> bool:
 
 def notify_replica_drift(db: Session, group: NodeSyncGroup, drifts: list[dict[str, Any]]) -> None:
     """Same admin event as the reconcile drift; a failed notify must not undo the replication."""
+    if not drifts:
+        return
     try:
-        from app.services.admin_notify import admin_notify_service
+        from app.services.node_sync.drift_notify import notify_drift_items
 
         summary = "; ".join(f"{item.get('node_name') or item.get('node_id')}: {item.get('error')}" for item in drifts)
-        admin_notify_service.send(
+        notify_drift_items(
             db,
-            "node_sync_drift",
-            details=json.dumps(
+            [
                 {
                     "group_id": group.id,
                     "name": group.name,
                     "shared_domain": group.shared_domain,
                     "summary": summary[:ERROR_MAX_LEN],
                     "hint": REPLICA_DRIFT_HINT,
-                },
-                ensure_ascii=False,
-            ),
+                }
+            ],
         )
     except Exception as exc:
         logger.warning("HA replica drift notify failed for group %s: %s", group.id, exc)

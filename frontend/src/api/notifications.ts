@@ -123,12 +123,23 @@ export async function markNotificationsRead(up_to_id: number) {
   })
 }
 
-export function openNotificationsStream(onUpdate: (data: unknown) => void): StreamHandle {
+export interface NotificationsStreamOptions {
+  onError?: (message: string) => void
+  onOpen?: () => void
+}
+
+export function openNotificationsStream(
+  onUpdate: (data: unknown) => void,
+  options: NotificationsStreamOptions = {},
+): StreamHandle {
   let parseFailures = 0
+  let serverErrors = 0
   return openTicketEventSource({
     stream: 'notifications',
     path: '/notifications/stream',
     reconnectDelayMs: 3000,
+    onError: options.onError,
+    onOpen: options.onOpen,
     attach: (source) => {
       source.addEventListener('update', (ev) => {
         if (!(ev instanceof MessageEvent)) return
@@ -140,6 +151,16 @@ export function openNotificationsStream(onUpdate: (data: unknown) => void): Stre
             console.error('Поток уведомлений: битый кадр пропущен')
           }
         }
+      })
+      source.addEventListener('error', (ev) => {
+        // Серверный `event: error` приходит как MessageEvent (сбой тика БД);
+        // обрыв соединения — обычный Event, его ведёт openTicketEventSource.
+        if (!(ev instanceof MessageEvent)) return
+        serverErrors += 1
+        if (serverErrors === 1) {
+          console.error('Поток уведомлений: ошибка сервера')
+        }
+        options.onError?.('Ошибка обновления уведомлений')
       })
     },
   })

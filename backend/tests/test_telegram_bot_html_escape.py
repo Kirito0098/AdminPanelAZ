@@ -143,6 +143,7 @@ def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
     db.add_all([admin, subscriber])
     db.commit()
     _set_setting(db, notify_module.SETTING_BOT_TOKEN, "bot-token", commit=True)
+    _set_setting(db, "telegram_notify_enabled", "true", commit=True)
     message = UserMessage(
         user_id=subscriber.id,
         direction="in",
@@ -151,15 +152,20 @@ def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
     db.add(message)
     db.commit()
     db.refresh(message)
-    payloads: list[dict] = []
+    sent: list[tuple[str, str]] = []
 
-    async def fake_call(_token, method, payload):
-        assert method == "sendMessage"
-        payloads.append(payload)
-        return {"message_id": 77}
+    def fake_send(_token, chat_id, text, *, run_async=True, on_result=None):
+        sent.append((str(chat_id), text))
+        if on_result is not None:
+            on_result(True, None, 77)
+        return None
 
-    monkeypatch.setattr(notify_module.telegram_api, "call_bot_api", fake_call)
+    monkeypatch.setattr(notify_module, "send_tg_message", fake_send)
     monkeypatch.setattr(notify_module, "write_admin_panel_notification", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.services.admin_notify.get_feature_service",
+        lambda: SimpleNamespace(is_enabled=lambda _name: True),
+    )
 
     asyncio.run(
         notify_module.notify_admins_new_message(
@@ -167,9 +173,9 @@ def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
         )
     )
 
-    assert len(payloads) == 1
-    text = payloads[0]["text"]
-    assert payloads[0]["parse_mode"] == "HTML"
+    assert len(sent) == 1
+    chat_id, text = sent[0]
+    assert chat_id == "100"
     assert "a&lt;b&gt;&amp;c" in text
     assert '&lt;a href=&quot;https://evil.example&quot;&gt;' in text
     assert '<a href="https://evil.example">' not in text

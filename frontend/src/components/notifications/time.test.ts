@@ -16,6 +16,13 @@ describe('dayKey/dayLabel', () => {
     expect(dayLabel('2026-12-11T09:00:00', NOW)).toBe('Вчера')
     expect(dayLabel('2026-12-01T09:00:00', NOW)).toBe('1 декабря')
   })
+
+  it('«Вчера» не ломается в узком окне после перехода на летнее время', () => {
+    setActiveTimeZone('Europe/Berlin')
+    // 00:30 30 марта по Берлину (29 марта был 23-часовой день).
+    const now = Date.parse('2026-03-29T22:30:00Z')
+    expect(dayLabel('2026-03-29T12:00:00Z', now)).toBe('Вчера')
+  })
 })
 
 describe('snoozeUntil', () => {
@@ -31,12 +38,28 @@ describe('snoozeUntil', () => {
     expect(Date.parse(snoozeUntil('3d', new Date(NOW)))).toBe(NOW + 3 * 86_400_000)
   })
 
-  it('«завтра 9:00» — на следующий день в 09:00 локального пояса', () => {
-    const target = new Date(snoozeUntil('tomorrow9', new Date(NOW)))
-    const expected = new Date(NOW)
-    expected.setDate(expected.getDate() + 1)
-    expected.setHours(9, 0, 0, 0)
-    expect(target.getTime()).toBe(expected.getTime())
+  it('«завтра 9:00» — 09:00 активного пояса панели, а не браузера', () => {
+    setActiveTimeZone('Europe/Moscow')
+    expect(snoozeUntil('tomorrow9', new Date(NOW))).toBe('2026-12-13T06:00:00.000Z')
+  })
+
+  it('«завтра 9:00» учитывает переход на летнее время в активном поясе', () => {
+    setActiveTimeZone('Europe/Berlin')
+    // 28 марта 13:00 CET; 29 марта 09:00 — уже CEST (UTC+2).
+    const now = new Date('2026-03-28T12:00:00Z')
+    expect(snoozeUntil('tomorrow9', now)).toBe('2026-03-29T07:00:00.000Z')
+  })
+
+  it('«через 3 дня» сохраняет местное время сквозь переход на летнее время', () => {
+    setActiveTimeZone('Europe/Berlin')
+    const now = new Date('2026-03-28T12:00:00Z')
+    // 31 марта 13:00 CEST = 11:00 UTC (на 71 час, а не на 72).
+    expect(snoozeUntil('3d', now)).toBe('2026-03-31T11:00:00.000Z')
+  })
+
+  it('даже в UTC-окружении использует активный пояс для «завтра 9:00»', () => {
+    setActiveTimeZone('Europe/Moscow')
+    expect(snoozeUntil('tomorrow9', new Date(NOW))).not.toBe('2026-12-13T09:00:00.000Z')
   })
 })
 

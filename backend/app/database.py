@@ -910,6 +910,33 @@ def _migrate_active_web_session_table() -> None:
     logger.info("DB migration: created active_web_session table")
 
 
+def _migrate_panel_resource_sample_source() -> None:
+    """Tag panel resource rows by writer so host snapshots never mix with backend CPU."""
+    inspector = inspect(engine)
+    if "panel_resource_sample" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        columns = _table_columns(conn, "panel_resource_sample")
+        if "source" in columns:
+            return
+        conn.execute(
+            text(
+                "ALTER TABLE panel_resource_sample ADD COLUMN source VARCHAR(32) "
+                "NOT NULL DEFAULT 'panel_full'"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE panel_resource_sample SET source = 'host_snapshot' "
+                "WHERE COALESCE(backend_memory_mb, 0) = 0 "
+                "AND COALESCE(backend_workers, 0) = 0 "
+                "AND COALESCE(total_panel_memory_mb, 0) = 0 "
+                "AND (COALESCE(host_cpu_percent, 0) <> 0 OR COALESCE(host_memory_percent, 0) <> 0)"
+            )
+        )
+        logger.info("DB migration: added panel_resource_sample.source")
+
+
 def _migrate_panel_resource_sample_table() -> None:
     inspector = inspect(engine)
     if "panel_resource_sample" in inspector.get_table_names():
@@ -1875,6 +1902,7 @@ def _run_db_migrations() -> None:
                 logger.info("DB migration: added %s.%s", table, name)
     if "refresh_tokens" in inspector.get_table_names():
         _migrate_refresh_tokens_family_index()
+    _migrate_panel_resource_sample_source()
     # After the rebuilds and column adds above: this step indexes columns they create.
     _migrate_perf_indexes()
 
@@ -1886,6 +1914,9 @@ def _run_db_migrations() -> None:
     _migrate_user_access_until_backfill()
     _migrate_users_provisioning()
     _migrate_user_provisioning_stage2()
+    _migrate_admin_panel_notification_state_updated_at()
+    _migrate_admin_panel_notifications_autoincrement()
+    _migrate_admin_panel_notification_event_mappings()
     _migrate_users_stage3()
     _migrate_users_commercial()
     _migrate_user_action_logs_user_id_index()
@@ -2195,6 +2226,266 @@ def _migrate_user_provisioning_stage2() -> None:
             fixed += result.rowcount or 0
             if fixed:
                 logger.info("DB migration: refreshed %s notification titles", fixed)
+
+
+def _migrate_admin_panel_notification_state_updated_at() -> None:
+    """Add updated_at to per-admin notification state rows (SSE fingerprint)."""
+    with _migration_transaction() as conn:
+        exists = conn.execute(
+            text(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admin_panel_notification_states'"
+            )
+        ).fetchone()
+        if not exists:
+            return
+        if "updated_at" in _table_columns(conn, "admin_panel_notification_states"):
+            return
+        conn.execute(
+            text("ALTER TABLE admin_panel_notification_states ADD COLUMN updated_at DATETIME")
+        )
+        logger.info("DB migration: added admin_panel_notification_states.updated_at")
+
+
+def _migrate_admin_panel_notifications_autoincrement() -> None:
+    """Make notification ids monotonic after a full purge and keep watermarks valid."""
+    inspector = inspect(engine)
+    if "admin_panel_notifications" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        ddl = str(
+            conn.execute(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type='table' "
+                    "AND name='admin_panel_notifications'"
+                )
+            ).scalar()
+            or ""
+        )
+        if "AUTOINCREMENT" not in ddl.upper():
+            notification_index_sql = [
+                str(row[0])
+                for row in conn.execute(
+                    text(
+                        "SELECT sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name='admin_panel_notifications' AND sql IS NOT NULL"
+                    )
+                ).all()
+            ]
+            states: tuple[set[str], list[str]] | None = None
+            states_exists = conn.execute(
+                text(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admin_panel_notification_states'"
+                )
+            ).fetchone()
+            if states_exists:
+                state_columns = _table_columns(conn, "admin_panel_notification_states")
+                state_index_sql = [
+                    str(row[0])
+                    for row in conn.execute(
+                        text(
+                            "SELECT sql FROM sqlite_master WHERE type='index' "
+                            "AND tbl_name='admin_panel_notification_states' AND sql IS NOT NULL"
+                        )
+                    ).all()
+                ]
+                states = (state_columns, state_index_sql)
+                conn.execute(
+                    text("DROP TABLE IF EXISTS admin_panel_notification_states_backup")
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE admin_panel_notification_states_backup "
+                        "AS SELECT * FROM admin_panel_notification_states"
+                    )
+                )
+                conn.execute(text("DROP TABLE admin_panel_notification_states"))
+
+            conn.execute(text("DROP TABLE IF EXISTS admin_panel_notifications_new"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE admin_panel_notifications_new (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        category VARCHAR(16) NOT NULL,
+                        level VARCHAR(16) NOT NULL DEFAULT 'info',
+                        event_type VARCHAR(64) NOT NULL,
+                        title VARCHAR(200) NOT NULL,
+                        message TEXT NOT NULL DEFAULT '',
+                        action_payload TEXT,
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO admin_panel_notifications_new (
+                        id, category, level, event_type, title, message, action_payload, created_at
+                    )
+                    SELECT id, category, level, event_type, title, message, action_payload, created_at
+                    FROM admin_panel_notifications
+                    """
+                )
+            )
+            conn.execute(text("DROP TABLE admin_panel_notifications"))
+            conn.execute(
+                text("ALTER TABLE admin_panel_notifications_new RENAME TO admin_panel_notifications")
+            )
+            for sql in notification_index_sql:
+                conn.execute(text(sql))
+            for index_name, columns in (
+                ("ix_admin_panel_notifications_category", "category"),
+                ("ix_admin_panel_notifications_event_type", "event_type"),
+                ("ix_admin_panel_notifications_created_at", "created_at"),
+                ("ix_admin_panel_notifications_category_id", "category, id"),
+            ):
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} "
+                        f"ON admin_panel_notifications ({columns})"
+                    )
+                )
+
+            if states is not None:
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE admin_panel_notification_states (
+                            id INTEGER NOT NULL PRIMARY KEY,
+                            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                            notification_id INTEGER NOT NULL
+                                REFERENCES admin_panel_notifications(id) ON DELETE CASCADE,
+                            read_at DATETIME,
+                            hidden_at DATETIME,
+                            snoozed_until DATETIME,
+                            updated_at DATETIME,
+                            CONSTRAINT uq_apns_user_notification UNIQUE (user_id, notification_id)
+                        )
+                        """
+                    )
+                )
+                updated_expr = "s.updated_at" if "updated_at" in states[0] else "NULL"
+                conn.execute(
+                    text(
+                        f"""
+                        INSERT INTO admin_panel_notification_states (
+                            id, user_id, notification_id, read_at, hidden_at, snoozed_until, updated_at
+                        )
+                        SELECT s.id, s.user_id, s.notification_id, s.read_at, s.hidden_at,
+                               s.snoozed_until, {updated_expr}
+                        FROM admin_panel_notification_states_backup s
+                        WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)
+                          AND EXISTS (
+                              SELECT 1 FROM admin_panel_notifications n WHERE n.id = s.notification_id
+                          )
+                        """
+                    )
+                )
+                conn.execute(text("DROP TABLE admin_panel_notification_states_backup"))
+                for sql in states[1]:
+                    conn.execute(text(sql))
+                for index_name, columns in (
+                    ("ix_apns_user_hidden", "user_id, hidden_at"),
+                    ("ix_apns_user_snooze", "user_id, snoozed_until"),
+                ):
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS {index_name} "
+                            f"ON admin_panel_notification_states ({columns})"
+                        )
+                    )
+            logger.info("DB migration: admin_panel_notifications rebuilt with AUTOINCREMENT")
+
+        max_id = int(
+            conn.execute(
+                text("SELECT COALESCE(MAX(id), 0) FROM admin_panel_notifications")
+            ).scalar()
+            or 0
+        )
+        if max_id == 0:
+            reset = conn.execute(
+                text(
+                    "UPDATE users SET last_read_notification_id = 0 "
+                    "WHERE last_read_notification_id IS NOT NULL AND last_read_notification_id > 0"
+                )
+            ).rowcount or 0
+            if reset:
+                logger.info("DB migration: reset %s stale notification watermarks", reset)
+        else:
+            seq_row = conn.execute(
+                text("SELECT seq FROM sqlite_sequence WHERE name = 'admin_panel_notifications'")
+            ).fetchone()
+            if seq_row is None:
+                conn.execute(
+                    text(
+                        "INSERT INTO sqlite_sequence (name, seq) "
+                        "VALUES ('admin_panel_notifications', :seq)"
+                    ),
+                    {"seq": max_id},
+                )
+            elif int(seq_row[0] or 0) < max_id:
+                conn.execute(
+                    text(
+                        "UPDATE sqlite_sequence SET seq = :seq "
+                        "WHERE name = 'admin_panel_notifications'"
+                    ),
+                    {"seq": max_id},
+                )
+            clamped = conn.execute(
+                text(
+                    "UPDATE users SET last_read_notification_id = :max_id "
+                    "WHERE last_read_notification_id IS NOT NULL AND last_read_notification_id > :max_id"
+                ),
+                {"max_id": max_id},
+            ).rowcount or 0
+            if clamped:
+                logger.info("DB migration: clamped %s notification watermarks", clamped)
+
+
+def _migrate_admin_panel_notification_event_mappings() -> None:
+    """Align titles and categories of older bell rows with the current event registry."""
+    fixes: dict[str, tuple[str | None, str]] = {
+        "traffic_limit_block": ("Лимит трафика: блокировка", "services"),
+        "traffic_limit_unblock": ("Лимит трафика: разблокировка", "services"),
+        "bulk_user_nodes": ("Массовая операция с серверами", "tasks"),
+        "config_recreate": ("Пересоздан конфиг", "tasks"),
+        "user_grace_cleanup": ("Истёк доступ: удалить конфиги?", "tasks"),
+        "user_cert_expiry_reminder": ("Напоминание: сертификат пользователя", "services"),
+        "user_access_expiry_reminder": ("Напоминание: доступ пользователя", "services"),
+        "user_traffic_limit_reminder": ("Напоминание: лимит трафика пользователя", "services"),
+        "user_temp_block_reminder": ("Напоминание: временная блокировка пользователя", "services"),
+        "portal_ambiguous_client_names": ("Одноимённые клиенты у разных владельцев", "security"),
+        "tg_login_unlinked": ("Вход с непривязанным Telegram", "security"),
+        "tg_mini_login_unlinked": ("Mini App: вход с непривязанным Telegram", "security"),
+        "tg_unlinked": ("Вход с непривязанным Telegram", "security"),
+        "client_ban": ("Блокировка / разблокировка клиента", "tasks"),
+        "user_message": (None, "requests"),
+    }
+    inspector = inspect(engine)
+    if "admin_panel_notifications" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        for event_type, (title, category) in fixes.items():
+            if title is None:
+                conn.execute(
+                    text(
+                        "UPDATE admin_panel_notifications SET category = :category "
+                        "WHERE event_type = :event_type AND category <> :category"
+                    ),
+                    {"category": category, "event_type": event_type},
+                )
+            else:
+                conn.execute(
+                    text(
+                        "UPDATE admin_panel_notifications SET title = :title, category = :category "
+                        "WHERE event_type = :event_type "
+                        "AND (title <> :title OR category <> :category)"
+                    ),
+                    {"title": title, "category": category, "event_type": event_type},
+                )
 
 
 def _migrate_users_bell_notify_categories() -> None:

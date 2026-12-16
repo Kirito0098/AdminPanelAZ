@@ -164,7 +164,7 @@ API принимает ровно два значения — `auto` и `manual_
 
 - Primary **не откатывается** при ошибке на одной replica.
 - `sync_status=failed`, `last_sync_error` — детали; audit `ha_replicate_partial_failure`.
-- `sync_status=drift` — файлы на реплику скопированы, но WireGuard (`wg syncconf`) или AZ-AWG2 (`apply_runtime`) их не применил. В `last_sync_error` — причина, админ получает уведомление `node_sync_drift` (один раз при переходе в `drift`). Статус снимается проверкой без расхождений или успешной синхронизацией. Автоповтора нет.
+- `sync_status=drift` — файлы на реплику скопированы, но WireGuard (`wg syncconf`) или AZ-AWG2 (`apply_runtime`) их не применил. В `last_sync_error` — причина, админ получает уведомление `node_sync_drift` (отдельная подписка «HA: расхождение основного узла и реплики», не «Изменение настроек»; один раз при переходе в `drift`). При возврате группы в норму приходит парное уведомление о том, что расхождение устранено. Повторно на каждом цикле проверки уведомление не отправляется. Статус снимается проверкой без расхождений или успешной синхронизацией. Автоповтора нет.
 - Пока группа в `pending`, `PUT`/`DELETE /api/nodes/sync-groups/{id}` отвечают `409` «Идёт синхронизация, повторите после её окончания»; репликация клиентов, crypto sync и reconcile worker статус такой группы не меняют.
 - Смена primary или набора реплик через `PUT` снимает старые связи клиентов и строит новые по новому составу (как Push full): `auto` — shadow-строки на репликах, `manual_full` — HA-бейдж у клиентов нового primary.
 - UI: warning-toast при `sync_status=failed` (polling auto-групп) или при `warnings` в API.
@@ -174,7 +174,7 @@ API принимает ровно два значения — `auto` и `manual_
 ### Reconcile worker
 
 - Периодический Verify всех групп (`NODE_SYNC_RECONCILE_*`, default каждые 600 с).
-- Drift → `sync_status=failed` + admin notify (в `auto` + auto-heal — notify один раз после N неудачных heal подряд, дальше heal приостановлен до ручной синхронизации или проверки без расхождений).
+- Drift → `sync_status=failed` + admin notify (по переходу в расхождение и парным восстановлением; в `auto` + auto-heal — notify один раз после N неудачных heal подряд, дальше heal приостановлен до ручной синхронизации или проверки без расхождений).
 - Push full остаётся для bootstrap и disaster recovery.
 
 ### Dashboard HA badge

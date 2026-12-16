@@ -143,3 +143,78 @@ def test_rollback_success_does_not_notify(sent):
     cidr_notify.maybe_notify_rollback_failed(MagicMock(), {"success": True, "restored": ["a-ips.txt"]})
 
     assert sent == []
+
+
+def test_rollback_redeploy_failure_does_not_send_rollback_failed(sent):
+    cidr_notify.maybe_notify_rollback_failed(
+        MagicMock(),
+        {
+            "success": False,
+            "restored": ["google-ips.txt"],
+            "per_node": [{"node_id": 1, "status": "failed", "error": "timeout"}],
+            "deploy": {"failed": [{"file": "google-ips.txt", "error": "timeout"}]},
+        },
+    )
+
+    assert sent == []
+
+
+def test_noop_and_offline_deploys_do_not_send_deploy_failed(sent):
+    cidr_notify.maybe_notify_deploy_failed(
+        MagicMock(), {"success": False, "noop": True, "nodes_deployed": 0}
+    )
+    cidr_notify.maybe_notify_deploy_failed(
+        MagicMock(),
+        {
+            "success": False,
+            "message": "Нет online-узлов для развёртывания (2 пропущено)",
+            "nodes_deployed": 0,
+            "nodes_failed": 0,
+            "nodes_skipped": 2,
+            "per_node": [{"node_id": 1, "status": "skipped", "error": "Узел offline"}],
+        },
+    )
+
+    assert sent == []
+
+
+def test_ingest_partial_dedup_and_recovery_clear(sent):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.database import Base
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    try:
+        partial = {
+            "success": True,
+            "status": "partial",
+            "providers_updated": 3,
+            "providers_failed": 1,
+            "per_provider": {"antifilter": {"status": "error"}},
+        }
+        cidr_notify.maybe_notify_ingest_partial(db, partial)
+        cidr_notify.maybe_notify_ingest_partial(db, dict(partial))
+        assert _events(sent) == ["cidr_ingest_partial"]
+
+        changed = dict(partial)
+        changed["per_provider"] = {
+            "antifilter": {"status": "error"},
+            "cloudflare": {"status": "error"},
+        }
+        cidr_notify.maybe_notify_ingest_partial(db, changed)
+        assert len(sent) == 2
+
+        cidr_notify.maybe_notify_ingest_partial(
+            db, {"success": True, "status": "ok", "providers_updated": 4, "providers_failed": 0}
+        )
+        cidr_notify.maybe_notify_ingest_partial(db, dict(partial))
+        assert len(sent) == 3
+    finally:
+        db.close()
+        engine.dispose()

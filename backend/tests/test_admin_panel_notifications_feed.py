@@ -9,7 +9,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import AdminPanelNotification, AdminPanelNotificationState, User, UserRole
-from app.services.admin_panel_notifications import _notification_counts
+from app.services.admin_panel_notifications import (
+    SEARCH_WINDOW,
+    _notification_counts,
+    _states_by_notification,
+    list_notifications_for_admin,
+)
 from app.services.shared_helpers import utcnow_naive
 
 
@@ -64,7 +69,7 @@ def _reference_counts(rows, states, last_read, now):
         if is_unread:
             unread += 1
             bucket["unread"] += 1
-            if row.level == "error":
+            if row.level in ("warning", "error"):
                 attention += 1
     return {
         "unread": unread,
@@ -111,3 +116,102 @@ def test_counts_match_python_reference_and_use_group_by(db):
 
     expected_watermark = _reference_counts(rows, states, 4, now)
     assert _notification_counts(session, admin, 4, now) == expected_watermark
+
+
+def test_attention_counts_warning_and_error_but_not_info(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    for level in ("info", "warning", "error"):
+        _notification(session, "services", level)
+    session.commit()
+
+    counts = _notification_counts(session, admin, 0, utcnow_naive())
+
+    assert counts["unread"] == 3
+    assert counts["attention"] == 2
+
+
+def test_hidden_only_returns_hidden_older_than_page(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    session.flush()
+    rows = [_notification(session, "security", "info") for _ in range(60)]
+    session.flush()
+    for row in rows[:3]:
+        session.add(
+            AdminPanelNotificationState(
+                user_id=admin.id, notification_id=row.id, hidden_at=utcnow_naive()
+            )
+        )
+    session.commit()
+
+    items, _unread, counts = list_notifications_for_admin(
+        session, admin, hidden_only=True, limit=50
+    )
+
+    assert [item["id"] for item in items] == [rows[2].id, rows[1].id, rows[0].id]
+    assert counts["hidden"] == 3
+
+
+def test_default_feed_skips_hidden_top_before_limit(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    session.flush()
+    rows = [_notification(session, "security", "info") for _ in range(3)]
+    session.flush()
+    session.add(
+        AdminPanelNotificationState(
+            user_id=admin.id, notification_id=rows[2].id, hidden_at=utcnow_naive()
+        )
+    )
+    session.commit()
+
+    items, _unread, _counts = list_notifications_for_admin(session, admin, limit=1)
+
+    assert [item["id"] for item in items] == [rows[1].id]
+
+
+def test_hidden_only_paginates_before_id(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    session.flush()
+    rows = [_notification(session, "security", "info") for _ in range(4)]
+    session.flush()
+    for row in rows:
+        session.add(
+            AdminPanelNotificationState(
+                user_id=admin.id, notification_id=row.id, hidden_at=utcnow_naive()
+            )
+        )
+    session.commit()
+
+    items, _unread, _counts = list_notifications_for_admin(
+        session, admin, hidden_only=True, before_id=rows[2].id, limit=50
+    )
+
+    assert [item["id"] for item in items] == [rows[1].id, rows[0].id]
+
+
+def test_search_window_and_state_lookup_are_bounded(db):
+    session, engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    session.commit()
+    calls: list[int] = []
+
+    def _before(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "notification_id IN" in statement:
+            calls.append(len(parameters or ()))
+
+    from sqlalchemy import event
+
+    event.listen(engine, "before_cursor_execute", _before)
+    _states_by_notification(session, admin.id, list(range(1, 1201)))
+
+    assert SEARCH_WINDOW <= 1000
+    assert len(calls) == 3
+    assert max(calls) <= 501

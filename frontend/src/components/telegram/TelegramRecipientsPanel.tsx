@@ -18,6 +18,8 @@ interface TelegramRecipientsPanelProps {
   recipientsAll: boolean
   chatIds: string[]
   onChatIdsChange: (ids: string[]) => void
+  linkedUsersError?: string | null
+  onRetryLinkedUsers?: () => void
 }
 
 function adminTelegramIdSet(admins: TelegramLinkedUser[]) {
@@ -31,6 +33,8 @@ export default function TelegramRecipientsPanel({
   recipientsAll,
   chatIds,
   onChatIdsChange,
+  linkedUsersError,
+  onRetryLinkedUsers,
 }: TelegramRecipientsPanelProps) {
   const linkedTelegramIds = adminTelegramIdSet(admins)
   const manualChatIds = chatIds.filter((item) => !linkedTelegramIds.has(item))
@@ -90,13 +94,26 @@ export default function TelegramRecipientsPanel({
           <Users size={16} className="text-muted-foreground" />
           <p className="text-sm font-semibold">Получатели</p>
         </div>
-        <SettingsAlert variant="warning" title="Нет администраторов с Telegram ID">
-          Укажите Telegram ID в{' '}
-          <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
-            Настройки → Пользователи панели
-          </Link>{' '}
-          для нужных администраторов.
-        </SettingsAlert>
+        {linkedUsersError ? (
+          <SettingsAlert variant="danger" title="Не удалось загрузить администраторов">
+            <div className="space-y-2">
+              <p>{linkedUsersError}</p>
+              {onRetryLinkedUsers && (
+                <Button type="button" variant="outline" size="sm" onClick={onRetryLinkedUsers}>
+                  Повторить
+                </Button>
+              )}
+            </div>
+          </SettingsAlert>
+        ) : (
+          <SettingsAlert variant="warning" title="Нет администраторов с Telegram ID">
+            Укажите Telegram ID в{' '}
+            <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
+              Настройки → Пользователи панели
+            </Link>{' '}
+            для нужных администраторов.
+          </SettingsAlert>
+        )}
       </div>
     )
   }
@@ -107,6 +124,18 @@ export default function TelegramRecipientsPanel({
 
   return (
     <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
+      {linkedUsersError && (
+        <SettingsAlert variant="warning" title="Не удалось обновить список администраторов">
+          <div className="space-y-2">
+            <p>{linkedUsersError} — показан последний загруженный список.</p>
+            {onRetryLinkedUsers && (
+              <Button type="button" variant="outline" size="sm" onClick={onRetryLinkedUsers}>
+                Повторить
+              </Button>
+            )}
+          </div>
+        </SettingsAlert>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">

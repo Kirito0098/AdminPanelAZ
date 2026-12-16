@@ -17,11 +17,28 @@ import {
 } from '@/api/notifications'
 
 const CATEGORY_TABS: NotificationTabKey[] = ['all', 'requests', 'security', 'nodes', 'services', 'tasks']
+const MAX_SEARCH_LENGTH = 100
 
 export default function NotificationsFeed() {
-  const { items, counts, query, setQuery, loading, hasMore, loadMore, markAllRead, setState } =
-    useNotificationCenter()
+  const {
+    items,
+    counts,
+    query,
+    setQuery,
+    loading,
+    loadingMore,
+    hasMore,
+    feedError,
+    refetch,
+    streamError,
+    retryStream,
+    loadMore,
+    markAllRead,
+    setState,
+  } = useNotificationCenter()
   const [search, setSearch] = useState(query.q)
+  const [prefsError, setPrefsError] = useState(false)
+  const [prefsReload, setPrefsReload] = useState(0)
   const [enabled, setEnabled] = useState<Record<NotificationCategory, boolean>>({
     requests: true,
     security: true,
@@ -32,17 +49,18 @@ export default function NotificationsFeed() {
 
   useEffect(() => {
     let cancelled = false
+    setPrefsError(false)
     fetchNotificationPreferences()
       .then((prefs) => {
         if (!cancelled) setEnabled((prev) => ({ ...prev, ...prefs.categories }))
       })
       .catch(() => {
-        /* настройки не загрузились — показываем все категории */
+        if (!cancelled) setPrefsError(true)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [prefsReload])
 
   useEffect(() => {
     if (query.category !== 'all' && !enabled[query.category]) setQuery({ category: 'all' })
@@ -52,7 +70,8 @@ export default function NotificationsFeed() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      if (search !== query.q) setQuery({ q: search })
+      const next = search.trim().slice(0, MAX_SEARCH_LENGTH)
+      if (next !== query.q) setQuery({ q: next })
     }, 300)
     return () => window.clearTimeout(timer)
   }, [search, query.q, setQuery])
@@ -94,7 +113,8 @@ export default function NotificationsFeed() {
               />
               <Input
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => setSearch(event.target.value.slice(0, MAX_SEARCH_LENGTH))}
+                maxLength={MAX_SEARCH_LENGTH}
                 placeholder="Поиск по заголовку и тексту"
                 className="h-8 pl-7 text-sm"
                 aria-label="Поиск уведомлений"
@@ -114,7 +134,7 @@ export default function NotificationsFeed() {
                 variant={query.level === 'error' ? 'default' : 'outline'}
                 onClick={() => setQuery({ level: query.level === 'error' ? 'all' : 'error', hiddenOnly: false })}
               >
-                Важные
+                Ошибки
               </Button>
               <Button
                 size="sm"
@@ -179,13 +199,50 @@ export default function NotificationsFeed() {
               Настройки
             </NavLink>
           </div>
+          {prefsError && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-700 dark:text-amber-300" role="status">
+              <span>Не удалось загрузить настройки категорий — показаны все категории.</span>
+              <button
+                type="button"
+                className="underline underline-offset-2"
+                onClick={() => setPrefsReload((value) => value + 1)}
+              >
+                Повторить
+              </button>
+            </div>
+          )}
         </div>
+
+        {streamError && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+            role="status"
+          >
+            <span>Обновление в реальном времени недоступно</span>
+            <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={retryStream}>
+              Повторить
+            </Button>
+          </div>
+        )}
 
         {loading && items.length === 0 ? (
           <div className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((key) => (
               <Skeleton key={key} className="h-20 w-full rounded-xl" />
             ))}
+          </div>
+        ) : feedError && items.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border/70">
+            <EmptyState
+              icon={AlertTriangle}
+              title="Не удалось загрузить уведомления"
+              description="Проверьте соединение и попробуйте ещё раз."
+              action={
+                <Button type="button" variant="outline" onClick={() => void refetch()}>
+                  Повторить
+                </Button>
+              }
+            />
           </div>
         ) : items.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border/70">
@@ -202,6 +259,7 @@ export default function NotificationsFeed() {
               action={
                 hasFilters ? (
                   <Button
+                    type="button"
                     variant="outline"
                     onClick={() => {
                       setSearch('')
@@ -216,6 +274,17 @@ export default function NotificationsFeed() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
+            {feedError && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                role="alert"
+              >
+                <span>Не удалось обновить ленту</span>
+                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void refetch()}>
+                  Повторить
+                </Button>
+              </div>
+            )}
             {groups.map((group) => (
               <section key={group.key} className="flex flex-col gap-2">
                 <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -235,10 +304,11 @@ export default function NotificationsFeed() {
             ))}
             {hasMore && (
               <Button
+                type="button"
                 variant="outline"
                 className="self-center"
                 onClick={() => void loadMore()}
-                disabled={loading}
+                disabled={loading || loadingMore}
               >
                 Показать ещё
               </Button>

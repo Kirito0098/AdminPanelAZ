@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Bell, RefreshCw } from 'lucide-react'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import {
   SettingsCard as Card,
   SettingsCardContent as CardContent,
@@ -10,6 +11,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { CATEGORY_ICON, CATEGORY_LABEL } from '@/components/notifications/labels'
+import { useNotifications } from '@/context/NotificationContext'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import {
   fetchBellNotifyAdmins,
   saveBellNotifyAdmin,
@@ -19,9 +22,16 @@ import {
 
 const CATEGORIES: NotificationCategory[] = ['requests', 'security', 'nodes', 'services', 'tasks']
 
+const CATEGORY_TITLE: Record<NotificationCategory, string> = {
+  ...CATEGORY_LABEL,
+  nodes: 'Узлы',
+}
+
 const GRID_COLS = 'grid-cols-[minmax(7rem,1.2fr)_repeat(5,minmax(5.5rem,1fr))]'
 
 export default function BellNotifyMatrix() {
+  const { success, error: notifyError } = useNotifications()
+  const readonly = useHaReplicaReadonly()
   const [admins, setAdmins] = useState<BellNotifyAdmin[]>([])
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<number | null>(null)
@@ -44,7 +54,7 @@ export default function BellNotifyMatrix() {
   }, [load])
 
   const toggle = async (admin: BellNotifyAdmin, key: NotificationCategory, value: boolean) => {
-    if (savingId !== null) return
+    if (readonly || savingId !== null) return
     const previous = admin.categories
     const next = { ...previous, [key]: value }
     setSavingId(admin.user_id)
@@ -55,13 +65,16 @@ export default function BellNotifyMatrix() {
     try {
       const saved = await saveBellNotifyAdmin(admin.user_id, next)
       setAdmins((prev) => prev.map((item) => (item.user_id === saved.user_id ? saved : item)))
+      success('Подписка сохранена')
     } catch {
       setAdmins((prev) =>
         prev.map((item) =>
           item.user_id === admin.user_id ? { ...item, categories: previous } : item,
         ),
       )
-      setError(`Не удалось сохранить: ${admin.username}`)
+      const message = `Не удалось сохранить: ${admin.username}`
+      setError(message)
+      notifyError(message)
     } finally {
       setSavingId(null)
     }
@@ -70,9 +83,9 @@ export default function BellNotifyMatrix() {
   const renderSwitch = (admin: BellNotifyAdmin, key: NotificationCategory) => (
     <Switch
       checked={admin.categories[key]}
-      disabled={savingId !== null}
+      disabled={readonly || savingId !== null}
       onCheckedChange={(checked) => void toggle(admin, key, checked)}
-      aria-label={`${admin.username}: ${CATEGORY_LABEL[key]}`}
+      aria-label={`${admin.username}: ${CATEGORY_TITLE[key]}`}
     />
   )
 
@@ -93,9 +106,9 @@ export default function BellNotifyMatrix() {
             </div>
           </div>
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="gap-1.5 text-muted-foreground"
+            className="gap-1.5"
             onClick={() => void load()}
             disabled={loading || savingId !== null}
           >
@@ -105,7 +118,11 @@ export default function BellNotifyMatrix() {
         </div>
       </CardHeader>
       <CardContent>
-        {error && <p className="mb-3 text-xs text-destructive">{error}</p>}
+        {error && (
+          <SettingsAlert variant="danger" className="mb-3">
+            {error}
+          </SettingsAlert>
+        )}
         {loading ? (
           <p className="py-6 text-sm text-muted-foreground">Загрузка…</p>
         ) : admins.length === 0 ? (
@@ -125,7 +142,7 @@ export default function BellNotifyMatrix() {
                       className="flex items-center justify-center gap-1.5 text-center leading-tight"
                     >
                       <Icon size={12} className="shrink-0" />
-                      {CATEGORY_LABEL[key]}
+                      {CATEGORY_TITLE[key]}
                     </span>
                   )
                 })}
@@ -156,16 +173,16 @@ export default function BellNotifyMatrix() {
                     {CATEGORIES.map((key) => {
                       const Icon = CATEGORY_ICON[key]
                       return (
-                        <label
+                        <div
                           key={key}
                           className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-2.5 py-1.5 text-xs"
                         >
                           <span className="flex items-center gap-1.5 text-muted-foreground">
                             <Icon size={12} className="shrink-0" />
-                            {CATEGORY_LABEL[key]}
+                            {CATEGORY_TITLE[key]}
                           </span>
                           {renderSwitch(admin, key)}
-                        </label>
+                        </div>
                       )
                     })}
                   </div>

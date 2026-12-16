@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -545,3 +546,41 @@ def test_non_admin_cannot_open_or_change_admin_notify(db, notify_bot):
     assert notify_bot["menu"] == []
     db.refresh(user)
     assert user.get_tg_notify_events() == {}
+
+
+def test_admin_notify_menu_escapes_telegram_id_html():
+    settings = SimpleNamespace(
+        telegram_id="123<&",
+        notify_enabled=False,
+        bot_token_set=False,
+        events=[],
+    )
+
+    menu = an._format_admin_notify_menu(settings)
+
+    assert "<code>123&lt;&amp;</code>" in menu
+    assert "123<&" not in menu
+
+
+def test_malformed_all_callback_does_not_disable_events(db, notify_bot):
+    admin = _user(1, "root", UserRole.admin, "1001")
+    db.add(admin)
+    db.commit()
+    ctx = _ctx(db, admin, telegram_user_id="1001")
+
+    asyncio.run(an.handle_admin_notify_callback(ctx, "st:an:all:abc", message_id=None))
+
+    db.refresh(admin)
+    assert admin.get_tg_notify_events() == {}
+    assert any("Неизвестная команда" in text for text, _kwargs in notify_bot["sent"])
+
+
+def test_unknown_admin_notify_callback_replies_error(db, notify_bot):
+    admin = _user(1, "root", UserRole.admin, "1001")
+    db.add(admin)
+    db.commit()
+    ctx = _ctx(db, admin, telegram_user_id="1001")
+
+    asyncio.run(an.handle_admin_notify_callback(ctx, "st:an:unknown-action", message_id=None))
+
+    assert any("Неизвестная команда" in text for text, _kwargs in notify_bot["sent"])
