@@ -280,7 +280,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
             maxLength={4096}
             rows={2}
             aria-label="Ответ абоненту"
-            className="max-h-40 min-h-[44px] resize-none overflow-y-auto [field-sizing:content]"
+            className="max-h-40 min-h-0 resize-none overflow-y-auto max-md:min-h-[44px] md:min-h-10 [field-sizing:content]"
           />
           <Button
             type="button"

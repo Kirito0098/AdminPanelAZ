@@ -222,10 +222,16 @@ export default function SubscriberCard({
           ) : null}
           <div className="min-w-0 flex-1">
             {/* На телефоне бейджи уходят на вторую строку: логин — единственное,
-                чем карточки различаются, и он не должен усекаться. */}
-            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                чем карточки различаются, и он не должен усекаться. С md+ строка
+                возвращается к прежнему виду в одну линию с усечением логина. */}
+            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 md:flex-nowrap md:gap-y-0">
               <CardTitle className="flex min-w-0 items-center gap-1.5 text-sm font-semibold leading-tight">
-                <span className="break-words [overflow-wrap:anywhere]">{user.username}</span>
+                <span
+                  title={user.username}
+                  className="break-words [overflow-wrap:anywhere] md:truncate md:[overflow-wrap:normal]"
+                >
+                  {user.username}
+                </span>
                 <button
                   type="button"
                   title="Копировать логин"
@@ -235,7 +241,7 @@ export default function SubscriberCard({
                   <Copy size={13} />
                 </button>
               </CardTitle>
-              <div className="flex shrink-0 flex-wrap items-center gap-1">
+              <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
                 {user.online ? (
                   <Badge
                     variant="success"

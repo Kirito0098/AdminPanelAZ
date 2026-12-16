@@ -131,15 +131,18 @@ export default function SettingsSectionBrowser({
                           <span className="min-w-0 flex-1">
                             <span
                               className={cn(
-                                'block',
-                                isHub ? 'truncate text-[13px] font-medium' : 'text-pretty',
+                                'block truncate',
+                                isHub ? 'text-[13px] font-medium' : '',
                               )}
                               title={item.label}
                             >
                               {item.label}
                             </span>
                             {isHub ? (
-                              <span className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                              <span
+                                className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground sm:line-clamp-1"
+                                title={item.description}
+                              >
                                 {item.description}
                               </span>
                             ) : null}

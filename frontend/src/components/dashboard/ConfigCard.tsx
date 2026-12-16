@@ -99,6 +99,8 @@ interface MetaRow {
   mono?: boolean
   /** Значение — единый токен (IP, дата, статус): не переносится внутри. */
   nowrap?: boolean
+  /** Длинное значение (дата со сроком, лимит): строка на всю ширину карточки, а не в колонке. */
+  wide?: boolean
   /** Ссылка, если значение должно быть кликабельным (например, владелец → /users/:id). */
   href?: string
 }
@@ -165,13 +167,10 @@ function formatTrafficMeta(
     if (policy.traffic_bytes_left_human) {
       value += ` · осталось ${policy.traffic_bytes_left_human}`
     }
-    return metaRow(
-      'traffic',
-      Gauge,
-      'Трафик',
-      value,
-      policy.traffic_limit_exceeded ? 'danger' : 'default',
-    )
+    return {
+      ...metaRow('traffic', Gauge, 'Трафик', value, policy.traffic_limit_exceeded ? 'danger' : 'default'),
+      wide: true,
+    }
   }
 
   const consumed = displayed.human && displayed.bytes > 0 ? displayed.human : '0 B'
@@ -180,7 +179,13 @@ function formatTrafficMeta(
 
 function formatBlockMeta(policy: ClientAccessPolicy | undefined): MetaRow {
   const block = formatBlockStatus(policy)
-  return metaRow('block', Shield, 'Блокировка', block.value, block.tone, false, undefined, true)
+  // Короткие статусы ('нет', 'да', 'временная') живут в колонке; длинные
+  // (с датой/причиной разблокировки) — на всю ширину карточки, иначе
+  // многоточие съедает хвост даже на настольной ширине.
+  return {
+    ...metaRow('block', Shield, 'Блокировка', block.value, block.tone, false, undefined, true),
+    wide: block.value.length > 16,
+  }
 }
 
 function formatConnectionMeta(online: boolean | null): MetaRow {
@@ -216,12 +221,15 @@ function buildCompactMeta(
   localIp?: string | null,
 ): MetaRow[] {
   const rows: MetaRow[] = [
-    metaRow('created', Calendar, 'Создан', formatCreatedAt(config.created_at), 'default', false, undefined, true),
+    {
+      ...metaRow('created', Calendar, 'Создан', formatCreatedAt(config.created_at), 'default', false, undefined, true),
+      wide: true,
+    },
   ]
 
   if (config.vpn_type === 'openvpn') {
-    rows.push(
-      metaRow(
+    rows.push({
+      ...metaRow(
         'cert',
         KeyRound,
         'Сертификат',
@@ -231,7 +239,8 @@ function buildCompactMeta(
         undefined,
         true,
       ),
-    )
+      wide: true,
+    })
   }
 
   if (isAdmin && config.owner_username) {
@@ -263,8 +272,8 @@ function buildCompactMeta(
     if (isNoiseMetaLine(line.text, tone, { hideTraffic: true, hideBlock: true })) continue
     const parsed = splitMetaText(line.text)
     if (!parsed.value && !parsed.label) continue
-    rows.push(
-      metaRow(
+    rows.push({
+      ...metaRow(
         line.text,
         line.text.startsWith('Трафик') || line.text.startsWith('Лимит') ? Gauge : Shield,
         parsed.label,
@@ -274,7 +283,8 @@ function buildCompactMeta(
         undefined,
         true,
       ),
-    )
+      wide: true,
+    })
   }
 
   return rows
@@ -286,6 +296,7 @@ function MetaLine({ row }: { row: MetaRow }) {
     <div
       className={cn(
         'flex min-w-0 items-baseline gap-1.5 text-xs leading-snug',
+        row.wide && 'col-span-full',
         row.tone === 'danger' && 'text-destructive',
         row.tone === 'warning' && 'text-amber-700 dark:text-amber-300',
         row.tone === 'success' && 'text-emerald-700 dark:text-emerald-400',
@@ -294,10 +305,11 @@ function MetaLine({ row }: { row: MetaRow }) {
       <Icon size={12} className="mt-0.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 text-muted-foreground">{row.label}</span>
       <span
+        title={row.nowrap ? row.value : undefined}
         className={cn(
           'min-w-0 font-medium',
-          // Токены (IP, дата, статус) не рвутся посреди значения: строка метаданных
-          // занимает всю ширину карточки, а хвост длинного значения усекается.
+          // Токены (IP, дата, статус) не рвутся посреди значения: хвост длинного
+          // значения усекается, полный текст — в подсказке.
           row.nowrap ? 'truncate' : 'break-words',
           row.mono && 'font-mono text-[11px]',
         )}
@@ -651,7 +663,9 @@ export default function ConfigCard({
 
       <CardContent className="flex flex-1 flex-col space-y-2.5 p-4 pt-0">
         {metaRows.length > 0 && (
-          <div className="grid grid-cols-1 gap-y-1.5">
+          // Колонки по ширине самой карточки, а не экрана: две — только когда в каждую
+          // помещается подпись со значением (13rem), иначе одна; длинные строки — wide.
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-x-4 gap-y-1.5">
             {metaRows.map((row) => (
               <MetaLine key={row.key} row={row} />
             ))}

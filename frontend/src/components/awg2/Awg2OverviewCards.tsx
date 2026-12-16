@@ -99,16 +99,16 @@ export default function Awg2OverviewCards({
             </CardContent>
           </>
         )
-        const className = `border-l-4 transition-colors ${card.accent}`
+        const className = `h-full border-l-4 transition-colors ${card.accent}`
         if (card.key === 'clients') {
           return (
             <Link
               key={card.key}
               to="/"
-              className={`block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
+              className="block h-full rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title="Открыть Клиенты"
             >
-              {inner}
+              <Card className={className}>{inner}</Card>
             </Link>
           )
         }

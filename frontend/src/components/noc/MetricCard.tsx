@@ -31,7 +31,7 @@ export default function MetricCard({ label, value, icon: Icon, accent = 'default
           {value}
         </p>
         {sub && (
-          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground" title={sub}>
+          <p className="mt-0.5 line-clamp-2 sm:line-clamp-1 text-xs text-muted-foreground" title={sub}>
             {sub}
           </p>
         )}

@@ -45,7 +45,7 @@ export default function ServiceMatrix({
           </div>
           <div className="min-w-0 flex-1">
             <span
-              className="block break-all text-sm font-medium leading-snug"
+              className="block break-all text-sm font-medium leading-snug sm:truncate sm:break-normal"
               title={s.name}
             >
               {s.name}
@@ -66,7 +66,7 @@ export default function ServiceMatrix({
               title={s.active ? 'Перезапустить службу' : 'Перезапустить неактивную службу'}
             >
               <RefreshCw size={12} className={cn(restartingName === s.name && 'animate-spin')} />
-              Перезапустить
+              <span className="md:hidden">Перезапустить</span>
             </Button>
           )}
         </div>

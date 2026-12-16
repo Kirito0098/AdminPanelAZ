@@ -688,7 +688,7 @@ export default function MonitoringConnectionsList({
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-[86px] text-xs uppercase tracking-wide">Протокол</TableHead>
                 {showNodeColumn && <TableHead className="w-[90px]">Узел</TableHead>}
-                <TableHead className="w-[140px]" aria-sort={ariaSort('client')}>
+                <TableHead className="w-[140px] xl:w-[200px]" aria-sort={ariaSort('client')}>
                   <SortHeader label={NOC_SORT_LABELS.client} sortKey="client" active={sortKey === 'client'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
                 <TableHead className="w-[140px]">Адрес / локация</TableHead>
@@ -735,7 +735,7 @@ export default function MonitoringConnectionsList({
                     <div className="min-w-0 space-y-1">
                       <Link
                         to={`/monitoring?tab=traffic&client=${encodeURIComponent(row.clientName)}`}
-                        className="block truncate text-sm font-semibold text-primary hover:underline"
+                        className="block truncate text-sm font-semibold text-primary hover:underline lg:whitespace-normal lg:overflow-visible lg:break-words"
                         title={row.clientName}
                       >
                         {row.clientName}
