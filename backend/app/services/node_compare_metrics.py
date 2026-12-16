@@ -64,9 +64,10 @@ def extract_cidr_routes_count(
         value = None
 
     if node_id is not None and ttl > 0:
+        stored_now = time.monotonic()
         cache_ttl = ttl if value is not None else min(ttl, _CIDR_ROUTES_NEGATIVE_TTL_SECONDS)
         with _cidr_routes_lock:
-            _cidr_routes_cache[int(node_id)] = (now + cache_ttl, value)
+            _cidr_routes_cache[int(node_id)] = (stored_now + cache_ttl, value)
     return value
 
 

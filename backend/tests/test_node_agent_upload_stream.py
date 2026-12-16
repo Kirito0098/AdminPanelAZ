@@ -89,14 +89,15 @@ def test_profile_import_rejects_oversized_archive(agent, monkeypatch):
     assert "МБ" in response.json()["detail"]
 
 
-def test_profile_import_still_passes_archive_bytes(agent, monkeypatch):
-    received: list[bytes] = []
+def test_profile_import_streams_upload_to_temp_file(agent, monkeypatch, no_full_read):
+    received: list[tuple[object, Path, bytes]] = []
 
-    class ImportService:
-        def import_openvpn_client_profiles_archive(self, content: bytes) -> None:
-            received.append(content)
+    def fake_import(service, archive_path):
+        path = Path(archive_path)
+        received.append((service, path, path.read_bytes()))
 
-    monkeypatch.setattr(agent, "service", ImportService())
+    monkeypatch.setattr(agent, "service", object())
+    monkeypatch.setattr(agent.archive_import_lib, "import_openvpn_profiles_from_path", fake_import)
     payload = b"profiles-archive"
 
     response = TestClient(agent.app).post(
@@ -106,4 +107,5 @@ def test_profile_import_still_passes_archive_bytes(agent, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert received == [payload]
+    assert received[0][2] == payload
+    assert not received[0][1].exists()

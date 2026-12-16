@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -62,18 +63,32 @@ def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool
                 actions.add("crypto_sync")
                 has_healable = True
                 continue
+            if kind == "host_settings":
+                actions.add("antizapret")
+                has_healable = True
+                continue
+            if kind == "shadow_configs":
+                actions.add("policy")
+                has_healable = True
+                continue
+            if kind == "awg2_probe":
+                has_unhealable = True
+                continue
             if kind == "fingerprint":
                 path = str(mismatch.get("path") or "")
                 if path == "antizapret/config":
                     actions.add("config")
                     actions.add("antizapret")
                     has_healable = True
-                elif path == "wireguard/conf_files" or path.startswith(_PKI_FP_PREFIX):
+                elif (
+                    path in {"wireguard/conf_files", "openvpn/client_profiles"}
+                    or path.startswith(_PKI_FP_PREFIX)
+                ):
                     actions.add("crypto_sync")
                     has_healable = True
                 else:
-                    actions.add("config")
-                    has_healable = True
+                    # Unknown path: do not heal blindly with config files.
+                    has_unhealable = True
 
     if has_unhealable and not has_healable:
         return set(), True
@@ -127,6 +142,28 @@ def _attempt_incremental_heal(
 
     errors: list[str] = []
     drifts: list[str] = []
+    replica_entries = verify_result.get("replicas") or []
+    target_replica_ids = (
+        {
+            int(replica["node_id"])
+            for replica in replica_entries
+            if replica.get("online", True) and replica.get("node_id") is not None
+        }
+        if replica_entries
+        else None
+    )
+
+    def _invoke(heal) -> dict[str, Any]:
+        if target_replica_ids is None:
+            return heal(db, group)
+        try:
+            supports_filter = "replica_ids" in inspect.signature(heal).parameters
+        except (TypeError, ValueError):
+            supports_filter = False
+        if supports_filter:
+            return heal(db, group, replica_ids=target_replica_ids)
+        return heal(db, group)
+
     heal_calls = (
         ("crypto_sync", heal_crypto_drift),
         ("config", heal_config_drift),
@@ -136,13 +173,18 @@ def _attempt_incremental_heal(
     for action, heal in heal_calls:
         if action not in actions:
             continue
-        if action in _HEALS_TAKING_GROUP_LOCK:
-            result = heal(db, group)
-        else:
-            # Тот же per-group flock, что у синхронизации клиента и AWG2: хил не
-            # должен перемешиваться с операцией, меняющей те же реплики.
-            with ha_group_lock(group.id):
-                result = heal(db, group)
+        try:
+            if action in _HEALS_TAKING_GROUP_LOCK:
+                result = _invoke(heal)
+            else:
+                # Тот же per-group flock, что у синхронизации клиента и AWG2: хил не
+                # должен перемешиваться с операцией, меняющей те же реплики.
+                with ha_group_lock(group.id):
+                    result = _invoke(heal)
+        except Exception as exc:  # noqa: BLE001 - one heal action must not abort the rest
+            logger.warning("Node sync auto-heal %s failed for group %s: %s", action, group.name, exc)
+            errors.append(f"{action}: {exc}")
+            continue
         errors.extend(str(entry.get("error") or entry) for entry in result.get("errors") or [])
         drifts.extend(str(entry.get("error") or entry) for entry in result.get("drifts") or [])
 
@@ -189,8 +231,13 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
 
     # Дрейф (файлы скопированы, runtime не применён) — не неудачная попытка
     # автолечения: счётчик растёт только на реальные ошибки и на непонятное
-    # расхождение, которое «успешный» хил не убрал.
-    heal_incremented = heal.attempted and (bool(heal.errors) or not heal.drifts)
+    # расхождение, которое «успешный» хил не убрал. Оставшийся offline-узел
+    # (или другая нелечимая причина) неудачей автолечения не считается.
+    remaining_actions, remaining_unhealable_only = classify_heal_actions(result)
+    has_healable_remaining = bool(remaining_actions) and not remaining_unhealable_only
+    heal_incremented = bool(
+        heal.attempted and (bool(heal.errors) or (not heal.drifts and has_healable_remaining))
+    )
     heal_failures = prior_failures + 1 if heal_incremented else prior_failures
     result = _merge_heal_failure_count(result, heal_failures)
     _persist_verify_result(group, result)

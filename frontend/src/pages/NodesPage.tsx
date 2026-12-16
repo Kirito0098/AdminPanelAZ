@@ -92,7 +92,12 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
-import { findNodeHaMembership, nodeDeleteBlockedMessage, nodeHaDeleteBlockedHint } from '@/lib/nodeHa'
+import {
+  findNodeHaMembership,
+  isNodeHaReplica,
+  nodeDeleteBlockedMessage,
+  nodeHaDeleteBlockedHint,
+} from '@/lib/nodeHa'
 import {
   PROXY_LINK_NONE,
   linkedVpnNodeIdFromSelectorValue,
@@ -1428,6 +1433,7 @@ export default function NodesPage() {
                                   <NodeActions
                                     node={node}
                                     isActive={isActive}
+                                    isReplica={isNodeHaReplica(node.id, syncGroups)}
                                     isProxy={isProxy}
                                     healthLoading={healthLoading === node.id}
                                     activateLoading={activateLoading === node.id}

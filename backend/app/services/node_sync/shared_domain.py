@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.models import Node, NodeSyncGroup, SyncStatus
 from app.services.cidr.apply_pipeline import apply_key_for_adapter, apply_slot
 from app.services.node_manager import get_adapter_for_node
+from app.services.node_sync.client_sync import ha_group_lock
 from app.services.node_sync.group_status import fail_group_on_error
 from app.services.node_sync.groups import (
     effective_openvpn_domain,
@@ -34,7 +35,7 @@ from app.services.node_sync.groups import (
     parse_replica_node_ids,
 )
 from app.services.node_sync.openvpn_restart import restart_all_openvpn_servers
-from app.services.node_sync.vpn_state_sync import clear_openvpn_restart_pending, copy_openvpn_profiles_from_primary
+from app.services.node_sync.vpn_state_sync import copy_openvpn_profiles_from_primary
 from app.services.openvpn_remote_hosts import (
     align_remote_hosts_to_domain,
     hosts_to_json,
@@ -87,6 +88,13 @@ def _shared_domain_success_message(result: dict[str, Any]) -> str:
     return ". ".join(parts) + "."
 
 
+def _clear_openvpn_restart_pending_by_id(db: Session, node_id: int) -> None:
+    db.query(Node).filter(Node.id == node_id).update(
+        {"openvpn_restart_pending": False}, synchronize_session=False
+    )
+    db.commit()
+
+
 def apply_shared_domain_to_members(
     db: Session,
     group: NodeSyncGroup,
@@ -102,17 +110,55 @@ def apply_shared_domain_to_members(
     work right after. Errors on one node are recorded but never abort the rest (partial
     failure is reflected via ``success=False`` and the ``errors`` list).
     """
+    group_id = group.id if isinstance(getattr(group, "id", None), int) else 0
+    with ha_group_lock(group_id):
+        return _apply_shared_domain_to_members_locked(
+            db,
+            group,
+            run_apply=run_apply,
+            apply_replicas=apply_replicas,
+            progress_callback=progress_callback,
+        )
+
+
+def _apply_shared_domain_to_members_locked(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    run_apply: bool = True,
+    apply_replicas: bool = True,
+    progress_callback: ProgressCallback | None = None,
+) -> dict[str, Any]:
     openvpn_host = effective_openvpn_domain(group)
     wireguard_host = effective_wireguard_domain(group)
+    domain_label = format_shared_domains_label(group)
+    primary_node_id = group.primary_node_id
     updates = {"openvpn_host": openvpn_host, "wireguard_host": wireguard_host}
     nodes = get_member_nodes(db, group)
+    member_infos = [
+        {
+            "node": node,
+            "id": node.id,
+            "name": node.name,
+            "openvpn_remote_hosts": node.openvpn_remote_hosts,
+            "openvpn_multihome": node.openvpn_multihome,
+            "openvpn_restart_pending": node.openvpn_restart_pending,
+        }
+        for node in nodes
+    ]
+    for info in member_infos:
+        try:
+            db.expunge(info["node"])
+        except Exception:  # noqa: BLE001 - test doubles/plain nodes are not session-bound
+            pass
+    db.commit()
 
     def progress(percent: int, stage: str, message: str | None = None) -> None:
         if progress_callback:
             progress_callback(percent, stage, message)
 
     result: dict[str, Any] = {
-        "domain": format_shared_domains_label(group),
+        "domain": domain_label,
         "openvpn_host": openvpn_host,
         "wireguard_host": wireguard_host,
         "updated": [],
@@ -130,28 +176,36 @@ def apply_shared_domain_to_members(
         result["errors"].append({"error": "В группе нет доступных узлов"})
         return result
 
-    total = len(nodes)
+    total = len(member_infos)
 
     progress(5, "Запись OPENVPN_HOST / WIREGUARD_HOST в setup…")
-    for index, node in enumerate(nodes):
+    remote_updates: dict[int, str] = {}
+    for index, info in enumerate(member_infos):
+        node = info["node"]
         percent = 5 + int((index / total) * 35)
-        progress(percent, f"{node.name}: запись хостов в setup…")
+        progress(percent, f"{info['name']}: запись хостов в setup…")
         try:
             get_adapter_for_node(node).update_antizapret_settings(updates)
             # Remotes list wins on disk patch/download — replace with domain only
             # so foreign hosts from another HA/proxy do not stay in .ovpn.
             aligned = align_remote_hosts_to_domain(
-                openvpn_host, parse_hosts_json(node.openvpn_remote_hosts)
+                openvpn_host, parse_hosts_json(info["openvpn_remote_hosts"])
             )
-            node.openvpn_remote_hosts = hosts_to_json(aligned)
-            db.add(node)
-            result["updated"].append({"node_id": node.id, "node_name": node.name})
+            hosts_json = hosts_to_json(aligned)
+            node.openvpn_remote_hosts = hosts_json
+            info["openvpn_remote_hosts"] = hosts_json
+            remote_updates[info["id"]] = hosts_json
+            result["updated"].append({"node_id": info["id"], "node_name": info["name"]})
         except Exception as exc:
-            logger.warning("Shared domain setup write failed on %s: %s", node.name, exc)
+            logger.warning("Shared domain setup write failed on %s: %s", info["name"], exc)
             result["errors"].append(
-                {"node_id": node.id, "node_name": node.name, "stage": "setup", "error": str(exc)}
+                {"node_id": info["id"], "node_name": info["name"], "stage": "setup", "error": str(exc)}
             )
     try:
+        for node_id, hosts_json in remote_updates.items():
+            db.query(Node).filter(Node.id == node_id).update(
+                {"openvpn_remote_hosts": hosts_json}, synchronize_session=False
+            )
         db.commit()
     except Exception as exc:
         logger.warning("Shared domain remotes commit failed: %s", exc)
@@ -159,18 +213,19 @@ def apply_shared_domain_to_members(
 
     if run_apply:
         primary_adapter = None
-        for index, node in enumerate(nodes):
-            is_primary = node.id == group.primary_node_id
+        for index, info in enumerate(member_infos):
+            node = info["node"]
+            is_primary = info["id"] == primary_node_id
             if not apply_replicas and not is_primary:
                 continue
             percent = 45 + int((index / total) * 50)
-            progress(percent, f"{node.name}: doall.sh + client.sh 7…")
+            progress(percent, f"{info['name']}: doall.sh + client.sh 7…")
             try:
                 adapter = get_adapter_for_node(node)
                 with apply_slot(node_key=apply_key_for_adapter(adapter)):
                     doall_output = adapter.apply_config_changes()
                     recreate_output = adapter.recreate_profiles()
-                hosts = parse_hosts_json(node.openvpn_remote_hosts)
+                hosts = parse_hosts_json(info["openvpn_remote_hosts"])
                 if is_primary:
                     primary_adapter = adapter
                     # Patch primary remotes before replicas copy profiles.
@@ -179,7 +234,7 @@ def apply_shared_domain_to_members(
                 elif primary_adapter is not None:
                     # Replace locally regenerated .ovpn with a byte-copy from
                     # primary to preserve profile parity (same as Push full).
-                    progress(percent, f"{node.name}: копия .ovpn с основного узла…")
+                    progress(percent, f"{info['name']}: копия .ovpn с основного узла…")
                     copy_openvpn_profiles_from_primary(primary_adapter, adapter)
                     # Then apply this replica's own remote-hosts list.
                     if hosts:
@@ -187,8 +242,8 @@ def apply_shared_domain_to_members(
                 else:
                     result["errors"].append(
                         {
-                            "node_id": node.id,
-                            "node_name": node.name,
+                            "node_id": info["id"],
+                            "node_name": info["name"],
                             "stage": "profile_copy",
                             "error": (
                                 "Копия .ovpn с основного узла пропущена: "
@@ -196,10 +251,10 @@ def apply_shared_domain_to_members(
                             ),
                         }
                     )
-                progress(percent, f"{node.name}: перезапуск OpenVPN…")
+                progress(percent, f"{info['name']}: перезапуск OpenVPN…")
                 # Read before the restart: a PKI sync marking the node meanwhile still owes its own.
-                restart_owed = not is_primary and node.openvpn_restart_pending is True
-                if bool(node.openvpn_multihome):
+                restart_owed = not is_primary and info["openvpn_restart_pending"] is True
+                if bool(info["openvpn_multihome"]):
                     from app.services.openvpn_multihome import maybe_ensure_node_openvpn_multihome
 
                     mh = maybe_ensure_node_openvpn_multihome(adapter, node) or {}
@@ -213,18 +268,18 @@ def apply_shared_domain_to_members(
                     restart_result = restart_all_openvpn_servers(adapter)
                 result["openvpn_restart"].append(
                     {
-                        "node_id": node.id,
-                        "node_name": node.name,
+                        "node_id": info["id"],
+                        "node_name": info["name"],
                         **restart_result,
                     }
                 )
                 if restart_owed and restart_result.get("success") and not restart_result.get("failed"):
-                    clear_openvpn_restart_pending(db, node)
+                    _clear_openvpn_restart_pending_by_id(db, info["id"])
                 if restart_result.get("failed"):
                     result["errors"].append(
                         {
-                            "node_id": node.id,
-                            "node_name": node.name,
+                            "node_id": info["id"],
+                            "node_name": info["name"],
                             "stage": "openvpn_restart",
                             "error": "; ".join(
                                 f"{item.get('unit')}: {item.get('error')}"
@@ -234,17 +289,17 @@ def apply_shared_domain_to_members(
                     )
                 result["applied"].append(
                     {
-                        "node_id": node.id,
-                        "node_name": node.name,
+                        "node_id": info["id"],
+                        "node_name": info["name"],
                         "doall": (doall_output or "")[:500],
                         "recreate": (recreate_output or "")[:500],
                         "openvpn_restarted": list(restart_result.get("restarted") or []),
                     }
                 )
             except Exception as exc:
-                logger.warning("Shared domain apply failed on %s: %s", node.name, exc)
+                logger.warning("Shared domain apply failed on %s: %s", info["name"], exc)
                 result["errors"].append(
-                    {"node_id": node.id, "node_name": node.name, "stage": "apply", "error": str(exc)}
+                    {"node_id": info["id"], "node_name": info["name"], "stage": "apply", "error": str(exc)}
                 )
 
     progress(100, "Готово")

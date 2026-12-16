@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +13,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import Node, NodeStatus
+from app.models import BackgroundTask, Node, NodeStatus
 from app.services import node_update_roll
 
 
@@ -164,6 +166,114 @@ def test_enqueue_roll_rejects_empty_and_missing_nodes(rolling):
     with pytest.raises(ValueError) as exc:
         node_update_roll.enqueue_node_update_roll(rolling, node_ids=[4242], actor_username="admin")
     assert "4242" in str(exc.value)
+
+
+def test_concurrent_roll_enqueue_creates_only_one_task(tmp_path, monkeypatch):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'panel.db'}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    setup = factory()
+    try:
+        node_id = _add_node(setup, name="n1")
+    finally:
+        setup.close()
+
+    barrier = threading.Barrier(2)
+
+    class _ControlledRollService:
+        def __init__(self):
+            self.created: list[str] = []
+
+        def enqueue_background_task(self, task_type, task_callable, **kwargs):
+            try:
+                barrier.wait(timeout=1.0)
+            except threading.BrokenBarrierError:
+                pass
+            task_id = f"roll-{threading.get_ident()}"
+            with factory() as session:
+                session.add(
+                    BackgroundTask(
+                        id=task_id,
+                        task_type=task_type,
+                        status="queued",
+                        message=kwargs.get("queued_message"),
+                        subject_key=kwargs.get("subject_key"),
+                    )
+                )
+                session.commit()
+            self.created.append(task_id)
+            return SimpleNamespace(id=task_id)
+
+    service = _ControlledRollService()
+    monkeypatch.setattr(node_update_roll, "background_task_service", service)
+    results: list[str] = []
+    start = threading.Barrier(2)
+
+    def run_one():
+        session = factory()
+        try:
+            start.wait(timeout=2)
+            try:
+                node_update_roll.enqueue_node_update_roll(
+                    session, node_ids=[node_id], actor_username="admin"
+                )
+                results.append("created")
+            except Exception as exc:  # noqa: BLE001 - the test inspects the rejection
+                results.append(type(exc).__name__)
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=run_one) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert sorted(results) == ["NodeUpdateRollConflictError", "created"]
+    assert len(service.created) == 1
+    engine.dispose()
+
+
+def test_single_update_rechecks_active_roll_under_node_lock(rolling, monkeypatch):
+    from app.routers import nodes as nodes_router
+
+    node_id = _add_node(rolling, name="n1")
+    adapter = FakeAdapter({"success": True, "message": "ok"})
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(nodes_router, "_detach_node_for_network", lambda _db, _node: None)
+    monkeypatch.setattr(nodes_router, "check_node_health", lambda _node: {"status": "online"})
+    monkeypatch.setattr(nodes_router, "update_node_from_health", lambda _node, _health, _db: None)
+
+    @contextmanager
+    def lock_that_queues_roll(_node_id):
+        rolling.add(
+            BackgroundTask(
+                id="race-roll",
+                task_type="node_update_roll",
+                status="running",
+                message="roll",
+            )
+        )
+        rolling.commit()
+        yield
+
+    monkeypatch.setattr(nodes_router, "node_update_lock", lock_that_queues_roll)
+
+    with pytest.raises(HTTPException) as exc:
+        nodes_router.apply_node_update_endpoint(
+            node_id,
+            SimpleNamespace(),
+            request=SimpleNamespace(),
+            admin=SimpleNamespace(id=1, username="admin"),
+            db=rolling,
+        )
+
+    assert exc.value.status_code == 409
+    assert adapter.calls == 0
 
 
 def test_update_endpoint_rejects_local_node(rolling, monkeypatch):

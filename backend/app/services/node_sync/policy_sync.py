@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -20,6 +21,7 @@ from app.services.access_until import set_access_until as set_policy_access_unti
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import find_sync_group_for_primary, get_replica_nodes, is_auto_sync_enabled
 from app.services.node_sync.replicate import ReplicateOperation, ReplicateResult, finalize_replicate_outcome, get_shadow_configs
+from app.services.node_sync.shadow_link import link_shadow_configs_for_group
 from app.services.policy_import import copy_access_policies_from_node, copy_single_client_policy
 
 logger = logging.getLogger(__name__)
@@ -249,11 +251,16 @@ def maybe_replicate_policy_op(
     if not group or not is_auto_sync_enabled(group):
         return None
 
+    name_filter = (
+        VpnConfig.client_name == client_name
+        if vpn_type == VpnType.openvpn
+        else func.lower(VpnConfig.client_name) == client_name.strip().lower()
+    )
     primary_config = (
         db.query(VpnConfig)
         .filter(
             VpnConfig.node_id == node_id,
-            VpnConfig.client_name == client_name,
+            name_filter,
             VpnConfig.vpn_type == vpn_type,
         )
         .first()
@@ -264,7 +271,12 @@ def maybe_replicate_policy_op(
     return replicate_policy_op(db, group, primary_config, op, **kwargs)
 
 
-def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
+def heal_policy_drift(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    replica_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """Incremental reconcile heal: copy all access policies from primary to replicas."""
     if not is_auto_sync_enabled(group):
         return {"success": False, "skipped": True, "errors": [], "applied": []}
@@ -280,8 +292,14 @@ def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             "applied": [],
         }
 
+    # Восстановить потерянные shadow-строки до копирования политик: без них
+    # последующие policy-операции пропускают реплику.
+    link_shadow_configs_for_group(db, group, only_replica_ids=replica_ids)
     result = ReplicateResult(operation=ReplicateOperation.POLICY_COPY_ALL)
-    for replica_node in get_replica_nodes(db, group):
+    replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
+    for replica_node in replica_nodes:
         try:
             copy_access_policies_from_node(db, primary_node, replica_node)
             adapter = get_adapter_for_node(replica_node)

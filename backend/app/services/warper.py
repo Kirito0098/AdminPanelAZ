@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import fcntl
 import ipaddress
 import json
 import logging
+import os
+import queue
 import re
+import signal
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections.abc import Iterator
@@ -29,6 +35,9 @@ WARPER_DOMAINS_FILE = WARPER_DIR / "domains.txt"
 WARPER_TRAFFIC_FILE = WARPER_DIR / "traffic.json"
 WARPER_VERSION_FILE = WARPER_DIR / "version"
 WARPER_UPDATE_MARKER = WARPER_DIR / ".update-complete"
+WARPER_UPDATE_LOCK = Path(os.environ.get("WARPER_UPDATE_LOCK", "/run/az-warp-update.lock"))
+WARPER_UPDATE_STREAM_TIMEOUT_SECONDS = 600.0
+WARPER_UPDATE_WAIT_TIMEOUT_SECONDS = 600
 WARPER_CONFIG_ROOTS: tuple[Path, ...] = (Path("/root"), Path("/root/warper"))
 WARP_KEY_SOURCES = ("system", "wgcf", "root", "generate")
 SINGBOX_ACTIONS = ("start", "stop", "restart", "enable", "disable", "upgrade")
@@ -1399,34 +1408,100 @@ class WarperService:
         finally:
             self._after_update()
 
-    def iter_update_stream_events(self) -> Iterator[dict[str, Any]]:
-        stream_fn = self._updates_method("update_stream")
-        proc, err = stream_fn()
-        if err:
-            yield {"event": "error", "detail": err}
-            return
-        if proc is None:
-            yield {"event": "error", "detail": "Не удалось запустить обновление"}
-            return
+    def _acquire_update_lock(self):
+        WARPER_UPDATE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        handle = WARPER_UPDATE_LOCK.open("a+", encoding="utf-8")
         try:
-            stdout = proc.stdout
-            if stdout is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return None
+        return handle
+
+    @staticmethod
+    def _kill_update_process_group(proc) -> None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _iter_update_stdout(proc, deadline: float) -> Iterator[str]:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                for raw in iter(stdout.readline, ""):
+                    lines.put(raw)
+            finally:
+                lines.put(None)
+
+        thread = threading.Thread(target=_reader, name="warper-update-reader", daemon=True)
+        thread.start()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя")
+            try:
+                item = lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя") from exc
+            if item is None:
+                return
+            yield item
+
+    def iter_update_stream_events(self) -> Iterator[dict[str, Any]]:
+        lock_handle = self._acquire_update_lock()
+        if lock_handle is None:
+            yield {"event": "error", "detail": "Обновление AZ-WARP уже выполняется: lock занят"}
+            return
+        proc = None
+        try:
+            stream_fn = self._updates_method("update_stream")
+            proc, err = stream_fn()
+            if err:
+                yield {"event": "error", "detail": err}
+                return
+            if proc is None:
+                yield {"event": "error", "detail": "Не удалось запустить обновление"}
+                return
+            if proc.stdout is None:
                 yield {"event": "error", "detail": "stdout обновления недоступен"}
                 return
-            for line in iter(stdout.readline, ""):
+            deadline = time.monotonic() + WARPER_UPDATE_STREAM_TIMEOUT_SECONDS
+            for line in self._iter_update_stdout(proc, deadline):
                 if line:
                     yield {"event": "log", "line": line.rstrip("\n")}
-            rc = proc.wait(timeout=600)
+            remaining = max(0.0, deadline - time.monotonic())
+            if proc.poll() is None:
+                if remaining <= 0:
+                    raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя")
+                rc = proc.wait(timeout=min(float(WARPER_UPDATE_WAIT_TIMEOUT_SECONDS), remaining))
+            else:
+                rc = proc.returncode
             self._after_update()
             done: dict[str, Any] = {"event": "done", "return_code": rc, "success": rc == 0}
             if rc == 0 and is_update_pending():
                 done["update_pending"] = True
             yield done
+        except TimeoutError as exc:
+            yield {"event": "error", "detail": str(exc) or "Таймаут обновления AZ-WARP"}
+        except subprocess.TimeoutExpired:
+            yield {"event": "error", "detail": "Таймаут обновления AZ-WARP"}
         except Exception as exc:
             yield {"event": "error", "detail": str(exc)}
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            try:
+                if proc is not None and proc.poll() is None:
+                    self._kill_update_process_group(proc)
+            finally:
+                lock_handle.close()
 
 
 def _singbox_systemctl(action: str) -> dict[str, Any]:

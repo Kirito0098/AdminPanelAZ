@@ -33,6 +33,22 @@ describe('parseHttpErrorBody', () => {
     ).toBe('Синхронизация уже выполняется')
   })
 
+  it('extracts preflight errors from a 422 detail object', () => {
+    const body = JSON.stringify({
+      detail: {
+        errors: [
+          'Replica «replica-11» не online',
+          'Primary «primary-10» не online',
+        ],
+      },
+    })
+
+    const message = parseHttpErrorBody(body, 422)
+
+    expect(message).toContain('Replica «replica-11» не online')
+    expect(message).not.toContain('{')
+  })
+
   it('does not print a JSON object for a code-only detail', () => {
     const message = parseHttpErrorBody(
       JSON.stringify({ detail: { code: 'active_node_changed' } }),

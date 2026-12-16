@@ -7,9 +7,11 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
 from cryptography import x509
+from fastapi import HTTPException, status
 
 from app.models import VpnType
 from app.services.openvpn_cert import (
@@ -24,8 +26,16 @@ from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
 logger = logging.getLogger(__name__)
 
 EASYRSA_INDEX_PATH = Path("/etc/openvpn/easyrsa3/pki/index.txt")
+# The agent stops walking profiles at this budget; the panel HTTP timeout outlives it.
+PROFILE_CERT_STATUS_TIMEOUT_SECONDS = 300.0
+PROFILE_CERT_STATUS_AGENT_MARGIN_SECONDS = 30.0
 
 _CN_RE = re.compile(r"/CN=([^/\t]+)")
+
+
+def profile_cert_status_agent_timeout_seconds() -> float:
+    """Panel-side HTTP timeout for /openvpn/certs/status: above the agent deadline."""
+    return float(PROFILE_CERT_STATUS_TIMEOUT_SECONDS + PROFILE_CERT_STATUS_AGENT_MARGIN_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -62,6 +72,7 @@ class ProfileCertStatus:
     serial_hex: str | None
     not_after: datetime | None
     has_cert: bool
+    error: str | None = None
 
 
 def _normalize_serial_hex(raw: str) -> str | None:
@@ -239,38 +250,85 @@ def _issue_for_cert(
     return None
 
 
+def _cert_status_timeout(client_name: str, path: str = "", filename: str = "") -> ProfileCertStatus:
+    return ProfileCertStatus(
+        client_name=client_name,
+        path=path,
+        filename=filename,
+        serial_hex=None,
+        not_after=None,
+        has_cert=False,
+        error="Превышен лимит времени проверки сертификатов",
+    )
+
+
 def collect_profile_cert_statuses(
     adapter,
     client_names: list[str] | None = None,
+    *,
+    deadline: float | None = None,
 ) -> list[ProfileCertStatus]:
     """Read each profile once and extract its certificate — runs where the profiles live.
 
     The node agent calls this so the panel needs one request instead of one per client and
-    file; the local adapter calls it for the same reason.
+    file; the local adapter calls it for the same reason. The walk is bounded by
+    ``deadline`` so a huge profile set cannot outlive the panel HTTP timeout.
     """
+    if deadline is None:
+        deadline = monotonic() + PROFILE_CERT_STATUS_TIMEOUT_SECONDS
     names = list(client_names) if client_names is not None else adapter.list_openvpn_clients()
     statuses: list[ProfileCertStatus] = []
-    for client_name in names:
+    for index, client_name in enumerate(names):
+        if monotonic() >= deadline:
+            statuses.extend(_cert_status_timeout(name) for name in names[index:])
+            return statuses
         try:
             files = adapter.get_profile_files(client_name, VpnType.openvpn)
-        except Exception as exc:  # noqa: BLE001 - one unreadable client must not hide the rest
+        except Exception as exc:  # noqa: BLE001 - report the failed client instead of hiding it
             logger.warning("pki check: cannot list profiles for %s: %s", client_name, exc)
+            statuses.append(
+                ProfileCertStatus(
+                    client_name=client_name,
+                    path="",
+                    filename="",
+                    serial_hex=None,
+                    not_after=None,
+                    has_cert=False,
+                    error=f"Не удалось получить список профилей: {exc}",
+                )
+            )
             continue
         for entry in files:
             path = entry.get("path") or ""
             if not path:
                 continue
+            filename = entry.get("filename") or Path(path).name
+            if monotonic() >= deadline:
+                statuses.append(_cert_status_timeout(client_name, path, filename))
+                statuses.extend(_cert_status_timeout(name) for name in names[index + 1 :])
+                return statuses
             try:
                 content = adapter.read_profile_file(path)
-            except Exception as exc:  # noqa: BLE001 - a vanished profile is skipped, not fatal
+            except Exception as exc:  # noqa: BLE001 - report the unreadable profile instead of hiding it
                 logger.warning("pki check: cannot read profile %s for %s: %s", path, client_name, exc)
+                statuses.append(
+                    ProfileCertStatus(
+                        client_name=client_name,
+                        path=path,
+                        filename=filename,
+                        serial_hex=None,
+                        not_after=None,
+                        has_cert=False,
+                        error=f"Не удалось прочитать профиль: {exc}",
+                    )
+                )
                 continue
             pem = extract_pem_from_ovpn(content)
             statuses.append(
                 ProfileCertStatus(
                     client_name=client_name,
                     path=path,
-                    filename=entry.get("filename") or Path(path).name,
+                    filename=filename,
                     serial_hex=cert_serial_hex_from_pem(pem) if pem else None,
                     not_after=cert_not_after_utc(pem) if pem else None,
                     has_cert=pem is not None,
@@ -280,17 +338,20 @@ def collect_profile_cert_statuses(
 
 
 def profile_cert_status_payload(statuses: list[ProfileCertStatus]) -> list[dict[str, object]]:
-    return [
-        {
-            "client_name": status.client_name,
-            "path": status.path,
-            "filename": status.filename,
-            "serial_hex": status.serial_hex,
-            "not_after": status.not_after.isoformat() if status.not_after else None,
-            "has_cert": status.has_cert,
+    payload: list[dict[str, object]] = []
+    for cert_status in statuses:
+        item: dict[str, object] = {
+            "client_name": cert_status.client_name,
+            "path": cert_status.path,
+            "filename": cert_status.filename,
+            "serial_hex": cert_status.serial_hex,
+            "not_after": cert_status.not_after.isoformat() if cert_status.not_after else None,
+            "has_cert": cert_status.has_cert,
         }
-        for status in statuses
-    ]
+        if cert_status.error:
+            item["error"] = cert_status.error
+        payload.append(item)
+    return payload
 
 
 def profile_cert_statuses_from_payload(payload: list[dict[str, object]] | None) -> list[ProfileCertStatus]:
@@ -299,7 +360,9 @@ def profile_cert_statuses_from_payload(payload: list[dict[str, object]] | None) 
         if not isinstance(item, dict):
             continue
         path = str(item.get("path") or "")
-        if not path:
+        raw_error = item.get("error")
+        error = str(raw_error) if raw_error else None
+        if not path and not error:
             continue
         raw_serial = item.get("serial_hex")
         raw_not_after = item.get("not_after")
@@ -307,10 +370,11 @@ def profile_cert_statuses_from_payload(payload: list[dict[str, object]] | None) 
             ProfileCertStatus(
                 client_name=str(item.get("client_name") or ""),
                 path=path,
-                filename=str(item.get("filename") or Path(path).name),
+                filename=str(item.get("filename") or Path(path).name) if path else "",
                 serial_hex=_normalize_serial_hex(str(raw_serial)) if raw_serial else None,
                 not_after=parse_iso_expiry(str(raw_not_after)) if raw_not_after else None,
                 has_cert=bool(item.get("has_cert", raw_serial is not None)),
+                error=error,
             )
         )
     return statuses
@@ -343,9 +407,10 @@ def _profile_cert_statuses(adapter, client_names: list[str]) -> list[ProfileCert
         return None
     try:
         payload = getter(client_names)
-    except Exception as exc:  # noqa: BLE001 - fall back to per-profile reads instead of losing the check
-        logger.warning("pki check: batch certificate status unavailable: %s", exc)
-        return None
+    except HTTPException as exc:
+        if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED):
+            return None
+        raise
     if payload is None:
         return None
     return profile_cert_statuses_from_payload(payload)
@@ -370,8 +435,17 @@ def validate_client_profiles(
             continue
         try:
             content = adapter.read_profile_file(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - unreadable profile is a validation issue, not a skip
             logger.warning("pki check: cannot read profile %s for %s: %s", path, client_name, exc)
+            issues.append(
+                ProfileCertIssue(
+                    client_name=client_name,
+                    path=path,
+                    filename=filename,
+                    serial_hex=None,
+                    status="unreadable",
+                )
+            )
             continue
         issue = _issue_for_profile(
             client_name=client_name,
@@ -394,32 +468,49 @@ def validate_all_openvpn_profiles(
 ) -> ProfileValidationResult:
     entries = load_easyrsa_index(adapter)
     if client_names is None:
-        try:
-            client_names = adapter.list_openvpn_clients()
-        except Exception as exc:
-            logger.warning("pki check: cannot list OpenVPN clients: %s", exc)
-            client_names = []
+        client_names = adapter.list_openvpn_clients()
     names = list(client_names)
     current = now or datetime.now(timezone.utc)
     statuses = _profile_cert_statuses(adapter, names)
     if statuses is not None:
-        issues = [
-            issue
-            for issue in (
-                _issue_for_cert(
-                    client_name=status.client_name,
-                    path=status.path,
-                    filename=status.filename,
-                    has_cert=status.has_cert,
-                    serial_hex=status.serial_hex,
-                    not_after=status.not_after,
-                    entries=entries,
-                    now=current,
+        issues: list[ProfileCertIssue] = []
+        seen_clients: set[str] = set()
+        for status in statuses:
+            seen_clients.add(status.client_name)
+            if status.error:
+                issues.append(
+                    ProfileCertIssue(
+                        client_name=status.client_name,
+                        path=status.path,
+                        filename=status.filename,
+                        serial_hex=None,
+                        status="unreadable",
+                    )
                 )
-                for status in statuses
+                continue
+            issue = _issue_for_cert(
+                client_name=status.client_name,
+                path=status.path,
+                filename=status.filename,
+                has_cert=status.has_cert,
+                serial_hex=status.serial_hex,
+                not_after=status.not_after,
+                entries=entries,
+                now=current,
             )
-            if issue is not None
-        ]
+            if issue is not None:
+                issues.append(issue)
+        for name in names:
+            if name not in seen_clients:
+                issues.append(
+                    ProfileCertIssue(
+                        client_name=name,
+                        path="",
+                        filename="",
+                        serial_hex=None,
+                        status="unknown",
+                    )
+                )
         return ProfileValidationResult(ready=not issues, issues=tuple(issues))
 
     listed = batched_profile_files(adapter, [(name, VpnType.openvpn) for name in names])

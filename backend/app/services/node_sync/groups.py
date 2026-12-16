@@ -162,7 +162,8 @@ def raise_if_preflight_errors(errors: list[str]) -> None:
         return
     raise HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        detail={"errors": errors},
+        # message keeps the preflight reason readable for the UI parser; errors stays for callers.
+        detail={"message": "; ".join(errors), "errors": errors},
     )
 
 

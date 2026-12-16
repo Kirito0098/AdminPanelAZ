@@ -20,6 +20,7 @@ import {
   resolveHaSelectorValue,
   type HaSelectorOption,
 } from '@/lib/haNodeScope'
+import { isNodeHaReplica } from '@/lib/nodeHa'
 import { cn } from '@/lib/utils'
 import { NODE_STATUS_LABELS } from '@/lib/uiLabels'
 import type { NodeStatus } from '@/types'
@@ -209,7 +210,10 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
       </SelectTrigger>
       <SelectContent>
         {nodes
-          .filter((node) => (node.node_kind || 'vpn') !== 'proxy')
+          .filter(
+            (node) =>
+              (node.node_kind || 'vpn') !== 'proxy' && !isNodeHaReplica(node.id, syncGroups),
+          )
           .map((node) => (
           <SelectItem key={node.id} value={String(node.id)}>
             <span className="flex min-w-0 items-center gap-2">

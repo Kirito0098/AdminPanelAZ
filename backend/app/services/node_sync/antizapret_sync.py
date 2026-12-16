@@ -22,6 +22,8 @@ def replicate_antizapret_settings(
     db: Session,
     group: NodeSyncGroup,
     updates: dict[str, Any],
+    *,
+    replica_ids: set[int] | None = None,
 ) -> ReplicateResult:
     """Replicate setup settings from primary to all HA group replicas."""
     filtered = filter_ha_replicable_settings(updates)
@@ -47,7 +49,10 @@ def replicate_antizapret_settings(
     )
     restart_replica = needs_antizapret_restart(filtered)
     subnets_changed = bool({"alternative_client_ip", "alternative_fake_ip"} & set(filtered))
-    for replica_node in get_replica_nodes(db, group):
+    replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
+    for replica_node in replica_nodes:
         try:
             adapter = get_adapter_for_node(replica_node)
             previous_subnets: dict[str, str] = {}
@@ -115,7 +120,12 @@ def replicate_antizapret_settings(
     return result
 
 
-def heal_antizapret_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
+def heal_antizapret_drift(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    replica_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """Incremental reconcile heal: replicate primary setup settings and enqueue apply on replicas."""
     if not is_auto_sync_enabled(group):
         return {"success": False, "skipped": True, "errors": [], "applied": []}
@@ -140,7 +150,9 @@ def heal_antizapret_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             "applied": [],
         }
 
-    replicate_result = replicate_antizapret_settings(db, group, primary_settings)
+    replicate_result = replicate_antizapret_settings(
+        db, group, primary_settings, replica_ids=replica_ids
+    )
     if replicate_result.errors:
         return {
             "success": False,
@@ -149,7 +161,7 @@ def heal_antizapret_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             "applied": replicate_result.successes,
         }
 
-    enqueue_ha_routing_apply_replicas(db, group, created_by_username="system")
+    enqueue_ha_routing_apply_replicas(db, group, created_by_username="system", replica_ids=replica_ids)
     return {
         "success": True,
         "skipped": False,
@@ -163,13 +175,17 @@ def enqueue_ha_routing_apply_replicas(
     group: NodeSyncGroup,
     *,
     created_by_username: str | None = None,
+    replica_ids: set[int] | None = None,
 ) -> list[BackgroundTask]:
     """Enqueue independent routing apply tasks for each HA replica (non-blocking)."""
     if not is_auto_sync_enabled(group):
         return []
 
+    replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
     tasks = []
-    for replica_node in get_replica_nodes(db, group):
+    for replica_node in replica_nodes:
         task = background_task_service.enqueue_background_task(
             "routing_apply_replica",
             # recreate_profiles=False: client.sh 7 on a replica would rebuild

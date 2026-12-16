@@ -562,7 +562,6 @@ export default function NodeSyncGroupSection({
       seededFromContextRef.current = false
       return
     }
-    if (seededFromContextRef.current) return
 
     if (groupsLoaded && initialGroups !== undefined) {
       seededFromContextRef.current = true
@@ -572,13 +571,11 @@ export default function NodeSyncGroupSection({
       return
     }
 
-    if (!groupsLoaded) return
+    if (seededFromContextRef.current || !groupsLoaded) return
 
     seededFromContextRef.current = true
     void load()
   }, [groupsLoaded, initialGroups, load, nodes.length, reportReplicationIssues])
-
-  const hasAutoGroups = useMemo(() => groups.some((g) => g.sync_mode === 'auto'), [groups])
 
   useIntervalWhenVisible(
     () => {
@@ -586,7 +583,7 @@ export default function NodeSyncGroupSection({
     },
     AUTO_SYNC_POLL_MS,
     {
-      enabled: hasAutoGroups && nodes.length >= 2,
+      enabled: nodes.length >= 2,
       onBecomeVisible: () => {
         void pollAutoGroups()
       },

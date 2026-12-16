@@ -121,11 +121,11 @@ def _list_keyboard(nodes: list[Node], page: int, *, active_id: int | None) -> di
     return inline_keyboard(rows)
 
 
-def _detail_keyboard(node: Node, *, active_id: int | None) -> dict:
+def _detail_keyboard(node: Node, *, active_id: int | None, is_replica: bool = False) -> dict:
     rows: list[list[dict]] = [
         [inline_button(i18n.BTN_NODES_HEALTH, callback_data=f"ndh:{node.id}")],
     ]
-    if is_vpn_node(node) and active_id != node.id:
+    if is_vpn_node(node) and not is_replica and active_id != node.id:
         rows.append([inline_button(i18n.BTN_NODES_ACTIVATE, callback_data=f"nda:{node.id}")])
     rows.append([inline_button(i18n.BTN_NODES_BACK, callback_data="nodes:0")])
     return inline_keyboard(rows)
@@ -191,8 +191,11 @@ async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int |
         return
 
     active_id = get_active_node_id(ctx.db)
+    from app.services.node_sync.groups import find_sync_group_containing_node
+
+    _group, ha_role = find_sync_group_containing_node(ctx.db, node.id)
     text = _format_node_card(node, active_id=active_id)
-    markup = _detail_keyboard(node, active_id=active_id)
+    markup = _detail_keyboard(node, active_id=active_id, is_replica=ha_role == "replica")
     if message_id is not None:
         await edit_message_text(ctx.bot_token, ctx.chat_id, message_id, text, reply_markup=markup)
     else:

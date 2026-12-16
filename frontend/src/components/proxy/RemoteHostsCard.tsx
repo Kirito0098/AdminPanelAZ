@@ -10,9 +10,10 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { isNodeHaReplica } from '@/lib/nodeHa'
 import { protocolLabel } from '@/lib/vpnTypes'
 import { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
 import { ArrowDown, ArrowUp, Cable, Plus, RefreshCw, Save, Shield, X } from 'lucide-react'
@@ -299,9 +300,10 @@ export default function RemoteHostsCard({
   cardDescription,
   onDirtyChange,
 }: RemoteHostsCardProps) {
+  const { syncGroups } = useNode()
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { trackBackgroundTask } = useProgress()
-  const haReplicaReadonly = useHaReplicaReadonly()
+  const haReplicaReadonly = nodeId != null && isNodeHaReplica(nodeId, syncGroups)
   const controlsDisabled = disabled || haReplicaReadonly
 
   const [remoteHosts, setRemoteHosts] = useState<string[]>([])

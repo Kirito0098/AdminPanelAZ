@@ -97,9 +97,9 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
-function renderSelector() {
+function renderSelector(path = '/monitoring') {
   return render(
-    <MemoryRouter initialEntries={['/monitoring']}>
+    <MemoryRouter initialEntries={[path]}>
       <NodeSelector />
     </MemoryRouter>,
   )
@@ -126,5 +126,20 @@ describe('NodeSelector: активная реплика HA-группы', () => 
     fireEvent.change(select, { target: { value: 'group:1' } })
 
     expect(nodeCtx.activate).not.toHaveBeenCalled()
+  })
+})
+
+describe('NodeSelector: вне HA-страниц', () => {
+  it('не предлагает для активации HA-реплику', () => {
+    nodeCtx.activeNode = node(10, 'primary-10')
+    nodeCtx.activeNodeHa = null
+    nodeCtx.nodes = [node(10, 'primary-10'), node(11, 'replica-11'), node(13, 'standalone-13')]
+    renderSelector('/nodes')
+    const select = screen.getByLabelText('Выбор узла') as HTMLSelectElement
+    const values = Array.from(select.options).map((option) => option.value)
+
+    expect(values).toContain('10')
+    expect(values).toContain('13')
+    expect(values).not.toContain('11')
   })
 })

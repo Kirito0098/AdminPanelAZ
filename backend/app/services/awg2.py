@@ -6,14 +6,17 @@ import fcntl
 import io
 import logging
 import os
+import queue
 import re
 import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -54,6 +57,33 @@ AWG2_NARROW_BACKUP_KIND = "az-awg2-narrow-backup"
 AWG2_OBFUSCATION_PRESETS = frozenset({"router", "low", "medium", "high", "paranoid"})
 AWG2_OBFUSCATION_TEMPLATES = frozenset({"quic", "tls", "web", "voip", "dns", "mixed"})
 AWG2_OBFUSCATION_FPS = frozenset({"chrome", "firefox", "safari"})
+
+AWG2_CLIENT_COMMAND_TIMEOUT_SECONDS = 120
+AWG2_OBFUSCATION_COMMAND_TIMEOUT_SECONDS = 180
+AWG2_RUNTIME_RESTART_TIMEOUT_SECONDS = 30
+AWG2_RUNTIME_SYNC_TIMEOUT_SECONDS = 30
+AGENT_TIMEOUT_MARGIN_SECONDS = 30
+AWG2_INSTALL_STREAM_TIMEOUT_SECONDS = 600.0
+AWG2_INSTALL_WAIT_TIMEOUT_SECONDS = 600
+
+
+def awg2_client_agent_timeout_seconds() -> float:
+    # Two tunnels add, plus rollback deletes if the second tunnel fails.
+    budget = len(AWG2_TUNNELS) * 2 * AWG2_CLIENT_COMMAND_TIMEOUT_SECONDS
+    return float(budget + AGENT_TIMEOUT_MARGIN_SECONDS)
+
+
+def awg2_obfuscation_agent_timeout_seconds() -> float:
+    budget = AWG2_OBFUSCATION_COMMAND_TIMEOUT_SECONDS + AWG2_CLIENT_COMMAND_TIMEOUT_SECONDS
+    return float(budget + AGENT_TIMEOUT_MARGIN_SECONDS)
+
+
+def awg2_runtime_agent_timeout_seconds() -> float:
+    per_interface = (
+        AWG2_RUNTIME_SYNC_TIMEOUT_SECONDS * 2 + AWG2_RUNTIME_RESTART_TIMEOUT_SECONDS
+    )
+    budget = len(AWG2_TUNNELS) * per_interface
+    return float(budget + AGENT_TIMEOUT_MARGIN_SECONDS)
 
 AWG2_INSTALL_CMD = (
     "bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/az-awg2/main/install.sh)"
@@ -281,6 +311,47 @@ def _acquire_install_lock():
     return handle
 
 
+def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _iter_stdout_with_deadline(
+    proc: subprocess.Popen[str],
+    deadline: float,
+) -> Iterator[str]:
+    stdout = proc.stdout
+    if stdout is None:
+        return
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            for raw in iter(stdout.readline, ""):
+                lines.put(raw)
+        finally:
+            lines.put(None)
+
+    thread = threading.Thread(target=_reader, name="awg2-stream-reader", daemon=True)
+    thread.start()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Таймаут установки AZ-AWG2: процесс не завершился вовремя")
+        try:
+            item = lines.get(timeout=remaining)
+        except queue.Empty as exc:
+            raise TimeoutError("Таймаут установки AZ-AWG2: процесс не завершился вовремя") from exc
+        if item is None:
+            return
+        yield item
+
+
 def iter_install_stream_events(
     mode: Literal["install", "update"],
     *,
@@ -327,21 +398,32 @@ def iter_install_stream_events(
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
-        stdout = proc.stdout
-        if stdout is None:
+        if proc.stdout is None:
             yield {"event": "error", "detail": "stdout установки недоступен"}
             return
-        for line in iter(stdout.readline, ""):
+        deadline = time.monotonic() + AWG2_INSTALL_STREAM_TIMEOUT_SECONDS
+        for line in _iter_stdout_with_deadline(proc, deadline):
             if line:
                 yield {"event": "log", "line": line.rstrip("\n")}
-        rc = proc.wait(timeout=600)
+        remaining = max(0.0, deadline - time.monotonic())
+        if proc.poll() is None:
+            if remaining <= 0:
+                raise TimeoutError("Таймаут установки AZ-AWG2: процесс не завершился вовремя")
+            rc = proc.wait(timeout=min(float(AWG2_INSTALL_WAIT_TIMEOUT_SECONDS), remaining))
+        else:
+            rc = proc.returncode
         yield {"event": "done", "return_code": rc, "success": rc == 0}
+    except TimeoutError as exc:
+        yield {"event": "error", "detail": str(exc) or "Таймаут установки AZ-AWG2"}
+    except subprocess.TimeoutExpired:
+        yield {"event": "error", "detail": "Таймаут установки AZ-AWG2"}
     except Exception as exc:
         yield {"event": "error", "detail": str(exc)}
     finally:
         if proc and proc.poll() is None:
-            proc.kill()
+            _kill_process_group(proc)
         if lock_handle is not None:
             lock_handle.close()
 

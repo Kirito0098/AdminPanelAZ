@@ -123,7 +123,8 @@ def test_push_full_continue_on_error_processes_all_replicas():
     assert result["failed"][0]["node_id"] == 3
     assert "restore failed" in result["failed"][0]["error"]
     assert result["success"] is False
-    link_shadow.assert_not_called()
+    # Успешно восстановленные реплики линкуются даже при падении другой.
+    link_shadow.assert_called_once_with(db, group, only_replica_ids={2, 4})
     assert copy_profiles.call_count == 2
     assert prune_mock.call_count == 2
     for adapter in (adapter_ok_1, adapter_ok_2):
@@ -426,6 +427,31 @@ def test_push_full_skips_awg2_when_layer_missing():
 
     assert result["success"] is True
     sync.assert_not_called()
+
+
+def test_push_full_failed_later_replica_is_not_also_in_restored():
+    primary_adapter = MagicMock()
+    primary_adapter.create_antizapret_backup.return_value = {
+        "archive_name": "backup.tar.gz",
+        "archive_path": "/tmp/backup.tar.gz",
+    }
+    primary_adapter.download_antizapret_backup.return_value = b"archive-bytes"
+    primary_adapter.get_awg2_health.return_value = {"installed": False}
+    replica_adapter = _successful_replica_adapter()
+    reapply = MagicMock(side_effect=RuntimeError("reblock boom"))
+
+    result = _run_single_replica_push(
+        primary_adapter=primary_adapter,
+        replica_adapter=replica_adapter,
+        reapply=reapply,
+    )
+
+    assert result["success"] is False
+    assert result["restored"] == []
+    assert len(result["failed"]) == 1
+    assert result["failed"][0]["node_id"] == 2
+    assert result["failed"][0]["failed_step"] == "reblock"
+    assert "reblock boom" in result["failed"][0]["error"]
 
 
 def test_push_full_fails_when_profile_copy_raises():

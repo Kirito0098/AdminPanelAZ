@@ -88,6 +88,50 @@ def apply_agent_timeout_seconds() -> float:
     """Panel-side HTTP timeout: the agent must time out first, not the panel."""
     return float(apply_timeout_seconds() + APPLY_AGENT_TIMEOUT_MARGIN_SECONDS)
 
+# Agent subprocess budgets mirrored here so panel HTTP timeouts outlive the worst case.
+SERVICE_RESTART_TIMEOUT_SECONDS = 60
+AWG_QUICK_RESTART_TIMEOUT_SECONDS = 120
+OPENVPN_PATCH_BUILD_TIMEOUT_SECONDS = 1800
+RECREATE_PROFILES_TIMEOUT_SECONDS = 300
+AGENT_BUDGET_MARGIN_SECONDS = 30
+
+
+def _panel_timeout_for_budget(budget_seconds: int) -> float:
+    return float(budget_seconds + AGENT_BUDGET_MARGIN_SECONDS)
+
+
+def recreate_profiles_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(RECREATE_PROFILES_TIMEOUT_SECONDS)
+
+
+def dns_servers_agent_timeout_seconds() -> float:
+    # Up to 2 kresd restarts + rollback restarts + antizapret restart.
+    budget = 2 * SERVICE_RESTART_TIMEOUT_SECONDS * 2 + AWG_QUICK_RESTART_TIMEOUT_SECONDS
+    return _panel_timeout_for_budget(budget)
+
+
+def client_subnets_agent_timeout_seconds() -> float:
+    # 3 kresd restarts + rollback + 2 awg-quick restarts.
+    budget = 3 * SERVICE_RESTART_TIMEOUT_SECONDS * 2 + 2 * AWG_QUICK_RESTART_TIMEOUT_SECONDS
+    return _panel_timeout_for_budget(budget)
+
+
+def openvpn_conf_patch_agent_timeout_seconds(*, units: int) -> float:
+    # Every patched/rolled-back unit may take its own restart timeout.
+    return _panel_timeout_for_budget(max(0, units) * SERVICE_RESTART_TIMEOUT_SECONDS * 2)
+
+
+def openvpn_protocols_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(len(OPENVPN_PROTOCOL_UNITS) * AWG_QUICK_RESTART_TIMEOUT_SECONDS)
+
+
+def openvpn_multihome_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(len(OPENVPN_TUNING_UNITS) * SERVICE_RESTART_TIMEOUT_SECONDS)
+
+
+def openvpn_patch_build_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(OPENVPN_PATCH_BUILD_TIMEOUT_SECONDS)
+
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
     """Kill the whole doall.sh tree: update.sh/parse.sh/curl keep writing config/ after a timeout."""
@@ -103,6 +147,14 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
 
 def _install_staged(src: Path, dst: Path) -> None:
     os.rename(src, dst)
+
+
+def _archive_has_any_file(data: bytes) -> bool:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            return any(member.isfile() for member in archive.getmembers())
+    except (tarfile.TarError, EOFError, zlib.error, OSError):
+        return True
 
 
 def _extract_to_staging(data: bytes, parent: Path, select: Callable[[str], bool], what: str) -> Path:
@@ -546,7 +598,13 @@ class AntiZapretService:
         )
         try:
             extracted = staging / "client"
-            if not any(path.is_file() for sub in subdirs for path in (extracted / sub).rglob("*")):
+            has_profile_files = any(
+                path.is_file() for sub in subdirs for path in (extracted / sub).rglob("*")
+            )
+            # An archive with no file members at all is the valid "zero profiles" export
+            # (last client deleted): clear the target dirs. An archive carrying only
+            # unrelated members is still rejected so a wrong upload cannot wipe profiles.
+            if not has_profile_files and _archive_has_any_file(data):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=missing_detail)
             with stashed([self.client_dir / sub for sub in subdirs]):
                 for sub in subdirs:

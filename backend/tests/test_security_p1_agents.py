@@ -78,13 +78,15 @@ def test_awg2_state_archive_rejects_oversized_chunked_body(agent_main, monkeypat
 
 
 def test_awg2_state_archive_accepts_small_chunked_body(agent_main, monkeypatch):
-    received: list[bytes] = []
+    received: list[tuple[Path, bytes]] = []
 
-    class FakeAwg2:
-        def import_state_archive(self, data: bytes) -> None:
-            received.append(data)
+    def fake_import(archive_path):
+        path = Path(archive_path)
+        received.append((path, path.read_bytes()))
 
-    monkeypatch.setattr(agent_main, "Awg2Service", FakeAwg2)
+    monkeypatch.setattr(
+        agent_main.archive_import_lib, "import_awg2_state_archive_from_path", fake_import
+    )
 
     def chunks():
         yield b"abc"
@@ -97,7 +99,8 @@ def test_awg2_state_archive_accepts_small_chunked_body(agent_main, monkeypatch):
     )
 
     assert response.status_code == 200, response.text
-    assert received == [b"abcdef"]
+    assert received[0][1] == b"abcdef"
+    assert not received[0][0].exists()
 
 
 # ── SEC-agents-F4: archive cap reduced ────────────────────────────────────

@@ -245,11 +245,13 @@ def _handle_online(db: Session, node: Node) -> None:
     db.commit()
     was_sent = bool(meta.get(ALERT_SENT_META_KEY))
     if not was_sent:
-        _update_meta(
-            db,
-            node,
-            deletes=(ALERT_SENT_META_KEY, OFFLINE_SINCE_META_KEY, ALERT_INFLIGHT_META_KEY),
+        present = tuple(
+            key
+            for key in (ALERT_SENT_META_KEY, OFFLINE_SINCE_META_KEY, ALERT_INFLIGHT_META_KEY)
+            if key in meta
         )
+        if present:
+            _update_meta(db, node, deletes=present)
         return
     details = _transition_details(node)
     admin_notify_service.send_node_online(
@@ -280,6 +282,7 @@ def _handle_offline(db: Session, node: Node, *, error: str | None = None) -> Non
     now = datetime.now(timezone.utc)
     meta = _ensure_offline_since(db, node, now=now)
     if meta.get(ALERT_SENT_META_KEY):
+        db.commit()
         return
     grace = get_node_offline_grace_seconds(db)
     db.commit()

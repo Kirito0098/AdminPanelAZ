@@ -119,6 +119,15 @@ def _classify_replica_failure(node: Node, exc: Exception, result: ReplicateResul
     return False
 
 
+def copy_primary_config_fields(shadow: VpnConfig, primary_config: VpnConfig) -> None:
+    """Mirror the primary config metadata onto its replica shadow row."""
+    shadow.owner_id = primary_config.owner_id
+    shadow.description = primary_config.description
+    shadow.cert_expire_days = primary_config.cert_expire_days
+    shadow.cert_expires_at = primary_config.cert_expires_at
+    shadow.expires_at = primary_config.expires_at
+
+
 def upsert_shadow_config(
     db: Session,
     group: NodeSyncGroup,
@@ -130,8 +139,7 @@ def upsert_shadow_config(
     if existing is not None:
         existing.sync_group_id = group.id
         existing.ha_primary_config_id = primary_config.id
-        existing.cert_expires_at = primary_config.cert_expires_at
-        existing.expires_at = primary_config.expires_at
+        copy_primary_config_fields(existing, primary_config)
         return existing
 
     shadow = VpnConfig(
@@ -273,7 +281,20 @@ def _handle_client_renew_cert(db: Session, group: NodeSyncGroup, payload: dict[s
             _classify_replica_failure(replica_node, exc, result)
             continue
         if shadow is None:
-            result.successes.append({"node_id": replica_node.id, "node_name": replica_node.name, "fallback": True})
+            existing = (
+                db.query(VpnConfig)
+                .filter(
+                    VpnConfig.node_id == replica_node.id,
+                    VpnConfig.client_name == primary_config.client_name,
+                    VpnConfig.vpn_type == primary_config.vpn_type,
+                )
+                .first()
+            )
+            shadow = upsert_shadow_config(db, group, replica_node.id, primary_config, existing)
+            shadow.cert_expire_days = cert_expire_days
+            shadow.cert_expires_at = primary_config.cert_expires_at
+            db.flush()
+            result.successes.append({"node_id": replica_node.id, "config_id": shadow.id})
         else:
             result.successes.append({"node_id": replica_node.id, "config_id": shadow.id})
 

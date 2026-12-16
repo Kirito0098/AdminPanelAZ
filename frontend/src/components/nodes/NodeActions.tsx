@@ -17,6 +17,7 @@ import NodeTransportSelect from './NodeTransportSelect'
 type NodeActionsProps = {
   node: Node
   isActive: boolean
+  isReplica: boolean
   isProxy: boolean
   healthLoading: boolean
   activateLoading: boolean
@@ -36,6 +37,7 @@ type NodeActionsProps = {
 export default function NodeActions({
   node,
   isActive,
+  isReplica,
   isProxy,
   healthLoading,
   activateLoading,
@@ -55,7 +57,7 @@ export default function NodeActions({
 
   return (
     <div className={cn('flex flex-wrap items-center', compact ? 'justify-end gap-0.5' : 'gap-2')}>
-      {!isProxy && !isActive && (
+      {!isProxy && !isReplica && !isActive && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
@@ -86,7 +88,7 @@ export default function NodeActions({
         )}
         {!compact && 'Здоровье'}
       </Button>
-      {!isProxy && (
+      {!isProxy && !node.is_local && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
@@ -97,7 +99,7 @@ export default function NodeActions({
           {!compact && 'Обновить'}
         </Button>
       )}
-      {!isProxy && (
+      {!isProxy && !node.is_local && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}

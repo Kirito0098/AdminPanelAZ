@@ -12,7 +12,8 @@ import json
 import logging
 from typing import Any, Callable
 
-from app.models import NodeSyncGroup
+from app.models import NodeSyncGroup, SyncStatus
+from app.services.node_sync.client_sync import ha_group_lock
 from app.services.node_sync.group_status import fail_group_on_error
 from app.services.node_sync.push_full import run_push_full
 from app.services.node_sync.shared_domain import apply_shared_domain_to_members
@@ -52,27 +53,40 @@ def make_group_setup_callable(group_id: int) -> Callable[..., dict[str, Any]]:
             if group is None:
                 raise RuntimeError("Sync group не найдена")
 
-            with fail_group_on_error(db, captured_group_id):
-                if progress_updater:
-                    progress_updater(2, "Запись общего домена на узлы…")
-                domain_result = apply_shared_domain_to_members(
-                    db,
-                    group,
-                    run_apply=True,
-                    apply_replicas=False,
-                    progress_callback=_scaled_progress(progress_updater, 2, 40),
-                )
+            with ha_group_lock(captured_group_id):
+                with fail_group_on_error(db, captured_group_id):
+                    if progress_updater:
+                        progress_updater(2, "Запись общего домена на узлы…")
+                    domain_result = apply_shared_domain_to_members(
+                        db,
+                        group,
+                        run_apply=True,
+                        apply_replicas=False,
+                        progress_callback=_scaled_progress(progress_updater, 2, 40),
+                    )
 
-                push_result = run_push_full(
-                    db,
-                    group,
-                    progress_callback=_scaled_progress(progress_updater, 40, 100),
-                    auto_verify=True,
-                )
+                    push_result = run_push_full(
+                        db,
+                        group,
+                        progress_callback=_scaled_progress(progress_updater, 40, 100),
+                        auto_verify=True,
+                    )
 
             domain_ok = bool(domain_result.get("success"))
             push_ok = bool(push_result.get("success"))
             success = domain_ok and push_ok
+            if not domain_ok:
+                detail = (
+                    "; ".join(
+                        str(item.get("error")) for item in domain_result.get("errors") or []
+                    )
+                    or "ошибка записи домена"
+                )
+                fresh_group = db.get(NodeSyncGroup, captured_group_id)
+                if fresh_group is not None:
+                    fresh_group.sync_status = SyncStatus.failed
+                    fresh_group.last_sync_error = f"shared_domain: {detail}"[:1000]
+                    db.commit()
 
             if success:
                 message = "HA-группа настроена и проверена"

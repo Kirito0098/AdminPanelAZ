@@ -37,7 +37,7 @@ from app.services.node_sync.groups import (
     validate_sync_group_payload,
 )
 from app.services.node_sync.dissolve import clear_shadow_links_for_group, dissolve_sync_group
-from app.services.node_sync.group_status import try_claim_pending
+from app.services.node_sync.group_status import mark_group_sync_failed, try_claim_pending
 from app.services.node_sync.manual_link import link_primary_configs_to_group
 from app.services.node_sync.setup import make_group_setup_callable
 from app.services.node_sync.shadow_link import link_shadow_configs_for_group
@@ -124,6 +124,54 @@ def _reject_if_pending(group: NodeSyncGroup) -> None:
         )
 
 
+def _move_active_off_group_replicas(db: Session, group: NodeSyncGroup) -> None:
+    """An active VPN node can never be a replica: switch it to the group primary."""
+    from app.services.node_manager import get_active_node_id, set_active_node_id
+
+    active_id = get_active_node_id(db)
+    replica_ids = set(parse_replica_node_ids(group.replica_node_ids))
+    if active_id is not None and active_id in replica_ids and active_id != group.primary_node_id:
+        set_active_node_id(db, group.primary_node_id)
+        db.commit()
+
+
+def _enqueue_pending_group_task(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    admin: User,
+    task_type: str,
+    task_callable_factory,
+    queued_message: str,
+    accepted_message: str,
+) -> NodeSyncPushFullResponse:
+    try:
+        task = background_task_service.enqueue_background_task(
+            task_type,
+            task_callable_factory(group.id),
+            created_by_username=admin.username,
+            queued_message=queued_message,
+        )
+    except Exception as exc:  # noqa: BLE001 - never leave the group pending without a task
+        mark_group_sync_failed(
+            db, group.id, f"Не удалось поставить синхронизацию в очередь: {exc}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Не удалось поставить синхронизацию в очередь: {exc}",
+        ) from exc
+    group.last_sync_task_id = task.id
+    db.commit()
+    payload = background_task_service.build_accepted_payload(task, accepted_message)
+    return NodeSyncPushFullResponse(
+        task_id=task.id,
+        group_id=group.id,
+        message=payload["message"],
+        queued=payload["queued"],
+        status_url=payload["status_url"],
+    )
+
+
 @router.get("", response_model=list[NodeSyncGroupResponse])
 def list_sync_groups(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     groups = db.query(NodeSyncGroup).order_by(NodeSyncGroup.name).all()
@@ -159,6 +207,7 @@ def create_sync_group(
     db.add(group)
     db.commit()
     db.refresh(group)
+    _move_active_off_group_replicas(db, group)
     if is_auto_sync_enabled(group):
         link_shadow_configs_for_group(db, group)
         db.commit()
@@ -242,6 +291,7 @@ def update_sync_group(
     )
     db.commit()
     db.refresh(group)
+    _move_active_off_group_replicas(db, group)
     if membership_changed:
         if is_auto_sync_enabled(group):
             link_shadow_configs_for_group(db, group)
@@ -375,25 +425,14 @@ def setup_sync_group(
             },
         )
 
-    task = background_task_service.enqueue_background_task(
-        "node_sync_setup",
-        make_group_setup_callable(group.id),
-        created_by_username=admin.username,
+    return _enqueue_pending_group_task(
+        db,
+        group,
+        admin=admin,
+        task_type="node_sync_setup",
+        task_callable_factory=make_group_setup_callable,
         queued_message="Настройка HA-группы поставлена в очередь",
-    )
-    group.last_sync_task_id = task.id
-    db.commit()
-
-    payload = background_task_service.build_accepted_payload(
-        task,
-        "Настройка HA запущена в фоне (домен → полная синхронизация → проверка)",
-    )
-    return NodeSyncPushFullResponse(
-        task_id=task.id,
-        group_id=group.id,
-        message=payload["message"],
-        queued=payload["queued"],
-        status_url=payload["status_url"],
+        accepted_message="Настройка HA запущена в фоне (домен → полная синхронизация → проверка)",
     )
 
 
@@ -447,25 +486,14 @@ def apply_shared_domain_endpoint(
             },
         )
 
-    task = background_task_service.enqueue_background_task(
-        "node_sync_shared_domain",
-        make_shared_domain_callable(group.id),
-        created_by_username=admin.username,
+    return _enqueue_pending_group_task(
+        db,
+        group,
+        admin=admin,
+        task_type="node_sync_shared_domain",
+        task_callable_factory=make_shared_domain_callable,
         queued_message="Применение shared domain поставлено в очередь",
-    )
-    group.last_sync_task_id = task.id
-    db.commit()
-
-    payload = background_task_service.build_accepted_payload(
-        task,
-        "Применение shared domain запущено в фоне (setup + doall.sh + client.sh 7)",
-    )
-    return NodeSyncPushFullResponse(
-        task_id=task.id,
-        group_id=group.id,
-        message=payload["message"],
-        queued=payload["queued"],
-        status_url=payload["status_url"],
+        accepted_message="Применение shared domain запущено в фоне (setup + doall.sh + client.sh 7)",
     )
 
 

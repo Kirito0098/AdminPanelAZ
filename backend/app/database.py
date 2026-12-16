@@ -159,6 +159,7 @@ def _migrate_vpn_configs_node_scope() -> None:
                     port=node.port,
                     api_key=api_key,
                     mtls_enabled=node_uses_tls(node),
+                    node_id=node.id,
                 )
                 node_clients[node.id] = (
                     set(adapter.list_openvpn_clients()),
@@ -260,6 +261,7 @@ def _scan_node_clients(db) -> dict[int, tuple[set[str], set[str]]]:
                 port=node.port,
                 api_key=api_key,
                 mtls_enabled=node_uses_tls(node),
+                node_id=node.id,
             )
             clients[node.id] = (
                 set(adapter.list_openvpn_clients()),
@@ -554,7 +556,7 @@ def _migrate_unlock_codes_tables() -> None:
                         code_id INTEGER NOT NULL,
                         user_id INTEGER,
                         client_name VARCHAR(64) NOT NULL,
-                        node_id INTEGER NOT NULL,
+                        node_id INTEGER,
                         redeemed_at DATETIME,
                         FOREIGN KEY(code_id) REFERENCES unlock_codes (id) ON DELETE CASCADE,
                         FOREIGN KEY(user_id) REFERENCES users (id),
@@ -780,6 +782,96 @@ def _migrate_unlock_redemptions_user_scope() -> None:
             )
         )
     logger.info("DB migration: unlock_code_redemptions user-scoped uniqueness enabled")
+
+
+def _unlock_redemptions_node_nullable(inspector) -> bool:
+    cols = {col["name"]: col for col in inspector.get_columns("unlock_code_redemptions")}
+    node_col = cols.get("node_id")
+    return node_col is not None and bool(node_col.get("nullable", True))
+
+
+def _migrate_unlock_redemptions_nullable_node() -> None:
+    """Let owner redemptions outlive the last node (node_id NULL)."""
+    inspector = inspect(engine)
+    if "unlock_code_redemptions" not in inspector.get_table_names():
+        return
+    if _unlock_redemptions_node_nullable(inspector):
+        return
+
+    with _migration_transaction() as conn:
+        if _unlock_redemptions_node_nullable(inspect(conn)):
+            return
+        conn.execute(text("DROP TABLE IF EXISTS unlock_code_redemptions_new"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE unlock_code_redemptions_new (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    code_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    client_name VARCHAR(64) NOT NULL,
+                    node_id INTEGER,
+                    redeemed_at DATETIME,
+                    FOREIGN KEY(code_id) REFERENCES unlock_codes (id) ON DELETE CASCADE,
+                    FOREIGN KEY(user_id) REFERENCES users (id),
+                    FOREIGN KEY(node_id) REFERENCES nodes (id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO unlock_code_redemptions_new (
+                    id, code_id, user_id, client_name, node_id, redeemed_at
+                )
+                SELECT id, code_id, user_id, client_name, node_id, redeemed_at
+                FROM unlock_code_redemptions
+                """
+            )
+        )
+        conn.execute(text("DROP TABLE unlock_code_redemptions"))
+        conn.execute(text("ALTER TABLE unlock_code_redemptions_new RENAME TO unlock_code_redemptions"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_code_id "
+                "ON unlock_code_redemptions (code_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_user_id "
+                "ON unlock_code_redemptions (user_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_client_name "
+                "ON unlock_code_redemptions (client_name)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_node_id "
+                "ON unlock_code_redemptions (node_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_unlock_code_redemptions_code_user "
+                "ON unlock_code_redemptions (code_id, user_id) "
+                "WHERE user_id IS NOT NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_unlock_code_redemptions_code_client_node_orphan "
+                "ON unlock_code_redemptions (code_id, client_name, node_id) "
+                "WHERE user_id IS NULL"
+            )
+        )
+    logger.info("DB migration: unlock_code_redemptions.node_id nullable for owner-scoped redemptions")
 
 
 def _migrate_node_resource_sample_table() -> None:
@@ -1805,6 +1897,7 @@ def _run_db_migrations() -> None:
     _migrate_access_policy_node_scope()
     _migrate_awg2_access_policy_table()
     _migrate_unlock_codes_tables()
+    _migrate_unlock_redemptions_nullable_node()
     _migrate_client_portal_tokens_active_unique()
     _migrate_user_portal_tokens_table()
     _migrate_node_resource_sample_table()

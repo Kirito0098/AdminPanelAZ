@@ -162,6 +162,7 @@ def _probe_direct(
                 port=port,
                 api_key=api_key,
                 mtls_enabled=mtls,
+                node_id=getattr(node, "id", None),
             )
             try:
                 adapter.health()
@@ -173,6 +174,7 @@ def _probe_direct(
                 port=port,
                 api_key=api_key,
                 mtls_enabled=mtls,
+                node_id=getattr(node, "id", None),
             )
             try:
                 adapter.health_check()
@@ -363,6 +365,33 @@ def preflight_transport_switch(
             current=current,
             wanted=wanted,
             message="Можно отметить mTLS для proxy_agent (сертификаты настраиваются вручную)",
+        )
+
+    if wanted == TRANSPORT_HTTP and current == TRANSPORT_MTLS:
+        if _node_kind(node) == NODE_KIND_PROXY:
+            return TransportPreflightResult(
+                ok=True,
+                current=current,
+                wanted=wanted,
+                message="Можно снять отметку mTLS с proxy_agent (сертификаты настраиваются вручную)",
+            )
+        ok, probe_status, probe_error = _probe_direct(node, api_key=api_key, mtls=True)
+        if ok:
+            return TransportPreflightResult(
+                ok=True,
+                current=current,
+                wanted=wanted,
+                message="Агент отвечает по HTTPS + mTLS — можно отключить mTLS и вернуть HTTP",
+                probe_status=probe_status,
+            )
+        return TransportPreflightResult(
+            ok=False,
+            current=current,
+            wanted=wanted,
+            message="Агент не отвечает по HTTPS + mTLS на публичном host:port",
+            hint="Проверьте mTLS-сертификаты панели и узла, затем повторите переключение на HTTP.",
+            probe_status=probe_status,
+            probe_error=probe_error,
         )
 
     if wanted == TRANSPORT_HTTP:

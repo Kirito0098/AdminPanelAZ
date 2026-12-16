@@ -19,6 +19,17 @@ CODE_BUSY = "node_busy"
 
 # Text markers produced by a TLS proxy in front of the agent, not by the agent itself.
 # The agent's own JSON errors may mention "SSL" (e.g. EasyRSA output) and must not land here.
+_AUTH_FORBIDDEN_MARKERS = (
+    "allowed_ips",
+    "allowlist",
+    "api-ключ",
+    "api ключ",
+    "доступ запрещён",
+    "доступ запрещен",
+    "forbidden",
+    "unauthorized",
+)
+
 _PROXY_TLS_MARKERS = (
     "plain http request was sent to https port",
     "http request was sent to https port",
@@ -55,8 +66,7 @@ def http_status_for_code(code: str, *, upstream_status: int | None = None) -> in
         code == CODE_ERROR
         and upstream_status is not None
         and 400 <= upstream_status < 500
-        and upstream_status
-        not in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+        and upstream_status != status.HTTP_401_UNAUTHORIZED
     ):
         return upstream_status
     return status.HTTP_502_BAD_GATEWAY
@@ -106,10 +116,15 @@ def classify_http_status(
     TLS detection is kept only for proxy/plain-text pages that really signal a scheme mismatch.
     """
     text = _detail_to_text(detail)
-    if status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN):
-        if status_code == status.HTTP_401_UNAUTHORIZED:
-            return CODE_AUTH, "Неверный API-ключ узла (заголовок X-Node-Key)"
-        return CODE_AUTH, text or "Доступ запрещён — проверьте NODE_AGENT_ALLOWED_IPS на узле"
+    if status_code == status.HTTP_401_UNAUTHORIZED:
+        return CODE_AUTH, "Неверный API-ключ узла (заголовок X-Node-Key)"
+    if status_code == status.HTTP_403_FORBIDDEN:
+        lower_forbidden = text.lower()
+        if not from_agent or not text.strip() or any(
+            marker in lower_forbidden for marker in _AUTH_FORBIDDEN_MARKERS
+        ):
+            return CODE_AUTH, text or "Доступ запрещён — проверьте NODE_AGENT_ALLOWED_IPS на узле"
+        return CODE_ERROR, text
     lower = text.lower()
     if not from_agent and any(marker in lower for marker in _PROXY_TLS_MARKERS):
         if mtls_enabled:

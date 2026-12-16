@@ -1,6 +1,11 @@
 """Client block/expiry policies for OpenVPN and WireGuard (ported from AdminAntizapret 1.9.0)."""
 
+import fcntl
 import logging
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -61,6 +66,79 @@ POLICY_NAME_CHUNK = 500
 
 # Sticky user-level block reasons that reconcile_* must never rewrite to manual_permanent.
 USER_LEVEL_BLOCK_REASONS = frozenset({"user_suspended", "user_traffic_limit"})
+
+
+def _banned_clients_lock_dir() -> Path:
+    override = os.environ.get("ACCESS_POLICY_LOCK_DIR")
+    candidates = [Path(override)] if override else []
+    candidates.extend(
+        [
+            Path("/run/adminpanelaz/locks"),
+            Path(tempfile.gettempdir()) / "adminpanelaz-locks",
+        ]
+    )
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            continue
+    return Path(tempfile.gettempdir())
+
+
+@contextmanager
+def node_banned_clients_lock(node_id: int) -> Iterator[None]:
+    """Serialize the read-modify-write of a node's ``banned_clients`` across threads/processes."""
+    handle = (_banned_clients_lock_dir() / f"node-{node_id}.lock").open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _runtime_result_error(result) -> str | None:
+    """Error text from a runtime block/unblock response; a client with no peers is not an error."""
+    if not isinstance(result, dict):
+        return None
+    success = result.get("success")
+    error_count = result.get("error_count")
+    try:
+        error_count = int(error_count or 0)
+    except (TypeError, ValueError):
+        error_count = 0
+    if success is not False and error_count <= 0:
+        return None
+    raw_errors = result.get("errors") or []
+    messages: list[str] = []
+    for entry in raw_errors:
+        if isinstance(entry, dict):
+            text = entry.get("stderr") or entry.get("error") or entry.get("message")
+        else:
+            text = entry
+        if text:
+            messages.append(str(text).strip())
+    no_peers = {"пиры клиента не найдены", "no peers", "peers not found"}
+    real = [msg for msg in messages if msg.lower() not in no_peers and "не найдены" not in msg.lower()]
+    if real:
+        return "; ".join(real)
+    if success is False and not messages:
+        return "операция завершилась с ошибкой"
+    if success is False and messages and all(msg.lower() in no_peers or "не найдены" in msg.lower() for msg in messages):
+        return None
+    if error_count > 0 and not messages:
+        return "операция завершилась с ошибкой"
+    return None
+
+
+def _runtime_item_errors(items: list[dict]) -> list[str]:
+    """Per-client error strings from runtime batch/reapply result items."""
+    return [
+        f"{item.get('client_name')}: {item['error']}"
+        for item in items
+        if item.get("error")
+    ]
 
 
 # Transient "cooldown" bans for the OpenVPN disconnect-kick feature: keep a
@@ -169,20 +247,21 @@ def _sticky_reason(row) -> str | None:
     return None
 
 
+def _policy_target(vpn_type: VpnType, client_name: str):
+    if vpn_type == VpnType.openvpn:
+        return OpenVpnAccessPolicy, client_name, VpnConfig.client_name == client_name
+    model = AmneziaWg2AccessPolicy if vpn_type == VpnType.amneziawg2 else WgAccessPolicy
+    normalized = client_name.strip().lower()
+    return model, normalized, func.lower(VpnConfig.client_name) == normalized
+
+
 def delete_client_access_policies(db: Session, config: VpnConfig) -> int:
     """Delete the access policy row of a client being removed; returns the number of deleted rows.
 
     WireGuard and AmneziaWG2 policies are keyed by the lower-cased name, so a row still used by
     another config of the same type on the node is kept.
     """
-    if config.vpn_type == VpnType.openvpn:
-        model = OpenVpnAccessPolicy
-        policy_name = config.client_name
-        same_name = VpnConfig.client_name == config.client_name
-    else:
-        model = AmneziaWg2AccessPolicy if config.vpn_type == VpnType.amneziawg2 else WgAccessPolicy
-        policy_name = config.client_name.strip().lower()
-        same_name = func.lower(VpnConfig.client_name) == policy_name
+    model, policy_name, same_name = _policy_target(config.vpn_type, config.client_name)
     still_used = (
         db.query(VpnConfig.id)
         .filter(
@@ -202,6 +281,33 @@ def delete_client_access_policies(db: Session, config: VpnConfig) -> int:
     )
 
 
+def delete_policy_for_deleted_client(
+    db: Session,
+    *,
+    node_id: int,
+    client_name: str,
+    vpn_type: VpnType,
+) -> int:
+    """Remove a replica's policy row for a client deleted on primary (if no case twin remains)."""
+    model, policy_name, same_name = _policy_target(vpn_type, client_name)
+    still_used = (
+        db.query(VpnConfig.id)
+        .filter(
+            VpnConfig.node_id == node_id,
+            VpnConfig.vpn_type == vpn_type,
+            same_name,
+        )
+        .first()
+    )
+    if still_used is not None:
+        return 0
+    return (
+        db.query(model)
+        .filter(model.node_id == node_id, model.client_name == policy_name)
+        .delete(synchronize_session=False)
+    )
+
+
 def forget_deleted_openvpn_client(db: Session, adapter: NodeAdapter, *, node_id: int, client_name: str) -> None:
     """Remove a deleted OpenVPN client from the node's banned_clients so a new client with that name can connect.
 
@@ -210,11 +316,12 @@ def forget_deleted_openvpn_client(db: Session, adapter: NodeAdapter, *, node_id:
     clear_cooldown_ban(db, node_id, client_name)
     svc = AccessPolicyService(db, antizapret_path=get_settings().antizapret_path, node_id=node_id, adapter=adapter)
     try:
-        banned = svc.read_banned_clients()
-        if client_name not in banned:
-            return
-        banned.discard(client_name)
-        svc.write_banned_clients(banned)
+        with node_banned_clients_lock(node_id):
+            banned = svc.read_banned_clients()
+            if client_name not in banned:
+                return
+            banned.discard(client_name)
+            svc.write_banned_clients(banned)
     except Exception:
         logger.warning(
             "Failed to remove deleted OpenVPN client %s from banned_clients on node %s",
@@ -461,6 +568,27 @@ class AccessPolicyService:
                 entry[protocol] = entry.get(protocol, 0) + int(total or 0)
         return result
 
+    def _traffic_sums_for_names(
+        self, name_windows: list[tuple[str, int | None]]
+    ) -> dict[str, dict[str, int]]:
+        """One batched traffic lookup per distinct limit window for a set of clients."""
+        by_window: dict[int | None, list[str]] = {}
+        window_for_key: dict[str, int | None] = {}
+        for name, period_days in name_windows:
+            key = (name or "").strip().lower()
+            if not key:
+                continue
+            window = _traffic_limit_window(period_days)
+            by_window.setdefault(window, []).append(name)
+            window_for_key[key] = window
+        result: dict[str, dict[str, int]] = {}
+        for window, names in by_window.items():
+            sums = self._consumed_sums_by_window(names, period_days=window)
+            for key, protocols in sums.items():
+                if window_for_key.get(key) == window:
+                    result[key] = protocols
+        return result
+
     def _policies_by_names(
         self, client_names: list[str]
     ) -> tuple[dict[str, OpenVpnAccessPolicy], dict[str, WgAccessPolicy], dict[str, AmneziaWg2AccessPolicy]]:
@@ -664,24 +792,34 @@ class AccessPolicyService:
             .filter_by(node_id=node_id, client_name=client_name)
             .first()
         )
-        banned = self.read_banned_clients()
-        before = set(banned)
-        self._reconcile_openvpn_banned(client_name, row, banned, traffic_limit_changed=traffic_limit_changed)
-        if row is None:
+        traffic_state = None
+        if row is not None:
+            sums = self._traffic_sums_for_names([(row.client_name, row.traffic_limit_period_days)]).get(
+                row.client_name.strip().lower(), {}
+            )
+            traffic_state = self._ovpn_traffic_state(row, sums=sums)
+        with node_banned_clients_lock(node_id):
+            banned = self.read_banned_clients()
+            before = set(banned)
+            self._reconcile_openvpn_banned(
+                client_name,
+                row,
+                banned,
+                traffic_limit_changed=traffic_limit_changed,
+                traffic_state=traffic_state,
+            )
+            if row is not None:
+                # Коммит до сетевых вызовов: write_banned_clients() ходит на узел, и открытая
+                # транзакция записи SQLite всё это время блокирует остальных писателей панели.
+                self.db.commit()
             if banned != before:
                 self.write_banned_clients(banned)
-            return
-        # Коммит до сетевых вызовов: write_banned_clients() ходит на узел, и открытая
-        # транзакция записи SQLite всё это время блокирует остальных писателей панели.
-        self.db.commit()
-        if banned != before:
-            self.write_banned_clients(banned)
 
-    def reconcile_openvpn_many(self, client_names: list[str], *, traffic_limit_changed: bool = False) -> None:
+    def reconcile_openvpn_many(self, client_names: list[str], *, traffic_limit_changed: bool = False) -> set[str]:
         """Reconcile many OpenVPN clients with one banned_clients read and at most one write per node."""
         names = [name for name in client_names if name]
         if not names:
-            return
+            return set()
         node_id = self._require_node_id()
         rows: dict[str, OpenVpnAccessPolicy] = {}
         for chunk in _chunks(sorted(set(names))):
@@ -690,18 +828,32 @@ class AccessPolicyService:
                 OpenVpnAccessPolicy.client_name.in_(chunk),
             ):
                 rows[row.client_name] = row
-        banned = self.read_banned_clients()
-        before = set(banned)
-        for name in names:
-            self._reconcile_openvpn_banned(
-                name,
-                rows.get(name),
-                banned,
-                traffic_limit_changed=traffic_limit_changed,
-            )
-        self.db.commit()
-        if banned != before:
-            self.write_banned_clients(banned)
+        sums_by_key = self._traffic_sums_for_names(
+            [(row.client_name, row.traffic_limit_period_days) for row in rows.values()]
+        )
+        traffic_states = {
+            name: self._ovpn_traffic_state(row, sums=sums_by_key.get(name.strip().lower(), {}))
+            for name, row in rows.items()
+        }
+        before_reasons = {name: row.block_reason for name, row in rows.items()}
+        with node_banned_clients_lock(node_id):
+            banned = self.read_banned_clients()
+            before = set(banned)
+            for name in names:
+                self._reconcile_openvpn_banned(
+                    name,
+                    rows.get(name),
+                    banned,
+                    traffic_limit_changed=traffic_limit_changed,
+                    traffic_state=traffic_states.get(name),
+                )
+            changed_names = {
+                name for name, row in rows.items() if row.block_reason != before_reasons.get(name)
+            }
+            self.db.commit()
+            if banned != before:
+                self.write_banned_clients(banned)
+        return changed_names
 
     def _reconcile_openvpn_banned(
         self,
@@ -710,6 +862,7 @@ class AccessPolicyService:
         banned: set[str],
         *,
         traffic_limit_changed: bool = False,
+        traffic_state: dict | None = None,
     ) -> None:
         """Bring the policy row and the node's ban list in line for one client; never touches the node itself."""
         node_id = self._require_node_id()
@@ -724,9 +877,9 @@ class AccessPolicyService:
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             row.block_reason = None
-        traffic_state = self._ovpn_traffic_state(row)
+        traffic_state = self._ovpn_traffic_state(row) if traffic_state is None else traffic_state
         self._cleanup_ovpn_traffic_limit(row, traffic_state, traffic_limit_changed=traffic_limit_changed)
-        state = self._ovpn_state(row, now)
+        state = self._ovpn_state(row, now, traffic_state=traffic_state)
         target_reason = self._ovpn_target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
@@ -801,9 +954,11 @@ class AccessPolicyService:
         self.db.commit()
         if still_access_expired:
             # Temporary runtime allow; next access-expiry worker tick re-blocks if access_until still past.
-            banned = self.read_banned_clients()
-            banned.discard(client_name)
-            self.write_banned_clients(banned)
+            node_id = self._require_node_id()
+            with node_banned_clients_lock(node_id):
+                banned = self.read_banned_clients()
+                banned.discard(client_name)
+                self.write_banned_clients(banned)
         else:
             self.reconcile_openvpn(client_name)
         return self._ovpn_state(row)
@@ -984,14 +1139,23 @@ class AccessPolicyService:
         now = _now()
         node_id = self._require_node_id()
         excluded = (exclude_client or "").strip().lower()
+        rows = self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=node_id).all()
+        sums_by_key = self._traffic_sums_for_names(
+            [(row.client_name, row.traffic_limit_period_days) for row in rows]
+        )
         blocked: list[str] = []
-        for row in self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=node_id).all():
+        for row in rows:
             if excluded and row.client_name == excluded:
                 continue
-            state = self._awg2_state(row, now)
+            traffic_state = self._awg2_traffic_state(
+                row, sums=sums_by_key.get(row.client_name.strip().lower(), {})
+            )
+            state = self._awg2_state(row, now, traffic_state=traffic_state)
             if not state["is_blocked"]:
                 continue
             blocked.append(row.client_name)
+        # Закрываем read-транзакцию до сетевого вызова.
+        self.db.commit()
         return self._reblock_runtime_batch(
             blocked,
             node_id=node_id,
@@ -1031,7 +1195,15 @@ class AccessPolicyService:
             error = str(exc)
         else:
             results = results or {}
-            return [{"client_name": name, "result": results.get(name.strip().lower())} for name in client_names]
+            items: list[dict] = []
+            for name in client_names:
+                client_result = results.get(name.strip().lower())
+                item: dict = {"client_name": name, "result": client_result}
+                runtime_error = _runtime_result_error(client_result)
+                if runtime_error:
+                    item["error"] = runtime_error
+                items.append(item)
+            return items
         logger.warning("Runtime re-block of %d clients on node %s failed: %s", len(client_names), node_id, error)
         return [{"client_name": name, "error": error} for name in client_names]
 
@@ -1039,10 +1211,15 @@ class AccessPolicyService:
     def _reblock_runtime(apply, client_name: str, node_id: int) -> dict:
         """Block one peer; a failure must not leave the remaining blocked peers live."""
         try:
-            return {"client_name": client_name, "result": apply(client_name, is_blocked=True)}
+            result = apply(client_name, is_blocked=True)
         except Exception as exc:
             logger.warning("Runtime re-block of %s on node %s failed: %s", client_name, node_id, exc)
             return {"client_name": client_name, "error": str(exc)}
+        item: dict = {"client_name": client_name, "result": result}
+        runtime_error = _runtime_result_error(result)
+        if runtime_error:
+            return {"client_name": client_name, "result": result, "error": runtime_error}
+        return item
 
     def _awg2_traffic_state(
         self,
@@ -1135,7 +1312,8 @@ class AccessPolicyService:
         apply_runtime: bool = True,
         force_runtime: bool = False,
         traffic_limit_changed: bool = False,
-    ) -> None:
+        traffic_state: dict | None = None,
+    ) -> bool:
         normalized = client_name.strip().lower()
         node_id = self._require_node_id()
         row = (
@@ -1144,23 +1322,24 @@ class AccessPolicyService:
             .first()
         )
         if row is None:
-            return
+            return False
         now = _now()
-        before_blocked = bool(self._awg2_state(row, now)["is_blocked"])
+        if traffic_state is None:
+            traffic_state = self._awg2_traffic_state(row)
+        before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
         self._cleanup_awg2_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
             row.block_reason = None
-        traffic_state = self._awg2_traffic_state(row)
         sticky = _sticky_reason(row)
         # Only a permanent block owned by the traffic limit may be lifted when the limit changes;
         # manual_permanent / sticky user reasons are independent and must survive.
         limit_owned_ban = (row.block_reason or "") == "traffic_limit"
         if not sticky and row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
             row.block_reason = None
-        state = self._awg2_state(row, now)
+        state = self._awg2_state(row, now, traffic_state=traffic_state)
         if not sticky:
             if state["is_blocked"] and state["block_mode"] in {"traffic_limit", "access_expired"}:
                 row.block_reason = state["block_mode"]
@@ -1177,18 +1356,31 @@ class AccessPolicyService:
         ):
             row.is_permanent_blocked = False
             row.block_reason = None
-        state = self._awg2_state(row, now)
+        state = self._awg2_state(row, now, traffic_state=traffic_state)
         target_reason = self._awg2_target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         after_blocked = bool(state["is_blocked"])
         after_reason = row.block_reason
         runtime_changed = before_blocked != after_blocked or before_reason != after_reason
-        if apply_runtime and (runtime_changed or force_runtime):
-            self._apply_awg2_client_runtime(normalized, is_blocked=after_blocked)
-            if not after_blocked:
-                self._reapply_all_blocked_awg2_runtime(exclude_client=normalized)
+        # Коммит до сетевых вызовов: ошибка runtime не должна откатывать сохранённое состояние политики.
         self.db.commit()
+        if apply_runtime and (runtime_changed or force_runtime):
+            result = self._apply_awg2_client_runtime(normalized, is_blocked=after_blocked)
+            runtime_error = _runtime_result_error(result)
+            if runtime_error:
+                raise RuntimeError(
+                    f"Не удалось применить блокировку AWG 2.0 для {normalized}: {runtime_error}"
+                )
+            if not after_blocked:
+                reapply_results = self._reapply_all_blocked_awg2_runtime(exclude_client=normalized)
+                reapply_errors = _runtime_item_errors(reapply_results)
+                if reapply_errors:
+                    raise RuntimeError(
+                        "Не удалось вернуть блокировки AWG 2.0 на узле после снятия блокировки "
+                        f"{normalized}: " + "; ".join(reapply_errors)
+                    )
+        return runtime_changed
 
     def awg2_temp_block(self, client_name: str, days: int, *, actor: str | None = None) -> dict:
         row = self._get_awg2(client_name)
@@ -1234,7 +1426,12 @@ class AccessPolicyService:
         self.db.commit()
         if still_access_expired:
             # Temporary runtime allow; access-expiry worker re-blocks on the next tick.
-            self._apply_awg2_client_runtime(client_name.strip().lower(), is_blocked=False)
+            result = self._apply_awg2_client_runtime(client_name.strip().lower(), is_blocked=False)
+            runtime_error = _runtime_result_error(result)
+            if runtime_error:
+                raise RuntimeError(
+                    f"Не удалось применить блокировку AWG 2.0 для {client_name.strip().lower()}: {runtime_error}"
+                )
         else:
             self.reconcile_awg2(client_name, force_runtime=True)
         return self._awg2_state(row)
@@ -1307,16 +1504,23 @@ class AccessPolicyService:
         now = _now()
         node_id = self._require_node_id()
         excluded = (exclude_client or "").strip().lower()
+        rows = self.db.query(WgAccessPolicy).filter_by(node_id=node_id).all()
+        sums_by_key = self._traffic_sums_for_names(
+            [(row.client_name, row.traffic_limit_period_days) for row in rows]
+        )
         blocked: list[str] = []
-        for row in self.db.query(WgAccessPolicy).filter_by(node_id=node_id).all():
+        for row in rows:
             if is_node_default_policy_client(row.client_name):
                 continue
             if excluded and row.client_name == excluded:
                 continue
-            state = self._wg_state(row, now)
+            traffic_state = self._wg_traffic_state(row, sums=sums_by_key.get(row.client_name.strip().lower(), {}))
+            state = self._wg_state(row, now, traffic_state=traffic_state)
             if not state["is_blocked"]:
                 continue
             blocked.append(row.client_name)
+        # Закрываем read-транзакцию до сетевого вызова.
+        self.db.commit()
         return self._reblock_runtime_batch(
             blocked,
             node_id=node_id,
@@ -1374,7 +1578,8 @@ class AccessPolicyService:
         apply_runtime: bool = True,
         force_runtime: bool = False,
         traffic_limit_changed: bool = False,
-    ) -> None:
+        traffic_state: dict | None = None,
+    ) -> bool:
         normalized = client_name.strip().lower()
         node_id = self._require_node_id()
         row = (
@@ -1383,23 +1588,24 @@ class AccessPolicyService:
             .first()
         )
         if row is None:
-            return
+            return False
         now = _now()
-        before_blocked = bool(self._wg_state(row, now)["is_blocked"])
+        if traffic_state is None:
+            traffic_state = self._wg_traffic_state(row)
+        before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
         self._cleanup_wg_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
             row.block_reason = None
-        traffic_state = self._wg_traffic_state(row)
         sticky = _sticky_reason(row)
         # Only a permanent block owned by the traffic limit may be lifted when the limit changes;
         # manual_permanent / sticky user reasons are independent and must survive.
         limit_owned_ban = (row.block_reason or "") == "traffic_limit"
         if not sticky and row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
             row.block_reason = None
-        state = self._wg_state(row, now)
+        state = self._wg_state(row, now, traffic_state=traffic_state)
         if not sticky:
             if state["is_blocked"] and state["block_mode"] in {"traffic_limit", "access_expired"}:
                 row.block_reason = state["block_mode"]
@@ -1416,7 +1622,7 @@ class AccessPolicyService:
         ):
             row.is_permanent_blocked = False
             row.block_reason = None
-        state = self._wg_state(row, now)
+        state = self._wg_state(row, now, traffic_state=traffic_state)
         target_reason = self._wg_target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
@@ -1427,9 +1633,21 @@ class AccessPolicyService:
         # транзакция записи SQLite всё это время держит write-lock всей панели.
         self.db.commit()
         if apply_runtime and (runtime_changed or force_runtime):
-            self._apply_wg_client_runtime(normalized, is_blocked=after_blocked)
+            result = self._apply_wg_client_runtime(normalized, is_blocked=after_blocked)
+            runtime_error = _runtime_result_error(result)
+            if runtime_error:
+                raise RuntimeError(
+                    f"Не удалось применить блокировку WG/AWG 1.5 для {normalized}: {runtime_error}"
+                )
             if not after_blocked:
-                self._reapply_all_blocked_runtime(exclude_client=normalized)
+                reapply_results = self._reapply_all_blocked_runtime(exclude_client=normalized)
+                reapply_errors = _runtime_item_errors(reapply_results)
+                if reapply_errors:
+                    raise RuntimeError(
+                        "Не удалось вернуть блокировки WG/AWG 1.5 на узле после снятия блокировки "
+                        f"{normalized}: " + "; ".join(reapply_errors)
+                    )
+        return runtime_changed
 
     @staticmethod
     def _wg_expiry_from(existing: datetime | None, days: int, *, extend: bool) -> datetime:
@@ -1500,7 +1718,12 @@ class AccessPolicyService:
         self.db.commit()
         if still_access_expired:
             # Temporary runtime allow; access-expiry worker re-blocks on the next tick.
-            self._apply_wg_client_runtime(client_name.strip().lower(), is_blocked=False)
+            result = self._apply_wg_client_runtime(client_name.strip().lower(), is_blocked=False)
+            runtime_error = _runtime_result_error(result)
+            if runtime_error:
+                raise RuntimeError(
+                    f"Не удалось применить блокировку WG/AWG 1.5 для {client_name.strip().lower()}: {runtime_error}"
+                )
         else:
             self.reconcile_wg(client_name, force_runtime=True)
         return self._wg_state(row)
@@ -1695,18 +1918,23 @@ class AccessPolicyService:
 
         self.wg_runtime_calls = 0
         rows = self.db.query(WgAccessPolicy).filter_by(node_id=target_node).all()
+        sums_by_key = self._traffic_sums_for_names(
+            [(row.client_name, row.traffic_limit_period_days) for row in rows]
+        )
         for row in rows:
             if is_node_default_policy_client(row.client_name):
                 continue
-            before_blocked = bool(self._wg_state(row, now)["is_blocked"])
+            traffic_state = self._wg_traffic_state(
+                row, sums=sums_by_key.get(row.client_name.strip().lower(), {})
+            )
+            before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
             if self._cleanup_wg_temp_block(row, now):
                 changed = True
-            traffic_state = self._wg_traffic_state(row)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
                 changed = True
-            state = self._wg_state(row, now)
+            state = self._wg_state(row, now, traffic_state=traffic_state)
             target_reason = self._wg_target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
@@ -1720,8 +1948,9 @@ class AccessPolicyService:
             else:
                 unblocked_clients.append(row.client_name)
 
-        if changed:
-            self.db.commit()
+        # Коммит всегда (даже без изменений строк): runtime-вызовы не должны идти
+        # под открытой read-транзакцией SQLite.
+        self.db.commit()
 
         runtime: dict[str, list] = {"blocked": [], "unblocked": []}
         runtime_targets: list[tuple[str, bool]] = []
@@ -1733,16 +1962,27 @@ class AccessPolicyService:
                 runtime_targets = list(changed_runtime_clients)
 
         applied_unblock = False
+        runtime_errors: list[str] = []
         for client_name, is_blocked in runtime_targets:
             result = self._apply_wg_client_runtime(client_name, is_blocked=is_blocked)
             bucket = "blocked" if is_blocked else "unblocked"
             runtime[bucket].append({"client_name": client_name, "result": result})
+            runtime_error = _runtime_result_error(result)
+            if runtime_error:
+                runtime_errors.append(f"{client_name}: {runtime_error}")
             if not is_blocked:
                 applied_unblock = True
 
         if apply_runtime and applied_unblock and not sync_all_runtime:
-            for item in self._reapply_all_blocked_runtime():
+            reapply_results = self._reapply_all_blocked_runtime()
+            for item in reapply_results:
                 runtime["blocked"].append(item)
+            runtime_errors.extend(_runtime_item_errors(reapply_results))
+
+        if runtime_errors:
+            raise RuntimeError(
+                "Не удалось применить блокировки WG/AWG 1.5 на узле: " + "; ".join(runtime_errors)
+            )
 
         return {
             "wg_policy_reconcile": "ok",
@@ -1794,16 +2034,21 @@ class AccessPolicyService:
 
         self.wg_runtime_calls = 0
         rows = self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=target_node).all()
+        sums_by_key = self._traffic_sums_for_names(
+            [(row.client_name, row.traffic_limit_period_days) for row in rows]
+        )
         for row in rows:
-            before_blocked = bool(self._awg2_state(row, now)["is_blocked"])
+            traffic_state = self._awg2_traffic_state(
+                row, sums=sums_by_key.get(row.client_name.strip().lower(), {})
+            )
+            before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
             if self._cleanup_awg2_temp_block(row, now):
                 changed = True
-            traffic_state = self._awg2_traffic_state(row)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
                 changed = True
-            state = self._awg2_state(row, now)
+            state = self._awg2_state(row, now, traffic_state=traffic_state)
             target_reason = self._awg2_target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
@@ -1817,11 +2062,13 @@ class AccessPolicyService:
             else:
                 unblocked_clients.append(row.client_name)
 
-        if changed:
-            self.db.commit()
+        # Коммит всегда (даже без изменений строк): runtime-вызовы не должны идти
+        # под открытой read-транзакцией SQLite.
+        self.db.commit()
 
         runtime: dict[str, list] = {"blocked": [], "unblocked": []}
         applied_unblock = False
+        runtime_errors: list[str] = []
         if apply_runtime:
             if sync_all_runtime:
                 # Full sync: re-apply every client's runtime state. Unblocks are per-client
@@ -1830,19 +2077,34 @@ class AccessPolicyService:
                 for client_name in unblocked_clients:
                     result = self._apply_awg2_client_runtime(client_name, is_blocked=False)
                     runtime["unblocked"].append({"client_name": client_name, "result": result})
-                for item in self._reapply_all_blocked_awg2_runtime():
+                    runtime_error = _runtime_result_error(result)
+                    if runtime_error:
+                        runtime_errors.append(f"{client_name}: {runtime_error}")
+                reapply_results = self._reapply_all_blocked_awg2_runtime()
+                for item in reapply_results:
                     runtime["blocked"].append(item)
+                runtime_errors.extend(_runtime_item_errors(reapply_results))
             else:
                 for client_name, is_blocked in changed_runtime_clients:
                     result = self._apply_awg2_client_runtime(client_name, is_blocked=is_blocked)
                     bucket = "blocked" if is_blocked else "unblocked"
                     runtime[bucket].append({"client_name": client_name, "result": result})
+                    runtime_error = _runtime_result_error(result)
+                    if runtime_error:
+                        runtime_errors.append(f"{client_name}: {runtime_error}")
                     if not is_blocked:
                         applied_unblock = True
 
         if apply_runtime and applied_unblock and not sync_all_runtime:
-            for item in self._reapply_all_blocked_awg2_runtime():
+            reapply_results = self._reapply_all_blocked_awg2_runtime()
+            for item in reapply_results:
                 runtime["blocked"].append(item)
+            runtime_errors.extend(_runtime_item_errors(reapply_results))
+
+        if runtime_errors:
+            raise RuntimeError(
+                "Не удалось применить блокировки AWG 2.0 на узле: " + "; ".join(runtime_errors)
+            )
 
         return {
             "awg2_policy_reconcile": "ok",
@@ -1873,44 +2135,51 @@ class AccessPolicyService:
         ovpn_rows = self.db.query(OpenVpnAccessPolicy).filter_by(node_id=target_node).all()
         awg2_rows = self.db.query(AmneziaWg2AccessPolicy).filter_by(node_id=target_node).all()
         ovpn_names: list[str] = []
-        ovpn_before: dict[str, str | None] = {}
         for row in ovpn_rows:
             if is_node_default_policy_client(row.client_name):
                 continue
             ovpn_names.append(row.client_name)
-            ovpn_before[row.client_name] = row.block_reason
-        self.reconcile_openvpn_many(ovpn_names)
-        for name, before_reason in ovpn_before.items():
-            after_row = (
-                self.db.query(OpenVpnAccessPolicy)
-                .filter_by(node_id=target_node, client_name=name)
-                .first()
-            )
-            if after_row and after_row.block_reason != before_reason:
-                changed += 1
+
+        wg_targets = [
+            (row.client_name, row.traffic_limit_period_days)
+            for row in wg_rows
+            if not is_node_default_policy_client(row.client_name)
+        ]
+        wg_sums = self._traffic_sums_for_names(wg_targets)
+        wg_states: dict[str, dict] = {}
         for row in wg_rows:
             if is_node_default_policy_client(row.client_name):
                 continue
-            before = row.block_reason
-            self.reconcile_wg(row.client_name, apply_runtime=True)
-            after_row = (
-                self.db.query(WgAccessPolicy)
-                .filter_by(node_id=target_node, client_name=row.client_name)
-                .first()
-            )
-            if after_row and after_row.block_reason != before:
-                changed += 1
+            key = row.client_name.strip().lower()
+            wg_states[key] = self._wg_traffic_state(row, sums=wg_sums.get(key, {}))
+
+        awg2_targets = [
+            (row.client_name, row.traffic_limit_period_days)
+            for row in awg2_rows
+            if not is_node_default_policy_client(row.client_name)
+        ]
+        awg2_sums = self._traffic_sums_for_names(awg2_targets)
+        awg2_states: dict[str, dict] = {}
         for row in awg2_rows:
             if is_node_default_policy_client(row.client_name):
                 continue
-            before = row.block_reason
-            self.reconcile_awg2(row.client_name, apply_runtime=True)
-            after_row = (
-                self.db.query(AmneziaWg2AccessPolicy)
-                .filter_by(node_id=target_node, client_name=row.client_name)
-                .first()
-            )
-            if after_row and after_row.block_reason != before:
+            key = row.client_name.strip().lower()
+            awg2_states[key] = self._awg2_traffic_state(row, sums=awg2_sums.get(key, {}))
+
+        changed += len(self.reconcile_openvpn_many(ovpn_names) or set())
+        for name, _period in wg_targets:
+            if self.reconcile_wg(
+                name,
+                apply_runtime=True,
+                traffic_state=wg_states.get(name.strip().lower()),
+            ):
+                changed += 1
+        for name, _period in awg2_targets:
+            if self.reconcile_awg2(
+                name,
+                apply_runtime=True,
+                traffic_state=awg2_states.get(name.strip().lower()),
+            ):
                 changed += 1
         return {
             "traffic_limit_reconcile": "ok",

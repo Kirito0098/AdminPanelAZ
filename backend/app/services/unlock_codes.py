@@ -149,11 +149,12 @@ def _parse_allowed_client_names(raw: str | None) -> list[str]:
 
 
 def _serialize_redemption(row: UnlockCodeRedemption) -> dict:
+    node = row.node if row.node_id is not None else None
     return {
         "id": row.id,
         "client_name": row.client_name,
         "node_id": row.node_id,
-        "node_name": row.node.name,
+        "node_name": node.name if node is not None else None,
         "redeemed_at": _as_utc(row.redeemed_at).isoformat() if row.redeemed_at else None,
     }
 

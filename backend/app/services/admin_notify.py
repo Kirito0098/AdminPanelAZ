@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import fcntl
 import hashlib
@@ -30,6 +31,7 @@ from app.services.admin_panel_notifications import (
     write_admin_panel_notification,
 )
 from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.background_gate import run_background_step
 from app.services.admin_notify_settings_text import (
     parse_mini_details_kv,
     user_action_tg_action_line,
@@ -1751,8 +1753,6 @@ class AdminNotifyService:
         return None
 
     def _monitor_loop(self) -> None:
-        from app.database import SessionLocal
-
         time.sleep(15)
         psutil.cpu_percent(interval=None)
         time.sleep(1)
@@ -1762,28 +1762,48 @@ class AdminNotifyService:
                     time.sleep(60)
                     continue
 
-                cpu = psutil.cpu_percent(interval=1)
-                ram = psutil.virtual_memory().percent
+                _collect_host_monitor_sample()
                 interval_sec = get_settings().monitor_check_interval_seconds
-
-                db = SessionLocal()
-                try:
-                    from app.services.panel_resource_metrics import persist_host_snapshot
-
-                    persist_host_snapshot(db, cpu_percent=cpu, memory_percent=ram)
-                    self.maybe_send_resource_alert(
-                        db,
-                        cpu_percent=cpu,
-                        ram_percent=ram,
-                        node_name="Panel",
-                    )
-                finally:
-                    db.close()
-
                 time.sleep(max(9, interval_sec - 1))
             except Exception as exc:
                 self.logger.warning("Resource monitor error: %s", exc)
                 time.sleep(60)
+
+
+def _collect_host_monitor_sample() -> None:
+    """Persist one host CPU/RAM snapshot and run sustained resource alerts."""
+    from app.database import SessionLocal
+    from app.services.panel_resource_metrics import persist_host_snapshot
+
+    cpu = psutil.cpu_percent(interval=1)
+    ram = psutil.virtual_memory().percent
+    db = SessionLocal()
+    try:
+        persist_host_snapshot(db, cpu_percent=cpu, memory_percent=ram)
+        admin_notify_service.maybe_send_resource_alert(
+            db,
+            cpu_percent=cpu,
+            ram_percent=ram,
+            node_name="Panel",
+        )
+    finally:
+        db.close()
+
+
+async def run_resource_monitor_loop() -> None:
+    """Leader-managed host monitor: toggles apply per tick and steps hold the restore gate."""
+    while True:
+        try:
+            if not admin_notify_service._monitor_enabled():
+                logger.debug("Resource monitor skipped — resource_monitor disabled")
+            else:
+                await run_background_step(_collect_host_monitor_sample)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - monitor loop must keep running
+            logger.warning("Resource monitor error: %s", exc)
+        interval = max(9, int(get_settings().monitor_check_interval_seconds or 60))
+        await asyncio.sleep(interval)
 
 
 def _preview_owner_reminder_text(event_key: str, *, client_timezone: str | None = None) -> str | None:

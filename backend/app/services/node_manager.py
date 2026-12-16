@@ -295,9 +295,14 @@ def _node_kind(node: Node) -> str:
 
 def _remote_http_endpoint(node: Node) -> tuple[str, int, bool]:
     if resolve_transport_id(node) == TRANSPORT_SSH:
-        from app.services.ssh_tunnel_pool import get_ssh_tunnel_pool
+        from app.services.node_link_errors import raise_link_error
+        from app.services.ssh_tunnel_pool import SshTunnelError, get_ssh_tunnel_pool
 
-        ensured = get_ssh_tunnel_pool().ensure(node)
+        try:
+            ensured = get_ssh_tunnel_pool().ensure(node)
+        except SshTunnelError as exc:
+            code = str(getattr(exc, "code", "") or "node_ssh_tunnel")
+            raise_link_error(code, str(exc))
         local_port = ensured.local_port if hasattr(ensured, "local_port") else int(ensured)
         return "127.0.0.1", local_port, False
     transport = get_transport(node)
@@ -328,6 +333,7 @@ def get_proxy_adapter(node: Node, api_key_override: str | None = None) -> ProxyN
         port=port,
         api_key=api_key,
         mtls_enabled=mtls_enabled,
+        node_id=node.id,
     )
 
 
@@ -354,6 +360,7 @@ def get_adapter_for_node(node: Node) -> NodeAdapter:
         port=port,
         api_key=api_key,
         mtls_enabled=mtls_enabled,
+        node_id=node.id,
     )
 
 
@@ -400,9 +407,16 @@ def purge_node_related(db: Session, node_id: int) -> None:
     )
     if fallback is not None:
         owner_redemptions.update({UnlockCodeRedemption.node_id: fallback[0]}, synchronize_session=False)
+    else:
+        # No other node to move to: keep owner marks unattached instead of deleting them.
+        owner_redemptions.update({UnlockCodeRedemption.node_id: None}, synchronize_session=False)
+    # Orphan (client-only) redemptions are scoped to this node and go away with it.
+    db.query(UnlockCodeRedemption).filter(
+        UnlockCodeRedemption.node_id == node_id,
+        UnlockCodeRedemption.user_id.is_(None),
+    ).delete(synchronize_session=False)
 
     for model in (
-        UnlockCodeRedemption,
         ClientPortalToken,
         OpenVpnBufferGuardEvent,
         OpenVpnBufferGuardSettings,
@@ -539,6 +553,7 @@ def check_node_health(node: Node, api_key_override: str | None = None) -> dict:
                 port=port,
                 api_key=api_key,
                 mtls_enabled=mtls_enabled,
+                node_id=node.id,
             )
         health = adapter.health_check()
         health["status"] = "online"

@@ -450,8 +450,15 @@ def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -
         if key_part in desired:
             val = desired[key_part]
             comment = " " + stripped.split("#", 1)[1].strip() if "#" in stripped else ""
-            new_lines.append(f"{key_part}={val}{comment}\n")
+            current_value = stripped.split("=", 1)[1]
+            if "#" in current_value:
+                current_value = current_value.split("#", 1)[0]
             found.add(key_part)
+            if current_value.strip() == val:
+                # Same value: do not count a change and do not trigger an antizapret restart.
+                new_lines.append(line)
+                continue
+            new_lines.append(f"{key_part}={val}{comment}\n")
             changes += 1
         else:
             new_lines.append(line)

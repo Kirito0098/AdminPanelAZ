@@ -278,7 +278,7 @@ def _apply_temp_ban(
     """Add client to banned_clients via AccessPolicyService and return ban_expires_at."""
     if node is None or not client_name or adapter is None:
         return None
-    from app.services.access_policy import AccessPolicyService  # local import to avoid import cycles
+    from app.services.access_policy import AccessPolicyService, node_banned_clients_lock  # local import to avoid import cycles
 
     antizapret_path = _node_antizapret_path(node)
     try:
@@ -289,10 +289,11 @@ def _apply_temp_ban(
             node_name=node.name,
             adapter=adapter,
         )
-        banned = svc.read_banned_clients()
-        if client_name not in banned:
-            banned.add(client_name)
-            svc.write_banned_clients(banned)
+        with node_banned_clients_lock(node.id):
+            banned = svc.read_banned_clients()
+            if client_name not in banned:
+                banned.add(client_name)
+                svc.write_banned_clients(banned)
     except Exception:
         logger.exception("buffer guard: temp ban failed node_id=%s client=%s", node.id, client_name)
         return None

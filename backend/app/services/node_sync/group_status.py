@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -20,20 +21,41 @@ logger = logging.getLogger(__name__)
 
 ACTIVE_TASK_STATUSES = ("queued", "running")
 ERROR_MAX_LEN = 1000
+# A claim commits ``pending`` before the router creates its background task and stores
+# ``last_sync_task_id``. Recovery must not treat that short window as a stuck sync.
+CLAIM_GRACE_SECONDS = 60
+_UNSET = object()
 REPLICA_DRIFT_HINT = (
     "Файлы на реплику скопированы, но WireGuard / AWG 2.0 их не применил: "
     "проверьте реплику и нажмите «Синхронизировать»"
 )
 
 
-def mark_group_sync_failed(db: Session, group_id: int, error: str) -> None:
+def mark_group_sync_failed(
+    db: Session,
+    group_id: int,
+    error: str,
+    *,
+    expected_task_id: Any = _UNSET,
+    skip_if_pending: bool = False,
+) -> bool:
+    """Mark the group failed unless the caller's generation is stale.
+
+    A late background warning must not overwrite a newer sync (``expected_task_id``
+    differs) or an active ``pending`` claim (``skip_if_pending``).
+    """
     db.rollback()
     group = db.get(NodeSyncGroup, group_id)
     if group is None:
-        return
+        return False
+    if skip_if_pending and group.sync_status == SyncStatus.pending:
+        return False
+    if expected_task_id is not _UNSET and group.last_sync_task_id != expected_task_id:
+        return False
     group.sync_status = SyncStatus.failed
     group.last_sync_error = error[:ERROR_MAX_LEN]
     db.commit()
+    return True
 
 
 def group_is_pending(db: Session, group: NodeSyncGroup) -> bool:
@@ -58,7 +80,12 @@ def try_claim_pending(db: Session, group_id: int) -> bool:
             NodeSyncGroup.sync_status != SyncStatus.pending,
         )
         .update(
-            {"sync_status": SyncStatus.pending, "last_sync_error": None},
+            {
+                "sync_status": SyncStatus.pending,
+                "last_sync_error": None,
+                "last_sync_task_id": None,
+                "updated_at": datetime.utcnow(),
+            },
             synchronize_session=False,
         )
     )
@@ -104,9 +131,22 @@ def fail_group_on_error(db: Session, group_id: int) -> Iterator[None]:
         raise
 
 
+def _claim_is_fresh(group: NodeSyncGroup, now: datetime) -> bool:
+    """True while a just-claimed pending group awaits its task id from the router."""
+    if group.last_sync_task_id:
+        return False
+    updated_at = getattr(group, "updated_at", None)
+    if not isinstance(updated_at, datetime):
+        return False
+    return now - updated_at < timedelta(seconds=CLAIM_GRACE_SECONDS)
+
+
 def recover_stuck_pending_groups(db: Session) -> int:
     recovered = 0
+    now = datetime.utcnow()
     for group in db.query(NodeSyncGroup).filter(NodeSyncGroup.sync_status == SyncStatus.pending).all():
+        if _claim_is_fresh(group, now):
+            continue
         task = db.get(BackgroundTask, group.last_sync_task_id) if group.last_sync_task_id else None
         # A task left ``running`` by a worker that died (leader takeover) is not active work.
         if task is not None and task.status in ACTIVE_TASK_STATUSES and is_owner_alive(task.owner):

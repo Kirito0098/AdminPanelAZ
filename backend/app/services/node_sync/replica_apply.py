@@ -40,6 +40,54 @@ def _detail_text(exc: HTTPException) -> str:
     return str(detail)
 
 
+def _result_warnings(value: Any) -> list[str]:
+    """Warnings/errors from a replica response (dict or tuple of dicts), not only exceptions."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return []
+    if isinstance(value, (list, tuple)):
+        collected: list[str] = []
+        for item in value:
+            collected.extend(_result_warnings(item))
+        return collected
+    if not isinstance(value, dict):
+        return []
+
+    found: list[str] = []
+    warnings = value.get("warnings")
+    if isinstance(warnings, list):
+        found.extend(str(item) for item in warnings if item)
+    elif isinstance(warnings, str) and warnings.strip():
+        found.append(warnings.strip())
+    errors = value.get("errors")
+    if isinstance(errors, list):
+        for entry in errors:
+            if isinstance(entry, dict):
+                text = entry.get("error") or entry.get("message") or entry.get("stderr")
+            else:
+                text = entry
+            if text:
+                found.append(str(text))
+    applied = value.get("applied")
+    if isinstance(applied, list):
+        for entry in applied:
+            if isinstance(entry, dict) and entry.get("ok") is False:
+                label = entry.get("unit") or entry.get("name") or entry.get("client_name") or ""
+                error = entry.get("error") or entry.get("message") or "не применено"
+                found.append(f"{label}: {error}" if label else str(error))
+    if value.get("success") is False or int(value.get("error_count") or 0) > 0:
+        message = value.get("message") or value.get("error")
+        if message:
+            found.append(str(message))
+        elif int(value.get("error_count") or 0) > 0 and not found:
+            found.append("операция завершилась с ошибкой")
+    deduped: list[str] = []
+    for item in found:
+        text = str(item).strip()
+        if text and text not in deduped:
+            deduped.append(text)
+    return deduped
+
+
 def apply_on_replicas(
     db: Session,
     node_ids: list[int],
@@ -59,12 +107,15 @@ def apply_on_replicas(
             percent = int((index - 1) * 100 / max(total, 1))
             progress(percent, f"{label}: реплика «{node.name}»", None)
         try:
-            apply_to_replica(get_adapter_for_node(node))
+            returned = apply_to_replica(get_adapter_for_node(node))
         except HTTPException as exc:
             warnings.append(f"Реплика «{node.name}»: {_detail_text(exc)}")
         except Exception as exc:  # noqa: BLE001 - одна реплика не должна ломать остальные
             logger.warning("%s: реплика %s (%s): %s", label, node.id, node.name, exc)
             warnings.append(f"Реплика «{node.name}»: {exc}")
+        else:
+            for warning in _result_warnings(returned):
+                warnings.append(f"Реплика «{node.name}»: {warning}")
     return warnings
 
 
@@ -89,6 +140,7 @@ def enqueue_replica_apply(
     from app.services.node_sync.group_status import mark_group_sync_failed
 
     group_id = group.id
+    expected_sync_task_id = group.last_sync_task_id
 
     def _runner(progress_updater: ProgressCallback | None = None) -> dict[str, Any]:
         task_db = SessionLocal()
@@ -101,7 +153,14 @@ def enqueue_replica_apply(
                 progress=progress_updater,
             )
             if warnings:
-                mark_group_sync_failed(task_db, group_id, "; ".join(warnings))
+                # A late warning from this task must not overwrite a newer sync or a pending claim.
+                mark_group_sync_failed(
+                    task_db,
+                    group_id,
+                    "; ".join(warnings),
+                    expected_task_id=expected_sync_task_id,
+                    skip_if_pending=True,
+                )
         finally:
             task_db.close()
         if warnings:

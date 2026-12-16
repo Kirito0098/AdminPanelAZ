@@ -4,6 +4,7 @@ import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import { NodeStatusBadge } from '@/components/NodeSelector'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { isNodeHaReplica } from '@/lib/nodeHa'
 import { cn } from '@/lib/utils'
 import type { Node, NodeSyncGroup, NodeTransportId } from '@/types'
 import NodeActions from './NodeActions'
@@ -60,6 +61,7 @@ export default function NodeCard({
   const lastSeen = formatLastSeen(node.last_seen_at)
   const address = node.is_local ? 'local' : `${node.host}:${node.port}`
   const isProxy = isProxyNode(node)
+  const isReplica = isNodeHaReplica(node.id, syncGroups)
   const showProxyAffordance = showProxyUi && isProxy
 
   return (
@@ -223,6 +225,7 @@ export default function NodeCard({
         <NodeActions
           node={node}
           isActive={isActive}
+          isReplica={isReplica}
           isProxy={isProxy}
           healthLoading={healthLoading}
           activateLoading={activateLoading}

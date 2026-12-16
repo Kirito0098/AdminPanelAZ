@@ -16,6 +16,7 @@ from app.models import Node, NodeSyncGroup, SyncStatus, User, UserRole
 from app.services.config_import import import_clients_from_disk
 from app.services.node_adapter import LocalNodeAdapter
 from app.services.node_manager import get_adapter_for_node
+from app.services.node_sync.client_sync import ha_group_lock
 from app.services.node_sync.groups import (
     is_auto_sync_enabled,
     parse_replica_node_ids,
@@ -43,6 +44,7 @@ HOST_SETTING_KEYS = ("openvpn_host", "wireguard_host")
 
 PUSH_FULL_STEP_LABELS = {
     "backup_primary": "бэкап primary",
+    "host_copy": "копирование host-настроек",
     "restore_replica": "восстановление бэкапа на реплике",
     "profiles": "копирование OpenVPN-профилей",
     "prune": "очистка лишних клиентов",
@@ -172,9 +174,9 @@ def read_primary_host_settings(primary_adapter) -> dict[str, str]:
         settings = primary_adapter.get_antizapret_settings()
     except Exception as exc:
         logger.warning("Push full: failed to read primary host settings: %s", exc)
-        return {}
+        raise RuntimeError(f"Не удалось прочитать host-настройки primary: {exc}") from exc
     if not isinstance(settings, dict):
-        return {}
+        raise RuntimeError("Не удалось прочитать host-настройки primary: некорректный ответ узла")
     hosts: dict[str, str] = {}
     for key in HOST_SETTING_KEYS:
         value = str(settings.get(key, "") or "").strip()
@@ -188,6 +190,22 @@ def _restore_ha_replica(replica_adapter, archive_path: Path, archive_name: str) 
 
 
 def run_push_full(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    progress_callback: Callable[[int, str, str | None], None] | None = None,
+    auto_verify: bool = True,
+) -> dict[str, Any]:
+    with ha_group_lock(group.id):
+        return _run_push_full_impl(
+            db,
+            group,
+            progress_callback=progress_callback,
+            auto_verify=auto_verify,
+        )
+
+
+def _run_push_full_impl(
     db: Session,
     group: NodeSyncGroup,
     *,
@@ -236,7 +254,15 @@ def run_push_full(
         ) from exc
     archive_name = backup_info.get("archive_name") or "backup.tar.gz"
 
-    primary_host_settings = read_primary_host_settings(primary_adapter)
+    try:
+        primary_host_settings = read_primary_host_settings(primary_adapter)
+    except Exception as exc:
+        if archive_tmp is not None:
+            archive_tmp.cleanup()
+        raise RuntimeError(
+            f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['host_copy']}» ({primary_name}): "
+            f"{_error_text(exc)}"
+        ) from exc
 
     replica_ids = parse_replica_node_ids(group.replica_node_ids)
     restored: list[dict[str, Any]] = []
@@ -260,24 +286,18 @@ def run_push_full(
             awg2_sync_started = False
             try:
                 replica_adapter = get_adapter_for_node(replica_node)
+                current_step = "host_copy"
                 if primary_host_settings:
-                    try:
-                        replica_adapter.update_antizapret_settings(dict(primary_host_settings))
-                        host_copy.append(
-                            {
-                                "node_id": replica_id,
-                                "node_name": replica_name,
-                                "hosts": dict(primary_host_settings),
-                            }
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Push full: failed to copy host settings to %s: %s", replica_name, exc
-                        )
-                        host_copy.append(
-                            {"node_id": replica_id, "node_name": replica_name, "error": str(exc)}
-                        )
+                    replica_adapter.update_antizapret_settings(dict(primary_host_settings))
+                    host_copy.append(
+                        {
+                            "node_id": replica_id,
+                            "node_name": replica_name,
+                            "hosts": dict(primary_host_settings),
+                        }
+                    )
 
+                current_step = "restore_replica"
                 result = _restore_ha_replica(replica_adapter, archive_path, archive_name)
 
                 current_step = "profiles"
@@ -366,8 +386,6 @@ def run_push_full(
                     awg2_sync_started = True
                     sync_amneziawg2_state_from_primary(primary_adapter, replica_adapter)
 
-                restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
-
                 if admin and replica_node and primary_node:
                     current_step = "access_policies"
                     import_clients_from_disk(db, replica_node, admin.id)
@@ -390,6 +408,7 @@ def run_push_full(
                             replica_name,
                             exc,
                         )
+                restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
             except Exception as exc:
                 failed.append(
                     {
@@ -429,12 +448,18 @@ def run_push_full(
     shadow_link_result = None
     verify_result = None
     all_restored = not failed and len(restored) == len(replica_ids)
+    restored_ids = {int(item["node_id"]) for item in restored if item.get("node_id") is not None}
 
     if all_restored:
         if is_auto_sync_enabled(group):
             shadow_link_result = link_shadow_configs_for_group(db, group)
         else:
             link_primary_configs_to_group(db, group)
+    elif restored_ids and is_auto_sync_enabled(group):
+        # Успешно восстановленные реплики получают shadow-строки даже при падении другой.
+        shadow_link_result = link_shadow_configs_for_group(
+            db, group, only_replica_ids=restored_ids
+        )
     db.commit()
 
     if auto_verify and all_restored:

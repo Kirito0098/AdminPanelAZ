@@ -35,7 +35,8 @@ vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
     startPoll: vi.fn(),
   }),
 }))
-vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: vi.fn() }))
+const interval = vi.hoisted(() => ({ mock: vi.fn() }))
+vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: interval.mock }))
 
 vi.mock('@/components/ui/dialog', () => ({
   Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
@@ -108,6 +109,7 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
+  interval.mock.mockClear()
   notif.success.mockReset()
   notif.error.mockReset()
   notif.warning.mockReset()
@@ -235,6 +237,33 @@ describe('NodeSyncGroupSection: ошибка запроса «Проверить
     expect(notif.warning).toHaveBeenCalledWith(
       expect.stringContaining('проверка завершилась на сервере'),
     )
+  })
+})
+
+describe('NodeSyncGroupSection: обновление статуса из контекста и polling', () => {
+  it('применяет новый initialGroups после первичного сидирования', () => {
+    const group = createdGroup()
+    const { rerender } = render(
+      <NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[group]} />,
+    )
+    expect(screen.getAllByText('Репликация: —').length).toBeGreaterThan(0)
+
+    rerender(
+      <NodeSyncGroupSection
+        nodes={nodes}
+        groupsLoaded
+        initialGroups={[{ ...group, sync_status: 'synced' }]}
+      />,
+    )
+
+    expect(screen.getAllByText('Репликация: OK').length).toBeGreaterThan(0)
+  })
+
+  it('поллит группы и в ручном режиме синхронизации', () => {
+    const group = createdGroup()
+    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[group]} />)
+
+    expect(interval.mock.mock.calls.some((call) => call[2]?.enabled === true)).toBe(true)
   })
 })
 

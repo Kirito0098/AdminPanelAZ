@@ -570,12 +570,13 @@ class UnlockCodeRedemption(Base):
     code_id: Mapped[int] = mapped_column(ForeignKey("unlock_codes.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
+    # Owner-scoped redemptions are kept when the last node is deleted (node_id becomes NULL).
+    node_id: Mapped[int | None] = mapped_column(ForeignKey("nodes.id"), index=True, nullable=True)
     redeemed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     code: Mapped["UnlockCode"] = relationship(back_populates="redemptions")
     user: Mapped[User | None] = relationship()
-    node: Mapped["Node"] = relationship()
+    node: Mapped["Node | None"] = relationship()
 
 
 class ClientPortalToken(Base):

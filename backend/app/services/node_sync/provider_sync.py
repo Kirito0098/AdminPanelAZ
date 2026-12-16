@@ -106,7 +106,23 @@ def deploy_compiled_providers_to_replicas(
         )
         return {"skipped": False, "success": True, "deploy": None, "filenames": []}
 
-    filenames = _filenames_to_deploy(primary_adapter)
+    try:
+        filenames = _filenames_to_deploy(primary_adapter)
+    except Exception as exc:  # noqa: BLE001 - overview failure must finalize the group status, not escape
+        logger.warning("HA provider deploy: failed to read primary routing overview: %s", exc)
+        result = ReplicateResult(operation=ReplicateOperation.CIDR_DEPLOY_FILES)
+        result.errors = [
+            {"error": f"Не удалось получить список провайдеров с основного узла: {exc}"}
+        ]
+        finalize_replicate_outcome(
+            db,
+            group,
+            result,
+            payload={"filenames": []},
+            set_synced_on_success=False,
+        )
+        return {"skipped": False, "success": False, "deploy": None, "filenames": [], "errors": result.errors}
+
     staged, stage_errors = _stage_primary_list_files(primary_adapter, filenames)
     if not staged:
         result = ReplicateResult(operation=ReplicateOperation.CIDR_DEPLOY_FILES)
@@ -139,6 +155,16 @@ def deploy_compiled_providers_to_replicas(
         triggered_by="ha_routing_sync",
     )
     result = _deploy_result_to_replicate_result(deploy)
+    if stage_errors:
+        # Частичная ошибка чтения с primary не должна теряться при успешном деплое остальных.
+        result.errors.append(
+            {
+                "error": (
+                    "Не удалось прочитать списки с основного узла: "
+                    + ", ".join(stage_errors)
+                )
+            }
+        )
     finalize_replicate_outcome(
         db,
         group,
@@ -149,9 +175,10 @@ def deploy_compiled_providers_to_replicas(
     )
     return {
         "skipped": False,
-        "success": bool(deploy.get("success")),
+        "success": bool(deploy.get("success")) and not stage_errors,
         "filenames": staged,
         "deploy": deploy,
+        "errors": result.errors,
     }
 
 

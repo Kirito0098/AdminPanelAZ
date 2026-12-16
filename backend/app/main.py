@@ -1,9 +1,13 @@
+import fcntl
 import logging
-from contextlib import asynccontextmanager
+import os
+import threading
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.config import get_settings
 from app.services.access_log_privacy import install_uvicorn_access_log_filter
@@ -96,6 +100,7 @@ from app.services.lifespan_workers import (
     leader_lock_path,
     spawn_background_tasks,
     start_leader_workers,
+    stop_leader_workers,
 )
 from app.services.background_gate import configure_background_gate
 from app.services.node_http_gate import configure_node_http_gate
@@ -119,55 +124,150 @@ _API_PREFIX = api_prefix(settings)
 _ACCESS_PREFIX = access_path(settings)
 
 
-def seed_database():
-    with migrations_lock():
-        _seed_database()
+_SEED_LOCAL_LOCK = threading.Lock()
+_active_seed_claim_fds: list[int] = []
 
 
-def _seed_database():
-    Base.metadata.create_all(bind=engine)
-    run_db_migrations()
-    run_cidr_db_migrations()
-    db = SessionLocal()
+def _seed_lock_path() -> Path | None:
     try:
+        if engine.dialect.name != "sqlite":
+            return None
+        db_file = engine.url.database
+    except Exception:  # noqa: BLE001 - a mocked engine in tests has no sqlite file path
+        return None
+    if not db_file or db_file == ":memory:" or str(db_file).startswith("file:"):
+        return None
+    return Path(f"{db_file}.seed.lock")
+
+
+@contextmanager
+def _local_seed_lock():
+    path = _seed_lock_path()
+    if path is None:
+        with _SEED_LOCAL_LOCK:
+            yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
         try:
-            upsert_bootstrap_admin(db, force=False, settings=settings)
-        except ValueError as exc:
-            logger.warning("bootstrap admin skipped: %s", exc)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
-        sync_local_node(db)
-        repair_stale_active_node(db)
 
+def _claim_active_seed_once() -> bool:
+    """One worker per panel start imports clients from the active node."""
+    path = _seed_lock_path()
+    if path is None:
+        return True
+    lock_path = path.with_name(f"{path.name[:-len('.seed.lock')]}.active-seed.lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(fd)
+            raise
+    except BlockingIOError:
+        return False
+    except OSError:
+        logger.warning("Could not claim active-node client seed lock", exc_info=True)
+        return True
+    # Keep the fd open for the process lifetime: the claim is released on process exit.
+    _active_seed_claim_fds.append(fd)
+    return True
+
+
+def _seed_vpn_clients_from_active_node() -> None:
+    try:
+        db = SessionLocal()
         try:
             admin = db.query(User).filter(User.role == UserRole.admin).first()
             if not admin:
                 raise ValueError("admin user not found")
-            adapter = get_active_adapter(db)
+            admin_id = admin.id
             node_id = get_active_node(db).id
-            clients_by_type = (
-                (VpnType.openvpn, adapter.list_openvpn_clients()),
-                (VpnType.wireguard, adapter.list_wireguard_clients()),
+            adapter = get_active_adapter(db)
+        finally:
+            db.close()
+        clients_by_type = (
+            (VpnType.openvpn, adapter.list_openvpn_clients()),
+            (VpnType.wireguard, adapter.list_wireguard_clients()),
+        )
+    except Exception:
+        logger.exception("Failed to seed VPN clients from local adapter")
+        return
+
+    db = SessionLocal()
+    try:
+        existing = {
+            (row.vpn_type, row.client_name)
+            for row in db.query(VpnConfig.vpn_type, VpnConfig.client_name)
+            .filter(VpnConfig.node_id == node_id)
+            .all()
+        }
+        rows = []
+        for vpn_type, names in clients_by_type:
+            for name in names:
+                key = (vpn_type, name)
+                if key in existing:
+                    continue
+                existing.add(key)
+                rows.append(
+                    {
+                        "node_id": node_id,
+                        "client_name": name,
+                        "vpn_type": vpn_type,
+                        "owner_id": admin_id,
+                    }
+                )
+        for start in range(0, len(rows), 200):
+            stmt = (
+                sqlite_insert(VpnConfig)
+                .values(rows[start : start + 200])
+                .on_conflict_do_nothing(index_elements=["node_id", "client_name", "vpn_type"])
             )
-            for vpn_type, names in clients_by_type:
-                for name in names:
-                    if not db.query(VpnConfig).filter(
-                        VpnConfig.node_id == node_id,
-                        VpnConfig.client_name == name,
-                        VpnConfig.vpn_type == vpn_type,
-                    ).first():
-                        db.add(
-                            VpnConfig(
-                                node_id=node_id,
-                                client_name=name,
-                                vpn_type=vpn_type,
-                                owner_id=admin.id,
-                            )
-                        )
+            db.execute(stmt)
+        if rows:
             db.commit()
-        except Exception:
-            logger.exception("Failed to seed VPN clients from local adapter")
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to seed VPN clients from local adapter")
     finally:
         db.close()
+
+
+def seed_database():
+    with migrations_lock():
+        Base.metadata.create_all(bind=engine)
+        run_db_migrations()
+        run_cidr_db_migrations()
+    _seed_database()
+
+
+def _seed_database():
+    with _local_seed_lock():
+        db = SessionLocal()
+        try:
+            try:
+                upsert_bootstrap_admin(db, force=False, settings=settings)
+            except ValueError as exc:
+                logger.warning("bootstrap admin skipped: %s", exc)
+
+            sync_local_node(db)
+            repair_stale_active_node(db)
+        finally:
+            db.close()
+    if not _claim_active_seed_once():
+        return
+    _seed_vpn_clients_from_active_node()
 
 
 def run_leader_startup_actions() -> None:
@@ -309,12 +409,7 @@ async def lifespan(_: FastAPI):
     restrict_backup_dir_permissions(Path(settings.backup_root))
 
     def _start_workers() -> dict:
-        tasks = spawn_background_tasks(app_root=app_root, db_path=db_path, env_path=env_path)
-        if should_start_resource_monitor():
-            from app.services.admin_notify import admin_notify_service
-
-            admin_notify_service.start_monitor()
-        return tasks
+        return spawn_background_tasks(app_root=app_root, db_path=db_path, env_path=env_path)
 
     configure_background_gate(db_path)
     configure_node_http_gate(db_path)
@@ -325,8 +420,7 @@ async def lifespan(_: FastAPI):
         leader_lock, start=_start_workers, on_startup=run_leader_startup_actions
     )
     yield
-    await cancel_background_tasks(background_tasks)
-    leader_lock.release()
+    await stop_leader_workers(leader_lock, background_tasks, db_path=db_path)
     configure_background_gate(None)
     configure_node_http_gate(None)
     configure_shared_state(None)

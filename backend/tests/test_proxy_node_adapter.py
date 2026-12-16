@@ -264,6 +264,7 @@ def test_enable_mtls_proxy_flag_only(db, monkeypatch):
     actor = SimpleNamespace(id=1, username="admin")
     ensure = MagicMock()
     monkeypatch.setattr(provision, "ensure_panel_mtls_materials", ensure)
+    monkeypatch.setattr(provision, "panel_mtls_ready", lambda: True)
     monkeypatch.setattr(provision, "get_settings", lambda: SimpleNamespace(audit_log_enabled=False))
     provision_adapter = MagicMock()
     monkeypatch.setattr(provision, "RemoteNodeAdapter", provision_adapter)

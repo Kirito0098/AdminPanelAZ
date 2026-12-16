@@ -5,6 +5,8 @@ type NodeHaMembership = {
   groupName: string
 }
 
+export type NodeHaRole = 'primary' | 'replica'
+
 export function findNodeHaMembership(
   nodeId: number,
   groups: NodeSyncGroup[],
@@ -18,6 +20,20 @@ export function findNodeHaMembership(
     }
   }
   return null
+}
+
+export function getNodeHaRole(nodeId: number, groups: NodeSyncGroup[]): NodeHaRole | null {
+  for (const group of groups) {
+    if (group.primary_node_id === nodeId) return 'primary'
+  }
+  for (const group of groups) {
+    if (group.replica_node_ids.includes(nodeId)) return 'replica'
+  }
+  return null
+}
+
+export function isNodeHaReplica(nodeId: number, groups: NodeSyncGroup[]): boolean {
+  return getNodeHaRole(nodeId, groups) === 'replica'
 }
 
 export function nodeDeleteBlockedMessage(node: Pick<Node, 'name'>, membership: NodeHaMembership): string {

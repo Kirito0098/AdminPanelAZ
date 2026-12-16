@@ -4,6 +4,7 @@ import json
 import logging
 import tempfile
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -21,10 +22,30 @@ from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
 from app.schemas import MonitoringService, OpenVpnClient, WireGuardPeer
 from app.config import get_settings
 from app.paths import get_cidr_list_dir
-from app.services.node_mtls import build_node_agent_ssl_context, node_agent_base_scheme
+from app.services.node_mtls import (
+    NodeMtlsMaterialsError,
+    build_node_agent_ssl_context,
+    node_agent_base_scheme,
+)
 from app.services.node_mtls_certs import MtlsProvisionBundle
-from app.services.antizapret import AntiZapretService, apply_agent_timeout_seconds
+from app.services.antizapret import (
+    AntiZapretService,
+    apply_agent_timeout_seconds,
+    client_subnets_agent_timeout_seconds,
+    dns_servers_agent_timeout_seconds,
+    openvpn_conf_patch_agent_timeout_seconds,
+    openvpn_multihome_agent_timeout_seconds,
+    openvpn_patch_build_agent_timeout_seconds,
+    openvpn_protocols_agent_timeout_seconds,
+    recreate_profiles_agent_timeout_seconds,
+)
 from app.services.antizapret_backup import backup_agent_timeout_seconds
+from app.services.awg2 import (
+    awg2_client_agent_timeout_seconds,
+    awg2_obfuscation_agent_timeout_seconds,
+    awg2_runtime_agent_timeout_seconds,
+)
+from app.services.node_update import check_updates_agent_timeout_seconds, node_update_agent_timeout_seconds
 from app.services.antizapret_settings import (
     choice_updates_for_agent,
     read_antizapret_settings,
@@ -124,7 +145,7 @@ def shared_http_client(
     *,
     timeout: float,
 ) -> httpx.Client:
-    key = (base_url, mtls_enabled, float(timeout))
+    key = (base_url, mtls_enabled, float(timeout), verify)
     with _HTTP_CLIENTS_LOCK:
         client = _HTTP_CLIENTS.get(key)
         if client is None:
@@ -158,7 +179,12 @@ def _timeout_seconds(timeout: float | httpx.Timeout | None) -> float:
 
 
 @contextmanager
-def node_request_slot(gate_key: str, timeout: float | httpx.Timeout | None) -> Iterator[None]:
+def node_request_slot(
+    gate_key: str,
+    timeout: float | httpx.Timeout | None,
+    *,
+    force_slot: bool = False,
+) -> Iterator[None]:
     # Long admin requests bypass the slot; a full interactive wait becomes node_busy.
     from app.services.node_http_gate import (
         NodeHttpTimeout,
@@ -168,7 +194,7 @@ def node_request_slot(gate_key: str, timeout: float | httpx.Timeout | None) -> I
     from app.services.node_link_errors import CODE_BUSY, raise_link_error
 
     try:
-        if _timeout_seconds(timeout) >= LONG_REQUEST_TIMEOUT_SECONDS:
+        if not force_slot and _timeout_seconds(timeout) >= LONG_REQUEST_TIMEOUT_SECONDS:
             with node_http_gate_bypass():
                 yield
             return
@@ -261,6 +287,7 @@ def node_agent_request(
     timeout: float | httpx.Timeout | None,
     mtls_enabled: bool,
     gate_key: str | None = None,
+    force_slot: bool = False,
     raw: bool = False,
     stream_to: Path | None = None,
     max_response_bytes: int | None = None,
@@ -278,7 +305,11 @@ def node_agent_request(
     limit = max_response_bytes if max_response_bytes is not None else (
         MAX_AGENT_BINARY_RESPONSE_BYTES if raw else MAX_AGENT_JSON_RESPONSE_BYTES
     )
-    slot = node_request_slot(gate_key, timeout) if gate_key is not None else nullcontext()
+    slot = (
+        node_request_slot(gate_key, timeout, force_slot=force_slot)
+        if gate_key is not None
+        else nullcontext()
+    )
     supports_stream = callable(getattr(client, "stream", None))
     with slot:
         try:
@@ -299,8 +330,12 @@ def node_agent_request(
                     )
                 if stream_to is not None:
                     sink_path = Path(stream_to)
+                    payload = response.content or b""
+                    if len(payload) > limit:
+                        sink_path.unlink(missing_ok=True)
+                        raise _AgentResponseTooLargeError(limit)
                     try:
-                        sink_path.write_bytes(response.content or b"")
+                        sink_path.write_bytes(payload)
                     except BaseException:
                         sink_path.unlink(missing_ok=True)
                         raise
@@ -321,9 +356,13 @@ def node_agent_request(
             with client.stream(method, url, headers=headers, timeout=timeout, **kwargs) as streamed:
                 if streamed.status_code < 400:
                     sink_path = Path(stream_to)
+                    written = 0
                     try:
                         with sink_path.open("wb") as sink:
                             for chunk in streamed.iter_bytes(_STREAM_CHUNK_SIZE):
+                                written += len(chunk)
+                                if written > limit:
+                                    raise _AgentResponseTooLargeError(limit)
                                 sink.write(chunk)
                     except BaseException:
                         sink_path.unlink(missing_ok=True)
@@ -1251,14 +1290,30 @@ class LocalNodeAdapter(NodeAdapter):
         return openvpn_management_service.disconnect_client(client_name)
 
     def check_updates(self) -> dict[str, Any]:
-        return check_agent_updates(repo_root=resolve_repo_root())
+        return {
+            "agent": {
+                "error": "Локальный узел обновляется вместе с панелью — отдельная проверка обновлений агента не требуется",
+                "updates_available": False,
+            }
+        }
 
     def apply_update(self) -> dict[str, Any]:
         return apply_node_update(agent_version=NODE_AGENT_VERSION, repo_root=resolve_repo_root())
 
     def restart_agent(self) -> dict[str, Any]:
-        from app.services.node_update import resolve_repo_root, schedule_agent_restart
+        from app.services.node_update import (
+            SYSTEMD_UNIT,
+            resolve_repo_root,
+            schedule_agent_restart,
+            systemd_unit_installed,
+        )
 
+        if not systemd_unit_installed(SYSTEMD_UNIT):
+            return {
+                "success": False,
+                "message": "Служба adminpanelaz-node не установлена на локальном узле — перезапуск недоступен",
+                "restarting": False,
+            }
         repo_root = resolve_repo_root()
         if repo_root is None:
             return {
@@ -1486,12 +1541,19 @@ class RemoteNodeAdapter(NodeAdapter):
         api_key: str,
         *,
         mtls_enabled: bool = False,
+        node_id: int | None = None,
     ):
         self._mtls_enabled = mtls_enabled
+        self.node_id = node_id
         scheme = node_agent_base_scheme(mtls_enabled=mtls_enabled)
         self.base_url = f"{scheme}://{url_host(host)}:{port}"
         self.api_key = api_key
-        self._verify = build_node_agent_ssl_context(mtls_enabled=mtls_enabled)
+        try:
+            self._verify = build_node_agent_ssl_context(mtls_enabled=mtls_enabled, node_id=node_id)
+        except NodeMtlsMaterialsError as exc:
+            from app.services.node_link_errors import CODE_TLS_MISMATCH, raise_link_error
+
+            raise_link_error(CODE_TLS_MISMATCH, str(exc))
         self._overview_cache_key = monitoring_overview_cache_key(host, port)
         from app.services.node_http_gate import node_http_gate_key
 
@@ -1621,11 +1683,20 @@ class RemoteNodeAdapter(NodeAdapter):
         payload: dict[str, str] = {"client_name": client_name}
         if ttl is not None:
             payload["ttl"] = ttl
-        data = self._request("POST", "/clients/amneziawg2", json=payload)
+        data = self._request(
+            "POST",
+            "/clients/amneziawg2",
+            json=payload,
+            timeout=awg2_client_agent_timeout_seconds(),
+        )
         return data.get("message", "ok")
 
     def awg2_delete_client(self, client_name: str) -> str:
-        data = self._request("DELETE", f"/clients/amneziawg2/{client_name}")
+        data = self._request(
+            "DELETE",
+            f"/clients/amneziawg2/{client_name}",
+            timeout=awg2_client_agent_timeout_seconds(),
+        )
         return data.get("message", "ok")
 
     def awg2_list_clients(self, tunnel: str = "antizapret") -> list[str]:
@@ -1651,7 +1722,7 @@ class RemoteNodeAdapter(NodeAdapter):
         return result
 
     def recreate_profiles(self) -> str:
-        data = self._request("POST", "/configs/recreate-profiles", timeout=300.0)
+        data = self._request("POST", "/configs/recreate-profiles", timeout=recreate_profiles_agent_timeout_seconds())
         return data.get("detail") or data.get("message", "ok")
 
     def read_wireguard_server_config(self, interface: str) -> str:
@@ -1820,9 +1891,16 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def get_profile_cert_statuses(self, client_names: list[str] | None = None) -> list[dict[str, object]] | None:
         """One request per node; ``None`` for agents predating ``/openvpn/certs/status``."""
+        from app.services.openvpn_pki import profile_cert_status_agent_timeout_seconds
+
         payload = {"clients": list(client_names) if client_names is not None else None}
         try:
-            data = self._request("POST", "/openvpn/certs/status", json=payload, timeout=120.0)
+            data = self._request(
+                "POST",
+                "/openvpn/certs/status",
+                json=payload,
+                timeout=profile_cert_status_agent_timeout_seconds(),
+            )
         except HTTPException as exc:
             if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED):
                 return None
@@ -1911,8 +1989,12 @@ class RemoteNodeAdapter(NodeAdapter):
         try:
             if method == "GET":
                 return self._request("GET", "/configs/dns-servers")
-            # Два перезапуска kresd плюс возможный перезапуск antizapret.
-            return self._request("PUT", "/configs/dns-servers", json=payload or {}, timeout=180.0)
+            return self._request(
+                "PUT",
+                "/configs/dns-servers",
+                json=payload or {},
+                timeout=dns_servers_agent_timeout_seconds(),
+            )
         except HTTPException as exc:
             if exc.status_code == status.HTTP_404_NOT_FOUND:
                 raise DnsServersUnsupportedError() from exc
@@ -1932,8 +2014,12 @@ class RemoteNodeAdapter(NodeAdapter):
             "alternative_fake_ip": alternative_fake_ip,
         }
         try:
-            # Три резолвера и два awg-quick: перезапуск может занять до минуты.
-            return self._request("PUT", "/configs/client-subnets", json=payload, timeout=240.0)
+            return self._request(
+                "PUT",
+                "/configs/client-subnets",
+                json=payload,
+                timeout=client_subnets_agent_timeout_seconds(),
+            )
         except HTTPException as exc:
             if exc.status_code == status.HTTP_404_NOT_FOUND:
                 raise ClientSubnetsUnsupportedError() from exc
@@ -1954,7 +2040,10 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def apply_openvpn_tuning(self, *, duplicate: bool, logs: bool) -> dict[str, Any]:
         return self._openvpn_request(
-            "PUT", "/openvpn/tuning", {"duplicate": duplicate, "logs": logs}, timeout=240.0
+            "PUT",
+            "/openvpn/tuning",
+            {"duplicate": duplicate, "logs": logs},
+            timeout=openvpn_conf_patch_agent_timeout_seconds(units=4),
         )
 
     def apply_mtu(self, *, openvpn_mtu: int | None = None, wireguard_mtu: int | None = None) -> dict[str, Any]:
@@ -1962,18 +2051,32 @@ class RemoteNodeAdapter(NodeAdapter):
             "PUT",
             "/openvpn/mtu",
             {"openvpn": openvpn_mtu, "wireguard": wireguard_mtu},
-            timeout=240.0,
+            timeout=openvpn_conf_patch_agent_timeout_seconds(units=6),
         )
 
     def apply_dco(self, enabled: bool) -> dict[str, Any]:
-        return self._openvpn_request("PUT", "/openvpn/dco", {"enabled": enabled}, timeout=240.0)
+        return self._openvpn_request(
+            "PUT",
+            "/openvpn/dco",
+            {"enabled": enabled},
+            timeout=openvpn_conf_patch_agent_timeout_seconds(units=4),
+        )
 
     def apply_protocols(self, targets: dict[str, bool]) -> dict[str, Any]:
-        return self._openvpn_request("PUT", "/openvpn/protocols", {"units": targets}, timeout=300.0)
+        return self._openvpn_request(
+            "PUT",
+            "/openvpn/protocols",
+            {"units": targets},
+            timeout=openvpn_protocols_agent_timeout_seconds(),
+        )
 
     def apply_openvpn_patch(self, algorithm: int) -> dict[str, Any]:
-        # Сборка OpenVPN из исходников: до 30 минут, как и в агенте.
-        return self._openvpn_request("POST", "/openvpn/patch", {"algorithm": algorithm}, timeout=1800.0)
+        return self._openvpn_request(
+            "POST",
+            "/openvpn/patch",
+            {"algorithm": algorithm},
+            timeout=openvpn_patch_build_agent_timeout_seconds(),
+        )
 
     def get_server_ip(self) -> str | None:
         try:
@@ -2170,10 +2273,10 @@ class RemoteNodeAdapter(NodeAdapter):
         )
 
     def check_updates(self) -> dict[str, Any]:
-        return self._request("GET", "/system/updates", timeout=60.0)
+        return self._request("GET", "/system/updates", timeout=check_updates_agent_timeout_seconds())
 
     def apply_update(self) -> dict[str, Any]:
-        return self._request("POST", "/system/update", json={}, timeout=300.0)
+        return self._request("POST", "/system/update", json={}, timeout=node_update_agent_timeout_seconds())
 
     def restart_agent(self) -> dict[str, Any]:
         return self.restart_agent_after_mtls()
@@ -2186,7 +2289,7 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/openvpn/multihome",
             json={"enabled": bool(enabled), "restart_if_unchanged": bool(restart_if_unchanged)},
-            timeout=120.0,
+            timeout=openvpn_multihome_agent_timeout_seconds(),
         )
 
     def get_openvpn_multihome_status(self) -> dict:
@@ -2209,11 +2312,11 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/awg2/state/archive",
             content=data,
-            timeout=120.0,
+            timeout=awg2_client_agent_timeout_seconds(),
         )
 
     def apply_awg2_runtime(self) -> dict:
-        return self._request("POST", "/awg2/runtime/apply", timeout=60.0)
+        return self._request("POST", "/awg2/runtime/apply", timeout=awg2_runtime_agent_timeout_seconds())
 
     def export_awg2_backup(self) -> bytes:
         return self._request_bytes("POST", "/awg2/backup", timeout=120.0)
@@ -2223,14 +2326,18 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/awg2/restore",
             files={"archive": (archive_name, data, "application/gzip")},
-            timeout=120.0,
+            timeout=awg2_client_agent_timeout_seconds(),
         )
 
     def get_awg2_obfuscation(self) -> dict:
         return self._request("GET", "/awg2/obfuscation", timeout=60.0)
 
     def awg2_obfuscation_regenerate(self) -> dict:
-        return self._request("POST", "/awg2/obfuscation/regenerate", timeout=180.0)
+        return self._request(
+            "POST",
+            "/awg2/obfuscation/regenerate",
+            timeout=awg2_obfuscation_agent_timeout_seconds(),
+        )
 
     def awg2_obfuscation_apply(
         self,
@@ -2252,7 +2359,7 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/awg2/obfuscation/apply",
             json=payload,
-            timeout=180.0,
+            timeout=awg2_obfuscation_agent_timeout_seconds(),
         )
 
     def get_awg2_monitoring(self) -> dict:
@@ -2272,8 +2379,9 @@ class RemoteNodeAdapter(NodeAdapter):
         """
         import json
 
-        from app.services.node_link_errors import classify_request_error
+        from app.services.node_link_errors import CODE_TIMEOUT, classify_request_error
 
+        deadline = time.monotonic() + float(timeout)
         try:
             with httpx.stream(
                 "GET",
@@ -2288,6 +2396,13 @@ class RemoteNodeAdapter(NodeAdapter):
                     yield {"event": "error", "detail": detail or f"HTTP {response.status_code}"}
                     return
                 for line in response.iter_lines():
+                    if time.monotonic() > deadline:
+                        yield {
+                            "event": "error",
+                            "detail": "Таймаут потока агента узла: операция прервана",
+                            "code": CODE_TIMEOUT,
+                        }
+                        return
                     if not line or not line.startswith("data: "):
                         continue
                     try:
@@ -2634,6 +2749,14 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def restart_agent_after_mtls(self) -> dict[str, Any]:
         return self._request("POST", "/system/restart-agent", json={}, timeout=30.0)
+
+    def disable_mtls(self) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/system/provision-mtls",
+            json={"enabled": False, "restart": True},
+            timeout=120.0,
+        )
 
     def provision_mtls(self, bundle: MtlsProvisionBundle) -> dict[str, Any]:
         """Write mTLS materials on the node, then restart without dropping the HTTP response."""

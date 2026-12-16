@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shlex
 from typing import Iterable
 
 # Listen dports from GubernievS/AntiZapret-VPN proxy.sh (TCP and/or UDP).
@@ -31,18 +32,6 @@ AZ_PROXY_DPORTS: frozenset[int] = frozenset(
     }
 )
 
-_DNAT_RE = re.compile(
-    r"--dport\s+(\d+).*?-j\s+DNAT\s+--to-destination\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?",
-    re.IGNORECASE,
-)
-_DNAT_TO_RE = re.compile(
-    r"-j\s+DNAT\s+--to-destination\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?",
-    re.IGNORECASE,
-)
-_SNAT_DEST_RE = re.compile(
-    r"-d\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?\s+.*?-j\s+SNAT\b",
-    re.IGNORECASE,
-)
 _RULE_LINE_RE = re.compile(r"^(-A\s+\S+\s+)(.+)$")
 
 
@@ -53,6 +42,13 @@ def _parse_ipv4(value: str) -> str:
     if addr.is_unspecified or addr.is_multicast or addr.is_loopback:
         raise ValueError("Недопустимый IPv4 для DESTINATION")
     return str(addr)
+
+
+def _is_ipv4_literal(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value.strip()).version == 4
+    except ValueError:
+        return False
 
 
 def validate_destination_ip(value: str) -> str:
@@ -67,43 +63,116 @@ def _iter_rule_lines(rules_text: str) -> Iterable[str]:
             yield line
 
 
+def _tokenize_rule(line: str) -> list[str] | None:
+    try:
+        tokens = shlex.split(line, posix=True)
+    except ValueError:
+        return None
+    if len(tokens) < 2 or tokens[0] != "-A":
+        return None
+    return tokens
+
+
+def _find_option_index(tokens: list[str], names: tuple[str, ...]) -> int | None:
+    index = 2
+    while index < len(tokens) - 1:
+        token = tokens[index]
+        if token == "--comment":
+            index += 2
+            continue
+        if token in names:
+            return index
+        index += 1
+    return None
+
+
+def _jump_target(tokens: list[str]) -> str | None:
+    index = _find_option_index(tokens, ("-j", "--jump"))
+    return tokens[index + 1] if index is not None else None
+
+
+def _split_to_destination(value: str) -> tuple[str, str]:
+    host, sep, port = value.partition(":")
+    if sep and re.fullmatch(r"\d+(?:-\d+)?", port):
+        return host, ":" + port
+    return value, ""
+
+
+def _split_destination_cidr(value: str) -> tuple[str, str]:
+    host, sep, prefix = value.partition("/")
+    if sep and prefix.isdigit():
+        return host, "/" + prefix
+    return value, ""
+
+
+def _is_az_dport(value: str) -> bool:
+    return value.isdigit() and int(value) in AZ_PROXY_DPORTS
+
+
+def _proxy_dnat_dest_index(tokens: list[str]) -> int | None:
+    if len(tokens) < 4 or tokens[1] != "PREROUTING":
+        return None
+    if _jump_target(tokens) != "DNAT":
+        return None
+    dport_index = _find_option_index(tokens, ("--dport", "--dports"))
+    if dport_index is None or not _is_az_dport(tokens[dport_index + 1]):
+        return None
+    dest_index = _find_option_index(tokens, ("--to-destination",))
+    if dest_index is None:
+        return None
+    host, _suffix = _split_to_destination(tokens[dest_index + 1])
+    if not _is_ipv4_literal(host):
+        return None
+    return dest_index
+
+
+def _proxy_snat_dest_index(tokens: list[str]) -> int | None:
+    if len(tokens) < 4 or tokens[1] != "POSTROUTING":
+        return None
+    if _jump_target(tokens) != "SNAT":
+        return None
+    dest_index = _find_option_index(tokens, ("-d", "--destination"))
+    if dest_index is None:
+        return None
+    host, _suffix = _split_destination_cidr(tokens[dest_index + 1])
+    if not _is_ipv4_literal(host):
+        return None
+    return dest_index
+
+
 def detect_proxy_destination(rules_text: str) -> str | None:
     """Return DESTINATION IPv4 from AZ DNAT rules, else from SNAT -d, else None."""
     dnat_ips: list[str] = []
+    snat_ips: list[str] = []
     for line in _iter_rule_lines(rules_text):
-        m = _DNAT_RE.search(line)
-        if m:
-            dport = int(m.group(1))
-            ip = m.group(2)
-            if dport in AZ_PROXY_DPORTS:
-                dnat_ips.append(ip)
-                continue
-        # DNAT without captured dport still considered if to-destination present
-        # and line mentions a known port elsewhere
-        if "DNAT" in line.upper():
-            dport_m = re.search(r"--dport\s+(\d+)", line)
-            to_m = _DNAT_TO_RE.search(line)
-            if dport_m and to_m and int(dport_m.group(1)) in AZ_PROXY_DPORTS:
-                dnat_ips.append(to_m.group(1))
-
+        tokens = _tokenize_rule(line)
+        if tokens is None:
+            continue
+        dnat_index = _proxy_dnat_dest_index(tokens)
+        if dnat_index is not None:
+            host, _suffix = _split_to_destination(tokens[dnat_index + 1])
+            dnat_ips.append(host)
+            continue
+        snat_index = _proxy_snat_dest_index(tokens)
+        if snat_index is not None:
+            host, _suffix = _split_destination_cidr(tokens[snat_index + 1])
+            snat_ips.append(host)
     if dnat_ips:
-        # Majority / first consistent AZ destination
         return dnat_ips[0]
-
-    for line in _iter_rule_lines(rules_text):
-        m = _SNAT_DEST_RE.search(line)
-        if m:
-            return m.group(1)
+    if snat_ips:
+        return snat_ips[0]
     return None
 
 
 def is_proxy_installed(rules_text: str) -> bool:
-    """True if AZ-port DNAT or SNAT-to-destination traces are present."""
+    """True if AZ-port PREROUTING DNAT or POSTROUTING SNAT rules are present."""
     for line in _iter_rule_lines(rules_text):
-        dport_m = re.search(r"--dport\s+(\d+)", line)
-        if dport_m and "DNAT" in line.upper() and int(dport_m.group(1)) in AZ_PROXY_DPORTS:
+        tokens = _tokenize_rule(line)
+        if tokens is None:
+            continue
+        if _proxy_dnat_dest_index(tokens) is not None:
             return True
-        if _SNAT_DEST_RE.search(line):
+        if _proxy_snat_dest_index(tokens) is not None:
             return True
     return False
 
@@ -113,43 +182,68 @@ def _ipv4_in_line(line: str, ip: str) -> bool:
     return bool(re.search(rf"(?<!\d){re.escape(ip)}(?!\d)", line))
 
 
+def _quote_token(token: str) -> str:
+    if token and not any(ch.isspace() or ch in '"\\' for ch in token):
+        return token
+    escaped = token.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _format_rule_tokens(tokens: list[str]) -> str:
+    return " ".join(_quote_token(token) for token in tokens)
+
+
+def _rewritten_tokens(tokens: list[str], old: str, new: str) -> list[str] | None:
+    dnat_index = _proxy_dnat_dest_index(tokens)
+    if dnat_index is not None:
+        host, suffix = _split_to_destination(tokens[dnat_index + 1])
+        if host != old:
+            return None
+        updated = list(tokens)
+        updated[dnat_index + 1] = new + suffix
+        return updated
+    snat_index = _proxy_snat_dest_index(tokens)
+    if snat_index is not None:
+        host, suffix = _split_destination_cidr(tokens[snat_index + 1])
+        if host != old:
+            return None
+        updated = list(tokens)
+        updated[snat_index + 1] = new + suffix
+        return updated
+    return None
+
+
 def rewrite_destination_rules(rules_text: str, old_ip: str, new_ip: str) -> str:
-    """Return iptables-save-like text with old DESTINATION replaced by new_ip."""
+    """Return iptables-save-like text with proxy DESTINATION rules replaced by new_ip."""
     old = _parse_ipv4(old_ip)
     new = _parse_ipv4(new_ip)
     if old == new:
         return rules_text
 
-    # (?!\d) end-boundary: replacing 10.0.0.1 must not touch 10.0.0.10
     out: list[str] = []
     for raw in rules_text.splitlines():
-        line = raw
-        if line.strip().startswith("-A ") and _ipv4_in_line(line, old):
-            line = re.sub(
-                rf"(--to-destination\s+){re.escape(old)}(?!\d)(:\d+)?",
-                rf"\g<1>{new}\2",
-                line,
-            )
-            line = re.sub(
-                rf"(-d\s+){re.escape(old)}(?!\d)(/\d+)?",
-                rf"\g<1>{new}\2",
-                line,
-            )
-        out.append(line)
+        stripped = raw.strip()
+        if stripped.startswith("-A "):
+            tokens = _tokenize_rule(stripped)
+            if tokens is not None:
+                updated = _rewritten_tokens(tokens, old, new)
+                if updated is not None:
+                    out.append(_format_rule_tokens(updated))
+                    continue
+        out.append(raw)
     return "\n".join(out) + ("\n" if rules_text.endswith("\n") else "")
 
 
-def _line_to_iptables_args(line: str) -> list[str]:
-    """Convert a ``-A CHAIN ...`` save line to iptables argv tokens (no quotes)."""
-    # iptables-save uses spaces; --to-destination value has no spaces.
-    tokens = line.split()
-    if not tokens or tokens[0] != "-A":
-        raise ValueError(f"Не правило -A: {line}")
-    return tokens
+class IptablesStep(list):
+    """One plan argv with the exact command that restores the previous rule state."""
+
+    def __init__(self, argv: Iterable[str], *, rollback_argv: Iterable[str] | None = None):
+        super().__init__(argv)
+        self.rollback_argv = list(rollback_argv) if rollback_argv is not None else None
 
 
 def plan_destination_rewrite(rules_text: str, old_ip: str, new_ip: str) -> list[list[str]]:
-    """Build ordered iptables argv list: for each affected rule, -D old then -A new.
+    """Build position-preserving ``iptables -R`` steps for proxy DESTINATION rules.
 
     Agent runtime executes these via subprocess; unit tests assert shape only.
     """
@@ -158,31 +252,25 @@ def plan_destination_rewrite(rules_text: str, old_ip: str, new_ip: str) -> list[
     if old == new:
         raise ValueError("Новый DESTINATION совпадает с текущим")
 
-    rewritten = rewrite_destination_rules(rules_text, old, new)
     plan: list[list[str]] = []
-    old_lines = [ln for ln in _iter_rule_lines(rules_text) if _ipv4_in_line(ln, old)]
-    new_by_idx = [
-        ln
-        for ln in _iter_rule_lines(rewritten)
-        if _ipv4_in_line(ln, new) and not _ipv4_in_line(ln, old)
-    ]
-
-    # Pair by position among rewritten peers; fall back to string replace per line
-    if len(old_lines) != len(new_by_idx):
-        new_by_idx = []
-        for ln in old_lines:
-            nln = rewrite_destination_rules(ln + "\n", old, new).strip()
-            new_by_idx.append(nln)
-
-    for old_line, new_line in zip(old_lines, new_by_idx, strict=False):
-        if old_line == new_line:
+    chain_numbers: dict[str, int] = {}
+    for line in _iter_rule_lines(rules_text):
+        tokens = _tokenize_rule(line)
+        if tokens is None:
             continue
-        old_args = _line_to_iptables_args(old_line)
-        new_args = _line_to_iptables_args(new_line)
-        # -D CHAIN ...
-        plan.append(["iptables", "-w", "-t", "nat", "-D", *old_args[1:]])
-        # -A CHAIN ...
-        plan.append(["iptables", "-w", "-t", "nat", "-A", *new_args[1:]])
+        chain = tokens[1]
+        rule_number = chain_numbers.get(chain, 0) + 1
+        chain_numbers[chain] = rule_number
+        updated = _rewritten_tokens(tokens, old, new)
+        if updated is None:
+            continue
+        prefix = ["iptables", "-w", "-t", "nat", "-R", chain, str(rule_number)]
+        plan.append(
+            IptablesStep(
+                [*prefix, *updated[2:]],
+                rollback_argv=[*prefix, *tokens[2:]],
+            )
+        )
     return plan
 
 
@@ -213,9 +301,10 @@ def apply_iptables_plan(
     runner=None,
     timeout: float = 30,
 ) -> None:
-    """Execute ``-D``/``-A`` plan; on mid-plan failure, best-effort rollback of applied steps.
+    """Execute a plan; on mid-plan failure, best-effort rollback of applied steps.
 
-    Rollback runs inverted argv in reverse order (``-A``→``-D``, ``-D``→``-A``).
+    Steps carrying ``rollback_argv`` (``-R`` replacements) restore their original rule at the
+    same position; plain ``-D``/``-A`` steps roll back via ``invert_iptables_argv`` in reverse.
     ``runner`` defaults to ``subprocess.run`` (injectable for tests).
     """
     import subprocess as _subprocess
@@ -253,11 +342,15 @@ def _rollback_applied(
 
     errors: list[str] = []
     for argv in reversed(applied):
-        try:
-            inv = invert_iptables_argv(argv)
-        except ValueError as exc:
-            errors.append(str(exc))
-            continue
+        rollback_argv = getattr(argv, "rollback_argv", None)
+        if rollback_argv is not None:
+            inv = list(rollback_argv)
+        else:
+            try:
+                inv = invert_iptables_argv(argv)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
         try:
             proc = run(inv, check=False, capture_output=True, text=True, timeout=timeout)
         except (FileNotFoundError, _subprocess.TimeoutExpired) as exc:

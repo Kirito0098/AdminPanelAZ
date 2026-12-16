@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user, require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import Node, NodeStatus, User, UserRole
+from app.models import BackgroundTask, Node, NodeStatus, User, UserRole
 from app.schemas import (
     ActiveNodeResponse,
     MessageResponse,
@@ -55,6 +55,7 @@ from app.services.node_manager import (
     check_node_health,
     clear_active_node_id,
     sync_local_node,
+    first_active_remote_node,
     get_active_node,
     get_active_node_id,
     get_adapter_for_node,
@@ -71,7 +72,13 @@ from app.services.crypto import encrypt_secret
 from app.services.feature_guards import module_disabled_message
 from app.services.feature_toggles import is_node_ssh_transport_enabled, is_nodes_enabled, is_proxy_nodes_enabled
 from app.services.ip_restriction import ip_restriction_service
-from app.services.node_update_roll import enqueue_node_update_roll
+from app.services.node_update_roll import (
+    NodeUpdateBusyError,
+    NodeUpdateRollConflictError,
+    enqueue_node_update_roll,
+    node_update_lock,
+    node_update_roll_enqueue_lock,
+)
 from app.services.background_tasks import background_task_service
 from app.services.geo_routing_hint import build_geo_routing_hint
 from app.services.ssh_tunnel_pool import (
@@ -89,6 +96,7 @@ from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import (
     build_ha_node_context,
     find_group_for_node,
+    require_ha_primary_for_config_ops,
     require_ha_primary_for_node_activation,
 )
 from app.services.openvpn_remote_hosts import (
@@ -141,6 +149,24 @@ def _require_nodes_module(db) -> None:
         )
 
 
+def _detach_node_for_network(db: Session, node: Node) -> None:
+    if node in db:
+        db.refresh(node)
+        db.expunge(node)
+    db.commit()
+
+
+def _active_node_update_roll(db: Session) -> BackgroundTask | None:
+    return (
+        db.query(BackgroundTask)
+        .filter(
+            BackgroundTask.task_type == "node_update_roll",
+            BackgroundTask.status.in_(["queued", "running"]),
+        )
+        .first()
+    )
+
+
 @router.post("/update-roll")
 def rolling_node_update(
     payload: NodeUpdateRollRequest,
@@ -151,6 +177,8 @@ def rolling_node_update(
     _require_nodes_module(db)
     try:
         task_id = enqueue_node_update_roll(db, node_ids=payload.node_ids, actor_username=admin.username)
+    except NodeUpdateRollConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -573,12 +601,23 @@ def get_active(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if force_check and current_user.role != UserRole.admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Требуются права администратора",
+        )
     sync_local_node(db)
     node = get_active_node(db)
     if force_check or not _should_skip_live_health_check(node):
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
-        db.refresh(node)
+        if node in db:
+            db.refresh(node)
+        else:
+            fresh = db.query(Node).filter(Node.id == node.id).first()
+            if fresh is not None:
+                node = fresh
     return _active_node_response(db, node, current_user)
 
 
@@ -604,6 +643,7 @@ def discover_node_ssh_host_key(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=module_disabled_message("node_ssh_transport"),
         )
+    db.commit()
     host = validate_node_host(payload.ssh_host)
     try:
         key_text = discover_ssh_host_key_text(host, payload.ssh_port)
@@ -751,13 +791,7 @@ def delete_node(
         if fallback:
             set_active_node_id(db, fallback.id)
         else:
-            # Active node is VPN-only; never promote a proxy remote.
-            other = (
-                db.query(Node)
-                .filter(Node.is_local.is_(False), Node.node_kind == "vpn")
-                .order_by(Node.id)
-                .first()
-            )
+            other = first_active_remote_node(db)
             if other:
                 set_active_node_id(db, other.id)
             else:
@@ -778,10 +812,12 @@ def delete_node(
 
 @router.post("/{node_id}/health", response_model=NodeHealthResponse)
 def health_check(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
 
+    _detach_node_for_network(db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, db)
     return NodeHealthResponse(
@@ -1028,6 +1064,7 @@ def put_remote_hosts(
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         hosts = normalize_hosts(payload.hosts)
     except RemoteHostsError as exc:
@@ -1038,6 +1075,7 @@ def put_remote_hosts(
     db.add(node)
     db.commit()
     db.refresh(node)
+    _detach_node_for_network(db, node)
     warnings = sync_openvpn_host_from_remotes(
         lambda: get_adapter_for_node(node),
         hosts,
@@ -1074,6 +1112,7 @@ def allow_first_remote_host(
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     hosts = parse_hosts_json(node.openvpn_remote_hosts)
     if not hosts:
         raise HTTPException(
@@ -1081,6 +1120,7 @@ def allow_first_remote_host(
             detail="Сначала задайте адреса подключения",
         )
     first = hosts[0]
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     content = adapter.read_config_file("allow-ips.txt")
     new_content, added = append_host_to_allow_ips(content, first)
@@ -1123,6 +1163,7 @@ def get_openvpn_multihome(
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    _detach_node_for_network(db, node)
     warnings: list[str] = []
     on_disk: bool | None = None
     try:
@@ -1152,12 +1193,14 @@ def put_openvpn_multihome(
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     enabled = payload.enabled
     node.openvpn_multihome = enabled
     node.updated_at = datetime.utcnow()
     db.add(node)
     db.commit()
     db.refresh(node)
+    _detach_node_for_network(db, node)
 
     warnings: list[str] = []
     on_disk: bool | None = None
@@ -1289,13 +1332,21 @@ def node_resource_history(
 
 @router.get("/{node_id}/updates", response_model=NodeUpdatesResponse)
 def check_node_updates(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     updates = adapter.check_updates()
     return NodeUpdatesResponse(
@@ -1319,14 +1370,34 @@ def apply_node_update_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется",
         )
+    if _active_node_update_roll(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Rolling update уже выполняется — дождитесь завершения",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
-    result = adapter.apply_update()
+    try:
+        with node_update_lock(node.id):
+            # The early check above runs before the per-node lock: re-check under
+            # both locks so a rolling update queued in between cannot overlap.
+            with node_update_roll_enqueue_lock(db):
+                db.commit()
+                if _active_node_update_roll(db) is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Rolling update уже выполняется — дождитесь завершения",
+                    )
+            result = adapter.apply_update()
+    except NodeUpdateBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     if not result.get("success"):
         raise HTTPException(
@@ -1335,6 +1406,7 @@ def apply_node_update_endpoint(
         )
 
     if not result.get("restarting"):
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
 
@@ -1368,12 +1440,19 @@ def restart_node_agent_endpoint(
 ):
     _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел не использует отдельный node agent — перезапуск не требуется",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     result = adapter.restart_agent()
 
