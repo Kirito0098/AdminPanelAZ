@@ -56,6 +56,10 @@ def _write_cert_pair(directory: Path, ca_key, ca_name, name: str, *, client: boo
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(hours=1))
         .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+            critical=False,
+        )
     )
     if client:
         builder = builder.add_extension(
@@ -88,6 +92,10 @@ def _make_mtls_dir(root: Path):
         .not_valid_before(now - timedelta(hours=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     (root / "ca.crt").write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
@@ -135,6 +143,18 @@ def test_ensure_panel_mtls_materials_repairs_partial_directory(tmp_path, monkeyp
     assert node_mtls_certs.panel_mtls_ready(tmp_path)
     for path in (result.ca_cert, result.ca_key, result.panel_cert, result.panel_key):
         assert path.is_file() and path.stat().st_size > 64
+
+
+def test_mtls_certs_have_subject_and_authority_key_identifiers(tmp_path, monkeypatch):
+    monkeypatch.setattr(node_mtls_certs, "_mtls_root", lambda: tmp_path)
+    result = node_mtls_certs.ensure_panel_mtls_materials()
+    agent = node_mtls_certs.generate_agent_cert_for_node(1, "node-1")
+    ca_cert = x509.load_pem_x509_certificate(result.ca_cert.read_bytes())
+    ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
+    for path in (result.panel_cert, agent.agent_cert):
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        aki = cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value.key_identifier
+        assert aki == ca_ski
 
 
 def test_ensure_panel_mtls_materials_write_failure_leaves_not_ready(tmp_path, monkeypatch):

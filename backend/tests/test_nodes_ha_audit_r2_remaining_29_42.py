@@ -58,6 +58,10 @@ def _write_cert_pair(directory: Path, ca_key, ca_name, name: str, *, client: boo
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(hours=1))
         .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+            critical=False,
+        )
     )
     if client:
         builder = builder.add_extension(
@@ -90,6 +94,10 @@ def _make_mtls_dir(root: Path):
         .not_valid_before(now - timedelta(hours=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     (root / "ca.crt").write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))

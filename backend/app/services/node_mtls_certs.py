@@ -132,6 +132,10 @@ def _sign_certificate(
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - _CLOCK_SKEW_BACKDATE)
         .not_valid_after(now + timedelta(days=_CERT_DAYS))
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
+            critical=False,
+        )
     )
     if extended_key_usage is not None:
         builder = builder.add_extension(
@@ -159,6 +163,10 @@ def _create_ca(root: Path) -> PanelMtlsPaths:
         .add_extension(
             x509.BasicConstraints(ca=True, path_length=0),
             critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
