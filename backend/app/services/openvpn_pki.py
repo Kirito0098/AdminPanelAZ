@@ -475,26 +475,26 @@ def validate_all_openvpn_profiles(
     if statuses is not None:
         issues: list[ProfileCertIssue] = []
         seen_clients: set[str] = set()
-        for status in statuses:
-            seen_clients.add(status.client_name)
-            if status.error:
+        for cert_status in statuses:
+            seen_clients.add(cert_status.client_name)
+            if cert_status.error:
                 issues.append(
                     ProfileCertIssue(
-                        client_name=status.client_name,
-                        path=status.path,
-                        filename=status.filename,
+                        client_name=cert_status.client_name,
+                        path=cert_status.path,
+                        filename=cert_status.filename,
                         serial_hex=None,
                         status="unreadable",
                     )
                 )
                 continue
             issue = _issue_for_cert(
-                client_name=status.client_name,
-                path=status.path,
-                filename=status.filename,
-                has_cert=status.has_cert,
-                serial_hex=status.serial_hex,
-                not_after=status.not_after,
+                client_name=cert_status.client_name,
+                path=cert_status.path,
+                filename=cert_status.filename,
+                has_cert=cert_status.has_cert,
+                serial_hex=cert_status.serial_hex,
+                not_after=cert_status.not_after,
                 entries=entries,
                 now=current,
             )
