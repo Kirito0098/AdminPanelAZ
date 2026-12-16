@@ -260,14 +260,16 @@ def test_raw_window_has_a_two_day_floor(monkeypatch, configured, expected):
 def test_retention_worker_purges_expired_rows_then_rolls_up(monkeypatch):
     db = _make_db()
     real_now = datetime.utcnow().replace(microsecond=0)
+    # Two rows inside one 15-minute bucket, independent of the current wall-clock minute.
+    mid_bucket = (real_now - timedelta(days=20)).replace(minute=0, second=0)
     node_id = db.scalar(select(Node.id).order_by(Node.id))
     db.add_all([
         UserTrafficSample(node_id=node_id, common_name="old", network_type="vpn", protocol_type="wireguard",
                           delta_received=1, delta_sent=1, created_at=real_now - timedelta(days=120)),
         UserTrafficSample(node_id=node_id, common_name="mid", network_type="vpn", protocol_type="wireguard",
-                          delta_received=3, delta_sent=4, created_at=real_now - timedelta(days=20, minutes=2)),
+                          delta_received=3, delta_sent=4, created_at=mid_bucket + timedelta(minutes=2)),
         UserTrafficSample(node_id=node_id, common_name="mid", network_type="vpn", protocol_type="wireguard",
-                          delta_received=5, delta_sent=6, created_at=real_now - timedelta(days=20, minutes=1)),
+                          delta_received=5, delta_sent=6, created_at=mid_bucket + timedelta(minutes=1)),
     ])
     db.commit()
     monkeypatch.setattr(retention_worker, "SessionLocal", sessionmaker(bind=db.get_bind(), autoflush=False))

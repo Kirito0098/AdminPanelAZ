@@ -81,7 +81,7 @@ export default function MessagesPage() {
         q: query || undefined,
         unread: unreadOnly,
         limit: THREADS_PAGE_SIZE,
-        offset: threadsRef.current.length,
+        offset: threads.length,
       })
       if (!isCurrent()) return
       setThreads((prev) => [...prev, ...data.filter((row) => !prev.some((item) => item.user_id === row.user_id))])
@@ -94,7 +94,7 @@ export default function MessagesPage() {
     } finally {
       if (isCurrent()) setLoadingMore(false)
     }
-  }, [hasMore, loadingMore, query, unreadOnly, requests])
+  }, [hasMore, loadingMore, query, unreadOnly, requests, threads])
 
   useEffect(() => {
     void load()
