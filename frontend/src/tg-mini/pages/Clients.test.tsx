@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/client'
@@ -155,5 +155,56 @@ describe('Clients destructive actions', () => {
 
     expect(api.deleteProvisionedUser).not.toHaveBeenCalled()
     expect(within(document.body).queryByText('Удалить клиента?')).toBeNull()
+  })
+
+  it('focuses «Отмена» when the block-all confirmation opens', async () => {
+    api.getUsers.mockResolvedValue([user()])
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
+
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent).toContain('Отмена'),
+    )
+  })
+
+  it('keeps the block-all confirmation open and busy until the request settles', async () => {
+    let release!: () => void
+    api.suspendUser.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({})
+        }),
+    )
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать' }))
+
+    expect(screen.getByText('Заблокировать все конфиги?')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Заблокировать' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    await act(async () => release())
+
+    await waitFor(() => expect(screen.queryByText('Заблокировать все конфиги?')).toBeNull())
+  })
+
+  it('keeps the block-all confirmation open when the request fails', async () => {
+    api.suspendUser.mockRejectedValue(new ApiError('Сеть недоступна', 500))
+    render(<Clients />)
+
+    fireEvent.click(await screen.findByText('ivan'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать' }))
+
+    await waitFor(() => expect(api.suspendUser).toHaveBeenCalled())
+    expect(screen.getByText('Заблокировать все конфиги?')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Заблокировать' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
   })
 })

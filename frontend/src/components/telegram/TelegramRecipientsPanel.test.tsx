@@ -12,6 +12,8 @@ afterEach(cleanup)
 function renderPanel(overrides: {
   chatIds?: string[]
   onChatIdsChange?: (ids: string[]) => void
+  notifyRecipientIds?: number[]
+  onNotifyRecipientIdsChange?: (ids: number[]) => void
   recipientsAll?: boolean
   admins?: typeof admins
   linkedUsersError?: string | null
@@ -22,8 +24,8 @@ function renderPanel(overrides: {
     <MemoryRouter>
       <TelegramRecipientsPanel
         admins={overrides.admins ?? admins}
-        notifyRecipientIds={[]}
-        onNotifyRecipientIdsChange={vi.fn()}
+        notifyRecipientIds={overrides.notifyRecipientIds ?? []}
+        onNotifyRecipientIdsChange={overrides.onNotifyRecipientIdsChange ?? vi.fn()}
         recipientsAll={overrides.recipientsAll ?? false}
         chatIds={overrides.chatIds ?? []}
         onChatIdsChange={onChatIdsChange}
@@ -34,6 +36,18 @@ function renderPanel(overrides: {
   )
   return onChatIdsChange
 }
+
+describe('TelegramRecipientsPanel: устаревшие получатели', () => {
+  it('не считает отвязанные ID и даёт сбросить выбор', () => {
+    const onNotifyRecipientIdsChange = vi.fn()
+    renderPanel({ notifyRecipientIds: [99], onNotifyRecipientIdsChange })
+
+    expect(screen.getByText('Выбранные получатели отвязаны от Telegram')).toBeTruthy()
+    expect(screen.queryByText('99')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить выбор' }))
+    expect(onNotifyRecipientIdsChange).toHaveBeenCalledWith([])
+  })
+})
 
 describe('TelegramRecipientsPanel: поле Chat ID через запятую', () => {
   it('запятая остаётся в поле, а при уходе из поля список коммитится', () => {
@@ -60,6 +74,18 @@ describe('TelegramRecipientsPanel: поле Chat ID через запятую', 
   it('пустой список при серверной семантике «все» объясняет, кто получит уведомления', () => {
     renderPanel({ recipientsAll: true })
     expect(screen.getByText(/уходят всем привязанным администраторам/i)).toBeTruthy()
+  })
+
+  it('устаревшие ID в списке получателей можно сбросить', () => {
+    const onNotifyRecipientIdsChange = vi.fn()
+    renderPanel({
+      notifyRecipientIds: [99],
+      onNotifyRecipientIdsChange,
+      recipientsAll: false,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }))
+    expect(onNotifyRecipientIdsChange).toHaveBeenCalledWith([])
   })
 })
 

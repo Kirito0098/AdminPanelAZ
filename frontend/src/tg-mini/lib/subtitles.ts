@@ -18,10 +18,10 @@ export function threadsSubtitle(count: number): string {
 }
 
 export function requestsSubtitle(total: number, shown: number): string {
-  if (shown < total) {
-    return `${total} ${pluralRu(total, ['ожидает', 'ожидают', 'ожидают'])} решения · показаны первые ${shown}`
-  }
-  return `${total} ${pluralRu(total, ['ожидает', 'ожидают', 'ожидают'])} решения`
+  const base = `${total} ${pluralRu(total, ['ожидает', 'ожидают', 'ожидают'])} решения`
+  if (shown >= total) return base
+  const shownText = shown === 1 ? 'показан 1' : `показаны первые ${shown}`
+  return `${base} · ${shownText}`
 }
 
 export function unlockCodesSubtitle(count: number): string {

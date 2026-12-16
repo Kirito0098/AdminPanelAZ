@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import Spinner from '@/components/ui/Spinner'
 import { closedAccessCopy } from '@/lib/closedAccess'
+import { copyText } from '@/lib/clipboard'
 import { parseTimestamp } from '@/lib/datetime'
 import {
   OPENVPN_TRANSPORT_LABEL,
@@ -86,15 +87,6 @@ function preferredProtocol(protocols: string[]): string {
     if (protocols.includes(key)) return key
   }
   return protocols[0] || ''
-}
-
-async function copyText(value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    return true
-  } catch {
-    return false
-  }
 }
 
 function statusToneClass(status?: string) {
@@ -220,7 +212,15 @@ function FileActions({
         size="icon"
         className="border-white/15 bg-transparent text-slate-100 hover:bg-white/10"
         title="Скопировать ссылку на файл"
-        onClick={async () => onCopied(await copyText(file.download_url))}
+        onClick={async () => {
+          let ok = false
+          try {
+            ok = await copyText(file.download_url)
+          } catch {
+            ok = false
+          }
+          onCopied(ok)
+        }}
       >
         <Copy size={16} />
       </Button>
@@ -582,7 +582,12 @@ export default function PortalPage() {
             className="shrink-0 border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
             title="Скопировать ссылку портала"
             onClick={async () => {
-              const ok = await copyText(window.location.href)
+              let ok = false
+              try {
+                ok = await copyText(window.location.href)
+              } catch {
+                ok = false
+              }
               setToast(ok ? 'Ссылка скопирована' : 'Не удалось скопировать')
             }}
           >

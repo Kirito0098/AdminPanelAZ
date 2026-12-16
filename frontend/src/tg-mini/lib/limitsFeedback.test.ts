@@ -14,9 +14,9 @@ describe('limitsSaveFeedback', () => {
     expect(feedback.text).toMatch(/лимит команд бота — нет: 422/)
   })
 
-  it('names the limits when only the bot limit was saved', () => {
+  it('shows a partial save (limits failed) as an error, not neutral info', () => {
     const feedback = limitsSaveFeedback({ limitsError: '500: ошибка сервера' })
-    expect(feedback.tone).toBe('info')
+    expect(feedback.tone).toBe('error')
     expect(feedback.text).toMatch(/Лимит команд бота сохранён/)
     expect(feedback.text).toMatch(/лимиты — нет: 500/)
   })

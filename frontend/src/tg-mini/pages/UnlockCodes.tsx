@@ -189,7 +189,7 @@ export default function UnlockCodes() {
     }
   }
 
-  const confirmRevoke = async (code: UnlockCodeRecord) => {
+  const confirmRevoke = async (code: UnlockCodeRecord): Promise<boolean> => {
     setRevokingId(code.id)
     setFeedback(null)
     try {
@@ -197,8 +197,10 @@ export default function UnlockCodes() {
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       setFeedback({ tone: 'info', text: `Ключ «${code.code}» отозван` })
       await load({ silent: true })
+      return true
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof ApiError ? err.message : 'Не удалось отозвать ключ' })
+      return false
     } finally {
       setRevokingId(null)
     }
@@ -515,10 +517,10 @@ export default function UnlockCodes() {
         }
         confirmLabel="Отозвать ключ"
         busy={revokingId != null}
-        onConfirm={() => {
+        onConfirm={async () => {
           const target = revokeTarget
-          setRevokeTarget(null)
-          if (target) void confirmRevoke(target)
+          if (!target) return
+          if (await confirmRevoke(target)) setRevokeTarget(null)
         }}
         onCancel={() => setRevokeTarget(null)}
       />

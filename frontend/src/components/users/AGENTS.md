@@ -8,7 +8,7 @@
 ## CONTRACTS
 - `CreateUserPayload` (named export from `CreateUserDialog`): `mode: 'provision' | 'from_existing'`, username, node_ids, protocols, config ids/quota, access_until, panel_login, preset_id — the create/approve API body; changes must match `@/api/users`.
 - `UserCardProps` callbacks `onSave/onDelete/onRefresh`; `UsersTable` sort keys from `@/lib/usersListPrefs`.
-- `nodesMissingAwg2` (AWG2 node validation) is duplicated in `CreateUserDialog` and `UserAccessSection` — keep both in sync or extract.
+- `nodesMissingAwg2` / `nodesAwg2Unknown` live in `@/lib/userPlanHelpers` (shared by `CreateUserDialog` and `UserAccessSection`): `awg2_installed === false` is known missing and blocks AWG 2.0; `null`/`undefined` (old agent or failed probe) is unknown — do not disable AWG 2.0 or strip it from the plan, only show a soft warning.
 
 ## WHERE TO LOOK
 | Task | Location |
@@ -29,7 +29,7 @@
 
 ## ANTI-PATTERNS
 - No tests target this directory — verify with typecheck/lint.
-- Known duplication debt (do not add to it): `nodesMissingAwg2`, `configOptionSubtitle`, `protocolEnabled` helpers and `User`/`UserProvisioningCard` prop plumbing repeat between `CreateUserDialog` and the sections.
+- Known duplication debt (do not add to it): `configOptionSubtitle`, `protocolEnabled` helpers and `User`/`UserProvisioningCard` prop plumbing repeat between `CreateUserDialog` and the sections.
 
 ## HOTSPOTS
 `CreateUserDialog.tsx` 983 (three-step wizard `who | access | summary` + approve-request mode, ~20 useState), `UserAccessSection.tsx` 586 (provisioning plan editor with background-task tracking), `PresetsDialog.tsx` 514, `UserAccessControlSection.tsx` 487.

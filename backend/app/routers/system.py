@@ -22,6 +22,7 @@ from app.services.background_tasks import background_task_service
 from app.services.changelog_remote import build_changelog_response, fetch_remote_changelog_content
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.system_update import schedule_controller_restart
+from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 router = APIRouter(prefix="/system", tags=["system"])
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -132,8 +133,6 @@ def latest_changelog(_: User = Depends(require_admin)):
 
 # Update and rebuild restart the panel and with it the server-config script mid-write, so none of them overlap.
 def _busy_conflict() -> JSONResponse | None:
-    from app.services.task_conflicts import conflict_response
-
     return conflict_response()
 
 
@@ -143,8 +142,6 @@ def apply_update(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    if conflict := _busy_conflict():
-        return conflict
     allow_local_build = bool(payload.allow_local_build) if payload else False
 
     def _callable(progress_updater=None):
@@ -153,12 +150,15 @@ def apply_update(
             allow_local_build=allow_local_build,
         )
 
-    task = background_task_service.enqueue_background_task(
-        "update_system",
-        _callable,
-        created_by_username=user.username,
-        queued_message="Обновление системы поставлено в очередь",
-    )
+    with panel_ops_lock(db):
+        if conflict := _busy_conflict():
+            return conflict
+        task = background_task_service.enqueue_background_task(
+            "update_system",
+            _callable,
+            created_by_username=user.username,
+            queued_message="Обновление системы поставлено в очередь",
+        )
 
     log_action(
         db,
@@ -192,8 +192,6 @@ def server_config_apply(
         steps = server_config.validate_steps(payload.steps)
     except ValueError as exc:
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
-    if conflict := _busy_conflict():
-        return conflict
     user_id, username = user.id, user.username
     steps_label = ",".join(steps)
 
@@ -210,12 +208,15 @@ def server_config_apply(
             )
         return result
 
-    task = background_task_service.enqueue_background_task(
-        "server_config",
-        _callable,
-        created_by_username=username,
-        queued_message="Обновление настроек сервера поставлено в очередь",
-    )
+    with panel_ops_lock(db):
+        if conflict := _busy_conflict():
+            return conflict
+        task = background_task_service.enqueue_background_task(
+            "server_config",
+            _callable,
+            created_by_username=username,
+            queued_message="Обновление настроек сервера поставлено в очередь",
+        )
     log_action(
         db,
         action="server_config_queued",
@@ -253,8 +254,6 @@ def rebuild_panel(
                 "message": module_disabled_message("panel_ops"),
             },
         )
-    if conflict := _busy_conflict():
-        return conflict
     allow_local_build = bool(payload.allow_local_build) if payload else False
 
     def _callable(progress_updater=None):
@@ -263,12 +262,15 @@ def rebuild_panel(
             allow_local_build=allow_local_build,
         )
 
-    task = background_task_service.enqueue_background_task(
-        "rebuild_frontend",
-        _callable,
-        created_by_username=user.username,
-        queued_message="Пересборка frontend поставлена в очередь",
-    )
+    with panel_ops_lock(db):
+        if conflict := _busy_conflict():
+            return conflict
+        task = background_task_service.enqueue_background_task(
+            "rebuild_frontend",
+            _callable,
+            created_by_username=user.username,
+            queued_message="Пересборка frontend поставлена в очередь",
+        )
 
     log_action(
         db,
@@ -283,7 +285,10 @@ def rebuild_panel(
 
 @router.post("/restart", response_model=MessageResponse)
 def restart_panel(db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    schedule_controller_restart(_repo_root())
+    with panel_ops_lock(db):
+        if conflict := _busy_conflict():
+            return conflict
+        schedule_controller_restart(_repo_root())
     log_action(
         db,
         action="system_restart",

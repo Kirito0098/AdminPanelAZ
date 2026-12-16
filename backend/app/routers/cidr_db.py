@@ -396,15 +396,18 @@ def cidr_db_snapshot_download(
         }
 
     def _runner(progress_callback):
-        import tempfile
-
         from app.database import SessionLocal
-        from app.services.cidr.snapshot import SnapshotError, download_snapshot, import_snapshot
+        from app.services.cidr.snapshot import (
+            SnapshotError,
+            download_snapshot,
+            import_snapshot,
+            snapshot_workdir,
+        )
 
         progress_callback(5, "Скачивание снимка с GitHub…")
         inner_db = SessionLocal()
         try:
-            with tempfile.TemporaryDirectory(prefix="cidr-snapshot-") as tmp_dir:
+            with snapshot_workdir() as tmp_dir:
                 try:
                     archive = download_snapshot(Path(tmp_dir))
                     return import_snapshot(

@@ -8,7 +8,7 @@ export default function GuideStep({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex gap-3">
+    <li className="flex gap-3">
       <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
         {step}
       </div>
@@ -18,6 +18,6 @@ export default function GuideStep({
           {children}
         </div>
       </div>
-    </div>
+    </li>
   )
 }

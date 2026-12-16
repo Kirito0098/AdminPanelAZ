@@ -128,7 +128,13 @@ export function useCidrPipelineActions({
   )
 
   const downloadSnapshot = useCallback(
-    () => withPipelineAction(downloadCidrSnapshot, 'Готовая CIDR БД загружена с GitHub', 1, 'providers'),
+    () =>
+      withPipelineAction(
+        downloadCidrSnapshot,
+        'Загрузка готовой CIDR БД с GitHub завершена',
+        1,
+        'providers',
+      ),
     [withPipelineAction],
   )
 

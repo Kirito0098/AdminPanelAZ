@@ -5,13 +5,23 @@ export interface NotifyRecipientSummary {
 
 /**
  * Пустая настройка получателей на сервере означает «все привязанные администраторы»
- * (`telegram_recipients.filter_notify_recipients`). Панель не должна выдавать это за «никому».
+ * (`telegram_recipients.filter_notify_recipients`). Непустой список сервер хранит как есть
+ * (в том числе ID после отвязки Telegram) и оставляет только пересечение с администраторами
+ * с текущим Telegram ID. `linkedAdminIds === null` — список администраторов ещё не загружен
+ * или недоступен, поэтому ориентируемся на непустой список, как сервер без фильтра.
  */
 export function notifyRecipientsSummary(
-  recipientIds: number[],
-  linkedAdminCount: number,
+  recipientIds: readonly number[],
+  linkedAdminIds: readonly number[] | null,
 ): NotifyRecipientSummary {
-  if (recipientIds.length > 0) return { hasRecipients: true, usesAllAdmins: false }
-  if (linkedAdminCount > 0) return { hasRecipients: true, usesAllAdmins: true }
-  return { hasRecipients: false, usesAllAdmins: false }
+  if (recipientIds.length === 0) {
+    const hasRecipients = linkedAdminIds === null || linkedAdminIds.length > 0
+    return { hasRecipients, usesAllAdmins: hasRecipients }
+  }
+  if (linkedAdminIds === null) return { hasRecipients: true, usesAllAdmins: false }
+  const linked = new Set(linkedAdminIds)
+  return {
+    hasRecipients: recipientIds.some((id) => linked.has(id)),
+    usesAllAdmins: false,
+  }
 }

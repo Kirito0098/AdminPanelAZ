@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { nodesMissingAwg2, protocolEnabled } from '@/lib/userPlanHelpers'
+import { nodesAwg2Unknown, nodesMissingAwg2, protocolEnabled } from '@/lib/userPlanHelpers'
 import { ArrowRight, ChevronLeft, Users as UsersIcon } from 'lucide-react'
 import { getAssignableConfigs } from '@/api/configs'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -264,6 +264,10 @@ export default function CreateUserDialog({
 
   const awg2Blocked = useMemo(
     () => nodesMissingAwg2(assignableNodes, selectedNodeIds),
+    [assignableNodes, selectedNodeIds],
+  )
+  const awg2Unknown = useMemo(
+    () => nodesAwg2Unknown(assignableNodes, selectedNodeIds),
     [assignableNodes, selectedNodeIds],
   )
 
@@ -801,6 +805,12 @@ export default function CreateUserDialog({
               {awg2Enabled && awg2Blocked.length > 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {protocolLabel('amneziawg2')} не установлен на: {awg2Blocked.map((n) => n.name).join(', ')}
+                </p>
+              ) : null}
+              {awg2Enabled && awg2Unknown.length > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Не удалось проверить наличие {protocolLabel('amneziawg2')} на:{' '}
+                  {awg2Unknown.map((n) => n.name).join(', ')}
                 </p>
               ) : null}
             </div>

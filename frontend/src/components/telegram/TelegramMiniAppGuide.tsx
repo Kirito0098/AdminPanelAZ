@@ -80,19 +80,21 @@ export default function TelegramMiniAppGuide({
 
       <div className="space-y-4">
         <p className="text-sm font-semibold">Подключение</p>
-        <GuideStep step={1} title="Сохраните токен бота">
-          На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather. URL приложения
-          формируется автоматически: <code>{miniAppUrl || 'https://ваш-домен/panel/api/tg-mini'}</code>.
-          При публикации по подпути (<code>ACCESS_PATH</code>) URL включает префикс, например{' '}
-          <code>/panel/api/tg-mini</code>.
-        </GuideStep>
-        <GuideStep step={2} title="Привяжите Telegram к аккаунту">
-          В <Link to="/settings/personal">Мой профиль</Link> получите код и отправьте боту{' '}
-          <code>/link &lt;код&gt;</code>. Без привязки Mini App не авторизует пользователя.
-        </GuideStep>
-        <GuideStep step={3} title="Откройте приложение">
-          В Telegram: inline <code>@ваш_бот</code> → «AdminPanelAZ Mini App», либо кнопка на карточке конфига в боте.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Сохраните токен бота">
+            На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather. URL приложения
+            формируется автоматически: <code>{miniAppUrl || 'https://ваш-домен/panel/api/tg-mini'}</code>.
+            При публикации по подпути (<code>ACCESS_PATH</code>) URL включает префикс, например{' '}
+            <code>/panel/api/tg-mini</code>.
+          </GuideStep>
+          <GuideStep step={2} title="Привяжите Telegram к аккаунту">
+            В <Link to="/settings/personal">Мой профиль</Link> получите код и отправьте боту{' '}
+            <code>/link &lt;код&gt;</code>. Без привязки Mini App не авторизует пользователя.
+          </GuideStep>
+          <GuideStep step={3} title="Откройте приложение">
+            В Telegram: inline <code>@ваш_бот</code> → «AdminPanelAZ Mini App», либо кнопка на карточке конфига в боте.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">

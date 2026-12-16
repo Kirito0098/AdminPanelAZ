@@ -39,47 +39,48 @@ export default function TelegramBotAuthGuide({
     >
       <div className="space-y-4">
         <p className="text-sm font-semibold">С чего начать</p>
-        <GuideStep step={1} title="Создайте бота в @BotFather">
-          Команда <code>/newbot</code> → сохраните <strong>токен</strong> и <strong>username</strong> (латиницей, без
-          @). Эти же данные вставьте в форму ниже.
-        </GuideStep>
-        <GuideStep step={2} title="Включите модуль Telegram">
-          В{' '}
-          <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
-            Настройки → Модули
-          </Link>{' '}
-          должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
-        </GuideStep>
-        <GuideStep step={3} title="Выберите способ входа">
-          <strong>Классический виджет</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
-          <strong>OpenID Connect</strong> — рекомендуемый способ (oauth.telegram.org, PKCE + JWT). Активен только
-          один метод.
-        </GuideStep>
-        <GuideStep step={4} title="Настройте BotFather под выбранный метод">
-          {authMethod === 'legacy' ? (
-            <>
-              <code>/setdomain</code> → домен <code>{panelDomain}</code> (без <code>https://</code>). Затем сохраните
-              токен, username и нажмите <strong>Сохранить</strong>.
-            </>
-          ) : (
-            <>
-              Bot Settings → Web Login → Switch to OpenID Connect. Добавьте <strong>адрес возврата (Redirect URI)</strong> и{' '}
-              <strong>доверенный источник (Trusted Origin)</strong> из формы ниже, скопируйте <strong>ID клиента</strong> и{' '}
-              <strong>секрет клиента</strong> в панель.
-            </>
-          )}
-        </GuideStep>
-        <GuideStep step={5} title="Привяжите Telegram ID администратора">
-          Вход через Telegram сработает только если у пользователя панели указан{' '}
-          <code>telegram_id</code> — через{' '}
-          <Link to="/settings/personal" className="font-medium text-primary underline-offset-4 hover:underline">
-            карточку Telegram в «Моём профиле»
-          </Link>{' '}
-          или в «Настройки → Пользователи панели».
-        </GuideStep>
-        <GuideStep step={6} title="Проверьте вход">
-          Откройте <Link to="/login">страницу входа</Link> → «Войти через Telegram». Нужен HTTPS.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Создайте бота в @BotFather">
+            Команда <code>/newbot</code> → сохраните <strong>токен</strong> и <strong>username</strong> (латиницей, без
+            @). Эти же данные вставьте в форму ниже.
+          </GuideStep>
+          <GuideStep step={2} title="Включите модуль Telegram">
+            В{' '}
+            <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
+              Настройки → Модули
+            </Link>{' '}
+            должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
+          </GuideStep>
+          <GuideStep step={3} title="Выберите способ входа">
+            <strong>Классический виджет</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
+            <strong>OpenID Connect</strong> — рекомендуемый способ (oauth.telegram.org, PKCE + JWT). Активен только
+            один метод.
+          </GuideStep>
+          <GuideStep step={4} title="Настройте BotFather под выбранный метод">
+            {authMethod === 'legacy' ? (
+              <>
+                <code>/setdomain</code> → домен <code>{panelDomain}</code> (без <code>https://</code>). Затем сохраните
+                токен, username и нажмите <strong>Сохранить</strong>.
+              </>
+            ) : (
+              <>
+                Bot Settings → Web Login → Switch to OpenID Connect. Добавьте{' '}
+                <strong>адрес возврата (Redirect URI)</strong> и <strong>доверенный источник (Trusted Origin)</strong> из
+                формы ниже, скопируйте <strong>ID клиента</strong> и <strong>секрет клиента</strong> в панель.
+              </>
+            )}
+          </GuideStep>
+          <GuideStep step={5} title="Привяжите Telegram ID администратора">
+            Вход через Telegram сработает только если у пользователя панели указан <code>telegram_id</code> — через{' '}
+            <Link to="/settings/personal" className="font-medium text-primary underline-offset-4 hover:underline">
+              карточку Telegram в «Моём профиле»
+            </Link>{' '}
+            или в «Настройки → Пользователи панели».
+          </GuideStep>
+          <GuideStep step={6} title="Проверьте вход">
+            Откройте <Link to="/login">страницу входа</Link> → «Войти через Telegram». Нужен HTTPS.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="overflow-hidden rounded-lg border">

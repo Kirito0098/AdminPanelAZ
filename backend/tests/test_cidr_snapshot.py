@@ -6,6 +6,7 @@
 import hashlib
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -19,9 +20,9 @@ from app.services.cidr.pipeline import cidr_csv_import
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY, PROVIDER_SOURCES
 
 KEY_A, KEY_B = [key for key in PROVIDER_SOURCES if key != CUSTOM_PROVIDER_KEY][:2]
-NET_1 = "203.0.113.0/24"
-NET_2 = "198.51.100.0/24"
-NET_3 = "192.0.2.0/24"
+NET_1 = "8.8.8.0/24"
+NET_2 = "1.1.1.0/24"
+NET_3 = "9.9.9.0/24"
 
 
 def _open(root):
@@ -191,17 +192,22 @@ def test_download_checks_sha256(tmp_path, monkeypatch):
     payload = b"zip-bytes"
     good = hashlib.sha256(payload).hexdigest()
 
-    def fake_get(url, *, limit):
-        return f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode() if url.endswith(".sha256") else payload
+    def fake_get(url, *, limit, deadline=None):
+        return f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode()
+
+    def fake_download(url, dest_path, *, limit, deadline=None):
+        Path(dest_path).write_bytes(payload)
+        return good
 
     monkeypatch.setattr(snapshot, "_http_get", fake_get)
+    monkeypatch.setattr(snapshot, "_http_download", fake_download)
     path = snapshot.download_snapshot(tmp_path)
     assert path.read_bytes() == payload
 
     monkeypatch.setattr(
         snapshot,
         "_http_get",
-        lambda url, *, limit: b"0" * 64 if url.endswith(".sha256") else payload,
+        lambda url, *, limit, deadline=None: b"0" * 64,
     )
     with pytest.raises(snapshot.SnapshotError):
         snapshot.download_snapshot(tmp_path)

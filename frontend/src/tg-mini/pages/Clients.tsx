@@ -132,7 +132,7 @@ export default function Clients() {
     })
   }, [search, status, subscribers])
 
-  const run = async (action: () => Promise<unknown>, done: string) => {
+  const run = async (action: () => Promise<unknown>, done: string): Promise<boolean> => {
     setBusy(true)
     setFeedback(null)
     try {
@@ -143,8 +143,10 @@ export default function Clients() {
           : null
       setFeedback(warning ?? done)
       await load()
+      return true
     } catch (err) {
       setFeedback(err instanceof ApiError ? err.message : 'Ошибка')
+      return false
     } finally {
       setBusy(false)
     }
@@ -241,7 +243,9 @@ export default function Clients() {
         onClose={() => setSelected(null)}
         onUpdated={() => void load()}
         onSuspend={(reason) =>
-          selected && void run(() => suspendUser(selected.id, { reason }), 'Клиент заблокирован')
+          selected
+            ? run(() => suspendUser(selected.id, { reason }), 'Клиент заблокирован')
+            : undefined
         }
         onResume={() => selected && void run(() => resumeUser(selected.id), 'Клиент разблокирован')}
         onExtend={(days) =>
@@ -259,11 +263,12 @@ export default function Clients() {
           selected && void run(() => resetUserTrafficCounter(selected.id), 'Счётчик трафика сброшен')
         }
         onDelete={() =>
-          selected &&
-          void run(async () => {
-            await deleteProvisionedUser(selected.id)
-            setSelected(null)
-          }, 'Клиент удалён')
+          selected
+            ? run(async () => {
+                await deleteProvisionedUser(selected.id)
+                setSelected(null)
+              }, 'Клиент удалён')
+            : undefined
         }
       />
 
@@ -285,12 +290,12 @@ interface ClientActionsDialogProps {
   feedback: string | null
   onClose: () => void
   onUpdated: () => void
-  onSuspend: (reason: string | null) => void
+  onSuspend: (reason: string | null) => void | Promise<boolean>
   onResume: () => void
   onExtend: (days: number) => void
   onLimit: (bytes: number | null) => void
   onResetTraffic: () => void
-  onDelete: () => void
+  onDelete: () => void | Promise<boolean>
 }
 
 type ClientTab = 'actions' | 'history' | 'stats' | 'rights'
@@ -696,9 +701,8 @@ function ClientActionsDialog({
           description="Абонент потеряет доступ на всех конфигах сразу. Восстановить его можно только вручную."
           confirmLabel="Заблокировать"
           busy={busy}
-          onConfirm={() => {
-            setConfirm(null)
-            onSuspend(reason.trim() || null)
+          onConfirm={async () => {
+            if (await onSuspend(reason.trim() || null)) setConfirm(null)
           }}
           onCancel={() => setConfirm(null)}
         />
@@ -708,9 +712,8 @@ function ClientActionsDialog({
           description="Аккаунт и все его конфиги будут удалены без возможности восстановления."
           confirmLabel="Удалить"
           busy={busy}
-          onConfirm={() => {
-            setConfirm(null)
-            onDelete()
+          onConfirm={async () => {
+            if (await onDelete()) setConfirm(null)
           }}
           onCancel={() => setConfirm(null)}
         />

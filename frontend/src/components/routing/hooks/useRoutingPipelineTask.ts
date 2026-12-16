@@ -7,6 +7,26 @@ import type { CidrDbStatus, CidrPipelineTask } from '@/types'
 import type { IngestKind, PipelinePendingAction, PipelineStage } from '@/components/routing/utils'
 import type { LoadRouting, ReloadPipelineMeta } from './types'
 
+function snapshotCompletion(
+  task: CidrPipelineTask,
+): { tone: 'success' | 'warning' | 'error'; message: string } | null {
+  if (task.task_type !== 'cidr_db_snapshot') return null
+  const result = task.result
+  const status = typeof result?.status === 'string' ? result.status : null
+  const message = typeof result?.message === 'string' && result.message.trim() ? result.message : null
+  if (status === 'partial') {
+    return {
+      tone: 'warning',
+      message: message ?? 'Готовая CIDR БД загружена частично: часть провайдеров не обновлена',
+    }
+  }
+  if (status === 'error' || result?.success === false) {
+    return { tone: 'error', message: message ?? 'Не удалось загрузить готовую CIDR БД' }
+  }
+  if (status === 'ok' && message) return { tone: 'success', message }
+  return null
+}
+
 interface Args {
   /** `load` from useRoutingData, late-bound: a finished pipeline task re-reads everything. */
   loadRef: MutableRefObject<LoadRouting>
@@ -22,7 +42,7 @@ interface Args {
  * a task, while the task callbacks need the loaders — the loaders are passed as refs.
  */
 export function useRoutingPipelineTask({ loadRef, loadPipelineMetaRef }: Args) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning: notifyWarning, error: notifyError } = useNotifications()
   const {
     pipelineTask,
     pipelinePolling,
@@ -59,7 +79,10 @@ export function useRoutingPipelineTask({ loadRef, loadPipelineMetaRef }: Args) {
           trackedTaskIdRef.current = null
           setPendingPipelineAction(null)
           setLastTaskFinishedAt(Date.now())
-          success(okMsg)
+          const snapshot = snapshotCompletion(task)
+          if (snapshot?.tone === 'warning') notifyWarning(snapshot.message)
+          else if (snapshot?.tone === 'error') notifyError(snapshot.message)
+          else success(snapshot?.message ?? okMsg)
           if (task.task_type === 'cidr_rollback') {
             const stamp =
               (typeof task.result?.backup_stamp === 'string' && task.result.backup_stamp) ||
@@ -77,7 +100,7 @@ export function useRoutingPipelineTask({ loadRef, loadPipelineMetaRef }: Args) {
         },
       })
     },
-    [startPipelinePoll, success, notifyError, loadRef, loadPipelineMetaRef],
+    [startPipelinePoll, success, notifyWarning, notifyError, loadRef, loadPipelineMetaRef],
   )
 
   const resumeActivePipelineTask = useCallback(

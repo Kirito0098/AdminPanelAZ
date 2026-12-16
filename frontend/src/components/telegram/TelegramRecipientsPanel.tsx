@@ -118,7 +118,9 @@ export default function TelegramRecipientsPanel({
     )
   }
 
-  const notifyCount = notifyRecipientIds.length
+  const linkedAdminIds = new Set(admins.map((admin) => admin.id))
+  const notifyCount = notifyRecipientIds.filter((id) => linkedAdminIds.has(id)).length
+  const staleNotifyCount = notifyRecipientIds.length - notifyCount
   const backupAdminCount = adminChatIds.length
   const backupTotalCount = chatIds.length
 
@@ -172,7 +174,7 @@ export default function TelegramRecipientsPanel({
         <Button type="button" variant="ghost" size="sm" onClick={syncBackupFromNotify}>
           Бэкапы как уведомления
         </Button>
-        {(notifyCount > 0 || backupAdminCount > 0) && (
+        {(notifyRecipientIds.length > 0 || backupAdminCount > 0) && (
           <Button
             type="button"
             variant="ghost"
@@ -187,6 +189,20 @@ export default function TelegramRecipientsPanel({
           </Button>
         )}
       </div>
+
+      {staleNotifyCount > 0 && (
+        <SettingsAlert variant="warning" title="Выбранные получатели отвязаны от Telegram">
+          <div className="space-y-2">
+            <p>
+              {staleNotifyCount} из {notifyRecipientIds.length} выбранных получателей больше не привязаны к Telegram и
+              не получат уведомления. Сбросьте выбор или отметьте привязанных администраторов.
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={clearNotify}>
+              Сбросить выбор
+            </Button>
+          </div>
+        </SettingsAlert>
+      )}
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {admins.map((admin) => {

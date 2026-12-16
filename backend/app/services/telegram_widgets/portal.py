@@ -146,10 +146,6 @@ def _state(db: Session, user: User) -> dict:
     }
 
 
-def _state_text(state: dict) -> str:
-    return state_text(state)
-
-
 async def send_portal_card(
     db: Session,
     *,
@@ -175,7 +171,7 @@ async def send_portal_card(
     old_row_id = old.id if old is not None else None
     old_chat_id = old.chat_id if old is not None else None
     old_message_id = old.message_id if old is not None else None
-    new_state = _state_text(_state(db, user))
+    new_state = state_text(_state(db, user))
     user_id = user.id
     db.commit()  # отправка и удаление карточки — без открытой read-транзакции
     message = await send_widget(
@@ -257,7 +253,7 @@ async def handle_query(
         logger.exception("telegram portal: action %s failed", data)
         code = "error"
 
-    new_state = _state_text(_state(db, user)) if code == "ok" else ""
+    new_state = state_text(_state(db, user)) if code == "ok" else ""
     if bot_token:
         db.commit()  # ответ в Telegram не ждёт закрытия SQLite-транзакции
         await answer_widget_query(

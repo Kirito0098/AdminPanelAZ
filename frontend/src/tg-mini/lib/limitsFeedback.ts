@@ -14,7 +14,7 @@ export function limitsSaveFeedback(outcome: LimitsSaveOutcome): LimitsFeedback {
     return { tone: 'error', text: `Лимиты сохранены, лимит команд бота — нет: ${telegramError}` }
   }
   if (limitsError && !telegramError) {
-    return { tone: 'info', text: `Лимит команд бота сохранён, лимиты — нет: ${limitsError}` }
+    return { tone: 'error', text: `Лимит команд бота сохранён, лимиты — нет: ${limitsError}` }
   }
   return {
     tone: 'error',

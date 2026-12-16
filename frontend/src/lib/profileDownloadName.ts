@@ -9,6 +9,14 @@ function sanitizeClientName(clientName: string): string {
   return CLIENT_NAME_RE.test(name) ? name : 'client'
 }
 
+/** OpenVPN transport encoded as the trailing `-udp` / `-tcp` token (optional `.ovpn`). */
+export function openvpnTransportFromName(name?: string | null): 'udp' | 'tcp' | null {
+  const normalized = (name || '').trim().toLowerCase().replace(/\.ovpn$/, '')
+  if (normalized.endsWith('-udp')) return 'udp'
+  if (normalized.endsWith('-tcp')) return 'tcp'
+  return null
+}
+
 function parseProfileLocation(path: string): { protocol: string; variant: string } {
   const normalized = path.replace(/\\/g, '/')
   const marker = '/client/'
@@ -23,10 +31,9 @@ function isAzProfile(variant: string, path: string): boolean {
 }
 
 function openvpnSuffix(variant: string, path: string): string {
-  const normalized = `${variant} ${path}`.toLowerCase()
-  if (normalized.includes('-udp')) return '-udp'
-  if (normalized.includes('-tcp')) return '-tcp'
-  return ''
+  const fileName = path.replace(/\\/g, '/').split('/').pop() || ''
+  const transport = openvpnTransportFromName(variant) ?? openvpnTransportFromName(fileName)
+  return transport ? `-${transport}` : ''
 }
 
 function buildProfileDownloadFilename(

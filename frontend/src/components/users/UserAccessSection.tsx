@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { nodesMissingAwg2 } from '@/lib/userPlanHelpers'
+import { nodesAwg2Unknown, nodesMissingAwg2 } from '@/lib/userPlanHelpers'
 import { ListChecks, Plus, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -166,6 +166,10 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
 
   const awg2Blocked = useMemo(
     () => nodesMissingAwg2(assignableNodes, draftNodeIds),
+    [assignableNodes, draftNodeIds],
+  )
+  const awg2Unknown = useMemo(
+    () => nodesAwg2Unknown(assignableNodes, draftNodeIds),
     [assignableNodes, draftNodeIds],
   )
 
@@ -506,6 +510,12 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
             {awg2Enabled && awg2Blocked.length > 0 ? (
               <p className="text-xs text-muted-foreground">
                 {protocolLabel('amneziawg2')} не установлен на: {awg2Blocked.map((n) => n.name).join(', ')}
+              </p>
+            ) : null}
+            {awg2Enabled && awg2Unknown.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Не удалось проверить наличие {protocolLabel('amneziawg2')} на:{' '}
+                {awg2Unknown.map((n) => n.name).join(', ')}
               </p>
             ) : null}
           </div>

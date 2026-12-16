@@ -246,7 +246,10 @@ class BackgroundTaskService:
             )
             if subject_key is not None:
                 q = q.filter(BackgroundTask.subject_key == subject_key)
-            return q.order_by(BackgroundTask.created_at.desc()).first()
+            for task in q.order_by(BackgroundTask.created_at.desc()).all():
+                if is_owner_alive(task.owner):
+                    return task
+            return None
         finally:
             db.close()
 

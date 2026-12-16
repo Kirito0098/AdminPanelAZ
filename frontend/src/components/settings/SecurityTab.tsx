@@ -298,6 +298,16 @@ export default function SecurityTab() {
     if (!settings) return
     const previous = settings
     const next = { ...settings, ...patch }
+    // Выключение ограничения не отправляет список и не меняет периметр, поэтому его пропускаем.
+    // В остальных случаях список проверяем на каждом сохранении: иначе опечатка в поле
+    // молча отбрасывалась бы при смене другой настройки.
+    if (patch.ip_restriction_enabled !== false) {
+      const issue = allowlistSaveError(parseAllowlistInput(allowedIps), next.ip_restriction_enabled)
+      if (issue) {
+        notifyError(issue)
+        return
+      }
+    }
     setSettings(next)
     void persistSettings({ settings: next, allowedIps }, patch, previous)
   }
@@ -517,7 +527,7 @@ export default function SecurityTab() {
                 className="w-full font-mono text-sm"
               />
               <p className="text-xs text-muted-foreground">
-                Несколько адресов через запятую. Подсеть:{' '}
+                Несколько адресов через запятую, пробел или с новой строки. Подсеть:{' '}
                 <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
               </p>
               {allowlistError ? (

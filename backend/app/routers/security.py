@@ -52,12 +52,12 @@ def _active_publish_mode_from_env(env, panel_domain: str) -> str | None:
     )
 
 
-from app.services.task_conflicts import conflict_response
+from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 
-def _portal_task_conflict_response(*, portal_publish_detail: str):
+def _portal_task_conflict_response():
     """409, если идёт публикация портала/панели или другая операция, перезапускающая панель."""
-    return conflict_response(overrides={"portal_publish": portal_publish_detail})
+    return conflict_response()
 
 
 def _maybe_save_portal_domain(db: Session, portal_host: str, panel_domain: str, *, save: bool) -> None:
@@ -192,35 +192,34 @@ def post_portal_publish(
     active = _active_publish_mode_from_env(env, panel_domain)
     require_portal_publish_mode_supported(active)
 
-    conflict = _portal_task_conflict_response(
-        portal_publish_detail="Настройка портала уже выполняется",
-    )
-    if conflict is not None:
-        return conflict
+    with panel_ops_lock(db):
+        conflict = _portal_task_conflict_response()
+        if conflict is not None:
+            return conflict
 
-    _maybe_save_portal_domain(db, portal_host, panel_domain, save=payload.save_domain)
+        _maybe_save_portal_domain(db, portal_host, panel_domain, save=payload.save_domain)
 
-    task_payload = {
-        "portal_domain": portal_host,
-        "email": payload.email,
-        "domain": panel_domain,
-        "publish_mode": active or "http_direct",
-        "backend_port": env.get_env_value("BACKEND_PORT", "8000") or "8000",
-        "https_public_port": env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443",
-        "http_acme_port": env.get_env_value("HTTP_ACME_PORT", "80") or "80",
-        "ssl_cert": env.get_env_value("SSL_CERT", ""),
-        "ssl_key": env.get_env_value("SSL_KEY", ""),
-    }
+        task_payload = {
+            "portal_domain": portal_host,
+            "email": payload.email,
+            "domain": panel_domain,
+            "publish_mode": active or "http_direct",
+            "backend_port": env.get_env_value("BACKEND_PORT", "8000") or "8000",
+            "https_public_port": env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443",
+            "http_acme_port": env.get_env_value("HTTP_ACME_PORT", "80") or "80",
+            "ssl_cert": env.get_env_value("SSL_CERT", ""),
+            "ssl_key": env.get_env_value("SSL_KEY", ""),
+        }
 
-    def _callable(progress_updater=None):
-        return background_task_service.task_portal_publish(task_payload, progress_updater)
+        def _callable(progress_updater=None):
+            return background_task_service.task_portal_publish(task_payload, progress_updater)
 
-    task = background_task_service.enqueue_background_task(
-        "portal_publish",
-        _callable,
-        created_by_username=admin.username,
-        queued_message="Настройка клиентского портала поставлена в очередь",
-    )
+        task = background_task_service.enqueue_background_task(
+            "portal_publish",
+            _callable,
+            created_by_username=admin.username,
+            queued_message="Настройка клиентского портала поставлена в очередь",
+        )
     if settings.audit_log_enabled:
         log_action(
             db,

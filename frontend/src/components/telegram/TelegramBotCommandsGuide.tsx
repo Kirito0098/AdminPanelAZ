@@ -106,24 +106,26 @@ export default function TelegramBotCommandsGuide() {
     >
       <div className="space-y-4">
         <p className="text-sm font-semibold">Подключение</p>
-        <GuideStep step={1} title="Сохраните токен бота">
-          На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather.
-        </GuideStep>
-        <GuideStep step={2} title="Включите команды">
-          Активируйте переключатель «Отвечать на команды в Telegram» выше на этой странице.
-        </GuideStep>
-        <GuideStep step={3} title="Подключите webhook">
-          Нажмите <strong>«Подключить бота к панели»</strong>. Telegram начнёт отправлять сообщения пользователей
-          на ваш сервер — бот сможет отвечать без long polling.
-          <span className="mt-1 block">
-            Если включена <strong>«Связь через узел»</strong>, webhook не нужен: панель сама забирает сообщения бота
-            через узел.
-          </span>
-        </GuideStep>
-        <GuideStep step={4} title="Проверьте в Telegram">
-          Откройте бота в личных сообщениях и отправьте <code>/start</code>. Должно появиться меню с кнопками внизу
-          экрана.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Сохраните токен бота">
+            На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather.
+          </GuideStep>
+          <GuideStep step={2} title="Включите команды">
+            Активируйте переключатель «Отвечать на команды в Telegram» выше на этой странице.
+          </GuideStep>
+          <GuideStep step={3} title="Подключите webhook">
+            Нажмите <strong>«Подключить бота к панели»</strong>. Telegram начнёт отправлять сообщения пользователей
+            на ваш сервер — бот сможет отвечать без long polling.
+            <span className="mt-1 block">
+              Если включена <strong>«Связь через узел»</strong>, webhook не нужен: панель сама забирает сообщения бота
+              через узел.
+            </span>
+          </GuideStep>
+          <GuideStep step={4} title="Проверьте в Telegram">
+            Откройте бота в личных сообщениях и отправьте <code>/start</code>. Должно появиться меню с кнопками внизу
+            экрана.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">

@@ -74,6 +74,47 @@ function nodeCheckboxLabel(node: Node, replicaNodeIds?: ReadonlySet<number>): st
   return `${node.name}${node.is_local ? ' (локальная)' : ''}${role} — ${status}`
 }
 
+interface SnapshotOutcome {
+  status: 'partial' | 'error'
+  message: string
+  problems: { key: string; status: string; reason: string }[]
+}
+
+function snapshotOutcome(task: CidrPipelineTask | null): SnapshotOutcome | null {
+  if (!task || task.task_type !== 'cidr_db_snapshot') return null
+  if (!['completed', 'failed'].includes(task.status)) return null
+  const result = task.result
+  const rawStatus = typeof result?.status === 'string' ? result.status : null
+  const rawMessage = typeof result?.message === 'string' ? result.message.trim() : ''
+  const status: SnapshotOutcome['status'] | null =
+    rawStatus === 'partial'
+      ? 'partial'
+      : rawStatus === 'error' || task.status === 'failed' || result?.success === false
+        ? 'error'
+        : null
+  if (!status) return null
+
+  const problems: SnapshotOutcome['problems'] = []
+  const perProvider = result?.per_provider
+  if (perProvider && typeof perProvider === 'object' && !Array.isArray(perProvider)) {
+    for (const [key, value] of Object.entries(perProvider as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue
+      const entry = value as { status?: unknown; error?: unknown }
+      const providerStatus = typeof entry.status === 'string' ? entry.status : ''
+      if (providerStatus === 'ok' || providerStatus === 'partial') continue
+      problems.push({
+        key,
+        status: providerStatus || 'error',
+        reason: typeof entry.error === 'string' ? entry.error : '',
+      })
+    }
+  }
+
+  const message = rawMessage || task.error || task.message || ''
+  if (!message && problems.length === 0) return null
+  return { status, message, problems }
+}
+
 export default function CidrPipelineTab({
   providers,
   cidrDb,
@@ -110,6 +151,7 @@ export default function CidrPipelineTab({
   workflow,
 }: CidrPipelineTabProps) {
   const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmSnapshot, setConfirmSnapshot] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [loadStage, buildStage, deployStage] = PIPELINE_STAGES
 
@@ -134,6 +176,7 @@ export default function CidrPipelineTab({
   const activeStage =
     pipelineTask && isPipelineRunning(pipelineTask) ? getPipelineStage(pipelineTask.task_type) : null
   const highlightedStage = activeStage ?? pendingPipelineAction?.stage ?? null
+  const snapshot = snapshotOutcome(pipelineTask)
 
   const toggleNode = (nodeId: number, checked: boolean) => {
     if (checked) {
@@ -282,8 +325,8 @@ export default function CidrPipelineTab({
                   size="sm"
                   variant="outline"
                   disabled={pipelineBusy || readonly}
-                  onClick={onDownloadSnapshot}
-                  title="Скачать готовую базу провайдеров, собранную на GitHub за сутки: быстрее обхода RIPE и облаков. Маршруты по своим настройкам панель соберёт сама"
+                  aria-describedby="cidr-snapshot-hint"
+                  onClick={() => setConfirmSnapshot(true)}
                 >
                   <Download size={14} className="mr-1.5" />
                   Готовая БД с GitHub
@@ -309,6 +352,39 @@ export default function CidrPipelineTab({
                 </Button>
               </div>
             </div>
+            <p id="cidr-snapshot-hint" className="mb-3 text-xs text-muted-foreground">
+              «Готовая БД с GitHub» скачивает собранную на GitHub базу провайдеров и заменяет пулы всех
+              провайдеров в локальной SQLite: быстрее обхода RIPE и облаков, маршруты по своим настройкам панель
+              соберёт сама. Провайдеры, обновлённые локально позже снимка, и свои ASN/CIDR не затрагиваются.
+              Пока идёт другая операция конвейера или на HA-реплике, кнопка недоступна.
+            </p>
+            {snapshot && (
+              <div
+                className={cn(
+                  'mb-4 rounded-md border px-4 py-3 text-sm',
+                  snapshot.status === 'error'
+                    ? 'border-destructive/40 bg-destructive/10'
+                    : 'border-amber-500/40 bg-amber-500/10',
+                )}
+              >
+                <div className="font-medium">
+                  {snapshot.status === 'partial' ? 'Снимок загружен частично' : 'Снимок не загружен'}
+                </div>
+                {snapshot.message && (
+                  <div className="mt-1 text-xs break-words text-muted-foreground">{snapshot.message}</div>
+                )}
+                {snapshot.problems.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-xs">
+                    {snapshot.problems.map((problem) => (
+                      <li key={problem.key}>
+                        <span className="font-medium">{problem.key}</span> — {statusLabel(problem.status)}
+                        {problem.reason ? `: ${problem.reason}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             <PipelineStageProgress
               task={pipelineTask}
               stage={1}
@@ -585,6 +661,24 @@ export default function CidrPipelineTab({
           </div>
         </StatusPanel>
       )}
+
+      <ConfirmDialog
+        open={confirmSnapshot}
+        onOpenChange={setConfirmSnapshot}
+        title="Загрузить готовую CIDR БД с GitHub?"
+        description="Снимок с GitHub заменит пулы всех провайдеров в локальной SQLite. Провайдеры, обновлённые локально позже даты снимка, и свои ASN/CIDR (custom-ips.txt) не затрагиваются. Файлы на узлах не изменятся до этапа 3."
+        confirmLabel="Загрузить с GitHub"
+        onConfirm={() => {
+          setConfirmSnapshot(false)
+          onDownloadSnapshot()
+        }}
+        alert={{
+          variant: 'warning',
+          title: 'Замена пулов провайдеров',
+          children:
+            'Текущие пулы провайдеров в SQLite будут заменены данными из последнего снимка на GitHub. При частичной загрузке часть провайдеров останется на прежних данных.',
+        }}
+      />
 
       <ConfirmDialog
         open={confirmClear}

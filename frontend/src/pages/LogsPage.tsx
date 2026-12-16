@@ -27,6 +27,7 @@ import {
 import { NodeBadge } from '@/components/NodeSelector'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
 import SettingsAlert from '@/components/settings/SettingsAlert'
+import { copyText } from '@/lib/clipboard'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import EmptyState from '@/components/ui/EmptyState'
@@ -92,10 +93,6 @@ function downloadText(filename: string, text: string) {
   triggerFileDownload(text, filename)
 }
 
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text)
-}
-
 type LogViewerProps = {
   lines: string[]
   emptyTitle: string
@@ -146,8 +143,9 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
   const handleCopy = async () => {
     if (filteredLines.length === 0) return
     try {
-      await copyText(filteredLines.join('\n'))
-      success('Логи скопированы в буфер обмена')
+      const ok = await copyText(filteredLines.join('\n'))
+      if (ok) success('Логи скопированы в буфер обмена')
+      else notifyError('Не удалось скопировать логи')
     } catch {
       notifyError('Не удалось скопировать логи')
     }

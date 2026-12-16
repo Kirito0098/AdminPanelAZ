@@ -1097,7 +1097,7 @@ body.tg-mini-app {
   background: linear-gradient(135deg, hsl(var(--primary) / 0.06), transparent 55%);
 }
 
-.tg-mini-warper-icon {
+.tg-mini-icon-tile {
   display: flex;
   align-items: center;
   justify-content: center;

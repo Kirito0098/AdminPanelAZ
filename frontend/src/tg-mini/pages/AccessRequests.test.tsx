@@ -162,6 +162,6 @@ describe('AccessRequests queue header', () => {
     api.listRequests.mockResolvedValueOnce([request({ request_type: 'new_user' })])
     render(<AccessRequests />)
 
-    expect(await screen.findByText(/123 ожидают решения · показаны первые 1/)).toBeTruthy()
+    expect(await screen.findByText(/123 ожидают решения · показан 1/)).toBeTruthy()
   })
 })

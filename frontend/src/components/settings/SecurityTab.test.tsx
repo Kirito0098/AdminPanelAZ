@@ -97,6 +97,48 @@ describe('SecurityTab IP allowlist', () => {
     expect(api.updateSecuritySettings).not.toHaveBeenCalled()
   })
 
+  it('does not save another setting while the list has an invalid line', async () => {
+    api.getSecuritySettings.mockResolvedValue({
+      ...baseSettings,
+      ip_restriction_enabled: true,
+      allowed_ips: ['10.0.0.0/8'],
+    })
+    render(<SecurityTab />)
+
+    const input = await screen.findByLabelText('Разрешённые адреса')
+    fireEvent.change(input, { target: { value: '10.0.0.0/8, мусор' } })
+    fireEvent.click(screen.getByLabelText('Автоматически блокировать подозрительные подключения'))
+
+    expect(await screen.findByText(/Некорректные адреса: мусор/)).toBeTruthy()
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps a server-valid netmask form when enabling the restriction', async () => {
+    render(<SecurityTab />)
+
+    const input = await screen.findByLabelText('Разрешённые адреса')
+    fireEvent.change(input, { target: { value: '10.0.0.0/255.255.255.0' } })
+    fireEvent.click(screen.getByLabelText('Разрешать вход только с указанных IP-адресов'))
+
+    await waitFor(() =>
+      expect(api.updateSecuritySettings).toHaveBeenCalledWith({
+        ip_restriction_enabled: true,
+        allowed_ips: ['10.0.0.0/255.255.255.0'],
+      }),
+    )
+  })
+
+  it('rejects an IPv6 zone id when enabling the restriction', async () => {
+    render(<SecurityTab />)
+
+    const input = await screen.findByLabelText('Разрешённые адреса')
+    fireEvent.change(input, { target: { value: 'fe80::1%eth0' } })
+    fireEvent.click(screen.getByLabelText('Разрешать вход только с указанных IP-адресов'))
+
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
+    expect(notif.error).toHaveBeenCalledWith(expect.stringMatching(/Некорректные адреса/))
+  })
+
   it('does not enable the restriction with an empty list', async () => {
     render(<SecurityTab />)
 

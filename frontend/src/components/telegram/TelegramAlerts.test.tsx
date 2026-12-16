@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TelegramAlerts from './TelegramAlerts'
 import type { TelegramSettingsHook } from './useTelegramSettings'
-import type { TelegramSettings } from '@/types'
+import type { TelegramLinkedUser, TelegramSettings } from '@/types'
 
 function stub(overrides: Partial<TelegramSettingsHook> = {}): TelegramSettingsHook {
   return {
@@ -18,6 +18,9 @@ function stub(overrides: Partial<TelegramSettingsHook> = {}): TelegramSettingsHo
     hasBackupRecipients: false,
     notifyEnabled: true,
     hasNotifyRecipients: true,
+    notifyRecipientIds: [],
+    linkedAdmins: [],
+    setNotifyRecipientIds: vi.fn(),
     linkedUsersError: null,
     load: vi.fn(),
     ...overrides,
@@ -56,5 +59,23 @@ describe('TelegramAlerts: ошибки загрузки', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
     expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('выбранные отвязанные получатели: предупреждает и даёт сбросить выбор', () => {
+    const setNotifyRecipientIds = vi.fn()
+    const linkedAdmins = [{ id: 1, username: 'root', role: 'admin', telegram_id: '1001' }] as TelegramLinkedUser[]
+    renderAlerts(
+      stub({
+        hasNotifyRecipients: false,
+        notifyRecipientIds: [99],
+        linkedAdmins,
+        setNotifyRecipientIds,
+      }),
+    )
+
+    expect(screen.getByText('Выбранные получатели отвязаны от Telegram')).toBeTruthy()
+    expect(screen.queryByText('Уведомления включены, но получателей нет')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить выбор' }))
+    expect(setNotifyRecipientIds).toHaveBeenCalledWith([])
   })
 })

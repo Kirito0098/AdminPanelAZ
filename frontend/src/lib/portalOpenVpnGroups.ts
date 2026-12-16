@@ -1,4 +1,5 @@
 import type { PortalFileMeta } from '@/api/client'
+import { openvpnTransportFromName } from '@/lib/profileDownloadName'
 
 export type OpenVpnTransport = 'both' | 'udp' | 'tcp'
 
@@ -11,19 +12,12 @@ export const OPENVPN_TRANSPORT_LABEL: Record<OpenVpnTransport, string> = {
 }
 
 export function openvpnTransportOf(file: PortalFileMeta): OpenVpnTransport {
-  const name = file.filename.toLowerCase()
-  if (/-udp\.ovpn$/i.test(name) || name.includes('-udp.')) return 'udp'
-  if (/-tcp\.ovpn$/i.test(name) || name.includes('-tcp.')) return 'tcp'
-  return 'both'
+  return openvpnTransportFromName(file.filename) ?? 'both'
 }
 
 /** AZ-test1-udp.ovpn / VPN-test1.ovpn → family key AZ-test1 / VPN-test1 */
 export function openvpnFamilyKey(file: PortalFileMeta): string {
   return file.filename.replace(/-(udp|tcp)\.ovpn$/i, '').replace(/\.ovpn$/i, '')
-}
-
-export function openvpnFamilyTitle(key: string): string {
-  return key
 }
 
 export type OpenVpnFamilyGroup = {
@@ -39,7 +33,7 @@ export function groupOpenVpnFiles(files: PortalFileMeta[]): OpenVpnFamilyGroup[]
     const transport = openvpnTransportOf(file)
     let group = map.get(key)
     if (!group) {
-      group = { key, title: openvpnFamilyTitle(key), byTransport: {} }
+      group = { key, title: key, byTransport: {} }
       map.set(key, group)
     }
     group.byTransport[transport] = file

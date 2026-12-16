@@ -148,6 +148,60 @@ describe('useTelegramSettings: пустой список получателей'
   })
 })
 
+describe('useTelegramSettings: устаревшие получатели', () => {
+  it('не считает получателями ID отвязанного администратора', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [99], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.recipientsAll).toBe(false)
+    expect(result.current.notifyAllAdmins).toBe(false)
+    expect(result.current.hasNotifyRecipients).toBe(false)
+  })
+
+  it('считает получателей по пересечению с привязанными администраторами', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1, 99], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.recipientsAll).toBe(false)
+    expect(result.current.notifyAllAdmins).toBe(false)
+    expect(result.current.hasNotifyRecipients).toBe(true)
+  })
+
+  it('сброс устаревшего списка возвращает рассылку всем привязанным администраторам', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [99], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasNotifyRecipients).toBe(false)
+
+    act(() => result.current.setNotifyRecipientIds([]))
+    expect(result.current.recipientsAll).toBe(true)
+    expect(result.current.notifyAllAdmins).toBe(true)
+    expect(result.current.hasNotifyRecipients).toBe(true)
+  })
+
+  it('при недоступном списке администраторов не сбрасывает непустой список получателей в «никому»', async () => {
+    api.getTelegramLinkedUsers.mockRejectedValueOnce(new api.ApiError('Список недоступен'))
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.linkedUsersError).toBe('Список недоступен')
+    expect(result.current.hasNotifyRecipients).toBe(true)
+    expect(result.current.notifyAllAdmins).toBe(false)
+  })
+})
+
 describe('useTelegramSettings: сохранение уведомлений', () => {
   it('не отправляет PATCH Telegram-авторизации, если менялись только подписки', async () => {
     const { result } = renderHook(() => useTelegramSettings())

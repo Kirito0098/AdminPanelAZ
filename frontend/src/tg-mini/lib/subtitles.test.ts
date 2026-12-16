@@ -49,4 +49,10 @@ describe('Mini App subtitles', () => {
     )
     expect(requestsSubtitle(1, 1)).toBe('1 ожидает решения')
   })
+
+  it('declines the shown count, including the singular form', () => {
+    expect(requestsSubtitle(5, 1)).toBe('5 ожидают решения · показан 1')
+    expect(requestsSubtitle(5, 2)).toBe('5 ожидают решения · показаны первые 2')
+    expect(requestsSubtitle(5, 5)).toBe('5 ожидают решения')
+  })
 })

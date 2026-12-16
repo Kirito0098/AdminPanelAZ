@@ -314,10 +314,6 @@ p{margin:0}
 </body></html>"""
 
 
-def _state_text(state: dict) -> str:
-    return state_text(state)
-
-
 def _role(user: User | None) -> str:
     if user is None:
         return "guest"
@@ -767,7 +763,7 @@ async def send_hub(
         return False
     if view not in _VIEWS:
         view = "menu"
-    new_state = _state_text(await build_state(db, telegram_id=str(telegram_id), view=view))
+    new_state = state_text(await build_state(db, telegram_id=str(telegram_id), view=view))
     old = _latest_hub(db, str(telegram_id))
     old_row_id = old.id if old is not None else None
     old_chat_id = old.chat_id if old is not None else None
@@ -825,7 +821,7 @@ async def _set_view(
     view: str,
     bot_token: str,
 ) -> None:
-    new_state = _state_text(await build_state(db, telegram_id=row.telegram_id, view=view))
+    new_state = state_text(await build_state(db, telegram_id=row.telegram_id, view=view))
     await apply_state(db, row, bot_token=bot_token, new_state=new_state)
 
 

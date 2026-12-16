@@ -199,6 +199,8 @@
 
 **API-клиент:** `frontend/src/api/` (barrel `client.ts`) → базовый URL `/api`, Bearer token + refresh cookie.
 
+**Общие хелперы `lib/`:** `clipboard.ts` — `copyText` с фолбэком `execCommand` для HTTP; `profileDownloadName.ts` — `openvpnTransportFromName` (единый детектор транспорта OpenVPN для имени файла, карточек и портала); `userPlanHelpers.ts` — `nodesMissingAwg2` только по явному `false` и `nodesAwg2Unknown` для неизвестного статуса AWG 2.0.
+
 ---
 
 ## Backend: роутеры (`/api/...`)
@@ -263,8 +265,8 @@
 ### CIDR / маршрутизация
 - `services/cidr/` — pipeline, scheduler, deploy, `route_budget.py` (бюджет маршрутов: оценка → артефакты)
 - `services/cidr/pipeline/` — orchestrator, db_pipeline, file_pipeline (в т.ч. `runtime_backups`), csv import, `provider_sources.py`
-- `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR
-- `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`) и загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`)
+- `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR; `cidr_db_snapshot` входит в `ACTIVE_PIPELINE_TASK_TYPES` (взаимный 409 с остальными задачами), его таймаут зависания `CIDR_TASK_STALE_SECONDS["cidr_db_snapshot"] = 900`
+- `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`, версионированное имя `adminpanelaz-cidr-snapshot-v{SCHEMA_VERSION}.zip`, `require_all` + `verify_snapshot` до публикации) и потоковая загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`); проверка публичных IPv4-диапазонов и лимитов роста/падения пула, отказ снимка старше 7 суток, пропуск локально более свежего пула, временный каталог `snapshot_workdir()` под `backup_root` (0700)
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
 - `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
 - `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
@@ -272,6 +274,7 @@
 ### Telegram
 - `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
 - `telegram_webhook.py`, `telegram_config_send.py`
+- `telegram_widgets/` — интерактивные карточки: `common.py` (`push_state`/`apply_state` — единая правка chatData и caption, `last_state` пишется только после успеха, удаление строки при постоянной ошибке Telegram; `edit_widget_data` возвращает `WidgetEditResult` с признаком `permanent`), `hub.py`, `access_request.py`, `portal.py`
 - `tg_mini/` (router package) — API для Mini App
 - Документация: `docs/Telegram.md`
 
@@ -297,8 +300,8 @@
 - `backup_manager.py`, `backup_scheduler.py` — архив без `cidr.db` (старые архивы с ним восстанавливаются), копия `user_traffic_sample` только за 31 день; `backup_telegram_privacy.py` — лимит файла Telegram 50 МБ
 - `warper.py` — AZ-WARP
 - `awg2.py` — AZ-AWG2 detect/health/status, клиенты `awg-client`, obfuscation, monitoring (`awg_stats` / dump)
-- `background_tasks.py` — long-running задачи с polling
-- `task_conflicts.py` — единый реестр взаимно исключающих фоновых задач (`update_system`, `rebuild_frontend`, `server_config`, `vpn_network_publish`, `portal_publish`) → 409 с `active_task_id`
+- `background_tasks.py` — long-running задачи с polling; `find_active_task` игнорирует активные строки без живого владельца (`process_identity.is_owner_alive`)
+- `task_conflicts.py` — единый реестр взаимно исключающих фоновых задач (`update_system`, `rebuild_frontend` — «Пересборка интерфейса», `server_config`, `vpn_network_publish`, `portal_publish`, `site_diagnostics_close_ip`) → 409 с `active_task_id` и единым текстом «… уже выполняется. Дождитесь окончания.»; `panel_ops_lock(db)` — `flock` на `<sqlite-db>.panel-ops.lock` вокруг проверки конфликта и постановки задачи
 - `admin_notify.py` — уведомления администраторам в Telegram и в колокольчик панели
 
 ---

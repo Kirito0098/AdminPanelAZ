@@ -18,11 +18,9 @@ from app.services import telegram_bot_i18n as i18n
 from app.services.app_setting_store import _get_setting
 from app.services.telegram_api import (
     answer_widget_query,
-    edit_message_caption,
-    edit_widget_data,
     send_widget,
 )
-from app.services.telegram_widgets.common import apply_state, state_text
+from app.services.telegram_widgets.common import apply_state, push_state, state_text
 
 logger = logging.getLogger(__name__)
 
@@ -163,13 +161,13 @@ async def send_access_request_card(
     """Отправить карточку заявки; False — вызывающий шлёт обычный текст."""
     if not bot_token or not widgets_enabled():
         return False
-    state_text = _state_text(request)
+    chat_data = _state_text(request)
     message = await send_widget(
         bot_token,
         chat_id,
         html=ACCESS_REQUEST_HTML,
         caption=_caption_for(_status_of(request)),
-        chat_data=state_text,
+        chat_data=chat_data,
     )
     message_id = message.get("message_id") if isinstance(message, dict) else None
     if not message_id:
@@ -182,7 +180,7 @@ async def send_access_request_card(
             telegram_id=str(request.telegram_id),
             kind=KIND_ACCESS_REQUEST,
             ref_id=request.id,
-            last_state=state_text,
+            last_state=chat_data,
         )
     )
     try:
@@ -219,23 +217,32 @@ async def refresh_access_request_cards(request_id: int) -> None:
         caption = _caption_for(_status_of(request))
 
     changed_ids: list[int] = []
+    gone_ids: list[int] = []
     for row_id, chat_id, message_id, last_state in targets:
         if last_state == new_state:
             continue
-        if not await edit_widget_data(bot_token, chat_id, message_id, chat_data=new_state):
-            continue
-        await edit_message_caption(bot_token, chat_id, message_id, caption=caption)
-        changed_ids.append(row_id)
-    if not changed_ids:
+        result = await push_state(
+            bot_token, chat_id, message_id, new_state=new_state, caption=caption
+        )
+        if result:
+            changed_ids.append(row_id)
+        elif result.permanent:
+            gone_ids.append(row_id)
+    if not changed_ids and not gone_ids:
         return
     with SessionLocal() as db:
-        db.query(TelegramWidget).filter(TelegramWidget.id.in_(changed_ids)).update(
-            {
-                TelegramWidget.last_state: new_state,
-                TelegramWidget.updated_at: datetime.utcnow(),
-            },
-            synchronize_session=False,
-        )
+        if changed_ids:
+            db.query(TelegramWidget).filter(TelegramWidget.id.in_(changed_ids)).update(
+                {
+                    TelegramWidget.last_state: new_state,
+                    TelegramWidget.updated_at: datetime.utcnow(),
+                },
+                synchronize_session=False,
+            )
+        if gone_ids:
+            db.query(TelegramWidget).filter(TelegramWidget.id.in_(gone_ids)).delete(
+                synchronize_session=False
+            )
         try:
             db.commit()
         except Exception:  # noqa: BLE001 — повторная правка не критична

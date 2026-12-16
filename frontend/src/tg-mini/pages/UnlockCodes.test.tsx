@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/client'
@@ -108,5 +108,38 @@ describe('UnlockCodes revoke', () => {
 
     expect(api.revokeUnlockCode).not.toHaveBeenCalled()
     expect(confirmMock).not.toHaveBeenCalled()
+  })
+
+  it('focuses «Отмена» when the revoke confirmation opens', async () => {
+    render(<UnlockCodes />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
+
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent).toContain('Отмена'),
+    )
+  })
+
+  it('keeps the revoke confirmation open and busy until the request settles', async () => {
+    let release!: () => void
+    api.revokeUnlockCode.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({})
+        }),
+    )
+    render(<UnlockCodes />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать ключ' }))
+
+    expect(screen.getByText('Отозвать ключ?')).toBeTruthy()
+    expect(
+      (screen.getByRole('button', { name: 'Отозвать ключ' }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    await act(async () => release())
+
+    await waitFor(() => expect(screen.queryByText('Отозвать ключ?')).toBeNull())
   })
 })

@@ -18,13 +18,17 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  SNAPSHOT_ASSET: adminpanelaz-cidr-snapshot-v1.zip
+
 jobs:
-  snapshot:
-    name: build and publish CIDR snapshot
+  build:
+    name: build and smoke-check CIDR snapshot
+    if: "github.repository == 'Kirito0098/AdminPanelAZ'"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -49,14 +53,50 @@ jobs:
         env:
           NODE_AGENT_MODE: dev
           PYTHONPATH: .
-          DATABASE_URL: sqlite:////tmp/cidr-snapshot/main.db
-          CIDR_DATABASE_URL: sqlite:////tmp/cidr-snapshot/cidr.db
-          CIDR_DB_STAGING_DIR: /tmp/cidr-snapshot/staging
-          CIDR_LIST_DIR: /tmp/cidr-snapshot/list
+          DATABASE_URL: sqlite:///${{ runner.temp }}/cidr-snapshot/main.db
+          CIDR_DATABASE_URL: sqlite:///${{ runner.temp }}/cidr-snapshot/cidr.db
+          CIDR_DB_STAGING_DIR: ${{ runner.temp }}/cidr-snapshot/staging
+          CIDR_LIST_DIR: ${{ runner.temp }}/cidr-snapshot/list
         run: |
-          mkdir -p /tmp/cidr-snapshot/staging /tmp/cidr-snapshot/list
+          mkdir -p "$RUNNER_TEMP/cidr-snapshot/staging" "$RUNNER_TEMP/cidr-snapshot/list"
           python -m app.services.cidr.snapshot \
-            --out "$RUNNER_TEMP/adminpanelaz-cidr-snapshot.zip" --commit "$GITHUB_SHA"
+            --out "$RUNNER_TEMP/$SNAPSHOT_ASSET" --commit "$GITHUB_SHA"
+
+      - name: Smoke import snapshot into empty databases
+        working-directory: backend
+        env:
+          NODE_AGENT_MODE: dev
+          PYTHONPATH: .
+          DATABASE_URL: sqlite:///${{ runner.temp }}/cidr-smoke/main.db
+          CIDR_DATABASE_URL: sqlite:///${{ runner.temp }}/cidr-smoke/cidr.db
+          CIDR_DB_STAGING_DIR: ${{ runner.temp }}/cidr-smoke/staging
+          CIDR_LIST_DIR: ${{ runner.temp }}/cidr-smoke/list
+        run: |
+          mkdir -p "$RUNNER_TEMP/cidr-smoke/staging" "$RUNNER_TEMP/cidr-smoke/list"
+          python -m app.services.cidr.snapshot --verify "$RUNNER_TEMP/$SNAPSHOT_ASSET"
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cidr-snapshot
+          path: ${{ runner.temp }}/${{ env.SNAPSHOT_ASSET }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: publish CIDR snapshot
+    if: "github.repository == 'Kirito0098/AdminPanelAZ'"
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download snapshot artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cidr-snapshot
+          path: ${{ runner.temp }}
 
       - name: Publish snapshot
         env:
@@ -64,11 +104,14 @@ jobs:
         run: |
           set -euo pipefail
           channel="cidr-snapshots"
-          name="adminpanelaz-cidr-snapshot.zip"
+          name="$SNAPSHOT_ASSET"
           cd "$RUNNER_TEMP"
+          test -s "$name"
           sha256sum "$name" >"$name.sha256"
           gh release view "$channel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$channel" --repo "$GITHUB_REPOSITORY" --prerelease \
                  --target "$GITHUB_SHA" --title "CIDR snapshots" \
                  --notes "Готовая база провайдеров CIDR, собирается раз в сутки: кнопка «Готовая БД с GitHub» на странице маршрутизации."
-          gh release upload "$channel" "$name" "$name.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release delete-asset "$channel" "$name.sha256" --repo "$GITHUB_REPOSITORY" --yes >/dev/null 2>&1 || true
+          gh release upload "$channel" "$name" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$channel" "$name.sha256" --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,7 +1,7 @@
 import type { ClientAccessPolicy, ClientPoliciesResponseEntry, OpenVpnClient, VpnConfig, WireGuardPeer } from '@/types'
 import { formatDate, parseTimestamp } from '@/lib/datetime'
 import { isAzProfileVariant, isVpnProfileVariant } from '@/lib/profilePaths'
-import { getProfileDownloadFilename } from '@/lib/profileDownloadName'
+import { getProfileDownloadFilename, openvpnTransportFromName } from '@/lib/profileDownloadName'
 import { isWireGuardOnline } from '@/lib/wireguardStatus'
 
 export type ProtocolTab = 'openvpn' | 'wireguard' | 'amneziawg' | 'amneziawg2'
@@ -419,17 +419,9 @@ type ClientConnectionEntry = {
 
 export type ClientConnectionMap = Record<string, ClientConnectionEntry>
 
-/** Derive OpenVPN transport from a live status profile (e.g. antizapret-udp). */
-function openvpnTransportFromProfile(profile?: string | null): 'udp' | 'tcp' | null {
-  const name = (profile || '').trim().toLowerCase()
-  if (name.endsWith('-udp')) return 'udp'
-  if (name.endsWith('-tcp')) return 'tcp'
-  return null
-}
-
 /** Profile first; else OpenVPN status `udp4:` / `tcp4:` real_address prefix. */
 function openvpnTransportFromClient(client: Pick<OpenVpnClient, 'profile' | 'real_address'>): 'udp' | 'tcp' | null {
-  const fromProfile = openvpnTransportFromProfile(client.profile)
+  const fromProfile = openvpnTransportFromName(client.profile)
   if (fromProfile) return fromProfile
   const addr = (client.real_address || '').trim().toLowerCase()
   if (addr.startsWith('udp')) return 'udp'

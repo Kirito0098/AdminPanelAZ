@@ -438,47 +438,48 @@ def publish_vpn_network(
         if payload.http_acme_port == payload.https_public_port:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="HTTP_ACME_PORT совпадает с HTTPS_PUBLIC_PORT")
 
-    from app.services.task_conflicts import conflict_response
+    from app.services.task_conflicts import conflict_response, panel_ops_lock
 
-    conflict = conflict_response()
-    if conflict is not None:
-        return conflict
+    with panel_ops_lock(db):
+        conflict = conflict_response()
+        if conflict is not None:
+            return conflict
 
-    task_payload = payload.model_dump()
-    if task_payload.get("domain"):
-        domain_host = task_payload["domain"].strip().split(":")[0]
-        task_payload["domain"] = domain_host or None
-    if normalized_access_path:
-        task_payload["access_path"] = normalized_access_path
-    else:
-        task_payload["access_path"] = None
-    domain_host = (task_payload.get("domain") or env.get_env_value("DOMAIN", "") or "").strip().split(":")[0]
+        task_payload = payload.model_dump()
+        if task_payload.get("domain"):
+            domain_host = task_payload["domain"].strip().split(":")[0]
+            task_payload["domain"] = domain_host or None
+        if normalized_access_path:
+            task_payload["access_path"] = normalized_access_path
+        else:
+            task_payload["access_path"] = None
+        domain_host = (task_payload.get("domain") or env.get_env_value("DOMAIN", "") or "").strip().split(":")[0]
 
-    if task_payload.get("configure_portal"):
-        from app.services.client_portal import normalize_portal_domain, set_portal_domain, suggest_portal_domain
+        if task_payload.get("configure_portal"):
+            from app.services.client_portal import normalize_portal_domain, set_portal_domain, suggest_portal_domain
 
-        portal_raw = (task_payload.get("portal_domain") or "").strip() or suggest_portal_domain(domain_host)
-        try:
-            portal_host = normalize_portal_domain(portal_raw)
-            if not portal_host:
-                raise ValueError("Укажите хост портала")
-            set_portal_domain(db, portal_host, panel_domain=domain_host)
-            db.commit()
-            task_payload["portal_domain"] = portal_host
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    else:
-        task_payload["portal_domain"] = None
+            portal_raw = (task_payload.get("portal_domain") or "").strip() or suggest_portal_domain(domain_host)
+            try:
+                portal_host = normalize_portal_domain(portal_raw)
+                if not portal_host:
+                    raise ValueError("Укажите хост портала")
+                set_portal_domain(db, portal_host, panel_domain=domain_host)
+                db.commit()
+                task_payload["portal_domain"] = portal_host
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            task_payload["portal_domain"] = None
 
-    def _callable(progress_updater=None):
-        return background_task_service.task_vpn_network_publish(task_payload, progress_updater)
+        def _callable(progress_updater=None):
+            return background_task_service.task_vpn_network_publish(task_payload, progress_updater)
 
-    task = background_task_service.enqueue_background_task(
-        "vpn_network_publish",
-        _callable,
-        created_by_username=admin.username,
-        queued_message="Публикация панели поставлена в очередь",
-    )
+        task = background_task_service.enqueue_background_task(
+            "vpn_network_publish",
+            _callable,
+            created_by_username=admin.username,
+            queued_message="Публикация панели поставлена в очередь",
+        )
 
     from app.services.ip_restriction import ip_restriction_service
 

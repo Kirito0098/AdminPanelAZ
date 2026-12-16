@@ -58,6 +58,7 @@ export function useTelegramSettings() {
   const [deletingWebhook, setDeletingWebhook] = useState(false)
   const [linkedAdmins, setLinkedAdmins] = useState<TelegramLinkedUser[]>([])
   const [linkedAccounts, setLinkedAccounts] = useState<TelegramLinkedUser[]>([])
+  const [linkedUsersLoaded, setLinkedUsersLoaded] = useState(false)
   const [linkedUsersError, setLinkedUsersError] = useState<string | null>(null)
   const [unlinkingUserId, setUnlinkingUserId] = useState<number | null>(null)
 
@@ -110,6 +111,7 @@ export function useTelegramSettings() {
       if (usersResult.status === 'fulfilled') {
         applyUsers(usersResult.value)
         setLinkedUsersError(null)
+        setLinkedUsersLoaded(true)
       } else {
         setLinkedUsersError(
           usersResult.reason instanceof ApiError
@@ -151,8 +153,12 @@ export function useTelegramSettings() {
     () => Object.values(eventToggles).filter(Boolean).length,
     [eventToggles],
   )
+  const linkedAdminIds = useMemo(
+    () => (linkedUsersLoaded ? linkedAdmins.map((admin) => admin.id) : null),
+    [linkedAdmins, linkedUsersLoaded],
+  )
   const recipientsAll = notifyRecipientIds.length === 0
-  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdmins.length)
+  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdminIds)
   const hasNotifyRecipients = notifyRecipients.hasRecipients
   const notifyAllAdmins = notifyRecipients.usesAllAdmins
   const hasBackupRecipients = chatIds.length > 0

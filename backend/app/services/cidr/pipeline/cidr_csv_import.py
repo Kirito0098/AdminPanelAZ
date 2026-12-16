@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,45 +52,46 @@ def staging_csv_tmp_path(provider_key: str) -> Path:
     return get_staging_dir() / f"{_safe_staging_name(provider_key)}.csv.tmp"
 
 
-def _dedupe_cidr_items(cidr_items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    seen: dict[str, dict[str, Any]] = {}
-    for item in cidr_items:
-        cidr = str(item.get("cidr") or "").strip()
-        if cidr and cidr not in seen:
-            seen[cidr] = item
-    return seen
-
-
 def write_provider_cidr_csv(
     provider_key: str,
-    cidr_items: list[dict[str, Any]],
+    cidr_items: Iterable[dict[str, Any]],
     *,
     refreshed_at: datetime | None = None,
 ) -> tuple[Path, int]:
     """Write deduplicated CIDR rows to staging CSV atomically. Returns (path, row_count)."""
     when = refreshed_at or datetime.now(timezone.utc)
     refreshed_iso = when.isoformat()
-    seen = _dedupe_cidr_items(cidr_items)
     tmp_path = staging_csv_tmp_path(provider_key)
     final_path = staging_csv_path(provider_key)
     tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    count = 0
 
-    with tmp_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        for item in seen.values():
-            countries = item.get("countries")
-            country_codes = ",".join(countries) if countries else ""
-            region = item.get("region")
-            writer.writerow([
-                provider_key,
-                item["cidr"],
-                region if region else None,
-                country_codes or None,
-                refreshed_iso,
-            ])
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            for item in cidr_items:
+                cidr = str(item.get("cidr") or "").strip()
+                if not cidr or cidr in seen:
+                    continue
+                seen.add(cidr)
+                countries = item.get("countries")
+                country_codes = ",".join(countries) if countries else ""
+                region = item.get("region")
+                writer.writerow([
+                    provider_key,
+                    cidr,
+                    region if region else None,
+                    country_codes or None,
+                    refreshed_iso,
+                ])
+                count += 1
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     os.replace(tmp_path, final_path)
-    return final_path, len(seen)
+    return final_path, count
 
 
 def _sqlite_connect(db_path: Path) -> sqlite3.Connection:

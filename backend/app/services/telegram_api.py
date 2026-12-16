@@ -294,13 +294,41 @@ async def send_widget(
     return await call_bot_api(bot_token, "sendWidget", payload=payload)
 
 
+_PERMANENT_WIDGET_ERRORS = (
+    "message to edit not found",
+    "message not found",
+    "message_id_invalid",
+    "chat not found",
+    "bot was blocked by the user",
+    "bot was kicked",
+    "user is deactivated",
+)
+
+
+@dataclass(frozen=True)
+class WidgetEditResult:
+    """Итог правки chatData: ложь — ошибка, ``permanent`` — карточка мертва."""
+
+    ok: bool
+    permanent: bool = False
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def is_permanent_widget_error(error: str | None) -> bool:
+    """Сообщение/чат удалены или бот заблокирован — повторы бессмысленны."""
+    text = (error or "").lower()
+    return any(marker in text for marker in _PERMANENT_WIDGET_ERRORS)
+
+
 async def edit_widget_data(
     bot_token: str,
     chat_id: str | int,
     message_id: int,
     *,
     chat_data: str,
-) -> bool:
+) -> WidgetEditResult:
     """Обновить состояние виджета; ``message is not modified`` — не ошибка."""
     res = await call_bot_api_result(
         bot_token,
@@ -309,8 +337,11 @@ async def edit_widget_data(
         operation="обновить виджет",
     )
     if res.ok:
-        return True
-    return "not modified" in (res.error or "").lower()
+        return WidgetEditResult(ok=True)
+    error = res.error or ""
+    if "not modified" in error.lower():
+        return WidgetEditResult(ok=True)
+    return WidgetEditResult(ok=False, permanent=is_permanent_widget_error(error))
 
 
 async def edit_message_caption(

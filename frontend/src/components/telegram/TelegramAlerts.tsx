@@ -64,7 +64,26 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
         </SettingsAlert>
       )}
 
-      {tg.notifyEnabled && !tg.hasNotifyRecipients && !tg.linkedUsersError && (
+      {tg.notifyEnabled &&
+        !tg.hasNotifyRecipients &&
+        !tg.linkedUsersError &&
+        tg.notifyRecipientIds.length > 0 &&
+        tg.linkedAdmins.length > 0 && (
+          <SettingsAlert variant="warning" title="Выбранные получатели отвязаны от Telegram">
+            <div className="space-y-2">
+              <p>Ни у одного из выбранных администраторов нет привязанного Telegram — уведомлять некого. Сбросьте
+                выбор, чтобы слать всем привязанным администраторам.</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => tg.setNotifyRecipientIds([])}>
+                Сбросить выбор
+              </Button>
+            </div>
+          </SettingsAlert>
+        )}
+
+      {tg.notifyEnabled &&
+        !tg.hasNotifyRecipients &&
+        !tg.linkedUsersError &&
+        !(tg.notifyRecipientIds.length > 0 && tg.linkedAdmins.length > 0) && (
         <SettingsAlert variant="info" title="Уведомления включены, но получателей нет">
           Ни у одного администратора не указан Telegram ID — уведомлять некого. Привяжите Telegram в{' '}
           <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
