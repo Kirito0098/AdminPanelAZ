@@ -26,6 +26,7 @@ import type {
   SelfServiceLimits,
   SendMessageResult,
   TelegramSettings,
+  TgMePlanName,
   TgMiniAuthResponse,
   TgMiniConfig,
   TgMiniConfigFile,
@@ -159,11 +160,13 @@ export async function getTgMeConfigs(): Promise<{
   configs: TgMeConfig[]
   closed_access: ClosedAccessView | null
   status: TgMeStatus
+  plan_names?: TgMePlanName[]
 }> {
   return tgFetch<{
     configs: TgMeConfig[]
     closed_access: ClosedAccessView | null
     status: TgMeStatus
+    plan_names?: TgMePlanName[]
   }>('/me/configs')
 }
 
@@ -183,10 +186,21 @@ export async function redeemTgMeCode(code: string): Promise<{
   })
 }
 
-/** Самосервис плана конфигов: добавить следующее свободное имя. */
+/** Самосервис плана конфигов: добавить следующее свободное имя (панельный путь /api/me). */
 export async function createTgMePlanConfig(): Promise<{ index: number; task_id: string }> {
-  return tgFetch<{ index: number; task_id: string }>('/me/plan-configs', {
+  return apiFetch<{ index: number; task_id: string }>('/me/plan-configs', {
     method: 'POST',
+  })
+}
+
+/** Самосервис плана конфигов: убрать имя по индексу. */
+export async function deleteTgMePlanConfig(
+  index: number,
+  confirmDeletions = false,
+): Promise<{ task_id: string }> {
+  const qs = confirmDeletions ? '?confirm_deletions=true' : ''
+  return apiFetch<{ task_id: string }>(`/me/plan-configs/${index}${qs}`, {
+    method: 'DELETE',
   })
 }
 

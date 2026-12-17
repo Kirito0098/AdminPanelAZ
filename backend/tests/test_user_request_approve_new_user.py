@@ -215,12 +215,7 @@ def test_approve_new_user_with_config_ids_keeps_them(db, monkeypatch):
         return request_row
 
     monkeypatch.setattr(users_router, "_require_provisioning", lambda: None)
-    monkeypatch.setattr(users_router, "approve_request", _fake_approve)
-    monkeypatch.setattr(users_router, "_sync_request_messages_after_decide", lambda *a, **k: None)
-    monkeypatch.setattr(
-        "app.services.telegram_widgets.refresh_access_request_cards_sync", lambda *a, **k: None
-    )
-    monkeypatch.setattr(users_router.settings, "audit_log_enabled", False)
+    monkeypatch.setattr(users_router, "decide_access_request", _fake_approve)
 
     response = users_router.approve_access_request(
         request_id=request_row.id,
@@ -244,9 +239,9 @@ def test_approve_new_user_with_empty_config_ids_explains_what_to_do(db, monkeypa
     monkeypatch.setattr(users_router, "_require_provisioning", lambda: None)
 
     def _unexpected(*_a, **_k):
-        raise AssertionError("approve_request не должен вызываться")
+        raise AssertionError("decide_access_request не должен вызываться")
 
-    monkeypatch.setattr(users_router, "approve_request", _unexpected)
+    monkeypatch.setattr(users_router, "decide_access_request", _unexpected)
 
     with pytest.raises(HTTPException) as excinfo:
         users_router.approve_access_request(

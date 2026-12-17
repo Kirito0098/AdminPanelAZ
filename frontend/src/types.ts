@@ -270,6 +270,12 @@ export interface TgMeStatus {
   traffic_limit_exceeded: boolean
 }
 
+/** Имя плана самосервиса: имя и его индекс для удаления. */
+export interface TgMePlanName {
+  index: number
+  name: string
+}
+
 /** Удержание конфигов после истечения срока (grace). */
 interface GraceHold {
   elapsed_months: number
@@ -828,6 +834,7 @@ export interface TelegramSettings {
   webhook_registered: boolean
   webhook_secret_set: boolean
   webhook_set_at: string
+  webhook_error?: string
   oidc_enabled: boolean
   oidc_client_id: string
   oidc_client_secret_set: boolean
@@ -1776,6 +1783,7 @@ export interface FeatureTogglesResponse {
   total: number
   enabled_count: number
   disabled_count: number
+  telegram_webhook_deleted?: boolean
 }
 
 export interface FeatureModulesResponse {

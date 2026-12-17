@@ -128,6 +128,9 @@ def _profile_from_user(from_user: dict[str, Any]) -> tuple[str, str]:
 
 
 async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
+    from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+
+    reset_user_flows(ctx.telegram_user_id)
     if command in _PUBLIC_COMMANDS:
         # Публичные команды тоже лимитируем: каждый /start пересоздаёт hub-виджет
         # и пишет в БД, а /help — дешёвый спам-вектор. Перебор — молча, без ответа.
@@ -203,6 +206,10 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
 async def _dispatch_callback(
     ctx: BotContext, data: str, *, message_id: int | None, callback_id: str = ""
 ) -> None:
+    if not data.startswith(("st:", "uc:")):
+        from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+
+        reset_user_flows(ctx.telegram_user_id)
     if _is_admin_callback(data) and not is_admin(ctx.user):
         from app.services.telegram_api import send_message
 
@@ -219,34 +226,33 @@ async def _dispatch_callback(
         return
     if await handle_menu_callback(ctx, data, message_id=message_id):
         return
-    if data == "help":
-        await _dispatch_action(ctx, "help")
-        return
     if data.startswith("configs:"):
         from app.services.telegram_bot_handlers.configs import handle_configs, parse_configs_callback
 
         page, filter_key, node_id = parse_configs_callback(data)
         await handle_configs(ctx, page=page, filter_key=filter_key, node_id=node_id, message_id=message_id)
         return
-    if data.startswith("traffic:"):
-        page = int(data.split(":", 1)[1]) if data.split(":", 1)[1].isdigit() else 0
-        await handle_traffic(ctx, page=page, message_id=message_id)
-        return
     if data.startswith("cfgf:"):
         parts = data.split(":")
         config_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         file_index = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else -1
+        filter_key = parts[3] if len(parts) > 3 else "all"
         from app.services.telegram_bot_handlers.configs import handle_config_file_send
 
-        await handle_config_file_send(ctx, config_id, file_index, message_id=message_id)
+        await handle_config_file_send(
+            ctx, config_id, file_index, filter_key=filter_key, message_id=message_id
+        )
         return
     if data.startswith("cfgg:"):
         parts = data.split(":")
         config_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         group_key = parts[2] if len(parts) > 2 else ""
+        filter_key = parts[3] if len(parts) > 3 else "all"
         from app.services.telegram_bot_handlers.configs import handle_config_group_callback
 
-        await handle_config_group_callback(ctx, config_id, group_key, message_id=message_id)
+        await handle_config_group_callback(
+            ctx, config_id, group_key, filter_key=filter_key, message_id=message_id
+        )
         return
     if data.startswith("cfg:"):
         from app.services.telegram_bot_handlers.configs import handle_config_callback, parse_config_callback
@@ -364,7 +370,9 @@ class TelegramBotService:
                     return
             if text.strip() and await handle_menu_text(ctx, text):
                 return
-            if text.strip() and await handle_settings_text(ctx, text):
+            if text.strip() and await handle_settings_text(
+                ctx, text, message_id=message.get("message_id")
+            ):
                 return
             if text.strip() and await handle_unlock_codes_text(ctx, text):
                 return

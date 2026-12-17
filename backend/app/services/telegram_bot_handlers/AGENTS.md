@@ -29,7 +29,7 @@ Bot UX layer: 28 handler modules dispatched by `telegram_bot.py` (update parsing
 - Do not treat `-awg` as AmneziaWG2: `-awg2` is checked first (`traffic/collector.py`).
 
 ## HOTSPOTS
-`telegram_widgets/hub.py` 971 (HTML/CSS/JS template + `_view_allowed` matrix), `configs.py` 719 (callback parsing + pagination), `settings.py` 701 (branch tree + text FSM), `../traffic/maintenance.py` 706 (bulk rebuilds), `../traffic/collector.py` 625.
+`telegram_widgets/hub.py` 1042 (HTML/CSS/JS template + `_view_allowed` matrix), `configs.py` 798 (callback parsing + pagination), `settings.py` 870 (branch tree + text FSM), `../traffic/maintenance.py` 713 (bulk rebuilds), `../traffic/collector.py` 624.
 
 ## COMMANDS
 ```bash

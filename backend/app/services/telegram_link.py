@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import json
+import logging
+import os
 import secrets
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from html import escape
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -15,6 +22,8 @@ from app.config import get_settings
 from app.models import User
 
 _LINK_CODES_KEY = "telegram_link_codes"
+_LINK_CODES_LOCAL_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
 _CODE_TTL_SECONDS = 600
 # 12 hex-символов (48 бит) вместо прежних 8.
 _CODE_LENGTH = 12
@@ -51,6 +60,37 @@ def _save_codes(db: Session, codes: dict[str, dict[str, str | int]]) -> None:
     _set_setting(db, _LINK_CODES_KEY, json.dumps(codes))
 
 
+def _link_codes_lock_path(db: Session) -> Path | None:
+    try:
+        database = getattr(db.get_bind().url, "database", None)
+    except Exception:  # noqa: BLE001 — мок-сессия в тестах без URL делят локальный замок
+        return None
+    if not database or database == ":memory:" or str(database).startswith("file:"):
+        return None
+    return Path(f"{database}.telegram-link-codes.lock")
+
+
+@contextmanager
+def _link_codes_lock(db: Session) -> Iterator[None]:
+    """Сериализует read-modify-write JSON-настройки кодов между воркерами."""
+    path = _link_codes_lock_path(db)
+    if path is None:
+        with _LINK_CODES_LOCAL_LOCK:
+            yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def _purge_expired(codes: dict[str, dict[str, str | int]]) -> dict[str, dict[str, str | int]]:
     now = datetime.now(timezone.utc)
     kept: dict[str, dict[str, str | int]] = {}
@@ -68,22 +108,24 @@ def _purge_expired(codes: dict[str, dict[str, str | int]]) -> dict[str, dict[str
 
 
 def create_link_code(db: Session, user: User) -> tuple[str, int]:
-    codes = _purge_expired(_load_codes(db))
-    # One active code per user: drop older unexpired codes for this account.
-    codes = {
-        code: meta
-        for code, meta in codes.items()
-        if int(meta.get("user_id", -1)) != user.id
-    }
-    code = secrets.token_hex(_CODE_LENGTH // 2)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=_CODE_TTL_SECONDS)
-    codes[_code_hash(code)] = {
-        "user_id": user.id,
-        "expires_at": expires_at.isoformat(),
-    }
-    _save_codes(db, codes)
-    db.commit()
-    return code, _CODE_TTL_SECONDS
+    with _link_codes_lock(db):
+        db.commit()
+        codes = _purge_expired(_load_codes(db))
+        # One active code per user: drop older unexpired codes for this account.
+        codes = {
+            code: meta
+            for code, meta in codes.items()
+            if int(meta.get("user_id", -1)) != user.id
+        }
+        code = secrets.token_hex(_CODE_LENGTH // 2)
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=_CODE_TTL_SECONDS)
+        codes[_code_hash(code)] = {
+            "user_id": user.id,
+            "expires_at": expires_at.isoformat(),
+        }
+        _save_codes(db, codes)
+        db.commit()
+        return code, _CODE_TTL_SECONDS
 
 
 def release_telegram_of_pending_deletion(
@@ -108,29 +150,46 @@ def release_telegram_of_pending_deletion(
 
 
 def redeem_link_code(db: Session, code: str, telegram_id: str) -> tuple[bool, str, User | None]:
+    with _link_codes_lock(db):
+        db.commit()
+        return _redeem_link_code_locked(db, code, telegram_id)
+
+
+def _redeem_link_code_locked(
+    db: Session, code: str, telegram_id: str
+) -> tuple[bool, str, User | None]:
     normalized = (code or "").strip().lower()
     if not normalized:
         return False, LINK_CODE_HINT, None
 
     codes = _purge_expired(_load_codes(db))
-    meta = codes.pop(_code_hash(normalized), None)
-    if meta is None:
+    key = _code_hash(normalized)
+    if key not in codes:
         # Legacy: плейнтекст-код, выданный до перехода на хэши. Живёт 10 минут,
         # поэтому после деплоя такие записи истекают сами.
-        meta = codes.pop(normalized, None)
-    _save_codes(db, codes)
-
-    if not meta:
+        key = normalized if normalized in codes else ""
+    if not key or key not in codes:
+        _save_codes(db, codes)
         db.commit()
         return False, (
             "Код не найден или истёк. Получите новый: панель → «Мой профиль» → Telegram."
         ), None
 
-    user_id = int(meta["user_id"])
+    user_id = int(codes[key]["user_id"])
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
+        codes.pop(key, None)
+        _save_codes(db, codes)
         db.commit()
         return False, "Код верный, но аккаунт панели не найден. Напишите администратору.", None
+    if not user.is_active:
+        # Не расходуем код: после включения аккаунта его можно будет использовать.
+        _save_codes(db, codes)
+        db.commit()
+        return False, "Аккаунт отключён. Обратитесь к администратору.", None
+
+    codes.pop(key, None)
+    _save_codes(db, codes)
 
     existing = db.query(User).filter(User.telegram_id == telegram_id, User.id != user.id).first()
     if existing and existing.provision_state != "pending_deletion":
@@ -181,3 +240,9 @@ def notify_telegram_unlinked(
         f"Telegram отвязан от аккаунта панели <code>{escape(username)}</code>. "
         "Если это сделали не вы — сообщите администратору.",
     )
+    from app.services.telegram_bot_commands import clear_chat_commands_sync
+
+    try:
+        clear_chat_commands_sync(bot_token, old)
+    except Exception:  # noqa: BLE001 — очистка личного меню команд не должна ломать отвязку
+        logger.warning("telegram unlink: chat commands clear failed for %s", old, exc_info=True)

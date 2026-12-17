@@ -13,12 +13,15 @@ export interface NotifyRecipientSummary {
 export function notifyRecipientsSummary(
   recipientIds: readonly number[],
   linkedAdminIds: readonly number[] | null,
+  allAdmins = false,
 ): NotifyRecipientSummary {
-  if (recipientIds.length === 0) {
+  if (allAdmins) {
     const hasRecipients = linkedAdminIds === null || linkedAdminIds.length > 0
     return { hasRecipients, usesAllAdmins: hasRecipients }
   }
-  if (linkedAdminIds === null) return { hasRecipients: true, usesAllAdmins: false }
+  if (linkedAdminIds === null) {
+    return { hasRecipients: recipientIds.length > 0, usesAllAdmins: false }
+  }
   const linked = new Set(linkedAdminIds)
   return {
     hasRecipients: recipientIds.some((id) => linked.has(id)),

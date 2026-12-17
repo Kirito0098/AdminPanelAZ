@@ -368,3 +368,14 @@ def test_plan_configs_delete_requires_can_manage(me_client, db):
     response = me_client.delete("/api/me/plan-configs/1", headers=_headers(db, ivan))
     assert response.status_code == status.HTTP_409_CONFLICT, response.text
     assert response.json()["detail"]["code"] == "last_config_name", response.text
+
+
+def test_me_configs_exposes_plan_names_for_self_service_removal(tg_client, db):
+    ivan = _me_user(db, telegram_id="111", indexes=[1, 2])
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    response = tg_client.get("/api/tg-mini/me/configs")
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json()["plan_names"] == [
+        {"index": 1, "name": "ivan"},
+        {"index": 2, "name": "ivan-2"},
+    ]

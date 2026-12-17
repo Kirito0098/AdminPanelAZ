@@ -281,11 +281,13 @@ def test_user_reply_layout_without_unlock_codes(monkeypatch):
     ]
 
 
-def test_panel_status_is_admin_only(db, sent):
+def test_panel_status_shows_user_summary(db, sent):
     from app.services.telegram_bot_handlers.status import handle_status
 
     asyncio.run(handle_status(_context(db, UserRole.user)))
-    assert sent == [i18n.ADMIN_ONLY]
+    assert len(sent) == 1
+    assert i18n.STATUS_USER_TITLE in sent[0]
+    assert i18n.STATUS_USER_UNTIL_FOREVER in sent[0]
 
 
 def test_user_more_menu_holds_rare_actions(db, monkeypatch):

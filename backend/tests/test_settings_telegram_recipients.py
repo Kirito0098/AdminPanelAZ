@@ -78,10 +78,17 @@ def test_explicit_recipients_are_not_reported_as_all(db, client):
     assert body["recipient_user_ids_all"] is False
 
 
-def test_saving_empty_list_keeps_all_admins_semantics(db, client):
+def test_saving_empty_list_means_nobody_and_explicit_all_sets_all_flag(db, client):
     _set_setting(db, "telegram_notify_recipient_user_ids", "[2]")
 
     response = client.patch("/api/settings/admin-notify", json={"recipient_user_ids": []})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["recipient_user_ids"] == []
+    assert body["recipient_user_ids_all"] is False
+
+    response = client.patch("/api/settings/admin-notify", json={"recipient_user_ids_all": True})
 
     assert response.status_code == 200, response.text
     body = response.json()

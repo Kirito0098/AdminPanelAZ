@@ -1645,6 +1645,21 @@ class RemoteNodeAdapter(NodeAdapter):
     def telegram_oidc_jwks(self) -> dict:
         return self._request("GET", "/telegram/oidc/jwks", timeout=_TELEGRAM_OIDC_RELAY_TIMEOUT)
 
+    def telegram_bot_api_file(self, token: str, file_path: str) -> bytes:
+        from app.services.node_http_gate import node_http_gate_bypass
+        from app.services.telegram_api import MAX_FILE_BYTES
+
+        with node_http_gate_bypass():
+            return self._request(
+                "GET",
+                "/telegram/file",
+                params={"file_path": file_path},
+                headers={"X-Telegram-Bot-Token": token},
+                timeout=_TELEGRAM_OIDC_RELAY_TIMEOUT,
+                raw=True,
+                max_response_bytes=MAX_FILE_BYTES + 1024,
+            )
+
     def _request_bytes(self, method: str, path: str, **kwargs) -> bytes:
         return self._request(method, path, raw=True, **kwargs)
 

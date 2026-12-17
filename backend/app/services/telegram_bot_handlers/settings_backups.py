@@ -7,15 +7,16 @@ from html import escape
 
 from fastapi import HTTPException
 
-from app.schemas import BackupCreateRequest, BackupRestoreRequest, BackupSettingsUpdate
+from app.schemas import BackupCreateRequest, BackupRestoreRequest, BackupSettingsUpdate, BackupTestTelegramRequest
+from app.services import backup_operations
+from app.services.admin_action_context import actor_from_telegram_bot
 from app.services.feature_guards import get_feature_service
+from app.services.long_task_executor import run_long_task
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_bot_handlers.settings import (
-    _log_bot_action,
-    _make_bot_request,
     _on_off,
     _parse_int,
     _require_admin_ctx,
@@ -26,8 +27,8 @@ _LIST_PAGE_SIZE = 5
 _BACKUP_TOKEN_LEN = 16
 
 _FIELD_LABELS = {
-    "bk_days": ("интервал авто-бэкапа, дней", 1, 90),
-    "bk_ret": ("число хранимых копий", 1, 30),
+    "bk_days": (i18n.BK_FIELD_DAYS, 1, 90),
+    "bk_ret": (i18n.BK_FIELD_RETENTION, 1, 30),
 }
 
 _DAY_PRESETS = (1, 3, 7, 14)
@@ -48,24 +49,20 @@ def _format_size(size_bytes: int) -> str:
 
 
 def _get_backup_settings(ctx: BotContext):
-    from app.routers.backups import get_backup_settings
-
-    return get_backup_settings(ctx.db)
+    return backup_operations.get_backup_settings(ctx.db)
 
 
 def _list_backups():
-    from app.routers.backups import list_backups
+    return backup_operations.list_backups()
 
-    return list_backups()
+
+def _actor(ctx: BotContext):
+    return actor_from_telegram_bot(ctx.user, ctx.telegram_user_id)
 
 
 def _apply_backup_settings_patch(ctx: BotContext, payload: BackupSettingsUpdate, *, log_details: str):
-    from app.routers.backups import update_backup_settings
-
     try:
-        result = update_backup_settings(payload, ctx.db)
-        _log_bot_action(ctx, "settings_backup_update", log_details)
-        return result
+        return backup_operations.update_backup_settings(ctx.db, payload, _actor(ctx))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         raise ValueError(detail) from exc
@@ -361,8 +358,8 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Создать", callback_data="st:bk:do:create"),
-                        inline_button("❌ Отмена", callback_data="st:bk"),
+                        inline_button(i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:bk"),
                     ]
                 ]
             )
@@ -375,33 +372,32 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             return
 
         if rest == "do:create":
-            from app.routers.backups import create_backup
-
-            entry = create_backup(
-                BackupCreateRequest(include_configs=False, include_antizapret_backup=False),
-                _make_bot_request(ctx),
+            backup_settings = _get_backup_settings(ctx)
+            entry = await run_long_task(
+                backup_operations.create_backup,
                 ctx.db,
-                ctx.user,
+                BackupCreateRequest(
+                    include_configs=True,
+                    include_antizapret_backup=backup_settings.backup_az_enabled,
+                    include_awg2_backup=backup_settings.backup_awg2_enabled,
+                ),
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_create", f"file={entry.file_name}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ Бэкап создан: {entry.file_name}")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_CREATED.format(file_name=entry.file_name))
             await handle_settings_backups(ctx)
             return
 
         if rest == "test":
-            from app.routers.backups import test_backup_telegram
-            from app.schemas import BackupTestTelegramRequest
-
             backup_settings = _get_backup_settings(ctx)
-            result = test_backup_telegram(
+            result = await run_long_task(
+                backup_operations.test_backup_telegram,
+                ctx.db,
                 BackupTestTelegramRequest(
                     include_antizapret_backup=backup_settings.backup_az_enabled,
                     include_awg2_backup=backup_settings.backup_awg2_enabled,
                 ),
-                db=ctx.db,
-                admin=ctx.user,
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_test_telegram", "action=test")
             message = result.get("message") if isinstance(result, dict) else i18n.BK_TEST_QUEUED
             await send_message(ctx.bot_token, ctx.chat_id, f"✅ {message}")
             return
@@ -415,8 +411,8 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Удалить", callback_data=f"st:bk:do:del:{token}"),
-                        inline_button("❌ Отмена", callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
+                        inline_button(i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
+                        inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
             )
@@ -433,11 +429,13 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             if entry is None:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
-            from app.routers.backups import delete_backup
-
-            delete_backup(entry.file_name)
-            _log_bot_action(ctx, "settings_backup_delete", f"file={entry.file_name}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ Удалён: {entry.file_name}")
+            await run_long_task(
+                backup_operations.delete_backup,
+                entry.file_name,
+                _actor(ctx),
+                db=ctx.db,
+            )
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_DELETED.format(file_name=entry.file_name))
             await _show_backup_list(ctx, page=idx // _LIST_PAGE_SIZE, message_id=message_id)
             return
 
@@ -450,8 +448,8 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Восстановить", callback_data=f"st:bk:do:rst:{token}"),
-                        inline_button("❌ Отмена", callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
+                        inline_button(i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}"),
+                        inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
             )
@@ -468,19 +466,19 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             if entry is None:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
-            from app.routers.backups import RESTORE_RESTART_MESSAGE, restore_backup
-
-            restore_backup(
-                BackupRestoreRequest(file_name=entry.file_name),
-                _make_bot_request(ctx),
+            await run_long_task(
+                backup_operations.restore_backup,
                 ctx.db,
-                ctx.user,
+                BackupRestoreRequest(file_name=entry.file_name),
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_restore", f"file={entry.file_name}")
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                f"✅ Восстановлено: {entry.file_name}\n{RESTORE_RESTART_MESSAGE}",
+                i18n.BK_RESTORED.format(
+                    file_name=entry.file_name,
+                    restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
+                ),
             )
             return
 
@@ -503,7 +501,7 @@ async def handle_backups_text(ctx: BotContext, text: str) -> bool:
         return True
 
     field = pending.field
-    label, lo, hi = _FIELD_LABELS.get(field, ("значение", 1, 30))
+    label, lo, hi = _FIELD_LABELS.get(field, (i18n.BK_DEFAULT_FIELD, 1, 30))
     raw = (text or "").strip()
     value = _parse_int(raw, lo=lo, hi=hi)
     if value is None:

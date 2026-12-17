@@ -33,7 +33,9 @@ def _mini_app_article(ctx: BotContext) -> dict[str, Any] | None:
         "title": i18n.INLINE_MINI_APP_TITLE,
         "description": i18n.INLINE_MINI_APP_DESC,
         "input_message_content": {
-            "message_text": i18n.INLINE_MINI_APP_MESSAGE.format(mini_app_url=ctx.mini_app_url),
+            "message_text": i18n.INLINE_MINI_APP_MESSAGE.format(
+                mini_app_url=escape(ctx.mini_app_url)
+            ),
             "parse_mode": "HTML",
         },
         "reply_markup": {
@@ -70,9 +72,9 @@ def _private_only_article() -> dict[str, Any]:
 
 def _config_article(ctx: BotContext, config: VpnConfig) -> dict[str, Any]:
     message = i18n.INLINE_CONFIG_MESSAGE.format(
-        name=config.client_name,
+        name=escape(config.client_name),
         vpn_type=i18n.vpn_type_label(config.vpn_type.value),
-        mini_app_url=ctx.mini_app_url or "—",
+        mini_app_url=escape(ctx.mini_app_url or "—"),
     )
     return {
         "type": "article",

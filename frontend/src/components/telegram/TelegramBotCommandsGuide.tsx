@@ -23,9 +23,8 @@ const PUBLIC_COMMANDS: CommandRow[] = [
 ]
 
 const USER_COMMANDS: CommandRow[] = [
-  { command: '/status', description: 'Сводка панели: конфиги, online-клиенты, IP сервера', access: 'linked' },
-  { command: '/myconfigs', description: 'Ваши VPN-конфиги с пагинацией и кнопками', access: 'linked' },
-  { command: '/configs', description: 'Список конфигов (для admin — все, для user — свои)', access: 'linked' },
+  { command: '/status', description: 'Мой доступ (абонент) или статус панели и узла (admin)', access: 'linked' },
+  { command: '/myconfigs', description: 'Ваши VPN-конфиги с пагинацией и кнопками (/configs — алиас)', access: 'linked' },
   {
     command: '/config <имя>',
     description: 'Карточка конфига: выбор протокола и отправка файлов в чат',
@@ -33,6 +32,8 @@ const USER_COMMANDS: CommandRow[] = [
     example: '/config client1',
   },
   { command: '/traffic', description: 'Трафик ваших VPN-клиентов', access: 'linked' },
+  { command: '/portal', description: 'Ссылка на клиентский портал', access: 'linked' },
+  { command: '/admin', description: 'Написать администратору (модуль сообщений)', access: 'linked' },
 ]
 
 const ADMIN_COMMANDS: CommandRow[] = [
@@ -44,6 +45,8 @@ const ADMIN_COMMANDS: CommandRow[] = [
   { command: '/nodes', description: 'VPN-узлы: статус, health, переключение активного', access: 'admin' },
   { command: '/cidr', description: 'Статус CIDR pipeline (если модуль маршрутизации включён)', access: 'admin' },
   { command: '/warper', description: 'Статус AZ-WARP (если модуль включён)', access: 'admin' },
+  { command: '/awg2', description: 'Статус AWG 2.0 (если модуль включён)', access: 'admin' },
+  { command: '/unlock', description: 'Генерация unlock-кода доступа', access: 'admin' },
 ]
 
 const ACCESS_LABELS = {
@@ -206,7 +209,8 @@ export default function TelegramBotCommandsGuide() {
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              При частых запросах срабатывает rate limit — подождите минуту и повторите.
+              При частых запросах срабатывает rate limit — подождите минуту и повторите. Счётчики хранятся в памяти
+              процесса панели: при нескольких `UVICORN_WORKERS` предел умножается на число воркеров.
             </span>
           </li>
         </ul>

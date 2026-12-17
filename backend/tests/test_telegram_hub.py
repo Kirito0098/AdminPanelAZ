@@ -128,7 +128,6 @@ def _plain_user():
 
 def test_admin_menu_lists_queue_and_modules(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
-    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 3)
 
     state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
@@ -181,17 +180,14 @@ def test_guest_cannot_decide_requests(monkeypatch):
     assert answered.await_args.kwargs["data"] == '{"e":"forbidden"}'
 
 
-def test_admin_approves_from_queue_and_refreshes_applicant_card(monkeypatch):
+def test_admin_approves_from_queue_and_refreshes_view(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
     monkeypatch.setattr(hub, "_decide", lambda *args, **kwargs: "ok")
-    refreshed = AsyncMock()
-    monkeypatch.setattr(hub, "refresh_access_request_cards", refreshed)
     answered, edited = _wire(monkeypatch)
 
     asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("q:a:5"), bot_token="t"))
 
     assert answered.await_args.kwargs["data"] == '{"ok":1}'
-    refreshed.assert_awaited_once_with(5)
     edited.assert_awaited_once()
 
 
@@ -299,7 +295,6 @@ def test_nodes_view_marks_active_node(monkeypatch):
     from app.models import NodeStatus
 
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
-    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
     nodes = [
         SimpleNamespace(id=1, name="nl-1", status=NodeStatus.online),
@@ -375,7 +370,6 @@ def test_status_snapshot_runs_off_the_bot_session(monkeypatch):
     monkeypatch.setattr("app.services.telegram_bot_data.build_dashboard_summary", fake_summary)
     monkeypatch.setattr(hub, "_new_session", _new_session_for(db))
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: user)
-    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
 
     state = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
@@ -398,7 +392,6 @@ def test_status_snapshot_timeout_renders_no_data(monkeypatch):
     monkeypatch.setattr(hub, "_new_session", _new_session_for(db))
     monkeypatch.setattr(hub, "_SNAPSHOT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: user)
-    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
 
     state = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
@@ -406,18 +399,17 @@ def test_status_snapshot_timeout_renders_no_data(monkeypatch):
     assert "st" not in state
 
 
-# --- telegram-03-F4: один пурж заявок на рендер ---
+# --- HW-02: чтение вида хаба не пишет и не коммитит заявки ---
 
-def test_pending_requests_are_purged_once_per_render(monkeypatch):
+def test_hub_build_state_does_not_purge_or_commit_on_read(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
-    calls: list[int] = []
-    monkeypatch.setattr(hub, "expire_stale_pending_requests", lambda db: calls.append(1) or 0)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 0)
+    db = _FakeDb()
 
-    asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
-    asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="requests"))
+    asyncio.run(hub.build_state(db, telegram_id="42", view="menu"))
+    asyncio.run(hub.build_state(db, telegram_id="42", view="requests"))
 
-    assert len(calls) == 2, calls
+    assert db.commits == 0
 
 
 # --- telegram-03-F2: старую карточку убираем только после успешной отправки ---

@@ -116,6 +116,10 @@ def collect_awg2_backup_archive(db) -> bytes | None:
         return None
     try:
         adapter = get_active_adapter(db)
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001 - closing read transaction before the node call is best-effort
+            db.rollback()
         health = adapter.get_awg2_health()
         if not isinstance(health, dict) or not health.get("installed"):
             return None

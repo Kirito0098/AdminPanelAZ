@@ -56,10 +56,8 @@ def _run(data: str, *, temp_list: list[dict], bans: list[dict]):
         stack.enter_context(patch(f"{sec.__name__}._get_scanner_bans", return_value=list(bans)))
         stack.enter_context(patch(f"{sec.__name__}.send_message", new=send))
         stack.enter_context(patch(f"{sec.__name__}._send_or_edit", new=AsyncMock()))
-        stack.enter_context(patch(f"{sec.__name__}._log_bot_action"))
-        stack.enter_context(patch(f"{sec.__name__}._make_bot_request"))
-        stack.enter_context(patch("app.routers.security.remove_temp_whitelist", remove))
-        stack.enter_context(patch("app.routers.security.unban_scanner_ip", unban))
+        stack.enter_context(patch("app.services.security_operations.remove_temp_whitelist_entry", remove))
+        stack.enter_context(patch("app.services.security_operations.unban_scanner_ip_action", unban))
         asyncio.run(sec.handle_security_callback(_ctx(), data, message_id=5))
     return SimpleNamespace(remove=remove, unban=unban, send=send)
 
@@ -78,7 +76,7 @@ def test_removal_targets_the_clicked_ip_after_the_list_shifts():
     result = _run(clicked, temp_list=[TEMP_B], bans=[])
 
     assert result.remove.call_count == 1
-    assert result.remove.call_args.args[0] == "10.0.0.2"
+    assert result.remove.call_args.args[1] == "10.0.0.2"
 
 
 def test_removal_of_a_vanished_entry_is_refused():
@@ -92,7 +90,7 @@ def test_unban_targets_the_clicked_ip_after_the_list_shifts():
     result = _run("st:sec:unban:10.0.0.2", temp_list=[], bans=[BAN_B])
 
     result.unban.assert_called_once()
-    assert result.unban.call_args.args[0].ip == "10.0.0.2"
+    assert result.unban.call_args.args[1] == "10.0.0.2"
 
 
 def test_unban_of_a_vanished_ban_is_refused():

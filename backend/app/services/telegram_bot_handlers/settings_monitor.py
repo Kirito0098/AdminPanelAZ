@@ -7,24 +7,25 @@ from html import escape
 from fastapi import HTTPException
 
 from app.schemas import MonitorSettingsUpdate
+from app.services import admin_maintenance_operations
 from app.services import telegram_bot_i18n as i18n
+from app.services.admin_action_context import actor_from_telegram_bot
+from app.services.long_task_executor import run_long_task
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers.settings import (
-    _log_bot_action,
-    _make_bot_request,
     _parse_int,
     _require_admin_ctx,
     _send_or_edit,
 )
 
 _FIELD_LABELS = {
-    "mon_cpu": ("CPU порог, %", 1, 100),
-    "mon_ram": ("RAM порог, %", 1, 100),
-    "mon_int": ("Интервал проверки, сек", 10, 3600),
-    "mon_cd": ("Cooldown, мин", 1, 1440),
-    "mon_sust": ("Мин. длительность нагрузки, сек", 0, 3600),
+    "mon_cpu": (i18n.MON_FIELD_CPU, 1, 100),
+    "mon_ram": (i18n.MON_FIELD_RAM, 1, 100),
+    "mon_int": (i18n.MON_FIELD_INTERVAL, 10, 3600),
+    "mon_cd": (i18n.MON_FIELD_COOLDOWN, 1, 1440),
+    "mon_sust": (i18n.MON_FIELD_SUSTAINED, 0, 3600),
 }
 
 _ASK_CALLBACKS = {
@@ -37,18 +38,16 @@ _ASK_CALLBACKS = {
 
 
 def _get_monitor_settings():
-    from app.routers.settings import get_monitor_settings
+    return admin_maintenance_operations.get_monitor_settings()
 
-    return get_monitor_settings()
+
+def _actor(ctx: BotContext):
+    return actor_from_telegram_bot(ctx.user, ctx.telegram_user_id)
 
 
 def _apply_monitor_patch(ctx: BotContext, payload: MonitorSettingsUpdate, *, log_details: str):
-    from app.routers.settings import update_monitor_settings
-
     try:
-        result = update_monitor_settings(payload, _make_bot_request(ctx), ctx.db, ctx.user)
-        _log_bot_action(ctx, "settings_monitor_update", log_details)
-        return result
+        return admin_maintenance_operations.update_monitor_settings(ctx.db, payload, _actor(ctx))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         raise ValueError(detail) from exc
@@ -138,7 +137,7 @@ async def handle_monitor_text(ctx: BotContext, text: str) -> bool:
         return True
 
     field = pending.field
-    label, lo, hi = _FIELD_LABELS.get(field, ("значение", 1, 100))
+    label, lo, hi = _FIELD_LABELS.get(field, (i18n.MON_DEFAULT_FIELD, 1, 100))
     raw = (text or "").strip()
     value = _parse_int(raw, lo=lo, hi=hi)
     if value is None:
@@ -164,7 +163,8 @@ async def handle_monitor_text(ctx: BotContext, text: str) -> bool:
         payload_kwargs["sustained_seconds"] = value
 
     try:
-        _apply_monitor_patch(
+        await run_long_task(
+            _apply_monitor_patch,
             ctx,
             MonitorSettingsUpdate(**payload_kwargs),
             log_details=f"field={log_field}; value={value}",

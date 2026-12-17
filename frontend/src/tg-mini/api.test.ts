@@ -27,6 +27,38 @@ async function signIn(api: Awaited<ReturnType<typeof loadApi>>, token = 'old') {
   await api.refreshTgSessionFromInitData('init-data')
 }
 
+describe('Mini App plan configs', () => {
+  let api: Awaited<ReturnType<typeof loadApi>>
+
+  beforeEach(async () => {
+    initData.value = 'init-data'
+    api = await loadApi()
+    await signIn(api)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('adds and deletes plan names via the panel /api/me/plan-configs route', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { index: 2, task_id: 'task-1' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.createTgMePlanConfig()
+    await api.deleteTgMePlanConfig(2, true)
+
+    const [addUrl, addInit] = fetchMock.mock.calls[0]
+    expect(String(addUrl)).toContain('/api/me/plan-configs')
+    expect(addInit?.method).toBe('POST')
+    expect(String(addUrl)).not.toContain('/tg-mini/')
+
+    const [delUrl, delInit] = fetchMock.mock.calls[1]
+    expect(String(delUrl)).toBe('/api/me/plan-configs/2?confirm_deletions=true')
+    expect(delInit?.method).toBe('DELETE')
+  })
+})
+
 describe('Mini App token storage', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

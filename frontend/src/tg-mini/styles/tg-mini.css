@@ -205,8 +205,6 @@ body.tg-mini-app {
   gap: 0.75rem;
 }
 
-
-
 .tg-mini-center {
   display: flex;
   flex-direction: column;
@@ -232,7 +230,6 @@ body.tg-mini-app {
   color: hsl(var(--foreground));
   font-family: system-ui, sans-serif;
 }
-
 
 /* Dashboard */
 .tg-mini-dashboard {
@@ -263,17 +260,6 @@ body.tg-mini-app {
   justify-content: space-between;
   gap: 0.75rem;
 }
-
-
-
-
-
-
-.dark .tg-mini-summary-card.is-active .tg-mini-summary-icon {
-  color: hsl(142 70% 55%);
-}
-
-
 
 .tg-mini-copy-ip {
   position: relative;
@@ -308,18 +294,6 @@ body.tg-mini-app {
   white-space: nowrap;
   z-index: 1;
 }
-
-
-
-.tg-mini-empty-inline {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem;
-  border-radius: 0.625rem;
-  background: hsl(var(--muted) / 0.35);
-}
-
 
 .tg-mini-inline-alert {
   padding: 0.625rem 0.75rem;
@@ -1045,10 +1019,6 @@ body.tg-mini-app {
   padding: 0 0.875rem 0.875rem;
 }
 
-
-
-
-
 .tg-mini-feedback {
   display: flex;
   align-items: flex-start;
@@ -1077,21 +1047,12 @@ body.tg-mini-app {
   color: hsl(var(--foreground));
 }
 
-/* Nodes page */
-
-
-
-
-
-
-
 .tg-mini-copy-ip--inline {
   max-width: 100%;
   padding: 0;
   font-size: 0.75rem;
 }
 
-/* WARP page */
 .tg-mini-warper-hero {
   overflow: hidden;
   background: linear-gradient(135deg, hsl(var(--primary) / 0.06), transparent 55%);
@@ -1108,24 +1069,6 @@ body.tg-mini-app {
   color: hsl(var(--primary));
   flex-shrink: 0;
 }
-
-
-
-
-
-
-/* CIDR page */
-
-
-
-
-
-
-
-
-
-
-
 
 /* Settings page */
 .tg-mini-setting-row {

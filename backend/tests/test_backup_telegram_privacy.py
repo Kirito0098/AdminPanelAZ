@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base
 from app.models import AppSetting
 from app.routers import backups as backups_router
+from app.services import backup_operations
 from app.services import backup_scheduler, backup_telegram_privacy as privacy
 from app.services.admin_notify import admin_notify_service
 
@@ -86,14 +87,14 @@ def test_manual_send_skips_group_without_password(monkeypatch, tmp_path, session
     sent: list[dict] = []
     notices: list[dict] = []
 
-    monkeypatch.setattr(backups_router, "_get_backup_manager", lambda: FakeManager(panel_archive))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager(panel_archive))
     monkeypatch.setattr(
-        backups_router,
+        backup_operations,
         "_telegram_credentials",
         lambda _db: ("tok", ["101", "-100999"]),
     )
     monkeypatch.setattr(
-        backups_router,
+        backup_operations,
         "send_tg_document",
         lambda token, chat_id, file_path, **kwargs: sent.append(
             {"chat_id": chat_id, "path": file_path, "kwargs": kwargs}
@@ -130,14 +131,14 @@ def test_manual_send_encrypts_when_password_set(monkeypatch, tmp_path, session_f
     panel_archive.write_bytes(b"panel-plain")
     sent: list[dict] = []
 
-    monkeypatch.setattr(backups_router, "_get_backup_manager", lambda: FakeManager(panel_archive))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager(panel_archive))
     monkeypatch.setattr(
-        backups_router,
+        backup_operations,
         "_telegram_credentials",
         lambda _db: ("tok", ["-100999"]),
     )
     monkeypatch.setattr(
-        backups_router,
+        backup_operations,
         "send_tg_document",
         lambda token, chat_id, file_path, **kwargs: sent.append(
             {

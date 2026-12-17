@@ -61,7 +61,8 @@ export default function TelegramBotRateLimitFields({ settings, onSaved }: Telegr
         <Label>Лимит команд</Label>
         <p className="mt-1 text-xs text-muted-foreground">
           Сколько команд один привязанный пользователь может отправить боту за окно. 0 — без ограничения. Счётчик
-          хранится в памяти панели и обнуляется при её перезапуске.
+          хранится в памяти процесса панели и обнуляется при её перезапуске; при нескольких `UVICORN_WORKERS`
+          предел умножается на число воркеров.
         </p>
       </div>
       {!settings.bot_command_rate_limit_enabled && (

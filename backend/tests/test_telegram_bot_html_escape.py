@@ -20,6 +20,7 @@ from app.database import Base
 from app.models import User, UserAccessRequest, UserMessage, UserRole
 from app.services import user_message_notify as notify_module
 from app.services import user_messages
+from app.services import user_access_requests as uar
 from app.services.app_setting_store import _set_setting
 from app.services.telegram_bot_handlers import access_requests, chat
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
@@ -103,8 +104,8 @@ def test_approval_card_escapes_the_admin_username(db, monkeypatch):
     async def fake_cards(_request_id):
         return None
 
-    monkeypatch.setattr(access_requests, "approve_request", lambda *_a, **_k: None)
-    monkeypatch.setattr(access_requests, "sync_admin_request_messages", fake_sync)
+    monkeypatch.setattr(uar, "approve_request", lambda *_a, **_k: request)
+    monkeypatch.setattr(uar, "sync_admin_request_messages", fake_sync)
     monkeypatch.setattr(access_requests, "answer_callback_query", AsyncMock())
     monkeypatch.setattr(access_requests, "_tg_answer", AsyncMock())
     monkeypatch.setattr("app.services.telegram_widgets.refresh_access_request_cards", fake_cards)

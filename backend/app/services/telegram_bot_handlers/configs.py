@@ -6,7 +6,8 @@ from html import escape
 
 from fastapi import HTTPException, status
 
-from app.models import Node, VpnConfig, VpnType
+from app.models import Node, User, VpnConfig, VpnType
+from app.services.long_task_executor import run_long_task
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.telegram_api import send_message
@@ -105,6 +106,10 @@ def _node_adapter(db, node_id: int):
 
 def _node_label(db, config: VpnConfig) -> str:
     return config_node_label(db, config)
+
+
+class _ConfigNodeError(Exception):
+    pass
 
 
 def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict[int, frozenset[str]]:
@@ -377,7 +382,7 @@ def _config_root_keyboard(
     for group in groups:
         count = len(group.files)
         label = f"{group.emoji} {group.title} ({count})"
-        rows.append([inline_button(label, callback_data=f"cfgg:{config_id}:{group.key}")])
+        rows.append([inline_button(label, callback_data=f"cfgg:{config_id}:{group.key}:{_normalize_filter_key(filter_key)}")])
     rows.append(_back_to_configs_row(filter_key))
     rows.append([inline_button(i18n.BTN_MENU_HOME, callback_data="nav:home")])
     return inline_keyboard(rows)
@@ -391,7 +396,7 @@ def _config_group_keyboard(
     show_protocols: bool = True,
 ) -> dict:
     rows: list[list] = [
-        [inline_button(file_button_label(entry.file, index=offset), callback_data=f"cfgf:{config_id}:{entry.index}")]
+        [inline_button(file_button_label(entry.file, index=offset), callback_data=f"cfgf:{config_id}:{entry.index}:{_normalize_filter_key(filter_key)}")]
         for offset, entry in enumerate(group.files, start=1)
     ]
     back_row: list[dict] = []
@@ -427,17 +432,33 @@ async def _get_accessible_config(ctx: BotContext, config_id: int) -> VpnConfig |
     return config
 
 
-def _load_profile_groups(ctx: BotContext, config: VpnConfig) -> list[ProfileFileGroup]:
+def _fetch_profile_files(ctx: BotContext, config: VpnConfig) -> list[dict]:
     adapter = _node_adapter(ctx.db, config.node_id)
     if adapter is None:
-        return []
+        raise _ConfigNodeError
     client_name = config.client_name
     vpn_type = config.vpn_type
     ctx.db.commit()  # не держим read-транзакцию через HTTP к узлу
-    raw_files = adapter.get_profile_files(client_name, vpn_type)
+    try:
+        return adapter.get_profile_files(client_name, vpn_type)
+    except Exception as exc:  # noqa: BLE001 — недоступный узел превращается в понятный ответ
+        logger.warning(
+            "telegram configs: node profile files failed node=%s config=%s",
+            config.node_id,
+            config.id,
+            exc_info=True,
+        )
+        raise _ConfigNodeError from exc
+
+
+def _load_profile_groups(ctx: BotContext, config: VpnConfig) -> list[ProfileFileGroup]:
+    try:
+        raw_files = _fetch_profile_files(ctx, config)
+    except _ConfigNodeError:
+        return []
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
-    return build_profile_file_groups(client_name, raw_files)
+    return build_profile_file_groups(config.client_name, raw_files)
 
 
 async def _show_config_group_picker(
@@ -535,6 +556,7 @@ async def handle_configs(
             ctx.bot_token,
             ctx.chat_id,
             i18n.CONFIGS_NONE if is_admin(ctx.user) else i18n.CONFIGS_NONE_USER,
+            reply_markup=nav_footer_keyboard(refresh=_configs_list_callback(0, filter_key, node_id)),
         )
         return
 
@@ -670,7 +692,14 @@ async def handle_config_group_callback(
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NOT_FOUND_ID)
         return
 
-    groups = _load_profile_groups(ctx, config)
+    try:
+        raw_files = _fetch_profile_files(ctx, config)
+    except _ConfigNodeError:
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NODE_UNAVAILABLE)
+        return
+    policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
+    raw_files = filter_profile_files(raw_files, policy)
+    groups = build_profile_file_groups(config.client_name, raw_files)
     group = find_group(groups, group_key)
     if group is None:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_GROUP_NOT_FOUND)
@@ -703,14 +732,12 @@ async def handle_config_file_send(
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NOT_FOUND_ID)
         return
 
-    adapter = _node_adapter(ctx.db, config.node_id)
-    if adapter is None:
+    try:
+        raw_files = _fetch_profile_files(ctx, config)
+    except _ConfigNodeError:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NODE_UNAVAILABLE)
         return
     client_name = config.client_name
-    vpn_type = config.vpn_type
-    ctx.db.commit()  # не держим read-транзакцию через HTTP к узлу
-    raw_files = adapter.get_profile_files(client_name, vpn_type)
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
     enriched = enrich_profile_files(client_name, raw_files)
@@ -720,15 +747,37 @@ async def handle_config_file_send(
 
     selected = enriched[file_index]
     path = selected.get("path")
-    sent, error = send_config_for_user(
-        ctx.db,
-        config,
-        ctx.user,
-        bot_token=ctx.bot_token,
-        path=path,
-        chat_id_override=ctx.chat_id,
-        run_async=False,
-    )
+    engine = ctx.db.get_bind()
+    config_id = config.id
+    user_id = ctx.user.id
+    bot_token = ctx.bot_token
+    chat_id = ctx.chat_id
+    ctx.db.commit()
+
+    def _send_in_worker() -> tuple[int, str | None]:
+        from sqlalchemy.orm import sessionmaker
+
+        with sessionmaker(bind=engine, autoflush=False)() as worker_db:
+            worker_config = worker_db.get(VpnConfig, config_id)
+            worker_user = worker_db.get(User, user_id)
+            if worker_config is None or worker_user is None:
+                return 0, i18n.CONFIG_NOT_FOUND_ID
+            return send_config_for_user(
+                worker_db,
+                worker_config,
+                worker_user,
+                bot_token=bot_token,
+                path=path,
+                chat_id_override=chat_id,
+                run_async=False,
+                files=enriched,
+            )
+
+    try:
+        sent, error = await run_long_task(_send_in_worker)
+    except Exception:  # noqa: BLE001 — сбой узла/отправки не должен оставлять бота без ответа
+        logger.warning("telegram configs: send failed config=%s", config_id, exc_info=True)
+        sent, error = 0, i18n.CONFIG_NODE_UNAVAILABLE
     if error:
         if sent == 0:
             await send_message(

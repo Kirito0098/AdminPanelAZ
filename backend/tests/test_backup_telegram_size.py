@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base
 from app.models import AppSetting
 from app.routers import backups as backups_router
+from app.services import backup_operations
 from app.services import backup_scheduler, backup_telegram_privacy as privacy
 from app.services.admin_notify import admin_notify_service
 from app.services.app_setting_store import _get_setting
@@ -170,9 +171,9 @@ def test_manual_send_oversize_returns_error_without_sending(
     with archive.open("wb") as fh:
         fh.truncate(TEST_LIMIT + 1)
     sent: list[str] = []
-    monkeypatch.setattr(backups_router, "_get_backup_manager", lambda: FakeManager(archive))
-    monkeypatch.setattr(backups_router, "_telegram_credentials", lambda _db: ("tok", ["101"]))
-    monkeypatch.setattr(backups_router, "send_tg_document", lambda *_a, **_k: sent.append("x") or True)
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager(archive))
+    monkeypatch.setattr(backup_operations, "_telegram_credentials", lambda _db: ("tok", ["101"]))
+    monkeypatch.setattr(backup_operations, "send_tg_document", lambda *_a, **_k: sent.append("x") or True)
 
     with pytest.raises(HTTPException) as exc_info:
         backups_router._create_backup_with_optional_telegram(

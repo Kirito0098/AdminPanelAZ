@@ -14,7 +14,8 @@ interface TelegramRecipientsPanelProps {
   admins: TelegramLinkedUser[]
   notifyRecipientIds: number[]
   onNotifyRecipientIdsChange: (ids: number[]) => void
-  /** Пустой список на сервере = «все привязанные администраторы». */
+  onRecipientsAllChange: (all: boolean) => void
+  /** Явный режим «всем привязанным администраторам». */
   recipientsAll: boolean
   chatIds: string[]
   onChatIdsChange: (ids: string[]) => void
@@ -30,6 +31,7 @@ export default function TelegramRecipientsPanel({
   admins,
   notifyRecipientIds,
   onNotifyRecipientIdsChange,
+  onRecipientsAllChange,
   recipientsAll,
   chatIds,
   onChatIdsChange,
@@ -55,10 +57,13 @@ export default function TelegramRecipientsPanel({
     onChatIdsChange(next)
   }
 
-  const selectAllNotify = () => onNotifyRecipientIdsChange(admins.map((admin) => admin.id))
+  const selectAllNotify = () => onRecipientsAllChange(true)
   const selectAllBackup = () =>
     onChatIdsChange([...new Set([...admins.map((admin) => admin.telegram_id!), ...manualChatIds])])
-  const clearNotify = () => onNotifyRecipientIdsChange([])
+  const clearNotify = () => {
+    onRecipientsAllChange(false)
+    onNotifyRecipientIdsChange([])
+  }
   const clearBackup = () => onChatIdsChange(manualChatIds)
   const syncBackupFromNotify = () => {
     const fromNotify = admins
@@ -164,9 +169,18 @@ export default function TelegramRecipientsPanel({
         </div>
       </div>
 
+      <label htmlFor="notify-all-admins" className="flex cursor-pointer items-center gap-2 text-sm">
+        <Checkbox
+          id="notify-all-admins"
+          checked={recipientsAll}
+          onCheckedChange={(value) => onRecipientsAllChange(value === true)}
+        />
+        <span>Всем привязанным администраторам</span>
+      </label>
+
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" onClick={selectAllNotify}>
-          Все — уведомления
+          Всем — уведомления
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={selectAllBackup}>
           Все — бэкапы

@@ -17,9 +17,14 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.models import UserAccessRequest
-from app.services import telegram_api as _telegram_api_service
 from app.services.app_setting_store import _get_setting
-from app.services.telegram_api import MAX_FILE_BYTES, download_file_bytes, get_file
+from app.services.telegram_api import (
+    MAX_FILE_BYTES,
+    download_file_bytes,
+    get_file,
+    local_bot_api_client,
+    redact_bot_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,24 +85,25 @@ def _cache_set(key: tuple[Any, str], data: bytes) -> None:
 
 
 async def _fetch_telegram_file(bot_token: str, file_id: str) -> bytes:
-    info = await get_file(bot_token, file_id)
-    if not info or not isinstance(info, dict):
-        raise ReceiptDecodeError("file info not found")
-    file_path = info.get("file_path")
-    if not file_path:
-        raise ReceiptDecodeError("file path not found")
-    return await download_file_bytes(bot_token, file_path)
+    async with local_bot_api_client():
+        info = await get_file(bot_token, file_id)
+        if not info or not isinstance(info, dict):
+            raise ReceiptDecodeError("file info not found")
+        file_path = info.get("file_path")
+        if not file_path:
+            raise ReceiptDecodeError("file path not found")
+        return await download_file_bytes(bot_token, file_path)
 
 
 def download_telegram_file(file_id: str, bot_token: str) -> bytes:
     """Скачать файл из Telegram (синхронная обёртка для роутера и сервисов)."""
     try:
-        _telegram_api_service.reset_bot_api_client_for_tests()
         return asyncio.run(_fetch_telegram_file(bot_token, file_id))
     except ReceiptDecodeError:
         raise
     except Exception as exc:  # сетевой/Telegram-ошибка → ошибка декодирования чека
-        raise ReceiptDecodeError(f"Не удалось скачать файл из Telegram: {exc}") from exc
+        detail = redact_bot_token(str(exc))
+        raise ReceiptDecodeError(f"Не удалось скачать файл из Telegram: {detail}") from exc
 
 
 def build_receipt_preview_jpeg(file_id: str, bot_token: str) -> bytes:

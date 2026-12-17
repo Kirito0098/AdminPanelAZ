@@ -622,6 +622,38 @@ async def telegram_bot_api_relay(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@app.get("/telegram/file")
+async def telegram_file_relay(
+    file_path: str = Query(..., min_length=1, max_length=256),
+    x_telegram_bot_token: str = Header(..., alias="X-Telegram-Bot-Token"),
+    _: None = Depends(verify_api_key),
+):
+    from app.services.telegram_relay import (
+        MAX_RELAY_FILE_BYTES,
+        TelegramRelayInputError,
+        TelegramUnreachableError,
+        relay_bot_api_file,
+    )
+
+    try:
+        result = await asyncio.to_thread(
+            relay_bot_api_file, x_telegram_bot_token, file_path, max_bytes=MAX_RELAY_FILE_BYTES
+        )
+    except TelegramRelayInputError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except TelegramUnreachableError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    if result["status"] >= 400:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Telegram вернул HTTP {result['status']} на скачивание файла",
+        )
+    return Response(
+        content=result["body"],
+        media_type=result.get("content_type") or "application/octet-stream",
+    )
+
+
 @app.post("/telegram/oidc/token")
 async def telegram_oidc_token_relay(
     request: Request,

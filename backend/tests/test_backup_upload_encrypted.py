@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from starlette.datastructures import UploadFile
 
 from app.routers import backups as backups_mod
+from app.services import backup_operations
 from app.services.background_gate import resume_background_work
 from app.services.backup_manager import BackupManager, backup_meta_path
 from app.services.backup_telegram_privacy import (
@@ -130,9 +131,9 @@ def test_encrypted_upload_with_wrong_password_is_rejected(tmp_path, monkeypatch)
 
 def _restore(manager: BackupManager, monkeypatch, file_name: str, *, password: str | None):
     applied: list[dict] = []
-    monkeypatch.setattr(backups_mod, "apply_backup_overlays", lambda payload, mode, db=None: None)
+    monkeypatch.setattr(backup_operations, "apply_backup_overlays", lambda payload, mode, db=None: None)
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "_apply_local_restore_and_restart",
         lambda mgr, payload: applied.append(payload) or {
             "restored": payload["restored"],

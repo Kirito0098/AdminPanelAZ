@@ -4,8 +4,8 @@ from html import escape
 
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button
+from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services.telegram_bot_handlers.menu import build_more_inline_menu, build_reply_keyboard
-from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers.ui import role_label
 from app.services import telegram_bot_i18n as i18n
 from app.services.user_access_requests import _accept_requests
@@ -17,7 +17,7 @@ def _start_role_display(role: str | None) -> str:
 
 
 async def handle_start(ctx: BotContext, *, payload: str | None = None) -> None:
-    settings_fsm.clear_pending(ctx.telegram_user_id)
+    reset_user_flows(ctx.telegram_user_id)
     if payload == "chat":
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
@@ -73,7 +73,7 @@ async def handle_start(ctx: BotContext, *, payload: str | None = None) -> None:
     fallback_menu = build_more_inline_menu(ctx)
     if ctx.mini_app_url:
         fallback_menu["inline_keyboard"].append(
-            [inline_button("Открыть Mini App", web_app_url=ctx.mini_app_url)]
+            [inline_button(i18n.BTN_OPEN_MINI_APP, web_app_url=ctx.mini_app_url)]
         )
     await send_message(
         ctx.bot_token,

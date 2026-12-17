@@ -13,6 +13,7 @@ from app.services.telegram_bot_handlers.base import (
     inline_button,
     inline_keyboard,
 )
+from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services.telegram_bot_handlers.settings import _require_admin_ctx
 from app.services.telegram_bot_handlers.unlock_codes_fsm import (
     clear_pending,
@@ -138,6 +139,7 @@ def _start_mode_flow(telegram_user_id: str, *, grant_days: int, protocols: tuple
 async def handle_unlock_codes_root(ctx: BotContext, *, message_id: int | None = None) -> None:
     if not await _require_admin_ctx(ctx, feature="unlock_codes"):
         return
+    reset_user_flows(ctx.telegram_user_id)
     _start_grant_days_flow(ctx.telegram_user_id)
     await send_or_edit(ctx, _root_text(), markup=_ROOT_BUTTONS, message_id=message_id)
 
@@ -150,6 +152,7 @@ async def handle_unlock_codes_callback(ctx: BotContext, data: str, *, message_id
 
     parts = data.split(":")
     action = parts[1] if len(parts) > 1 else ""
+    reset_user_flows(ctx.telegram_user_id, keep="unlock" if action == "mode" else None)
 
     try:
         if action == "cancel":

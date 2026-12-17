@@ -252,38 +252,21 @@ def update_settings(
 
 @router.post("/recreate-profiles", status_code=status.HTTP_202_ACCEPTED)
 def recreate_profiles(
-    request: Request,
+    request: Request = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
-    assert_heavy_apply_idle(db)
-    node = get_active_node(db)
-    task = enqueue_recreate_profiles(node_id=node.id, created_by_username=admin.username)
-    admin_notify_service.send_settings_change(
-        db,
-        actor_username=admin.username,
-        settings_key="settings_run_doall",
-        details=f"recreate_profiles queued:{task.id}",
-        node_id=node.id,
-        node_name=node.name,
-        client_timezone=get_client_timezone_from_request(request),
-    )
-    return background_task_service.build_accepted_payload(
-        task, "Пересоздание профилей запущено в фоне."
-    )
+    from app.services import admin_maintenance_operations
+    from app.services.admin_action_context import actor_from_request
+
+    return admin_maintenance_operations.recreate_profiles(db, actor_from_request(admin, request))
 
 
 @router.get("/monitor", response_model=MonitorSettingsResponse)
 def get_monitor_settings(_: User = Depends(require_admin)):
-    cfg = load_app_config()
-    return MonitorSettingsResponse(
-        cpu_threshold=cfg.monitor_cpu_threshold,
-        ram_threshold=cfg.monitor_ram_threshold,
-        interval_seconds=cfg.monitor_check_interval_seconds,
-        cooldown_minutes=cfg.monitor_cooldown_minutes,
-        sustained_seconds=cfg.monitor_sustained_seconds,
-    )
+    from app.services import admin_maintenance_operations
+
+    return admin_maintenance_operations.get_monitor_settings()
 
 
 @router.patch("/monitor", response_model=MonitorSettingsResponse)
@@ -293,44 +276,11 @@ def update_monitor_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    env_service = EnvFileService(ENV_FILE)
-    cfg = load_app_config()
-    cpu = payload.cpu_threshold if payload.cpu_threshold is not None else cfg.monitor_cpu_threshold
-    ram = payload.ram_threshold if payload.ram_threshold is not None else cfg.monitor_ram_threshold
-    interval = payload.interval_seconds if payload.interval_seconds is not None else cfg.monitor_check_interval_seconds
-    cooldown = payload.cooldown_minutes if payload.cooldown_minutes is not None else cfg.monitor_cooldown_minutes
-    sustained = (
-        payload.sustained_seconds
-        if payload.sustained_seconds is not None
-        else cfg.monitor_sustained_seconds
-    )
+    from app.services import admin_maintenance_operations
+    from app.services.admin_action_context import actor_from_request
 
-    env_values = {
-        "MONITOR_CPU_THRESHOLD": str(cpu),
-        "MONITOR_RAM_THRESHOLD": str(ram),
-        "MONITOR_CHECK_INTERVAL_SECONDS": str(interval),
-        "MONITOR_COOLDOWN_MINUTES": str(cooldown),
-        "MONITOR_SUSTAINED_SECONDS": str(sustained),
-    }
-    for key, value in env_values.items():
-        env_service.set_env_value(key, value)
-    os.environ.update(env_values)
-    load_app_config.cache_clear()
-
-    admin_notify_service.send_settings_change(
-        db,
-        actor_username=admin.username,
-        settings_key="settings_monitor_update",
-        details=f"cpu={cpu}% ram={ram}% interval={interval}s cooldown={cooldown}min sustained={sustained}s",
-        client_timezone=get_client_timezone_from_request(request),
-    )
-    updated = load_app_config()
-    return MonitorSettingsResponse(
-        cpu_threshold=updated.monitor_cpu_threshold,
-        ram_threshold=updated.monitor_ram_threshold,
-        interval_seconds=updated.monitor_check_interval_seconds,
-        cooldown_minutes=updated.monitor_cooldown_minutes,
-        sustained_seconds=updated.monitor_sustained_seconds,
+    return admin_maintenance_operations.update_monitor_settings(
+        db, payload, actor_from_request(admin, request)
     )
 
 

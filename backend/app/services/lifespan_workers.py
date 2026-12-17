@@ -282,6 +282,12 @@ async def stop_leader_workers(
     wait_timeout: float = SHUTDOWN_BACKGROUND_WAIT_SECONDS,
 ) -> None:
     """Stop background tasks and wait for in-flight gated threads before releasing leader."""
+    try:
+        from app.services.telegram_bot_loop import stop_bot_loop
+
+        await asyncio.to_thread(stop_bot_loop)
+    except Exception:  # noqa: BLE001 — остановка bot-loop не должна ломать shutdown панели
+        logger.warning("Failed to stop telegram bot loop", exc_info=True)
     await cancel_background_tasks(tasks)
     if not leader_lock.held:
         return

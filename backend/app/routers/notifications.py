@@ -50,7 +50,10 @@ from app.services.stream_ticket import (
     stream_access_allowed,
     stream_ticket_context,
 )
-from app.services.user_access_requests import expire_stale_pending_requests
+from app.services.user_access_requests import (
+    expire_stale_pending_requests,
+    refresh_expired_request_cards,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +101,7 @@ def get_notifications(
     )
     pending = 0
     if get_feature_service().is_enabled("user_provisioning"):
-        expire_stale_pending_requests(db)
+        refresh_expired_request_cards(expire_stale_pending_requests(db))
         pending = (
             db.query(UserAccessRequest)
             .filter(UserAccessRequest.status == "pending")

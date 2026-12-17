@@ -45,12 +45,10 @@ def _run(data: str, backups: list):
     with ExitStack() as stack:
         stack.enter_context(patch(f"{MOD}._require_admin_ctx", new=AsyncMock(return_value=True)))
         stack.enter_context(patch(f"{MOD}._list_backups", return_value=backups))
-        stack.enter_context(patch(f"{MOD}._make_bot_request"))
-        stack.enter_context(patch(f"{MOD}._log_bot_action"))
         stack.enter_context(patch(f"{MOD}.send_message", new=send))
         stack.enter_context(patch(f"{MOD}._send_or_edit", new=edit))
-        stack.enter_context(patch("app.routers.backups.restore_backup", new=restore))
-        stack.enter_context(patch("app.routers.backups.delete_backup", new=delete))
+        stack.enter_context(patch("app.services.backup_operations.restore_backup", new=restore))
+        stack.enter_context(patch("app.services.backup_operations.delete_backup", new=delete))
         asyncio.run(sb.handle_backups_callback(_ctx(), data, message_id=5))
     return SimpleNamespace(restore=restore, delete=delete, send=send, edit=edit)
 
@@ -73,7 +71,7 @@ def test_restore_targets_confirmed_archive_after_list_shifts():
     result = _run(do_rst, [NEW, OLD, OLDER])
 
     result.restore.assert_called_once()
-    assert result.restore.call_args.args[0].file_name == OLD.file_name
+    assert result.restore.call_args.args[1].file_name == OLD.file_name
 
 
 def test_delete_targets_confirmed_archive_after_list_shifts():
@@ -81,7 +79,8 @@ def test_delete_targets_confirmed_archive_after_list_shifts():
 
     result = _run(do_del, [NEW, OLD, OLDER])
 
-    result.delete.assert_called_once_with(OLDER.file_name)
+    result.delete.assert_called_once()
+    assert result.delete.call_args.args[0] == OLDER.file_name
 
 
 def test_restore_of_vanished_archive_is_refused():

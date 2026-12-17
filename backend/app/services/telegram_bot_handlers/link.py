@@ -6,7 +6,7 @@ from app.services.action_log import log_action
 from app.services.auth_rate_limit import auth_rate_limit_service
 from app.models import UserRole
 from app.services.telegram_api import send_message
-from app.services.telegram_bot_commands import sync_admin_chat_commands
+from app.services.telegram_bot_commands import sync_admin_chat_commands, sync_user_chat_commands
 from app.services.telegram_bot_handlers.base import BotContext
 from app.services.telegram_link import LINK_CODE_HINT, redeem_link_code
 
@@ -42,6 +42,8 @@ async def handle_link(ctx: BotContext, code: str) -> None:
         ctx.user = user
         if user.role == UserRole.admin:
             await sync_admin_chat_commands(ctx.bot_token, ctx.telegram_user_id)
+        else:
+            await sync_user_chat_commands(ctx.bot_token, ctx.telegram_user_id)
         from app.services.telegram_bot_handlers.start import handle_start
 
         await handle_start(ctx)

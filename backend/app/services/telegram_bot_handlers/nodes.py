@@ -28,6 +28,7 @@ from app.services.telegram_bot_handlers.base import (
     is_admin,
     unlinked_message,
 )
+from app.services.telegram_bot_handlers.ui import format_bot_timestamp
 from app.services import telegram_bot_i18n as i18n
 
 _PAGE_SIZE = 6
@@ -47,7 +48,7 @@ def _list_nodes(db: Session) -> list[Node]:
 def _format_last_seen(value: datetime | None) -> str:
     if not value:
         return i18n.NODES_NONE
-    return value.strftime("%Y-%m-%d %H:%M UTC")
+    return format_bot_timestamp(value.isoformat())
 
 
 def _node_meta_lines(node: Node) -> list[str]:
@@ -91,7 +92,7 @@ def _format_node_card(node: Node, *, active_id: int | None) -> str:
             host=escape(node.host or ""),
             port=node.port,
             status_icon=icon,
-            status=status.value,
+            status=i18n.NODES_STATUS_LABELS.get(status.value, status.value),
             transport=transport,
             last_seen=_format_last_seen(node.last_seen_at),
         ),

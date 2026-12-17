@@ -357,6 +357,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 {tg.authMethod === 'legacy' && !tg.legacyLoginReady && (
                   <Badge variant="warning">Классический виджет не завершён</Badge>
                 )}
+                {tg.authMethod === 'none' && <Badge variant="outline">Вход через Telegram выключен</Badge>}
               </div>
             </div>
           </CardHeader>
@@ -432,7 +433,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   <div
                     role="radiogroup"
                     aria-labelledby="authMethodLabel"
-                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-3"
                   >
                     <AuthMethodOption
                       method="legacy"
@@ -452,10 +453,27 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                       description="oauth.telegram.org — рекомендуемый способ с 2025 года (PKCE + JWT)."
                       onClick={() => tg.setAuthMethod('oidc')}
                     />
+                    <AuthMethodOption
+                      method="none"
+                      active={tg.authMethod === 'none'}
+                      tabIndex={tg.authMethod === 'none' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
+                      title="Без входа через Telegram"
+                      description="Виджет Telegram на странице входа скрыт; вход по логину и паролю."
+                      onClick={() => tg.setAuthMethod('none')}
+                    />
                   </div>
                 </div>
 
-                {tg.authMethod === 'legacy' ? (
+                {tg.authMethod === 'none' ? (
+                  <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
+                    <p className="text-sm font-medium">Вход через Telegram выключен</p>
+                    <p className="text-xs text-muted-foreground">
+                      На странице входа остаётся только логин и пароль. Чтобы включить вход снова, выберите способ
+                      выше.
+                    </p>
+                  </div>
+                ) : tg.authMethod === 'legacy' ? (
                   <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
                     <p className="text-sm font-medium">Настройка классического входа</p>
                     <SettingsAlert variant="info" title="BotFather: привязка домена">
@@ -877,6 +895,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 admins={tg.linkedAdmins}
                 notifyRecipientIds={tg.notifyRecipientIds}
                 onNotifyRecipientIdsChange={tg.setNotifyRecipientIds}
+                onRecipientsAllChange={tg.setNotifyRecipientsAll}
                 recipientsAll={tg.recipientsAll}
                 chatIds={tg.chatIds}
                 onChatIdsChange={tg.setChatIds}

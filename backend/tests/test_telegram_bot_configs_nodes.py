@@ -165,7 +165,7 @@ def test_config_file_is_sent_from_the_config_node(ctx, nodes, configs, monkeypat
     monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
     sent: list[str | None] = []
 
-    def fake_send(_db, _config, _user, *, bot_token, path, chat_id_override, run_async):
+    def fake_send(_db, _config, _user, *, bot_token, path, chat_id_override, run_async, **_kwargs):
         sent.append(path)
         return 1, None
 
@@ -572,3 +572,79 @@ def test_server_status_block_runs_without_open_transaction(db, nodes, monkeypatc
     telegram_bot_data.build_server_status_block(db)
 
     assert seen == [False, False], seen
+
+
+def test_config_file_send_reports_node_read_error(ctx, nodes, configs, monkeypatch):
+    _local, remote = configs
+
+    class BrokenAdapter(FakeAdapter):
+        def get_profile_files(self, client_name, vpn_type):
+            raise RuntimeError("node down")
+
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda _node: BrokenAdapter("USA"))
+    sent_messages: list[str] = []
+
+    async def fake_send_message(_token, _chat_id, text, **_kwargs):
+        sent_messages.append(text)
+        return True
+
+    monkeypatch.setattr(handler, "send_message", fake_send_message)
+
+    asyncio.run(handler.handle_config_file_send(ctx, remote.id, 0))
+
+    assert sent_messages == [handler.i18n.CONFIG_NODE_UNAVAILABLE]
+
+
+def test_config_file_send_passes_preloaded_files_and_fetches_once(ctx, nodes, configs, monkeypatch):
+    _local, remote = configs
+    germany, usa = nodes
+    adapters = {germany.id: FakeAdapter("Germany"), usa.id: FakeAdapter("USA")}
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
+    calls: list[tuple] = []
+
+    def fake_send(_db, _config, _user, **kwargs):
+        calls.append(kwargs)
+        return 1, None
+
+    async def fake_edit(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(handler, "send_config_for_user", fake_send)
+    monkeypatch.setattr(handler, "send_or_edit", fake_edit)
+
+    asyncio.run(handler.handle_config_file_send(ctx, remote.id, 0))
+
+    assert len(adapters[usa.id].calls) == 1
+    assert calls and calls[0]["path"] == "/profiles/USA/ivan-usa.ovpn"
+    assert [item.get("path") for item in calls[0]["files"]] == ["/profiles/USA/ivan-usa.ovpn"]
+
+
+def test_send_config_commits_before_node_profile_read(db, nodes, configs, monkeypatch):
+    from app.services import telegram_config_send as sender
+
+    _germany, usa = nodes
+    _local, remote = configs
+    user = db.query(User).filter(User.username == "ivan").first()
+    adapter = FakeAdapter("USA")
+    monkeypatch.setattr(sender, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(sender, "load_node_remote_hosts", lambda *_a, **_k: [])
+    seen: list[bool] = []
+
+    def read_batch(*_args, **_kwargs):
+        seen.append(db.in_transaction())
+        return ["profile"]
+
+    monkeypatch.setattr(sender, "read_profile_files_for_delivery", read_batch)
+    monkeypatch.setattr(sender, "send_tg_document_result", lambda *_a, **_k: (True, None))
+
+    sent, error = sender.send_config_for_user(
+        db,
+        remote,
+        user,
+        bot_token="bot",
+        chat_id_override=user.telegram_id,
+        run_async=False,
+    )
+
+    assert (sent, error) == (1, None)
+    assert seen == [False]

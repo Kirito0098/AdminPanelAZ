@@ -68,6 +68,10 @@ def _apply_adapter(payload: dict, *, db) -> None:
     if configs:
         try:
             adapter = get_active_adapter(db)
+            try:
+                db.commit()
+            except Exception:  # noqa: BLE001 - closing read tx before node calls is best-effort
+                db.rollback()
             for filename, content in configs.items():
                 adapter.write_config_file(filename, content)
         except Exception as exc:
@@ -78,6 +82,10 @@ def _apply_adapter(payload: dict, *, db) -> None:
         return
     try:
         adapter = get_active_adapter(db)
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001 - closing read tx before node calls is best-effort
+            db.rollback()
         runtime = adapter.restore_awg2_backup(data)
         if runtime.get("success") is False:
             logger.warning(

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import Configs from '@/tg-mini/pages/Configs'
@@ -15,12 +15,17 @@ const api = vi.hoisted(() => ({
     ],
     closed_access: null,
     status: null,
+    plan_names: [
+      { index: 1, name: 'ivan' },
+      { index: 2, name: 'ivan-2' },
+    ],
   })),
   getConfigQuota: vi.fn(async () => ({
     used: 1,
     limit: 2,
     unlimited: false,
     can_create: true,
+    can_manage: true,
     subscription_expired: false,
   })),
   getTgPortalLink: vi.fn(async () => ({
@@ -37,6 +42,7 @@ const api = vi.hoisted(() => ({
   sendTgConfig: vi.fn(async () => ({ message: 'ok', sent: true })),
   redeemTgMeCode: vi.fn(),
   createTgMePlanConfig: vi.fn(),
+  deleteTgMePlanConfig: vi.fn(async () => ({ task_id: 'task-1' })),
 }))
 
 vi.mock('@/tg-mini/api', () => api)
@@ -104,5 +110,17 @@ describe('UserConfigs', () => {
     expect(screen.queryByRole('button', { name: /Создать конфиг/ })).toBeNull()
     expect(screen.queryByText('не создан')).toBeNull()
     expect(screen.getByText(/1 конфиг на 1 имени/)).toBeTruthy()
+  })
+
+  it('removes a plan name only after explicit confirmation and passes confirm_deletions', async () => {
+    render(<Configs />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Удалить имя ivan-2' }))
+    expect(screen.getByText('Удалить имя «ivan-2» и его конфиги на узлах?')).toBeTruthy()
+    expect(api.deleteTgMePlanConfig).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
+    await waitFor(() => expect(api.deleteTgMePlanConfig).toHaveBeenCalledWith(2, true))
+    expect(await screen.findByText('Имя «ivan-2» удалено')).toBeTruthy()
   })
 })

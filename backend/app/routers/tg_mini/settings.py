@@ -134,6 +134,11 @@ def mini_update_admin_notify(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Только администратор может менять получателей уведомлений",
         )
+    if payload.recipient_user_ids_all is not None and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только администратор может менять получателей уведомлений",
+        )
     if payload.events is not None:
         merged = current_user.merged_tg_notify_events()
         allowed_keys = DEFAULT_TG_NOTIFY_EVENTS if is_admin else PERSONAL_OWNER_NOTIFY_KEYS
@@ -141,10 +146,14 @@ def mini_update_admin_notify(
             if key in payload.events:
                 merged[key] = payload.events[key]
         current_user.tg_notify_events = json.dumps(merged)
-    if payload.recipient_user_ids is not None:
-        from app.services.telegram_recipients import join_user_ids
+    if payload.recipient_user_ids is not None or payload.recipient_user_ids_all is not None:
+        from app.services.telegram_settings_service import apply_notify_recipient_update
 
-        root._set_setting(db, "telegram_notify_recipient_user_ids", join_user_ids(payload.recipient_user_ids))
+        apply_notify_recipient_update(
+            db,
+            recipient_user_ids=payload.recipient_user_ids,
+            recipient_user_ids_all=payload.recipient_user_ids_all,
+        )
     if payload.node_offline_grace_seconds is not None:
         if not is_admin:
             raise HTTPException(

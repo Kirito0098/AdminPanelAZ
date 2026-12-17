@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -58,6 +59,35 @@ def current_relay_setting() -> str:
 
 def relay_node_ids() -> list[int]:
     return parse_relay_node_ids(current_relay_setting())
+
+
+_FILE_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,255}$")
+
+
+def _relay_file_call(token: str, file_path: str) -> Callable[[Any], dict]:
+    def call(adapter):
+        try:
+            return {"body": adapter.telegram_bot_api_file(token, file_path)}
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise TelegramRelayError(
+                    f"Агент узла «{adapter.node_name}» не умеет пересылать файлы Telegram — обновите агент"
+                ) from exc
+            raise TelegramRelayError(f"Узел «{adapter.node_name}»: {_error_detail(exc)}") from exc
+
+    return call
+
+
+def download_bot_file_via_relay(node_ids: list[int], token: str, file_path: str) -> bytes:
+    if not _FILE_PATH_RE.fullmatch(file_path or "") or ".." in file_path:
+        raise TelegramRelayError("Некорректный путь файла Telegram")
+    envelope = _call_relay_chain(node_ids, _relay_file_call(token, file_path))
+    body = envelope.get("body")
+    if not isinstance(body, (bytes, bytearray)):
+        raise TelegramRelayError("Узел вернул некорректный файл Telegram")
+    if len(body) > telegram_api.MAX_FILE_BYTES:
+        raise ValueError("файл превышает лимит 5 МБ")
+    return bytes(body)
 
 
 def last_relay_node_name() -> str:

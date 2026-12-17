@@ -21,9 +21,15 @@ export default function TelegramDisableSection() {
   const handleDisable = async () => {
     setDisabling(true)
     try {
-      await updateFeatureToggles({ telegram: false })
+      const result = await updateFeatureToggles({ telegram: false })
       await refresh()
-      success('Telegram отключён. Webhook снят, перезапустите панель для полного применения.')
+      if (result.telegram_webhook_deleted === false) {
+        notifyError(
+          'Telegram отключён, но снять webhook не удалось — проверьте доступ к Bot API. Перезапустите панель для полного применения.',
+        )
+      } else {
+        success('Telegram отключён. Перезапустите панель для полного применения.')
+      }
       setConfirmOpen(false)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось отключить модуль')

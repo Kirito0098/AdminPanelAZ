@@ -109,9 +109,11 @@ BTN_MENU_WARPER = "🌐 WARP"
 BTN_MENU_AWG2 = "AWG 2.0"
 BTN_MENU_UNLOCK_CODES = "🎟 Коды доступа"
 BTN_REDEEM_UNLOCK = "🎟 Продлить по ключу"
+REDEEM_USER_ONLY = "Продление по ключу доступно только абонентскому аккаунту."
 BTN_MENU_PORTAL = "Портал"
 
 MENU_KEYBOARD_PLACEHOLDER = "Раздел или «Ещё»…"
+MENU_KEYBOARD_PLACEHOLDER_USER = "Раздел или команда…"
 MENU_MORE_TITLE = "📋 <b>Дополнительно</b>\n\n<i>Остальные разделы — кнопками ниже.</i>"
 
 MENU_ACTIONS: dict[str, str] = {
@@ -160,6 +162,10 @@ BTN_OPEN_REQUEST_PANEL = "Открыть заявку в панели"
 
 REQUESTS_CLOSED = "Приём заявок временно закрыт"
 RECEIPT_NOT_PHOTO = "Пришлите чек фотографией (не файлом)"
+RECEIPT_ONLY_FOR_EXTEND = (
+    "Фото чека принимается только для заявки на продление доступа. "
+    "Нажмите «Оплатить (чек)» и отправьте чек."
+)
 REQUEST_ALREADY_DECIDED = "Заявка уже обработана"
 REQUEST_E1 = "Заявка не может быть принята, напишите администратору"
 REQUEST_SUBMITTED = "Заявка отправлена администратору. Ожидайте решения."
@@ -211,7 +217,7 @@ BOT_COMMANDS_PUBLIC: tuple[tuple[str, str], ...] = (
 BOT_COMMANDS_USER: tuple[tuple[str, str], ...] = (
     ("start", "Главное меню"),
     ("myconfigs", "Мои VPN-конфиги"),
-    ("configs", "Список VPN-конфигов"),
+    ("config", "Найти конфиг по имени"),
     ("traffic", "Трафик: сводка и топ-5"),
     ("portal", "Ссылка на клиентский портал"),
     ("link", "Привязка аккаунта"),
@@ -250,9 +256,13 @@ START_LINKED = (
     "Привет, <b>{username}</b> · {role_display}\n\n"
     "<i>Разделы — кнопками внизу чата.</i>"
 )
+ROLE_LABELS = {
+    "admin": "Администратор",
+    "user": "Пользователь",
+}
 START_ROLE_DISPLAY = {
-    "admin": "🔑 Администратор",
-    "user": "👤 Пользователь",
+    "admin": f"🔑 {ROLE_LABELS['admin']}",
+    "user": f"👤 {ROLE_LABELS['user']}",
 }
 
 # --- /help ---
@@ -275,8 +285,12 @@ HELP_LINES_CONFIGS = (
 )
 HELP_SECTION_ADMIN = "<b>⚙️ Администратор</b>"
 HELP_LINES_ADMIN = (
+    "• /status — статус панели и узла",
     "• /settings — настройки панели",
     "• /nodes — VPN-узлы",
+    "• /configs — все конфиги",
+    "• /portal — ссылка на клиентский портал",
+    "• /traffic — трафик по всем конфигам",
 )
 HELP_FOOTER = "<i>💡 Кнопки внизу чата — основной способ навигации.</i>"
 HELP_ADMIN_CIDR = "• /cidr — статус CIDR pipeline"
@@ -306,6 +320,10 @@ STATUS_SERVER_NETWORK_LINE = "{state} <code>{name}</code> ↑ {tx_mbps} · ↓ {
 STATUS_SERVER_NETWORK_EMPTY = "\n🌐 <b>Сеть</b>: интерфейсы не найдены"
 STATUS_SERVER_UNAVAILABLE = "\n🖥 <i>Мониторинг сервера ({node_name}) временно недоступен</i>"
 STATUS_FOOTER = "\n\n🕐 <i>Обновлено: {timestamp}</i>"
+STATUS_UNAVAILABLE = "⚠️ Не удалось получить статус: узел недоступен. Попробуйте позже."
+STATUS_USER_TITLE = "🔐 <b>Мой доступ</b>"
+STATUS_USER_BODY = "{title}\nКонфигов: <b>{configs}</b>\nДоступ до: <b>{until}</b>"
+STATUS_USER_UNTIL_FOREVER = "бессрочно"
 
 # --- /configs ---
 
@@ -514,7 +532,7 @@ BK_LAST_TITLE = "Последние:"
 BK_ENTRY_LINE = "• <code>{file_name}</code> ({size})"
 BK_ENTRY_INDEXED_LINE = "{index}. <code>{file_name}</code>\n   {size} · {created_at}"
 BK_NOT_FOUND = "❌ Архив не найден."
-BK_CREATE_PROMPT = "Создать бэкап панели сейчас?\n(без конфигов VPN и AZ)"
+BK_CREATE_PROMPT = "Создать бэкап сейчас?\nСостав: панель, конфиги VPN и включённые AZ/AWG 2.0."
 BK_DELETE_PROMPT = "⚠️ Удалить архив?\n<code>{file_name}</code>"
 BK_RESTORE_PROMPT = "⚠️ <b>Восстановить из бэкапа?</b>\n<code>{file_name}</code>\n\n{restore_warn}"
 BK_TEST_QUEUED = "Задача поставлена в очередь"
@@ -726,3 +744,132 @@ NODES_LINE_SERVICES = "Службы: <code>{active}/{total}</code>"
 NODES_LINE_AGENT = "Node agent: <code>{value}</code>"
 NODES_LINE_AZ = "AntiZapret: <code>{value}</code>"
 NODES_LINE_ERROR = "Ошибка: <code>{value}</code>"
+NODES_STATUS_LABELS = {
+    "online": "онлайн",
+    "offline": "недоступен",
+    "unknown": "неизвестно",
+}
+
+# --- Admin settings screens ---
+
+BTN_YES = "✅ Да"
+BTN_CANCEL = "❌ Отмена"
+
+MNT_TITLE = "🔧 <b>Обслуживание</b>"
+MNT_ANTIZAPRET_PATH_LINE = "Путь AntiZapret:\n<code>{path}</code>"
+MNT_DANGER_NOTE = "Опасные операции требуют подтверждения."
+MNT_BTN_DOALL = "▶️ doall.sh"
+MNT_BTN_RECREATE = "♻️ Пересоздать профили"
+MNT_BTN_REBOOT = "🔁 Перезагрузка сервера"
+MNT_BTN_SERVICE = "🔄 Перезапуск службы"
+MNT_BTN_REBOOT_CANCEL = "❌ Отменить"
+MNT_BTN_START = "✅ Запустить"
+MNT_BTN_RECREATE_CONFIRM = "✅ Пересоздать"
+MNT_BTN_RESTART = "✅ Перезапустить"
+MNT_SVC_TITLE = "🔄 <b>Перезапуск службы VPN</b>\n\nВыберите службу:"
+MNT_DOALL_CONFIRM = "⚠️ Запустить <b>doall.sh</b>?\nОперация может занять несколько минут."
+MNT_RECREATE_CONFIRM = "⚠️ Пересоздать профили клиентов?\nМожет затронуть активные подключения."
+MNT_SVC_CONFIRM = (
+    "⚠️ <b>Перезапустить службу?</b>\n"
+    "<code>{service}</code>\n\n"
+    "Активные VPN-сессии будут прерваны."
+)
+MNT_NO_NODES = "❌ Нет доступных узлов."
+MNT_NODE_NOT_FOUND = "❌ Узел не найден."
+MNT_BAD_NODE = "❌ Некорректный узел."
+MNT_BAD_ID = "❌ Некорректный идентификатор."
+MNT_UNKNOWN_SERVICE = "❌ Неизвестная служба."
+MNT_REBOOT_SCHEDULED = (
+    "✅ Перезагрузка <b>{node_name}</b> через {delay_seconds} с.{warning}\n"
+    "Выполнение: <code>{execute_at}</code>"
+)
+MNT_REBOOT_CANCELLED = "✅ Перезагрузка <b>{node_name}</b> отменена."
+MNT_DOALL_BUSY_FALLBACK = "doall уже выполняется"
+MNT_DOALL_QUEUED_FALLBACK = "doall поставлен в очередь"
+
+AN_TITLE = "🔔 <b>Уведомления администратору</b>\n\n"
+AN_TG_ID_LINE = "Telegram ID: <code>{value}</code>"
+AN_TG_ID_NONE = "(не задан)"
+AN_GLOBAL_LINE = "Глоб. TG-уведомления: <b>{state}</b>"
+AN_TOKEN_LINE = "Токен бота: {icon} {state}"
+AN_TOKEN_SET = "задан"
+AN_TOKEN_UNSET = "не задан"
+AN_ENABLED_COUNT = "Включено событий: <b>{enabled}/{total}</b>"
+AN_GROUPS_PROMPT = "Группы — выберите группу:"
+AN_GROUP_HINT = "{icon} <b>{title}</b> — Включено {enabled}/{total}, нажмите для переключения:"
+AN_BTN_TG_ID = "✏️ Telegram ID"
+AN_BTN_MY_ID = "📱 Мой ID"
+AN_BTN_TEST = "📤 Тест"
+AN_BTN_GROUP_ON = "✅ Всё в группе ВКЛ"
+AN_BTN_GROUP_OFF = "❌ Всё в группе ВЫКЛ"
+AN_BTN_GROUPS = "◀️ Группы"
+AN_BTN_ALL_ON = "✅ Все ВКЛ"
+AN_BTN_ALL_OFF = "❌ Все ВЫКЛ"
+AN_UNKNOWN_GROUP = "❌ Неизвестная группа."
+AN_UNKNOWN_EVENT = "❌ Неизвестное событие."
+AN_UNKNOWN_COMMAND = "❌ Неизвестная команда."
+AN_ASK_TG_ID = "Введите Telegram ID для уведомлений (или отправьте «-» для очистки):"
+AN_BAD_TG_ID = "Telegram ID должен быть числом или «-» для очистки."
+AN_TG_ID_SAVED = "✅ Telegram ID сохранён: {tg_id}"
+AN_TG_ID_SET = "✅ Telegram ID: {tg_id}"
+AN_TG_ID_CLEARED = "✅ Telegram ID очищен."
+AN_EXAMPLE_TOKEN_EMPTY = "(нет включённых событий)"
+
+BK_BTN_CREATE_CONFIRM = "✅ Создать"
+BK_BTN_DELETE_CONFIRM = "✅ Удалить"
+BK_BTN_RESTORE_CONFIRM = "✅ Восстановить"
+BK_CREATED = "✅ Бэкап создан: {file_name}"
+BK_DELETED = "✅ Удалён: {file_name}"
+BK_RESTORED = "✅ Восстановлено: {file_name}\n{restart_message}"
+BK_FIELD_DAYS = "интервал авто-бэкапа, дней"
+BK_FIELD_RETENTION = "число хранимых копий"
+BK_DEFAULT_FIELD = "значение"
+
+MON_FIELD_CPU = "CPU порог, %"
+MON_FIELD_RAM = "RAM порог, %"
+MON_FIELD_INTERVAL = "Интервал проверки, сек"
+MON_FIELD_COOLDOWN = "Cooldown, мин"
+MON_FIELD_SUSTAINED = "Мин. длительность нагрузки, сек"
+MON_DEFAULT_FIELD = "значение"
+
+SEC_EMPTY_VALUE = "(пусто)"
+SEC_BTN_HOUR_1 = "1 ч."
+SEC_BTN_HOUR_12 = "12 ч."
+SEC_BTN_HOUR_24 = "24 ч."
+
+SETTINGS_TG_CONFIRM_DISABLE = "⚠️ Выключить интерактивный бот?\nWebhook будет удалён."
+SETTINGS_TG_CONFIRM_TOKEN = "⚠️ Заменить токен бота?\nСтарый перестанет работать."
+SETTINGS_TG_CONFIRM_WEBHOOK_DELETE = "⚠️ Удалить webhook?\nБот перестанет принимать команды."
+SETTINGS_TG_BTN_CONFIRM_TOKEN = "✅ Подтвердить"
+SETTINGS_TG_USERNAME_SAVED = "✅ Username сохранён."
+SETTINGS_TG_CHAT_SAVED = "✅ Chat ID сохранён."
+SETTINGS_TG_AGE_SAVED = "✅ Max auth age: {age} сек."
+SETTINGS_TG_TEST_SENT = "✅ Тестовое сообщение отправлено в chat_id."
+SETTINGS_TG_WEBHOOK_REGISTERED = "✅ Webhook зарегистрирован."
+SETTINGS_TG_WEBHOOK_DELETED = "✅ Webhook удалён."
+SETTINGS_TG_WEBHOOK_URL_UNREADABLE_ERROR = "Неизвестная ошибка Telegram API."
+
+# --- Relay transport in bot settings ---
+BTN_TG_RELAY_STATUS = "📡 Статус опроса через узел"
+TG_SETTINGS_BODY_RELAY = (
+    "{title}\n\n"
+    "Токен: {token_icon} {token_state}\n"
+    "Username: <code>{username}</code>\n"
+    "Max auth age: <code>{max_age}</code> сек\n"
+    "Chat ID: <code>{chat_id}</code>\n"
+    "Уведомления: <b>{notify}</b>\n"
+    "TG при бэкапе: <b>{notify_backup}</b>\n"
+    "Интерактив: <b>{interactive}</b>\n"
+    "Опрос Telegram: <b>через узел</b> ({relay_state})\n"
+    "Mini App: <code>{mini_app_url}</code>"
+)
+TG_RELAY_STATE_OK = "работает"
+TG_RELAY_STATE_PENDING = "ожидает запуска"
+TG_RELAY_STATE_ERROR = "ошибка"
+TG_RELAY_STATUS_TITLE = "📡 <b>Опрос Telegram через узел</b>"
+TG_RELAY_NODE_LINE = "Последний узел: <code>{value}</code>"
+TG_RELAY_LAST_OK_LINE = "Последний успешный опрос: <code>{value}</code>"
+TG_RELAY_LAST_ERROR_LINE = "Последняя ошибка: {value}"
+SETTINGS_TG_RELAY_NO_WEBHOOK = (
+    "В режиме опроса через узел webhook не используется — регистрация и удаление недоступны."
+)

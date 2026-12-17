@@ -27,6 +27,7 @@ from app.services.telegram_bot_handlers import settings as settings_handler
 from app.services.telegram_bot_handlers import settings_admin_notify as an
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
+from app.services import user_access_requests as uar
 from app.services.user_access_requests import TelegramAlreadyBound
 
 _SNAP = TelegramBotSettingsSnapshot(
@@ -78,7 +79,7 @@ def bot(monkeypatch):
     monkeypatch.setattr(ar, "send_message", fake_send)
     monkeypatch.setattr(ar, "answer_callback_query", fake_answer)
     monkeypatch.setattr(ar, "edit_message_reply_markup", fake_edit)
-    monkeypatch.setattr(ar, "sync_admin_request_messages", fake_sync)
+    monkeypatch.setattr(uar, "sync_admin_request_messages", fake_sync)
     monkeypatch.setattr("app.services.telegram_widgets.refresh_access_request_cards", fake_cards)
     return calls
 
@@ -124,7 +125,7 @@ def _approve_spy(monkeypatch, recorded: list[dict], *, raises: Exception | None 
         db.commit()
         return request
 
-    monkeypatch.setattr(ar, "approve_request", fake_approve)
+    monkeypatch.setattr(uar, "approve_request", fake_approve)
 
 
 def _reject_spy(monkeypatch, recorded: list[dict]):
@@ -135,7 +136,7 @@ def _reject_spy(monkeypatch, recorded: list[dict]):
         db.commit()
         return request
 
-    monkeypatch.setattr(ar, "reject_request", fake_reject)
+    monkeypatch.setattr(uar, "reject_request", fake_reject)
 
 
 def _run_callback(db, user, data: str, *, message_id: int | None = None, callback_id: str = "cb"):
@@ -375,7 +376,7 @@ def test_extend_button_creates_a_request_for_a_bound_user(db, bot, monkeypatch):
             "requested_count": 1,
         }
     ]
-    assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_MORE_SUBMITTED]
+    assert [text for text, _kwargs in bot["sent"]] == [i18n.PAY_REQUEST_CREATED]
     assert bot["answered"] == [("cb", {})]
 
 
@@ -584,3 +585,19 @@ def test_unknown_admin_notify_callback_replies_error(db, notify_bot):
     asyncio.run(an.handle_admin_notify_callback(ctx, "st:an:unknown-action", message_id=None))
 
     assert any("Неизвестная команда" in text for text, _kwargs in notify_bot["sent"])
+
+
+def test_admin_request_keyboard_links_requests_mini_app_page(db):
+    from app.services.app_setting_store import _set_setting
+
+    _set_setting(db, "telegram_bot_username", "@AzPanelBot")
+    db.commit()
+    request = _seed_request(db)
+    keyboard = uar._admin_request_keyboard(db, request)
+    urls = [
+        button["url"]
+        for row in keyboard["inline_keyboard"]
+        for button in row
+        if "url" in button
+    ]
+    assert urls == ["https://t.me/AzPanelBot?startapp=requests"]

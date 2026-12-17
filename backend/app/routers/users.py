@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import math
@@ -15,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
 from app.config import get_settings
-from app.database import SessionLocal, get_db
+from app.database import get_db
 from app.models import (
     BackgroundTask,
     Node,
@@ -109,14 +108,12 @@ from app.services.user_access_requests import (
     set_cooldown_hours,
     AlreadyDecided,
     TelegramAlreadyBound,
-    approve_request,
+    decide_access_request,
     delete_user_write_archive,
     expire_stale_pending_requests,
-    reject_request,
+    refresh_expired_request_cards,
     schedule_request_profile_backfill,
-    sync_admin_request_messages,
 )
-from app.services import telegram_api
 from app.services.telegram import send_tg_message
 from app.services.request_receipt_preview import ReceiptDecodeError, get_cached_or_build_preview
 from app.services.ip_restriction import ip_restriction_service
@@ -827,52 +824,6 @@ def _require_provisioning() -> None:
         )
 
 
-def _sync_request_messages_after_decide(
-    request: UserAccessRequest, *, admin_username: str, approved: bool
-) -> None:
-    """Task 11: после решения в веб-панели обновить карточки заявки в чатах админов.
-
-    В фоне: решение не должно ждать релей. Мёртвый узел в цепочке держал бы
-    HTTP-ответ и соединение с БД десятками секунд, а панель выглядела бы зависшей.
-    """
-    text = (
-        f"✅ Одобрено в веб-панели: {admin_username}"
-        if approved
-        else f"❌ Отклонено в веб-панели: {admin_username}"
-    )
-    request_id = request.id
-    try:
-        background_task_service.enqueue_background_task(
-            "access_request_card_sync",
-            lambda: _run_request_card_sync(request_id, text),
-            queued_message="Обновление карточки заявки…",
-        )
-    except Exception as exc:  # never fail a panel decision because of Telegram
-        logging.warning("telegram request cards sync enqueue failed: %s", exc)
-
-
-def _run_request_card_sync(request_id: int, text: str) -> dict[str, Any]:
-    """Фоновое обновление карточек заявки: своя сессия, свой event loop."""
-    db = SessionLocal()
-    try:
-        request = db.get(UserAccessRequest, request_id)
-        if request is None:
-            return {"skipped": "request_not_found"}
-        telegram_api.reset_bot_api_client_for_tests()
-        try:
-            asyncio.run(sync_admin_request_messages(db, request, text=text))
-        finally:
-            # Клиент httpx остался в уже закрытом цикле — без сброса следующий
-            # вызов Telegram падает с «Event loop is closed».
-            telegram_api.reset_bot_api_client_for_tests()
-        return {"ok": True}
-    except Exception as exc:  # never fail a panel decision because of Telegram
-        logging.warning("telegram request cards sync failed: %s", exc)
-        return {"error": str(exc)}
-    finally:
-        db.close()
-
-
 @router.get("/requests", response_model=list[AccessRequestResponse])
 @tg_mini_token_allowed
 def list_access_requests(
@@ -887,7 +838,7 @@ def list_access_requests(
     """Список заявок на предоставление доступа: фильтры, поиск и страницы."""
     _require_provisioning()
     # Просроченные pending не должны выглядеть активными — сначала помечаем expired.
-    expire_stale_pending_requests(db)
+    refresh_expired_request_cards(expire_stale_pending_requests(db))
     query = db.query(UserAccessRequest)
     if status:
         query = query.filter(UserAccessRequest.status == status)
@@ -922,7 +873,7 @@ def count_access_requests(
     _admin: User = Depends(require_admin),
 ):
     """Сколько заявок с таким статусом — для бейджа и подписи кнопки."""
-    expire_stale_pending_requests(db)
+    refresh_expired_request_cards(expire_stale_pending_requests(db))
     query = db.query(func.count(UserAccessRequest.id))
     if status:
         query = query.filter(UserAccessRequest.status == status)
@@ -1045,8 +996,14 @@ def approve_access_request(
         else:
             ad_hoc = {"days": payload.days}
     try:
-        decided = approve_request(
-            db, request_id=request_id, admin=admin, preset_id=payload.preset_id, ad_hoc=ad_hoc
+        decided = decide_access_request(
+            db,
+            request_id=request_id,
+            admin=admin,
+            approve=True,
+            preset_id=payload.preset_id,
+            ad_hoc=ad_hoc,
+            remote_addr=ip_restriction_service.get_client_ip(request),
         )
     except AlreadyDecided:
         raise HTTPException(
@@ -1068,19 +1025,6 @@ def approve_access_request(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if decided is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Заявка не найдена")
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="access_request_approve",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"request_id={request_id}, type={row.request_type}",
-        )
-    _sync_request_messages_after_decide(decided, admin_username=admin.username, approved=True)
-    from app.services.telegram_widgets import refresh_access_request_cards_sync
-
-    refresh_access_request_cards_sync(decided.id)
     return AccessRequestResponse.model_validate(decided)
 
 
@@ -1099,8 +1043,14 @@ def reject_access_request(
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Заявка не найдена")
     try:
-        decided = reject_request(
-            db, request_id=request_id, admin=admin, reason=payload.reason, ban=payload.ban
+        decided = decide_access_request(
+            db,
+            request_id=request_id,
+            admin=admin,
+            approve=False,
+            reason=payload.reason,
+            ban=payload.ban,
+            remote_addr=ip_restriction_service.get_client_ip(request),
         )
     except AlreadyDecided:
         raise HTTPException(
@@ -1111,19 +1061,6 @@ def reject_access_request(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if decided is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Заявка не найдена")
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="access_request_reject",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"request_id={request_id}, ban={payload.ban}",
-        )
-    _sync_request_messages_after_decide(decided, admin_username=admin.username, approved=False)
-    from app.services.telegram_widgets import refresh_access_request_cards_sync
-
-    refresh_access_request_cards_sync(decided.id)
     return AccessRequestResponse.model_validate(decided)
 
 
@@ -1590,6 +1527,14 @@ def update_user(
             new_telegram_id=user.telegram_id,
             username=user.username,
         )
+    if (
+        payload.telegram_id is not None
+        or payload.role is not None
+        or payload.is_active is not None
+    ) and user.telegram_id:
+        from app.services.telegram_bot_commands import resync_user_chat_commands_sync
+
+        resync_user_chat_commands_sync(db, user)
     if payload.password and should_scrub_env_after_password_change(user.username):
         scrub_admin_bootstrap_secret_from_env()
     if (

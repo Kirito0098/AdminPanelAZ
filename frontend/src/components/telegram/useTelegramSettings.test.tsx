@@ -130,7 +130,7 @@ describe('useTelegramSettings: сбой списка администратор�
 })
 
 describe('useTelegramSettings: пустой список получателей', () => {
-  it('снятие последнего получателя трактуется как «все привязанные администраторы»', async () => {
+  it('пустой список — никому, а «всем» — только явный переключатель', async () => {
     api.getAdminNotifySettings.mockResolvedValue(
       makeNotify({ recipient_user_ids: [1], recipient_user_ids_all: false }),
     )
@@ -142,6 +142,11 @@ describe('useTelegramSettings: пустой список получателей'
     expect(result.current.hasNotifyRecipients).toBe(true)
 
     act(() => result.current.setNotifyRecipientIds([]))
+    expect(result.current.recipientsAll).toBe(false)
+    expect(result.current.notifyAllAdmins).toBe(false)
+    expect(result.current.hasNotifyRecipients).toBe(false)
+
+    act(() => result.current.setNotifyRecipientsAll(true))
     expect(result.current.recipientsAll).toBe(true)
     expect(result.current.notifyAllAdmins).toBe(true)
     expect(result.current.hasNotifyRecipients).toBe(true)
@@ -173,7 +178,7 @@ describe('useTelegramSettings: устаревшие получатели', () =>
     expect(result.current.hasNotifyRecipients).toBe(true)
   })
 
-  it('сброс устаревшего списка возвращает рассылку всем привязанным администраторам', async () => {
+  it('переключатель «всем» включает рассылку всем привязанным администраторам', async () => {
     api.getAdminNotifySettings.mockResolvedValue(
       makeNotify({ recipient_user_ids: [99], recipient_user_ids_all: false }),
     )
@@ -182,7 +187,7 @@ describe('useTelegramSettings: устаревшие получатели', () =>
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.hasNotifyRecipients).toBe(false)
 
-    act(() => result.current.setNotifyRecipientIds([]))
+    act(() => result.current.setNotifyRecipientsAll(true))
     expect(result.current.recipientsAll).toBe(true)
     expect(result.current.notifyAllAdmins).toBe(true)
     expect(result.current.hasNotifyRecipients).toBe(true)

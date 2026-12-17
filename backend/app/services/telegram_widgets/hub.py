@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -24,12 +24,10 @@ from app.services.telegram_api import (
     send_widget,
 )
 from app.services.telegram_bot_handlers.base import is_admin, resolve_user
-from app.services.telegram_widgets.access_request import (
-    refresh_access_request_cards,
-    widgets_enabled,
-)
+from app.services.telegram_bot_handlers.menu_matrix import action_available
+from app.services.telegram_widgets.access_request import widgets_enabled
 from app.services.telegram_widgets.common import apply_state, state_text
-from app.services.user_access_requests import expire_stale_pending_requests
+from app.services.user_access_requests import PENDING_REQUEST_TTL_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +100,8 @@ p{margin:0}
     decided: "Заявка уже обработана",
     preset: "Нужен шаблон по умолчанию — откройте панель",
     unsupported: "Этот тип заявки — в панели",
+    already_bound: "Этот Telegram уже привязан к другому аккаунту",
+    invalid: "Не удалось: проверьте данные заявки",
     unknown: "Неизвестное действие",
     error: "Не удалось, попробуйте ещё раз"
   };
@@ -245,8 +245,12 @@ p{margin:0}
   function more(d) { return listView("Ещё", "админ", d.mm); }
   function help(d) { return listView("Помощь", "команды", d.hm); }
   function link(d) {
+    if (d.r !== "guest") {
+      return head("Привязка Telegram", "") + '<div class="list">' +
+        kv("Статус", "Telegram уже привязан") + "</div>" + nav();
+    }
     return head("Привязка Telegram", "") + '<div class="list">' +
-      kv("Команда", "/link КОД") + kv("Код", "выдаёт админ в панели") + "</div>" + nav();
+      kv("Команда", "/link КОД") + kv("Код", "Мой профиль → Telegram") + "</div>" + nav();
   }
   function nodes(d) {
     var c = d.nl;
@@ -345,10 +349,17 @@ def _fmt_until(value: datetime | None) -> str:
     return value.strftime("%d.%m.%Y") if isinstance(value, datetime) else ""
 
 
+def _pending_cutoff() -> datetime:
+    return datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS)
+
+
 def _pending_count(db: Session) -> int:
     return (
         db.query(UserAccessRequest)
-        .filter(UserAccessRequest.status == "pending")
+        .filter(
+            UserAccessRequest.status == "pending",
+            UserAccessRequest.created_at >= _pending_cutoff(),
+        )
         .count()
     )
 
@@ -366,7 +377,10 @@ def _guest_status(db: Session, telegram_id: str) -> str:
 def _queue_snapshot(db: Session) -> list[dict]:
     rows = (
         db.query(UserAccessRequest)
-        .filter(UserAccessRequest.status == "pending")
+        .filter(
+            UserAccessRequest.status == "pending",
+            UserAccessRequest.created_at >= _pending_cutoff(),
+        )
         .order_by(UserAccessRequest.created_at.asc())
         .limit(_MAX_QUEUE)
         .all()
@@ -583,14 +597,12 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
             items.append(["🛡️", "/awg2 — AWG 2.0", "v:awg2"])
         if _feature_on("unlock_codes"):
             items.append(["🎟", "/unlock — коды", "a:unlock"])
-        items.append(["🔗", "/link <код> — привязка", "v:link"])
         return items
     if role == "user":
         items = [
             ["🏠", "/start — меню", "a:home"],
             ["📈", "/traffic — трафик", "v:traffic"],
             ["📁", "/myconfigs — конфиги", "v:configs"],
-            ["🔗", "/link <код> — привязка", "v:link"],
         ]
         if _feature_on("client_portal"):
             items.insert(3, ["🔗", "/portal — ссылка портала", "a:portal"])
@@ -624,10 +636,12 @@ def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
             ["📥", "Заявки", "v:requests", pending],
             ["📁", "Конфиги", "a:configs"],
             ["🖥", "Узлы", "v:nodes"],
-            ["⚙️", "Настройки", "a:settings"],
-            ["⋯", "Ещё", "v:more"],
-            ["❓", "Помощь", "v:help"],
         ]
+        if _feature_on("client_portal"):
+            items.append(["🔗", "Портал", "a:portal"])
+        items.append(["⚙️", "Настройки", "a:settings"])
+        items.append(["⋯", "Ещё", "v:more"])
+        items.append(["❓", "Помощь", "v:help"])
         return [item for item in items if item[2] != "v:nodes" or _view_enabled("nodes")]
     if role == "user":
         items = [
@@ -640,8 +654,8 @@ def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
         if _feature_on("unlock_codes"):
             items.append(["🎟", "Продлить по ключу", "a:redeem_unlock"])
         items.append(["➕", "Запросить ещё конфиг", "a:request_more_config"])
-        if _accept_requests(db):
-            items.append(["💳", "Оплатить (чек)", "a:pay_request"])
+        # Оплата по чеку не зависит от приёма новых заявок.
+        items.append(["💳", "Оплатить (чек)", "a:pay_request"])
         if _feature_on("user_messaging"):
             items.append(["✉️", "Написать администратору", "a:admin_chat"])
         items.append(["❓", "Помощь", "v:help"])
@@ -704,7 +718,6 @@ async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> d
         state["n"] = user.username
     pending = 0
     if role == "admin":
-        expire_stale_pending_requests(db)
         pending = _pending_count(db)
         if view == "requests":
             state["q"] = _queue_snapshot(db)
@@ -763,6 +776,10 @@ async def send_hub(
         return False
     if view not in _VIEWS:
         view = "menu"
+    elif view != "menu":
+        user = resolve_user(db, str(telegram_id))
+        if not _view_allowed(_role(user), view):
+            view = "menu"
     new_state = state_text(await build_state(db, telegram_id=str(telegram_id), view=view))
     old = _latest_hub(db, str(telegram_id))
     old_row_id = old.id if old is not None else None
@@ -832,29 +849,39 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
             actions.add("request_access")
         return actions
     if role == "admin":
-        actions = {"configs", "settings", "more", "help", "home"}
-        if _feature_on("client_portal"):
-            actions.add("portal")
-        for key, action in (
-            ("nodes", "nodes"),
-            ("routing", "cidr"),
-            ("warper", "warper"),
-            ("awg2", "awg2"),
-            ("unlock_codes", "unlock"),
-        ):
-            if _feature_on(key):
-                actions.add(action)
-        return actions
-    actions = {"configs", "help", "home", "request_more_config"}
-    if _feature_on("client_portal"):
-        actions.add("portal")
-    if _feature_on("unlock_codes"):
-        actions.add("redeem_unlock")
-    if _accept_requests(db):
-        actions.add("pay_request")
-    if _feature_on("user_messaging"):
-        actions.add("admin_chat")
-    return actions
+        candidates = {
+            "configs",
+            "settings",
+            "more",
+            "help",
+            "home",
+            "nodes",
+            "cidr",
+            "warper",
+            "awg2",
+            "unlock",
+            "portal",
+        }
+        return {
+            action
+            for action in candidates
+            if action_available(action, is_admin=True, feature_on=_feature_on)
+        }
+    candidates = {
+        "configs",
+        "help",
+        "home",
+        "request_more_config",
+        "pay_request",
+        "portal",
+        "redeem_unlock",
+        "admin_chat",
+    }
+    return {
+        action
+        for action in candidates
+        if action_available(action, is_admin=False, feature_on=_feature_on)
+    }
 
 
 def _profile(from_user: dict) -> tuple[str, str]:
@@ -907,37 +934,35 @@ async def _run_action(
 
 
 def _decide(db: Session, request_id: int, *, approve: bool, admin: User) -> str:
+    """Решение по заявке через общий сервис; наружу — только код для UI."""
     from app.services.user_access_requests import (
         AlreadyDecided,
-        _default_preset_id,
-        approve_request,
-        reject_request,
+        PresetRequired,
+        TelegramAlreadyBound,
+        decide_access_request,
     )
 
     request = db.get(UserAccessRequest, request_id)
     if request is None or request.status != "pending":
         return "decided"
+    if approve and request.request_type not in ("new_user", "add_config", "extend_access"):
+        return "unsupported"
     try:
-        if not approve:
-            reject_request(db, request_id=request_id, admin=admin)
-        elif request.request_type == "new_user":
-            preset_id = _default_preset_id(db)
-            if preset_id is None:
-                return "preset"
-            approve_request(db, request_id=request_id, admin=admin, preset_id=preset_id)
-        elif request.request_type == "add_config":
-            approve_request(
-                db,
-                request_id=request_id,
-                admin=admin,
-                ad_hoc={"count": max(1, int(request.requested_count or 1))},
-            )
-        elif request.request_type == "extend_access":
-            approve_request(db, request_id=request_id, admin=admin, ad_hoc={"days": 30})
-        else:
-            return "unsupported"
+        decide_access_request(
+            db,
+            request_id=request_id,
+            admin=admin,
+            approve=approve,
+            days=30 if approve and request.request_type == "extend_access" else None,
+        )
     except AlreadyDecided:
         return "decided"
+    except PresetRequired:
+        return "preset"
+    except TelegramAlreadyBound:
+        return "already_bound"
+    except ValueError:
+        return "invalid"
     except Exception:  # noqa: BLE001 — решение не должно ронять виджет
         logger.exception("telegram hub: decide request %s failed", request_id)
         return "error"
@@ -988,11 +1013,20 @@ async def handle_query(
             await answer(json.dumps({"e": "forbidden"}, separators=(",", ":")))
             return
         await answer(json.dumps({"ok": 1}, separators=(",", ":")))
+        if action == "home":
+            from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+            from app.services.user_messages import leave_chat_mode
+
+            reset_user_flows(str(row.telegram_id))
+            if user is not None:
+                leave_chat_mode(db, user)
+            await _set_view(db, row, view="menu", bot_token=bot_token)
+            return
         try:
             await _run_action(db, row, query, action, mini_app_url=mini_app_url)
         except Exception:  # noqa: BLE001 — действие не должно ронять виджет
             logger.exception("telegram hub: action %s failed", action)
-        await _set_view(db, row, view="menu", bot_token=bot_token)
+        await _set_view(db, row, view=_current_view(row), bot_token=bot_token)
         return
 
     if data.startswith("q:"):
@@ -1006,10 +1040,6 @@ async def handle_query(
         code = _decide(db, int(parts[2]), approve=parts[1] == "a", admin=user)
         await answer(json.dumps({"ok": 1} if code == "ok" else {"e": code}, separators=(",", ":")))
         if code == "ok":
-            try:
-                await refresh_access_request_cards(int(parts[2]))
-            except Exception:  # noqa: BLE001 — карточка заявителя не критична
-                logger.warning("telegram hub: applicant card refresh failed", exc_info=True)
             await _set_view(db, row, view="requests", bot_token=bot_token)
         return
 

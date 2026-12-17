@@ -113,7 +113,9 @@ class TempWhitelistRequest(BaseModel):
 
 @router.get("")
 def get_security(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return SecurityService().get_settings(db)
+    from app.services import security_operations
+
+    return security_operations.get_security_settings(db)
 
 
 @router.get("/portal-publish-status", response_model=PortalPublishStatusResponse)
@@ -242,23 +244,15 @@ def update_security(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    service = SecurityService()
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
     try:
-        result = service.update_settings(db, payload.model_dump(exclude_none=True))
+        return security_operations.update_security_settings(
+            db, payload.model_dump(exclude_none=True), actor_from_request(admin, request)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    service.sync_whitelist_port_firewall(db)
-    if settings.audit_log_enabled:
-        changed = ", ".join(payload.model_dump(exclude_none=True).keys())
-        log_action(
-            db,
-            action="security_settings_update",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=changed or "no-op",
-        )
-    return result
 
 
 @router.post("/temp-whitelist")
@@ -268,20 +262,13 @@ def add_temp_whitelist(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
     try:
-        service = SecurityService()
-        result = service.add_temp_whitelist(db, payload.ip, payload.hours)
-        service.sync_whitelist_port_firewall(db)
-        if settings.audit_log_enabled:
-            log_action(
-                db,
-                action="security_temp_whitelist",
-                user_id=admin.id,
-                username=admin.username,
-                remote_addr=ip_restriction_service.get_client_ip(request),
-                details=f"ip={payload.ip}, hours={payload.hours}",
-            )
-        return result
+        return security_operations.add_temp_whitelist_entry(
+            db, payload.ip, payload.hours, actor_from_request(admin, request)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -293,19 +280,12 @@ def remove_temp_whitelist(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    service = SecurityService()
-    result = service.remove_temp_whitelist(db, ip)
-    service.sync_whitelist_port_firewall(db)
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="security_temp_whitelist_remove",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"ip={ip.strip()}",
-        )
-    return result
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
+    return security_operations.remove_temp_whitelist_entry(
+        db, ip, actor_from_request(admin, request)
+    )
 
 
 @router.get("/event-webhooks")
@@ -420,18 +400,28 @@ class UnbanRequest(BaseModel):
 
 @router.get("/scanner-bans")
 def get_scanner_bans(_: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+    from app.services import security_operations
 
-    return {"active_bans": ip_restriction_service.get_active_bans()}
+    return {"active_bans": security_operations.get_scanner_bans()}
 
 
 @router.post("/scanner-bans/unban")
-def unban_scanner_ip(payload: UnbanRequest, _: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+def unban_scanner_ip(
+    payload: UnbanRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
 
-    if not ip_restriction_service.unban_ip(payload.ip.strip()):
-        raise HTTPException(status_code=400, detail="Некорректный IP")
-    return {"message": f"IP {payload.ip} разблокирован"}
+    try:
+        message = security_operations.unban_scanner_ip_action(
+            db, payload.ip, actor_from_request(admin, request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"message": message}
 
 
 @router.post("/scanner-bans/clear")

@@ -122,6 +122,10 @@ class AlreadyDecided(RequestError):
     """Заявка уже одобрена или отклонена (проигравшая сторона гонки)."""
 
 
+class PresetRequired(RequestError):
+    """Для new_user не задан шаблон по умолчанию — решение задаётся в панели."""
+
+
 class TelegramAlreadyBound(RequestError):
     """telegram_id уже привязан к другому пользователю (admin-only текст)."""
 
@@ -258,24 +262,55 @@ def _pending_cap(db: Session) -> int:
         return 50
 
 
-def expire_stale_pending_requests(db: Session) -> int:
-    """Пометить pending-заявки старше TTL как ``expired``.
+def expire_stale_pending_requests(db: Session) -> list[int]:
+    """Пометить pending-заявки старше TTL как ``expired`` и вернуть их id.
 
     Тот же статус, что ставит retention; здесь — до подсчёта cap и в выборках
     админа, чтобы старые заявки не держали очередь и не выглядели активными.
+    Карточки заявителей обновляет вызывающий через ``refresh_expired_request_cards``
+    после коммита, вне транзакции.
     """
     cutoff = datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS)
-    changed = (
-        db.query(UserAccessRequest)
+    stale_ids = [
+        row[0]
+        for row in db.query(UserAccessRequest.id)
         .filter(
             UserAccessRequest.status == "pending",
             UserAccessRequest.created_at < cutoff,
         )
+        .all()
+    ]
+    if not stale_ids:
+        return []
+    changed = (
+        db.query(UserAccessRequest)
+        .filter(
+            UserAccessRequest.id.in_(stale_ids),
+            UserAccessRequest.status == "pending",
+        )
         .update({UserAccessRequest.status: "expired"}, synchronize_session=False)
     )
-    if changed:
-        db.commit()
-    return int(changed or 0)
+    if not changed:
+        return []
+    db.commit()
+    return stale_ids
+
+
+def refresh_expired_request_cards(request_ids: list[int]) -> None:
+    """Best-effort обновление карточек заявителей после истечения (вне транзакции)."""
+    if not request_ids:
+        return
+    from app.services.telegram_widgets import refresh_access_request_cards_sync
+
+    for request_id in request_ids:
+        try:
+            refresh_access_request_cards_sync(int(request_id))
+        except Exception:  # noqa: BLE001 — карточка заявителя не должна ломать запрос
+            logger.warning(
+                "expired request card refresh schedule failed for %s",
+                request_id,
+                exc_info=True,
+            )
 
 
 def _is_bound(db: Session, telegram_id: str) -> User | None:
@@ -395,7 +430,8 @@ def submit_access_request(
             raise Banned("Приём заявок временно закрыт")
         # Глобальный лимит pending new_user заявок. Просроченные (старше TTL)
         # сначала переводим в ``expired`` — они не должны держать приём закрытым.
-        expire_stale_pending_requests(db)
+        expired_ids = expire_stale_pending_requests(db)
+        refresh_expired_request_cards(expired_ids)
         pending_count = (
             db.query(UserAccessRequest)
             .filter(
@@ -490,7 +526,7 @@ def _default_preset_id(db: Session) -> int | None:
 
 
 def _admin_request_keyboard(db: Session, request: UserAccessRequest) -> dict[str, Any] | None:
-    """Клавиатура под карточкой заявки для админа. Только callback_data id — без ссылок в кнопках."""
+    """Клавиатура под карточкой заявки для админа: callback_data id и ссылка на Mini App-очередь."""
     from app.services import telegram_bot_i18n as i18n
     from app.services.telegram_bot_handlers.base import inline_button, inline_keyboard
 
@@ -521,6 +557,16 @@ def _admin_request_keyboard(db: Session, request: UserAccessRequest) -> dict[str
         rows.append([inline_button(i18n.BTN_REQUEST_REJECT, callback_data=f"ar:r:{rid}")])
     if not rows:
         return None
+    bot_username = _get_setting(db, "telegram_bot_username", "").strip().lstrip("@")
+    if bot_username:
+        rows.append(
+            [
+                inline_button(
+                    i18n.BTN_OPEN_MINI_APP,
+                    url=f"https://t.me/{bot_username}?startapp=requests",
+                )
+            ]
+        )
     return inline_keyboard(rows)
 
 
@@ -529,29 +575,16 @@ def _run_async(coro) -> Any:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        # Синхронный endpoint (FastAPI threadpool): у каждого asyncio.run свой
-        # event loop, поэтому общий HTTP-клиент нельзя переиспользовать между
-        # вызовами — сбрасываем его до и после.
-        telegram_api.reset_bot_api_client_for_tests()
-        try:
-            return asyncio.run(coro)
-        finally:
-            telegram_api.reset_bot_api_client_for_tests()
-    # В потоке бота цикл уже крутится — выполняем в auxiliar-потоке со своим циклом,
-    # чтобы общий HTTP-клиент не привязался к чужому event loop.
+        return telegram_api.run_with_local_bot_api_client(coro)
+    # В потоке бота цикл уже крутится — выполняем в отдельном потоке со своим
+    # временным циклом и отдельным Bot API клиентом.
     box: dict[str, Any] = {}
 
     def _target() -> None:
         try:
-            telegram_api.reset_bot_api_client_for_tests()
-            box["value"] = asyncio.run(coro)
+            box["value"] = telegram_api.run_with_local_bot_api_client(coro)
         except BaseException as exc:  # нет права падать при уведомлении
             box["exc"] = exc
-        finally:
-            # Клиент создан внутри временного цикла потока; после его закрытия
-            # он не должен остаться глобальным — иначе следующий вызов на
-            # bot-loop упадёт с «Event loop is closed» (виджет терял message_id).
-            telegram_api.reset_bot_api_client_for_tests()
 
     thread = threading.Thread(target=_target, daemon=True)
     thread.start()
@@ -963,6 +996,10 @@ def attach_receipt_from_update(
         raise ValueError("Заявка не найдена")
     if req.status != "pending":
         raise ValueError("Заявка уже обработана")
+    if req.request_type != REQUEST_TYPE_EXTEND:
+        from app.services import telegram_bot_i18n as i18n
+
+        raise ValueError(i18n.RECEIPT_ONLY_FOR_EXTEND)
     req.receipt_file_id = str(photo[-1]["file_id"])
     db.add(req)
     db.commit()
@@ -1369,6 +1406,215 @@ def reject_request(
             logger.warning("requester reject notify to %s failed: %s", request.telegram_id, exc)
     return request
 
+# ---------------------------------------------------------------------------
+# Единое решение по заявке: approve/reject + аудит + синхронизация карточек
+# ---------------------------------------------------------------------------
+
+
+def _decision_card_text(admin_username: str, *, approved: bool) -> str:
+    from app.services import telegram_bot_i18n as i18n
+
+    template = i18n.ADMIN_REQUEST_APPROVED if approved else i18n.ADMIN_REQUEST_REJECTED
+    return template.format(admin=escape(admin_username))
+
+
+def _log_decision_audit(
+    db: Session,
+    request: UserAccessRequest,
+    *,
+    admin: User,
+    approved: bool,
+    ban: bool,
+    remote_addr: str | None,
+) -> None:
+    from app.config import get_settings
+    from app.services.action_log import log_action
+
+    if not get_settings().audit_log_enabled:
+        return
+    if approved:
+        log_action(
+            db,
+            action="access_request_approve",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=remote_addr,
+            details=f"request_id={request.id}, type={request.request_type}",
+        )
+    else:
+        log_action(
+            db,
+            action="access_request_reject",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=remote_addr,
+            details=f"request_id={request.id}, ban={ban}",
+        )
+
+
+async def sync_decision_cards(
+    db: Session,
+    request: UserAccessRequest,
+    *,
+    admin_username: str,
+    approved: bool,
+) -> None:
+    """Обновить inline-карточки админов и виджет-карточки заявителя после решения."""
+    try:
+        await sync_admin_request_messages(
+            db,
+            request,
+            text=_decision_card_text(admin_username, approved=approved),
+        )
+    except Exception:  # noqa: BLE001 — карточки админов не отменяют уже принятое решение
+        logger.warning("admin card sync failed for request %s", request.id, exc_info=True)
+    try:
+        from app.services.telegram_widgets import refresh_access_request_cards
+
+        await refresh_access_request_cards(request.id)
+    except Exception:  # noqa: BLE001 — карточки заявителя не отменяют решение
+        logger.warning("applicant card refresh failed for request %s", request.id, exc_info=True)
+
+
+def _run_request_card_sync(request_id: int, text: str) -> dict[str, Any]:
+    """Фоновое обновление inline-карточек заявки: своя сессия, свой event loop."""
+    db = SessionLocal()
+    try:
+        request = db.get(UserAccessRequest, request_id)
+        if request is None:
+            return {"skipped": "request_not_found"}
+        telegram_api.run_with_local_bot_api_client(
+            sync_admin_request_messages(db, request, text=text)
+        )
+        return {"ok": True}
+    except Exception as exc:  # noqa: BLE001 — сбой Telegram не отменяет решение
+        logger.warning("telegram request cards sync failed: %s", exc)
+        return {"error": str(exc)}
+    finally:
+        db.close()
+
+
+def _schedule_decision_cards_sync(
+    request: UserAccessRequest, *, admin_username: str, approved: bool
+) -> None:
+    """Запланировать синхронизацию карточек из синхронного контекста (web/hub)."""
+    text = _decision_card_text(admin_username, approved=approved)
+    request_id = request.id
+    try:
+        from app.services.background_tasks import background_task_service
+
+        background_task_service.enqueue_background_task(
+            "access_request_card_sync",
+            lambda: _run_request_card_sync(request_id, text),
+            queued_message="Обновление карточки заявки…",
+        )
+    except Exception as exc:  # noqa: BLE001 — карточка не должна ломать решение
+        logger.warning("telegram request cards sync enqueue failed: %s", exc)
+    try:
+        from app.services.telegram_widgets import refresh_access_request_cards_sync
+
+        refresh_access_request_cards_sync(request_id)
+    except Exception:  # noqa: BLE001 — фоновая правка карточек не критична
+        logger.warning(
+            "applicant card refresh schedule failed for request %s", request_id, exc_info=True
+        )
+
+
+def decide_access_request(
+    db: Session,
+    *,
+    request_id: int,
+    admin: User,
+    approve: bool,
+    preset_id: int | None = None,
+    ad_hoc: dict[str, Any] | None = None,
+    reason: str | None = None,
+    ban: bool = False,
+    days: int | None = None,
+    remote_addr: str | None = None,
+    sync_cards: bool = True,
+    admin_username: str | None = None,
+) -> UserAccessRequest | None:
+    """Единое решение по заявке для бота, hub-виджета и веб-роутера.
+
+    Approve без явного плана сам подставляет параметры по типу заявки:
+    new_user — шаблон по умолчанию, add_config — requested_count,
+    extend_access — 30 дней или `days` (30/60/срок из панели).
+    """
+    request = db.get(UserAccessRequest, request_id)
+    if request is None:
+        return None
+    if approve:
+        if days is not None:
+            ad_hoc = {"days": int(days)}
+        if request.request_type == REQUEST_TYPE_NEW_USER:
+            if ad_hoc is None and preset_id is None:
+                preset_id = _default_preset_id(db)
+                if preset_id is None:
+                    raise PresetRequired("Шаблон по умолчанию не задан")
+        elif request.request_type == REQUEST_TYPE_ADD_CONFIG:
+            if ad_hoc is None:
+                ad_hoc = {"count": max(1, int(request.requested_count or 1))}
+        elif request.request_type == REQUEST_TYPE_EXTEND:
+            if ad_hoc is None:
+                ad_hoc = {"days": 30}
+        else:
+            raise ValueError(f"Неизвестный тип заявки: {request.request_type}")
+        decided = approve_request(
+            db, request_id=request_id, admin=admin, preset_id=preset_id, ad_hoc=ad_hoc
+        )
+    else:
+        decided = reject_request(
+            db, request_id=request_id, admin=admin, reason=reason, ban=ban
+        )
+    if decided is None:
+        return None
+    _log_decision_audit(
+        db, decided, admin=admin, approved=approve, ban=ban, remote_addr=remote_addr
+    )
+    if sync_cards:
+        _schedule_decision_cards_sync(
+            decided, admin_username=admin_username or admin.username, approved=approve
+        )
+    return decided
+
+
+async def decide_access_request_async(
+    db: Session,
+    *,
+    request_id: int,
+    admin: User,
+    approve: bool,
+    preset_id: int | None = None,
+    ad_hoc: dict[str, Any] | None = None,
+    reason: str | None = None,
+    ban: bool = False,
+    days: int | None = None,
+    remote_addr: str | None = None,
+    admin_username: str | None = None,
+) -> UserAccessRequest | None:
+    """То же решение для async-контекста (бот): карточки обновляются до ответа."""
+    decided = decide_access_request(
+        db,
+        request_id=request_id,
+        admin=admin,
+        approve=approve,
+        preset_id=preset_id,
+        ad_hoc=ad_hoc,
+        reason=reason,
+        ban=ban,
+        days=days,
+        remote_addr=remote_addr,
+        sync_cards=False,
+        admin_username=admin_username,
+    )
+    if decided is None:
+        return None
+    await sync_decision_cards(
+        db, decided, admin_username=admin_username or admin.username, approved=approve
+    )
+    return decided
+
 
 # ---------------------------------------------------------------------------
 # Task 9: Approval → delivery (D12)
@@ -1393,15 +1639,11 @@ def send_message_sync_or_async(token: str, chat_id: str, text: str, **kwargs: An
 def _linked_reply_keyboard(db: Session, user: User) -> dict[str, Any] | None:
     """Reply-клавиатура абонента: после одобрения убирает кнопку «Запросить доступ»."""
     try:
-        from app.services.telegram_bot_handlers.menu import (
-            _accept_requests,
-            build_linked_reply_keyboard,
-        )
+        from app.services.telegram_bot_handlers.menu import build_linked_reply_keyboard
 
         return build_linked_reply_keyboard(
             is_admin=user.role == UserRole.admin,
             in_chat=user.chat_mode_since is not None,
-            show_pay=_accept_requests(db),
         )
     except Exception as exc:  # клавиатура не должна ломать доставку
         logger.warning("delivery keyboard build failed for user_id=%s: %s", user.id, exc)

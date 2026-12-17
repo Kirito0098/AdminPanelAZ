@@ -185,7 +185,7 @@ export async function updateTelegramSettings(data: {
   notify_enabled?: boolean
   notify_on_backup?: boolean
   interactive_enabled?: boolean
-  auth_method?: 'oidc' | 'legacy'
+  auth_method?: 'oidc' | 'legacy' | 'none'
   oidc_enabled?: boolean
   oidc_client_id?: string
   oidc_client_secret?: string
@@ -242,6 +242,7 @@ export async function getAdminNotifySettings() {
 export async function updateAdminNotifySettings(data: {
   telegram_id?: string
   recipient_user_ids?: number[]
+  recipient_user_ids_all?: boolean
   events?: Record<string, boolean>
   node_offline_grace_seconds?: number
 }) {

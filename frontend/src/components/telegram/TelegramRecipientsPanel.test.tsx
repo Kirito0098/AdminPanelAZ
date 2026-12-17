@@ -15,6 +15,7 @@ function renderPanel(overrides: {
   notifyRecipientIds?: number[]
   onNotifyRecipientIdsChange?: (ids: number[]) => void
   recipientsAll?: boolean
+  onRecipientsAllChange?: (all: boolean) => void
   admins?: typeof admins
   linkedUsersError?: string | null
   onRetryLinkedUsers?: () => void
@@ -26,6 +27,7 @@ function renderPanel(overrides: {
         admins={overrides.admins ?? admins}
         notifyRecipientIds={overrides.notifyRecipientIds ?? []}
         onNotifyRecipientIdsChange={overrides.onNotifyRecipientIdsChange ?? vi.fn()}
+        onRecipientsAllChange={overrides.onRecipientsAllChange ?? vi.fn()}
         recipientsAll={overrides.recipientsAll ?? false}
         chatIds={overrides.chatIds ?? []}
         onChatIdsChange={onChatIdsChange}

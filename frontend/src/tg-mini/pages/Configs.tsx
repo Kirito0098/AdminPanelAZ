@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronRight, FileKey, KeyRound, Plus, Search } from 'lucide-react'
+import { ChevronRight, FileKey, KeyRound, Plus, Search, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -26,6 +26,7 @@ import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getConfigQuota } from '@/api/configs'
 import {
   createTgMePlanConfig,
+  deleteTgMePlanConfig,
   getTgConfigFiles,
   getTgMeConfigs,
   redeemTgMeCode,
@@ -45,6 +46,7 @@ import type {
   SelfServiceQuota,
   TgMeConfig,
   TgMeConfigNode,
+  TgMePlanName,
   TgMeStatus,
   TgMiniConfigFile,
 } from '@/types'
@@ -78,6 +80,10 @@ function UserConfigs() {
   const { isAdmin, settings, features } = useTgAuth()
   const [configs, setConfigs] = useState<TgMeConfig[]>([])
   const [closedAccess, setClosedAccess] = useState<ClosedAccessView | null>(null)
+  const [planNames, setPlanNames] = useState<TgMePlanName[]>([])
+  const [planDelete, setPlanDelete] = useState<TgMePlanName | null>(null)
+  const [planDeleting, setPlanDeleting] = useState(false)
+  const [planFeedback, setPlanFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
   const [status, setStatus] = useState<TgMeStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -109,6 +115,7 @@ function UserConfigs() {
       setConfigs(data.configs)
       setClosedAccess(data.closed_access ?? null)
       setStatus(data.status ?? null)
+      setPlanNames(data.plan_names ?? [])
       setQuota(quotaData)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
@@ -279,6 +286,25 @@ function UserConfigs() {
       setError(err instanceof ApiError ? err.message : 'Ошибка добавления конфига')
     } finally {
       setPlanAdding(false)
+    }
+  }
+
+  const handlePlanDelete = async () => {
+    if (!planDelete || planDeleting) return
+    setPlanDeleting(true)
+    setPlanFeedback(null)
+    try {
+      await deleteTgMePlanConfig(planDelete.index, true)
+      setPlanFeedback({ tone: 'success', text: `Имя «${planDelete.name}» удалено` })
+      setPlanDelete(null)
+      void load({ silent: true })
+    } catch (err) {
+      setPlanFeedback({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Не удалось удалить имя',
+      })
+    } finally {
+      setPlanDeleting(false)
     }
   }
 
@@ -460,6 +486,75 @@ function UserConfigs() {
             )}
           </div>
         </div>
+      )}
+
+      {planNames.length > 0 && (
+        <Card>
+          <CardContent className="space-y-2 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Имена в плане</p>
+            <div className="flex flex-wrap gap-2">
+              {planNames.map((item) => (
+                <span
+                  key={item.index}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
+                >
+                  {item.name}
+                  {quota?.can_manage !== false && (
+                    <button
+                      type="button"
+                      aria-label={`Удалить имя ${item.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                      disabled={planDeleting}
+                      onClick={() => {
+                        setPlanDelete(item)
+                        setPlanFeedback(null)
+                      }}
+                    >
+                      <Trash2 size={14} aria-hidden />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+            {planDelete && (
+              <div className="space-y-2 rounded-md border border-destructive/40 p-2">
+                <p className="text-xs">Удалить имя «{planDelete.name}» и его конфиги на узлах?</p>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={planDeleting}
+                    onClick={() => void handlePlanDelete()}
+                  >
+                    {planDeleting ? 'Удаление…' : 'Удалить'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={planDeleting}
+                    onClick={() => setPlanDelete(null)}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            )}
+            {planFeedback && (
+              <p
+                role="status"
+                className={
+                  planFeedback.tone === 'error'
+                    ? 'text-xs text-destructive'
+                    : 'text-xs text-emerald-600 dark:text-emerald-400'
+                }
+              >
+                {planFeedback.text}
+              </p>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {!isAdmin && canCreate && (

@@ -57,7 +57,12 @@ export default function TelegramBotAuthGuide({
             один метод.
           </GuideStep>
           <GuideStep step={4} title="Настройте BotFather под выбранный метод">
-            {authMethod === 'legacy' ? (
+            {authMethod === 'none' ? (
+              <>
+                Вход через Telegram выключен. Выберите способ входа в форме и сохраните настройки, когда нужно
+                включить его снова.
+              </>
+            ) : authMethod === 'legacy' ? (
               <>
                 <code>/setdomain</code> → домен <code>{panelDomain}</code> (без <code>https://</code>). Затем сохраните
                 токен, username и нажмите <strong>Сохранить</strong>.

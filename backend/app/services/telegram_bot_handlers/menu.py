@@ -16,12 +16,15 @@ from app.services.telegram_bot_handlers.base import (
 )
 from app.services.telegram_bot_handlers.ui import send_or_edit
 from app.services import telegram_bot_i18n as i18n
-from app.services.telegram_bot_handlers import settings_fsm
+from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+from app.services.telegram_bot_handlers.menu_matrix import (
+    ADMIN_ONLY_ACTIONS,
+    action_available,
+    module_key_for,
+)
 from app.services.user_access_requests import _accept_requests
 
-_ADMIN_ACTIONS = frozenset(
-    {"status", "settings", "nodes", "hub_nodes", "cidr", "warper", "awg2", "unlock"}
-)
+_ADMIN_ACTIONS = ADMIN_ONLY_ACTIONS
 
 # Что гостю (Telegram без привязки) разрешено текстом/кнопкой: навигация, /link и заявка.
 _GUEST_ACTIONS = frozenset({"home", "help", "link_code", "request_access"})
@@ -37,7 +40,6 @@ def _linked_user_menu_visible(ctx: BotContext) -> bool:
 def _menu_button_label(action: str) -> str:
     return {
         "status": i18n.BTN_MENU_STATUS,
-        "overview": i18n.BTN_MENU_OVERVIEW,
         "configs": i18n.BTN_MENU_CONFIGS,
         "more": i18n.BTN_MENU_MORE,
         "traffic": i18n.BTN_MENU_TRAFFIC,
@@ -56,27 +58,29 @@ def _menu_button_label(action: str) -> str:
     }[action]
 
 
-def _action_visible(ctx: BotContext, action: str) -> bool:
-    """Модульные действия скрыты, если их фича выключена (как и раньше в меню)."""
-    if action in _ADMIN_ACTIONS and not is_admin(ctx.user):
+def _feature_on(key: str) -> bool:
+    try:
+        return get_feature_service().is_enabled(key)
+    except Exception:  # noqa: BLE001 — раскладка меню не должна падать из-за тоглов
+        logger.warning("menu: feature %s check failed", key, exc_info=True)
         return False
-    if action in {"nodes", "hub_nodes"}:
-        return get_feature_service().is_enabled("nodes")
-    if action == "cidr":
-        return get_feature_service().is_enabled("routing")
-    if action == "warper":
-        return get_feature_service().is_enabled("warper")
-    if action == "awg2":
-        return get_feature_service().is_enabled("awg2")
-    if action in {"unlock", "redeem_unlock"}:
-        return get_feature_service().is_enabled("unlock_codes")
-    return True
+
+
+def _action_visible(ctx: BotContext, action: str) -> bool:
+    """Действие доступно роли и включённым модулям (единая матрица с hub-виджетом)."""
+    return action_available(action, is_admin=is_admin(ctx.user), feature_on=_feature_on)
 
 
 def _more_menu_row_actions(ctx: BotContext) -> list[list[str]]:
     """Второстепенные разделы: у админа — модули, у абонента — свои действия."""
     rows: list[list[str]] = []
     if is_admin(ctx.user):
+        if _action_visible(ctx, "status"):
+            rows.append(["status"])
+        if _action_visible(ctx, "nodes"):
+            rows.append(["nodes"])
+        if _action_visible(ctx, "portal"):
+            rows.append(["portal"])
         modules = [action for action in ("cidr", "warper", "awg2") if _action_visible(ctx, action)]
         if modules:
             rows.append(modules)
@@ -84,28 +88,29 @@ def _more_menu_row_actions(ctx: BotContext) -> list[list[str]]:
             rows.append(["unlock"])
         rows.append(["help"])
         return rows
+    if _action_visible(ctx, "status"):
+        rows.append(["status"])
     if _action_visible(ctx, "redeem_unlock"):
         rows.append(["redeem_unlock"])
     rows.append(["request_more_config"])
-    rows.append(["portal"])
-    if _user_messaging_enabled():
+    if _action_visible(ctx, "portal"):
+        rows.append(["portal"])
+    if _action_visible(ctx, "admin_chat"):
         rows.append(["admin_chat"])
-    if _accept_requests(ctx.db):
+    # «Оплатить (чек)» — продление по чеку не зависит от приёма новых заявок;
+    # показываем его привязанному абоненту (гостю платить нечем).
+    if ctx.user is not None:
         rows.append(["pay_request"])
     rows.append(["help"])
     return rows
 
 
 def _user_messaging_enabled() -> bool:
-    try:
-        return get_feature_service().is_enabled("user_messaging")
-    except Exception:  # noqa: BLE001 — раскладка меню не должна падать из-за тоглов
-        logger.warning("menu: user_messaging feature check failed", exc_info=True)
-        return False
+    return _feature_on("user_messaging")
 
 
 def build_linked_reply_keyboard(
-    *, is_admin: bool = False, in_chat: bool = False, show_pay: bool = False
+    *, is_admin: bool = False, in_chat: bool = False
 ) -> dict:
     """Компактная reply-клавиатура: частые действия внизу, остальное — в hub-виджете.
 
@@ -113,7 +118,6 @@ def build_linked_reply_keyboard(
     нижняя панель занимает две строки вместо четырёх. Используется и после
     одобрения заявки, чтобы устаревшая кнопка «Запросить доступ» пропала.
     """
-    del show_pay  # оплата теперь в hub-виджете
     if is_admin:
         rows = [
             [reply_button(i18n.BTN_MENU_HUB), reply_button(i18n.BTN_MENU_CONFIGS)],
@@ -126,7 +130,12 @@ def build_linked_reply_keyboard(
         ]
         if in_chat:
             rows.append([reply_button(i18n.BTN_CHAT_STOP)])
-    return reply_keyboard(rows, placeholder=i18n.MENU_KEYBOARD_PLACEHOLDER)
+    return reply_keyboard(
+        rows,
+        placeholder=(
+            i18n.MENU_KEYBOARD_PLACEHOLDER if is_admin else i18n.MENU_KEYBOARD_PLACEHOLDER_USER
+        ),
+    )
 
 
 def build_reply_keyboard(ctx: BotContext) -> dict:
@@ -134,12 +143,11 @@ def build_reply_keyboard(ctx: BotContext) -> dict:
         rows = [[reply_button(i18n.BTN_MENU_HUB), reply_button(i18n.BTN_LINK_CODE)]]
         if _accept_requests(ctx.db):
             rows.append([reply_button(i18n.BTN_REQUEST_ACCESS)])
-        return reply_keyboard(rows, placeholder=i18n.MENU_KEYBOARD_PLACEHOLDER)
+        return reply_keyboard(rows, placeholder=i18n.MENU_KEYBOARD_PLACEHOLDER_USER)
 
     return build_linked_reply_keyboard(
         is_admin=is_admin(ctx.user),
         in_chat=ctx.user.chat_mode_since is not None,
-        show_pay=_accept_requests(ctx.db),
     )
 
 
@@ -204,9 +212,10 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
     if action in _ADMIN_ACTIONS and not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
         return
-    if action in {"nodes", "hub_nodes", "cidr"} and not _action_visible(ctx, action):
-        module_key = "routing" if action == "cidr" else "nodes"
-        await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message(module_key))
+    if not _action_visible(ctx, action):
+        await send_message(
+            ctx.bot_token, ctx.chat_id, module_disabled_message(module_key_for(action))
+        )
         return
 
     # Любая кнопка/навигация выводит из режима переписки (кроме входа в него).
@@ -216,7 +225,8 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
         leave_chat_mode(ctx.db, ctx.user)
 
     if action == "more":
-        await handle_more_menu(ctx, message_id=message_id)
+        if not await _open_hub_view(ctx, "more"):
+            await handle_more_menu(ctx, message_id=message_id)
     elif action == "admin_chat":
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
@@ -313,6 +323,9 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
 
         await handle_request_more_config(ctx)
     elif action == "redeem_unlock":
+        if is_admin(ctx.user):
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.REDEEM_USER_ONLY)
+            return
         if not get_feature_service().is_enabled("unlock_codes"):
             await send_message(ctx.bot_token, ctx.chat_id, i18n.UNLOCK_CODES_DISABLED)
             return
@@ -328,7 +341,7 @@ async def handle_menu_text(ctx: BotContext, text: str) -> bool:
     action = i18n.MENU_ACTIONS.get((text or "").strip())
     if not action:
         return False
-    settings_fsm.clear_pending(ctx.telegram_user_id)
+    reset_user_flows(ctx.telegram_user_id)
     await _dispatch_action(ctx, action)
     return True
 
@@ -339,6 +352,6 @@ async def handle_menu_callback(ctx: BotContext, data: str, *, message_id: int | 
     action = data[len("nav:") :]
     if not action:
         return True
-    settings_fsm.clear_pending(ctx.telegram_user_id)
+    reset_user_flows(ctx.telegram_user_id)
     await _dispatch_action(ctx, action, message_id=message_id)
     return True

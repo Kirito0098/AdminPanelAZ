@@ -20,7 +20,11 @@ import { copyText } from '@/lib/clipboard'
 import { notifyRecipientsSummary } from './notifyRecipients'
 import type { AdminNotifySettings, TelegramLinkedUser, TelegramSettings } from '@/types'
 
-export type TelegramAuthMethod = 'oidc' | 'legacy'
+export type TelegramAuthMethod = 'oidc' | 'legacy' | 'none'
+
+function normalizeAuthMethod(value: string | null | undefined): TelegramAuthMethod {
+  return value === 'oidc' || value === 'none' ? value : 'legacy'
+}
 
 export type TelegramSection = 'bot' | 'miniapp' | 'interactive' | 'relay' | 'notify'
 
@@ -36,7 +40,8 @@ export function useTelegramSettings() {
   const [oidcClientSecret, setOidcClientSecret] = useState('')
   const [chatIds, setChatIds] = useState<string[]>([])
   const [telegramId, setTelegramId] = useState('')
-  const [notifyRecipientIds, setNotifyRecipientIds] = useState<number[]>([])
+  const [notifyRecipientIds, setNotifyRecipientIdsState] = useState<number[]>([])
+  const [notifyRecipientsAll, setNotifyRecipientsAll] = useState(false)
   const [notifyEnabled, setNotifyEnabled] = useState(false)
   const [notifyOnBackup, setNotifyOnBackup] = useState(false)
   const [interactiveEnabled, setInteractiveEnabled] = useState(false)
@@ -83,7 +88,7 @@ export function useTelegramSettings() {
         setSettings(tg)
         setBotUsername(tg.bot_username)
         setAuthMaxAge(String(tg.auth_max_age_seconds || 300))
-        setAuthMethod(tg.auth_method === 'oidc' ? 'oidc' : 'legacy')
+        setAuthMethod(normalizeAuthMethod(tg.auth_method))
         setOidcClientId(tg.oidc_client_id || '')
         setChatIds(tg.chat_ids?.length ? tg.chat_ids : tg.chat_id ? [tg.chat_id] : [])
         setNotifyEnabled(tg.notify_enabled)
@@ -98,7 +103,8 @@ export function useTelegramSettings() {
         const notify = notifyResult.value
         setAdminNotify(notify)
         setTelegramId(notify.telegram_id)
-        setNotifyRecipientIds(notify.recipient_user_ids ?? [])
+        setNotifyRecipientsAll(Boolean(notify.recipient_user_ids_all))
+        setNotifyRecipientIdsState(notify.recipient_user_ids ?? [])
         setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
         setNodeOfflineGraceMinutes(
           String(Math.max(1, Math.round((notify.node_offline_grace_seconds ?? 180) / 60))),
@@ -157,11 +163,22 @@ export function useTelegramSettings() {
     () => (linkedUsersLoaded ? linkedAdmins.map((admin) => admin.id) : null),
     [linkedAdmins, linkedUsersLoaded],
   )
-  const recipientsAll = notifyRecipientIds.length === 0
-  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdminIds)
+  const recipientsAll = notifyRecipientsAll
+  const notifyRecipients = notifyRecipientsSummary(
+    notifyRecipientIds,
+    linkedAdminIds,
+    notifyRecipientsAll,
+  )
   const hasNotifyRecipients = notifyRecipients.hasRecipients
   const notifyAllAdmins = notifyRecipients.usesAllAdmins
   const hasBackupRecipients = chatIds.length > 0
+  const setNotifyRecipientIds = useCallback(
+    (ids: number[] | ((prev: number[]) => number[])) => {
+      setNotifyRecipientsAll(false)
+      setNotifyRecipientIdsState(ids)
+    },
+    [],
+  )
 
   const handleSaveBot = async (e: FormEvent) => {
     e.preventDefault()
@@ -181,13 +198,14 @@ export function useTelegramSettings() {
       setSettings(updated)
       setBotUsername(updated.bot_username)
       setAuthMaxAge(String(updated.auth_max_age_seconds))
-      setAuthMethod(updated.auth_method === 'oidc' ? 'oidc' : 'legacy')
+      setAuthMethod(normalizeAuthMethod(updated.auth_method))
       setOidcClientId(updated.oidc_client_id || '')
       setOidcClientSecret('')
       setBotToken('')
       setAcceptAccessRequests(Boolean(updated.accept_access_requests))
       setPendingRequestCap(updated.pending_request_cap ?? 50)
-      success('Настройки бота сохранены')
+      if (updated.webhook_error) notifyError(updated.webhook_error)
+      else success('Настройки бота сохранены')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
     } finally {
@@ -233,7 +251,8 @@ export function useTelegramSettings() {
       const tgChanged = Object.keys(tgPatch).length > 0
       const [updated, updatedTgResult] = await Promise.all([
         updateAdminNotifySettings({
-          recipient_user_ids: notifyRecipientIds,
+          recipient_user_ids: notifyRecipientsAll ? [] : notifyRecipientIds,
+          recipient_user_ids_all: notifyRecipientsAll,
           events: eventToggles,
           node_offline_grace_seconds: graceMinutes * 60,
         }),
@@ -254,7 +273,8 @@ export function useTelegramSettings() {
         setNotifyOnBackup(updatedTg.notify_on_backup)
       }
       setTelegramId(updated.telegram_id)
-      setNotifyRecipientIds(updated.recipient_user_ids ?? [])
+      setNotifyRecipientsAll(Boolean(updated.recipient_user_ids_all))
+      setNotifyRecipientIdsState(updated.recipient_user_ids ?? [])
       setEventToggles(Object.fromEntries(updated.events.map((item) => [item.key, item.enabled])))
       setNodeOfflineGraceMinutes(String(Math.max(1, Math.round((updated.node_offline_grace_seconds ?? 180) / 60))))
       success('Настройки уведомлений сохранены')
@@ -444,6 +464,7 @@ export function useTelegramSettings() {
     notifyRecipientIds,
     setNotifyRecipientIds,
     recipientsAll,
+    setNotifyRecipientsAll,
     hasNotifyRecipients,
     notifyAllAdmins,
     hasBackupRecipients,

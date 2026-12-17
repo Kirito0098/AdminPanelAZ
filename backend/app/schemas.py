@@ -1582,6 +1582,7 @@ class TelegramSettingsResponse(BaseModel):
     webhook_registered: bool = False
     webhook_secret_set: bool = False
     webhook_set_at: str = ""
+    webhook_error: str = ""
     oidc_enabled: bool = False
     oidc_client_id: str = ""
     oidc_client_secret_set: bool = False
@@ -1623,7 +1624,7 @@ class TelegramSettingsUpdate(BaseModel):
     notify_enabled: bool | None = None
     notify_on_backup: bool | None = None
     interactive_enabled: bool | None = None
-    auth_method: Literal["oidc", "legacy"] | None = None
+    auth_method: Literal["oidc", "legacy", "none"] | None = None
     oidc_enabled: bool | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
@@ -1734,6 +1735,7 @@ class AdminNotifySettingsResponse(BaseModel):
 class AdminNotifySettingsUpdate(BaseModel):
     telegram_id: str | None = None
     recipient_user_ids: list[int] | None = None
+    recipient_user_ids_all: bool | None = None
     events: dict[str, bool] | None = None
     node_offline_grace_seconds: int | None = None
 

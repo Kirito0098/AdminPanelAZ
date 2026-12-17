@@ -18,6 +18,7 @@ from app.auth import get_tg_mini_user
 from app.database import get_db
 from app.models import Node, User, VpnConfig
 from app.services.feature_guards import get_feature_service, module_disabled_message
+from app.services.client_names import parse_plan_indexes, plan_name_for_index
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.vpn_profile_visibility import (
@@ -126,10 +127,18 @@ def me_configs(
     ]
     from app.services.user_closed_access import closed_access_payload
 
+    base_name = (current_user.client_base_name or "").strip()
+    plan_indexes = parse_plan_indexes(current_user.plan_config_indexes)
+    plan_names = (
+        [{"index": index, "name": plan_name_for_index(base_name, index)} for index in plan_indexes]
+        if base_name
+        else []
+    )
     return {
         "configs": configs_out,
         "closed_access": closed_access_payload(db, current_user),
         "status": _user_status(db, current_user),
+        "plan_names": plan_names,
     }
 
 

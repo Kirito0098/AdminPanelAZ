@@ -48,6 +48,7 @@ def send_config_files_to_chat(
     send_all: bool = False,
     run_async: bool = False,
     install_platform: InstallPlatform | None = None,
+    files: list[dict] | None = None,
 ) -> tuple[int, str | None]:
     """Send profile file(s) as Telegram documents. Returns (sent_count, error_message)."""
     if not bot_token:
@@ -61,7 +62,8 @@ def send_config_files_to_chat(
     if node is None:
         return 0, "Узел конфигурации не найден"
     adapter = get_adapter_for_node(node)
-    files = adapter.get_profile_files(config.client_name, VpnType(config.vpn_type.value))
+    if files is None:
+        files = adapter.get_profile_files(config.client_name, VpnType(config.vpn_type.value))
     files = filter_profile_files(files, visible_policy)
     if not files:
         return 0, "Файлы конфигурации не найдены"
@@ -76,6 +78,7 @@ def send_config_files_to_chat(
         targets = [files[0]]
 
     hosts = load_node_remote_hosts(db, config.node_id)
+    db.commit()  # сетевые вызовы к узлу и Bot API не идут при открытой транзакции
     deliverable = [item for item in targets if item.get("path")]
     try:
         # Одно чтение на выдачу: содержимое всех файлов берётся одним батчем
@@ -175,6 +178,7 @@ def send_config_for_user(
     send_all: bool = False,
     run_async: bool = False,
     install_platform: InstallPlatform | None = None,
+    files: list[dict] | None = None,
 ) -> tuple[int, str | None]:
     """Resolve destination chat and send config files (personal telegram_id only)."""
     if chat_id_override is not None:
@@ -204,5 +208,6 @@ def send_config_for_user(
         run_async=run_async,
         install_platform=install_platform,
         visible_policy=visible_policy,
+        files=files,
     )
     return sent, error

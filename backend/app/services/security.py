@@ -261,10 +261,12 @@ class SecurityService:
                 return False
 
             if not self.is_whitelist_port_firewall_active(db):
+                db.commit()
                 panel_port_firewall.disable()
                 return False
 
             entries = self._firewall_whitelist_entries(settings)
+            db.commit()
             return panel_port_firewall.sync(entries)
         except Exception:
             logger.exception("whitelist port firewall sync failed")
