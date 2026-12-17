@@ -124,3 +124,21 @@ def test_panel_nginx_template_accepts_the_backup_upload_limit():
     assert re.search(r"client_max_body_size\s+16m;", template_text), "лимит по умолчанию должен быть небольшим"
     assert "location = __ACCESS_PATH__/api/backups/upload" in subpath_text
     assert '"backups/upload:210m"' in common_text
+
+
+def test_upload_is_written_to_the_action_log(tmp_path, monkeypatch):
+    source = _manager(tmp_path / "src")
+    created = source.create_backup()
+    data = (source.backup_root / created["file_name"]).read_bytes()
+    manager = _manager(tmp_path / "panel")
+    audited: list[tuple] = []
+    monkeypatch.setattr(
+        backups_mod,
+        "audit_admin_action",
+        lambda db, actor, action, details=None, **_kw: audited.append((actor.username, action, details)),
+        raising=False,
+    )
+
+    entry = _upload(monkeypatch, manager, UploadFile(io.BytesIO(data), filename=created["file_name"]))
+
+    assert audited == [("admin", "settings_backup_upload", f"file={entry.file_name}")]

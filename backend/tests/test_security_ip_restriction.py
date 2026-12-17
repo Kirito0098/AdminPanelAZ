@@ -205,3 +205,14 @@ def test_disabling_the_restriction_needs_no_list(db_factory):
         assert updated["ip_restriction_ineffective"] is False
     finally:
         db.close()
+
+
+def test_ipv6_zone_entry_is_rejected_like_in_the_panel_form(client, db_factory):
+    response = client.patch(
+        "/api/security",
+        json={"ip_restriction_enabled": True, "allowed_ips": ["fe80::1%eth0"]},
+    )
+
+    assert response.status_code == 400
+    assert "fe80::1%eth0" in response.json()["detail"]
+    assert security_module.parse_allowed_network("fe80::1%eth0") is None

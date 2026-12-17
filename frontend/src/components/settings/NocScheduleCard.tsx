@@ -31,7 +31,7 @@ function orDefault(value: string | null | undefined, fallback: string): string {
 export default function NocScheduleCard() {
   const { user, refreshUser } = useAuth()
   const { timeZone, effectiveTimeZone } = useTimezone()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
 
   const [dailyTime, setDailyTime] = useState(DEFAULT_DAILY)
   const [weeklyDow, setWeeklyDow] = useState(DEFAULT_WEEKLY_DOW)
@@ -65,16 +65,21 @@ export default function NocScheduleCard() {
     setSaving(true)
     try {
       await updateSettings(patch)
-      await refreshUser()
-      success('Расписание NOC сохранено')
     } catch (err) {
       if (rollback.daily !== undefined) setDailyTime(rollback.daily)
       if (rollback.dow !== undefined) setWeeklyDow(rollback.dow)
       if (rollback.weekly !== undefined) setWeeklyTime(rollback.weekly)
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить расписание')
-    } finally {
       setSaving(false)
+      return
     }
+    success('Расписание NOC сохранено')
+    try {
+      await refreshUser()
+    } catch {
+      warning('Расписание сохранено, но профиль не обновился — обновите страницу')
+    }
+    setSaving(false)
   }
 
   const commitDaily = () => {

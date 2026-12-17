@@ -312,7 +312,7 @@ export default function BackupTab() {
 
   const stats = useMemo(() => {
     const totalBytes = backups.reduce((sum, b) => sum + b.size_bytes, 0)
-    const cfg = settingsDraft ?? settings
+    const cfg = settings
     const latest = backups.reduce<BackupEntry | null>(
       (acc, b) => (!acc || b.created_at > acc.created_at ? b : acc),
       null,
@@ -324,7 +324,7 @@ export default function BackupTab() {
       retention: cfg ? String(cfg.retention_count) : '—',
       latest,
     }
-  }, [backups, settings, settingsDraft])
+  }, [backups, settings])
 
   const snapshotsTotalBytes = useMemo(
     () => snapshots.reduce((sum, snapshot) => sum + snapshot.size_bytes, 0),

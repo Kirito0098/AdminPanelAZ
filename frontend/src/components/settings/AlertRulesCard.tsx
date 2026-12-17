@@ -39,6 +39,8 @@ import { LABEL_COOLDOWN_MIN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import type { AlertMetricInfo, AlertRule, Node } from '@/types'
 
+const MAX_THRESHOLD = 1_000_000_000
+
 const OPERATORS = [
   { id: 'gt', label: '>', name: 'больше' },
   { id: 'gte', label: '≥', name: 'больше или равно' },
@@ -114,7 +116,7 @@ export default function AlertRulesCard() {
   const [name, setName] = useState('')
   const [metric, setMetric] = useState('ovpn_online_total')
   const [operator, setOperator] = useState('gt')
-  const [threshold, setThreshold] = useState(50)
+  const [threshold, setThreshold] = useState('50')
   const [nodeId, setNodeId] = useState<string>('')
   const [cooldownMinutes, setCooldownMinutes] = useState(30)
 
@@ -179,13 +181,18 @@ export default function AlertRulesCard() {
       notifyError('Выберите узел для этой метрики')
       return
     }
+    const thresholdValue = threshold.trim() === '' ? Number.NaN : Number(threshold)
+    if (!(thresholdValue >= 0 && thresholdValue <= MAX_THRESHOLD)) {
+      notifyError('Порог: число от 0 до 1 000 000 000')
+      return
+    }
     setSaving(true)
     try {
       const created = await createAlertRule({
         name: name.trim(),
         metric,
         operator,
-        threshold,
+        threshold: thresholdValue,
         cooldown_minutes: cooldownMinutes,
         node_id: selectedMetric?.requires_node && nodeId ? Number(nodeId) : null,
       })
@@ -356,7 +363,7 @@ export default function AlertRulesCard() {
                     type="number"
                     className="h-10 w-24"
                     value={threshold}
-                    onChange={(e) => setThreshold(Number(e.target.value))}
+                    onChange={(e) => setThreshold(e.target.value)}
                   />
                 </div>
               </div>

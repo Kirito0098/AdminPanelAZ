@@ -34,6 +34,10 @@ function sameIdSet(left: readonly number[], right: readonly number[]): boolean {
 
 export type TelegramSection = 'bot' | 'miniapp' | 'interactive' | 'relay' | 'notify'
 
+function graceSecondsToMinutes(seconds: number | null | undefined): string {
+  return String(Math.max(1, Math.round((seconds ?? 180) / 60)))
+}
+
 export function useTelegramSettings() {
   const { success, error: notifyError } = useNotifications()
   const [settings, setSettings] = useState<TelegramSettings | null>(null)
@@ -112,9 +116,7 @@ export function useTelegramSettings() {
         setNotifyRecipientsAll(Boolean(notify.recipient_user_ids_all))
         setNotifyRecipientIdsState(notify.recipient_user_ids ?? [])
         setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
-        setNodeOfflineGraceMinutes(
-          String(Math.max(1, Math.round((notify.node_offline_grace_seconds ?? 180) / 60))),
-        )
+        setNodeOfflineGraceMinutes(graceSecondsToMinutes(notify.node_offline_grace_seconds))
       } else {
         errors.push(
           notifyResult.reason instanceof ApiError ? notifyResult.reason.message : 'Ошибка загрузки',
@@ -199,9 +201,7 @@ export function useTelegramSettings() {
     for (const [key, saved] of savedEvents) {
       if (Boolean(eventToggles[key]) !== saved) return true
     }
-    const savedGrace = adminNotify.node_offline_grace_seconds ?? 180
-    const savedMinutes = String(Math.max(1, Math.round(savedGrace / 60)))
-    return nodeOfflineGraceMinutes.trim() !== savedMinutes
+    return nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
   }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes])
   const notifyTestBlocked = useCallback(() => {
     if (!notifySettingsDirty) return false
@@ -259,6 +259,8 @@ export function useTelegramSettings() {
     setSavingNotify(true)
     try {
       const graceMinutes = Math.max(1, Math.min(1440, Number.parseInt(nodeOfflineGraceMinutes, 10) || 3))
+      const graceChanged =
+        !adminNotify || nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
       const serverChatIds = settings?.chat_ids?.length
         ? settings.chat_ids
         : settings?.chat_id
@@ -283,7 +285,7 @@ export function useTelegramSettings() {
           recipient_user_ids: notifyRecipientsAll ? [] : notifyRecipientIds,
           recipient_user_ids_all: notifyRecipientsAll,
           events: eventToggles,
-          node_offline_grace_seconds: graceMinutes * 60,
+          ...(graceChanged ? { node_offline_grace_seconds: graceMinutes * 60 } : {}),
         }),
         tgChanged ? updateTelegramSettings(tgPatch) : Promise.resolve(settings),
       ])
@@ -305,7 +307,7 @@ export function useTelegramSettings() {
       setNotifyRecipientsAll(Boolean(updated.recipient_user_ids_all))
       setNotifyRecipientIdsState(updated.recipient_user_ids ?? [])
       setEventToggles(Object.fromEntries(updated.events.map((item) => [item.key, item.enabled])))
-      setNodeOfflineGraceMinutes(String(Math.max(1, Math.round((updated.node_offline_grace_seconds ?? 180) / 60))))
+      setNodeOfflineGraceMinutes(graceSecondsToMinutes(updated.node_offline_grace_seconds))
       success('Настройки уведомлений сохранены')
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Ошибка сохранения'

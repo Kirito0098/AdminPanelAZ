@@ -122,6 +122,34 @@ def test_apply_rolls_back_when_restart_fails(service, monkeypatch):
     assert files["antizapret-udp.conf"] == CONF
 
 
+def test_apply_reports_rollback_restart_failure(service, monkeypatch):
+    svc, files = service
+    files["antizapret-tcp.conf"] = CONF
+    monkeypatch.setattr(svc, "list_openvpn_server_confs", lambda: ["antizapret-udp.conf", "antizapret-tcp.conf"])
+    monkeypatch.setattr(svc, "read_openvpn_server_conf", lambda name: files[name])
+    calls: list[str] = []
+
+    def _restart(unit: str) -> str:
+        calls.append(unit)
+        if unit == "openvpn-server@antizapret-tcp":
+            raise HTTPException(status_code=500, detail="restart failed")
+        if calls.count(unit) > 1:
+            raise HTTPException(status_code=500, detail="rollback failed")
+        return "ok"
+
+    monkeypatch.setattr(svc, "restart_service", _restart)
+
+    with pytest.raises(HTTPException) as exc:
+        svc.apply_openvpn_tuning(duplicate=False, logs=True)
+
+    assert exc.value.status_code == 400
+    assert "прежние конфиги восстановлены" in exc.value.detail
+    assert "openvpn-server@antizapret-udp" in exc.value.detail
+    assert "rollback failed" in exc.value.detail
+    assert files["antizapret-udp.conf"] == CONF
+    assert files["antizapret-tcp.conf"] == CONF
+
+
 def test_apply_mtu_patches_server_conf_and_wg_template(service, monkeypatch, tmp_path):
     svc, files = service
     templates = tmp_path / "templates"

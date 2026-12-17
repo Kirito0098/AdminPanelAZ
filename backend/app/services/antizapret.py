@@ -1241,16 +1241,20 @@ class AntiZapretService:
                 self.write_openvpn_server_conf(name, old)
             for path, (old, _new) in wg_patches.items():
                 path.write_text(old, encoding="utf-8")
+            rollback_errors: list[str] = []
             for unit in restarted:
                 try:
                     self.restart_service(unit)
-                except HTTPException:
-                    logger.warning("openvpn tuning: rollback restart failed for %s", unit)
+                except HTTPException as rollback_exc:
+                    logger.error(
+                        "openvpn tuning: rollback restart failed for %s: %s", unit, rollback_exc.detail
+                    )
+                    rollback_errors.append(f"{unit}: {rollback_exc.detail}")
             failed = units[len(restarted)] if len(restarted) < len(units) else "openvpn"
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"{failed} не перезапустился, прежние конфиги восстановлены. Ошибка: {exc.detail}",
-            ) from exc
+            detail = f"{failed} не перезапустился, прежние конфиги восстановлены. Ошибка: {exc.detail}"
+            if rollback_errors:
+                detail += ". После отката службы не поднялись: " + "; ".join(rollback_errors)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail) from exc
         return restarted
 
     def _restart_units_for(self, conf_names: list[str]) -> list[str]:

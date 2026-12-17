@@ -86,6 +86,14 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('RoutingOverviewTab бюджет маршрутов', () => {
+  it('без данных о бюджете показывает сообщение сервера вместо пустого места', async () => {
+    api.getRouteBudget.mockResolvedValue({ available: false, message: 'Нет данных о бюджете маршрутов: оценка не выполнялась' })
+
+    renderTab()
+
+    await screen.findByText('Нет данных о бюджете маршрутов: оценка не выполнялась')
+  })
+
   it('задержанный ответ прежнего запроса не перекрывает ответ нового', async () => {
     const first = deferred<RouteBudgetInfo>()
     const second = deferred<RouteBudgetInfo>()

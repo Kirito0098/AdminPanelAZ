@@ -1514,6 +1514,7 @@ def _log_decision_audit(
             username=admin.username,
             remote_addr=remote_addr,
             details=f"request_id={request.id}, type={request.request_type}",
+            target_user_id=request.user_id,
         )
     else:
         log_action(

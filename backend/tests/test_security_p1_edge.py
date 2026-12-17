@@ -342,9 +342,10 @@ def test_legacy_telegram_login_requires_browser_nonce_cookie(monkeypatch):
     shared_state.clear_states("tg_legacy_login_nonce")
 
     request = _http_request(path="/api/auth/telegram", query=b"id=777&auth_date=1&hash=x")
-    with pytest.raises(HTTPException) as exc:
-        auth_router.telegram_login_callback(request, MagicMock())
-    assert exc.value.status_code == 401
+    response = auth_router.telegram_login_callback(request, MagicMock())
+    assert response.status_code == 302
+    assert "tg_error=" in response.headers["location"]
+    assert "token" not in response.headers["location"]
 
 
 def test_legacy_telegram_login_nonce_is_single_use(monkeypatch):
@@ -376,9 +377,10 @@ def test_legacy_telegram_login_nonce_is_single_use(monkeypatch):
 
     first = auth_router.telegram_login_callback(request, MagicMock())
     assert first.status_code == 302
-    with pytest.raises(HTTPException) as exc:
-        auth_router.telegram_login_callback(request, MagicMock())
-    assert exc.value.status_code == 401
+    second = auth_router.telegram_login_callback(request, MagicMock())
+    assert second.status_code == 302
+    assert "tg_error=" in second.headers["location"]
+    assert "token" not in second.headers["location"]
     shared_state.clear_states("tg_legacy_login_nonce")
 
 

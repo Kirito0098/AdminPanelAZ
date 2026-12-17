@@ -4,9 +4,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WarperPage from '@/pages/WarperPage'
 import { INSTALL_CMD } from '@/components/warper/utils'
+import type { WarperDomainsResponse } from '@/types'
 
 const api = vi.hoisted(() => ({
-  getWarperDomains: vi.fn(async () => ({ domains: [], content: '' })),
+  getWarperDomains: vi.fn<() => Promise<WarperDomainsResponse>>(async () => ({
+    domains: [],
+    user_text: '',
+    lists: { gemini: false, chatgpt: false },
+  })),
   getWarperHealth: vi.fn<() => Promise<unknown>>(),
   getWarperStatus: vi.fn(async () => ({})),
   getWarperTraffic: vi.fn(async () => ({ data: {} })),
@@ -37,7 +42,12 @@ vi.mock('@/context/AuthContext', () => ({
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/components/warper/WarperHero', () => ({ default: () => null }))
-vi.mock('@/components/warper/OverviewCards', () => ({ default: () => null }))
+vi.mock('@/components/warper/OverviewCards', () => ({
+  default: ({ domainCount }: { domainCount: number | null }) => (
+    <div data-testid="overview-domain-count">{domainCount ?? '—'}</div>
+  ),
+}))
+vi.mock('@/components/warper/DomainsTab', () => ({ default: () => null }))
 
 vi.stubGlobal(
   'matchMedia',
@@ -150,5 +160,27 @@ describe('WarperPage: частичный отказ загрузки', () => {
     renderPage()
 
     expect(await screen.findByText(/Трафик: Таймаут трафика/)).toBeTruthy()
+  })
+})
+
+describe('WarperPage: счётчик доменов', () => {
+  it('считает пользовательские строки, а не элементы встроенных списков', async () => {
+    api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })
+    api.getWarperDomains.mockResolvedValueOnce({
+      user_text: '# Пользовательские домены:\nb.com\nc.com\n',
+      domains: [
+        { domain: 'b.com', type: 'user' },
+        { domain: 'c.com', type: 'user' },
+        { domain: 'gemini.example', type: 'gemini' },
+        { domain: 'chatgpt.example', type: 'chatgpt' },
+      ],
+      lists: { gemini: true, chatgpt: true },
+    })
+
+    renderPage()
+
+    await waitFor(() =>
+      expect(screen.getByTestId('overview-domain-count').textContent).toBe('2'),
+    )
   })
 })

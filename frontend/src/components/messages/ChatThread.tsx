@@ -13,6 +13,10 @@ import { formatDate, formatTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { UserMessageItem } from '@/types'
 
+const MESSAGE_MAX_LEN = 4096
+const ADMIN_REPLY_PREFIX = 'Сообщение от администратора:'
+const REPLY_MAX_LEN = MESSAGE_MAX_LEN - ADMIN_REPLY_PREFIX.length - 1
+
 
 function MessageAttachment({ userId, messageId }: { userId: number; messageId: number }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -303,7 +307,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
               }
             }}
             placeholder="Ответ абоненту…"
-            maxLength={4096}
+            maxLength={REPLY_MAX_LEN}
             rows={2}
             aria-label="Ответ абоненту"
             className="max-h-40 min-h-0 resize-none overflow-y-auto max-md:min-h-[44px] md:min-h-10 [field-sizing:content]"
@@ -319,7 +323,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         </div>
         {draft.length > 3800 && (
           <p className="text-right text-[10px] tabular-nums text-muted-foreground">
-            {draft.length} / 4096
+            {draft.length} / {REPLY_MAX_LEN}
           </p>
         )}
       </div>

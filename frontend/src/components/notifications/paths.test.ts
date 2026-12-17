@@ -41,6 +41,13 @@ describe('pathForNotification', () => {
     expect(pathForNotification(item({ category: 'services' }))).toBe('/monitoring')
   })
 
+  it('обновление панели ведёт в «Настройки → Обновления», активация ключа — в подписки', () => {
+    expect(pathForNotification(item({ event_type: 'panel_update_available', category: 'services' }))).toBe(
+      '/settings/updates',
+    )
+    expect(pathForNotification(item({ event_type: 'unlock_redeem', category: 'requests' }))).toBe('/subscription')
+  })
+
   it('известный user_id ведёт в абоненты, неизвестный — без перехода', () => {
     expect(pathForNotification(item({ category: 'tasks', action_payload: { user_id: 3 } }))).toBe('/users')
     expect(pathForNotification(item({ category: 'tasks' }))).toBeNull()

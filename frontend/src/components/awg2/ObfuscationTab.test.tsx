@@ -70,3 +70,36 @@ describe('ObfuscationTab: ошибка загрузки профиля', () => {
     expect(screen.queryByText('Не удалось загрузить профиль обфускации')).toBeNull()
   })
 })
+
+describe('ObfuscationTab: поля формы следуют за профилем', () => {
+  it('очищает mtu и host, когда сервер вернул пустые значения', async () => {
+    api.getAwg2Obfuscation.mockResolvedValueOnce({
+      preset: 'medium',
+      template: 'web',
+      fp: 'chrome',
+      mtu: 1280,
+      host: 'yandex.ru',
+      params: { Jc: '4' },
+    })
+    api.regenerateAwg2Obfuscation.mockResolvedValueOnce({
+      preset: 'medium',
+      template: 'web',
+      fp: 'chrome',
+      mtu: null,
+      host: null,
+      params: { Jc: '4' },
+    })
+    render(<ObfuscationTab health={{ installed: true }} />)
+
+    const mtuInput = (await screen.findByLabelText('MTU (необязательно)')) as HTMLInputElement
+    const hostInput = screen.getByLabelText('Хост (необязательно)') as HTMLInputElement
+    expect(mtuInput.value).toBe('1280')
+    expect(hostInput.value).toBe('yandex.ru')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Перегенерировать' }))
+
+    await waitFor(() => expect(api.regenerateAwg2Obfuscation).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mtuInput.value).toBe(''))
+    expect(hostInput.value).toBe('')
+  })
+})

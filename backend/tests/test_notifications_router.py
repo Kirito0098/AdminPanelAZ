@@ -321,3 +321,42 @@ def test_service_state_is_filtered_by_category_for_api(env):
     assert items == []
     assert unread == 0
     session.close()
+
+
+def test_read_endpoint_writes_action_log(env):
+    session = env.session_factory()
+    session.add(AdminPanelNotification(category="security", level="info", event_type="x", title="секрет"))
+    session.commit()
+    session.close()
+
+    response = env.client.post("/api/notifications/read", json={"up_to_id": 1})
+
+    assert response.status_code == 200
+    session = env.session_factory()
+    log = session.query(UserActionLog).filter(UserActionLog.action == "notification_read").one()
+    assert log.username == "admin"
+    assert "up_to_id=1" in (log.details or "")
+    assert "секрет" not in (log.details or "")
+    session.close()
+
+
+def test_state_endpoint_writes_action_log_only_on_success(env):
+    session = env.session_factory()
+    row = AdminPanelNotification(category="security", level="info", event_type="x", title="секрет")
+    session.add(row)
+    session.commit()
+    notification_id = row.id
+    session.close()
+
+    missing = env.client.post("/api/notifications/999999/state", json={"hidden": True})
+    assert missing.status_code == 404
+    ok = env.client.post(f"/api/notifications/{notification_id}/state", json={"hidden": True})
+    assert ok.status_code == 200
+
+    session = env.session_factory()
+    logs = session.query(UserActionLog).filter(UserActionLog.action == "notification_state").all()
+    assert len(logs) == 1
+    assert f"notification_id={notification_id}" in (logs[0].details or "")
+    assert "hidden=True" in (logs[0].details or "")
+    assert "секрет" not in (logs[0].details or "")
+    session.close()

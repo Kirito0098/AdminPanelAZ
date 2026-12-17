@@ -33,14 +33,13 @@ vi.mock('@/context/NodeContext', () => ({
   }),
 }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
-vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({
-    startGlobal: vi.fn(),
-    doneGlobal: vi.fn(),
-    withInline: <T,>(fn: () => Promise<T>) => fn(),
-    trackBackgroundTask: vi.fn(),
-  }),
+const progress = vi.hoisted(() => ({
+  startGlobal: vi.fn(),
+  doneGlobal: vi.fn(),
+  withInline: <T,>(fn: () => Promise<T>) => fn(),
+  trackBackgroundTask: vi.fn(),
 }))
+vi.mock('@/context/ProgressContext', () => ({ useProgress: () => progress }))
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))
 
 import EditFilesPage from '@/pages/EditFilesPage'
@@ -60,9 +59,9 @@ afterEach(() => {
   cleanup()
 })
 
-function renderPage() {
+function renderPage(url = '/edit-files') {
   return render(
-    <MemoryRouter initialEntries={['/edit-files']}>
+    <MemoryRouter initialEntries={[url]}>
       <EditFilesPage />
     </MemoryRouter>,
   )
@@ -234,5 +233,68 @@ describe('EditFilesPage черновик при смене узла', () => {
     fireEvent.click(compare)
     expect(api.getEditFileContent).toHaveBeenCalledTimes(1)
     expect(editor(container).value).toBe('edited\n')
+  })
+
+  it('«Обновить» не возвращает файл из ?file= поверх ручного выбора', async () => {
+    api.getEditFiles.mockResolvedValue([
+      { key: 'include_ips', title: 'Список A', filename: 'include-ips.txt' },
+      { key: 'include_hosts', title: 'Список B', filename: 'include-hosts.txt' },
+    ])
+    api.getEditFileContent.mockImplementation(async (key: string) => ({
+      key,
+      content: key === 'include_ips' ? 'a\n' : 'b\n',
+    }))
+
+    const { container } = renderPage('/edit-files?file=include_hosts')
+    await waitFor(() => expect(editor(container).value).toBe('b\n'))
+    fireEvent.click(screen.getByText('Список A'))
+    await waitFor(() => expect(editor(container).value).toBe('a\n'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(notif.success).toHaveBeenCalledWith('Данные обновлены'))
+
+    expect(editor(container).value).toBe('a\n')
+  })
+
+  async function openStaleDraft() {
+    const view = renderPage()
+    await waitFor(() => expect(editor(view.container).value).toBe('10.0.0.0/8\n'))
+    fireEvent.change(editor(view.container), { target: { value: 'edited\n' } })
+    node.active = { id: 2, name: 'node-b', status: 'online' }
+    api.getEditFileContent.mockResolvedValue({ key: 'include_ips', content: 'node-b\n' })
+    view.rerender(
+      <MemoryRouter initialEntries={['/edit-files']}>
+        <EditFilesPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText(/Правки относятся к файлу другого узла/)).toBeTruthy())
+    return view
+  }
+
+  it('«Обновить» из устаревшего черновика снимает блокировку сохранения', async () => {
+    const { container } = await openStaleDraft()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    const confirmButtons = await screen.findAllByRole('button', { name: 'Обновить' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
+
+    await waitFor(() => expect(editor(container).value).toBe('node-b\n'))
+    expect(screen.queryByText(/Правки относятся к файлу другого узла/)).toBeNull()
+  })
+
+  it('«Отменить» на устаревшем черновике загружает файл текущего узла', async () => {
+    const { container } = await openStaleDraft()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить правки' }))
+
+    await waitFor(() => expect(editor(container).value).toBe('node-b\n'))
+    expect(screen.queryByText(/Правки относятся к файлу другого узла/)).toBeNull()
+  })
+
+  it('редактор только для чтения, когда узел недоступен для записи', async () => {
+    node.active = { id: 1, name: 'node-a', status: 'offline' }
+    const { container } = renderPage()
+    await waitFor(() => expect(editor(container).value).toBe('10.0.0.0/8\n'))
+    expect(editor(container).readOnly).toBe(true)
   })
 })

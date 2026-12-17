@@ -8,9 +8,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus
+from app.models import AlertRule, AlertRuleMetric, AlertRuleOperator, Node, NodeStatus
 from app.services import monitoring_overview, node_remote_cache
 from app.services.noc_incidents import build_noc_incidents
+from app.services.shared_helpers import utcnow_naive
 
 
 class _Adapter:
@@ -79,3 +80,30 @@ def test_incidents_reuse_overview_cache(db, monkeypatch):
     assert (adapter.service_calls, adapter.awg2_calls) == calls_after_first
     assert [item.id for item in second.items] == [item.id for item in first.items]
     assert "service_down:1:wireguard" in {item.id for item in first.items}
+
+
+def test_alert_rule_incident_links_to_settings_monitoring_section(db, monkeypatch):
+    db.add(Node(id=1, name="node-a", host="h1", is_local=True, status=NodeStatus.online))
+    db.add(
+        AlertRule(
+            id=7,
+            name="Много клиентов",
+            metric=AlertRuleMetric.ovpn_online_total,
+            operator=AlertRuleOperator.gt,
+            threshold=5,
+            last_triggered_at=utcnow_naive(),
+        )
+    )
+    db.commit()
+    adapter = _Adapter()
+    monkeypatch.setattr(monitoring_overview, "get_adapter_for_node", lambda node: adapter)
+    monkeypatch.setattr(monitoring_overview, "is_awg2_enabled", lambda db: True)
+    monkeypatch.setattr(monitoring_overview, "fetch_awg2_peers_for_adapter", lambda adapter: [])
+    monkeypatch.setattr(
+        monitoring_overview, "extract_cidr_routes_count", lambda adapter, node_id: None
+    )
+
+    items = {item.id: item for item in build_noc_incidents(db).items}
+
+    # SettingsPage читает раздел из /settings/:section?, а не из query-параметра.
+    assert items["alert:7"].href == "/settings/monitoring"

@@ -760,7 +760,7 @@ def list_presets_endpoint(
 def create_preset_endpoint(
     payload: PresetCreate,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     """Создать шаблон. При is_default флаг снимается со всех остальных."""
     if not get_feature_service().is_enabled("user_provisioning"):
@@ -768,7 +768,7 @@ def create_preset_endpoint(
             status.HTTP_403_FORBIDDEN,
             detail="Раздел «Предоставление доступа» отключён администратором.",
         )
-    return create_preset(
+    preset = create_preset(
         db,
         name=payload.name,
         node_ids=payload.node_ids,
@@ -779,6 +779,10 @@ def create_preset_endpoint(
         access_days=payload.access_days,
         is_default=payload.is_default,
     )
+    _audit_admin_action(
+        db, admin, "provisioning_preset_create", f"preset_id={preset.id}, name={preset.name}"
+    )
+    return preset
 
 
 @router.put("/presets/{preset_id}", response_model=PresetResponse)
@@ -786,7 +790,7 @@ def update_preset_endpoint(
     preset_id: int,
     payload: PresetUpdate,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     """Обновить шаблон."""
     if not get_feature_service().is_enabled("user_provisioning"):
@@ -809,6 +813,9 @@ def update_preset_endpoint(
     )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Шаблон не найден")
+    _audit_admin_action(
+        db, admin, "provisioning_preset_update", f"preset_id={row.id}, name={row.name}"
+    )
     return row
 
 
@@ -816,7 +823,7 @@ def update_preset_endpoint(
 def delete_preset_endpoint(
     preset_id: int,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     """Удалить шаблон."""
     if not get_feature_service().is_enabled("user_provisioning"):
@@ -826,6 +833,7 @@ def delete_preset_endpoint(
         )
     if not delete_preset(db, preset_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Шаблон не найден")
+    _audit_admin_action(db, admin, "provisioning_preset_delete", f"preset_id={preset_id}")
     return MessageResponse(message="Шаблон удалён")
 
 
@@ -910,9 +918,10 @@ def get_requests_cooldown(
 def put_requests_cooldown(
     body: CooldownSettingsUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
-    set_cooldown_hours(db, body.hours)
+    hours = set_cooldown_hours(db, body.hours)
+    _audit_admin_action(db, admin, "access_request_cooldown_update", f"hours={hours}")
     blocked, total = list_cooldown_blocked(db, limit=50, offset=0)
     return {"hours": cooldown_hours(db), "total": total, "blocked": blocked}
 
@@ -1286,6 +1295,12 @@ def _client_ip(request):
     return ip if isinstance(ip, str) else None
 
 
+def _audit_admin_action(db, admin: User, action: str, details: str) -> None:
+    """Запись в общий журнал по действию без целевого абонента (учитывает audit_log_enabled)."""
+    if settings.audit_log_enabled:
+        log_action(db, action=action, user_id=admin.id, username=admin.username, details=details)
+
+
 def _record_user_history(db, *, action, current_user, user, request, details=None):
     """Безусловная запись действия по абоненту (не зависит от audit_log_enabled)."""
     log_action(
@@ -1297,6 +1312,22 @@ def _record_user_history(db, *, action, current_user, user, request, details=Non
         details=details or f"target={user.username}",
         target_user_id=user.id,
     )
+
+
+_USER_HISTORY_FIELDS = (
+    "password",
+    "role",
+    "is_active",
+    "access_until",
+    "note",
+    "traffic_limit_bytes",
+    "config_quota",
+    "panel_login_enabled",
+    "telegram_id",
+    "can_create_configs",
+    "can_manage_configs",
+    "visible_vpn_profiles",
+)
 
 
 @router.get("/{user_id}/history", response_model=list[UserHistoryEntry])
@@ -1388,6 +1419,7 @@ def update_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
 
+    requested_fields = set(payload.model_fields_set)
     is_admin = current_user.role == UserRole.admin
     if not is_admin and current_user.id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
@@ -1568,15 +1600,15 @@ def update_user(
         resync_user_chat_commands_sync(db, user)
     if payload.password and should_scrub_env_after_password_change(user.username):
         scrub_admin_bootstrap_secret_from_env()
-    if (
-        payload.password
-        or payload.role is not None
-        or payload.is_active is not None
-        or access_until_updated
-        or "note" in payload.model_fields_set
-    ):
+    history_fields = [name for name in _USER_HISTORY_FIELDS if name in requested_fields]
+    if history_fields:
         _record_user_history(
-            db, action="user_update", current_user=current_user, user=user, request=request
+            db,
+            action="user_update",
+            current_user=current_user,
+            user=user,
+            request=request,
+            details=f"target={user.username}, fields={','.join(history_fields)}",
         )
     response = UserResponse.model_validate(user)
     if cascade_warning:
@@ -1918,6 +1950,7 @@ def update_provisioning(
 @router.post("/{user_id}/provisioning/configs")
 def add_provisioning_config(
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -1942,6 +1975,14 @@ def add_provisioning_config(
         db, user_id=user.id, actor_username=admin.username, confirm_deletions=False
     )
     db.refresh(user)
+    _record_user_history(
+        db,
+        action="user_provision_config_add",
+        current_user=admin,
+        user=user,
+        request=request,
+        details=f"target={user.username}, index={free}",
+    )
     assignments = db.query(UserNodeAssignment).filter_by(user_id=user.id).all()
     return {
         "index": free,
@@ -1954,6 +1995,7 @@ def add_provisioning_config(
 def remove_provisioning_config(
     user_id: int,
     index: int,
+    request: Request,
     confirm_deletions: bool = False,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
@@ -2016,6 +2058,14 @@ def remove_provisioning_config(
         confirm_deletions=confirm_deletions,
     )
     db.refresh(user)
+    _record_user_history(
+        db,
+        action="user_provision_config_remove",
+        current_user=admin,
+        user=user,
+        request=request,
+        details=f"target={user.username}, index={index}",
+    )
     assignments = db.query(UserNodeAssignment).filter_by(user_id=user.id).all()
     return UserProvisionedResponse(
         user=_user_summary(user, [row.node_id for row in assignments]), task_id=task.id
@@ -2302,8 +2352,9 @@ def get_user_config_access_endpoint(
 def put_user_config_access_endpoint(
     user_id: int,
     payload: UserConfigAccessUpdate,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -2314,6 +2365,14 @@ def put_user_config_access_endpoint(
             detail="Доп. доступ к клиентам доступен только для роли «Пользователь»",
         )
     set_user_config_access(db, user_id, payload.config_groups)
+    _record_user_history(
+        db,
+        action="user_config_access_update",
+        current_user=admin,
+        user=user,
+        request=request,
+        details=f"target={user.username}, groups={len(payload.config_groups)}",
+    )
     return MessageResponse(message="Доступ к клиентам обновлён")
 
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from app.routers import edit_files as edit_files_router
 from app.routers import routing as routing_router
@@ -392,3 +393,28 @@ def test_write_protocol_enable_flags_uses_atomic_write(tmp_path, monkeypatch):
         antizapret_settings.write_protocol_enable_flags(setup, {"OPENVPN_UDP_ENABLE": "n"})
 
     assert setup.read_text(encoding="utf-8") == original
+
+
+def test_save_edit_file_keeps_adapter_http_exception_status(monkeypatch):
+    def _write(filename, _content):
+        raise ConfigFileUnsupportedError(filename)
+
+    monkeypatch.setattr(edit_files_router, "require_ha_primary_for_config_ops", lambda *_a, **_k: None)
+    monkeypatch.setattr(edit_files_router, "get_active_node", lambda _db: SimpleNamespace(id=1, name="primary"))
+    monkeypatch.setattr(
+        edit_files_router,
+        "get_active_adapter",
+        lambda _db: SimpleNamespace(write_config_file=_write),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        edit_files_router.save_edit_file(
+            file_key="include_hosts",
+            payload=FileContentUpdate(content="a.example\n"),
+            db=SimpleNamespace(),
+            current_user=SimpleNamespace(id=7, username="admin"),
+        )
+
+    assert exc_info.value.status_code == 503
+    assert "node agent" in exc_info.value.detail
+    assert not exc_info.value.detail.startswith("Не удалось сохранить файл")

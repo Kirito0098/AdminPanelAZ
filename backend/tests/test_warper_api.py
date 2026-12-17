@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from app.auth import require_admin
 from app.database import get_db
 from app.routers import warper as warper_router
-from app.services.warper import SINGBOX_ACTIONS
+from app.services.warper import SINGBOX_ACTIONS, extract_proxy_link
 
 NODE = SimpleNamespace(id=7, name="Германия", host="10.0.0.7")
 
@@ -63,6 +63,21 @@ def client(adapter, monkeypatch):
         (HYSTERIA2_LINK, "set_warper_mode_hy2", {"args": (HYSTERIA2_LINK,)}),
         (SS_LINK, "set_warper_mode_slave", {"kwargs": {"link": SS_LINK}}),
         (
+            "VLESS://uuid-1@host.example:443?security=reality&type=tcp",
+            "set_warper_mode_vless",
+            {"args": (VLESS_LINK,)}
+        ),
+        (
+            "HY2://password@host.example:443",
+            "set_warper_mode_hy2",
+            {"args": (HY2_LINK,)}
+        ),
+        (
+            "SS://YWVzLTI1Ni1nY206cGFzcw@host.example:8388#donor",
+            "set_warper_mode_slave",
+            {"kwargs": {"link": SS_LINK}},
+        ),
+        (
             "trojan://secret@host.example:443",
             "set_warper_mode_slave",
             {"kwargs": {"link": "trojan://secret@host.example:443"}},
@@ -92,6 +107,17 @@ def test_pasted_warper_output_is_reduced_to_the_link(client, adapter):
     adapter.set_warper_mode_slave.assert_called_once_with(link=SS_LINK)
     adapter.set_warper_mode_vless.assert_not_called()
     adapter.set_warper_mode_hy2.assert_not_called()
+
+
+def test_extract_proxy_link_lowercases_only_the_scheme():
+    assert (
+        extract_proxy_link("VLESS://Uuid@Host:443/Path?security=Reality")
+        == "vless://Uuid@Host:443/Path?security=Reality"
+    )
+    assert (
+        extract_proxy_link("run: SS://AbC@Host:8388#Donor")
+        == "ss://AbC@Host:8388#Donor"
+    )
 
 
 def test_host_port_key_goes_to_slave_without_link(client, adapter):

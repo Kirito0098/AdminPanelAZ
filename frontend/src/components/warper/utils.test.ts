@@ -25,8 +25,11 @@ describe('extractProxyLink', () => {
     expect(extractProxyLink('hysteria2://pass@host:8443')).toBe('hysteria2://pass@host:8443')
   })
 
-  it('accepts an upper-case scheme', () => {
-    expect(extractProxyLink('SS://abc@host:1')).toBe('SS://abc@host:1')
+  it('lowercases an upper-case scheme but keeps the link body intact', () => {
+    expect(extractProxyLink('SS://abc@host:1')).toBe('ss://abc@host:1')
+    expect(extractProxyLink('VLESS://Uuid@Host:443/Path?security=Reality')).toBe(
+      'vless://Uuid@Host:443/Path?security=Reality',
+    )
   })
 
   it('leaves unknown or empty input as-is', () => {

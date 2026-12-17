@@ -50,3 +50,25 @@ def test_effective_links_override_defaults():
 
     assert effective["openvpn"]["android"] == "https://own.example/a.apk"
     assert effective["wireguard"]["ios"] == svc.DEFAULT_APP_URLS["wireguard"]["ios"]
+
+
+def test_app_links_routes_follow_client_portal_toggle():
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app.routers import client_portal
+    from app.schemas import PortalAppLinksUpdate
+
+    with patch("app.routers.client_portal.get_feature_service") as feats:
+        feats.return_value.is_enabled.return_value = False
+        with pytest.raises(HTTPException) as get_exc:
+            client_portal.get_app_links(_=MagicMock(), db=MagicMock())
+        with pytest.raises(HTTPException) as put_exc:
+            client_portal.put_app_links(
+                PortalAppLinksUpdate(links={}), MagicMock(), admin=MagicMock(), db=MagicMock()
+            )
+
+    assert get_exc.value.status_code == 403
+    assert put_exc.value.status_code == 403

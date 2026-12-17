@@ -120,7 +120,8 @@ def _remote_include_entry(
     if not provider.get("enabled"):
         entry["include_status"] = INCLUDE_NOT_ENABLED
         return entry
-    # The agent reports counts only; equal counts mean the include file is current.
+    # The agent reports counts only: a different count proves the include is stale, but an equal one
+    # cannot prove the content matches, so it is reported as unknown rather than in sync.
     used = include_counts.get(include_name)
     if used is None:
         used = provider.get("cidr_count")
@@ -129,7 +130,7 @@ def _remote_include_entry(
         return entry
     used = int(used or 0)
     entry["include_cidr_count"] = used
-    entry["include_status"] = INCLUDE_IN_SYNC if used == controller_count else INCLUDE_STALE
+    entry["include_status"] = INCLUDE_UNKNOWN if used == controller_count else INCLUDE_STALE
     return entry
 
 

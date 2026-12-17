@@ -70,3 +70,19 @@ describe('NocScheduleCard', () => {
     expect(api.updateSettings).not.toHaveBeenCalled()
   })
 })
+
+describe('NocScheduleCard profile refresh', () => {
+  it('keeps the saved value and reports success when the profile refresh fails', async () => {
+    auth.refreshUser.mockRejectedValueOnce(new Error('500'))
+    render(<NocScheduleCard />)
+    const input = screen.getByLabelText('Ежедневно') as HTMLInputElement
+
+    fireEvent.change(input, { target: { value: '09:30' } })
+    fireEvent.blur(input)
+
+    await waitFor(() => expect(notif.success).toHaveBeenCalledWith('Расписание NOC сохранено'))
+    expect(notif.error).not.toHaveBeenCalled()
+    expect(notif.warning).toHaveBeenCalled()
+    expect(input.value).toBe('09:30')
+  })
+})

@@ -97,6 +97,8 @@ def save_edit_file(
         adapter.write_config_file(filename, payload.content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Не удалось сохранить файл: {exc}") from exc
 

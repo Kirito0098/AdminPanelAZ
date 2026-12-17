@@ -96,6 +96,17 @@ describe('SettingsTab черновики при смене узла', () => {
     expect(fresh.value).toBe('')
   })
 
+  it('нормализует схему ссылки до нижнего регистра перед отправкой', async () => {
+    render(<SettingsTab health={HEALTH} />)
+    const link = await selectSlaveMode()
+    fireEvent.change(link, { target: { value: 'SS://AbC@host.example:8388' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Применить Slave' }))
+
+    await waitFor(() =>
+      expect(api.setWarperModeSlaveLink).toHaveBeenCalledWith('ss://AbC@host.example:8388'),
+    )
+  })
+
   it('у тумблеров FullVPN и автопатча есть доступные имена', async () => {
     render(<SettingsTab health={HEALTH} />)
 

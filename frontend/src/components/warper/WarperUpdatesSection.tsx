@@ -39,6 +39,11 @@ export default function WarperUpdatesSection({ health, readonly = false }: Warpe
 
   useEffect(() => () => closeStream(), [closeStream, activeNode?.id])
 
+  useEffect(() => {
+    setUpdating(false)
+    setLogLines([])
+  }, [activeNode?.id])
+
   const load = useCallback(async (force = false) => {
     setLoading(true)
     await runLatest(requests, () => checkWarperUpdates(force), {

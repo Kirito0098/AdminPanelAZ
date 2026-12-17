@@ -224,6 +224,10 @@ def create_unlock_code(
     if int(max_redemptions) < 1:
         raise ValueError("max_redemptions must be at least 1")
 
+    expires_at = _to_db_datetime(code_expires_at)
+    if expires_at is not None and expires_at <= _to_db_datetime(_now()):
+        raise ValueError("Срок жизни кода должен быть в будущем")
+
     normalized_protocols = _normalize_protocols(protocols)
     normalized_clients = _normalize_allowed_client_names(allowed_client_names)
     if target_user_id is not None:
@@ -254,7 +258,7 @@ def create_unlock_code(
         redemption_count=0,
         allowed_client_names=json.dumps(normalized_clients, ensure_ascii=False),
         target_user_id=int(target_user_id) if target_user_id is not None else None,
-        code_expires_at=_to_db_datetime(code_expires_at),
+        code_expires_at=expires_at,
         created_by_user_id=creator.id if creator is not None else None,
         comment=(comment or "").strip() or None,
     )

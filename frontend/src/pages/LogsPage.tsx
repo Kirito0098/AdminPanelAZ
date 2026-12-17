@@ -18,6 +18,7 @@ import {
   Bell,
 } from 'lucide-react'
 import {
+  ACTION_LOG_LIMIT,
   ApiError,
   downloadActionLogsExport,
   getActionLogs,
@@ -61,7 +62,8 @@ import { usePageTab } from '@/hooks/usePageTab'
 import { formatDateTime } from '@/lib/datetime'
 import { actionLogDetailsLabel } from '@/lib/actionLogDetails'
 import { actionLogLabel } from '@/lib/actionLogLabels'
-import { groupConsecutiveActionLogs, type ActionLogGroup } from '@/lib/groupActionLogs'
+import { eventLineCountLabel } from '@/lib/eventLineCount'
+import { actionSearchScopeHint, groupConsecutiveActionLogs, type ActionLogGroup } from '@/lib/groupActionLogs'
 import { cn } from '@/lib/utils'
 import type {
   ActionLogEntry,
@@ -916,9 +918,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                       {selectedEventProfile && (
                         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <Badge variant="default">
-                            {selectedEventProfile.line_count > 0
-                              ? `${selectedEventProfile.line_count} строк`
-                              : 'Нет событий'}
+                            {eventLineCountLabel(selectedEventProfile.line_count, selectedEventProfile.recent_lines.length)}
                           </Badge>
                           <span>{selectedEventProfile.source_name}</span>
                         </div>
@@ -932,7 +932,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                             <div className="mb-3 flex flex-wrap items-center gap-2">
                               <span className="font-medium">{profile.profile}</span>
                               <Badge variant="default">
-                                {profile.line_count > 0 ? `${profile.line_count} строк` : 'Нет событий'}
+                                {eventLineCountLabel(profile.line_count, profile.recent_lines.length)}
                               </Badge>
                               <span className="text-xs text-muted-foreground">{profile.source_name}</span>
                             </div>
@@ -994,6 +994,12 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                       className="pl-9"
                     />
                   </div>
+
+                  {actionSearch.trim() && actionSearchScopeHint(actions.length, ACTION_LOG_LIMIT) && (
+                    <p className="text-xs text-muted-foreground">
+                      {actionSearchScopeHint(actions.length, ACTION_LOG_LIMIT)}
+                    </p>
+                  )}
 
                   {actions.length === 0 ? (
                     <EmptyState

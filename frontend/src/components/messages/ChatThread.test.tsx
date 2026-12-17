@@ -284,3 +284,13 @@ describe('ChatThread защита от устаревших ответов', () 
     }
   })
 })
+
+describe('ChatThread поле ответа', () => {
+  it('лимит поля учитывает префикс Telegram, как бэкенд', async () => {
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    const field = screen.getByLabelText('Ответ абоненту') as HTMLTextAreaElement
+    expect(field.maxLength).toBe(4096 - 'Сообщение от администратора:'.length - 1)
+  })
+})

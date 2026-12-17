@@ -21,7 +21,7 @@ import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
 import type { WarperDomainsResponse, WarperHealthResponse, WarperStatusResponse } from '@/types'
-import { formatNodeLabel, type WarperTab } from '@/components/warper/utils'
+import { countWarperUserDomains, formatNodeLabel, type WarperTab } from '@/components/warper/utils'
 
 export default function WarperPage() {
   const { activeNode, loading: nodeLoading } = useNode()
@@ -94,7 +94,7 @@ export default function WarperPage() {
           setHealth(healthData)
           setStatus(statusData)
           setDomainsPayload(domainsData)
-          setDomainCount(domainsData?.domains?.length ?? null)
+          setDomainCount(domainsData ? countWarperUserDomains(domainsData) : null)
           setTrafficToday(trafficData?.data ?? null)
           setPartialLoadError(partialError)
         },

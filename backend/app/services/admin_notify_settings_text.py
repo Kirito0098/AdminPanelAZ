@@ -16,6 +16,7 @@ SETTINGS_CHANGE_LABELS: dict[str, str] = {
     "settings_backup_test_telegram": "Запущен тест бэкапа в Telegram",
     "settings_backup_auto_failed": "Авто-бэкап не создан",
     "settings_backup_telegram_failed": "Авто-бэкап создан, но не отправлен в Telegram",
+    "settings_backup_awg2_skipped": "Авто-бэкап создан без слоя AWG 2.0",
     "settings_monitor_update": "Изменены настройки монитора",
     "settings_retention_update": "Изменены настройки хранения данных",
     "user_visible_vpn_profiles_default": "Изменена видимость профилей VPN по умолчанию",
@@ -231,6 +232,11 @@ def user_action_tg_action_line(
         if details_value:
             return f"Авто-бэкап создан, но не отправлен в Telegram: {details_value}"
         return "Авто-бэкап создан, но не отправлен в Telegram"
+
+    if key == "settings_backup_awg2_skipped":
+        if details_value:
+            return f"Авто-бэкап создан без слоя AWG 2.0: {details_value}"
+        return "Авто-бэкап создан без слоя AWG 2.0"
 
     if key == "settings_restart_service":
         svc = target_value or "сервис"

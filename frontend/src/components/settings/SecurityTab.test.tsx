@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SecurityTab from './SecurityTab'
 import { allowlistSaveError, parseAllowlistInput } from './ipAllowlistUi'
-import type { SecuritySettings } from '@/types'
+import type { ScannerBan, SecuritySettings } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   },
   getSecuritySettings: vi.fn(),
   updateSecuritySettings: vi.fn(),
-  getScannerBans: vi.fn(async () => ({ active_bans: [] })),
+  getScannerBans: vi.fn(async () => ({ active_bans: [] as ScannerBan[] })),
   getClientIp: vi.fn(async () => ({ client_ip: '203.0.113.5', allowed: true })),
   getActiveWebSessions: vi.fn(async () => []),
   getEventWebhookSettings: vi.fn(async () => null),
@@ -375,5 +375,26 @@ describe('parseAllowlistInput', () => {
     const empty = parseAllowlistInput('')
     expect(allowlistSaveError(empty, false)).toBeNull()
     expect(allowlistSaveError(empty, true)).toMatch(EMPTY_LIST_TEXT)
+  })
+})
+
+describe('SecurityTab scanner bans', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('counts the remaining ban time down without reloading the list', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    api.getScannerBans.mockResolvedValue({
+      active_bans: [{ ip: '198.51.100.7', ban_until: 0, remaining_seconds: 900, strikes: 3, long_term: false }],
+    })
+    render(<SecurityTab />)
+    expect(await screen.findByText('15 мин')).toBeTruthy()
+
+    await act(async () => {
+      vi.advanceTimersByTime(10 * 60 * 1000)
+    })
+
+    expect(screen.getByText('5 мин')).toBeTruthy()
   })
 })

@@ -70,9 +70,9 @@ const SERVICES = [
 ] as const
 
 const RETENTION_PRESETS = [
-  { id: 'compact', label: 'Экономия (трафик 14д)', traffic: 14, logs: 14, metrics: 7 },
-  { id: 'balanced', label: 'Стандарт (трафик 30д)', traffic: 30, logs: 30, metrics: 14 },
-  { id: 'long', label: 'Долго (трафик 90д)', traffic: 90, logs: 90, metrics: 30 },
+  { id: 'compact', label: 'Экономия (трафик 14д)', traffic: 14, sessions: 14, logs: 14, metrics: 7 },
+  { id: 'balanced', label: 'Стандарт (трафик 30д)', traffic: 30, sessions: 30, logs: 30, metrics: 14 },
+  { id: 'long', label: 'Долго (трафик 90д)', traffic: 90, sessions: 90, logs: 90, metrics: 30 },
 ] as const
 
 const INTERVAL_PRESETS = [6, 12, 24] as const
@@ -165,6 +165,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [service, setService] = useState<string>(SERVICES[0])
   const [busy, setBusy] = useState<string | null>(null)
   const [nodes, setNodes] = useState<Node[]>([])
+  const [nodesError, setNodesError] = useState(false)
   const [rebootNodeId, setRebootNodeId] = useState<number | null>(null)
   const [pendingReboots, setPendingReboots] = useState<ServerRebootPendingItem[]>([])
   const [pendingRebootsError, setPendingRebootsError] = useState<string | null>(null)
@@ -200,13 +201,21 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     void loadGeoIpStatus()
   }, [loadGeoIpStatus])
 
-  useEffect(() => {
+  const loadNodes = useCallback(() => {
+    setNodesError(false)
     void getNodes()
       .then((list) => {
         setNodes(list.filter((n) => (n.node_kind || 'vpn') !== 'proxy'))
       })
-      .catch(() => setNodes([]))
+      .catch(() => {
+        setNodes([])
+        setNodesError(true)
+      })
   }, [])
+
+  useEffect(() => {
+    loadNodes()
+  }, [loadNodes])
 
   useEffect(() => {
     if (rebootNodeId != null || !activeNode) return
@@ -360,6 +369,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     setRetention({
       ...retention,
       traffic_sample_retention_days: preset.traffic,
+      traffic_session_retention_days: preset.sessions,
       action_log_retention_days: preset.logs,
       resource_metrics_retention_days: preset.metrics,
     })
@@ -412,6 +422,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     ? RETENTION_PRESETS.find(
         (p) =>
           p.traffic === retention.traffic_sample_retention_days &&
+          p.sessions === retention.traffic_session_retention_days &&
           p.logs === retention.action_log_retention_days &&
           p.metrics === retention.resource_metrics_retention_days,
       )?.id
@@ -425,7 +436,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <SettingsStatCard
           label="VPN-узлы"
-          value={vpnNodes.length}
+          value={nodesError ? '—' : vpnNodes.length}
           hint="доступны для перезагрузки ОС"
           icon={Server}
         />
@@ -879,7 +890,14 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             </SettingsAlert>
           ))}
 
-          {vpnNodes.length === 0 ? (
+          {nodesError ? (
+            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-destructive/40 px-3 py-4 text-center text-sm">
+              <p className="text-destructive">Не удалось загрузить узлы</p>
+              <Button type="button" variant="outline" size="sm" onClick={loadNodes}>
+                Повторить
+              </Button>
+            </div>
+          ) : vpnNodes.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border/80 px-3 py-4 text-center text-sm text-muted-foreground">
               VPN-узлы не найдены
             </p>

@@ -22,7 +22,7 @@ from app.schemas import (
     PreRestoreSnapshotEntry,
 )
 from app.services import backup_operations
-from app.services.admin_action_context import actor_from_request
+from app.services.admin_action_context import actor_from_request, audit_admin_action
 from app.services.admin_notify import admin_notify_service
 from app.services.backup_manager import BackupManager
 from app.services.backup_operations import (
@@ -156,6 +156,7 @@ def upload_backup(
         tmp_path.unlink(missing_ok=True)
 
     actor = actor_from_request(admin, request)
+    audit_admin_action(db, actor, "settings_backup_upload", f"file={result['file_name']}")
     if restore:
         restore_result = _restore_panel_and_restart(manager, result["file_name"], db)
         _record_backup_restore_side_effects(

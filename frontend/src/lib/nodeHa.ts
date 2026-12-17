@@ -7,6 +7,10 @@ type NodeHaMembership = {
 
 export type NodeHaRole = 'primary' | 'replica'
 
+export function sameSyncGroups(a: NodeSyncGroup[], b: NodeSyncGroup[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 export function findNodeHaMembership(
   nodeId: number,
   groups: NodeSyncGroup[],

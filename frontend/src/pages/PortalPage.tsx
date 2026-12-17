@@ -112,6 +112,15 @@ function formatPortalDate(value: string | null): string {
   }).format(date)
 }
 
+function portalExpiresLabel(status?: { expires_at: string | null; expires_label: string }): string {
+  const date = parseTimestamp(status?.expires_at)
+  if (!date) return status?.expires_label || 'Бессрочно'
+  const until = new Intl.DateTimeFormat('ru-RU').format(date)
+  const msLeft = date.getTime() - Date.now()
+  if (msLeft <= 0) return `истёк ${until}`
+  return `${Math.floor(msLeft / 86_400_000)} дн. (до ${until})`
+}
+
 function StatCard({
   label,
   value,
@@ -432,17 +441,28 @@ export default function PortalPage() {
       setLoading(false)
       return
     }
+    let cancelled = false
+    setError(null)
+    setData(null)
     setLoading(true)
     fetchPublicPortalMeta(token)
       .then((meta) => {
+        if (cancelled) return
         const first = pickPortalSelection(normalizePortalNodes(meta), null, '')
         setData(meta)
         setSelectedNodeId(first.node?.node_id ?? null)
         setSelectedClientKey(first.client ? portalClientKey(first.client) : '')
         setProtocol(preferredClientProtocol(first.client))
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Ошибка загрузки'))
-      .finally(() => setLoading(false))
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Ошибка загрузки')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [token])
 
   useEffect(() => {
@@ -537,11 +557,11 @@ export default function PortalPage() {
     data && data.kind === 'user' && !bannerDismissed ? (data.portal_banner ?? null) : null
 
   const handleDismissBanner = async () => {
-    setBannerDismissed(true)
     try {
       await dismissPublicPortalBanner(token)
-    } catch {
-      /* баннер скрыт локально — повторная попытка не нужна */
+      setBannerDismissed(true)
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Не удалось скрыть уведомление')
     }
   }
 
@@ -649,7 +669,7 @@ export default function PortalPage() {
           />
           <StatCard
             label="Истекает"
-            value={status?.expires_label || 'Бессрочно'}
+            value={portalExpiresLabel(status)}
             icon={<CalendarDays size={14} />}
             tone="border-orange-400/30 bg-orange-400/10 text-orange-300"
           />

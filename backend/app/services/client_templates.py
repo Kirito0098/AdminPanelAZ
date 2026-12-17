@@ -37,6 +37,7 @@ _CLEARABLE_TEMPLATE_FIELDS = frozenset(
     }
 )
 
+TRAFFIC_LIMIT_PARTIAL = "Лимит трафика в шаблоне задан не полностью: укажите значение и единицу"
 TRAFFIC_LIMIT_APPLY_FAILED = "Не удалось применить лимит трафика — конфиг не создан"
 
 
@@ -97,6 +98,17 @@ def update_template(db: Session, template: ClientTemplate, **fields) -> ClientTe
             raise ValueError("Шаблон с таким именем уже существует")
         template.name = name
         del fields["name"]
+    # Clearing one half of the traffic limit clears the other, so a template never keeps a half limit.
+    for cleared, partner in (
+        ("traffic_limit_value", "traffic_limit_unit"),
+        ("traffic_limit_unit", "traffic_limit_value"),
+    ):
+        if fields.get(cleared, True) is None and partner not in fields:
+            fields[partner] = None
+    limit_value = fields.get("traffic_limit_value", template.traffic_limit_value)
+    limit_unit = fields.get("traffic_limit_unit", template.traffic_limit_unit)
+    if bool(limit_value) != bool((limit_unit or "").strip()):
+        raise ValueError(TRAFFIC_LIMIT_PARTIAL)
     for key, value in fields.items():
         if value is not None or key in _CLEARABLE_TEMPLATE_FIELDS:
             setattr(template, key, value)
@@ -190,6 +202,8 @@ def apply_template(
     # fails with its own message and leaves no side effects behind.
     limit_bytes: int | None = None
     period_days: int | None = None
+    if bool(template.traffic_limit_value) != bool((template.traffic_limit_unit or "").strip()):
+        raise ValueError(TRAFFIC_LIMIT_PARTIAL)
     if template.traffic_limit_value and template.traffic_limit_unit:
         limit_bytes = parse_traffic_limit_bytes(
             template.traffic_limit_value,

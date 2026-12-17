@@ -114,6 +114,7 @@ def get_app_links(
     db: Session = Depends(get_db),
 ):
     """Ссылки на приложения в клиентском портале (пусто — официальные)."""
+    _require_portal_enabled()
     return PortalAppLinksResponse(links=get_portal_app_links(db), defaults=DEFAULT_APP_URLS)
 
 
@@ -124,6 +125,7 @@ def put_app_links(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_portal_enabled()
     links, warnings = set_portal_app_links(db, payload.links)
     if settings.audit_log_enabled:
         log_action(

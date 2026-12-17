@@ -52,6 +52,7 @@ function renderAndSubmit() {
   fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'alice' } })
   fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: 'secret' } })
   fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+  return container
 }
 
 describe('LoginPage: поле 2FA по доступному фактору', () => {
@@ -93,5 +94,48 @@ describe('LoginPage: поле 2FA по доступному фактору', () 
 
     expect(await screen.findByLabelText('Код 2FA')).toBeTruthy()
     expect(screen.getByRole('button', { name: /^Войти$/ })).toBeTruthy()
+  })
+})
+
+
+describe('LoginPage: шаг 2FA и истёкший временный токен', () => {
+  const totpChallenge = {
+    requires_2fa: true,
+    temp_token: 'tmp',
+    passkey_available: false,
+    totp_available: true,
+  }
+
+  it('возвращает к вводу пароля, когда сессия 2FA истекла', async () => {
+    auth.login.mockResolvedValue(totpChallenge)
+    api.login2FA.mockRejectedValue(new api.ApiError('Сессия 2FA истекла, войдите снова', 401))
+    const container = renderAndSubmit()
+
+    fireEvent.change(await screen.findByLabelText('Код 2FA'), { target: { value: '123456' } })
+    fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+
+    await waitFor(() => expect(screen.queryByLabelText('Код 2FA')).toBeNull())
+    expect(notif.error).toHaveBeenCalledWith('Сессия 2FA истекла, войдите снова')
+  })
+
+  it('остаётся на шаге 2FA при неверном коде', async () => {
+    auth.login.mockResolvedValue(totpChallenge)
+    api.login2FA.mockRejectedValue(new api.ApiError('Неверный код 2FA', 401))
+    const container = renderAndSubmit()
+
+    fireEvent.change(await screen.findByLabelText('Код 2FA'), { target: { value: '000000' } })
+    fireEvent.submit(container.querySelector('form') as HTMLFormElement)
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Неверный код 2FA'))
+    expect(screen.getByLabelText('Код 2FA')).toBeTruthy()
+  })
+
+  it('не требует логин и пароль на шаге 2FA', async () => {
+    auth.login.mockResolvedValue(totpChallenge)
+    renderAndSubmit()
+
+    await screen.findByLabelText('Код 2FA')
+    expect(screen.getByLabelText('Логин').hasAttribute('required')).toBe(false)
+    expect(screen.getByLabelText('Пароль').hasAttribute('required')).toBe(false)
   })
 })

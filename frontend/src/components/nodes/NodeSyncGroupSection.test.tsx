@@ -350,6 +350,83 @@ describe('NodeSyncGroupSection: одна операция на все групп
   })
 })
 
+describe('NodeSyncGroupSection: legacy-группа с одним доменом', () => {
+  const legacyGroup: NodeSyncGroup = {
+    ...createdGroup(),
+    id: 8,
+    shared_domain: 'old.example.com',
+    shared_domain_wireguard: null,
+    primary_node_id: 10,
+    replica_node_ids: [11],
+    replica_node_names: ['replica-11'],
+  }
+
+  it('не подставляет OpenVPN-домен в поле WireGuard и не материализует override при сохранении', async () => {
+    api.updateNodeSyncGroup.mockReset()
+    api.updateNodeSyncGroup.mockResolvedValue(legacyGroup)
+    api.applyNodeSyncGroupSharedDomain.mockReset()
+    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[legacyGroup]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+    const wireguardInput = screen.getByLabelText('Домен WG/AWG 1.5') as HTMLInputElement
+    expect(wireguardInput.value).toBe('')
+
+    fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA 2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    await waitFor(() => expect(api.updateNodeSyncGroup).toHaveBeenCalledTimes(1))
+    expect(api.updateNodeSyncGroup).toHaveBeenCalledWith(
+      8,
+      expect.objectContaining({
+        name: 'EU-HA 2',
+        shared_domain: 'old.example.com',
+        shared_domain_wireguard: '',
+      }),
+    )
+    await waitFor(() => expect(api.getNodeSyncGroups).toHaveBeenCalled())
+    expect(api.applyNodeSyncGroupSharedDomain).not.toHaveBeenCalled()
+  })
+})
+
+describe('NodeSyncGroupSection: опрос групп без лишних обновлений', () => {
+  it('не вызывает onGroupsChanged, если опрос вернул те же группы', async () => {
+    const group = createdGroup()
+    const onGroupsChanged = vi.fn()
+    api.getNodeSyncGroups.mockReset()
+    api.getNodeSyncGroups.mockResolvedValue([group])
+    render(
+      <NodeSyncGroupSection
+        nodes={nodes}
+        groupsLoaded
+        initialGroups={[group]}
+        onGroupsChanged={onGroupsChanged}
+      />,
+    )
+
+    const poll = interval.mock.mock.calls[interval.mock.mock.calls.length - 1][0] as () => void
+    await act(async () => {
+      poll()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(api.getNodeSyncGroups).toHaveBeenCalledTimes(1)
+    expect(onGroupsChanged).not.toHaveBeenCalled()
+
+    api.getNodeSyncGroups.mockResolvedValue([{ ...group, sync_status: 'synced' }])
+    await act(async () => {
+      poll()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(onGroupsChanged).toHaveBeenCalledTimes(1))
+    expect(onGroupsChanged).toHaveBeenCalledWith([
+      expect.objectContaining({ sync_status: 'synced' }),
+    ])
+  })
+})
+
 describe('NodeSyncGroupSection: ошибка загрузки групп из контекста', () => {
   it('показывает ошибку с повтором вместо пустого состояния', async () => {
     const onRetryGroups = vi.fn(async () => undefined)

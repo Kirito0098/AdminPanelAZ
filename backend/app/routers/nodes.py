@@ -696,18 +696,20 @@ def update_node(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
 
     kind = node.node_kind.strip().lower()
-    # /api/nodes is ALWAYS_ALLOWED — block mutating proxy cards when module is off.
-    if kind == NODE_KIND_PROXY and not is_proxy_nodes_enabled(db):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("proxy_nodes"),
-        )
+    # /api/nodes is ALWAYS_ALLOWED — enforce only the matching module at handler level.
+    if kind == NODE_KIND_PROXY:
+        if not is_proxy_nodes_enabled(db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=module_disabled_message("proxy_nodes"),
+            )
+    else:
+        _require_nodes_module(db)
 
     updates = payload.model_dump(exclude_unset=True)
 
@@ -912,7 +914,6 @@ def refresh_proxy_status(
     db: Session = Depends(get_db),
 ):
     """Обновить статус с агента и синхронизировать кэш destination_ip."""
-    _require_nodes_module(db)
     node = _require_proxy_node(node_id, db)
     return _proxy_status_response(node, sync=True, db=db)
 
@@ -925,7 +926,6 @@ def put_proxy_destination(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    _require_nodes_module(db)
     node = _require_proxy_node(node_id, db)
     try:
         from proxy_agent.iptables_dest import validate_destination_ip

@@ -3,13 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MaintenanceTab from './MaintenanceTab'
 import { validateRetention } from './MaintenanceTab'
-import type { RetentionSettings } from '@/types'
+import type { Node, RetentionSettings } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {},
   cancelServerReboot: vi.fn(),
   getGeoIpStatus: vi.fn(async () => null),
-  getNodes: vi.fn(async () => []),
+  getNodes: vi.fn(async () => [] as Node[]),
   getPendingServerReboots: vi.fn(async () => ({ items: [] })),
   getRetentionSettings: vi.fn(),
   recreateProfiles: vi.fn(),
@@ -91,5 +91,38 @@ describe('validateRetention', () => {
     expect(validateRetention({ ...snapshot, traffic_sample_retention_days: 0 })).toContain(
       'Трафик',
     )
+  })
+})
+
+describe('MaintenanceTab retention presets', () => {
+  it('applies the sessions retention together with the preset', async () => {
+    api.getRetentionSettings.mockResolvedValue({
+      ...snapshot,
+      enabled: true,
+      traffic_session_retention_days: 60,
+    })
+    render(<MaintenanceTab settings={null} />)
+    fireEvent.click(await screen.findByText('Хранение и карта'))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Экономия (трафик 14д)' }))
+
+    const sessions = (await screen.findByLabelText('Сессии VPN, дн.')) as HTMLInputElement
+    expect(sessions.value).toBe('14')
+  })
+})
+
+describe('MaintenanceTab nodes load', () => {
+  it('shows a load error with retry instead of an empty node list', async () => {
+    api.getNodes.mockRejectedValueOnce(new api.ApiError('503'))
+    render(<MaintenanceTab settings={null} />)
+
+    expect(await screen.findByText('Не удалось загрузить узлы')).toBeTruthy()
+    expect(screen.queryByText('VPN-узлы не найдены')).toBeNull()
+
+    api.getNodes.mockResolvedValueOnce([{ id: 1, name: 'node-1', node_kind: 'vpn', status: 'online' } as unknown as Node])
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText(/node-1/)).toBeTruthy()
+    expect(screen.queryByText('Не удалось загрузить узлы')).toBeNull()
   })
 })

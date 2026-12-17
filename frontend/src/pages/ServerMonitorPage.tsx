@@ -60,7 +60,8 @@ import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { PercentBar } from '@/components/ui/percent-bar'
-import { formatDate, formatDateTime, formatTime } from '@/lib/datetime'
+import { bandwidthPointLabel } from '@/lib/bandwidthPointLabel'
+import { formatDateTime } from '@/lib/datetime'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import type { BandwidthChart, ResourceHistory, ServerMetrics } from '@/types'
@@ -629,11 +630,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       if (!label && !timestamp) return []
       return [
         {
-          label: timestamp
-            ? range === '1d'
-              ? formatTime(timestamp, { hour: '2-digit', minute: '2-digit' })
-              : formatDate(timestamp, { day: '2-digit', month: '2-digit' })
-            : label,
+          label: bandwidthPointLabel(range, label, timestamp),
           rx: activeBwChart.rx_mbps[i] ?? 0,
           tx: activeBwChart.tx_mbps[i] ?? 0,
         },
@@ -641,7 +638,9 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     }) ?? []
   const bandwidthAxisCaption =
     activeBwChart?.timestamps?.length && activeBwChart.time_base === 'node_local'
-      ? `Ось: пояс профиля · данные vnStat собраны в TZ узла (${activeBwChart.node_timezone ?? 'UTC'})`
+      ? range === '1d'
+        ? `Ось: пояс профиля · данные vnStat собраны в TZ узла (${activeBwChart.node_timezone ?? 'UTC'})`
+        : `Ось: календарные дни в TZ узла (${activeBwChart.node_timezone ?? 'UTC'})`
       : activeBwChart
         ? 'Ось: локальное время узла (TZ неизвестен)'
         : null

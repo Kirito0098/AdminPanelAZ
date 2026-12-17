@@ -479,8 +479,8 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                 <div className="text-sm font-medium">Готово к включению на узле</div>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {recommendedToEnable.length}{' '}
-                  {recommendedToEnable.length === 1 ? 'список' : 'списка'} с надёжной рекомендацией доступны на узле, но
-                  выключены.
+                  {recommendedToEnable.length === 1 ? 'список' : 'списка'} с надёжной рекомендацией доступны на активном
+                  узле, но выключены. Анализ не привязан к узлу, с которого снят лог.
                 </p>
               </div>
               <Button size="sm" onClick={() => onNavigateTab('providers')}>

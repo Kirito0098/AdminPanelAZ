@@ -392,3 +392,21 @@ def test_preview_survives_missing_directories(tmp_path, monkeypatch):
     assert preview["per_node"][0]["status"] == "ok"
     assert preview["stale_files"] == []
     assert preview["has_stale_includes"] is False
+
+
+def test_remote_include_equal_count_is_not_reported_in_sync():
+    # The agent reports line counts only: equal counts cannot prove the include content matches.
+    providers = {CLOUDFLARE: {"enabled": True}}
+
+    entry = deploy_preview._remote_include_entry(CLOUDFLARE, 2, providers, {CLOUDFLARE_INCLUDE: 2})
+
+    assert entry["include_status"] == "unknown"
+    assert entry["include_cidr_count"] == 2
+
+
+def test_remote_include_different_count_is_stale():
+    providers = {CLOUDFLARE: {"enabled": True}}
+
+    entry = deploy_preview._remote_include_entry(CLOUDFLARE, 2, providers, {CLOUDFLARE_INCLUDE: 1})
+
+    assert entry["include_status"] == "stale"

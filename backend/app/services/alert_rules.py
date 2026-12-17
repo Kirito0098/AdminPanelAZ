@@ -91,12 +91,12 @@ def _naive_utc(value: datetime | None) -> datetime:
     return normalized.replace(tzinfo=None) if normalized is not None else utcnow_naive()
 
 
-def _traffic_collector_lag_seconds(db: Session) -> float:
+def _traffic_collector_lag_seconds(db: Session) -> float | None:
     from app.models import UserTrafficSample
 
     last_sample = db.query(func.max(UserTrafficSample.created_at)).scalar()
     if last_sample is None:
-        return -1.0
+        return None
     last_naive = _naive_utc(last_sample)
     now = utcnow_naive()
     return float(max(0, int((now - last_naive).total_seconds())))
@@ -156,7 +156,7 @@ def resolve_metric_value(
             metric_key,
             lambda: _traffic_collector_lag_seconds(db),
         )
-        return float(lag)
+        return None if lag is None else float(lag)
     if metric_key == AlertRuleMetric.node_offline_seconds.value:
         if node_id is not None:
             node = _cached_value(

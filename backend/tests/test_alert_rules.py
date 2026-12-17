@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -473,3 +474,37 @@ def test_cooldown_normalizes_aware_and_naive_utc(db):
 
     assert result["skipped_reason"] == "cooldown"
     assert result["triggered"] is False
+
+
+def test_traffic_collector_lag_without_samples_is_unavailable_not_negative(db):
+    rule = AlertRule(
+        name="lag",
+        metric=AlertRuleMetric.traffic_collector_lag_seconds,
+        operator=AlertRuleOperator.lt,
+        threshold=60,
+        enabled=True,
+        cooldown_minutes=30,
+    )
+    db.add(rule)
+    db.commit()
+
+    result = alert_rules_service.evaluate_rule(db, rule)
+
+    assert result["value"] is None
+    assert result["skipped_reason"] == "metric_unavailable"
+    assert result["triggered"] is False
+
+
+@pytest.mark.parametrize("threshold", [-5, 1e12])
+def test_create_rejects_threshold_out_of_range(client, threshold):
+    response = client.post(
+        "/api/alert-rules",
+        json={"name": "Порог", "metric": "nodes_offline", "operator": "gt", "threshold": threshold},
+    )
+
+    assert response.status_code == 422
+
+
+def test_update_rejects_negative_threshold():
+    with pytest.raises(ValidationError):
+        AlertRuleUpdate(threshold=-1)

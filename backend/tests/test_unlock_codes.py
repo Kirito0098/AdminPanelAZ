@@ -1790,3 +1790,20 @@ def test_unlock_codes_routes_log_create_and_revoke():
     assert actions == ["unlock_code_create", "unlock_code_revoke"]
     db.close()
     engine.dispose()
+
+
+def test_create_unlock_code_rejects_expiry_in_the_past(db):
+    admin = _make_user(db)
+
+    with pytest.raises(ValueError, match="в будущем"):
+        create_unlock_code(
+            db,
+            grant_days=3,
+            protocols=["openvpn"],
+            mode="single",
+            max_redemptions=1,
+            code_expires_at=datetime(2020, 1, 1, tzinfo=timezone.utc),
+            creator=admin,
+        )
+
+    assert db.query(UnlockCode).count() == 0

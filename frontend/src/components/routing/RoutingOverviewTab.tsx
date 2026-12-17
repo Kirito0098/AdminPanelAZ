@@ -145,6 +145,15 @@ export default function RoutingOverviewTab({
         </div>
       )}
 
+      {routeBudget && !routeBudget.available && (
+        <div className="rounded-xl border bg-card p-4">
+          <div className="text-sm font-medium">Бюджет маршрутов OpenVPN</div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {routeBudget.message || 'Бюджет будет посчитан после первой оценки или сборки'}
+          </p>
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           label="Провайдеры активны"

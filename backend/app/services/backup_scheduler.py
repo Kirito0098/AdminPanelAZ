@@ -111,7 +111,8 @@ def collect_backup_config_contents(db) -> dict[str, str] | None:
         return None
 
 
-def collect_awg2_backup_archive(db) -> bytes | None:
+def collect_awg2_backup_archive(db, failures: list[str] | None = None) -> bytes | None:
+    """Export the AZ-AWG2 overlay; an export error is appended to ``failures`` so the caller can report it."""
     if not get_feature_service().is_enabled("awg2"):
         return None
     try:
@@ -126,6 +127,8 @@ def collect_awg2_backup_archive(db) -> bytes | None:
         return adapter.export_awg2_backup()
     except Exception as exc:
         logger.warning("Could not export AZ-AWG2 overlay for backup: %s", exc)
+        if failures is not None:
+            failures.append(f"{type(exc).__name__}: {exc}")
         return None
 
 
@@ -157,8 +160,9 @@ def _run_auto_backup_once(
         retention = int(_get_setting(db, "backup_retention", "5") or "5")
         config_contents = collect_backup_config_contents(db)
         awg2_archive = None
+        awg2_failures: list[str] = []
         if _get_setting(db, "backup_awg2_enabled", "true") == "true":
-            awg2_archive = collect_awg2_backup_archive(db)
+            awg2_archive = collect_awg2_backup_archive(db, awg2_failures)
         try:
             result = manager.create_backup(
                 include_configs=bool(config_contents),
@@ -217,7 +221,13 @@ def _run_auto_backup_once(
                                 telegram_errors.append(error)
             except Exception as exc:
                 logger.warning("Auto AntiZapret backup (client.sh 8) failed: %s", exc)
-        if telegram_errors:
+        if awg2_failures:
+            _record_auto_backup_error(
+                db,
+                "; ".join(awg2_failures + telegram_errors),
+                settings_key="settings_backup_awg2_skipped",
+            )
+        elif telegram_errors:
             _record_auto_backup_error(db, "; ".join(telegram_errors), settings_key="settings_backup_telegram_failed")
         db.commit()
         logger.info("Auto-backup created: %s", result["file_name"])

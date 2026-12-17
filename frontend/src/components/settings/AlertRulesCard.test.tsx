@@ -149,3 +149,19 @@ describe('AlertRulesCard: доступность полей', () => {
     expect(gt.getAttribute('aria-pressed')).toBe('false')
   })
 })
+
+describe('AlertRulesCard: порог', () => {
+  it.each([
+    ['пустой', ''],
+    ['отрицательный', '-5'],
+  ])('не создаёт правило, если порог %s', async (_title, value) => {
+    render(<AlertRulesCard />)
+    fireEvent.change(await screen.findByLabelText('Название'), { target: { value: 'Правило' } })
+    fireEvent.change(screen.getByLabelText('Порог'), { target: { value } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить правило' }))
+
+    expect(api.createAlertRule).not.toHaveBeenCalled()
+    expect(notif.error).toHaveBeenCalledWith('Порог: число от 0 до 1 000 000 000')
+  })
+})

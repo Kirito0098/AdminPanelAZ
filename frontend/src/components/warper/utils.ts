@@ -1,5 +1,6 @@
 import { nodeNameWithHost } from '@/lib/nodeLabels'
-import type { Node, WarperHealthResponse } from '@/types'
+import { resolveWarperDomainsSeedText } from '@/lib/warperDomainsSeed'
+import type { Node, WarperDomainsResponse, WarperHealthResponse } from '@/types'
 
 export { buildUserDomainsTextFromItems } from '@/lib/warperDomainsSeed'
 
@@ -45,6 +46,10 @@ export function countActiveTextLines(text: string): number {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#')).length
+}
+
+export function countWarperUserDomains(payload: WarperDomainsResponse | null | undefined): number {
+  return countActiveTextLines(resolveWarperDomainsSeedText(payload))
 }
 
 export function buildIpRangesTextFromItems(ranges: Array<string | Record<string, unknown>>): string {
@@ -119,11 +124,18 @@ export type WarperOutboundMode = 'warp' | 'slave' | 'wg' | 'vless' | 'hy2' | 'op
 export const DEFAULT_FAKE_SUBNET = '10.224.0.0/16'
 
 const PROXY_LINK_RE = /(?:ss|vless|hy2|hysteria2):\/\/[^\s"']+/i
+const PROXY_SCHEMES = new Set(['ss', 'vless', 'hy2', 'hysteria2'])
+
+function normalizeProxyLinkScheme(link: string): string {
+  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(link)
+  if (!match || !PROXY_SCHEMES.has(match[1].toLowerCase())) return link
+  return `${match[1].toLowerCase()}${link.slice(match[1].length)}`
+}
 
 /** Pulls the donor link out of pasted `warperslave link` output or a `warper mode … '<link>'` line. */
 export function extractProxyLink(text: string): string {
   const value = text.trim()
-  return PROXY_LINK_RE.exec(value)?.[0] ?? value
+  return normalizeProxyLinkScheme(PROXY_LINK_RE.exec(value)?.[0] ?? value)
 }
 
 export const WARP_KEY_SOURCES = [

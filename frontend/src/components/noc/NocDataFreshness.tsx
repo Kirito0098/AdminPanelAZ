@@ -35,11 +35,19 @@ function geoipLabel(mode?: string | null): string {
   return 'GeoIP: ip-api'
 }
 
+// Бэкенд дописывает «+db_sessions», когда к снимку узла добавлены сессии из БД.
+const DB_SESSIONS_SUFFIX = '+db_sessions'
+
 function sourceLabel(source?: string | null): string {
-  if (source === 'management_socket') return `${protocolLabel('openvpn')}: сокет управления`
-  if (source === 'status_log') return `${protocolLabel('openvpn')}: журнал статусов`
+  const openvpn = protocolLabel('openvpn')
+  const withDb = source?.endsWith(DB_SESSIONS_SUFFIX) ?? false
+  const base = withDb ? source!.slice(0, -DB_SESSIONS_SUFFIX.length) : source
+  const dbSuffix = withDb ? ' + сессии из БД' : ''
+  if (base === 'management_socket') return `${openvpn}: сокет управления${dbSuffix}`
+  if (base === 'status_log') return `${openvpn}: журнал статусов${dbSuffix}`
   if (source === 'federated') return 'Сводка: все узлы'
-  if (source === 'db_fallback') return `${protocolLabel('openvpn')}: сессии из БД`
+  if (source === 'db_fallback') return `${openvpn}: сессии из БД`
+  if (source === 'none') return `${openvpn}: нет данных`
   return 'Источник данных: не определён'
 }
 

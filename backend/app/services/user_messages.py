@@ -22,6 +22,8 @@ SETTING_BOT_TOKEN = "telegram_bot_token"
 DIRECTION_IN = "in"
 DIRECTION_OUT = "out"
 REPLY_PREFIX = "Сообщение от администратора:"
+# Префикс уходит в Telegram вместе с текстом ответа — отсюда меньший лимит.
+ADMIN_REPLY_MAX_LEN = MESSAGE_MAX_LEN - len(REPLY_PREFIX) - 1
 
 
 def _now() -> datetime:

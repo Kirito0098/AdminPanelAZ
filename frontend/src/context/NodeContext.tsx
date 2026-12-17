@@ -3,6 +3,7 @@ import * as api from '@/api/client'
 import { useAuth } from '@/context/AuthContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { createActiveNodeTracker, deleteNodeInTab, onActiveNodeChanged, refreshActiveNode } from '@/lib/expectedNode'
+import { sameSyncGroups } from '@/lib/nodeHa'
 import type { Node, NodeHaContext, NodeSyncGroup } from '@/types'
 
 interface ActiveNodeState {
@@ -44,6 +45,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [syncGroups, setSyncGroups] = useState<NodeSyncGroup[]>([])
   const [syncGroupsLoaded, setSyncGroupsLoaded] = useState(false)
   const [syncGroupsError, setSyncGroupsError] = useState<string | null>(null)
+  const syncGroupsRef = useRef<NodeSyncGroup[]>([])
   const nodesRequestRef = useRef(0)
   const syncGroupsRequestRef = useRef(0)
   const [resolvedForUserId, setResolvedForUserId] = useState<number | null>(null)
@@ -103,6 +105,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const refreshSyncGroups = useCallback(async () => {
     if (!user || user.role !== 'admin') {
       syncGroupsRequestRef.current += 1
+      syncGroupsRef.current = []
       setSyncGroups([])
       setSyncGroupsError(null)
       setSyncGroupsLoaded(false)
@@ -113,7 +116,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     try {
       const groups = await api.getNodeSyncGroups()
       if (requestId !== syncGroupsRequestRef.current || !isCurrentUser()) return
-      setSyncGroups(groups)
+      const changed = !sameSyncGroups(syncGroupsRef.current, groups)
+      syncGroupsRef.current = groups
+      if (changed) setSyncGroups(groups)
       setSyncGroupsError(null)
       setSyncGroupsLoaded(true)
     } catch (err) {
@@ -130,12 +135,14 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const applySyncGroups = useCallback(
     (groups: NodeSyncGroup[]) => {
       syncGroupsRequestRef.current += 1
-      setSyncGroups(groups)
+      const changed = !sameSyncGroups(syncGroupsRef.current, groups)
+      syncGroupsRef.current = groups
+      if (changed) setSyncGroups(groups)
       setSyncGroupsError(null)
       setSyncGroupsLoaded(true)
       // HA-роль активного узла живёт в /nodes/active: без refresh() readonly-режим и
-      // HA-гарды отстают от только что сохранённой группы до следующего опроса (45 с).
-      void refresh()
+      // HA-гарды отстают от только что сохранённой группы до следующего обновления групп.
+      if (changed) void refresh()
     },
     [refresh],
   )
@@ -193,7 +200,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       void refresh()
       if (user?.role === 'admin') {
         void refreshNodes().catch(() => {})
-        void refreshSyncGroups().catch(() => {})
+        if (!syncGroupsLoaded) void refreshSyncGroups().catch(() => {})
       }
     },
     45_000,
@@ -203,7 +210,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         void refresh()
         if (user?.role === 'admin') {
           void refreshNodes().catch(() => {})
-          void refreshSyncGroups().catch(() => {})
+          if (!syncGroupsLoaded) void refreshSyncGroups().catch(() => {})
         }
       },
     },

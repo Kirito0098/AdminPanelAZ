@@ -50,7 +50,7 @@ _DOMAIN_RE = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$",
     re.IGNORECASE,
 )
-_PROXY_LINK_RE = re.compile(r"(?:ss|vless|hy2|hysteria2)://[^\s\"']+")
+_PROXY_LINK_RE = re.compile(r"(?:ss|vless|hy2|hysteria2)://[^\s\"']+", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
@@ -192,11 +192,19 @@ def _normalize_domain(domain: str) -> str:
     return value
 
 
+def _normalize_proxy_link_scheme(link: str) -> str:
+    scheme, sep, rest = link.partition("://")
+    if sep and scheme.lower() in {"ss", "vless", "hy2", "hysteria2"}:
+        return f"{scheme.lower()}://{rest}"
+    return link
+
+
 def extract_proxy_link(text: str | None) -> str:
     """Pull the donor link out of pasted `warperslave link` output or a `warper mode … '<link>'` line."""
     value = (text or "").strip()
     match = _PROXY_LINK_RE.search(value)
-    return match.group(0) if match else value
+    link = match.group(0) if match else value
+    return _normalize_proxy_link_scheme(link)
 
 
 _API_MODULE_STAMP: tuple[float, float] | None = None

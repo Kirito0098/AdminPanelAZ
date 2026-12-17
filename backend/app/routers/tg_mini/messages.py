@@ -109,16 +109,12 @@ def _store_my_message(db: Session, user: User, text: str) -> tuple[UserMessage |
     return stored, first_in_thread
 
 
-def _admin_reply_max_len() -> int:
-    return chat.MESSAGE_MAX_LEN - len(chat.REPLY_PREFIX) - 1
-
-
 @router.get("/me/messages/limits")
 def my_message_limits(_: User = Depends(get_tg_mini_user)) -> dict[str, int | str]:
     return {
         "message_max_len": chat.MESSAGE_MAX_LEN,
         "admin_reply_prefix": chat.REPLY_PREFIX,
-        "admin_reply_max_len": _admin_reply_max_len(),
+        "admin_reply_max_len": chat.ADMIN_REPLY_MAX_LEN,
     }
 
 
@@ -198,7 +194,7 @@ def reply_to_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
-    limit = _admin_reply_max_len()
+    limit = chat.ADMIN_REPLY_MAX_LEN
     if len(payload.text) > limit:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

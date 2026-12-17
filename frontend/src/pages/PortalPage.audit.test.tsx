@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PortalPage from '@/pages/PortalPage'
 
@@ -142,5 +142,80 @@ describe('PortalPage: статус по выбранному протоколу'
     expect(screen.getByText('Активна')).toBeTruthy()
     expect(screen.getByText('4 KiB / 5.00 GiB')).toBeTruthy()
     expect(screen.queryByText('2 KiB / ∞')).toBeNull()
+  })
+})
+
+
+describe('PortalPage: срок действия, баннер и смена токена', () => {
+  it('форматирует срок из expires_at в поясе браузера, а не берёт серверную подпись', async () => {
+    const dated = { ...active, expires_label: 'SERVER-UTC-LABEL' }
+    portalApi.fetchPublicPortalMeta.mockResolvedValue(
+      clientMeta({ status: dated, status_by_protocol: { openvpn: dated } }),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText(/^\d+ дн\. \(до \d{2}\.\d{2}\.\d{4}\)$/)).toBeTruthy()
+    expect(screen.queryByText('SERVER-UTC-LABEL')).toBeNull()
+  })
+
+  it('не скрывает баннер и показывает ошибку, если сервер не подтвердил закрытие', async () => {
+    portalApi.fetchPublicPortalMeta.mockResolvedValue({
+      kind: 'user',
+      brand_title: 'Подключение',
+      unlock_codes_enabled: false,
+      nodes: [],
+      portal_banner: { text: 'Важное сообщение', created_at: null },
+    })
+    portalApi.dismissPublicPortalBanner.mockRejectedValue(new Error('Не удалось скрыть уведомление'))
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Понятно' }))
+
+    expect(await screen.findByText('Не удалось скрыть уведомление')).toBeTruthy()
+    expect(screen.getByText('Важное сообщение')).toBeTruthy()
+  })
+
+  it('после смены токена с недействительного на валидный показывает портал', async () => {
+    portalApi.fetchPublicPortalMeta
+      .mockRejectedValueOnce(new Error('Ссылка устарела'))
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Свежий портал' }))
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Ссылка устарела')
+    fireEvent.click(screen.getByText('другая ссылка'))
+
+    expect(await screen.findByText('Свежий портал')).toBeTruthy()
+    expect(screen.queryByText('Ссылка устарела')).toBeNull()
+  })
+
+  it('не применяет ответ предыдущего токена, пришедший после ответа нового', async () => {
+    let resolveFirst: (value: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Новый токен' }))
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Новый токен')).toBeTruthy()
+    resolveFirst(clientMeta({ brand_title: 'Старый токен' }))
+
+    await waitFor(() => expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Старый токен')).toBeNull()
+    expect(screen.getByText('Новый токен')).toBeTruthy()
   })
 })

@@ -376,9 +376,8 @@ export default function EditFilesPage() {
       const fileParam = searchParams.get('file')
       const validParam = fileParam && list.some((f) => f.key === fileParam) ? fileParam : null
       setActiveKey((prev) => {
-        if (validParam) return validParam
         if (prev && list.some((f) => f.key === prev)) return prev
-        return list[0]?.key ?? null
+        return validParam ?? list[0]?.key ?? null
       })
       ok = true
     } catch (err) {
@@ -404,6 +403,7 @@ export default function EditFilesPage() {
           setContent(text)
           setSavedContent(text)
           setLoadedFile(loaded)
+          setStaleDraftNodeId(null)
           setDiffOpen(false)
           resetDiffBaseline()
         },
@@ -569,7 +569,11 @@ export default function EditFilesPage() {
   }
 
   const handleRevert = () => {
-    setContent(savedContent)
+    if (staleDraftNodeId != null && activeKey) {
+      void loadFileContent(activeKey)
+    } else {
+      setContent(savedContent)
+    }
     resetDiffBaseline()
     success('Изменения отменены')
   }
@@ -944,6 +948,7 @@ export default function EditFilesPage() {
                     activeMeta?.placeholder ?? 'Введите значения — по одному на строку'
                   }
                   className={EDITOR_TEXTAREA_CLASS}
+                  readOnly={nodeReadonly}
                   spellCheck={false}
                 />
               )}

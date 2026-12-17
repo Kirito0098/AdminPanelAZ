@@ -175,3 +175,20 @@ describe('BackupTab restore', () => {
     await waitFor(() => expect(api.createBackup).toHaveBeenCalledTimes(1))
   })
 })
+
+describe('BackupTab stats', () => {
+  it('keeps the saved auto-backup state in the stats while the draft is unsaved', async () => {
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+    await screen.findByText('adminpanelaz_2026.tar.gz')
+
+    fireEvent.click(screen.getByText('Автоматические копии'))
+    fireEvent.click(screen.getByLabelText('Авто-копия AdminPanel'))
+
+    expect(screen.getByText('Выключена')).toBeTruthy()
+    expect(screen.queryByText('Включена')).toBeNull()
+  })
+})

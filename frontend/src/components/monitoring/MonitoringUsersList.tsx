@@ -7,6 +7,7 @@ import MonitoringConnectionsList, {
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Button } from '@/components/ui/button'
+import type { NocSortDir, NocSortKey } from '@/components/noc/NocConnectionFilters'
 import { groupConnectionsByOwner } from '@/lib/connectionUserGroups'
 import { formatDateTime } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
@@ -16,6 +17,9 @@ import { cn } from '@/lib/utils'
 type MonitoringUsersListProps = {
   rows: MonitoringConnectionRow[]
   showNodeColumn: boolean
+  sortKey?: NocSortKey
+  sortDir?: NocSortDir
+  onSortChange?: (key: NocSortKey, dir: NocSortDir) => void
   onDisconnectOpenVpn?: (clientName: string, nodeId?: number | null) => void
   onDisconnectDevice?: (target: DeviceDisconnectTarget, blockMinutes?: number) => void
 }
@@ -30,10 +34,16 @@ type MonitoringUsersListProps = {
 export default function MonitoringUsersList({
   rows,
   showNodeColumn,
+  sortKey,
+  sortDir,
+  onSortChange,
   onDisconnectOpenVpn,
   onDisconnectDevice,
 }: MonitoringUsersListProps) {
-  const groups = useMemo(() => groupConnectionsByOwner(rows), [rows])
+  const groups = useMemo(
+    () => groupConnectionsByOwner(rows, sortKey && sortDir ? { key: sortKey, dir: sortDir } : undefined),
+    [rows, sortKey, sortDir],
+  )
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const allExpanded = groups.length > 0 && groups.every((group) => expanded.has(group.key))
 
@@ -127,6 +137,9 @@ export default function MonitoringUsersList({
                 <MonitoringConnectionsList
                   rows={group.rows}
                   showNodeColumn={showNodeColumn}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSortChange={onSortChange}
                   onDisconnectOpenVpn={onDisconnectOpenVpn}
                   onDisconnectDevice={onDisconnectDevice}
                 />

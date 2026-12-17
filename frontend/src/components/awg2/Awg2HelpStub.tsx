@@ -61,13 +61,14 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
               Клиентах: нет / 30m / 2h / 6h / 7d.
             </p>
             <p>
-              <span className="font-medium text-foreground">Backup:</span> вкладка «Бэкап» делает узкий
-              экспорт/restore только слоя AZ-AWG2. Это не замена полному <code className="text-xs">awg-backup</code>,
+              <span className="font-medium text-foreground">Backup:</span> вкладка «Бэкап» скачивает узкий
+              экспорт только слоя AZ-AWG2. Restore выполняется через Настройки → Бэкапы, если архив панели
+              содержит компонент AWG2. Это не замена полному <code className="text-xs">awg-backup</code>,
               backup AntiZapret или backup панели.
             </p>
           </div>
           <p className="text-muted-foreground">
-            Вкладки: обфускация, бэкап, справка. Если слой не установлен на текущем узле или на
+            Вкладки: обфускация, бэкап, маршруты, справка. Если слой не установлен на текущем узле или на
             HA-реплике, сначала выполните установку по SSH либо запустите install.sh из панели. Базовая установка и
             возможная перезагрузка остаются только в SSH.
           </p>

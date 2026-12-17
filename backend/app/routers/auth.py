@@ -189,6 +189,15 @@ def _complete_telegram_login(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=PANEL_LOGIN_DISABLED_DETAIL)
     # Mini App signs in through Telegram and is not gated by panel_login_enabled.
     assert_panel_login_allowed(user, mini=mini)
+    if settings.audit_log_enabled:
+        log_action(
+            db,
+            action="login_success",
+            user_id=user.id,
+            username=user.username,
+            remote_addr=client_ip,
+            details="telegram",
+        )
     admin_notify_service.send_login_success(
         db,
         actor_username=user.username,
@@ -565,12 +574,14 @@ def _telegram_oidc_callback_response(request: Request, db: Session) -> RedirectR
 
     params = dict(request.query_params)
     error = (params.get("error") or "").strip()
+    state = (params.get("state") or "").strip()
     if error:
-        description = (params.get("error_description") or error).strip()
+        cookie_state = request.cookies.get(OIDC_STATE_COOKIE) or ""
+        trusted = bool(cookie_state and state) and hmac.compare_digest(cookie_state.encode(), state.encode())
+        description = (params.get("error_description") or error).strip() if trusted else ""
         return _oidc_login_error_redirect(description or "Telegram OIDC отклонил вход")
 
     code = (params.get("code") or "").strip()
-    state = (params.get("state") or "").strip()
     if not code or not state:
         return _oidc_login_error_redirect("Некорректный ответ Telegram OIDC")
 
@@ -635,7 +646,7 @@ def telegram_oidc_token(
 
 
 @router.get("/telegram")
-def telegram_login_callback(request: Request, db: Session = Depends(get_db)):
+def telegram_login_callback(request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
     token, _, max_age = _get_telegram_auth_settings(db)
     if not token:
         raise HTTPException(status_code=503, detail="Telegram авторизация не настроена")
@@ -644,14 +655,14 @@ def telegram_login_callback(request: Request, db: Session = Depends(get_db)):
     payload = dict(request.query_params)
     ok, err = _verify_telegram_login(payload, token, max_age)
     if not ok:
-        raise HTTPException(status_code=401, detail=err)
+        return _oidc_login_error_redirect(err)
     if not _consume_legacy_login_nonce(request):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Вход через Telegram устарел — откройте страницу входа заново",
-        )
+        return _oidc_login_error_redirect("Вход через Telegram устарел — откройте страницу входа заново")
     tg_id = str(payload.get("id", ""))
-    user = _complete_telegram_login(db, request, tg_id, mini=False)
+    try:
+        user = _complete_telegram_login(db, request, tg_id, mini=False)
+    except HTTPException as exc:
+        return _oidc_login_error_redirect(exc.detail if isinstance(exc.detail, str) else "Ошибка входа через Telegram")
     return _telegram_login_redirect(user, db, request)
 
 
@@ -893,6 +904,7 @@ def twofa_disable(
 @router.post("/2fa/regenerate-backup-codes", response_model=TwoFABackupCodesResponse)
 def twofa_regenerate_backup(
     payload: TwoFADisableRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     token: str = Depends(oauth2_scheme),
@@ -910,6 +922,14 @@ def twofa_regenerate_backup(
     backup_codes = generate_backup_codes()
     current_user.totp_backup_codes_encrypted = encrypt_backup_codes(backup_codes)
     db.commit()
+    if settings.audit_log_enabled:
+        log_action(
+            db,
+            action="twofa_regenerate_backup",
+            user_id=current_user.id,
+            username=current_user.username,
+            remote_addr=ip_restriction_service.get_client_ip(request),
+        )
     return TwoFABackupCodesResponse(backup_codes=backup_codes)
 
 
@@ -996,10 +1016,21 @@ def passkey_list(current_user: User = Depends(get_current_user), db: Session = D
 def passkey_rename(
     credential_id: int,
     payload: PasskeyRenameRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return webauthn_service.rename_passkey(db, current_user, credential_id, payload.nickname)
+    renamed = webauthn_service.rename_passkey(db, current_user, credential_id, payload.nickname)
+    if settings.audit_log_enabled:
+        log_action(
+            db,
+            action="passkey_rename",
+            user_id=current_user.id,
+            username=current_user.username,
+            remote_addr=ip_restriction_service.get_client_ip(request),
+            details=str(credential_id),
+        )
+    return renamed
 
 
 @router.delete("/passkeys/{credential_id}", response_model=MessageResponse)

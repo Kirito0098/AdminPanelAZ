@@ -798,6 +798,14 @@ class ClientTemplateCreate(BaseModel):
     description_template: str | None = Field(default=None, max_length=255)
     sort_order: int = 0
 
+    @model_validator(mode="after")
+    def _limit_value_and_unit_together(self):
+        has_value = self.traffic_limit_value is not None
+        has_unit = bool((self.traffic_limit_unit or "").strip())
+        if has_value != has_unit:
+            raise ValueError("Лимит трафика: укажите значение и единицу вместе или не указывайте оба")
+        return self
+
 
 class ClientTemplateUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
@@ -1237,7 +1245,7 @@ class AlertRuleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     metric: str
     operator: str = "gt"
-    threshold: float
+    threshold: float = Field(ge=0, le=1_000_000_000)
     node_id: int | None = None
     cooldown_minutes: int = Field(default=30, ge=1, le=1440)
     enabled: bool = True
@@ -1247,7 +1255,7 @@ class AlertRuleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     metric: str | None = None
     operator: str | None = None
-    threshold: float | None = None
+    threshold: float | None = Field(default=None, ge=0, le=1_000_000_000)
     node_id: int | None = None
     cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
     enabled: bool | None = None
@@ -2152,6 +2160,15 @@ class RejectRequest(BaseModel):
     ban: bool = False
 
 
+def _normalize_node_name(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Имя узла не может быть пустым")
+        return stripped
+    return value
+
+
 class NodeBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)
@@ -2160,6 +2177,8 @@ class NodeBase(BaseModel):
 
 
 class NodeCreate(NodeBase, NodeSshFields):
+    _name = field_validator("name", mode="before")(_normalize_node_name)
+
     # Optional so proxy can default to 9101 when omitted (vpn keeps 9100).
     port: int | None = Field(default=None, ge=1, le=65535)
     api_key: str | None = Field(default=None, min_length=8)
@@ -2170,6 +2189,8 @@ class NodeCreate(NodeBase, NodeSshFields):
 
 
 class NodeUpdate(BaseModel):
+    _name = field_validator("name", mode="before")(_normalize_node_name)
+
     name: str | None = Field(default=None, min_length=1, max_length=128)
     host: str | None = Field(default=None, min_length=1, max_length=255)
     port: int | None = Field(default=None, ge=1, le=65535)

@@ -208,6 +208,8 @@ export default function SecurityTab() {
   const [sessions, setSessions] = useState<ActiveWebSession[]>([])
   const [sessionsError, setSessionsError] = useState<string | null>(null)
   const [bansError, setBansError] = useState<string | null>(null)
+  const [bansLoadedAtMs, setBansLoadedAtMs] = useState(() => Date.now())
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [revokingSession, setRevokingSession] = useState<string | null>(null)
   const [webhookSettings, setWebhookSettings] = useState<EventWebhookSettings | null>(null)
   const [webhookError, setWebhookError] = useState<string | null>(null)
@@ -222,6 +224,19 @@ export default function SecurityTab() {
   const [savingAuditStream, setSavingAuditStream] = useState(false)
   const [testingAuditStream, setTestingAuditStream] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
+
+  const applyBans = useCallback((list: ScannerBan[]) => {
+    const loadedAt = Date.now()
+    setBans(list)
+    setBansLoadedAtMs(loadedAt)
+    setNowMs(loadedAt)
+  }, [])
+
+  useEffect(() => {
+    if (bans.length === 0) return
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [bans])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -238,7 +253,7 @@ export default function SecurityTab() {
         getAuditStreamSettings(),
       ])
       if (b.status === 'fulfilled') {
-        setBans(b.value.active_bans || [])
+        applyBans(b.value.active_bans || [])
         setBansError(null)
       } else {
         setBansError(errorMessage(b.reason, 'Не удалось загрузить активные блокировки'))
@@ -282,7 +297,7 @@ export default function SecurityTab() {
     } finally {
       setLoading(false)
     }
-  }, [notifyError])
+  }, [applyBans, notifyError])
 
   useEffect(() => {
     void load()
@@ -295,7 +310,7 @@ export default function SecurityTab() {
   const loadBans = async () => {
     try {
       const b = await getScannerBans()
-      setBans(b.active_bans || [])
+      applyBans(b.active_bans || [])
       setBansError(null)
     } catch (err) {
       const message = errorMessage(err, 'Не удалось загрузить активные блокировки')
@@ -1002,7 +1017,9 @@ export default function SecurityTab() {
                       <p className="truncate font-mono text-sm font-medium">{b.ip}</p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                         <span className="text-xs text-muted-foreground">
-                          {formatRemainingSeconds(b.remaining_seconds)}
+                          {formatRemainingSeconds(
+                            Math.max(0, b.remaining_seconds - Math.floor((nowMs - bansLoadedAtMs) / 1000)),
+                          )}
                         </span>
                         <Badge variant={b.long_term ? 'destructive' : 'secondary'} className="text-[10px]">
                           {b.strikes} попыток{b.long_term ? ' · долгий' : ''}

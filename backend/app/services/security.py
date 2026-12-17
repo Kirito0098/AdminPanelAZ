@@ -62,9 +62,15 @@ def _set(db: Session, key: str, value: str) -> None:
 
 
 def parse_allowed_network(entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
-    """Single parser for allowlist entries: a bare IP address or a CIDR subnet."""
+    """Single parser for allowlist entries: a bare IP address or a CIDR subnet.
+
+    An IPv6 zone (``fe80::1%eth0``) never matches a client address, so it is rejected.
+    """
+    entry = entry.strip()
+    if "%" in entry:
+        return None
     try:
-        return ipaddress.ip_network(entry.strip(), strict=False)
+        return ipaddress.ip_network(entry, strict=False)
     except ValueError:
         return None
 

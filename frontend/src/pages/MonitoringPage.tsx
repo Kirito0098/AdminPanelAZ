@@ -1690,6 +1690,12 @@ export default function MonitoringPage() {
                             <MonitoringUsersList
                               rows={connectionRows}
                               showNodeColumn={showNodeColumn}
+                              sortKey={sortKey}
+                              sortDir={sortDir}
+                              onSortChange={(key, dir) => {
+                                setSortKey(key)
+                                setSortDir(dir)
+                              }}
                               onDisconnectOpenVpn={haReplicaReadonly ? undefined : handleDisconnectOpenVpn}
                               onDisconnectDevice={haReplicaReadonly ? undefined : handleDisconnectDevice}
                             />

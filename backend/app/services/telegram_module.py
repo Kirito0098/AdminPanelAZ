@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 def shutdown_telegram_integration(db: Session) -> dict[str, bool]:
     """Stop runtime Telegram activity while keeping stored bot credentials and switches."""
     token = _get_setting(db, "telegram_bot_token").strip()
-    webhook_deleted = False
+    webhook_deleted = not token
     if token:
         try:
             ok, error = delete_webhook_sync(token)
@@ -25,7 +25,7 @@ def shutdown_telegram_integration(db: Session) -> dict[str, bool]:
         except Exception as exc:  # noqa: BLE001 - shutdown keeps stored credentials even if the Bot API is unreachable
             logger.warning("Failed to delete Telegram webhook on module shutdown: %s", exc)
 
-    if webhook_deleted or not token:
+    if webhook_deleted:
         _set_setting(db, "telegram_webhook_set_at", "")
 
     return {"webhook_deleted": webhook_deleted}

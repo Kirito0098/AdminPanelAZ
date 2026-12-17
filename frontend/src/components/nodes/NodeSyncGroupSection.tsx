@@ -73,6 +73,7 @@ import { protocolLabel } from '@/lib/vpnTypes'
 import HaSyncResultDialog from '@/components/nodes/HaSyncResultDialog'
 import HaVerifyResultDialog from '@/components/nodes/HaVerifyResultDialog'
 import { effectiveHaWireguardDomain, formatHaSharedDomains } from '@/lib/haBadgeLabel'
+import { sameSyncGroups } from '@/lib/nodeHa'
 import { sharedDomainError } from './nodeHelpers'
 import { cn } from '@/lib/utils'
 import { isHaSyncTaskFailed, parseHaSyncTaskResult, type HaSyncResultView } from '@/lib/haSyncSummary'
@@ -450,6 +451,10 @@ export default function NodeSyncGroupSection({
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { task, polling, startPoll } = useBackgroundTaskPoll()
   const [groups, setGroups] = useState<NodeSyncGroup[]>(() => initialGroups ?? [])
+  const groupsRef = useRef<NodeSyncGroup[]>(initialGroups ?? [])
+  useEffect(() => {
+    groupsRef.current = groups
+  }, [groups])
   const [loading, setLoading] = useState(() => !(groupsLoaded && initialGroups !== undefined))
   const [refreshing, setRefreshing] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -604,7 +609,9 @@ export default function NodeSyncGroupSection({
 
   const pollAutoGroups = useCallback(async () => {
     try {
-      applyGroups(await fetchGroups())
+      const nextGroups = await fetchGroups()
+      if (sameSyncGroups(groupsRef.current, nextGroups)) return
+      applyGroups(nextGroups)
     } catch {
       // Background poll: errors surface on next manual refresh.
     }
@@ -664,9 +671,7 @@ export default function NodeSyncGroupSection({
     setEditing(group)
     setName(group.name)
     setSharedDomain(group.shared_domain)
-    setSharedDomainWireguard(
-      (group.shared_domain_wireguard || '').trim() || group.shared_domain,
-    )
+    setSharedDomainWireguard((group.shared_domain_wireguard ?? '').trim())
     setPrimaryId(String(group.primary_node_id))
     setReplicaIds(group.replica_node_ids)
     setSyncMode(group.sync_mode || 'manual_full')
@@ -846,11 +851,12 @@ export default function NodeSyncGroupSection({
       const payload = {
         name: name.trim(),
         shared_domain: sharedDomain.trim(),
-        shared_domain_wireguard: wireguardTrimmed || sharedDomain.trim(),
+        shared_domain_wireguard: wireguardTrimmed,
         primary_node_id: primary,
         replica_node_ids: replicas,
         sync_mode: syncMode,
       }
+      const payloadWireguardDomain = wireguardTrimmed || payload.shared_domain
       const sortedIds = (ids: number[]) => [...ids].sort((a, b) => a - b)
       const membersChanged =
         editing != null &&
@@ -860,7 +866,7 @@ export default function NodeSyncGroupSection({
       const domainChanged =
         editing != null &&
         (editing.shared_domain.trim() !== payload.shared_domain ||
-          effectiveHaWireguardDomain(editing) !== payload.shared_domain_wireguard)
+          effectiveHaWireguardDomain(editing) !== payloadWireguardDomain)
 
       let savedGroup: NodeSyncGroup
       if (editing) {

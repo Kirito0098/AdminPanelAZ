@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
@@ -17,6 +17,8 @@ from app.schemas import (
     UserMessageOut,
 )
 from app.services import user_messages as chat
+from app.services.action_log import log_action
+from app.services.ip_restriction import ip_restriction_service
 from app.services.panel_paths import api_prefix
 
 router = APIRouter(prefix="/messages", tags=["messages"])
@@ -136,6 +138,7 @@ def mark_read(
 
 @router.post("/{user_id}", response_model=SendMessageResult)
 def send_message_to_user(
+    request: Request,
     user_id: int,
     payload: SendMessageRequest,
     db: Session = Depends(get_db),
@@ -145,8 +148,7 @@ def send_message_to_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
-    # Префикс «Сообщение от администратора:» тоже уходит в Telegram — учитываем лимит.
-    limit = chat.MESSAGE_MAX_LEN - len(chat.REPLY_PREFIX) - 1
+    limit = chat.ADMIN_REPLY_MAX_LEN
     if len(payload.text) > limit:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -154,6 +156,15 @@ def send_message_to_user(
         )
     message, delivered, warning = chat.send_admin_reply(
         db, user=user, admin=admin, text=payload.text
+    )
+    log_action(
+        db,
+        action="message_reply",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        target_user_id=user.id,
+        details=f"message_id={message.id} delivered={delivered}",
     )
     return SendMessageResult(
         message=UserMessageOut.model_validate(message),

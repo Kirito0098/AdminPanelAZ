@@ -37,7 +37,13 @@ beforeEach(() => {
   notif.warning.mockReset()
   api.checkNodeUpdates.mockReset()
   api.checkNodeUpdates.mockResolvedValue({
-    agent: { updates_available: true, local_hash: 'a', remote_hash: 'b', diverged: false },
+    agent: {
+      updates_available: true,
+      commits_behind: 1,
+      local_hash: 'a',
+      remote_hash: 'b',
+      diverged: false,
+    },
   })
   api.applyNodeUpdate.mockReset()
   api.applyNodeUpdate.mockResolvedValue({ success: true, message: 'ok', restarting: true })
@@ -59,5 +65,25 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
       ),
     )
     expect(notif.error).not.toHaveBeenCalled()
+  })
+
+  it('ошибка повторной проверки сбрасывает старый результат и блокирует «Применить»', async () => {
+    render(<NodeUpdateDialog node={node} open onOpenChange={vi.fn()} />)
+
+    const applyButton = await screen.findByRole('button', { name: 'Применить' })
+    await waitFor(() => expect((applyButton as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.getByText('1 коммит(ов)')).toBeTruthy()
+
+    api.checkNodeUpdates.mockRejectedValueOnce(new api.ApiError('Узел недоступен'))
+    fireEvent.click(screen.getByRole('button', { name: /Проверить/ }))
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Узел недоступен'))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Применить' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      ),
+    )
+    expect(screen.queryByText('1 коммит(ов)')).toBeNull()
+    expect(screen.getByText('Узел недоступен')).toBeTruthy()
   })
 })

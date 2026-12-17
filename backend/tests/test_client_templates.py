@@ -862,3 +862,56 @@ def test_apply_client_template_logs_action(db, apply_setup, monkeypatch):
     assert row.username == actor.username
     assert "ivanov" in (row.details or "")
 
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"traffic_limit_value": 100},
+        {"traffic_limit_unit": "GB"},
+        {"traffic_limit_value": 100, "traffic_limit_unit": "  "},
+    ],
+)
+def test_create_schema_requires_limit_value_and_unit_together(fields):
+    with pytest.raises(ValueError, match="Лимит трафика"):
+        ClientTemplateCreate(name="L", vpn_type=VpnType.wireguard, **fields)
+
+
+def test_patch_rejects_limit_value_without_unit(db):
+    row = _template(db)
+
+    with pytest.raises(HTTPException) as exc_info:
+        client_templates_router.update_client_template(
+            row.id, ClientTemplateUpdate(traffic_limit_value=5), MagicMock(), db=db, _=_ADMIN
+        )
+
+    assert exc_info.value.status_code == 400
+    db.expire_all()
+    assert db.get(ClientTemplate, row.id).traffic_limit_value is None
+
+
+def test_patch_clearing_limit_value_clears_the_unit_too(db):
+    row = _template(db, traffic_limit_value=10.0, traffic_limit_unit="gb")
+
+    client_templates_router.update_client_template(
+        row.id, ClientTemplateUpdate(traffic_limit_value=None), MagicMock(), db=db, _=_ADMIN
+    )
+
+    db.expire_all()
+    stored = db.get(ClientTemplate, row.id)
+    assert stored.traffic_limit_value is None
+    assert stored.traffic_limit_unit is None
+
+
+def test_apply_template_rejects_a_limit_without_unit(db, apply_setup):
+    _node, owner, actor, template, adapter, queued = apply_setup
+    template.traffic_limit_value = 100.0
+    template.traffic_limit_unit = None
+    db.commit()
+
+    with pytest.raises(ValueError, match="Лимит трафика"):
+        _apply(db, template, owner, actor)
+
+    assert adapter.clients == set()
+    db.expire_all()
+    assert db.query(VpnConfig).count() == 0

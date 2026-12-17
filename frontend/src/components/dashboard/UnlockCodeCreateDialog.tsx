@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Copy, KeyRound, Loader2, X } from 'lucide-react'
+import { ApiError } from '@/api/client'
 import { getConfigs } from '@/api/configs'
 import { createUnlockCode, type UnlockCodeProtocol } from '@/api/unlockCodes'
 import { Button } from '@/components/ui/button'
@@ -87,6 +88,7 @@ export default function UnlockCodeCreateDialog({
   const [clientSearch, setClientSearch] = useState('')
   const [selectedClients, setSelectedClients] = useState<string[]>([])
   const [clientsLoading, setClientsLoading] = useState(false)
+  const [clientsError, setClientsError] = useState(false)
   const [createdCode, setCreatedCode] = useState<UnlockCodeRecord | null>(null)
   const [saving, setSaving] = useState(false)
   const [sendToTelegram, setSendToTelegram] = useState(false)
@@ -135,6 +137,7 @@ export default function UnlockCodeCreateDialog({
     if (!open || boundUserId != null) return
     let cancelled = false
     setClientsLoading(true)
+    setClientsError(false)
     void getConfigs(false)
       .then((configs) => {
         if (cancelled) return
@@ -155,8 +158,11 @@ export default function UnlockCodeCreateDialog({
           .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
         setClientOptions(options)
       })
-      .catch(() => {
-        if (!cancelled) setClientOptions([])
+      .catch((err) => {
+        if (cancelled) return
+        setClientOptions([])
+        setClientsError(true)
+        notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить список клиентов')
       })
       .finally(() => {
         if (!cancelled) setClientsLoading(false)
@@ -222,6 +228,11 @@ export default function UnlockCodeCreateDialog({
       notifyError('Выберите хотя бы один протокол')
       return
     }
+    const expiresIso = endOfDayIso(codeExpiresAt)
+    if (expiresIso && new Date(expiresIso).getTime() <= Date.now()) {
+      notifyError('Срок жизни кода должен быть в будущем')
+      return
+    }
     const parsedMaxRedemptions = Number.parseInt(maxRedemptions, 10)
     if (mode === 'multi' && (!Number.isFinite(parsedMaxRedemptions) || parsedMaxRedemptions < 1)) {
       notifyError('Укажите корректное число активаций')
@@ -245,7 +256,7 @@ export default function UnlockCodeCreateDialog({
         protocols: boundUser ? protocolOptions : protocolsForCreate,
         mode: boundUser ? 'single' : mode,
         max_redemptions: boundUser ? 1 : mode === 'single' ? 1 : parsedMaxRedemptions,
-        code_expires_at: endOfDayIso(codeExpiresAt),
+        code_expires_at: expiresIso,
         allowed_client_names: boundUser ? undefined : selectedClients,
         target_user_id: boundUser ? boundUser.id : undefined,
         send_to_user_id: sendToTelegram && targetUserId != null ? targetUserId : undefined,
@@ -367,6 +378,7 @@ export default function UnlockCodeCreateDialog({
               <Input
                 id="unlock-code-expires"
                 type="date"
+                min={new Date().toLocaleDateString('en-CA')}
                 value={codeExpiresAt}
                 onChange={(event) => setCodeExpiresAt(event.target.value)}
               />
@@ -467,7 +479,9 @@ export default function UnlockCodeCreateDialog({
                 </div>
               ) : filteredClientOptions.length === 0 ? (
                 <div className="px-3 py-3 text-xs text-muted-foreground">
-                  {clientOptions.length === 0
+                  {clientsError
+                    ? 'Не удалось загрузить список клиентов'
+                    : clientOptions.length === 0
                     ? 'Нет клиентов для выбора'
                     : 'Ничего не найдено'}
                 </div>

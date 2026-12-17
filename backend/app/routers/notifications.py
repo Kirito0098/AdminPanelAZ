@@ -236,6 +236,7 @@ def put_bell_notify_admin(
     summary="Отметить уведомления прочитанными до up_to_id",
 )
 def post_read(
+    request: Request,
     body: MarkReadRequest,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -261,6 +262,17 @@ def post_read(
             hidden_only=body.hidden_only,
             all_enabled=body.all_enabled,
         )
+    log_action(
+        db,
+        action="notification_read",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=(
+            f"up_to_id={body.up_to_id} category={body.category} level={body.level} "
+            f"filtered={has_filters}"
+        ),
+    )
     return {"ok": True}
 
 
@@ -270,6 +282,7 @@ def post_read(
     summary="Личное состояние уведомления: прочитано / скрыто / отложено",
 )
 def post_notification_state(
+    request: Request,
     notification_id: int,
     body: NotificationStateUpdate,
     admin: User = Depends(require_admin),
@@ -297,6 +310,21 @@ def post_notification_state(
     )
     if state is None:
         raise HTTPException(status_code=404, detail="Уведомление не найдено")
+    if snoozed_until is _UNSET:
+        snooze_text = "unchanged"
+    else:
+        snooze_text = snoozed_until.isoformat() if snoozed_until is not None else "cleared"
+    log_action(
+        db,
+        action="notification_state",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=(
+            f"notification_id={notification_id} read={body.read} hidden={body.hidden} "
+            f"snoozed_until={snooze_text}"
+        ),
+    )
     return {"state": state}
 
 

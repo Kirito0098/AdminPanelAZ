@@ -181,6 +181,14 @@ export default function LoginPage() {
   if (user) return <Navigate to="/" replace />
   if (unavailable) return <ServerUnavailableScreen message={unavailable} onRetry={() => void retry()} />
 
+  const resetTwoFactorStep = () => {
+    setNeeds2FA(false)
+    setTempToken('')
+    setTotpCode('')
+    setPasskeyAvailable(false)
+    setTotpAvailable(true)
+  }
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setSubmitting(true)
@@ -215,6 +223,7 @@ export default function LoginPage() {
       }
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Ошибка входа'
+      if (needs2FA && err instanceof ApiError && err.status === 401 && msg.includes('истекла')) resetTwoFactorStep()
       const needsCaptcha =
         err instanceof ApiError &&
         (err.status === 400 || msg.toLowerCase().includes('капч'))
@@ -241,6 +250,7 @@ export default function LoginPage() {
       const res = await verifyPasskeyLogin(tempToken, sessionKey, credential)
       if (setToken) await setToken(res.access_token)
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && err.message.includes('истекла')) resetTwoFactorStep()
       notifyError(err instanceof Error ? err.message : 'Passkey вход не выполнен')
     } finally {
       setSubmitting(false)
@@ -272,7 +282,7 @@ export default function LoginPage() {
                 onChange={(e) => setUsername(e.target.value)}
                 autoComplete="username"
                 placeholder="admin"
-                required
+                required={!needs2FA}
               />
             </div>
             <div className="space-y-2">
@@ -284,7 +294,7 @@ export default function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 placeholder="••••••••"
-                required
+                required={!needs2FA}
               />
             </div>
             {needs2FA && (

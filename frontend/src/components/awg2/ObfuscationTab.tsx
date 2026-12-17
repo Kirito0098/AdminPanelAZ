@@ -76,8 +76,8 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
     if (data.preset) setPreset(data.preset)
     if (data.template) setTemplate(data.template)
     if (data.fp) setFp(data.fp)
-    if (data.mtu != null && data.mtu !== '') setMtu(String(data.mtu))
-    if (typeof data.host === 'string') setHost(data.host)
+    setMtu(data.mtu != null && data.mtu !== '' ? String(data.mtu) : '')
+    setHost(typeof data.host === 'string' ? data.host : '')
   }, [])
 
   const load = useCallback(async () => {

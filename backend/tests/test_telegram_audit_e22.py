@@ -104,3 +104,15 @@ def test_disable_module_clears_webhook_marker_only_after_delete(db, monkeypatch)
 def test_allowed_updates_match_dispatcher():
     assert "edited_message" in telegram_api.ALLOWED_UPDATES
     assert "shared_widget_query" not in telegram_api.ALLOWED_UPDATES
+
+
+def test_disable_module_without_bot_token_is_not_a_webhook_failure(db, monkeypatch):
+    _set_setting(db, "telegram_bot_token", "")
+    db.commit()
+    calls: list[str] = []
+    monkeypatch.setattr(telegram_module, "delete_webhook_sync", lambda token: calls.append(token) or (False, "x"))
+
+    result = telegram_module.shutdown_telegram_integration(db)
+
+    assert result["webhook_deleted"] is True
+    assert calls == []

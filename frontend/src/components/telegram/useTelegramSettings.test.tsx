@@ -390,4 +390,32 @@ describe('useTelegramSettings: сохранение уведомлений', () 
     })
     expect(api.updateTelegramSettings).toHaveBeenCalledWith({ notify_enabled: false })
   })
+
+  it('не перезаписывает порог offline в секундах, если поле не редактировали', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(makeNotify({ node_offline_grace_seconds: 90 }))
+    const { result } = renderHook(() => useTelegramSettings())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    await act(async () => {
+      await result.current.handleSaveAdminNotify({
+        preventDefault: () => {},
+      } as unknown as FormEvent)
+    })
+
+    expect(api.updateAdminNotifySettings.mock.calls[0][0]).not.toHaveProperty('node_offline_grace_seconds')
+  })
+
+  it('отправляет порог offline в секундах, когда его изменили', async () => {
+    const { result } = renderHook(() => useTelegramSettings())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    act(() => result.current.setNodeOfflineGraceMinutes('5'))
+    await act(async () => {
+      await result.current.handleSaveAdminNotify({
+        preventDefault: () => {},
+      } as unknown as FormEvent)
+    })
+
+    expect(api.updateAdminNotifySettings.mock.calls[0][0]).toMatchObject({ node_offline_grace_seconds: 300 })
+  })
 })

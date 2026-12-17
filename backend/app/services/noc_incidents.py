@@ -72,7 +72,7 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
                 title=rule.name,
                 detail=format_rule_condition(rule),
                 at=triggered,
-                href="/settings?tab=monitoring",
+                href="/settings/monitoring",
             )
         )
 

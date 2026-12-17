@@ -24,9 +24,11 @@ const authState = vi.hoisted(() => ({
   user: { id: 1, username: 'admin', role: 'admin' } as { id: number; role: string } | null,
 }))
 
+const interval = vi.hoisted(() => ({ mock: vi.fn() }))
+
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: authState.user }) }))
-vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: vi.fn() }))
+vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: interval.mock }))
 
 function makeNode(id: number): Node {
   return {
@@ -79,6 +81,7 @@ async function renderReady() {
 beforeEach(() => {
   authState.user = { id: 1, role: 'admin' }
   vi.clearAllMocks()
+  interval.mock.mockClear()
   api.getActiveNode.mockResolvedValue({ node: null, ha: null })
   api.getNodes.mockResolvedValue([])
   api.getNodeSyncGroups.mockResolvedValue([])
@@ -200,5 +203,41 @@ describe('NodeContext: устаревшие ответы', () => {
       await first
     })
     expect(ctx.syncGroups.map((group) => group.id)).toEqual([2])
+  })
+})
+
+describe('NodeContext: опрос и применение HA-групп', () => {
+  it('applySyncGroups не перезапрашивает активный узел, когда группы не изменились', async () => {
+    api.getNodeSyncGroups.mockResolvedValue([makeGroup(1)])
+    await renderReady()
+    api.getActiveNode.mockClear()
+
+    await act(async () => {
+      ctx.applySyncGroups([makeGroup(1)])
+      await Promise.resolve()
+    })
+    expect(api.getActiveNode).not.toHaveBeenCalled()
+
+    await act(async () => {
+      ctx.applySyncGroups([{ ...makeGroup(1), sync_status: 'pending' }])
+    })
+    await waitFor(() => expect(api.getActiveNode).toHaveBeenCalledTimes(1))
+  })
+
+  it('45-секундный опрос не дозапрашивает группы при успешно загруженном списке', async () => {
+    api.getNodeSyncGroups.mockResolvedValue([makeGroup(1)])
+    await renderReady()
+    const calls = interval.mock.mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    const tick = calls[calls.length - 1][0] as () => void
+    api.getNodeSyncGroups.mockClear()
+
+    await act(async () => {
+      tick()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(api.getNodeSyncGroups).not.toHaveBeenCalled()
   })
 })
