@@ -1672,6 +1672,24 @@ export interface TrafficOverview {
   retention_days: number
 }
 
+export interface TrafficActiveClients {
+  active_clients: string[]
+  /** Имена онлайн-клиентов по протоколам (вся HA-область); у старого бэкенда ключа нет. */
+  active_clients_by_protocol?: {
+    openvpn?: string[]
+    wireguard?: string[]
+    amneziawg2?: string[]
+  }
+  timestamp: string
+  node_id: number
+  node_name: string
+}
+
+export interface TrafficResetResponse {
+  message?: string
+  detail?: { warnings?: string[] } | string | null
+}
+
 export interface TrafficNeverConnectedRow {
   common_name: string
   protocol_type: string

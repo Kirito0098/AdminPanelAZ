@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import TrafficSessionState
@@ -40,7 +41,7 @@ def _fetch_session_rows(
         )
         .filter(
             TrafficSessionState.node_id.in_(scope_ids),
-            TrafficSessionState.common_name == client,
+            func.lower(TrafficSessionState.common_name) == client.lower(),
         )
         .all()
     )

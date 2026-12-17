@@ -1,5 +1,7 @@
 import { apiFetch } from './http'
 import type {
+  TrafficActiveClients,
+  TrafficResetResponse,
   TrafficOverview,
   TrafficChartData,
   TrafficClientSessions,
@@ -21,12 +23,7 @@ export async function getTrafficOverview(
 }
 
 export async function getTrafficActiveClients() {
-  return apiFetch<{
-    active_clients: string[]
-    timestamp: string
-    node_id: number
-    node_name: string
-  }>('/traffic/active-clients')
+  return apiFetch<TrafficActiveClients>('/traffic/active-clients')
 }
 
 export async function getTrafficChart(
@@ -49,7 +46,7 @@ export async function getTrafficClientSessions(client: string) {
 }
 
 export async function resetTraffic(scope: 'all' | 'openvpn' | 'wireguard' | 'amneziawg2' = 'all') {
-  return apiFetch('/traffic/reset', { method: 'POST', body: JSON.stringify({ scope }) })
+  return apiFetch<TrafficResetResponse>('/traffic/reset', { method: 'POST', body: JSON.stringify({ scope }) })
 }
 
 export async function getDeletedClientTraffic() {

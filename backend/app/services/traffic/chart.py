@@ -7,7 +7,7 @@ from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import UserTrafficSample
+from app.models import UserTrafficSample, UserTrafficStatProtocol
 from app.services.chart_timezone import (
     local_bucket_start_as_utc_iso,
     naive_utc_to_local,
@@ -25,6 +25,24 @@ from app.services.traffic.period import (
 
 _EMPTY_BUCKET = {"vpn": 0, "antizapret": 0, "openvpn": 0, "wireguard": 0, "amneziawg2": 0}
 _BUCKET_STRFTIME = {"hour": "%Y-%m-%d %H", "day": "%Y-%m-%d", "month": "%Y-%m"}
+
+
+def traffic_client_name_variants(db: Session, scope_ids: list[int], client: str) -> list[str]:
+    """Exact spellings of ``client`` stored in the scope (the table folds case variants).
+
+    Resolved from the small per-client stats table so the sample query can keep an
+    exact ``IN`` match on the covering (node_id, common_name, ...) index.
+    """
+    rows = (
+        db.query(UserTrafficStatProtocol.common_name)
+        .filter(
+            UserTrafficStatProtocol.node_id.in_(scope_ids),
+            func.lower(UserTrafficStatProtocol.common_name) == client.lower(),
+        )
+        .distinct()
+        .all()
+    )
+    return sorted({client, *(name for (name,) in rows if name)})
 
 
 def _protocol_expression():
@@ -265,7 +283,7 @@ def fetch_traffic_chart(
 
     base_query = db.query(UserTrafficSample).filter(
         UserTrafficSample.node_id.in_(scope_ids),
-        UserTrafficSample.common_name == client,
+        UserTrafficSample.common_name.in_(traffic_client_name_variants(db, scope_ids, client)),
     )
     if since_dt is not None:
         base_query = base_query.filter(UserTrafficSample.created_at >= since_dt)

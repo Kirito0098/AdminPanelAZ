@@ -26,6 +26,8 @@ from app.routers import traffic as traffic_router
 from app.routers.traffic import TrafficDeleteClientRequest, TrafficResetRequest
 from app.services.traffic.ha_aggregate import resolve_traffic_scope
 
+REQUEST = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+
 
 @pytest.fixture()
 def db():
@@ -142,7 +144,7 @@ def test_reset_clears_every_node_of_the_group(db, topology, monkeypatch):
     _traffic_rows(db, replica.id, "ivan")
     _fake_adapters(monkeypatch)
 
-    result = traffic_router.reset_traffic(TrafficResetRequest(scope="all"), _=admin, db=db)
+    result = traffic_router.reset_traffic(TrafficResetRequest(scope="all"), request=REQUEST, current_user=admin, db=db)
 
     for node_id in (primary.id, replica.id):
         assert db.query(UserTrafficSample).filter(UserTrafficSample.node_id == node_id).count() == 0
@@ -167,7 +169,7 @@ def test_reset_survives_offline_replica(db, topology, monkeypatch):
     _traffic_rows(db, replica.id, "ivan")
     _fake_adapters(monkeypatch, failing_node_ids={replica.id})
 
-    result = traffic_router.reset_traffic(TrafficResetRequest(scope="all"), _=admin, db=db)
+    result = traffic_router.reset_traffic(TrafficResetRequest(scope="all"), request=REQUEST, current_user=admin, db=db)
 
     assert db.query(UserTrafficSample).filter(UserTrafficSample.node_id == replica.id).count() == 0
     warnings = result.detail["warnings"]
@@ -185,7 +187,7 @@ def test_reset_fails_only_when_no_node_succeeded(db, topology, monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        traffic_router.reset_traffic(TrafficResetRequest(scope="all"), _=admin, db=db)
+        traffic_router.reset_traffic(TrafficResetRequest(scope="all"), request=REQUEST, current_user=admin, db=db)
 
     assert exc_info.value.status_code == 500
     assert "database is locked" in exc_info.value.detail
@@ -197,7 +199,7 @@ def test_delete_deleted_client_clears_every_node(db, topology, monkeypatch):
     _traffic_rows(db, replica.id, "gone")
 
     result = traffic_router.delete_deleted_client_traffic(
-        TrafficDeleteClientRequest(client_name="gone"), _=admin, db=db
+        TrafficDeleteClientRequest(client_name="gone"), request=REQUEST, current_user=admin, db=db
     )
 
     for node_id in (primary.id, replica.id):
@@ -228,7 +230,7 @@ def test_delete_deleted_client_keeps_client_with_config_on_any_node(db, topology
 
     with pytest.raises(HTTPException) as exc_info:
         traffic_router.delete_deleted_client_traffic(
-            TrafficDeleteClientRequest(client_name="alive"), _=admin, db=db
+            TrafficDeleteClientRequest(client_name="alive"), request=REQUEST, current_user=admin, db=db
         )
 
     assert exc_info.value.status_code == 400

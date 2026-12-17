@@ -338,6 +338,7 @@ class TrafficCollectorService:
         ha_info: VpnConfigHaInfo | None = None,
         node_names: dict[int, str] | None = None,
         active_by_node: dict[int, set[str]] | None = None,
+        active_by_node_protocol: dict[int, dict[str, set[str]]] | None = None,
         period_window: TrafficPeriodWindow | None = None,
     ) -> tuple[list[TrafficClientRow], TrafficSummary]:
         """Aggregate persisted traffic stats into per-client rows.
@@ -360,7 +361,14 @@ class TrafficCollectorService:
                 tz_name="UTC",
             )
 
-        def _node_active(node_id: int, name: str) -> bool:
+        active_folded = {
+            node_id: {protocol: {name.lower() for name in names} for protocol, names in by_protocol.items()}
+            for node_id, by_protocol in (active_by_node_protocol or {}).items()
+        }
+
+        def _node_active(node_id: int, name: str, protocol: str) -> bool:
+            if active_by_node_protocol is not None:
+                return name.lower() in active_folded.get(node_id, {}).get(protocol, set())
             if active_by_node is not None:
                 return name in active_by_node.get(node_id, set())
             return name in active_names
@@ -439,7 +447,7 @@ class TrafficCollectorService:
                 if agg["last_seen_at"] is None or row.last_seen_at > agg["last_seen_at"]:
                     agg["last_seen_at"] = row.last_seen_at
 
-            node_active = _node_active(row.node_id, row.common_name)
+            node_active = _node_active(row.node_id, row.common_name, protocol)
             if node_active:
                 agg["is_active"] = True
 

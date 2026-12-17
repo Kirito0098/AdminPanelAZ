@@ -97,6 +97,13 @@ import {
 } from '@/lib/trafficPeriod'
 import { cn } from '@/lib/utils'
 import { groupTrafficRowsByUser } from '@/lib/userGrouping'
+import {
+  applyLiveActiveStatus,
+  chartIsForClient,
+  countActiveRows,
+  countDistinctClients,
+  resetWarnings,
+} from '@/lib/trafficLive'
 import type { TrafficUserGroup } from '@/lib/userGrouping'
 import type { TrafficClientDetailsProps } from '@/components/traffic/TrafficClientDetails'
 import type {
@@ -367,6 +374,8 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к текущему не применяются.
   const requests = useLatestRequest(activeNodeId)
+  // Отдельный счётчик для графика: его запросы не должны отменять загрузку обзора.
+  const chartRequests = useLatestRequest(activeNodeId)
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { isEnabled } = useFeatureModules()
@@ -459,20 +468,13 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
         if (!initial) setLiveLoading(true)
         void getTrafficActiveClients()
-          .then(({ active_clients, node_id }) => {
+          .then((live) => {
             // Live-статус прошлого узла не должен менять «Онлайн/Офлайн» строк текущего.
             if (!isCurrent()) return
-            if (node_id != null && activeNodeId != null && node_id !== activeNodeId) return
-            const activeSet = new Set(active_clients)
+            if (live.node_id != null && activeNodeId != null && live.node_id !== activeNodeId) return
             setData((prev) => {
               if (!prev) return prev
-              return {
-                ...prev,
-                rows: prev.rows.map((row) => ({
-                  ...row,
-                  is_active: activeSet.has(row.common_name),
-                })),
-              }
+              return { ...prev, rows: applyLiveActiveStatus(prev.rows, live) }
             })
           })
           .catch(() => {})
@@ -563,9 +565,11 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       setClientPolicy(null)
       return
     }
+    let cancelled = false
     setPolicyLoading(true)
     void getClientPolicies(selectedClient)
       .then((policies) => {
+        if (cancelled) return
         const entry = policies[selectedClient]
         if (!entry) {
           setClientPolicy(null)
@@ -580,9 +584,16 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           setClientPolicy(entry.openvpn ?? null)
         }
       })
-      .catch(() => setClientPolicy(null))
-      .finally(() => setPolicyLoading(false))
-  }, [selectedClient, selectedProtocol, data?.rows])
+      .catch(() => {
+        if (!cancelled) setClientPolicy(null)
+      })
+      .finally(() => {
+        if (!cancelled) setPolicyLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedClient, selectedProtocol])
 
   // Resolve URL deep links (?client=<name>) which carry only the name into a
   // concrete protocol so clients that exist for both OpenVPN and WireGuard
@@ -596,22 +607,31 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   }, [selectedClient, selectedProtocol, data?.rows])
 
   const loadChart = useCallback(async () => {
-    if (!selectedClient) return
+    // begin() и без клиента отменяет ответ запроса, начатого для прежнего выбора.
+    const isCurrent = chartRequests.begin()
+    if (!selectedClient || !selectedProtocol) {
+      setChartLoading(false)
+      return
+    }
     setChartLoading(true)
     const fallbackPreset = clampChartPreset(chartPreset || '30d', retentionDays)
-    try {
-      // Always request all protocols so awg2-enabled UI can render amneziawg2_bytes
-      // alongside openvpn/wireguard when the feature toggle is on.
-      const opts =
-        chartMode === 'custom' && chartAppliedFrom && chartAppliedTo
-          ? { from: chartAppliedFrom, to: chartAppliedTo, protocol: 'all' as const }
-          : { range: fallbackPreset, protocol: 'all' as const }
-      const chart = await getTrafficChart(selectedClient, opts)
+    // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
+    const protocol = selectedProtocol
+    const applyChart = (chart: TrafficChartData) => {
+      if (!isCurrent() || !chartIsForClient(chart.client, selectedClient)) return
       setChartData(chart)
       if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
         setRetentionDays(chart.retention_days)
       }
+    }
+    try {
+      const opts =
+        chartMode === 'custom' && chartAppliedFrom && chartAppliedTo
+          ? { from: chartAppliedFrom, to: chartAppliedTo, protocol }
+          : { range: fallbackPreset, protocol }
+      applyChart(await getTrafficChart(selectedClient, opts))
     } catch (err) {
+      if (!isCurrent()) return
       let failure: unknown = err
       if (
         isTrafficPeriodHttpError(err) &&
@@ -627,14 +647,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         setChartPreset(fallbackPreset)
         notifyWarning('Период графика сброшен: диапазон больше недоступен (срок хранения).')
         try {
-          const chart = await getTrafficChart(selectedClient, {
-            range: fallbackPreset,
-            protocol: 'all',
-          })
-          setChartData(chart)
-          if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
-            setRetentionDays(chart.retention_days)
-          }
+          applyChart(await getTrafficChart(selectedClient, { range: fallbackPreset, protocol }))
           return
         } catch (retryErr) {
           failure = retryErr
@@ -646,23 +659,22 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           setChartPreset(safe)
           notifyWarning('Период графика уменьшен: он больше срока хранения данных трафика.')
           try {
-            const chart = await getTrafficChart(selectedClient, { range: safe, protocol: 'all' })
-            setChartData(chart)
-            if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
-              setRetentionDays(chart.retention_days)
-            }
+            applyChart(await getTrafficChart(selectedClient, { range: safe, protocol }))
             return
           } catch (retryErr) {
             failure = retryErr
           }
         }
       }
+      if (!isCurrent()) return
       notifyError(failure instanceof ApiError ? failure.message : 'Ошибка загрузки графика')
     } finally {
-      setChartLoading(false)
+      if (isCurrent()) setChartLoading(false)
     }
   }, [
+    chartRequests,
     selectedClient,
+    selectedProtocol,
     chartMode,
     chartPreset,
     chartAppliedFrom,
@@ -743,6 +755,11 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     void loadDeletedClients()
     void loadNeverConnectedClients()
   }, [loadDeletedClients, loadNeverConnectedClients, nodeLoading, activeNode?.id])
+
+  // График прежнего клиента/протокола не показываем, пока не пришёл график нового.
+  useEffect(() => {
+    setChartData(null)
+  }, [selectedClient, selectedProtocol])
 
   useEffect(() => {
     loadChart()
@@ -926,10 +943,13 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   const topConsumer = useMemo(() => {
-    const rows = data?.rows ?? []
-    if (!rows.length) return null
-    return [...rows].sort((a, b) => b.traffic_period - a.traffic_period)[0]
-  }, [data?.rows])
+    if (!filteredRows.length) return null
+    return [...filteredRows].sort((a, b) => b.traffic_period - a.traffic_period)[0]
+  }, [filteredRows])
+
+  const configsActiveCount = useMemo(() => countActiveRows(data?.rows ?? []), [data?.rows])
+  const distinctClientsCount = useMemo(() => countDistinctClients(data?.rows ?? []), [data?.rows])
+  const configsCount = data?.rows.length ?? 0
 
   const topUser =
     viewMode === 'users'
@@ -1048,15 +1068,20 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
 
   const runReset = async () => {
     const scope = resetScopeRef.current
+    let warnings: string[] = []
     setResetting(true)
     try {
       await withInline(async () => {
-        await resetTraffic(scope)
+        warnings = resetWarnings(await resetTraffic(scope))
         await load(false, true)
         await loadDeletedClients()
         await loadNeverConnectedClients()
       }, 'Сброс статистики трафика...')
-      success(`Статистика сброшена (${scope === 'all' ? 'всё' : protocolLabel(scope)})`)
+      if (warnings.length > 0) {
+        notifyWarning(`Статистика сброшена не полностью: ${warnings.join('; ')}`)
+      } else {
+        success(`Статистика сброшена (${scope === 'all' ? 'всё' : protocolLabel(scope)})`)
+      }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сброса')
     } finally {
@@ -1280,12 +1305,14 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <SummaryCard
               label={viewMode === 'users' ? 'Пользователей' : 'Клиентов'}
-              value={String(viewMode === 'users' ? userGroups.length : (summary?.users_count ?? 0))}
+              value={String(viewMode === 'users' ? userGroups.length : distinctClientsCount)}
               icon={Users}
               sub={
                 viewMode === 'users'
                   ? `конфигов: ${filteredRows.length} · активных: ${userGroups.filter((group) => group.isActive).length}`
-                  : `активных: ${summary?.active_users_count ?? 0}`
+                  : configsCount !== distinctClientsCount
+                    ? `конфигов: ${configsCount} · активных: ${configsActiveCount}`
+                    : `активных: ${configsActiveCount}`
               }
             />
             <SummaryCard
