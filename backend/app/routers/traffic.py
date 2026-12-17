@@ -171,6 +171,8 @@ def traffic_overview(
         summary.total_sent_vpn = sum(row.total_sent_vpn for row in rows)
         summary.total_received_antizapret = sum(row.total_received_antizapret for row in rows)
         summary.total_sent_antizapret = sum(row.total_sent_antizapret for row in rows)
+        summary.period_received = sum(row.period_received for row in rows)
+        summary.period_sent = sum(row.period_sent for row in rows)
 
     # Attribute every config to its owner so the UI can group by user. Rows for
     # clients without a panel config (deleted/orphan names) keep owner = None.

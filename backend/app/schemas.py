@@ -2722,6 +2722,8 @@ class TrafficClientRow(BaseModel):
     total_sent_antizapret: int = 0
     total_bytes_antizapret: int = 0
     traffic_period: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     total_sessions: int = 0
     first_seen_at: str | None = None
     last_seen_at: str | None = None
@@ -2742,6 +2744,8 @@ class TrafficSummary(BaseModel):
     total_sent_vpn: int = 0
     total_received_antizapret: int = 0
     total_sent_antizapret: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     latest_sample_at: str | None = None
     db_age_seconds: int | None = None
     db_is_stale: bool = False

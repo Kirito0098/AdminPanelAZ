@@ -1626,6 +1626,8 @@ export interface TrafficClientRow {
   total_sent_antizapret: number
   total_bytes_antizapret: number
   traffic_period: number
+  period_received: number
+  period_sent: number
   total_sessions: number
   first_seen_at?: string | null
   last_seen_at?: string | null
@@ -1646,6 +1648,8 @@ interface TrafficSummary {
   total_sent_vpn: number
   total_received_antizapret: number
   total_sent_antizapret: number
+  period_received: number
+  period_sent: number
   latest_sample_at?: string | null
   db_age_seconds?: number | null
   db_is_stale: boolean

@@ -16,6 +16,8 @@ function row(): TrafficClientRow {
     total_sent: 512,
     total_bytes: 1536,
     traffic_period: 1536,
+    period_received: 0,
+    period_sent: 0,
     last_seen_at: '2026-12-12T10:00:00',
     is_active: true,
   } as unknown as TrafficClientRow

@@ -48,6 +48,8 @@ const row: TrafficClientRow = {
   total_sent_antizapret: 0,
   total_bytes_antizapret: 0,
   traffic_period: 30,
+  period_received: 0,
+  period_sent: 0,
   total_sessions: 2,
   is_active: true,
 }

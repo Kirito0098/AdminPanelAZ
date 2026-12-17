@@ -284,3 +284,43 @@ def test_overview_preset_at_retention_is_served(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["retention_days"] == 7
+
+
+def test_summary_splits_period_traffic_into_rx_and_tx(monkeypatch):
+    from app.models import UserTrafficSample, UserTrafficStatProtocol
+    from app.services.traffic import collector
+    from app.services.traffic.collector import TrafficCollectorService
+
+    monkeypatch.setattr(collector, "_recent_usage_cache", {})
+    session = _empty_session()
+    now = datetime.utcnow()
+    session.add(
+        UserTrafficStatProtocol(
+            node_id=1, common_name="Alice", protocol_type="openvpn", total_received=900, total_sent=800
+        )
+    )
+    session.add_all(
+        [
+            UserTrafficSample(
+                node_id=1, common_name="Alice", protocol_type="openvpn",
+                delta_received=100, delta_sent=40, created_at=now - timedelta(days=1),
+            ),
+            UserTrafficSample(
+                node_id=1, common_name="alice", protocol_type="openvpn",
+                delta_received=7, delta_sent=3, created_at=now - timedelta(hours=1),
+            ),
+            UserTrafficSample(
+                node_id=1, common_name="Alice", protocol_type="openvpn",
+                delta_received=5000, delta_sent=6000, created_at=now - timedelta(days=60),
+            ),
+        ]
+    )
+    session.commit()
+
+    rows, summary = TrafficCollectorService(session, 1).get_summary(set(), 600, node_ids=[1])
+
+    assert rows[0].period_received == 107
+    assert rows[0].period_sent == 43
+    assert rows[0].traffic_period == 150
+    assert (summary.period_received, summary.period_sent) == (107, 43)
+    assert (summary.total_received, summary.total_sent) == (900, 800)

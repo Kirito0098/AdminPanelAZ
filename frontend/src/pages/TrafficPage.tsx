@@ -1320,16 +1320,16 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
             />
             <SummaryCard
               label="Получено (RX)"
-              value={formatBytes(summary?.total_received ?? 0)}
+              value={formatBytes(summary?.period_received ?? 0)}
               icon={ArrowDownToLine}
-              sub="за всё время"
+              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_received ?? 0)}`}
               accent="text-primary"
             />
             <SummaryCard
               label="Отправлено (TX)"
-              value={formatBytes(summary?.total_sent ?? 0)}
+              value={formatBytes(summary?.period_sent ?? 0)}
               icon={ArrowUpFromLine}
-              sub="за всё время"
+              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_sent ?? 0)}`}
               accent="text-amber-500"
             />
             <SummaryCard
