@@ -869,12 +869,14 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     [filteredRows, viewMode],
   )
 
+  // Максимум для полосок — по всем клиентам, а не по результату поиска, иначе при поиске полоски раздуваются.
   const trafficViewMaxBytes = useMemo(() => {
     if (viewMode !== 'users') return 0
-    const rowMax = filteredRows.reduce((max, row) => Math.max(max, row.total_bytes), 0)
-    const groupMax = userGroups.reduce((max, group) => Math.max(max, group.totalBytes), 0)
+    const allRows = data?.rows ?? []
+    const rowMax = allRows.reduce((max, row) => Math.max(max, row.total_bytes), 0)
+    const groupMax = groupTrafficRowsByUser(allRows).reduce((max, group) => Math.max(max, group.totalBytes), 0)
     return Math.max(rowMax, groupMax)
-  }, [viewMode, filteredRows, userGroups])
+  }, [viewMode, data?.rows])
 
   const selectedRow = useMemo(
     () =>
