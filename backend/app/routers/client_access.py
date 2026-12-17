@@ -63,6 +63,11 @@ class BlockRequest(BaseModel):
     days: int | None = Field(default=None, ge=1, le=3650)
 
 
+class OpenVpnDisconnectRequest(BaseModel):
+    client_name: str
+    node_id: int | None = None
+
+
 class OpenVpnSessionDisconnectRequest(BaseModel):
     """Одна сессия (устройство) клиента: профиль OpenVPN + его Client ID."""
 
@@ -379,8 +384,10 @@ def openvpn_unblock(payload: BlockRequest, request: Request, db: Session = Depen
 
 
 @router.post("/openvpn/disconnect")
-def openvpn_disconnect(payload: BlockRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    node = get_active_node(db)
+def openvpn_disconnect(payload: OpenVpnDisconnectRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    node = db.get(Node, payload.node_id) if payload.node_id is not None else get_active_node(db)
+    if node is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
     client_name = payload.client_name
     cooldown = DISCONNECT_COOLDOWN_SECONDS
 

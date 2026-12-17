@@ -87,6 +87,10 @@ MAX_AGENT_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_AGENT_BINARY_RESPONSE_BYTES = 256 * 1024 * 1024
 MAX_MONITORING_OVERVIEW_BYTES = 8 * 1024 * 1024
 _MAX_AGENT_ERROR_BODY_BYTES = 1024 * 1024
+_AWG2_ROUTES_OLD_AGENT_DETAIL = (
+    "Обновите node agent панели на узле — обновление маршрутов AWG2 "
+    "на удалённом узле поддерживается с node agent 1.18.2"
+)
 
 _request_timeout_cap: ContextVar[float | None] = ContextVar("node_request_timeout_cap", default=None)
 
@@ -2392,6 +2396,36 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def get_awg2_monitoring(self) -> dict:
         return self._request("GET", "/awg2/monitoring", timeout=60.0)
+
+    def awg2_refresh_client_routes(self, *, dry_run: bool = False) -> dict:
+        try:
+            result = self._request(
+                "POST",
+                "/awg2/clients/routes/refresh",
+                json={"dry_run": dry_run},
+                timeout=awg2_client_agent_timeout_seconds(),
+            )
+        except HTTPException as exc:
+            if exc.status_code not in {
+                status.HTTP_404_NOT_FOUND,
+                status.HTTP_405_METHOD_NOT_ALLOWED,
+            }:
+                raise
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_AWG2_ROUTES_OLD_AGENT_DETAIL,
+            ) from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_AWG2_ROUTES_OLD_AGENT_DETAIL,
+            ) from exc
+        if not isinstance(result, dict):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_AWG2_ROUTES_OLD_AGENT_DETAIL,
+            )
+        return result
 
     def _iter_agent_sse(
         self,

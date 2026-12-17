@@ -176,6 +176,7 @@ def enqueue_ha_routing_apply_replicas(
     *,
     created_by_username: str | None = None,
     replica_ids: set[int] | None = None,
+    entries: list[dict[str, Any]] | None = None,
 ) -> list[BackgroundTask]:
     """Enqueue independent routing apply tasks for each HA replica (non-blocking)."""
     if not is_auto_sync_enabled(group):
@@ -198,4 +199,12 @@ def enqueue_ha_routing_apply_replicas(
             queued_message=f"Применение маршрутизации на replica «{replica_node.name}»…",
         )
         tasks.append(task)
+        if entries is not None:
+            entries.append(
+                {
+                    "task_id": task.id,
+                    "node_id": replica_node.id,
+                    "node_name": replica_node.name,
+                }
+            )
     return tasks

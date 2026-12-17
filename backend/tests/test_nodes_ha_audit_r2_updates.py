@@ -315,6 +315,34 @@ def test_awg2_install_stream_timeout_kills_process_and_releases_lock(tmp_path, m
     handle.close()
 
 
+def test_awg2_install_stream_close_does_not_kill_running_process(tmp_path, monkeypatch):
+    lock_path = tmp_path / "awg2.lock"
+    monkeypatch.setattr(awg2, "AWG2_INSTALL_LOCK", lock_path)
+    monkeypatch.setattr(awg2, "AWG2_INSTALL_STREAM_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(awg2, "build_install_argv", lambda *_a, **_k: ["sleep", "0.8"])
+
+    events = awg2.iter_install_stream_events("update")
+    first = next(events)
+    assert first["event"] == "start"
+    # Закрытие просмотра (обрыв SSE) не должно останавливать операцию на узле.
+    events.close()
+
+    handle = awg2._acquire_install_lock()
+    if handle is not None:
+        handle.close()
+        raise AssertionError("install lock released right after the stream viewer closed")
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        handle = awg2._acquire_install_lock()
+        if handle is not None:
+            handle.close()
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("install job did not release lock after process exit")
+
+
 def test_warper_update_stream_timeout_releases_lock(tmp_path, monkeypatch):
     lock_path = tmp_path / "warper.lock"
     monkeypatch.setattr(warper, "WARPER_UPDATE_LOCK", lock_path)

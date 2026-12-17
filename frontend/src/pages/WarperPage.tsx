@@ -154,6 +154,7 @@ export default function WarperPage() {
             initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
             readonly={haReplicaReadonly}
             onDomainsChange={setDomainCount}
+            onDomainsPayload={setDomainsPayload}
           />
         </TabsContent>
 

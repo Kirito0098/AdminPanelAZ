@@ -53,10 +53,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/routing", tags=["routing"])
 
 
+def _replica_error_warnings(errors: list[dict[str, Any]]) -> list[str]:
+    return [
+        f"HA replica «{item.get('node_name') or item.get('node_id')}»: {item.get('error')}"
+        for item in errors
+    ]
+
+
 def _enqueue_routing_apply_tasks(
     db: Session,
     *,
     created_by_username: str,
+    replica_entries: list[dict[str, Any]] | None = None,
 ) -> BackgroundTask | None:
     """Enqueue routing apply on primary and HA replicas (independent background tasks)."""
     if background_task_service.find_active_task("routing_apply"):
@@ -96,7 +104,12 @@ def _enqueue_routing_apply_tasks(
 
     group = find_sync_group_for_primary(db, node_id)
     if group and is_auto_sync_enabled(group):
-        enqueue_ha_routing_apply_replicas(db, group, created_by_username=created_by_username)
+        enqueue_ha_routing_apply_replicas(
+            db,
+            group,
+            created_by_username=created_by_username,
+            entries=replica_entries,
+        )
 
     return task
 
@@ -129,6 +142,11 @@ def _enqueue_routing_sync_task(
                     worker_db, group, adapter, sync_result=result
                 )
                 result = {**result, "ha_deploy": ha_deploy}
+                from app.services.cidr.pipeline.orchestrator import _ha_replica_warnings
+
+                ha_warnings = _ha_replica_warnings({"ha_replicas": ha_deploy})
+                if ha_warnings:
+                    result = {**result, "warnings": ha_warnings}
             return {
                 "success": True,
                 "message": "Провайдеры синхронизированы",
@@ -206,7 +224,15 @@ def save_provider(
     active_node = get_active_node(db)
     group = find_sync_group_for_primary(db, active_node.id)
     if group and is_auto_sync_enabled(group):
-        replicate_provider_content(db, group, filename, payload.content)
+        replicate = replicate_provider_content(db, group, filename, payload.content)
+        if replicate.errors:
+            result = {
+                **result,
+                "warnings": [
+                    *(result.get("warnings") or []),
+                    *_replica_error_warnings(replicate.errors),
+                ],
+            }
     # The manual list is a DB provider: without the import the next compile drops the edit.
     if filename == CUSTOM_PROVIDER_KEY:
         warning = _import_custom_provider_to_db(db, cidr_db)
@@ -231,8 +257,8 @@ def toggle_provider(
             result = {
                 **result,
                 "warnings": [
-                    f"HA replica «{item.get('node_name') or item.get('node_id')}»: {item.get('error')}"
-                    for item in replicate.errors
+                    *(result.get("warnings") or []),
+                    *_replica_error_warnings(replicate.errors),
                 ],
             }
     return result
@@ -452,14 +478,22 @@ def apply_routing(admin: User = Depends(require_admin), db: Session = Depends(ge
         )
     assert_heavy_apply_idle(db)
 
-    task = _enqueue_routing_apply_tasks(db, created_by_username=admin.username)
+    replica_entries: list[dict[str, Any]] = []
+    task = _enqueue_routing_apply_tasks(
+        db,
+        created_by_username=admin.username,
+        replica_entries=replica_entries,
+    )
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Применение маршрутизации уже выполняется",
         )
 
-    return background_task_service.build_accepted_payload(
+    payload = background_task_service.build_accepted_payload(
         task,
         "Маршрутизация запущена в фоне (sync + doall.sh)",
     )
+    if replica_entries:
+        payload["replica_tasks"] = replica_entries
+    return payload

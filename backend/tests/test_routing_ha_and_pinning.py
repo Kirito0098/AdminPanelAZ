@@ -24,6 +24,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
+from app.cidr_database import get_cidr_db
 from app.database import Base, get_db
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
 from app.routers import routing
@@ -82,6 +83,7 @@ def _client(monkeypatch, task_service: _FakeTaskService | None = None) -> TestCl
     app.include_router(routing.router)
     app.dependency_overrides[require_admin] = lambda: ADMIN
     app.dependency_overrides[get_db] = lambda: MagicMock()
+    app.dependency_overrides[get_cidr_db] = lambda: MagicMock()
     if task_service is not None:
         monkeypatch.setattr(routing, "background_task_service", task_service)
     return TestClient(app)
@@ -169,6 +171,109 @@ def test_provider_toggle_requires_primary(monkeypatch):
     )
 
     assert resp.status_code == 403
+
+
+def test_provider_save_replicates_content_and_reports_failure(monkeypatch, ha_toggle):
+    ha_toggle.primary_adapter.save_provider_content.return_value = {
+        "filename": "AP-1-include-ips.txt",
+        "cidr_count": 2,
+    }
+    client = _client(monkeypatch)
+
+    resp = client.put(
+        "/routing/providers/AP-1-include-ips.txt",
+        json={"content": "203.0.113.0/24\n"},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["filename"] == "AP-1-include-ips.txt"
+    assert body["cidr_count"] == 2
+    assert any("replica-down" in warning for warning in body["warnings"])
+    assert any("SSH-туннель" in warning for warning in body["warnings"])
+    ha_toggle.primary_adapter.save_provider_content.assert_called_once_with(
+        "AP-1-include-ips.txt", "203.0.113.0/24\n"
+    )
+    ha_toggle.up_adapter.save_provider_content.assert_called_once_with(
+        "AP-1-include-ips.txt", "203.0.113.0/24\n"
+    )
+
+
+def test_provider_save_replica_error_uses_toggle_warning_format(monkeypatch, ha_toggle):
+    ha_toggle.primary_adapter.save_provider_content.return_value = {
+        "filename": "AP-1-include-ips.txt",
+        "cidr_count": 1,
+    }
+    monkeypatch.setattr(provider_sync, "get_replica_nodes", lambda _db, _group: [ha_toggle.down])
+    client = _client(monkeypatch)
+
+    resp = client.put(
+        "/routing/providers/AP-1-include-ips.txt",
+        json={"content": "203.0.113.0/24\n"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["warnings"] == [
+        "HA replica «replica-down»: SSH-туннель к replica-down не поднялся"
+    ]
+    ha_toggle.up_adapter.save_provider_content.assert_not_called()
+
+
+def test_provider_save_without_replica_errors_has_no_warnings(monkeypatch, ha_toggle):
+    ha_toggle.primary_adapter.save_provider_content.return_value = {
+        "filename": "AP-1-include-ips.txt",
+        "cidr_count": 1,
+    }
+    monkeypatch.setattr(provider_sync, "get_replica_nodes", lambda _db, _group: [ha_toggle.up])
+    client = _client(monkeypatch)
+
+    resp = client.put(
+        "/routing/providers/AP-1-include-ips.txt",
+        json={"content": "203.0.113.0/24\n"},
+    )
+
+    assert resp.status_code == 200
+    assert "warnings" not in resp.json()
+
+
+def test_apply_routing_returns_ha_replica_apply_tasks(monkeypatch):
+    node = _node(5, "primary")
+    service = _FakeTaskService(task_type="routing_apply", task_id="apply-1")
+    group = MagicMock(id=10)
+    replica_tasks: list[dict] = []
+
+    def fake_enqueue_replicas(db, group_arg, *, created_by_username=None, entries=None):
+        assert group_arg is group
+        assert created_by_username == "admin"
+        if entries is not None:
+            entries.extend(
+                [
+                    {"task_id": "rep-1", "node_id": 2, "node_name": "replica-1"},
+                    {"task_id": "rep-2", "node_id": 3, "node_name": "replica-2"},
+                ]
+            )
+        replica_tasks.extend(entries or [])
+        return [SimpleNamespace(id="rep-1"), SimpleNamespace(id="rep-2")]
+
+    monkeypatch.setattr(routing, "enqueue_ha_routing_apply_replicas", fake_enqueue_replicas)
+    monkeypatch.setattr(routing, "require_ha_primary_for_config_ops", lambda _db: None)
+    monkeypatch.setattr(routing, "assert_heavy_apply_idle", lambda _db: None)
+    monkeypatch.setattr(routing, "find_active_heavy_apply_task", lambda _db, node_id=None: None)
+    monkeypatch.setattr(routing, "get_active_node", lambda _db: node)
+    monkeypatch.setattr(routing, "find_sync_group_for_primary", lambda _db, _node_id: group)
+    monkeypatch.setattr(routing, "is_auto_sync_enabled", lambda _group: True)
+    client = _client(monkeypatch, service)
+
+    resp = client.post("/routing/apply")
+
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["task_id"] == "apply-1"
+    assert body["replica_tasks"] == [
+        {"task_id": "rep-1", "node_id": 2, "node_name": "replica-1"},
+        {"task_id": "rep-2", "node_id": 3, "node_name": "replica-2"},
+    ]
+    assert replica_tasks == body["replica_tasks"]
 
 
 # --- provider list staging failure ------------------------------------------

@@ -9,9 +9,7 @@ interface InlineProgress {
   label?: string
 }
 
-interface TrackBackgroundTaskOptions extends BackgroundTaskPollOptions {
-  okMessage?: string
-}
+type TrackBackgroundTaskOptions = BackgroundTaskPollOptions
 
 interface ProgressContextValue {
   globalActive: boolean

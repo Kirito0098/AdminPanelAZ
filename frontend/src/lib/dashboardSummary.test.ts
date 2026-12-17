@@ -42,7 +42,7 @@ describe('buildDashboardSummary', () => {
     )
   })
 
-  it('counts live AWG 2.0 peers in the connected fallback', () => {
+  it('counts live AWG 2.0 peers separately from WireGuard', () => {
     const summary = buildDashboardSummary(
       [config(1, 'amneziawg2')],
       overview({
@@ -60,16 +60,32 @@ describe('buildDashboardSummary', () => {
       }),
     )
 
-    expect(summary.connected_wireguard).toBe(1)
+    expect(summary.connected_wireguard).toBe(0)
+    expect(summary.connected_amneziawg2).toBe(1)
   })
 
   it('prefers the aggregate connected counters when the backend sends them', () => {
     const summary = buildDashboardSummary(
       [],
-      overview({ total_connected_openvpn: 3, total_connected_wireguard: 2 }),
+      overview({
+        total_connected_openvpn: 3,
+        total_connected_wireguard: 2,
+        total_connected_amneziawg2: 4,
+      }),
     )
 
     expect(summary.connected_openvpn).toBe(3)
     expect(summary.connected_wireguard).toBe(2)
+    expect(summary.connected_amneziawg2).toBe(4)
+  })
+
+  it('keeps the AWG 2.0 counter when only AWG 2.0 peers are online', () => {
+    const summary = buildDashboardSummary(
+      [],
+      overview({ total_connected_wireguard: 0, total_connected_amneziawg2: 2 }),
+    )
+
+    expect(summary.connected_wireguard).toBe(0)
+    expect(summary.connected_amneziawg2).toBe(2)
   })
 })

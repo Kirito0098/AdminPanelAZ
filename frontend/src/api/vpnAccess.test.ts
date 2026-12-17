@@ -32,6 +32,18 @@ const cases: Case[] = [
     body: { client_name: 'ivan' },
   },
   {
+    name: 'openvpnDisconnect with node',
+    call: () => api.openvpnDisconnect('ivan', 7),
+    path: '/client-access/openvpn/disconnect',
+    body: { client_name: 'ivan', node_id: 7 },
+  },
+  {
+    name: 'openvpnDisconnect without node',
+    call: () => api.openvpnDisconnect('ivan'),
+    path: '/client-access/openvpn/disconnect',
+    body: { client_name: 'ivan' },
+  },
+  {
     name: 'wgSetExpiry',
     call: () => api.wgSetExpiry('ivan', 30, true, false),
     path: '/client-access/wireguard/set-expiry',

@@ -380,16 +380,23 @@ export default function MonitoringPage() {
     return request
   }, [])
 
-  const loadConnectionHistory = useCallback(async (period: '1h' | '6h' | '24h', historyScope: MonitoringScope) => {
-    setConnectionHistoryLoading(true)
-    try {
-      setConnectionHistory(await getConnectionHistory(period, historyScope))
-    } catch {
-      /* chart falls back to live tail */
-    } finally {
-      setConnectionHistoryLoading(false)
-    }
-  }, [])
+  const loadConnectionHistory = useCallback(
+    async (
+      period: '1h' | '6h' | '24h',
+      historyScope: MonitoringScope,
+      historyHaMode: 'dedupe' | 'raw',
+    ) => {
+      setConnectionHistoryLoading(true)
+      try {
+        setConnectionHistory(await getConnectionHistory(period, historyScope, historyHaMode))
+      } catch {
+        /* chart falls back to live tail */
+      } finally {
+        setConnectionHistoryLoading(false)
+      }
+    },
+    [],
+  )
 
   // Обзор меняется от узла, охвата и HA-режима: ответы прежней комбинации не применяются.
   const requests = useLatestRequest(`${activeNode?.id ?? 'none'}|${scope}|${haMode}`)
@@ -513,8 +520,16 @@ export default function MonitoringPage() {
 
   useEffect(() => {
     if (!scopeReady || !nocActive) return
-    void loadConnectionHistory(connectionHistoryPeriod, scope)
-  }, [loadConnectionHistory, connectionHistoryPeriod, scope, scopeReady, activeNode?.id, nocActive])
+    void loadConnectionHistory(connectionHistoryPeriod, scope, haMode)
+  }, [
+    loadConnectionHistory,
+    connectionHistoryPeriod,
+    scope,
+    haMode,
+    scopeReady,
+    activeNode?.id,
+    nocActive,
+  ])
 
   useEffect(() => {
     if (!autoRefresh || !scopeReady || !nocActive) return
@@ -747,10 +762,10 @@ export default function MonitoringPage() {
   const handleRefresh = () => {
     load({ manual: true })
     loadResourceHistory(resourcePeriod)
-    void loadConnectionHistory(connectionHistoryPeriod, scope)
+    void loadConnectionHistory(connectionHistoryPeriod, scope, haMode)
   }
 
-  const handleDisconnectOpenVpn = (clientName: string) => {
+  const handleDisconnectOpenVpn = (clientName: string, nodeId?: number | null) => {
     confirm({
       title: 'Отключить все устройства клиента?',
       description: `Клиент «${clientName}» будет отключён от VPN на всех устройствах.`,
@@ -758,7 +773,7 @@ export default function MonitoringPage() {
       destructive: true,
       onConfirm: async () => {
         try {
-          await openvpnDisconnect(clientName)
+          await openvpnDisconnect(clientName, nodeId)
           success(`Клиент ${clientName} отключён`)
           await load({ manual: false })
         } catch (err) {

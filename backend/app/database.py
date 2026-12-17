@@ -969,6 +969,27 @@ def _migrate_connection_count_samples_awg2_column() -> None:
     logger.info("DB migration: added connection_count_samples.amneziawg2_count")
 
 
+def _migrate_connection_count_samples_deduped_columns() -> None:
+    inspector = inspect(engine)
+    if "connection_count_samples" not in inspector.get_table_names():
+        return
+    existing = {c["name"] for c in inspector.get_columns("connection_count_samples")}
+    additions = (
+        ("openvpn_deduped_count", "INTEGER"),
+        ("wireguard_deduped_count", "INTEGER"),
+        ("amneziawg2_deduped_count", "INTEGER"),
+    )
+    missing = [(name, col_type) for name, col_type in additions if name not in existing]
+    if not missing:
+        return
+    with _migration_transaction() as conn:
+        for name, col_type in missing:
+            conn.execute(
+                text(f"ALTER TABLE connection_count_samples ADD COLUMN {name} {col_type}")
+            )
+    logger.info("DB migration: added connection_count_samples deduped columns")
+
+
 def _migrate_active_web_session_table() -> None:
     inspector = inspect(engine)
     if "active_web_session" in inspector.get_table_names():
@@ -1903,6 +1924,7 @@ def _run_db_migrations() -> None:
     _migrate_node_resource_sample_table()
     _migrate_connection_count_samples_table()
     _migrate_connection_count_samples_awg2_column()
+    _migrate_connection_count_samples_deduped_columns()
     _migrate_panel_resource_sample_table()
     _migrate_active_web_session_table()
     _migrate_stage2_admin_productivity()

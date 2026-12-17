@@ -36,8 +36,11 @@ export async function getUserMessages(
   )
 }
 
-export async function markMessagesRead(userId: number) {
-  return apiFetch<{ marked: number }>(`/messages/${userId}/read`, { method: 'POST' })
+export async function markMessagesRead(userId: number, ids?: number[]) {
+  return apiFetch<{ marked: number }>(`/messages/${userId}/read`, {
+    method: 'POST',
+    ...(ids !== undefined ? { body: JSON.stringify({ ids }) } : {}),
+  })
 }
 
 export async function getUserUnreadCount(userId: number) {

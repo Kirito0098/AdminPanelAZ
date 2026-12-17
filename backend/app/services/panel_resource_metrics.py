@@ -9,7 +9,7 @@ from sqlalchemy import func, Integer
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import PanelResourceSample
+from app.models import PANEL_SAMPLE_SOURCE_FULL, PANEL_SAMPLE_SOURCE_HOST, PanelResourceSample
 from app.services.panel_resource_collector import collect_panel_metrics
 from app.services.shared_helpers import utcnow_naive as _utcnow
 
@@ -54,7 +54,10 @@ def metrics_to_sample_fields(metrics: dict[str, Any]) -> dict[str, Any]:
 
 def persist_sample(db: Session, metrics: dict[str, Any] | None = None) -> PanelResourceSample:
     payload = metrics if metrics is not None else collect_panel_metrics()
-    sample = PanelResourceSample(**metrics_to_sample_fields(payload))
+    sample = PanelResourceSample(
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        **metrics_to_sample_fields(payload),
+    )
     db.add(sample)
     db.commit()
     db.refresh(sample)
@@ -69,6 +72,7 @@ def persist_host_snapshot(
 ) -> PanelResourceSample:
     """Store host CPU/RAM snapshot for sustained resource alerts."""
     sample = PanelResourceSample(
+        source=PANEL_SAMPLE_SOURCE_HOST,
         host_cpu_percent=float(cpu_percent),
         host_memory_percent=float(memory_percent),
     )
@@ -123,7 +127,10 @@ def query_history(db: Session, period: str) -> tuple[list[dict[str, Any]], int]:
             func.avg(PanelResourceSample.host_load_1).label("host_load_1"),
             func.count().label("cnt"),
         )
-        .filter(PanelResourceSample.created_at >= since)
+        .filter(
+            PanelResourceSample.created_at >= since,
+            PanelResourceSample.source == PANEL_SAMPLE_SOURCE_FULL,
+        )
         .group_by(bucket)
         .order_by(bucket)
         .all()
@@ -137,6 +144,7 @@ def query_history(db: Session, period: str) -> tuple[list[dict[str, Any]], int]:
             PanelResourceSample.host_memory_total_mb,
         )
         .filter(
+            PanelResourceSample.source == PANEL_SAMPLE_SOURCE_FULL,
             PanelResourceSample.created_at.in_([row.ts for row in rows]),
         )
         .all()

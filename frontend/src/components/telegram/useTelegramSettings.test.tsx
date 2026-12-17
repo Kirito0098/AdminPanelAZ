@@ -207,6 +207,57 @@ describe('useTelegramSettings: устаревшие получатели', () =>
   })
 })
 
+describe('useTelegramSettings: отвязка Telegram', () => {
+  const secondAdmin: TelegramLinkedUser = {
+    id: 2,
+    username: 'ops',
+    role: 'admin',
+    telegram_id: '1002',
+  }
+
+  it('не выключает режим «Всем привязанным администраторам» при отвязке администратора', async () => {
+    api.getTelegramLinkedUsers.mockResolvedValue([linkedAdmin, secondAdmin])
+    api.updateUser.mockResolvedValue({})
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.recipientsAll).toBe(true)
+
+    await act(async () => {
+      await result.current.handleUnlinkTelegram(linkedAdmin)
+    })
+
+    expect(result.current.recipientsAll).toBe(true)
+    expect(result.current.notifyAllAdmins).toBe(true)
+    expect(result.current.hasNotifyRecipients).toBe(true)
+
+    await act(async () => {
+      await result.current.handleSaveAdminNotify({ preventDefault: () => {} } as unknown as FormEvent)
+    })
+    expect(api.updateAdminNotifySettings).toHaveBeenCalledWith(
+      expect.objectContaining({ recipient_user_ids: [], recipient_user_ids_all: true }),
+    )
+  })
+
+  it('в явном режиме убирает отвязанного администратора из получателей', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1, 2], recipient_user_ids_all: false }),
+    )
+    api.getTelegramLinkedUsers.mockResolvedValue([linkedAdmin, secondAdmin])
+    api.updateUser.mockResolvedValue({})
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    await act(async () => {
+      await result.current.handleUnlinkTelegram(linkedAdmin)
+    })
+
+    expect(result.current.recipientsAll).toBe(false)
+    expect(result.current.notifyRecipientIds).toEqual([2])
+  })
+})
+
 describe('useTelegramSettings: сохранение уведомлений', () => {
   it('не отправляет PATCH Telegram-авторизации, если менялись только подписки', async () => {
     const { result } = renderHook(() => useTelegramSettings())

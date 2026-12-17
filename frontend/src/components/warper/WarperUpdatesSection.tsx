@@ -16,13 +16,14 @@ import WarperSection from './WarperSection'
 
 interface WarperUpdatesSectionProps {
   health: WarperHealthResponse | null
+  readonly?: boolean
 }
 
-export default function WarperUpdatesSection({ health }: WarperUpdatesSectionProps) {
+export default function WarperUpdatesSection({ health, readonly = false }: WarperUpdatesSectionProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
   const streamRef = useRef<StreamHandle | null>(null)
 
   const [info, setInfo] = useState<WarperUpdatesCheckResponse | null>(null)
@@ -63,6 +64,7 @@ export default function WarperUpdatesSection({ health }: WarperUpdatesSectionPro
   const pending = Boolean(info?.update_pending)
 
   const handleUpdate = () => {
+    if (disabled) return
     confirm({
       title: pending ? 'Завершить обновление AZ-WARP?' : 'Обновить AZ-WARP на узле?',
       description: pending

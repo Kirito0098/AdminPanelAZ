@@ -603,6 +603,21 @@ export default function CidrPipelineTab({
           </div>
         )}
 
+        {(cidrDb?.last_deploy?.per_node?.some((entry) => entry.status === 'warning') ?? false) && (
+          <div className="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+            <div className="font-medium">Предупреждения HA-репликации</div>
+            <ul className="mt-1 space-y-0.5 text-xs text-amber-800 dark:text-amber-200">
+              {cidrDb!.last_deploy!.per_node!
+                .filter((entry) => entry.status === 'warning')
+                .map((entry) => (
+                  <li key={`${entry.node_id}-${entry.node_name ?? ''}-${entry.error ?? ''}`}>
+                    {entry.node_name ?? `Узел #${entry.node_id}`}: {entry.error}
+                  </li>
+                ))}
+            </ul>
+          </div>
+        )}
+
         <DeployPreviewPanel preview={deployPreview} loading={deployPreviewLoading} />
 
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">

@@ -1,6 +1,8 @@
 import { nodeNameWithHost } from '@/lib/nodeLabels'
 import type { Node, WarperHealthResponse } from '@/types'
 
+export { buildUserDomainsTextFromItems } from '@/lib/warperDomainsSeed'
+
 export const INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/Liafanx/AZ-WARP/main/install.sh | bash'
 
@@ -43,22 +45,6 @@ export function countActiveTextLines(text: string): number {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#')).length
-}
-
-export function buildUserDomainsTextFromItems(
-  domains: Array<{ domain?: string | null; name?: string | null; type?: string | null } | string>,
-): string {
-  const lines = ['# Пользовательские домены:']
-  for (const item of domains) {
-    if (typeof item === 'string') {
-      lines.push(item)
-      continue
-    }
-    if (item.type && item.type !== 'user') continue
-    const label = item.domain ?? item.name
-    if (label) lines.push(label)
-  }
-  return `${lines.join('\n')}\n`
 }
 
 export function buildIpRangesTextFromItems(ranges: Array<string | Record<string, unknown>>): string {

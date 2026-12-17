@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import CidrPipelineTab from './CidrPipelineTab'
-import type { CidrPipelineTask } from '@/types'
+import type { CidrDbStatus, CidrPipelineTask } from '@/types'
 
 type TabProps = Parameters<typeof CidrPipelineTab>[0]
 
@@ -108,5 +108,33 @@ describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
     const item = screen.getByText('ripe').closest('li')
     expect(item?.textContent).toMatch(/пропущен/i)
     expect(item?.textContent).toMatch(/локальный пул обновлён позже снимка/)
+  })
+
+  it('показывает предупреждения HA-репликации из последнего развёртывания', () => {
+    const cidrDb = {
+      success: true,
+      providers: {},
+      last_deploy: {
+        status: 'completed',
+        nodes_deployed: 1,
+        nodes_failed: 0,
+        nodes_skipped: 0,
+        pushed_count: 1,
+        per_node: [
+          { node_id: 1, node_name: 'primary', status: 'success' },
+          {
+            node_id: 2,
+            node_name: 'replica-1',
+            status: 'warning',
+            error: 'таймаут синхронизации',
+          },
+        ],
+      },
+    } as unknown as CidrDbStatus
+
+    render(<CidrPipelineTab {...baseProps({ cidrDb })} />)
+
+    expect(screen.getByText('Предупреждения HA-репликации')).toBeTruthy()
+    expect(screen.getByText(/replica-1: таймаут синхронизации/)).toBeTruthy()
   })
 })

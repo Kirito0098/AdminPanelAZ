@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, MessageSquare } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
-import { getMessageThreads, markMessagesRead } from '@/api/messages'
+import { getMessageThreads } from '@/api/messages'
 import ChatThread from '@/components/messages/ChatThread'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import EmptyState from '@/components/ui/EmptyState'
@@ -142,9 +142,8 @@ export default function MessagesPage() {
   }
 
   const handleSent = useCallback(() => {
-    if (hasSelected) void markMessagesRead(selectedId)
     void load()
-  }, [hasSelected, load, selectedId])
+  }, [load])
 
   const handleRead = useCallback(() => {
     void load()

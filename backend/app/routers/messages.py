@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.schemas import (
+    MarkMessagesReadRequest,
     MessageThreadOut,
     SendMessageRequest,
     SendMessageResult,
@@ -116,9 +117,13 @@ def get_message_attachment(
 
 @router.post("/{user_id}/read")
 def mark_read(
-    user_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)
+    user_id: int,
+    payload: MarkMessagesReadRequest | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
 ) -> dict[str, int]:
-    return {"marked": chat.mark_read(db, user_id=user_id)}
+    ids = payload.ids if payload is not None else None
+    return {"marked": chat.mark_read(db, user_id=user_id, ids=ids)}
 
 
 @router.post("/{user_id}", response_model=SendMessageResult)

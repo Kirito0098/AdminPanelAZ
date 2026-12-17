@@ -85,6 +85,7 @@ export function useRoutingPage() {
     refreshing: routing.refreshing,
     actionLoading: actions.actionLoading,
     pipelineBusy: actions.pipelineBusy,
+    replicaTasks: actions.replicaTasks,
     autoRefresh: routing.autoRefresh,
     setAutoRefresh: routing.setAutoRefresh,
     nextRefreshAt: routing.nextRefreshAt,

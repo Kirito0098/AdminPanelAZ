@@ -104,6 +104,7 @@ import {
   proxyLinkSelectorOptions,
   resolveProxyLinkSelectorValue,
 } from '@/lib/proxyLinkTarget'
+import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
 import { cn } from '@/lib/utils'
 import type {
   Node,
@@ -797,6 +798,17 @@ export default function NodesPage() {
     }
   }
 
+  const onlineCount = nodes.filter((n) => n.status === 'online').length
+  const offlineCount = nodes.filter((n) => n.status === 'offline').length
+  const unknownCount = nodes.filter((n) => n.status === 'unknown').length
+  const filteredNodes =
+    statusFilter === 'all' ? nodes : nodes.filter((n) => n.status === statusFilter)
+  const visibleSelection = scopeBulkSelection(
+    filteredNodes.map((n) => n.id),
+    selectedNodeIds,
+  )
+  const visibleSelectedIds = visibleSelection.selectedIds
+
   const toggleNodeSelection = (nodeId: number) => {
     setSelectedNodeIds((prev) =>
       prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId],
@@ -837,7 +849,7 @@ export default function NodesPage() {
   }
 
   const handleBulkHealth = async () => {
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     if (selected.length === 0) {
       notifyError('Выберите хотя бы один узел')
       return
@@ -889,7 +901,7 @@ export default function NodesPage() {
   }
 
   const openBulkConfirm = (action: BulkConfirmAction) => {
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     if (action === 'delete') {
       const remoteSelected = selected.filter((node) => !node.is_local)
       if (remoteSelected.length === 0) {
@@ -925,7 +937,7 @@ export default function NodesPage() {
     const action = bulkConfirmAction
     if (!action) return
 
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     setConfirmLoading(true)
     setBulkBusy(true)
 
@@ -1005,14 +1017,9 @@ export default function NodesPage() {
   }
 
   const handleRollingUpdateSelected = () => {
-    void handleRollingUpdate(selectedNodeIds)
+    void handleRollingUpdate(visibleSelectedIds)
   }
 
-  const onlineCount = nodes.filter((n) => n.status === 'online').length
-  const offlineCount = nodes.filter((n) => n.status === 'offline').length
-  const unknownCount = nodes.filter((n) => n.status === 'unknown').length
-  const filteredNodes =
-    statusFilter === 'all' ? nodes : nodes.filter((n) => n.status === statusFilter)
   const showMtlsStatus = Boolean(mtlsStatus && (!mtlsStatus.ready || !mtlsStatus.writable))
 
   return (
@@ -2163,9 +2170,9 @@ export default function NodesPage() {
         }}
         title={
           bulkConfirmAction === 'delete'
-            ? `Удалить ${getSelectedNodes(nodes, selectedNodeIds).filter((n) => !n.is_local).length} узл(ов)?`
+            ? `Удалить ${getSelectedNodes(filteredNodes, visibleSelectedIds).filter((n) => !n.is_local).length} узл(ов)?`
             : bulkConfirmAction === 'enable-mtls'
-              ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(nodes, selectedNodeIds)).length} узл(ах)?`
+              ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds)).length} узл(ах)?`
               : ''
         }
         description={

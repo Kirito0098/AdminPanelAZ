@@ -525,6 +525,13 @@ def cidr_db_generate(
                 }
                 if deploy_result.get("sync") is not None:
                     result["sync"] = deploy_result["sync"]
+                deploy_warnings = list(deploy_result.get("warnings") or [])
+                if deploy_warnings:
+                    existing_warnings = list(result.get("warnings") or [])
+                    result["warnings"] = [
+                        *existing_warnings,
+                        *[w for w in deploy_warnings if w not in existing_warnings],
+                    ]
 
             if payload.sync_after and not is_cancel_requested(task_id):
                 apply_result = run_apply(

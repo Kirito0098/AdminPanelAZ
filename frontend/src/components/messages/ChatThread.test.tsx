@@ -177,6 +177,19 @@ describe('ChatThread смена диалога', () => {
   })
 })
 
+describe('ChatThread отметка прочитанного', () => {
+  it('помечает прочитанными только загруженные сообщения', async () => {
+    messagesApi.getUserMessages.mockResolvedValue([message(101, false), message(102, false)])
+    messagesApi.markMessagesRead.mockClear()
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    expect(await screen.findByText('сообщение 101')).toBeTruthy()
+    expect(messagesApi.markMessagesRead).toHaveBeenCalledWith(1, [101, 102])
+  })
+})
+
 describe('ChatThread поле ответа', () => {
   it('многострочное: Shift+Enter не отправляет, Enter отправляет', async () => {
     messagesApi.sendUserMessage.mockReset()

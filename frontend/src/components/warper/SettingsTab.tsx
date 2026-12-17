@@ -1110,7 +1110,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
         </div>
       </WarperSection>
 
-      <WarperUpdatesSection health={health} />
+      <WarperUpdatesSection health={health} readonly={readonly} />
     </div>
   )
 }

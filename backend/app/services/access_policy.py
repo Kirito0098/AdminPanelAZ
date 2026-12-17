@@ -972,13 +972,21 @@ class AccessPolicyService:
             return self._get_awg2(client_name)
         raise ValueError(f"unsupported protocol: {protocol}")
 
+    @staticmethod
+    def _policy_method_key(protocol: str) -> str:
+        keys = {"openvpn": "openvpn", "wireguard": "wg", "amneziawg2": "awg2"}
+        if protocol not in keys:
+            raise ValueError(f"unsupported protocol: {protocol}")
+        return keys[protocol]
+
     def set_reason_block(self, protocol: str, client_name: str, reason: str, *, actor: str | None = None) -> dict:
         """Set a sticky user-level block reason (user_suspended / user_traffic_limit)."""
         if reason not in USER_LEVEL_BLOCK_REASONS:
             raise ValueError(f"unsupported reason: {reason}")
+        method_key = self._policy_method_key(protocol)
         row = self._policy_row_by_protocol(protocol, client_name)
         if row.is_permanent_blocked and (row.block_reason or "") == "manual_permanent":
-            return getattr(self, f"get_{protocol}_policy")(client_name)
+            return getattr(self, f"get_{method_key}_policy")(client_name)
         now = _now()
         row.is_temp_blocked = False
         row.is_permanent_blocked = True
@@ -988,21 +996,22 @@ class AccessPolicyService:
         row.block_until = None
         row.updated_by = actor
         self.db.commit()
-        getattr(self, f"reconcile_{protocol}")(client_name)
-        return getattr(self, f"get_{protocol}_policy")(client_name)
+        getattr(self, f"reconcile_{method_key}")(client_name)
+        return getattr(self, f"get_{method_key}_policy")(client_name)
 
     def lift_reason_block(self, protocol: str, client_name: str, reason: str, *, actor: str | None = None) -> dict:
         """Lift only the matching sticky reason; no-op when the row carries another reason."""
+        method_key = self._policy_method_key(protocol)
         row = self._policy_row_by_protocol(protocol, client_name)
         if (row.block_reason or "") != reason:
-            return getattr(self, f"get_{protocol}_policy")(client_name)
+            return getattr(self, f"get_{method_key}_policy")(client_name)
         row.is_permanent_blocked = False
         row.block_reason = None
         row.block_started_at = None
         row.updated_by = actor
         self.db.commit()
-        getattr(self, f"reconcile_{protocol}")(client_name)
-        return getattr(self, f"get_{protocol}_policy")(client_name)
+        getattr(self, f"reconcile_{method_key}")(client_name)
+        return getattr(self, f"get_{method_key}_policy")(client_name)
 
     def openvpn_set_traffic_limit(
         self,

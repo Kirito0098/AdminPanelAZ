@@ -1,4 +1,7 @@
-import { ApiError, apiFetch } from './http'
+import {
+  ApiError,
+  apiFetch,
+} from './http'
 import type {
   RoutingOverview,
   RoutingProviderContent,
@@ -11,6 +14,7 @@ import type {
   AntifilterStatus,
   CidrDeployPreview,
   BackgroundTask,
+  ReplicaApplyTaskRef,
   RouteBudgetInfo,
 } from '../types'
 
@@ -44,7 +48,7 @@ export async function getRoutingProviderContent(filename: string) {
 }
 
 export async function saveRoutingProviderContent(filename: string, content: string) {
-  return apiFetch<{ filename: string; cidr_count: number }>(
+  return apiFetch<{ filename: string; cidr_count: number; warnings?: string[] }>(
     `/routing/providers/${encodeURIComponent(filename)}`,
     { method: 'PUT', body: JSON.stringify({ content }) },
   )
@@ -64,8 +68,12 @@ export async function syncRoutingProviders() {
   return apiFetch<BackgroundTaskAcceptedResponse>('/routing/sync', { method: 'POST' })
 }
 
+export interface RoutingApplyAcceptedResponse extends BackgroundTaskAcceptedResponse {
+  replica_tasks?: ReplicaApplyTaskRef[]
+}
+
 export async function applyRouting() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/routing/apply', { method: 'POST' })
+  return apiFetch<RoutingApplyAcceptedResponse>('/routing/apply', { method: 'POST' })
 }
 
 export async function clearCidrDb(selectedFiles?: string[] | null) {

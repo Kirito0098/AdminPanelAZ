@@ -678,19 +678,37 @@ def _build_ha_monitoring_lookup(db: Session) -> dict[_HaLookupKey, tuple[_Aggreg
     return lookup
 
 
+def _openvpn_session_identity(
+    client: OpenVpnClient,
+    *,
+    node_id: int | None = None,
+) -> tuple[str, ...]:
+    resolved_node_id = node_id if node_id is not None else client.node_id
+    return (
+        str(resolved_node_id if resolved_node_id is not None else ""),
+        (client.client_id or "").strip(),
+        (client.peer_id or "").strip(),
+        (client.real_address or "").strip(),
+        (client.virtual_address or "").strip(),
+        (client.profile or "").strip(),
+    )
+
+
 def _aggregation_key_for_client(
     *,
     node_id: int | None,
     client_name: str,
     protocol: str,
     ha_lookup: dict[_HaLookupKey, tuple[_AggregationKey, VpnConfigHaInfo]],
+    identity: tuple[str, ...] = (),
 ) -> tuple[_AggregationKey, VpnConfigHaInfo | None]:
     client_lower = client_name.lower()
     if node_id is not None:
         entry = ha_lookup.get((node_id, client_lower, protocol))
         if entry:
-            return entry
-    return (("solo", node_id or 0, protocol, client_lower), None)
+            agg_key, ha = entry
+            return (agg_key + identity, ha)
+    return (("solo", node_id or 0, protocol, client_lower) + identity, None)
 
 
 def _ha_nodes_from_group(group_clients: list[OpenVpnClient] | list[WireGuardPeer]) -> list[HaNodePresence]:
@@ -716,6 +734,7 @@ def _aggregate_ha_openvpn_clients(
             client_name=client.common_name,
             protocol=VpnType.openvpn.value,
             ha_lookup=ha_lookup,
+            identity=_openvpn_session_identity(client, node_id=client.node_id),
         )
         grouped.setdefault(agg_key, []).append(client)
         if ha:

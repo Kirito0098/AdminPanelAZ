@@ -152,7 +152,7 @@ function ConnectionRowActions({
   onDisconnectDevice,
 }: {
   row: MonitoringConnectionRow
-  onDisconnectOpenVpn?: (clientName: string) => void
+  onDisconnectOpenVpn?: (clientName: string, nodeId?: number | null) => void
   onDisconnectDevice?: (target: DeviceDisconnectTarget, blockMinutes?: number) => void
 }) {
   if (row.protocol !== 'openvpn') return null
@@ -202,7 +202,7 @@ function ConnectionRowActions({
         {onDisconnectOpenVpn && (
           <DropdownMenuItem
             className="text-destructive focus:text-destructive"
-            onSelect={() => onDisconnectOpenVpn(row.clientName)}
+            onSelect={() => onDisconnectOpenVpn(row.clientName, row.nodeId)}
           >
             <Unplug size={14} /> Отключить все устройства клиента
           </DropdownMenuItem>
@@ -431,7 +431,7 @@ type MonitoringConnectionsListProps = {
   sortKey?: SortKey
   sortDir?: SortDir
   onSortChange?: (key: SortKey, dir: SortDir) => void
-  onDisconnectOpenVpn?: (clientName: string) => void
+  onDisconnectOpenVpn?: (clientName: string, nodeId?: number | null) => void
   onDisconnectDevice?: (target: DeviceDisconnectTarget, blockMinutes?: number) => void
 }
 
@@ -443,7 +443,7 @@ function ConnectionCard({
 }: {
   row: MonitoringConnectionRow
   showNodeColumn: boolean
-  onDisconnectOpenVpn?: (clientName: string) => void
+  onDisconnectOpenVpn?: (clientName: string, nodeId?: number | null) => void
   onDisconnectDevice?: (target: DeviceDisconnectTarget, blockMinutes?: number) => void
 }) {
   return (
@@ -534,7 +534,7 @@ function ConnectionCard({
               variant="outline"
               size="sm"
               className="gap-1.5 text-destructive max-md:min-h-[44px]"
-              onClick={() => onDisconnectOpenVpn(row.clientName)}
+              onClick={() => onDisconnectOpenVpn(row.clientName, row.nodeId)}
             >
               <Unplug size={14} />
               Отключить все устройства клиента

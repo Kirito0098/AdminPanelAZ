@@ -172,16 +172,18 @@ def list_threads(
     ]
 
 
-def mark_read(db: Session, *, user_id: int) -> int:
-    updated = (
-        db.query(UserMessage)
-        .filter(
-            UserMessage.user_id == user_id,
-            UserMessage.direction == DIRECTION_IN,
-            UserMessage.read_by_admin_at.is_(None),
-        )
-        .update({UserMessage.read_by_admin_at: _now()}, synchronize_session=False)
+def mark_read(db: Session, *, user_id: int, ids: list[int] | None = None) -> int:
+    query = db.query(UserMessage).filter(
+        UserMessage.user_id == user_id,
+        UserMessage.direction == DIRECTION_IN,
+        UserMessage.read_by_admin_at.is_(None),
     )
+    if ids is not None:
+        unique_ids = {int(message_id) for message_id in ids}
+        if not unique_ids:
+            return 0
+        query = query.filter(UserMessage.id.in_(unique_ids))
+    updated = query.update({UserMessage.read_by_admin_at: _now()}, synchronize_session=False)
     db.commit()
     return int(updated or 0)
 

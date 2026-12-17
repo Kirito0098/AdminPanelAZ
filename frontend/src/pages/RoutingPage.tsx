@@ -15,6 +15,7 @@ import CustomProviderWizardDialog from '@/components/routing/CustomProviderWizar
 import PipelineStatusBar from '@/components/routing/PipelineStatusBar'
 import PipelineTaskProgress from '@/components/routing/PipelineTaskProgress'
 import ProvidersTab from '@/components/routing/ProvidersTab'
+import ReplicaApplyTasksPanel from '@/components/routing/ReplicaApplyTasksPanel'
 import RoutingOverviewTab from '@/components/routing/RoutingOverviewTab'
 import RoutingPageHeader from '@/components/routing/RoutingPageHeader'
 import RoutingPageSkeleton from '@/components/routing/RoutingPageSkeleton'
@@ -134,6 +135,7 @@ function RoutingPageContent() {
     refreshing,
     actionLoading,
     pipelineBusy,
+    replicaTasks,
     autoRefresh,
     setAutoRefresh,
     nextRefreshAt,
@@ -233,6 +235,7 @@ function RoutingPageContent() {
       <RoutingWorkflowGuide workflow={workflow} pipelineBusy={pipelineBusy} onNavigate={navigateTab} />
 
       <PipelineTaskProgress task={pipelineTask} />
+      <ReplicaApplyTasksPanel tasks={replicaTasks} />
 
       <Tabs value={tab} onValueChange={(value) => navigateTab(value as RoutingTab)} className="space-y-4">
         <div className="space-y-2">

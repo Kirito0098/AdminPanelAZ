@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
+import type { WarperDomainsResponse } from '@/types'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,6 +25,25 @@ vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif 
 import DomainsTab from '@/components/warper/DomainsTab'
 
 const HEALTH = { installed: true } as never
+
+function RemountHost() {
+  const [payload, setPayload] = useState<WarperDomainsResponse>({
+    user_text: 'a.com\n',
+    domains: [],
+    lists: { gemini: false, chatgpt: false },
+  })
+  const [mounted, setMounted] = useState(true)
+  return (
+    <>
+      <button type="button" onClick={() => setMounted((value) => !value)}>
+        toggle
+      </button>
+      {mounted && (
+        <DomainsTab health={HEALTH} initialDomains={payload} onDomainsPayload={setPayload} />
+      )}
+    </>
+  )
+}
 
 function textarea(container: HTMLElement): HTMLTextAreaElement {
   const el = container.querySelector('textarea')
@@ -88,5 +109,21 @@ describe('DomainsTab черновик пользовательских доме�
     await waitFor(() => expect(api.postWarperUpdateLists).toHaveBeenCalled())
     await waitFor(() => expect(api.getWarperDomains).toHaveBeenCalled())
     await waitFor(() => expect(textarea(container).value).toBe('c.com\n'))
+  })
+
+  it('возврат на вкладку после сохранения показывает сохранённый текст, а не старый сид', async () => {
+    const { container } = render(<RemountHost />)
+    const field = textarea(container)
+    await waitFor(() => expect(field.value).toBe('a.com'))
+
+    fireEvent.change(field, { target: { value: 'b.com\n' } })
+    fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }))
+    await waitFor(() => expect(screen.queryByText('Есть несохранённые изменения')).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'toggle' }))
+    fireEvent.click(screen.getByRole('button', { name: 'toggle' }))
+
+    await waitFor(() => expect(textarea(container).value).toBe('b.com'))
+    expect(screen.queryByText('Есть несохранённые изменения')).toBeNull()
   })
 })

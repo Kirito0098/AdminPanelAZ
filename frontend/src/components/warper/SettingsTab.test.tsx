@@ -100,4 +100,12 @@ describe('SettingsTab черновики при смене узла', () => {
     expect(await screen.findByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Автопатч DNS: выключен' })).toBeTruthy()
   })
+
+  it('на HA-реплике блокирует проверку и установку обновлений AZ-WARP', async () => {
+    render(<SettingsTab health={HEALTH} readonly />)
+
+    const check = (await screen.findByRole('button', { name: /Проверить/ })) as HTMLButtonElement
+    expect(check.disabled).toBe(true)
+    expect(api.checkWarperUpdates).not.toHaveBeenCalled()
+  })
 })

@@ -542,8 +542,12 @@ export default function DashboardPage() {
             <>
               <MetricCard
                 label="Онлайн"
-                value={String(summary.connected_openvpn + summary.connected_wireguard)}
-                sub={`${protocolLabel('openvpn')} ${summary.connected_openvpn} · ${protocolLabel('wireguard')} ${summary.connected_wireguard}`}
+                value={String(
+                  summary.connected_openvpn +
+                    summary.connected_wireguard +
+                    summary.connected_amneziawg2,
+                )}
+                sub={`${protocolLabel('openvpn')} ${summary.connected_openvpn} · ${protocolLabel('wireguard')} ${summary.connected_wireguard}${awg2ToggleOn ? ` · ${protocolLabel('amneziawg2')} ${summary.connected_amneziawg2}` : ''}`}
                 icon={Wifi}
                 accent="green"
               />
@@ -693,6 +697,7 @@ export default function DashboardPage() {
           onRefresh={() => load({ silent: true })}
           onDownload={handleDownload}
           onNotifySuccess={success}
+          onNotifyWarning={notifyWarning}
           onNotifyError={notifyError}
         />
       ) : null}

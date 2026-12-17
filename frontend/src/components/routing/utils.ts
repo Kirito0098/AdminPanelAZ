@@ -22,6 +22,7 @@ const TASK_STATUS_META: Record<string, StatusMeta> = {
   ok: { label: 'OK', badge: 'default' },
   success: { label: 'Успех', badge: 'success' },
   partial: { label: 'Частично', badge: 'warning' },
+  warning: { label: 'Предупреждение', badge: 'warning' },
   queued: { label: 'В очереди', badge: 'secondary' },
   running: { label: 'Выполняется', badge: 'secondary' },
   completed: { label: 'Завершено', badge: 'success' },
@@ -184,4 +185,30 @@ export function providerStatusTone(status?: string | null): 'ok' | 'warn' | 'err
   if (status === 'partial') return 'warn'
   if (status === 'error') return 'error'
   return 'muted'
+}
+
+export function taskWarnings(task: { result?: unknown } | null | undefined): string[] {
+  if (!task || typeof task.result !== 'object' || task.result === null) return []
+  const raw = (task.result as { warnings?: unknown }).warnings
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.map((item) => String(item ?? '').trim()).filter(Boolean))]
+}
+
+export function isReplicaTaskTerminal(status?: string | null): boolean {
+  return status === 'completed' || status === 'failed'
+}
+
+export function replicaTaskWarning(task: {
+  task_id?: string
+  node_name?: string | null
+  status?: string | null
+  error?: string | null
+  message?: string | null
+}): string | null {
+  if (task.status !== 'failed') return null
+  const name = (task.node_name || '').trim() || task.task_id || '—'
+  const reason = (task.error || task.message || '').trim()
+  return reason
+    ? `HA-реплика «${name}»: не удалось применить маршрутизацию — ${reason}`
+    : `HA-реплика «${name}»: не удалось применить маршрутизацию`
 }

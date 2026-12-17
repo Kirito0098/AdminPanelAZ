@@ -25,8 +25,9 @@ export async function getNocIncidents(limit = 20) {
 export async function getConnectionHistory(
   period: '1h' | '6h' | '24h' = '1h',
   scope: 'node' | 'all' = 'node',
+  haMode: 'dedupe' | 'raw' = 'dedupe',
 ) {
-  const params = new URLSearchParams({ period, scope })
+  const params = new URLSearchParams({ period, scope, ha_mode: haMode })
   return apiFetch<ConnectionHistoryResponse>(
     `/monitoring/connection-history?${params}`,
   )

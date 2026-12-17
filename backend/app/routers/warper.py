@@ -683,6 +683,7 @@ async def warper_updates_stream(
     try:
         stream_admin = admin_from_stream_ticket(db, ticket, "warper_update")
         stream_ctx = stream_ticket_context(stream_admin)
+        require_ha_primary_for_config_ops(db, node=get_active_node(db))
     finally:
         db.close()
 

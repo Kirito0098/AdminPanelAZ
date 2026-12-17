@@ -150,8 +150,12 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setError(null)
     setLoading(true)
     try {
-      setMessages(await getUserMessages(userId, { limit: 100 }))
-      await markMessagesRead(userId)
+      const loaded = await getUserMessages(userId, { limit: 100 })
+      setMessages(loaded)
+      await markMessagesRead(
+        userId,
+        loaded.map((message) => message.id),
+      )
       onReadRef.current?.()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Не удалось загрузить переписку')
@@ -178,7 +182,10 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
       if (same) return
       setMessages(next)
-      await markMessagesRead(userId)
+      await markMessagesRead(
+        userId,
+        next.map((message) => message.id),
+      )
       onReadRef.current?.()
     } catch {
       // Тик best-effort: ошибку покажет следующая ручная загрузка/открытие диалога.

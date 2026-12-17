@@ -11,6 +11,7 @@ answered «Конфигурация уже существует».
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -338,6 +339,70 @@ def test_apply_template_applies_the_limit_and_queues_replication(db, apply_setup
     assert len(queued["create"]) == 1
     assert len(queued["policy"]) == 1
     assert db.query(VpnConfig).count() == 1
+
+
+def _drop_template_limit(db, template) -> None:
+    template.traffic_limit_value = None
+    template.traffic_limit_unit = None
+    template.traffic_limit_period_days = None
+    db.commit()
+
+
+def _stub_wg_reconcile(monkeypatch, adapter) -> None:
+    monkeypatch.setattr(AccessPolicyService, "reconcile_wg", lambda *a, **k: None)
+    from app.services import access_until
+
+    monkeypatch.setattr(access_until, "get_adapter_for_node", lambda _node: adapter)
+
+
+def _wg_policy(db, node, client_name: str = "ivanov") -> WgAccessPolicy:
+    return (
+        db.query(WgAccessPolicy)
+        .filter(WgAccessPolicy.node_id == node.id, WgAccessPolicy.client_name == client_name)
+        .one()
+    )
+
+
+def test_apply_template_inherits_expired_owner_access_until(db, apply_setup, monkeypatch):
+    node, owner, actor, template, adapter, _queued = apply_setup
+    _drop_template_limit(db, template)
+    deadline = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    owner.access_until = deadline
+    db.commit()
+    _stub_wg_reconcile(monkeypatch, adapter)
+
+    config = _apply(db, template, owner, actor)
+
+    assert config.owner_id == owner.id
+    assert _wg_policy(db, node).expires_at == deadline
+
+
+def test_apply_template_inherits_suspended_owner_sticky_block(db, apply_setup, monkeypatch):
+    node, owner, actor, template, adapter, _queued = apply_setup
+    _drop_template_limit(db, template)
+    owner.suspended_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    _stub_wg_reconcile(monkeypatch, adapter)
+
+    _apply(db, template, owner, actor)
+
+    row = _wg_policy(db, node)
+    assert row.is_permanent_blocked is True
+    assert row.block_reason == "user_suspended"
+
+
+def test_apply_template_inherits_traffic_blocked_owner_sticky_block(db, apply_setup, monkeypatch):
+    node, owner, actor, template, adapter, _queued = apply_setup
+    _drop_template_limit(db, template)
+    owner.traffic_limit_blocked = True
+    db.commit()
+    _stub_wg_reconcile(monkeypatch, adapter)
+
+    _apply(db, template, owner, actor)
+
+    row = _wg_policy(db, node)
+    assert row.is_permanent_blocked is True
+    assert row.block_reason == "user_traffic_limit"
 
 
 def test_apply_route_maps_a_failed_limit_to_400_without_notifying(db, apply_setup, monkeypatch):

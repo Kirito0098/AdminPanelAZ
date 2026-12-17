@@ -644,40 +644,33 @@ def _synthetic_traffic_chart(payload: dict[str, Any], period: str) -> list[dict[
     return [{"label": labels.get(period, period), "rx": rx, "tx": tx}]
 
 
-def _build_traffic_chart(period: str, tz_name: str | None = None) -> list[dict[str, Any]]:
-    return _build_traffic_chart_from_hourly_points(
-        [{"ts": ts, "rx": value["rx"], "tx": value["tx"]} for ts, value in _read_traffic_hourly_map().items()],
-        period,
-        tz_name=tz_name,
-    )
-
-
 def enrich_warper_traffic_payload(
     payload: dict[str, Any],
     period: str,
     tz_name: str | None = None,
 ) -> dict[str, Any]:
-    """Ensure chart data is present even when an older node agent omits it."""
     hourly_points = payload.get("hourly_points")
-    if isinstance(hourly_points, list) and hourly_points:
-        usable_hourly_points = _normalize_hourly_points(hourly_points)
-        if usable_hourly_points:
-            payload["hourly_points"] = usable_hourly_points
-            payload["chart"] = _build_traffic_chart_from_hourly_points(usable_hourly_points, period, tz_name=tz_name)
+    usable_hourly_points = (
+        _normalize_hourly_points(hourly_points) if isinstance(hourly_points, list) else []
+    )
+    if usable_hourly_points:
+        hourly_map = _hourly_map_from_points(usable_hourly_points)
+    else:
+        chart = payload.get("chart")
+        if isinstance(chart, list) and chart:
+            return payload
+        hourly_map = _read_traffic_hourly_map()
+        if not hourly_map:
+            synthetic = _synthetic_traffic_chart(payload, period)
+            if synthetic:
+                payload["chart"] = synthetic
             return payload
 
-    chart = payload.get("chart")
-    if isinstance(chart, list) and chart:
-        return payload
-
-    rebuilt = _build_traffic_chart(period, tz_name=tz_name)
-    if rebuilt:
-        payload["chart"] = rebuilt
-        return payload
-
-    synthetic = _synthetic_traffic_chart(payload, period)
-    if synthetic:
-        payload["chart"] = synthetic
+    filtered = _filter_traffic_hourly(hourly_map, period, tz_name=tz_name)
+    payload["period_rx"] = sum(int(point["rx"]) for point in filtered)
+    payload["period_tx"] = sum(int(point["tx"]) for point in filtered)
+    payload["hourly_points"] = filtered
+    payload["chart"] = _chart_points_from_hourly(filtered, period, tz_name=tz_name)
     return payload
 
 
@@ -943,9 +936,9 @@ class WarperService:
         payload = _result_or_raise(api.get_traffic(period), default={})
         if not isinstance(payload, dict):
             payload = {}
-        hourly_points = _filter_traffic_hourly(_read_traffic_hourly_map(), period)
+        hourly_points = _filter_traffic_hourly(_read_traffic_hourly_map(), "all")
         payload["hourly_points"] = hourly_points
-        payload["chart"] = _chart_points_from_hourly(hourly_points, period)
+        payload["chart"] = _build_traffic_chart_from_hourly_points(hourly_points, period)
         if not payload["chart"]:
             payload["chart"] = _synthetic_traffic_chart(payload, period)
         return payload

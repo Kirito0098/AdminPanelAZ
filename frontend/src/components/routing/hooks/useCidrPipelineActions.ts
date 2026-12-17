@@ -12,10 +12,12 @@ import {
 } from '@/api/client'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import type { CidrDeployPreview, CidrPipelineTask } from '@/types'
+import type { CidrDeployPreview, CidrPipelineTask, ReplicaApplyTaskRef } from '@/types'
 import type { CidrPipelineActionResponse } from '@/api/routing'
 import type { IngestKind, PipelinePendingAction, PipelineStage } from '@/components/routing/utils'
+import { taskWarnings } from '@/components/routing/utils'
 import { errorMessage } from './errors'
+import { useReplicaApplyTasks } from './useReplicaApplyTasks'
 import type { AttachPipelineTask, LoadRouting } from './types'
 
 export type WithPipelineAction = (
@@ -26,7 +28,12 @@ export type WithPipelineAction = (
 ) => Promise<void>
 
 export type WithBackgroundTask = (
-  fn: () => Promise<{ task_id: string; message?: string }>,
+  fn: () => Promise<{
+    task_id: string
+    message?: string
+    replica_tasks?: ReplicaApplyTaskRef[]
+    replica_task_ids?: string[]
+  }>,
   okMsg: string,
 ) => Promise<void>
 
@@ -65,6 +72,7 @@ export function useCidrPipelineActions({
 }: Args) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { withInline, trackBackgroundTask } = useProgress()
+  const { replicaTasks, trackReplicaTasks } = useReplicaApplyTasks()
 
   const [actionLoading, setActionLoading] = useState(false)
   const [filterAntifilter, setFilterAntifilter] = useState(false)
@@ -184,9 +192,21 @@ export function useCidrPipelineActions({
       setActionLoading(true)
       try {
         const resp = await fn()
+        if (resp.replica_tasks?.length) {
+          trackReplicaTasks(resp.replica_tasks)
+        } else if (resp.replica_task_ids?.length) {
+          trackReplicaTasks(resp.replica_task_ids.map((taskId) => ({ task_id: taskId })))
+        } else {
+          trackReplicaTasks([])
+        }
         trackBackgroundTask(resp.task_id, {
-          onComplete: () => {
-            success(okMsg)
+          onComplete: (task) => {
+            const warnings = taskWarnings(task)
+            if (warnings.length > 0) {
+              notifyWarning(`Операция завершена с предупреждениями: ${warnings.join('; ')}`)
+            } else {
+              success(okMsg)
+            }
             void load()
           },
           onError: (task, message) => {
@@ -199,7 +219,7 @@ export function useCidrPipelineActions({
         setActionLoading(false)
       }
     },
-    [guardMutation, trackBackgroundTask, success, load, notifyError],
+    [guardMutation, trackBackgroundTask, trackReplicaTasks, success, load, notifyWarning, notifyError],
   )
 
   const clearCidrDbData = useCallback(async () => {
@@ -294,6 +314,7 @@ export function useCidrPipelineActions({
     actionLoading,
     pipelineBusy,
     readonly,
+    replicaTasks,
     guardMutation,
     filterAntifilter,
     setFilterAntifilter,

@@ -28,7 +28,8 @@ function deployNodeSummary(lastDeploy: NonNullable<CidrDbStatus['last_deploy']>)
     .map((entry) => {
       const name = entry.node_name ?? `#${entry.node_id}`
       const label = statusLabel(entry.status)
-      return `${name}: ${label}`
+      const detail = entry.status === 'warning' && entry.error ? ` (${entry.error})` : ''
+      return `${name}: ${label}${detail}`
     })
     .join(' · ')
 }

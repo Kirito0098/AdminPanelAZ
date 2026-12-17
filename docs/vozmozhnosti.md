@@ -162,7 +162,7 @@ sudo ./scripts/nginx-repair.sh      # восстановить nginx (напри
 
 ## Версии node agent
 
-Текущий node agent — **1.18.1**. Минимальные версии для возможностей:
+Текущий node agent — **1.18.2**. Минимальные версии для возможностей:
 
 | Возможность | Версия агента |
 | --- | --- |
@@ -180,6 +180,7 @@ sudo ./scripts/nginx-repair.sh      # восстановить nginx (напри
 | Настройки OpenVPN `GET/PUT /openvpn/tuning` | ≥ 1.16.0 |
 | MTU, DCO, протоколы и патч OpenVPN | ≥ 1.17.0 |
 | Эндпоинты `PUT /openvpn/mtu`, `/dco`, `/protocols`, `POST /openvpn/patch` | ≥ 1.18.0 |
+| Обновление маршрутов AZ-AWG2 на удалённом узле (`POST /awg2/clients/routes/refresh`) | ≥ 1.18.2 |
 
 После обновления панели обновите агент на VPN-узлах: **Узлы** → «Обновить».
 

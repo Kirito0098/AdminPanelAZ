@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.services import awg2
 from app.services import awg2_routes
@@ -134,3 +136,76 @@ def test_rewrite_keeps_crlf_and_is_idempotent():
     assert "\r\nAllowedIPs = 10.0.0.0/8, 9.9.9.0/24\r\n" in new_text
     assert added == ["9.9.9.0/24"] and removed == ["198.18.0.0/15"]
     assert awg2_routes.rewrite_allowedips(new_text, ["10.0.0.0/8", "9.9.9.0/24"])[3] is False
+
+
+def test_remote_adapter_refreshes_routes_via_agent(monkeypatch):
+    from app.services.node_adapter import RemoteNodeAdapter
+
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+    captured: dict = {}
+
+    def fake_request(method, path, **kwargs):
+        captured.update(method=method, path=path, **kwargs)
+        return {"dry_run": True, "routes": [], "clients": [], "summary": {}}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+
+    result = adapter.awg2_refresh_client_routes(dry_run=True)
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/awg2/clients/routes/refresh"
+    assert captured["json"] == {"dry_run": True}
+    assert result["dry_run"] is True
+
+
+@pytest.mark.parametrize("status_code", [404, 405])
+def test_remote_adapter_maps_missing_routes_endpoint_to_update_hint(monkeypatch, status_code):
+    from app.services.node_adapter import RemoteNodeAdapter
+
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+
+    def missing(*_args, **_kwargs):
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": "node_error", "message": "Not Found", "hint": ""},
+        )
+
+    monkeypatch.setattr(adapter, "_request", missing)
+
+    with pytest.raises(HTTPException) as exc:
+        adapter.awg2_refresh_client_routes(dry_run=True)
+
+    assert exc.value.status_code == 503
+    assert "Обновите node agent панели на узле" in str(exc.value.detail)
+    assert "1.18.2" in str(exc.value.detail)
+
+
+def test_remote_adapter_maps_non_json_routes_response_to_update_hint(monkeypatch):
+    from app.services.node_adapter import RemoteNodeAdapter
+
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+
+    def not_json(*_args, **_kwargs):
+        raise json.JSONDecodeError("Expecting value", "<html>404</html>", 0)
+
+    monkeypatch.setattr(adapter, "_request", not_json)
+
+    with pytest.raises(HTTPException) as exc:
+        adapter.awg2_refresh_client_routes(dry_run=True)
+
+    assert exc.value.status_code == 503
+    assert "Обновите node agent панели на узле" in str(exc.value.detail)
+    assert "1.18.2" in str(exc.value.detail)
+
+
+def test_remote_adapter_maps_unexpected_routes_json_to_update_hint(monkeypatch):
+    from app.services.node_adapter import RemoteNodeAdapter
+
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+    monkeypatch.setattr(adapter, "_request", lambda *_args, **_kwargs: ["unexpected"])
+
+    with pytest.raises(HTTPException) as exc:
+        adapter.awg2_refresh_client_routes(dry_run=True)
+
+    assert exc.value.status_code == 503
+    assert "Обновите node agent панели на узле" in str(exc.value.detail)

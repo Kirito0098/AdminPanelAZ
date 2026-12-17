@@ -30,6 +30,7 @@ from app.models import (
     VpnType,
 )
 from app.routers import config_tags as config_tags_router
+from app.services.config_tags import resolve_config_ids_by_tags
 
 
 @pytest.fixture()
@@ -357,3 +358,29 @@ def test_mutating_tags_on_ha_primary_still_works(client, db, env, monkeypatch):
     response = client.post("/api/config-tags", json={"name": "vip"})
 
     assert response.status_code == 201, response.text
+
+
+# ── Область тегов в массовых операциях ───────────────────────────────────
+
+
+def test_resolve_by_tags_intersects_explicit_config_ids(db, env):
+    """Selection plus tag filter must not expand to hidden clients with the tag."""
+    tag = _tag(db, env.active, "vip")
+    selected = env.config
+    other_with_tag = _config(db, env.active, env.owner, "petrov")
+    hidden_with_tag = _config(db, env.active, env.owner, "sidorov")
+    db.add_all(
+        [
+            VpnConfigTagLink(vpn_config_id=selected.id, tag_id=tag.id),
+            VpnConfigTagLink(vpn_config_id=other_with_tag.id, tag_id=tag.id),
+            VpnConfigTagLink(vpn_config_id=hidden_with_tag.id, tag_id=tag.id),
+        ]
+    )
+    db.commit()
+
+    assert resolve_config_ids_by_tags(
+        db, env.active.id, [tag.id], base_config_ids=[selected.id]
+    ) == [selected.id]
+    assert resolve_config_ids_by_tags(db, env.active.id, [tag.id]) == sorted(
+        [selected.id, other_with_tag.id, hidden_with_tag.id]
+    )

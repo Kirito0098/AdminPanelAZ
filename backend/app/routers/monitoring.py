@@ -234,11 +234,14 @@ def resource_history(
 def connection_history(
     period: str = Query(default="1h", pattern="^(1h|6h|24h)$"),
     scope: str = Query(default="node", pattern="^(node|all)$"),
+    ha_mode: str = Query(default="dedupe", pattern="^(dedupe|raw)$"),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        points, sample_count = query_connection_history(db, period=period, scope=scope)
+        points, sample_count = query_connection_history(
+            db, period=period, scope=scope, ha_mode=ha_mode
+        )
     except HTTPException:
         raise
     except Exception:
@@ -251,6 +254,7 @@ def connection_history(
         period=period,
         sample_count=sample_count,
         scope=scope,
+        ha_mode=ha_mode,
         points=[ConnectionHistoryPoint(**p) for p in points],
     )
 

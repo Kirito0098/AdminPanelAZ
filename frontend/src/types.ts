@@ -590,6 +590,7 @@ export interface ConnectionHistoryResponse {
   period: string
   sample_count: number
   scope: string
+  ha_mode?: 'dedupe' | 'raw'
   points: ConnectionHistoryPoint[]
 }
 
@@ -626,6 +627,7 @@ export interface DashboardSummary {
   amneziawg2_configs: number
   connected_openvpn: number
   connected_wireguard: number
+  connected_amneziawg2: number
   active_services: number
   total_services: number
   server_ip?: string | null
@@ -1453,7 +1455,7 @@ interface CidrDeployResult {
 export interface CidrDeployPerNodeResult {
   node_id: number
   node_name?: string | null
-  status: 'success' | 'failed' | 'skipped'
+  status: 'success' | 'failed' | 'skipped' | 'warning'
   pushed_files?: string[]
   synced_files?: string[]
   updated_files?: string[]
@@ -1488,6 +1490,7 @@ export interface CidrPipelineTask {
   result?: {
     deploy?: CidrDeployResult
     per_node?: CidrDeployPerNodeResult[]
+    warnings?: string[]
     artifact_stamp?: string | null
     nodes_deployed?: number
     nodes_failed?: number
@@ -1497,6 +1500,18 @@ export interface CidrPipelineTask {
   created_at?: string | null
   started_at?: string | null
   finished_at?: string | null
+}
+
+export interface ReplicaApplyTaskRef {
+  task_id: string
+  node_id?: number | null
+  node_name?: string | null
+}
+
+export interface ReplicaApplyTaskState extends ReplicaApplyTaskRef {
+  status: string
+  message?: string | null
+  error?: string | null
 }
 
 export type BackgroundTask = CidrPipelineTask

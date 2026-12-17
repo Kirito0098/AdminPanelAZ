@@ -3,15 +3,19 @@ import { describe, expect, it } from 'vitest'
 import {
   getIngestKind,
   getPipelineStage,
+  isReplicaTaskTerminal,
   pendingMatchesStage,
+  replicaTaskWarning,
   statusBadgeVariant,
   statusLabel,
   taskBelongsToStage,
+  taskWarnings,
 } from './utils'
 
 describe('statusLabel', () => {
   it.each([
     ['success', 'Успех'],
+    ['warning', 'Предупреждение'],
     ['skipped', 'Пропущен'],
     ['cancelled', 'Отменено'],
     ['unknown-status', 'Неизвестно'],
@@ -24,6 +28,7 @@ describe('statusLabel', () => {
   it('keeps the badge variant in sync with the label', () => {
     expect(statusBadgeVariant('cancelled')).toBe('outline')
     expect(statusBadgeVariant('success')).toBe('success')
+    expect(statusBadgeVariant('warning')).toBe('warning')
     expect(statusBadgeVariant('unknown-status')).toBe('outline')
   })
 })
@@ -88,5 +93,70 @@ describe('stage task types', () => {
     expect(getIngestKind('antifilter_refresh')).toBe('antifilter')
     expect(getIngestKind('cidr_deploy')).toBeNull()
     expect(getIngestKind('')).toBeNull()
+  })
+})
+
+describe('taskWarnings', () => {
+  it('extracts non-empty warnings from the task result', () => {
+    const task = {
+      result: {
+        warnings: [
+          'HA-реплика «replica-1»: таймаут синхронизации',
+          '  ',
+          'HA-реплики не обновлены: SSH',
+        ],
+      },
+    }
+    expect(taskWarnings(task)).toEqual([
+      'HA-реплика «replica-1»: таймаут синхронизации',
+      'HA-реплики не обновлены: SSH',
+    ])
+  })
+
+  it('returns an empty list for missing or malformed warnings', () => {
+    expect(taskWarnings(null)).toEqual([])
+    expect(taskWarnings({ result: {} })).toEqual([])
+    expect(taskWarnings({ result: { warnings: 'string' } })).toEqual([])
+  })
+})
+
+describe('replica task helpers', () => {
+  it('treats only completed and failed tasks as terminal', () => {
+    expect(isReplicaTaskTerminal('completed')).toBe(true)
+    expect(isReplicaTaskTerminal('failed')).toBe(true)
+    expect(isReplicaTaskTerminal('queued')).toBe(false)
+    expect(isReplicaTaskTerminal('running')).toBe(false)
+    expect(isReplicaTaskTerminal(null)).toBe(false)
+  })
+
+  it('builds a Russian warning for a failed replica task with its node name', () => {
+    expect(
+      replicaTaskWarning({
+        task_id: 'task-2',
+        node_name: 'replica-1',
+        status: 'failed',
+        error: 'SSH-туннель не поднялся',
+      }),
+    ).toBe('HA-реплика «replica-1»: не удалось применить маршрутизацию — SSH-туннель не поднялся')
+  })
+
+  it('falls back to task id and message when node name or error is missing', () => {
+    expect(
+      replicaTaskWarning({
+        task_id: 'task-3',
+        status: 'failed',
+        message: 'Задача завершилась с ошибкой',
+      }),
+    ).toBe('HA-реплика «task-3»: не удалось применить маршрутизацию — Задача завершилась с ошибкой')
+  })
+
+  it('returns null for non-failed tasks', () => {
+    expect(
+      replicaTaskWarning({
+        task_id: 'task-4',
+        node_name: 'replica-1',
+        status: 'completed',
+      }),
+    ).toBeNull()
   })
 })

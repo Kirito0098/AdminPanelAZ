@@ -4,7 +4,7 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-Kirito0098%2FAdminPanelAZ-181717?style=for-the-badge&logo=github)](https://github.com/Kirito0098/AdminPanelAZ)
 [![Version](https://img.shields.io/badge/Панель-2.27.2-blue?style=for-the-badge)](CHANGELOG.md)
-[![Node agent](https://img.shields.io/badge/Node_agent-1.18.1-555?style=for-the-badge)](CHANGELOG.md)
+[![Node agent](https://img.shields.io/badge/Node_agent-1.18.2-555?style=for-the-badge)](CHANGELOG.md)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/)
 [![React](https://img.shields.io/badge/Frontend-React-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
 
@@ -121,7 +121,7 @@ sudo ./install.sh --proxy-only --with-systemd -y
 6. В разделе **Клиенты** нажмите **Синхронизировать** — [инструкция](docs/konfiguracii.md)
 7. **Подписка** — unlock-коды и **клиентский портал** (поддомен + «Настроить под текущую публикацию»)
 8. **Telegram** — раздел уже в меню; укажите bot token в UI — [инструкция](docs/Telegram.md)
-9. Для **HA** (два сервера на один домен): создайте группу синхронизации на **Узлах**, нажмите **Синхронизировать** (домен → Push full → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Узлах» отображалась версия **1.18.1**
+9. Для **HA** (два сервера на один домен): создайте группу синхронизации на **Узлах**, нажмите **Синхронизировать** (домен → Push full → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Узлах» отображалась версия **1.18.2**
 
 > [!NOTE]
 > **Авто-бэкап** после install включён (каждые **7** дней) — изменить в [Настройки → Резервные копии](docs/nastrojki/rezervnye-kopii.md).
@@ -161,7 +161,7 @@ AntiZapret и VPN-конфиги при удалении панели **не т�
 - **Все возможности подробно, эксплуатация, команды, версии node agent** — [docs/vozmozhnosti.md](docs/vozmozhnosti.md)
 - **Адрес сайта, DDNS, HTTPS, StatusOpenVPN на одном домене** — [docs/nastrojki/set-i-publikaciya.md](docs/nastrojki/set-i-publikaciya.md)
 - **Безопасность** — [SECURITY.md](SECURITY.md)
-- **Node agent** — **1.18.1**; какая возможность с какой версии агента работает — [docs/vozmozhnosti.md](docs/vozmozhnosti.md#версии-node-agent)
+- **Node agent** — **1.18.2**; какая возможность с какой версии агента работает — [docs/vozmozhnosti.md](docs/vozmozhnosti.md#версии-node-agent)
 
 ## 📝 История изменений
 
@@ -169,9 +169,9 @@ AntiZapret и VPN-конфиги при удалении панели **не т�
   <img src="docs/assets/telegram-promo/05-whats-new.png" alt="Последние обновления AdminPanel AntiZapret" width="900">
 </p>
 
-**Текущая версия: панель 2.27.2 · node agent 1.18.1** (2026-12-15)
+**Текущая версия: панель 2.27.2 · node agent 1.18.2** (2026-12-15)
 
-> **В 2.27.2:** аудит безопасности (вход, 2FA, сессии, узлы, HA, порталы, бэкапы, обновления); готовая CIDR-база с GitHub; предпроверка обновления (готовая сборка интерфейса и RAM); обновление маршрутов AWG 2.0 без пересоздания профилей; светлая тема по WCAG AA, мобильные тап-цели 44×44 и подтверждения опасных действий; усиленный CI; node agent 1.18.1 — [CHANGELOG 2.27.2](CHANGELOG.md#2272---2026-12-15) · после обновления выполните `sudo ./scripts/nginx-repair.sh`
+> **В 2.27.2:** аудит безопасности (вход, 2FA, сессии, узлы, HA, порталы, бэкапы, обновления); готовая CIDR-база с GitHub; предпроверка обновления (готовая сборка интерфейса и RAM); обновление маршрутов AWG 2.0 без пересоздания профилей; светлая тема по WCAG AA, мобильные тап-цели 44×44 и подтверждения опасных действий; усиленный CI; node agent 1.18.2 — [CHANGELOG 2.27.2](CHANGELOG.md#2272---2026-12-15) · после обновления выполните `sudo ./scripts/nginx-repair.sh`
 
 > **В 2.27.1:** интерфейс собирается в GitHub Actions и ставится на сервер готовым архивом — слабым VPS больше не нужна локальная сборка; Node.js ставится только при необходимости — [CHANGELOG 2.27.1](CHANGELOG.md#2271---2026-11-24)
 

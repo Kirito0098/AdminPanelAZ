@@ -2,7 +2,7 @@ import BackgroundTaskProgress from '@/components/ui/BackgroundTaskProgress'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { CidrDeployPerNodeResult, CidrPipelineTask } from '@/types'
-import { statusBadgeVariant, statusLabel } from './utils'
+import { statusBadgeVariant, statusLabel, taskWarnings } from './utils'
 
 interface PipelineTaskProgressProps {
   task: CidrPipelineTask | null
@@ -41,7 +41,9 @@ function DeployPerNodeResults({ perNode }: { perNode: CidrDeployPerNodeResult[] 
                   <Badge variant={statusBadgeVariant(entry.status)}>{statusLabel(entry.status)}</Badge>
                 </TableCell>
                 <TableCell className="text-right font-mono text-sm">
-                  {entry.synced_files?.length ?? entry.pushed_files?.length ?? 0}
+                  {entry.status === 'warning'
+                    ? '—'
+                    : entry.synced_files?.length ?? entry.pushed_files?.length ?? 0}
                 </TableCell>
                 <TableCell className="text-xs text-muted-foreground">
                   {entry.error ??
@@ -61,10 +63,23 @@ function DeployPerNodeResults({ perNode }: { perNode: CidrDeployPerNodeResult[] 
 export default function PipelineTaskProgress({ task }: PipelineTaskProgressProps) {
   const perNode = task?.result?.per_node
   const showPerNode = perNode && perNode.length > 0 && task && ['completed', 'failed'].includes(task.status)
+  const warnings = taskWarnings(task)
 
   return (
     <div className="space-y-4">
       <BackgroundTaskProgress task={task} />
+      {warnings.length > 0 && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-1 text-sm">
+          <div className="font-medium">Предупреждения</div>
+          <ul className="list-disc pl-5 space-y-0.5 text-xs text-amber-800 dark:text-amber-200">
+            {warnings.map((warning) => (
+              <li key={warning} className="break-words">
+                {warning}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {showPerNode && <DeployPerNodeResults perNode={perNode} />}
     </div>
   )

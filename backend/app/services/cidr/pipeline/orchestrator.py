@@ -100,6 +100,9 @@ def run_deploy(
         )
         if ha is not None:
             result["ha_replicas"] = ha
+            ha_warnings = _ha_replica_warnings(result)
+            if ha_warnings:
+                result["warnings"] = ha_warnings
     return result
 
 
@@ -303,6 +306,57 @@ def _deploy_single_node(
     return entry
 
 
+def ha_replica_warning_entries(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Structured replica failures from one deploy entry for warnings and UI rows."""
+    ha = entry.get("ha_replicas")
+    if not isinstance(ha, dict) or ha.get("skipped") or ha.get("success"):
+        return []
+    warnings: list[dict[str, Any]] = []
+    for item in (ha.get("deploy") or {}).get("per_node") or []:
+        if not isinstance(item, dict):
+            continue
+        error = str(item.get("error") or "").strip()
+        if error and item.get("status") != "success":
+            warnings.append(
+                {
+                    "node_id": (
+                        item.get("node_id")
+                        if item.get("node_id") is not None
+                        else entry.get("node_id", 0)
+                    ),
+                    "node_name": item.get("node_name") or item.get("node_id"),
+                    "status": "warning",
+                    "error": error,
+                }
+            )
+    if warnings:
+        return warnings
+    error = str(ha.get("error") or "").strip()
+    if error:
+        return [
+            {
+                "node_id": entry.get("node_id") if entry.get("node_id") is not None else 0,
+                "node_name": "HA-реплики",
+                "status": "warning",
+                "error": error,
+            }
+        ]
+    errors = ha.get("errors") or []
+    if isinstance(errors, list):
+        messages = [str(item.get("error") or "").strip() for item in errors if isinstance(item, dict)]
+        messages = [message for message in messages if message]
+        if messages:
+            return [
+                {
+                    "node_id": entry.get("node_id") if entry.get("node_id") is not None else 0,
+                    "node_name": "HA-реплики",
+                    "status": "warning",
+                    "error": "; ".join(messages),
+                }
+            ]
+    return []
+
+
 def _ha_replica_warnings(entry: dict[str, Any]) -> list[str]:
     """Replica failures from ``ha_replicas`` as human-readable warnings, without failing the deploy."""
     ha = entry.get("ha_replicas")
@@ -311,10 +365,12 @@ def _ha_replica_warnings(entry: dict[str, Any]) -> list[str]:
     if ha.get("error"):
         return [f"HA-реплики не обновлены: {ha['error']}"]
     warnings: list[str] = []
-    for item in (ha.get("deploy") or {}).get("per_node") or []:
-        error = str(item.get("error") or "").strip()
-        if error and item.get("status") != "success":
-            warnings.append(f"HA-реплика «{item.get('node_name') or item.get('node_id')}»: {error}")
+    for item in ha_replica_warning_entries(entry):
+        node_name = item.get("node_name") or item.get("node_id")
+        if node_name == "HA-реплики":
+            warnings.append(f"HA-реплики не обновлены: {item['error']}")
+        else:
+            warnings.append(f"HA-реплика «{node_name}»: {item['error']}")
     return warnings
 
 
@@ -458,6 +514,13 @@ def run_rollback(
         result["nodes_deployed"] = deploy_result.get("nodes_deployed")
         result["nodes_failed"] = deploy_result.get("nodes_failed")
         result["nodes_skipped"] = deploy_result.get("nodes_skipped")
+        deploy_warnings = list(deploy_result.get("warnings") or [])
+        if deploy_warnings:
+            existing_warnings = list(result.get("warnings") or [])
+            result["warnings"] = [
+                *existing_warnings,
+                *[warning for warning in deploy_warnings if warning not in existing_warnings],
+            ]
         result["success"] = bool(deploy_result.get("success"))
         if result["success"]:
             result["message"] = (

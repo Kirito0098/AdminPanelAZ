@@ -72,6 +72,49 @@ def _remove_client_after_failed_commit(adapter, client_name: str, vpn_type: VpnT
         return False
 
 
+def inherit_owner_access_restrictions(
+    db: Session,
+    config: VpnConfig,
+    *,
+    actor: User,
+    node: Node,
+    adapter,
+    antizapret_path: Path | None = None,
+) -> dict:
+    """Stamp a freshly created config with the owner's access deadline and sticky block."""
+    inherit = apply_owner_access_until_to_config(
+        db, config, actor=actor.username, commit=True, replicate=False
+    )
+
+    owner = db.query(User).filter(User.id == config.owner_id).first() if config.owner_id else None
+    if owner is not None:
+        protocol = _VPN_PROTOCOLS.get(config.vpn_type)
+        if protocol is not None:
+            if owner.suspended_at is not None:
+                reason = "user_suspended"
+            elif owner.traffic_limit_blocked:
+                reason = "user_traffic_limit"
+            else:
+                reason = None
+            if reason is not None:
+                if antizapret_path is None:
+                    antizapret_path = Path(
+                        str(
+                            node_metadata_dict(node).get("antizapret_path")
+                            or get_settings().antizapret_path
+                        )
+                    )
+                svc = AccessPolicyService(
+                    db,
+                    antizapret_path=antizapret_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    adapter=adapter,
+                )
+                svc.set_reason_block(protocol, config.client_name, reason, actor=actor.username)
+    return inherit
+
+
 def provision_config(
     db: Session,
     *,
@@ -164,33 +207,9 @@ def provision_config(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
     db.refresh(config)
 
-    inherit = apply_owner_access_until_to_config(
-        db, config, actor=actor.username, commit=True, replicate=False
+    inherit = inherit_owner_access_restrictions(
+        db, config, actor=actor, node=node, adapter=adapter
     )
-
-    # Stage 3: a config created for a suspended / traffic-limited owner inherits the sticky block.
-    owner = config.owner
-    if owner is not None:
-        protocol = _VPN_PROTOCOLS.get(config.vpn_type)
-        if protocol is not None:
-            if owner.suspended_at is not None:
-                reason = "user_suspended"
-            elif owner.traffic_limit_blocked:
-                reason = "user_traffic_limit"
-            else:
-                reason = None
-            if reason is not None:
-                antizapret_path = Path(
-                    str(node_metadata_dict(node).get("antizapret_path") or get_settings().antizapret_path)
-                )
-                svc = AccessPolicyService(
-                    db,
-                    antizapret_path=antizapret_path,
-                    node_id=node.id,
-                    node_name=node.name,
-                    adapter=adapter,
-                )
-                svc.set_reason_block(protocol, config.client_name, reason, actor=actor.username)
 
     ha_replicate_warning: str | None = None
     ha_sync_task_id: str | None = None

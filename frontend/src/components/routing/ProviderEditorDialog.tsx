@@ -29,7 +29,7 @@ export default function ProviderEditorDialog({
   open,
   onOpenChange,
 }: ProviderEditorDialogProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const readonly = useHaReplicaReadonly()
   const [content, setContent] = useState('')
   const [cidrCount, setCidrCount] = useState<number | null>(null)
@@ -72,6 +72,9 @@ export default function ProviderEditorDialog({
       const result = await saveRoutingProviderContent(filename, content)
       setCidrCount(result.cidr_count)
       success(`Файл ${providerName || filename} сохранён`)
+      if (result.warnings?.length) {
+        notifyWarning(result.warnings.join('; '))
+      }
       onOpenChange(false)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')

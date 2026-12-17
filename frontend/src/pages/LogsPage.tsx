@@ -548,6 +548,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
   const requests = useLatestRequest(activeNodeId)
+  const prevNodeIdRef = useRef<number | null | undefined>(undefined)
 
   const load = useCallback(
     async (manual = false, initial = false, tabOverride?: string) => {
@@ -608,9 +609,22 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   )
 
   useEffect(() => {
-    // Node switch: reload for the tab the user is viewing. Tab deep-links are handled
-    // by the activeTab effect below, which soft-loads the newly opened tab.
+    // Node switch: clear the previous node's rows so they are never shown as the new node's
+    // logs, then reload for the tab the user is viewing. Tab deep-links are handled by the
+    // activeTab effect below, which soft-loads the newly opened tab.
     if (nodeLoading) return
+    const nextNodeId = activeNode?.id ?? null
+    if (prevNodeIdRef.current !== undefined && prevNodeIdRef.current !== nextNodeId) {
+      setEvents([])
+      setActions([])
+      setOpenVpnSockets([])
+      setSocketsTimestamp(null)
+      setSelectedProfile('all')
+      setExpandedActionGroups(new Set())
+      setLoadError(null)
+      actionsLoadedRef.current = false
+    }
+    prevNodeIdRef.current = nextNodeId
     load(false, true, activeTabRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remount on node switch only
   }, [nodeLoading, activeNode?.id])

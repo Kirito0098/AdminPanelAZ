@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 type MonitoringUsersListProps = {
   rows: MonitoringConnectionRow[]
   showNodeColumn: boolean
-  onDisconnectOpenVpn?: (clientName: string) => void
+  onDisconnectOpenVpn?: (clientName: string, nodeId?: number | null) => void
   onDisconnectDevice?: (target: DeviceDisconnectTarget, blockMinutes?: number) => void
 }
 

@@ -8,8 +8,15 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeResourceSample, PanelResourceSample
+from app.models import (
+    PANEL_SAMPLE_SOURCE_FULL,
+    PANEL_SAMPLE_SOURCE_HOST,
+    Node,
+    NodeResourceSample,
+    PanelResourceSample,
+)
 from app.services.panel_resource_metrics import BUCKET_SECONDS as PANEL_BUCKETS
+from app.services.panel_resource_metrics import persist_host_snapshot, persist_sample
 from app.services.panel_resource_metrics import query_history as panel_history
 from app.services.resource_metrics import BUCKET_SECONDS, query_history
 from app.services.shared_helpers import utcnow_naive
@@ -196,3 +203,78 @@ def test_panel_history_matches_python_aggregation(db):
     assert sample_count == 4
     assert points == expected
     assert any("GROUP BY" in statement.upper() for statement in selects)
+
+
+def test_panel_history_ignores_host_snapshot_rows(db):
+    # Все строки — внутри одного 5-минутного бакета, иначе тест зависит от текущей минуты.
+    now = utcnow_naive()
+    bucket_start = now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 5)
+    base = bucket_start - timedelta(minutes=10)
+    rows = [
+        PanelResourceSample(
+            created_at=base,
+            source=PANEL_SAMPLE_SOURCE_FULL,
+            backend_cpu_percent=40,
+            backend_memory_mb=100,
+            backend_workers=2,
+            total_panel_memory_mb=400,
+            host_cpu_percent=20,
+            host_memory_percent=30,
+            host_memory_used_mb=1000,
+            host_memory_total_mb=4000,
+            host_disk_percent=10,
+            host_load_1=0.5,
+        ),
+        PanelResourceSample(
+            created_at=base + timedelta(seconds=30),
+            source=PANEL_SAMPLE_SOURCE_FULL,
+            backend_cpu_percent=60,
+            backend_memory_mb=200,
+            backend_workers=4,
+            total_panel_memory_mb=600,
+            host_cpu_percent=30,
+            host_memory_percent=40,
+            host_memory_used_mb=2000,
+            host_memory_total_mb=4000,
+            host_disk_percent=20,
+            host_load_1=1.0,
+        ),
+        PanelResourceSample(
+            created_at=base + timedelta(seconds=15),
+            source=PANEL_SAMPLE_SOURCE_HOST,
+            host_cpu_percent=99,
+            host_memory_percent=99,
+        ),
+        PanelResourceSample(
+            created_at=base + timedelta(seconds=45),
+            source=PANEL_SAMPLE_SOURCE_HOST,
+            host_cpu_percent=99,
+            host_memory_percent=99,
+        ),
+    ]
+    db.add_all(rows)
+    db.commit()
+
+    points, sample_count = panel_history(db, "1d")
+
+    assert sample_count == 2
+    assert len(points) == 1
+    point = points[0]
+    assert point["backend_cpu_percent"] == 50.0
+    assert point["backend_memory_mb"] == 150
+    assert point["backend_workers"] == 3
+    assert point["total_panel_memory_mb"] == 500
+    assert point["host_cpu_percent"] == 25.0
+    assert point["host_memory_percent"] == 35.0
+    assert point["host_memory_used_mb"] == 1500
+    assert point["host_memory_total_mb"] == 4000
+    assert point["host_disk_percent"] == 15.0
+    assert point["host_load_1"] == 0.75
+
+
+def test_persist_writers_tag_their_source(db):
+    full = persist_sample(db, {})
+    host = persist_host_snapshot(db, cpu_percent=5, memory_percent=6)
+
+    assert full.source == PANEL_SAMPLE_SOURCE_FULL
+    assert host.source == PANEL_SAMPLE_SOURCE_HOST

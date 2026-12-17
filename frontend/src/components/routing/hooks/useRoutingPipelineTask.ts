@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MutableRefObject } from 'react'
 import { useNotifications } from '@/context/NotificationContext'
 import { usePipelineTaskPoll } from '@/components/routing/usePipelineTaskPoll'
-import { getIngestKind, getPipelineStage, isPipelineRunning } from '@/components/routing/utils'
+import {
+  getIngestKind,
+  getPipelineStage,
+  isPipelineRunning,
+  taskWarnings,
+} from '@/components/routing/utils'
 import type { CidrDbStatus, CidrPipelineTask } from '@/types'
 import type { IngestKind, PipelinePendingAction, PipelineStage } from '@/components/routing/utils'
 import type { LoadRouting, ReloadPipelineMeta } from './types'
@@ -80,9 +85,12 @@ export function useRoutingPipelineTask({ loadRef, loadPipelineMetaRef }: Args) {
           setPendingPipelineAction(null)
           setLastTaskFinishedAt(Date.now())
           const snapshot = snapshotCompletion(task)
+          const warnings = taskWarnings(task)
           if (snapshot?.tone === 'warning') notifyWarning(snapshot.message)
           else if (snapshot?.tone === 'error') notifyError(snapshot.message)
-          else success(snapshot?.message ?? okMsg)
+          else if (warnings.length > 0) {
+            notifyWarning(`Операция завершена с предупреждениями: ${warnings.join('; ')}`)
+          } else success(snapshot?.message ?? okMsg)
           if (task.task_type === 'cidr_rollback') {
             const stamp =
               (typeof task.result?.backup_stamp === 'string' && task.result.backup_stamp) ||

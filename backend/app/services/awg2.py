@@ -352,6 +352,161 @@ def _iter_stdout_with_deadline(
         yield item
 
 
+class _Awg2InstallJob:
+    """AZ-AWG2 install/update that runs independently of its SSE viewers.
+
+    Process, install lock and deadline belong to this job thread: closing the SSE
+    stream (page leave, dialog close, node switch, network drop) only stops the
+    viewer and never kills install.sh/update on the node.
+    """
+
+    def __init__(
+        self,
+        mode: Literal["install", "update"],
+        *,
+        preset: str | None = None,
+        template: str | None = None,
+        mtu: int | None = None,
+        fp: str = "chrome",
+        timeout: float | None = None,
+        timeout_detail: str | None = None,
+    ) -> None:
+        self._mode = mode
+        self._preset = preset
+        self._template = template
+        self._mtu = mtu
+        self._fp = fp
+        self._timeout = timeout
+        self._timeout_detail = timeout_detail
+        self._events: list[dict[str, Any]] = []
+        self._cond = threading.Condition()
+        self._finished = False
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="awg2-install-job", daemon=True).start()
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        with self._cond:
+            self._events.append(event)
+            self._cond.notify_all()
+
+    def _finish(self, event: dict[str, Any]) -> None:
+        with self._cond:
+            self._events.append(event)
+            self._finished = True
+            self._cond.notify_all()
+
+    def wait_for_event(self, index: int) -> dict[str, Any] | None:
+        with self._cond:
+            while index >= len(self._events) and not self._finished:
+                self._cond.wait()
+            if index < len(self._events):
+                return self._events[index]
+            return None
+
+    def _run(self) -> None:
+        lock_handle = None
+        proc: subprocess.Popen[str] | None = None
+        final: dict[str, Any] = {"event": "error", "detail": "Операция AZ-AWG2 прервана"}
+        try:
+            try:
+                lock_handle = _acquire_install_lock()
+                if lock_handle is None:
+                    final = {
+                        "event": "error",
+                        "detail": "Установка AZ-AWG2 уже выполняется: lock занят",
+                    }
+                elif self._mode == "install" and not base_installed():
+                    final = {
+                        "event": "error",
+                        "detail": (
+                            "Не найдена база AntiZapret на узле "
+                            "(/root/antizapret/client.sh или /root/antizapret/up.sh). "
+                            "Установите базу по SSH; панель не запускает install-base."
+                        ),
+                    }
+                else:
+                    argv = build_install_argv(
+                        self._mode,
+                        preset=self._preset,
+                        template=self._template,
+                        mtu=self._mtu,
+                        fp=self._fp,
+                    )
+                    self._emit(
+                        {
+                            "event": "start",
+                            "mode": self._mode,
+                            "argv": argv,
+                            "mtu": self._mtu,
+                        }
+                    )
+                    proc = subprocess.Popen(
+                        argv,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                        start_new_session=True,
+                    )
+                    if proc.stdout is None:
+                        final = {"event": "error", "detail": "stdout установки недоступен"}
+                    else:
+                        timeout = (
+                            AWG2_INSTALL_STREAM_TIMEOUT_SECONDS
+                            if self._timeout is None
+                            else float(self._timeout)
+                        )
+                        deadline = time.monotonic() + timeout
+                        for line in _iter_stdout_with_deadline(proc, deadline):
+                            if line:
+                                self._emit({"event": "log", "line": line.rstrip("\n")})
+                        remaining = max(0.0, deadline - time.monotonic())
+                        if proc.poll() is None:
+                            if remaining <= 0:
+                                raise TimeoutError("Таймаут установки AZ-AWG2: процесс не завершился вовремя")
+                            rc = proc.wait(
+                                timeout=min(float(AWG2_INSTALL_WAIT_TIMEOUT_SECONDS), remaining)
+                            )
+                        else:
+                            rc = proc.returncode
+                        final = {"event": "done", "return_code": rc, "success": rc == 0}
+            except TimeoutError as exc:
+                final = {
+                    "event": "error",
+                    "detail": self._timeout_detail
+                    or str(exc)
+                    or "Таймаут установки AZ-AWG2",
+                }
+            except subprocess.TimeoutExpired:
+                final = {
+                    "event": "error",
+                    "detail": self._timeout_detail or "Таймаут установки AZ-AWG2",
+                }
+            except OSError as exc:
+                final = {
+                    "event": "error",
+                    "detail": f"Не удалось запустить установку AZ-AWG2: {exc}",
+                }
+            except Exception as exc:  # noqa: BLE001 - job reports any failure as a stream error event
+                final = {"event": "error", "detail": str(exc)}
+        finally:
+            try:
+                if proc and proc.poll() is None:
+                    _kill_process_group(proc)
+                    try:
+                        proc.wait(timeout=5)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+            finally:
+                try:
+                    if lock_handle is not None:
+                        lock_handle.close()
+                except OSError:
+                    pass
+                self._finish(final)
+
+
 def iter_install_stream_events(
     mode: Literal["install", "update"],
     *,
@@ -359,73 +514,26 @@ def iter_install_stream_events(
     template: str | None = None,
     mtu: int | None = None,
     fp: str = "chrome",
+    timeout: float | None = None,
+    timeout_detail: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    lock_handle = None
-    proc: subprocess.Popen[str] | None = None
-    try:
-        lock_handle = _acquire_install_lock()
-        if lock_handle is None:
-            yield {"event": "error", "detail": "Установка AZ-AWG2 уже выполняется: lock занят"}
+    job = _Awg2InstallJob(
+        mode,
+        preset=preset,
+        template=template,
+        mtu=mtu,
+        fp=fp,
+        timeout=timeout,
+        timeout_detail=timeout_detail,
+    )
+    job.start()
+    index = 0
+    while True:
+        event = job.wait_for_event(index)
+        if event is None:
             return
-
-        if mode == "install" and not base_installed():
-            yield {
-                "event": "error",
-                "detail": (
-                    "Не найдена база AntiZapret на узле "
-                    "(/root/antizapret/client.sh или /root/antizapret/up.sh). "
-                    "Установите базу по SSH; панель не запускает install-base."
-                ),
-            }
-            return
-
-        argv = build_install_argv(
-            mode,
-            preset=preset,
-            template=template,
-            mtu=mtu,
-            fp=fp,
-        )
-        yield {
-            "event": "start",
-            "mode": mode,
-            "argv": argv,
-            "mtu": mtu,
-        }
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-        if proc.stdout is None:
-            yield {"event": "error", "detail": "stdout установки недоступен"}
-            return
-        deadline = time.monotonic() + AWG2_INSTALL_STREAM_TIMEOUT_SECONDS
-        for line in _iter_stdout_with_deadline(proc, deadline):
-            if line:
-                yield {"event": "log", "line": line.rstrip("\n")}
-        remaining = max(0.0, deadline - time.monotonic())
-        if proc.poll() is None:
-            if remaining <= 0:
-                raise TimeoutError("Таймаут установки AZ-AWG2: процесс не завершился вовремя")
-            rc = proc.wait(timeout=min(float(AWG2_INSTALL_WAIT_TIMEOUT_SECONDS), remaining))
-        else:
-            rc = proc.returncode
-        yield {"event": "done", "return_code": rc, "success": rc == 0}
-    except TimeoutError as exc:
-        yield {"event": "error", "detail": str(exc) or "Таймаут установки AZ-AWG2"}
-    except subprocess.TimeoutExpired:
-        yield {"event": "error", "detail": "Таймаут установки AZ-AWG2"}
-    except Exception as exc:
-        yield {"event": "error", "detail": str(exc)}
-    finally:
-        if proc and proc.poll() is None:
-            _kill_process_group(proc)
-        if lock_handle is not None:
-            lock_handle.close()
+        index += 1
+        yield event
 
 
 def _read_services_env() -> dict[str, str]:

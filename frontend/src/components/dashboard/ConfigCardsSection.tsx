@@ -49,6 +49,8 @@ import {
 import { protocolModuleLabel } from '@/lib/vpnTypes'
 import { pluralRu } from '@/lib/plural'
 import { configOwnerCandidates } from '@/lib/configOwners'
+import { resolveBulkTargets } from '@/lib/bulkConfigOps'
+import { describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
 import {
   copyConfigPortalLink,
   permanentBlockConfig,
@@ -90,6 +92,7 @@ interface ConfigCardsSectionProps {
   onRefresh: () => Promise<void>
   onDownload: (config: VpnConfig, path: string, filename: string) => Promise<void>
   onNotifySuccess: (msg: string) => void
+  onNotifyWarning: (msg: string) => void
   onNotifyError: (msg: string) => void
 }
 
@@ -133,6 +136,7 @@ export default function ConfigCardsSection({
   onRefresh,
   onDownload,
   onNotifySuccess,
+  onNotifyWarning,
   onNotifyError,
 }: ConfigCardsSectionProps) {
   const { isEnabled } = useFeatureModules()
@@ -445,10 +449,14 @@ export default function ConfigCardsSection({
     }
   }
 
+  const bulkTargets = useMemo(
+    () => resolveBulkTargets(configs, selectedIds, tagFilterIds),
+    [configs, selectedIds, tagFilterIds],
+  )
+
   const runBulkAction = async () => {
     if (!bulkAction) return
-    const configIds = [...selectedIds]
-    const tagIds = tagFilterIds
+    const { configIds, tagIds } = resolveBulkTargets(configs, selectedIds, tagFilterIds)
     if (!configIds.length && !tagIds.length) {
       onNotifyError('Выберите клиентов или фильтр по тегу')
       return
@@ -471,8 +479,17 @@ export default function ConfigCardsSection({
       setBulkAction(null)
       clearSelection()
       trackBackgroundTask(resp.task_id, {
-        okMessage: 'Массовая операция завершена',
-        onComplete: () => void onRefresh(),
+        onComplete: (task) => {
+          const notice = describeBulkConfigOpTask(task)
+          if (notice.type === 'success') onNotifySuccess(notice.message)
+          else if (notice.type === 'warning') onNotifyWarning(notice.message)
+          else onNotifyError(notice.message)
+          void onRefresh()
+        },
+        onError: (task, message) => {
+          onNotifyError(task?.error || task?.message || message)
+          void onRefresh()
+        },
       })
       onNotifySuccess('Массовая операция запущена')
     } catch (err) {
@@ -929,8 +946,15 @@ export default function ConfigCardsSection({
         }
         description={
           <>
-            Будет обработано выбранных: {selectedCount}
-            {tagFilterIds.length > 0 ? ` + клиенты с выбранными тегами` : ''}. Операция выполняется в фоне.
+            {bulkTargets.bySelection ? (
+              <>
+                Будет обработано выбранных: {bulkTargets.configIds.length}.
+                {tagFilterIds.length > 0 ? ' Активный фильтр тегов не расширяет выбор.' : ''}
+              </>
+            ) : (
+              <>Будет обработано клиентов с выбранными тегами: {bulkTargets.tagTargetCount}.</>
+            )}{' '}
+            Операция выполняется в фоне.
             {bulkAction === 'change_owner' && bulkOwnerId
               ? ` Новый владелец: ${ownerCandidates.find((user) => user.id === bulkOwnerId)?.username ?? '—'}.`
               : ''}
@@ -963,7 +987,7 @@ export default function ConfigCardsSection({
             value={bulkOwnerId}
             onChange={setBulkOwnerId}
             label="Новый владелец"
-            description="Будет назначен всем выбранным клиентам и клиентам с выбранными тегами."
+            description="Будет назначен клиентам из списка обработки."
           />
         )}
       </ConfirmDialog>

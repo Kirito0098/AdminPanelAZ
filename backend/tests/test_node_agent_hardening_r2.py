@@ -184,14 +184,14 @@ def test_awg2_install_stream_times_out_silent_process_and_releases_lock(
     handle.close()
 
 
-def test_awg2_install_stream_disconnect_kills_process(agent_main, monkeypatch, tmp_path):
+def test_awg2_install_stream_disconnect_does_not_kill_process(agent_main, monkeypatch, tmp_path):
     monkeypatch.setattr(agent_main.awg2_lib, "AWG2_INSTALL_LOCK", tmp_path / "awg2-install.lock")
     monkeypatch.setattr(
         agent_main.awg2_lib,
         "build_install_argv",
-        lambda *_args, **_kwargs: ["bash", "-c", "sleep 30"],
+        lambda *_args, **_kwargs: ["bash", "-c", "sleep 0.8"],
     )
-    monkeypatch.setattr(agent_main, "SSE_STREAM_DEADLINE_SECONDS", 30.0)
+    monkeypatch.setattr(agent_main, "SSE_STREAM_DEADLINE_SECONDS", 10.0)
     monkeypatch.setattr(agent_main, "SSE_POLL_INTERVAL_SECONDS", 0.05)
 
     async def run():
@@ -203,17 +203,77 @@ def test_awg2_install_stream_disconnect_kills_process(agent_main, monkeypatch, t
             mtu=None,
             _=None,
         )
-        return await _collect_sse(response)
+        iterator = response.body_iterator
+        try:
+            async for chunk in iterator:
+                text = chunk.decode() if isinstance(chunk, bytes) else chunk
+                for line in text.splitlines():
+                    if line.startswith("data: "):
+                        return json.loads(line[6:])
+                raise AssertionError(f"unexpected chunk without SSE event: {chunk!r}")
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        raise AssertionError("stream ended without events")
 
     started = time.monotonic()
-    events = asyncio.run(run())
-    elapsed = time.monotonic() - started
+    first = asyncio.run(run())
 
-    assert elapsed < 5
-    assert [event["event"] for event in events] == ["start"]
+    assert first["event"] == "start"
+    # Обрыв SSE на узле не убивает install.sh/update: операция продолжается в фоне.
     handle = agent_main._acquire_awg2_install_lock()
-    assert handle is not None
-    handle.close()
+    if handle is not None:
+        handle.close()
+        raise AssertionError("install lock released right after the stream disconnected")
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        handle = agent_main._acquire_awg2_install_lock()
+        if handle is not None:
+            handle.close()
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("install job did not release lock after process exit")
+    assert time.monotonic() - started < 5.0
+
+
+def test_awg2_routes_refresh_endpoint_runs_on_node_agent(agent_main, monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        agent_main.awg2_routes,
+        "refresh_client_routes",
+        lambda *, dry_run=False: calls.append(dry_run)
+        or {"dry_run": dry_run, "summary": {"total": 0}},
+    )
+    client = TestClient(agent_main.app, raise_server_exceptions=False)
+
+    response = client.post(
+        "/awg2/clients/routes/refresh",
+        json={"dry_run": True},
+        headers=_headers(agent_main),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["dry_run"] is True
+    assert calls == [True]
+
+
+def test_awg2_routes_refresh_endpoint_maps_not_installed(agent_main, monkeypatch):
+    def _not_installed(*, dry_run=False):
+        raise agent_main.Awg2NotInstalledError("AZ-AWG2 не установлен на узле")
+
+    monkeypatch.setattr(agent_main.awg2_routes, "refresh_client_routes", _not_installed)
+    client = TestClient(agent_main.app, raise_server_exceptions=False)
+
+    response = client.post(
+        "/awg2/clients/routes/refresh",
+        json={"dry_run": False},
+        headers=_headers(agent_main),
+    )
+
+    assert response.status_code == 409
 
 
 class _FakeWarperService:

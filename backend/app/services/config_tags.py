@@ -124,5 +124,6 @@ def resolve_config_ids_by_tags(
     )
     from_tags = {row[0] for row in query.all()}
     if base_config_ids:
-        from_tags.update(base_config_ids)
+        # Explicit selection narrows the tag filter; it never expands to hidden clients.
+        return sorted(from_tags.intersection(base_config_ids))
     return sorted(from_tags)

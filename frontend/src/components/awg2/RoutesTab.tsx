@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table'
 import Spinner from '@/components/ui/Spinner'
 import { useNotifications } from '@/context/NotificationContext'
+import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { protocolLabel } from '@/lib/vpnTypes'
 import type { Awg2HealthResponse, Awg2RouteClientResult, Awg2RoutesRefreshResponse } from '@/types'
@@ -39,11 +40,13 @@ function RouteBadges({ client }: { client: Awg2RouteClientResult }) {
 
 export default function RoutesTab({ health, readonly = false }: RoutesTabProps) {
   const { success, error: notifyError } = useNotifications()
+  const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const installed = Boolean(health?.installed)
 
   const [result, setResult] = useState<Awg2RoutesRefreshResponse | null>(null)
   const [appliedSummary, setAppliedSummary] = useState<Awg2RoutesRefreshResponse['summary'] | null>(null)
+  const [haErrors, setHaErrors] = useState<Array<{ node_name?: string | null; error?: string | null }>>([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -52,7 +55,10 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
     async (dryRun: boolean) => {
       if (!installed) return
       if (dryRun) setLoading(true)
-      else setBusy(true)
+      else {
+        setBusy(true)
+        setHaErrors([])
+      }
       setLoadError(null)
       try {
         const data = await refreshAwg2ClientRoutes({ dry_run: dryRun })
@@ -69,6 +75,14 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
         } else {
           success(`AWG2: обновлено ${updated} из ${total} профилей`)
           setAppliedSummary(data.summary)
+          setHaErrors(data.ha?.errors ?? [])
+          const taskId = data.ha?.task_id
+          if (taskId) {
+            trackBackgroundTask(taskId, {
+              onComplete: () => success(`HA-синхронизация ${protocolLabel('amneziawg2')} завершена`),
+              onError: (task, errMessage) => notifyError(task?.error || task?.message || errMessage),
+            })
+          }
           if (Number(data.summary?.failed ?? 0) > 0) {
             notifyError(`Не удалось обновить профилей: ${data.summary?.failed}`)
           }
@@ -86,7 +100,7 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
         setBusy(false)
       }
     },
-    [installed, notifyError, success],
+    [installed, notifyError, success, trackBackgroundTask],
   )
 
   useEffect(() => {
@@ -149,6 +163,19 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
           {(loading || busy) && <Spinner />}
         </CardContent>
       </Card>
+
+      {haErrors.length > 0 && (
+        <SettingsAlert variant="warning" title="HA-синхронизация: предупреждения">
+          <ul className="list-disc space-y-1 pl-4">
+            {haErrors.map((item) => (
+              <li key={`${item.node_name ?? 'node'}-${item.error ?? 'sync'}`}>
+                {item.node_name ? `${item.node_name}: ` : ''}
+                {item.error || 'ошибка синхронизации'}
+              </li>
+            ))}
+          </ul>
+        </SettingsAlert>
+      )}
 
       {loadError && (
         <SettingsAlert variant="danger" title="Не удалось пересчитать маршруты">

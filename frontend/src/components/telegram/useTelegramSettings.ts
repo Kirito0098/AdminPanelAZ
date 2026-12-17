@@ -368,7 +368,7 @@ export function useTelegramSettings() {
       const tgId = user.telegram_id?.trim()
       setLinkedAccounts((prev) => prev.filter((item) => item.id !== user.id))
       setLinkedAdmins((prev) => prev.filter((item) => item.id !== user.id))
-      setNotifyRecipientIds((prev) => prev.filter((id) => id !== user.id))
+      setNotifyRecipientIdsState((prev) => prev.filter((id) => id !== user.id))
       if (tgId) {
         setChatIds((prev) => prev.filter((id) => id !== tgId))
       }

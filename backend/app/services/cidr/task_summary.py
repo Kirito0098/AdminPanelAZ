@@ -1,6 +1,7 @@
 """Compact summaries of the last completed CIDR compile/deploy tasks."""
 
 from app.services.cidr.cidr_tasks import find_last_completed_cidr_task
+from app.services.cidr.pipeline.orchestrator import ha_replica_warning_entries
 
 
 def summarize_last_compile() -> dict | None:
@@ -24,7 +25,10 @@ def summarize_last_deploy() -> dict | None:
         return None
     result = task.get("result") or {}
     deploy = result.get("deploy") or {}
-    per_node = result.get("per_node") or []
+    per_node = list(result.get("per_node") or [])
+    for entry in list(per_node):
+        if isinstance(entry, dict):
+            per_node.extend(ha_replica_warning_entries(entry))
     return {
         "finished_at": task.get("finished_at"),
         "status": task.get("status"),

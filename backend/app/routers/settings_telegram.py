@@ -68,6 +68,7 @@ from app.services.telegram_recipients import (
 )
 
 router = APIRouter(tags=["maintenance"])
+logger = logging.getLogger(__name__)
 
 
 def _normalize_bot_username(value: str) -> str:
@@ -93,14 +94,17 @@ def _configure_bot_menu(db: Session, token: str) -> None:
     telegram_settings_service.configure_bot_menu(db, token)
 
 
-def _register_webhook(db: Session, request: Request, bot_token: str) -> None:
-    telegram_settings_service.register_webhook(
+def _register_webhook(
+    db: Session, request: Request, bot_token: str, *, menu_best_effort: bool = False
+) -> str:
+    return telegram_settings_service.register_webhook(
         db,
         "",
         bot_token,
         set_webhook_fn=set_webhook_sync,
         configure_menu_fn=_configure_bot_menu,
         url_builder=lambda secret: _webhook_url(request, secret),
+        menu_best_effort=menu_best_effort,
     )
 
 
@@ -370,16 +374,21 @@ def update_telegram_relay(
     admin: User = Depends(require_admin),
 ):
     checks: list[TelegramRelayCheck] = []
+    webhook_warning = ""
     if not payload.node_ids:
         previous = _get_setting(db, RELAY_NODES_SETTING)
+        previous_webhook_set_at = _get_setting(db, "telegram_webhook_set_at")
+        previous_secret_required = _get_setting(db, "telegram_webhook_secret_required")
         _set_setting(db, RELAY_NODES_SETTING, "")
         token = _get_setting(db, "telegram_bot_token")
         if token and _get_setting(db, "telegram_bot_interactive_enabled", "false") == "true":
             db.commit()
             try:
-                _register_webhook(db, request, token)
+                webhook_warning = _register_webhook(db, request, token, menu_best_effort=True)
             except HTTPException:
                 _set_setting(db, RELAY_NODES_SETTING, previous)
+                _set_setting(db, "telegram_webhook_set_at", previous_webhook_set_at)
+                _set_setting(db, "telegram_webhook_secret_required", previous_secret_required)
                 db.commit()
                 raise
         else:
@@ -405,22 +414,31 @@ def update_telegram_relay(
                     detail="Ни один узел не достучался до Telegram: " + "; ".join(c.error for c in checks),
                 )
         previous = _get_setting(db, RELAY_NODES_SETTING)
+        previous_mini_app_url = _get_setting(db, "telegram_mini_app_url")
+        previous_last_error = _get_setting(db, "telegram_relay_last_error")
         root = resolve_request_url_root(request, behind_nginx=get_settings().behind_nginx).rstrip("/")
         _set_setting(db, RELAY_NODES_SETTING, ",".join(str(node_id) for node_id in payload.node_ids))
         _set_setting(db, "telegram_mini_app_url", f"{root}/api/tg-mini")
         _set_setting(db, "telegram_relay_last_error", "")
         db.commit()
-        try:
-            if token:
-                ok, error = delete_webhook_sync(token)
-                if not ok:
-                    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error)
-                _configure_bot_menu(db, token)
-        except HTTPException:
-            _set_setting(db, RELAY_NODES_SETTING, previous)
-            db.commit()
-            raise
+        if token:
+            ok, error = delete_webhook_sync(token)
+            if not ok:
+                _set_setting(db, RELAY_NODES_SETTING, previous)
+                _set_setting(db, "telegram_mini_app_url", previous_mini_app_url)
+                _set_setting(db, "telegram_relay_last_error", previous_last_error)
+                db.commit()
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error)
         _set_setting(db, "telegram_webhook_set_at", "")
+        db.commit()
+        if token:
+            try:
+                _configure_bot_menu(db, token)
+            except HTTPException as exc:
+                webhook_warning = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+                logger.warning(
+                    "telegram bot menu configuration failed after switching to relay: %s", webhook_warning
+                )
     db.commit()
     admin_notify_service.send_settings_change(
         db,
@@ -429,5 +447,7 @@ def update_telegram_relay(
         client_timezone=get_client_timezone_from_request(request),
     )
     response = _telegram_settings_response(db, request)
+    if webhook_warning:
+        response.webhook_error = webhook_warning
     response.relay_check = checks
     return response

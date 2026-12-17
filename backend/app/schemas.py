@@ -1035,6 +1035,7 @@ class ConnectionHistoryResponse(BaseModel):
     period: str
     sample_count: int
     scope: str = "node"
+    ha_mode: str = "dedupe"
     points: list[ConnectionHistoryPoint]
 
 
@@ -2085,6 +2086,10 @@ class MessageThreadOut(BaseModel):
 
 class SendMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4096)
+
+
+class MarkMessagesReadRequest(BaseModel):
+    ids: list[int] | None = None
 
 
 class SendMessageResult(BaseModel):

@@ -165,10 +165,13 @@ export async function awg2ClearTrafficLimit(clientName: string) {
   })
 }
 
-export async function openvpnDisconnect(clientName: string) {
+export async function openvpnDisconnect(clientName: string, nodeId?: number | null) {
   return apiFetch('/client-access/openvpn/disconnect', {
     method: 'POST',
-    body: JSON.stringify({ client_name: clientName }),
+    body: JSON.stringify({
+      client_name: clientName,
+      ...(nodeId != null ? { node_id: nodeId } : {}),
+    }),
   })
 }
 

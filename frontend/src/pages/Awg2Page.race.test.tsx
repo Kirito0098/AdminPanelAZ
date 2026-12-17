@@ -38,6 +38,10 @@ const notif = vi.hoisted(() => ({
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
+const progress = vi.hoisted(() => ({ trackBackgroundTask: vi.fn() }))
+vi.mock('@/context/ProgressContext', () => ({
+  useProgress: () => progress,
+}))
 // Соседние вкладки не участники гонки — гасим их, чтобы не тащить свои запросы.
 vi.mock('@/components/awg2/Awg2Hero', () => ({ default: () => null }))
 vi.mock('@/components/awg2/Awg2OverviewCards', () => ({ default: () => null }))

@@ -29,6 +29,7 @@ from app.paths import get_cidr_list_dir
 from app.services.antizapret import AntiZapretService
 from app.services.atomic_file import atomic_write_text
 from app.services.antizapret_backup import resolve_backup_archive
+from app.services.async_iter import iterate_in_thread
 from app.services.antizapret_settings import build_schema, filter_known_keys, read_antizapret_settings, update_antizapret_settings
 from app.services.cidr.service import CidrRoutingService
 from app.services.file_editor import KRESD_CUSTOM_UNITS
@@ -55,6 +56,7 @@ from app.services.awg2_runtime import (
 )
 from app.services.warper import WarperService, is_update_pending, run_warper_action
 from app.services import awg2 as awg2_lib
+from app.services import awg2_routes
 from app.services.awg2 import (
     Awg2ClientNotFoundError,
     Awg2NotInstalledError,
@@ -499,6 +501,10 @@ class Awg2ObfuscationApplyRequest(BaseModel):
     mtu: int | None = None
     host: str | None = None
     fp: str | None = None
+
+
+class Awg2RoutesRefreshRequest(BaseModel):
+    dry_run: bool = False
 
 
 class ProfileFilesClientRequest(BaseModel):
@@ -1662,6 +1668,20 @@ def awg2_get_monitoring(_: None = Depends(verify_api_key)):
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
 
+@app.post("/awg2/clients/routes/refresh")
+@_serialized_mutation
+def awg2_refresh_client_routes(
+    payload: Awg2RoutesRefreshRequest, _: None = Depends(verify_api_key)
+):
+    try:
+        return awg2_routes.refresh_client_routes(dry_run=payload.dry_run)
+    except Exception as exc:  # noqa: BLE001 - map domain errors to HTTP codes below
+        mapped = _awg2_http_error(exc)
+        if mapped is not None:
+            raise mapped from exc
+        raise
+
+
 @app.get("/awg2/clients/{client_name}/stats")
 def awg2_get_client_stats(client_name: str, _: None = Depends(verify_api_key)):
     try:
@@ -1685,74 +1705,26 @@ async def awg2_install_stream(
     mtu: int | None = Query(None),
     _: None = Depends(verify_api_key),
 ):
+    timeout_detail = (
+        f"Операция AZ-AWG2 превысила лимит {int(SSE_STREAM_DEADLINE_SECONDS)} с — процесс остановлен"
+    )
+
     async def event_generator():
-        lock_handle = None
-        proc = None
-        try:
-            lock_handle = _acquire_awg2_install_lock()
-            if lock_handle is None:
-                yield "data: " + json.dumps(
-                    {"event": "error", "detail": "Установка AZ-AWG2 уже выполняется: lock занят"},
-                    default=str,
-                ) + "\n\n"
-                return
-            if mode == "install" and not awg2_lib.base_installed():
-                yield "data: " + json.dumps(
-                    {
-                        "event": "error",
-                        "detail": (
-                            "Не найдена база AntiZapret на узле "
-                            "(/root/antizapret/client.sh или /root/antizapret/up.sh). "
-                            "Установите базу по SSH; панель не запускает install-base."
-                        ),
-                    },
-                    default=str,
-                ) + "\n\n"
-                return
-            try:
-                argv = awg2_lib.build_install_argv(
-                    mode,
-                    preset=preset,
-                    template=template,
-                    mtu=mtu,
-                )
-            except ValueError as exc:
-                yield "data: " + json.dumps({"event": "error", "detail": str(exc)}, default=str) + "\n\n"
-                return
-            yield "data: " + json.dumps(
-                {"event": "start", "mode": mode, "argv": argv, "mtu": mtu},
-                default=str,
-            ) + "\n\n"
-            try:
-                proc = subprocess.Popen(
-                    argv,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                    text=True,
-                    bufsize=1,
-                    start_new_session=True,
-                )
-            except OSError as exc:
-                yield "data: " + json.dumps(
-                    {"event": "error", "detail": f"Не удалось запустить установку AZ-AWG2: {exc}"},
-                    default=str,
-                ) + "\n\n"
-                return
-            timeout_detail = (
-                f"Операция AZ-AWG2 превысила лимит {int(SSE_STREAM_DEADLINE_SECONDS)} с — процесс остановлен"
+        events = iterate_in_thread(
+            awg2_lib.iter_install_stream_events(
+                mode,
+                preset=preset,
+                template=template,
+                mtu=mtu,
+                timeout=SSE_STREAM_DEADLINE_SECONDS,
+                timeout_detail=timeout_detail,
             )
-            async for event in _iter_process_sse_events(
-                request, proc, timeout_detail=timeout_detail
-            ):
+        )
+        try:
+            async for event in events:
                 yield f"data: {json.dumps(event, default=str)}\n\n"
         finally:
-            _terminate_process_group(proc)
-            if lock_handle is not None:
-                try:
-                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-                finally:
-                    lock_handle.close()
+            await events.aclose()
 
     return StreamingResponse(
         event_generator(),

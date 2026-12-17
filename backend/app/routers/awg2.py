@@ -121,11 +121,6 @@ def awg2_refresh_client_routes(
     admin: User = Depends(require_admin),
 ):
     node = get_active_node(db)
-    if not getattr(node, "is_local", False):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Обновление маршрутов AWG2 доступно только на локальном узле",
-        )
     try:
         result = get_active_adapter(db).awg2_refresh_client_routes(dry_run=payload.dry_run)
     except Exception as exc:  # noqa: BLE001

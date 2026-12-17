@@ -115,7 +115,8 @@ def register_webhook(
     set_webhook_fn: Callable | None = None,
     configure_menu_fn: Callable | None = None,
     url_builder: Callable[[str], str] | None = None,
-) -> None:
+    menu_best_effort: bool = False,
+) -> str:
     secret = ensure_webhook_secret(db)
     db.commit()
     set_fn = set_webhook_fn or set_webhook_sync
@@ -127,7 +128,15 @@ def register_webhook(
     _set_setting(db, "telegram_webhook_secret_required", "true")
     db.commit()
     menu_fn = configure_menu_fn or configure_bot_menu
-    menu_fn(db, bot_token)
+    try:
+        menu_fn(db, bot_token)
+    except HTTPException as exc:
+        if not menu_best_effort:
+            raise
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        logger.warning("telegram bot menu configuration failed after webhook registration: %s", detail)
+        return detail
+    return ""
 
 
 def build_telegram_settings_response(

@@ -11,6 +11,7 @@ from app.services.access_policy import AccessPolicyService
 from app.services.awg2 import require_awg2_installed
 from app.services.client_names import validate_new_client_name
 from app.services.client_portal import cleanup_deleted_client_records
+from app.services.config_provisioning import inherit_owner_access_restrictions
 from app.services.feature_guards import FeatureToggleService, require_vpn_type
 from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
 from app.services.node_sync.client_sync import enqueue_maybe_replicate_create, purge_ha_shadow_configs
@@ -249,6 +250,17 @@ def apply_template(
             if not removed:
                 detail = f"{detail}; клиент остался на узле — удалите его вручную"
             raise ValueError(detail) from exc
+
+    inherit = inherit_owner_access_restrictions(
+        db,
+        config,
+        actor=actor,
+        node=node,
+        adapter=adapter,
+        antizapret_path=get_node_antizapret_path(db),
+    )
+    if inherit.get("warning"):
+        logger.warning("apply template: %s", inherit["warning"])
 
     enqueue_maybe_replicate_create(
         db,

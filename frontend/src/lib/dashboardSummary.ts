@@ -13,6 +13,7 @@ function dashboardSummaryFromConfigs(
     amneziawg2_configs: configs.filter((c) => c.vpn_type === 'amneziawg2').length,
     connected_openvpn: 0,
     connected_wireguard: 0,
+    connected_amneziawg2: 0,
     active_services: 0,
     total_services: 0,
     server_ip: '',
@@ -30,8 +31,10 @@ function mergeDashboardSummaryMonitoring(
     overview.total_connected_openvpn ?? overview.openvpn_clients.length
   const connectedWireguard =
     overview.total_connected_wireguard ??
-    overview.wireguard_peers.filter(isWireGuardOnline).length +
-      (overview.amneziawg2_peers ?? []).filter(isWireGuardOnline).length
+    overview.wireguard_peers.filter(isWireGuardOnline).length
+  const connectedAmneziawg2 =
+    overview.total_connected_amneziawg2 ??
+    (overview.amneziawg2_peers ?? []).filter(isWireGuardOnline).length
   const services = overview.services ?? []
   // scope=all отдаёт services=[] (агрегат без служб), но nodes_summary знает каждый узел.
   // Карточка говорит «активных на узле», поэтому берём активный узел, а не сумму по кластеру.
@@ -43,6 +46,7 @@ function mergeDashboardSummaryMonitoring(
     ...base,
     connected_openvpn: connectedOpenvpn,
     connected_wireguard: connectedWireguard,
+    connected_amneziawg2: connectedAmneziawg2,
     active_services: activeServices,
     total_services: totalServices,
     server_ip: overview.server_ip || base.server_ip || '',
