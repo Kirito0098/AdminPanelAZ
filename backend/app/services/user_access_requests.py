@@ -1329,7 +1329,9 @@ def approve_request(
 
         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
         new_until = max(now_naive, user.access_until or now_naive) + timedelta(days=int(plan["days"]))
-        set_user_access_until(db, user, new_until, actor=admin.username, sync_clients=False, commit=True)
+        _, cascade = set_user_access_until(db, user, new_until, actor=admin.username, commit=True)
+        if cascade and cascade.get("warning"):
+            logger.warning("approve request %s: extend cascade warning: %s", request_id, cascade["warning"])
 
     if plan is not None and plan.get("config_ids"):
         # Конфиги уже привязаны: провижининг не нужен, сразу пишем абоненту.

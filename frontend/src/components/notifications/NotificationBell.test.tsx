@@ -34,6 +34,28 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
+describe('NotificationBell: бейдж непрочитанных', () => {
+  it('стоит на углу кнопки, а не на иконке, и держит ширину для 9+', () => {
+    center.unreadCount = 12
+    render(
+      <MemoryRouter>
+        <NotificationBell />
+      </MemoryRouter>,
+    )
+
+    const badges = screen.getAllByText('9+')
+    expect(badges).toHaveLength(2) // desktop + mobile
+    for (const badge of badges) {
+      for (const cls of ['absolute', '-right-1', '-top-1', 'h-4', 'min-w-4', 'justify-center', 'tabular-nums']) {
+        expect(badge.classList.contains(cls)).toBe(true)
+      }
+      expect(badge.classList.contains('right-0.5')).toBe(false)
+      expect(badge.parentElement?.className).not.toContain('overflow-hidden')
+    }
+    center.unreadCount = 0
+  })
+})
+
 describe('NotificationBell: роль', () => {
   it('не показывает колокол обычному пользователю', () => {
     auth.user = { id: 2, role: 'user' }

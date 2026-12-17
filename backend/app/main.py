@@ -64,6 +64,7 @@ from app.routers import (
     node_sync,
     openvpn_buffer_guard,
     openvpn_tuning,
+    legacy_gone,
     public_download,
     public_portal,
     routing,
@@ -487,6 +488,10 @@ app.include_router(unlock_codes.router, prefix=_API_PREFIX)
 app.include_router(edit_files.router, prefix=_API_PREFIX)
 app.include_router(security.router, prefix=_API_PREFIX)
 app.include_router(public_download.router, prefix=_API_PREFIX)
+app.include_router(legacy_gone.configs_router, prefix=_API_PREFIX)
+app.include_router(legacy_gone.public_router, prefix=_API_PREFIX)
+if _ACCESS_PREFIX:
+    app.include_router(legacy_gone.public_router, prefix="/api")
 app.include_router(public_portal.router, prefix=_API_PREFIX)
 # Portal subdomain links are always https://portal…/api/… and /p/… (no ACCESS_PATH).
 # When the panel itself lives under ACCESS_PATH, also expose public portal API at root /api.

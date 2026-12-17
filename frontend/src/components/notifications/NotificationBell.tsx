@@ -11,11 +11,14 @@ function bellBadge(unreadCount: number) {
   if (unreadCount <= 0) return null
   // Число уже входит в aria-label кнопки-колокола: визуальный бейдж не дублируем скринридеру.
   return (
-    <span className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center" aria-hidden>
-      <Badge variant="destructive" className="px-1.5 text-[10px]">
-        {unreadCount > 9 ? '9+' : unreadCount}
-      </Badge>
-    </span>
+    // Бейдж на углу кнопки (-right-1 -top-1), а не на иконке; min-w-4 + px-1 держат «9+» читаемым.
+    <Badge
+      variant="destructive"
+      className="absolute -right-1 -top-1 h-4 min-w-4 justify-center px-1 py-0 text-[10px] leading-none tabular-nums"
+      aria-hidden
+    >
+      {unreadCount > 9 ? '9+' : unreadCount}
+    </Badge>
   )
 }
 

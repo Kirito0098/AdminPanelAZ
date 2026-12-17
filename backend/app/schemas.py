@@ -744,6 +744,7 @@ class VpnConfigResponse(BaseModel):
     ha: VpnConfigHaInfo | None = None
     ha_replicate_warning: str | None = None
     ha_sync_task_id: str | None = None
+    cert_renew_warning: str | None = None
     local_ip: str | None = None
 
     model_config = {"from_attributes": True}
@@ -2175,6 +2176,7 @@ class NodeResponse(NodeBase):
     last_seen_at: datetime | None = None
     metadata: dict[str, Any] = {}
     awg2_installed: bool | None = None
+    duplicate_proxy_endpoint: bool = False
     created_at: datetime
     updated_at: datetime
 

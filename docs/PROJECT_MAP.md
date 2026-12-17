@@ -229,6 +229,7 @@
 | `feature_toggles` | Включение/выключение модулей (`/feature-toggles`, `/feature-modules`) |
 | `tg_mini`, `telegram_webhook` | Telegram Mini App + бот |
 | `public_download` | Публичная выдача маршрутных файлов (Keenetic / MikroTik / TP-Link) |
+| `legacy_gone` | 410 с подсказкой «обновите страницу» на удалённые в 2.27.0 маршруты старого UI: `GET /configs/{id}/download`, `GET /configs/{id}/qr`, `GET/POST /public/qr-download/{token}` |
 | `tasks` | Фоновые задачи (CIDR pipeline и др.) |
 | `site_diagnostics` | Диагностика «Проверка работы» (`/site-diagnostics`) |
 | `ip_blocked` | Страница блокировки IP (без `/api`) |
@@ -243,6 +244,7 @@
 - `node_manager.py` — активный узел, CRUD узлов; activate / `get_active_node` только `node_kind=vpn`
 - `node_adapter.py`: абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100); потоковое чтение ответов с лимитами (JSON 16 МБ, monitoring overview 8 МБ, бинарные/архивы 256 МБ)
 - `proxy_node_adapter.py` — HTTP к **proxy_agent** `:9101` (health, `/proxy/status`, `/proxy/destination`, `/proxy/mappings`)
+- `proxy_node_endpoint.py` — один `proxy_agent` (host:port) = одна карточка прокси: 409 на дубль при create/update, флаг `duplicate_proxy_endpoint` для старых дублей
 - `node_transport.py`: единственный реестр способов связи узла (`http` / `mtls` / `ssh`) и TLS-флага; `node_transport_preflight.py`: пробы перед переключением и общий `resolve_ssh_connection_fields` (preflight и `PATCH /nodes/{id}/transport` проверяют SSH-поля одинаково); `ssh_tunnel_pool.py`: SSH-туннель, проверка подтверждённого host key (`discover_ssh_host_key_text`, `ssh_host_key_fingerprint`), без молчаливого TOFU
 - `backend/proxy_agent/` — отдельный FastAPI-агент на RU; systemd `adminpanelaz-proxy`, install: `scripts/install-proxy-systemd.sh`; user: [`proxy-agent.md`](proxy-agent.md)
 - Feature toggle `proxy_nodes` (`FEATURE_PROXY_NODES_ENABLED`, default off) — `feature_toggles.py` / `is_proxy_nodes_enabled`

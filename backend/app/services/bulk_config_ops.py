@@ -26,7 +26,7 @@ from app.services.node_sync.client_sync import (
 )
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.node_sync.groups import find_sync_group_for_primary, require_ha_primary_for_client_ops
-from app.services.openvpn_cert import refresh_config_cert_expiry
+from app.services.openvpn_cert import refresh_config_cert_expiry, revoke_superseded_client_certs
 from app.services.openvpn_profile_repair import finalize_openvpn_profiles_after_add
 from app.services.profile_delivery import load_node_remote_hosts
 
@@ -148,6 +148,8 @@ def _run_single_op(
             config.cert_expire_days = renew_cert_days
             refresh_config_cert_expiry(config, adapter)
             db.commit()
+            # Before replication: HA replicas copy the primary PKI, CRL included.
+            renew_warning = revoke_superseded_client_certs(adapter, name)
             enqueue_maybe_replicate_cert_renew(
                 db,
                 node_id=node_id,
@@ -155,6 +157,8 @@ def _run_single_op(
                 cert_expire_days=renew_cert_days,
                 created_by_username=actor_username,
             )
+            if renew_warning:
+                return {"config_id": config_id, "client_name": name, "ok": True, "warning": renew_warning}
         elif operation == "delete":
             if config.vpn_type == VpnType.openvpn:
                 adapter.delete_openvpn_client(name)
@@ -262,6 +266,9 @@ def run_bulk_config_op(
         "failed": failed,
     }
     msg = f"Обработано {len(succeeded)}/{total}, ошибок: {len(failed)}"
+    warnings = [result["warning"] for result in succeeded if result.get("warning")]
+    if warnings:
+        msg += f"; предупреждений: {len(warnings)} ({warnings[0]})"
     return {
         "message": msg,
         "output": json.dumps(summary, ensure_ascii=False),

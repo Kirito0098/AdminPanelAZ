@@ -645,8 +645,9 @@ export default function ClientActionsDialog({
     }
     setPromptMode(null)
     await runAction('renew-cert', async () => {
-      await updateConfig(config.id, { cert_expire_days: days })
-      onNotifySuccess('Сертификат продлён')
+      const renewed = await updateConfig(config.id, { cert_expire_days: days })
+      if (renewed.cert_renew_warning) onNotifyError(renewed.cert_renew_warning)
+      else onNotifySuccess('Сертификат продлён')
       onOpenChange(false)
     })
   }

@@ -402,6 +402,8 @@ export interface VpnConfig {
   ha_replicate_warning?: string | null
   /** Background HA client sync task id when create/renew was queued. */
   ha_sync_task_id?: string | null
+  /** Set when a renewed certificate could not revoke the superseded ones. */
+  cert_renew_warning?: string | null
   /** Issued VPN tunnel IP (WireGuard AllowedIPs / OpenVPN virtual address). */
   local_ip?: string | null
   profile_files: Array<{

@@ -476,6 +476,10 @@ class OpenVpnClientRequest(BaseModel):
     cert_expire_days: int = Field(default=3650, ge=1, le=3650)
 
 
+class OpenVpnSupersededCertsRequest(BaseModel):
+    client_name: str = Field(min_length=1, max_length=32)
+
+
 class WireGuardClientRequest(BaseModel):
     client_name: str = Field(min_length=1, max_length=32)
 
@@ -1289,6 +1293,13 @@ def read_easyrsa_index(_: None = Depends(verify_api_key)):
 def openvpn_cert_expiry(_: None = Depends(verify_api_key)):
     """Batch CN → notAfter map from EasyRSA index.txt (one round-trip for the panel)."""
     return {"expires_by_cn": service.get_openvpn_cert_expiry_map()}
+
+
+@app.post("/openvpn/certs/revoke-superseded")
+@_serialized_mutation
+def openvpn_revoke_superseded_certs(payload: OpenVpnSupersededCertsRequest, _: None = Depends(verify_api_key)):
+    """Revoke the client's certificates a renewal replaced and refresh the CRL (agent >= 1.18.1)."""
+    return {"revoked": service.revoke_superseded_openvpn_certs(payload.client_name)}
 
 
 @app.post("/openvpn/certs/status")

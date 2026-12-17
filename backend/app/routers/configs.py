@@ -57,7 +57,7 @@ from app.services.node_sync.groups import (
     find_sync_group_containing_node,
     require_ha_primary_for_client_ops,
 )
-from app.services.openvpn_cert import days_remaining_until, refresh_config_cert_expiry
+from app.services.openvpn_cert import days_remaining_until, refresh_config_cert_expiry, revoke_superseded_client_certs
 from app.services.openvpn_profile_repair import finalize_openvpn_profiles_after_add
 from app.services.openvpn_group import (
     filter_openvpn_profile_files,
@@ -202,6 +202,7 @@ def _to_response(
     tags: list[ConfigTagResponse] | None = None,
     ha_replicate_warning: str | None = None,
     ha_sync_task_id: str | None = None,
+    cert_renew_warning: str | None = None,
     visibility_policy: dict | None = None,
     local_ip: str | None = None,
     viewer: User | None = None,
@@ -252,6 +253,7 @@ def _to_response(
         ),
         ha_replicate_warning=ha_replicate_warning,
         ha_sync_task_id=ha_sync_task_id,
+        cert_renew_warning=cert_renew_warning,
         local_ip=local_ip,
     )
 
@@ -734,6 +736,7 @@ def update_config(
     metadata_changed = False
     cert_renewed = False
     renewed_days: int | None = None
+    cert_renew_warning: str | None = None
 
     if payload.description is not None:
         config.description = payload.description
@@ -760,6 +763,7 @@ def update_config(
         )
         config.cert_expire_days = days
         refresh_config_cert_expiry(config, adapter)
+        cert_renew_warning = revoke_superseded_client_certs(adapter, config.client_name)
         cert_renewed = True
         renewed_days = days
 
@@ -790,6 +794,7 @@ def update_config(
         local_ip=_local_ip_for_config(db, config),
         viewer=current_user,
         ha_sync_task_id=ha_sync_task_id,
+        cert_renew_warning=cert_renew_warning,
     )
 
 

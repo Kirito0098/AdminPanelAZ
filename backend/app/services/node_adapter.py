@@ -909,6 +909,9 @@ class LocalNodeAdapter(NodeAdapter):
     def delete_openvpn_client(self, client_name: str) -> str:
         return self._service.delete_openvpn_client(client_name)
 
+    def revoke_superseded_openvpn_certs(self, client_name: str) -> int:
+        return self._service.revoke_superseded_openvpn_certs(client_name)
+
     def list_openvpn_clients(self) -> list[str]:
         return self._service.list_openvpn_clients()
 
@@ -1677,6 +1680,16 @@ class RemoteNodeAdapter(NodeAdapter):
     def delete_openvpn_client(self, client_name: str) -> str:
         data = self._request("DELETE", f"/clients/openvpn/{client_name}")
         return data.get("message", "ok")
+
+    def revoke_superseded_openvpn_certs(self, client_name: str) -> int | None:
+        """Revoked count; ``None`` for agents older than 1.18.1 that lack the endpoint."""
+        try:
+            data = self._request("POST", "/openvpn/certs/revoke-superseded", json={"client_name": client_name})
+        except HTTPException as exc:
+            if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED):
+                return None
+            raise
+        return int(data.get("revoked", 0))
 
     def list_openvpn_clients(self) -> list[str]:
         data = self._request("GET", "/clients/openvpn")

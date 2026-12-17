@@ -68,6 +68,7 @@ from app.services.node_manager import (
     validate_node_host,
 )
 from app.services.action_log import log_action
+from app.services.proxy_node_endpoint import duplicate_proxy_node_ids, require_unique_proxy_endpoint
 from app.services.crypto import encrypt_secret
 from app.services.feature_guards import module_disabled_message
 from app.services.feature_toggles import is_node_ssh_transport_enabled, is_nodes_enabled, is_proxy_nodes_enabled
@@ -209,7 +210,7 @@ def _node_transport_value(node: Node) -> str:
         return TRANSPORT_HTTP
 
 
-def _to_response(node: Node) -> NodeResponse:
+def _to_response(node: Node, *, duplicate_endpoint: bool = False) -> NodeResponse:
     transport = _node_transport_value(node)
     meta = node_metadata_dict(node)
     awg2_installed = meta.get("awg2_installed")
@@ -238,6 +239,7 @@ def _to_response(node: Node) -> NodeResponse:
         last_seen_at=node.last_seen_at,
         metadata=meta,
         awg2_installed=awg2_installed if _node_kind(node) != NODE_KIND_PROXY else None,
+        duplicate_proxy_endpoint=duplicate_endpoint,
         created_at=node.created_at,
         updated_at=node.updated_at,
     )
@@ -399,7 +401,8 @@ def _active_node_response(db: Session, node: Node, current_user: User) -> Active
 def list_nodes(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     sync_local_node(db)
     nodes = db.query(Node).order_by(Node.is_local.desc(), Node.name).all()
-    return [_to_response(n) for n in nodes]
+    duplicates = duplicate_proxy_node_ids(db)
+    return [_to_response(n, duplicate_endpoint=n.id in duplicates) for n in nodes]
 
 
 @router.get("/geo-routing-hint", response_model=GeoRoutingHintResponse)
@@ -443,6 +446,9 @@ def create_node(
         port = PROXY_DEFAULT_PORT
     else:
         port = VPN_DEFAULT_PORT
+
+    if kind == NODE_KIND_PROXY:
+        require_unique_proxy_endpoint(db, host=host, port=port)
 
     linked_vpn_node_id = _validate_linked_vpn_node_id(
         db,
@@ -666,7 +672,7 @@ def get_node(node_id: int, _: User = Depends(require_admin), db: Session = Depen
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
-    return _to_response(node)
+    return _to_response(node, duplicate_endpoint=node.id in duplicate_proxy_node_ids(db))
 
 
 @router.put("/{node_id}", response_model=NodeResponse)
@@ -695,10 +701,12 @@ def update_node(
     if payload.name is not None:
         node.name = payload.name.strip()
     if not node.is_local:
-        if payload.host is not None:
-            node.host = validate_node_host(payload.host)
-        if payload.port is not None:
-            node.port = payload.port
+        new_host = validate_node_host(payload.host) if payload.host is not None else node.host
+        new_port = payload.port if payload.port is not None else node.port
+        if kind == NODE_KIND_PROXY and (payload.host is not None or payload.port is not None):
+            require_unique_proxy_endpoint(db, host=new_host, port=new_port, node=node)
+        node.host = new_host
+        node.port = new_port
         if payload.api_key is not None:
             key_hash, key_encrypted = store_api_key(payload.api_key)
             node.api_key_hash = key_hash
@@ -741,7 +749,7 @@ def update_node(
             remote_addr=ip_restriction_service.get_client_ip(request),
             details=f"name={node.name}, id={node.id}",
         )
-    return _to_response(node)
+    return _to_response(node, duplicate_endpoint=node.id in duplicate_proxy_node_ids(db))
 
 
 @router.delete("/{node_id}", response_model=MessageResponse)

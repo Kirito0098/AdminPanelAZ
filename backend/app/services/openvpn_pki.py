@@ -171,7 +171,12 @@ def load_easyrsa_index(adapter) -> list[EasyRsaIndexEntry]:
 
 
 def cert_expiry_map_by_cn(entries: list[EasyRsaIndexEntry]) -> dict[str, datetime]:
-    """CN → expiry of its latest still-valid certificate (revoked/expired entries ignored)."""
+    """CN → expiry of its most recently issued still-valid certificate.
+
+    ``index.txt`` is append-only, so the last ``V`` entry of a CN is the newest certificate. Neither
+    the expiry (a shorter renewal ends sooner than the superseded cert) nor the serial (easy-rsa 3.1
+    serials are random) orders certificates by issue time.
+    """
     result: dict[str, datetime] = {}
     for entry in entries:
         if entry.status != "V":
@@ -179,10 +184,32 @@ def cert_expiry_map_by_cn(entries: list[EasyRsaIndexEntry]) -> dict[str, datetim
         expiry = parse_easyrsa_expiry(entry.expiry)
         if expiry is None:
             continue
-        current = result.get(entry.common_name)
-        if current is None or expiry > current:
-            result[entry.common_name] = expiry
+        result[entry.common_name] = expiry
     return result
+
+
+def superseded_valid_serials(
+    entries: list[EasyRsaIndexEntry],
+    common_name: str,
+    *,
+    keep_serial: str | None = None,
+) -> list[str]:
+    """Serials of still-valid certificates of ``common_name`` that a newer one replaced.
+
+    ``keep_serial`` is the certificate the PKI serves now (``issued/<CN>.crt``); without it the
+    newest ``V`` entry is kept. A ``keep_serial`` the index does not know as valid yields nothing:
+    revoking anything then would be a guess.
+    """
+    valid = [entry.serial_hex for entry in entries if entry.common_name == common_name and entry.status == "V"]
+    if keep_serial is not None:
+        keep = _normalize_serial_hex(keep_serial)
+        if keep not in valid:
+            return []
+    elif valid:
+        keep = valid[-1]
+    else:
+        return []
+    return [serial for serial in valid if serial != keep]
 
 
 def load_cert_expiry_map(adapter) -> dict[str, datetime]:

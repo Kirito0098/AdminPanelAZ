@@ -56,6 +56,7 @@ OPENVPN_CCD_DIR = Path("/etc/openvpn/ccd")
 PROFILE_FILE_SUFFIXES = frozenset({".ovpn", ".conf"})
 EASYRSA3_ROOT = Path("/etc/openvpn/easyrsa3")
 EASYRSA_INDEX_PATH = EASYRSA3_ROOT / "pki" / "index.txt"
+EASYRSA_BIN = "/usr/share/easy-rsa/easyrsa"
 
 # EasyRSA refuses to revoke a certificate that is already revoked. Such a client is already dead,
 # so deleting it must clean the leftover files instead of failing the whole operation.
@@ -234,6 +235,76 @@ class AntiZapretService:
     def add_openvpn_client(self, client_name: str, cert_expire_days: int = 3650) -> str:
         self.validate_client_name(client_name)
         return self._run_client_script("1", client_name, str(cert_expire_days))
+
+    def revoke_superseded_openvpn_certs(self, client_name: str) -> int:
+        """Revoke every still-valid certificate of the client except the one now served.
+
+        ``client.sh`` re-signs an existing CN on renewal and leaves the previous certificate valid in
+        ``index.txt``. Each old certificate is revoked by serial through a throwaway ``issued/`` copy
+        of its archived PEM, so ``easyrsa revoke`` never moves the live certificate, key or request.
+        """
+        self.validate_client_name(client_name)
+        from app.services.openvpn_pki import cert_serial_hex_from_pem, parse_easyrsa_index, superseded_valid_serials
+
+        pki_dir = EASYRSA_INDEX_PATH.parent
+        try:
+            served = cert_serial_hex_from_pem((pki_dir / "issued" / f"{client_name}.crt").read_text(encoding="utf-8"))
+        except OSError:
+            served = None
+        serials = superseded_valid_serials(
+            parse_easyrsa_index(self.read_easyrsa_index()), client_name, keep_serial=served
+        )
+        revoked = 0
+        try:
+            for serial in serials:
+                archived = pki_dir / "certs_by_serial" / f"{serial}.pem"
+                if not archived.is_file():
+                    logger.warning("Cannot revoke superseded OpenVPN cert %s of %s: %s is missing", serial, client_name, archived)
+                    continue
+                base = f"{client_name}.superseded-{serial}"
+                temp = pki_dir / "issued" / f"{base}.crt"
+                shutil.copyfile(archived, temp)
+                try:
+                    self._run_easyrsa("--batch", "revoke", base)
+                finally:
+                    temp.unlink(missing_ok=True)
+                revoked += 1
+        finally:
+            if revoked:
+                self._run_easyrsa("gen-crl")
+                os.chmod(pki_dir, 0o755)
+                os.chmod(pki_dir / "crl.pem", 0o644)
+        return revoked
+
+    def _run_easyrsa(self, *args: str, timeout: int = 120) -> str:
+        env = {**os.environ, "LC_ALL": "C", "EASYRSA_PKI": str(EASYRSA_INDEX_PATH.parent), "EASYRSA_CRL_DAYS": "3650"}
+        try:
+            result = subprocess.run(
+                [EASYRSA_BIN, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=env,
+                cwd=str(EASYRSA3_ROOT),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Таймаут выполнения easyrsa",
+            ) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Ошибка запуска easyrsa: {exc}",
+            ) from exc
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Ошибка easyrsa: {output.strip() or 'неизвестная ошибка'}",
+            )
+        return output.strip()
 
     def delete_openvpn_client(self, client_name: str) -> str:
         self.validate_client_name(client_name)

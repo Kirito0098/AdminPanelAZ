@@ -262,3 +262,41 @@ def test_bulk_op_reports_missing_node_as_failed_row(db, session_factory, monkeyp
     assert result["ok"] is False
     assert result["error"] == "узел конфигурации не найден"
     assert active_adapter.mock_calls == []
+
+
+@pytest.mark.parametrize("revoked, expect_warning", [(1, False), (None, True)])
+def test_bulk_renew_revokes_superseded_certs(
+    db, session_factory, monkeypatch, nodes, tmp_path, revoked, expect_warning
+):
+    """Fider #31: a bulk renewal must retire the old certificate like the single renewal does."""
+    config_node, active_node = nodes
+    config = _config(db, config_node, "ivan", VpnType.openvpn)
+    config_adapter = _fake_adapter("config-node")
+    config_adapter.revoke_superseded_openvpn_certs.return_value = revoked
+    _patch_node_seams(
+        monkeypatch,
+        session_factory,
+        adapter_for=lambda node: config_adapter,
+        active_adapter=_fake_adapter("active-node"),
+        active_node=active_node,
+        tmp_path=tmp_path,
+    )
+    monkeypatch.setattr(bulk_config_ops, "finalize_openvpn_profiles_after_add", MagicMock())
+    monkeypatch.setattr(bulk_config_ops, "load_node_remote_hosts", lambda *_a, **_k: [])
+    monkeypatch.setattr(bulk_config_ops, "refresh_config_cert_expiry", MagicMock())
+    monkeypatch.setattr(bulk_config_ops, "enqueue_maybe_replicate_cert_renew", MagicMock())
+
+    result = bulk_config_ops._run_single_op(
+        operation="renew_cert",
+        config_id=config.id,
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=30,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert result["ok"] is True
+    config_adapter.add_openvpn_client.assert_called_once_with("ivan", 30)
+    config_adapter.revoke_superseded_openvpn_certs.assert_called_once_with("ivan")
+    assert bool(result.get("warning")) is expect_warning
