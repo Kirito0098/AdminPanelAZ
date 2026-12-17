@@ -206,7 +206,7 @@ def schedule_server_reboot(
             except Exception:  # noqa: BLE001 - closing read tx before the node reboot is best-effort
                 worker_db.rollback()
             output = adapter.reboot()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — ошибка узла при перезагрузке сохраняется и перебрасывается выше
             failure = str(exc) or exc.__class__.__name__
             raise
         finally:

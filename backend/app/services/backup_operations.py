@@ -89,7 +89,7 @@ def _schedule_panel_restart_after_restore() -> None:
         try:
             _dispose_db_engines()
             result = restart_controller(project_root)
-        except Exception:
+        except Exception:  # noqa: BLE001 — сбой рестарта панели не должен оставлять фоновые задачи на паузе
             logger.exception("Restore: panel restart failed; resuming background work")
             resume_background_work()
             return
@@ -243,7 +243,7 @@ def _create_backup_with_optional_telegram(
     if include_awg2_backup:
         try:
             awg2_archive = collect_awg2_backup_archive(db)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — без отправки в Telegram сбой оверлея AWG2 не валит бэкап
             if send_to_telegram:
                 raise
             logger.warning("AZ-AWG2 overlay backup failed: %s", exc)
@@ -343,7 +343,7 @@ def _create_backup_with_optional_telegram(
                         _reject_oversize_telegram_backup(exc, send_to_telegram=send_to_telegram)
         except HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — без отправки в Telegram сбой оверлея AntiZapret не валит бэкап
             if send_to_telegram:
                 raise
             logger.warning("AntiZapret backup (client.sh 8) failed: %s", exc)
@@ -478,7 +478,7 @@ def _record_backup_restore_side_effects(
             subject_name=file_name,
             client_timezone=actor.client_timezone,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — аудит/уведомление о восстановлении не должны ломать восстановление
         logger.exception("Failed to record backup restore audit/notify for %s", file_name)
     finally:
         db.close()
