@@ -190,12 +190,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
                 else manager.load_restore_payload(args.backup_name, allow_absolute_path=True)
             )
         result = manager.apply_restore_payload(payload)
-        apply_backup_overlays(payload, mode="local", config_root=config_root)
+        overlay_warnings = apply_backup_overlays(payload, mode="local", config_root=config_root) or []
         portal = sync_portal_domain_after_restore(
             db_path=manager.db_path,
             env_path=manager.env_path,
         )
         print(result.get("file_name", ""))
+        for warning in overlay_warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
         if payload.get("configs"):
             print("Для списков AntiZapret выполните Применение, иначе маршрутизация останется устаревшей.")
         if payload.get("configs") or (payload.get("_files") or {}).get("awg2"):

@@ -66,6 +66,13 @@ import { pluralRu } from '@/lib/plural'
 import { cn } from '@/lib/utils'
 import type { BackupEntry, BackupSettings, PreRestoreSnapshot } from '@/types'
 
+function detailWarnings(detail: unknown): string[] {
+  if (!detail || typeof detail !== 'object') return []
+  const warnings = (detail as { warnings?: unknown }).warnings
+  if (!Array.isArray(warnings)) return []
+  return warnings.filter((warning): warning is string => typeof warning === 'string' && warning.trim() !== '')
+}
+
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} Б`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`
@@ -197,7 +204,7 @@ function OptionCard({
 }
 
 export default function BackupTab() {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning } = useNotifications()
   const { withInline } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const { isEnabled } = useFeatureModules()
@@ -378,6 +385,18 @@ export default function BackupTab() {
     resolve?.(value)
   }
 
+  const showRestoreOutcome = (message: string | null | undefined, detail: unknown) => {
+    const warnings = detailWarnings(detail)
+    const rawHint =
+      detail && typeof detail === 'object' ? (detail as { hint?: unknown }).hint : undefined
+    const hint = typeof rawHint === 'string' && rawHint.trim() ? ` ${rawHint.trim()}` : ''
+    if (warnings.length > 0) {
+      warning(`Данные панели восстановлены, но не всё применено: ${warnings.join('; ')}${hint}`)
+      return
+    }
+    success(`${message || RESTORE_SUCCESS_MESSAGE}${hint}`)
+  }
+
   const handleRestore = (entry: BackupEntry) => {
     confirm({
       title: 'Восстановить из копии?',
@@ -403,11 +422,7 @@ export default function BackupTab() {
             () => restoreBackup(entry.file_name, password || undefined),
             'Восстановление и перезапуск...',
           )
-          const hint =
-            typeof resp.detail?.hint === 'string' && resp.detail.hint.trim()
-              ? ` ${resp.detail.hint.trim()}`
-              : ''
-          success(`${resp.message || RESTORE_SUCCESS_MESSAGE}${hint}`)
+          showRestoreOutcome(resp.message, resp.detail)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка восстановления')
         }
@@ -432,7 +447,7 @@ export default function BackupTab() {
             () => rollbackToPreRestoreSnapshot(snapshot.snapshot_id),
             'Откат и перезапуск...',
           )
-          success(resp.message || RESTORE_SUCCESS_MESSAGE)
+          showRestoreOutcome(resp.message, resp.detail)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка отката')
         }
@@ -497,11 +512,7 @@ export default function BackupTab() {
           return entry
         }, restoreAfterUpload ? 'Загрузка, восстановление и перезапуск...' : 'Загрузка архива...')
         if (restoreAfterUpload) {
-          const hint =
-            typeof uploaded.restore_detail?.hint === 'string' && uploaded.restore_detail.hint.trim()
-              ? ` ${uploaded.restore_detail.hint.trim()}`
-              : ''
-          success(`${uploaded.restore_message || RESTORE_SUCCESS_MESSAGE}${hint}`)
+          showRestoreOutcome(uploaded.restore_message, uploaded.restore_detail)
         } else {
           success('Архив загружен и добавлен в список')
         }

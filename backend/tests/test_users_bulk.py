@@ -244,3 +244,20 @@ def test_bulk_notification_is_skipped_without_a_bot_token(client, db, monkeypatc
     assert body["notified"] == 0
     assert body["notify_task_id"] is None
     assert tasks == []
+
+
+def test_bulk_zero_traffic_limit_clears_instead_of_blocking(client, db):
+    user = _user(db, "zero-bulk")
+    user.traffic_limit_bytes = 1000
+    db.commit()
+
+    r = client.post(
+        "/api/users/bulk",
+        json={"action": "set_traffic_limit", "user_ids": [user.id], "traffic_limit_bytes": 0},
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["succeeded"] == 1
+    db.refresh(user)
+    assert user.traffic_limit_bytes is None
+    assert user.traffic_limit_blocked is False

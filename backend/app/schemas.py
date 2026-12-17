@@ -1669,6 +1669,8 @@ class UserTrafficTotals(BaseModel):
     sent_antizapret: int = 0
     sessions: int = 0
     period_bytes: int = 0
+    period_received: int = 0
+    period_sent: int = 0
 
 
 class UserTrafficStatRow(BaseModel):
@@ -1684,6 +1686,8 @@ class UserTrafficStatRow(BaseModel):
     total_sent_antizapret: int = 0
     total_sessions: int = 0
     period_bytes: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     daily: list[dict[str, Any]] = Field(default_factory=list)
@@ -2099,6 +2103,10 @@ class ApproveRequest(BaseModel):
     access_until: AccessUntilInput | None = None
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
     username: str | None = Field(default=None, min_length=1, max_length=64)
+    client_base_name: str | None = Field(default=None, max_length=64)
+    config_quota: int | None = Field(default=None, ge=0, le=1000)
+    panel_login_enabled: bool | None = None
+    password: str | None = Field(default=None, max_length=256)
     count: int | None = Field(default=None, ge=1, le=20)
     days: int | None = Field(default=None, ge=1, le=3650)
 

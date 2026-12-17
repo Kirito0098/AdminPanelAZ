@@ -38,7 +38,10 @@ from app.services.telegram_recipients import filter_notify_recipients
 from app.auth import get_password_hash
 from app.database import SessionLocal
 from app.services.feature_guards import get_feature_service
+from app.services.client_names import assert_client_base_name_valid
 from app.services.client_portal import get_or_create_user_portal_token, user_link_response
+from app.services.password_policy import validate_password
+from app.services.self_service import password_change_required_on_admin_set
 from app.services.rate_limit.backends import MemoryRateLimitBackend
 from app.services.rate_limit.sliding_window import SlidingWindowLimiter
 from app.services.protocols import protocol_badge
@@ -1054,6 +1057,9 @@ def _resolve_plan(
                 "config_ids": [int(cid) for cid in ad_hoc["config_ids"]],
                 "username": ad_hoc.get("username"),
                 "access_until": ad_hoc.get("access_until"),
+                "config_quota": ad_hoc.get("config_quota"),
+                "panel_login_enabled": ad_hoc.get("panel_login_enabled"),
+                "password": ad_hoc.get("password"),
             }
         if preset_id is not None:
             preset = db.get(ProvisioningPreset, preset_id)
@@ -1068,14 +1074,24 @@ def _resolve_plan(
                 "node_ids": [int(n) for n in node_ids],
                 "protocols": [str(p) for p in protocols],
                 "config_count": preset.config_count or 1,
+                "config_quota": preset.config_quota,
                 "access_days": preset.access_days,
                 "traffic_limit_bytes": preset.traffic_limit_bytes,
                 "username": None,
             }
-            # Логин/срок из формы панели поверх шаблона.
+            # Логин, имена, квота и доступ из формы панели поверх шаблона.
             if ad_hoc:
                 if ad_hoc.get("username"):
                     plan["username"] = ad_hoc["username"]
+                for key in (
+                    "client_base_name",
+                    "config_quota",
+                    "panel_login_enabled",
+                    "password",
+                    "traffic_limit_bytes",
+                ):
+                    if key in ad_hoc and ad_hoc[key] is not None:
+                        plan[key] = ad_hoc[key]
                 if ad_hoc.get("access_until") is not None:
                     plan["access_until"] = ad_hoc["access_until"]
                     plan["access_days"] = None
@@ -1091,6 +1107,10 @@ def _resolve_plan(
             "access_until": ad_hoc.get("access_until"),
             "traffic_limit_bytes": ad_hoc.get("traffic_limit_bytes"),
             "username": ad_hoc.get("username"),
+            "client_base_name": ad_hoc.get("client_base_name"),
+            "config_quota": ad_hoc.get("config_quota"),
+            "panel_login_enabled": ad_hoc.get("panel_login_enabled"),
+            "password": ad_hoc.get("password"),
         }
     if request.request_type == REQUEST_TYPE_ADD_CONFIG:
         count = int((ad_hoc or {}).get("count") or 1)
@@ -1106,16 +1126,17 @@ def _create_user_for_request(
     request: UserAccessRequest,
     plan: dict[str, Any],
 ) -> User:
-    """Создать пользователя по заявке new_user (вход в панель выключен, пароль случайный)."""
+    """Создать пользователя по заявке new_user с параметрами из формы одобрения."""
     requested = (plan.get("username") or "").strip()
     if requested:
         # Админ указал логин явно — молча переименовывать нельзя, пусть исправит.
         holder = _login_holder(db, requested)
         if holder is not None:
             raise _name_conflict_error(holder, label="Логин", value=requested, word="занят")
-        holder = _base_name_holder(db, requested)
-        if holder is not None:
-            raise _name_conflict_error(holder, label="Имя конфигов", value=requested, word="занято")
+        if not (plan.get("client_base_name") or "").strip():
+            holder = _base_name_holder(db, requested)
+            if holder is not None:
+                raise _name_conflict_error(holder, label="Имя конфигов", value=requested, word="занято")
         username = requested
     else:
         username = _propose_login(db, request.telegram_username, request.telegram_id)
@@ -1124,8 +1145,23 @@ def _create_user_for_request(
             username = f"tg{request.telegram_id}"
             if not _login_is_free(db, username) or not _base_name_is_free(db, username):
                 username = f"tg{request.telegram_id}_{secrets.token_hex(4)}"
+    base_requested = (plan.get("client_base_name") or "").strip()
+    if base_requested:
+        base = assert_client_base_name_valid(base_requested)
+        holder = _base_name_holder(db, base)
+        if holder is not None:
+            raise _name_conflict_error(holder, label="Имя конфигов", value=base, word="занято")
+    else:
+        base = username
     config_count = int(plan.get("config_count") or 1)
     protocols = list(plan.get("protocols") or [])
+    config_quota = plan.get("config_quota")
+    if config_quota is not None:
+        config_quota = int(config_quota)
+        if 0 < config_quota < config_count:
+            raise ValueError(
+                f"Квота конфигов не может быть меньше числа имён в плане ({config_count})"
+            )
     access_days = plan.get("access_days")
     access_until = plan.get("access_until")
     if access_until is None and access_days:
@@ -1138,17 +1174,30 @@ def _create_user_for_request(
             traffic_limit = None
         if traffic_limit is not None and traffic_limit <= 0:
             traffic_limit = None
+    panel_login_enabled = bool(plan.get("panel_login_enabled"))
+    requested_password = plan.get("password")
+    if not panel_login_enabled:
+        password = requested_password or secrets.token_urlsafe(24)
+    else:
+        if not requested_password:
+            raise ValueError("Пароль обязателен, когда вход в панель включён")
+        password = requested_password
+    validate_password(password, username=username)
     user = User(
         username=username,
-        password_hash=get_password_hash(secrets.token_urlsafe(32)),
+        password_hash=get_password_hash(password),
         role=UserRole.user,
-        panel_login_enabled=False,
+        panel_login_enabled=panel_login_enabled,
         can_create_configs=False,
         telegram_id=request.telegram_id,
-        client_base_name=username,
+        client_base_name=base,
         plan_config_indexes=json.dumps(list(range(1, config_count + 1)), ensure_ascii=False),
         desired_protocols=json.dumps(protocols, ensure_ascii=False),
         access_until=access_until,
+        config_quota=config_quota,
+        must_change_password=(
+            password_change_required_on_admin_set(db) if panel_login_enabled else False
+        ),
         provision_state="unmanaged",
         traffic_limit_bytes=traffic_limit,
         traffic_counter_reset_at=datetime.utcnow() if traffic_limit is not None else None,
@@ -1183,8 +1232,10 @@ def _create_user_from_existing_for_request(
     payload = UserFromExistingCreate(
         username=username,
         config_ids=[int(cid) for cid in plan["config_ids"]],
+        config_quota=plan.get("config_quota"),
         access_until=plan.get("access_until"),
-        panel_login_enabled=False,
+        panel_login_enabled=bool(plan.get("panel_login_enabled")),
+        password=plan.get("password"),
         telegram_id=request.telegram_id,
     )
     return create_user_from_existing(db, payload=payload, actor=actor)
@@ -1708,7 +1759,6 @@ def deliver_approved_request(
     issuing портал-ссылку и ставит задачу user_provision.
     """
     if request.request_type == REQUEST_TYPE_NEW_USER:
-        user.panel_login_enabled = False
         user.can_create_configs = False
         db.add(user)
         db.commit()

@@ -343,10 +343,11 @@ def _set_user_traffic_limit(
 ) -> None:
     """Задать/снять лимит трафика пользователя.
 
-    ``None`` — снять лимит и поднять sticky-блок ``user_traffic_limit``.
+    ``None`` и ``0`` — снять лимит и поднять sticky-блок ``user_traffic_limit``.
     Первое назначение лимита стартует новое окно отсчёта (``traffic_counter_reset_at``).
     """
-    if value is None:
+    normalized = None if value is None or int(value) <= 0 else int(value)
+    if normalized is None:
         user.traffic_limit_bytes = None
         user.traffic_limit_blocked = False
         db.add(user)
@@ -356,7 +357,7 @@ def _set_user_traffic_limit(
         return
     if user.traffic_limit_bytes is None:
         user.traffic_counter_reset_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    user.traffic_limit_bytes = int(value)
+    user.traffic_limit_bytes = normalized
     db.add(user)
     db.commit()
 
@@ -962,14 +963,30 @@ def approve_access_request(
                 "access_until": payload.access_until,
                 "traffic_limit_bytes": payload.traffic_limit_bytes,
                 "username": payload.username,
+                "client_base_name": payload.client_base_name,
+                "config_quota": payload.config_quota,
+                "panel_login_enabled": payload.panel_login_enabled,
+                "password": payload.password,
             }
-        elif payload.username or payload.access_until is not None:
-            # Поверх шаблона: логин и/или срок из формы одобрения.
-            ad_hoc = {}
+        else:
+            # Поверх шаблона: параметры из формы одобрения.
+            overrides: dict[str, Any] = {}
             if payload.username:
-                ad_hoc["username"] = payload.username
+                overrides["username"] = payload.username
             if payload.access_until is not None:
-                ad_hoc["access_until"] = payload.access_until
+                overrides["access_until"] = payload.access_until
+            for field in (
+                "client_base_name",
+                "config_quota",
+                "traffic_limit_bytes",
+                "panel_login_enabled",
+                "password",
+            ):
+                value = getattr(payload, field)
+                if value is not None:
+                    overrides[field] = value
+            if overrides:
+                ad_hoc = overrides
     elif row.request_type == "add_config":
         ad_hoc = {"count": payload.count}
     elif row.request_type == "extend_access":
@@ -1378,8 +1395,10 @@ def update_user(
     traffic_limit_requested = "traffic_limit_bytes" in payload.model_fields_set
 
     if traffic_limit_requested:
-        if payload.traffic_limit_bytes is not None and not get_feature_service().is_enabled(
-            "traffic_sync"
+        if (
+            payload.traffic_limit_bytes is not None
+            and payload.traffic_limit_bytes > 0
+            and not get_feature_service().is_enabled("traffic_sync")
         ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2187,12 +2206,17 @@ def user_stats(
             )
             .all()
         )
-        period_bytes = 0
+        period_received = 0
+        period_sent = 0
         daily: dict[str, int] = {}
         for sample in samples:
-            period_bytes += int(sample.delta_received or 0) + int(sample.delta_sent or 0)
+            rx_sample = int(sample.delta_received or 0)
+            tx_sample = int(sample.delta_sent or 0)
+            period_received += rx_sample
+            period_sent += tx_sample
             day = sample.created_at.date().isoformat()
-            daily[day] = daily.get(day, 0) + int(sample.delta_received or 0) + int(sample.delta_sent or 0)
+            daily[day] = daily.get(day, 0) + rx_sample + tx_sample
+        period_bytes = period_received + period_sent
         rows.append(
             UserTrafficStatRow(
                 node_id=config.node_id,
@@ -2207,6 +2231,8 @@ def user_stats(
                 total_sent_antizapret=tx_az,
                 total_sessions=sessions,
                 period_bytes=period_bytes,
+                period_received=period_received,
+                period_sent=period_sent,
                 first_seen_at=first_seen,
                 last_seen_at=last_seen,
                 daily=[{"date": d, "bytes": b} for d, b in sorted(daily.items())],
@@ -2220,6 +2246,8 @@ def user_stats(
         totals.sent_antizapret += tx_az
         totals.sessions += sessions
         totals.period_bytes += period_bytes
+        totals.period_received += period_received
+        totals.period_sent += period_sent
     totals.bytes = totals.received + totals.sent
     return UserStatsResponse(user_id=user_id, period_days=days, rows=rows, totals=totals)
 

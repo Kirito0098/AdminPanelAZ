@@ -4,6 +4,7 @@ import {
 } from './http'
 import type {
   BackupEntry,
+  BackupRestoreResponse,
   BackupSettings,
   PreRestoreSnapshot,
   VpnNetworkSettings,
@@ -58,7 +59,7 @@ export async function createBackup(
 }
 
 export async function restoreBackup(fileName: string, password?: string) {
-  return apiFetch<{ message: string; detail?: Record<string, unknown> }>('/backups/restore', {
+  return apiFetch<BackupRestoreResponse>('/backups/restore', {
     method: 'POST',
     body: JSON.stringify({
       file_name: fileName,
@@ -87,7 +88,7 @@ export async function getPreRestoreSnapshots() {
 }
 
 export async function rollbackToPreRestoreSnapshot(snapshotId: string) {
-  return apiFetch<{ message: string; detail?: Record<string, unknown> }>(
+  return apiFetch<BackupRestoreResponse>(
     `/backups/pre-restore/${encodeURIComponent(snapshotId)}/restore`,
     { method: 'POST' },
   )

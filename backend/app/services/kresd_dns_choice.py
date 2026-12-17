@@ -17,6 +17,8 @@ import re
 
 from fastapi import HTTPException, status
 
+from app.services.antizapret_settings import split_setup_value
+
 # Labels follow setup.sh prompts so the panel and the installer describe the same choice.
 # Fallback for kresd.conf without the ``upstream()`` function (very old AntiZapret-VPN).
 ANTIZAPRET_DNS_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -135,14 +137,20 @@ def choice_to_setup(antizapret: int, vpn: int) -> dict[str, str]:
     return {"ANTIZAPRET_DNS": str(antizapret), "VPN_DNS": str(vpn)}
 
 
-_SETUP_KEY_LINE = re.compile(r"^(ANTIZAPRET_DNS|VPN_DNS)=.*$", re.MULTILINE)
+_SETUP_KEY_LINE = re.compile(r"^(ANTIZAPRET_DNS|VPN_DNS)=(.*)$", re.MULTILINE)
 
 
 def with_setup_dns_keys(content: str, *, antizapret: int, vpn: int) -> str:
     """Rewrite ANTIZAPRET_DNS / VPN_DNS in the setup file and append the ones that are missing."""
     wanted = choice_to_setup(antizapret, vpn)
     present = {key for key in wanted if re.search(rf"^{key}=", content, re.MULTILINE)}
-    updated = _SETUP_KEY_LINE.sub(lambda m: f"{m.group(1)}={wanted[m.group(1)]}", content) if present else content
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        _current, comment = split_setup_value(match.group(2))
+        return f"{key}={wanted[key]}{comment}"
+
+    updated = _SETUP_KEY_LINE.sub(_replace, content) if present else content
     missing = [key for key in ("ANTIZAPRET_DNS", "VPN_DNS") if key not in present]
     if missing:
         base = "" if not updated else updated if updated.endswith("\n") else updated + "\n"

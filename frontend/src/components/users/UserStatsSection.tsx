@@ -97,12 +97,12 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
       >
         <div className="space-y-3">
           <div className="grid gap-2 sm:grid-cols-3">
-            <UserMetric icon={ArrowDownToLine} label="Получено" value={formatBytes(totals.received)} />
-            <UserMetric icon={ArrowUpFromLine} label="Отправлено" value={formatBytes(totals.sent)} />
+            <UserMetric icon={ArrowDownToLine} label="Получено" value={formatBytes(totals.period_received)} />
+            <UserMetric icon={ArrowUpFromLine} label="Отправлено" value={formatBytes(totals.period_sent)} />
             <UserMetric
               icon={Database}
               label="Всего за период"
-              value={formatBytes(totals.bytes)}
+              value={formatBytes(totals.period_bytes)}
               hint={`${totals.sessions} сессий`}
             />
           </div>

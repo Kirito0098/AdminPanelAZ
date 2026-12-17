@@ -1,3 +1,4 @@
+import { buildApproveRequestPayload } from '@/lib/approveRequestPayload'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom'
 import {
@@ -250,22 +251,7 @@ export default function UsersPage() {
 
   const handleApproveRequestViaDialog = async (id: number, data: CreateUserPayload) => {
     try {
-      if (data.mode === 'from_existing') {
-        await approveRequest(id, {
-          config_ids: data.config_ids,
-          username: data.username,
-          access_until: data.access_until ?? null,
-        })
-      } else {
-        await approveRequest(id, {
-          preset_id: data.preset_id ?? undefined,
-          node_ids: data.node_ids,
-          protocols: data.protocols,
-          config_count: data.config_count,
-          username: data.username,
-          access_until: data.access_until ?? null,
-        })
-      }
+      await approveRequest(id, buildApproveRequestPayload(data))
       success('Заявка одобрена — абонент создан')
       setApproveReq(null)
       await reloadUsers()
@@ -1180,7 +1166,12 @@ export default function UsersPage() {
           presetNodeId={bulkDialog.presetNodeId}
           presetAction={bulkDialog.action}
           selectedUserIds={selectedIds}
-          listFilter={{ state: filter, q: search }}
+          listFilter={{
+            state: filter,
+            q: search,
+            active: filter !== 'all' || search.trim() !== '' || stale != null,
+            userIds: filteredUsers.map((u) => u.id),
+          }}
           onStarted={handleBulkStarted}
         />
       )}

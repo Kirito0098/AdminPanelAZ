@@ -632,6 +632,19 @@ export interface DashboardSummary {
   node_name?: string | null
 }
 
+export interface BackupRestoreDetail {
+  warnings?: string[]
+  hint?: string
+  restart_scheduled?: boolean
+  portal_reprovision_needed?: boolean
+  [key: string]: unknown
+}
+
+export interface BackupRestoreResponse {
+  message: string
+  detail?: BackupRestoreDetail | null
+}
+
 export interface BackupEntry {
   file_name: string
   size_bytes: number
@@ -641,7 +654,7 @@ export interface BackupEntry {
   /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
   encrypted?: boolean
   restore_message?: string | null
-  restore_detail?: Record<string, unknown> | null
+  restore_detail?: BackupRestoreDetail | null
 }
 
 export interface PreRestoreSnapshot {
@@ -2797,6 +2810,8 @@ interface UserTrafficTotals {
   sent_antizapret: number
   sessions: number
   period_bytes: number
+  period_received: number
+  period_sent: number
 }
 
 interface UserTrafficStatRow {
@@ -2812,6 +2827,8 @@ interface UserTrafficStatRow {
   total_sent_antizapret: number
   total_sessions: number
   period_bytes: number
+  period_received: number
+  period_sent: number
   first_seen_at: string | null
   last_seen_at: string | null
   daily: Array<{ date: string; bytes: number }>
@@ -2865,6 +2882,10 @@ export interface ApproveRequest {
   access_until?: string | null
   traffic_limit_bytes?: number | null
   username?: string
+  client_base_name?: string
+  config_quota?: number | null
+  panel_login_enabled?: boolean | null
+  password?: string | null
   count?: number
   days?: number
 }

@@ -72,6 +72,39 @@ def test_cli_restore_applies_sqlite_then_local_overlays(tmp_path, monkeypatch, c
     assert "Примен" in out
 
 
+def test_cli_restore_prints_overlay_warnings(tmp_path, monkeypatch, capsys):
+    module = _load_cli()
+    install_dir = tmp_path / "panel"
+    (install_dir / "backend").mkdir(parents=True)
+    (install_dir / "backend" / ".env").write_text("ANTIZAPRET_PATH=/tmp/az\n", encoding="utf-8")
+
+    class Mgr:
+        db_path = install_dir / "backend" / "data" / "adminpanel.db"
+        env_path = install_dir / "backend" / ".env"
+
+        def get_backup_path(self, name, *, allow_absolute_path=False):
+            return Path(name)
+
+        def load_restore_payload(self, name, *, allow_absolute_path=False):
+            return {"restored": ["db"], "file_name": name, "configs": {}, "_files": {}}
+
+        def apply_restore_payload(self, data):
+            return {"file_name": data["file_name"], "restored": data["restored"]}
+
+    monkeypatch.setattr(module, "_build_manager", lambda _install: Mgr())
+    monkeypatch.setattr(module, "_service_control", lambda action, **kw: None)
+    monkeypatch.setattr(
+        module,
+        "apply_backup_overlays",
+        lambda data, mode, db=None, config_root=None: ["Слой AWG 2.0 не восстановлен: boom"],
+    )
+    monkeypatch.setattr("app.services.client_portal.sync_portal_domain_after_restore", lambda **_kw: {})
+    args = types.SimpleNamespace(install_dir=str(install_dir), backup_name="panel.tar.gz")
+
+    assert module.cmd_restore(args) == 0
+    assert "WARNING: Слой AWG 2.0 не восстановлен: boom" in capsys.readouterr().err
+
+
 def test_cli_restore_sqlite_failure_still_starts(tmp_path, monkeypatch):
     module = _load_cli()
     order: list[str] = []

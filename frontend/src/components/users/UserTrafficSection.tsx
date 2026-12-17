@@ -36,7 +36,8 @@ export default function UserTrafficSection({ card, onRefresh }: UserTrafficSecti
   const [limitGb, setLimitGb] = useState('')
 
   const trafficSyncOn = isEnabled('traffic_sync')
-  const limitBytes = user.traffic_limit_bytes ?? null
+  const rawLimitBytes = user.traffic_limit_bytes ?? null
+  const limitBytes = rawLimitBytes != null && rawLimitBytes > 0 ? rawLimitBytes : null
   const consumedBytes = user.traffic_consumed_bytes ?? 0
   const percent = limitBytes ? Math.min((consumedBytes / limitBytes) * 100, 100) : 0
 

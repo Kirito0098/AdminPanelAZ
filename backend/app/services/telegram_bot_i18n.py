@@ -821,6 +821,10 @@ BK_BTN_RESTORE_CONFIRM = "✅ Восстановить"
 BK_CREATED = "✅ Бэкап создан: {file_name}"
 BK_DELETED = "✅ Удалён: {file_name}"
 BK_RESTORED = "✅ Восстановлено: {file_name}\n{restart_message}"
+BK_RESTORED_WARNINGS = (
+    "⚠️ Восстановлено: {file_name}\n{restart_message}\n\n"
+    "Данные панели восстановлены, но не всё применено:\n{warnings}"
+)
 BK_FIELD_DAYS = "интервал авто-бэкапа, дней"
 BK_FIELD_RETENTION = "число хранимых копий"
 BK_DEFAULT_FIELD = "значение"

@@ -105,7 +105,8 @@ def _schedule_panel_restart_after_restore() -> None:
 def _restore_response(restore_result: dict) -> MessageResponse:
     from app.services.client_portal import PORTAL_RESTORE_HINT
 
-    detail = {**restore_result, "restart_scheduled": True}
+    warnings = [str(item).strip() for item in (restore_result.get("warnings") or []) if str(item).strip()]
+    detail = {**restore_result, "restart_scheduled": True, "warnings": warnings}
     restored = list(restore_result.get("restored") or [])
     hints: list[str] = []
     if "configs" in restored:
@@ -417,8 +418,11 @@ def _restore_panel_and_restart(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     payload["file_name"] = file_name
     with _background_work_paused(manager):
-        apply_backup_overlays(payload, mode="adapter", db=db)
-        return _apply_local_restore_and_restart(manager, payload)
+        overlay_warnings = apply_backup_overlays(payload, mode="adapter", db=db) or []
+        result = _apply_local_restore_and_restart(manager, payload)
+        if overlay_warnings:
+            result["warnings"] = [*(result.get("warnings") or []), *overlay_warnings]
+        return result
 
 
 def _rollback_and_restart(manager: BackupManager, snapshot_id: str) -> dict:

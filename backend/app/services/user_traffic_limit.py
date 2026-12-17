@@ -164,12 +164,25 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     users = db.query(User).filter(User.traffic_limit_bytes.isnot(None)).all()
     for user in users:
+        limit = int(user.traffic_limit_bytes or 0)
+        if limit <= 0:
+            was_blocked = bool(user.traffic_limit_blocked)
+            user.traffic_limit_bytes = None
+            user.traffic_limit_blocked = False
+            db.add(user)
+            db.commit()
+            if was_blocked:
+                lift_user_block(db, user, "user_traffic_limit", actor="user_traffic_limit")
+                if user.suspended_at is not None:
+                    apply_user_block(db, user, "user_suspended", actor="user_traffic_limit")
+                _notify_limit_cleared(db, user)
+                unblocked += 1
+            continue
         if user.traffic_counter_reset_at is None:
             user.traffic_counter_reset_at = now
             db.add(user)
             db.commit()
         consumed = user_consumed_bytes(db, user)
-        limit = int(user.traffic_limit_bytes or 0)
         for pct in TRAFFIC_REMINDER_PCT:
             if limit > 0 and consumed >= limit * pct // 100:
                 key = f"{user.traffic_counter_reset_at.isoformat()}:{pct}"

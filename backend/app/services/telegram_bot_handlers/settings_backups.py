@@ -466,20 +466,38 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             if entry is None:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
-            await run_long_task(
+            response = await run_long_task(
                 backup_operations.restore_backup,
                 ctx.db,
                 BackupRestoreRequest(file_name=entry.file_name),
                 _actor(ctx),
             )
-            await send_message(
-                ctx.bot_token,
-                ctx.chat_id,
-                i18n.BK_RESTORED.format(
-                    file_name=entry.file_name,
-                    restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
-                ),
+            detail = getattr(response, "detail", None)
+            raw_warnings = detail.get("warnings") if isinstance(detail, dict) else None
+            warnings = (
+                [str(item).strip() for item in raw_warnings if str(item).strip()]
+                if isinstance(raw_warnings, list)
+                else []
             )
+            if warnings:
+                await send_message(
+                    ctx.bot_token,
+                    ctx.chat_id,
+                    i18n.BK_RESTORED_WARNINGS.format(
+                        file_name=entry.file_name,
+                        restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
+                        warnings=escape("\n".join(f"• {warning}" for warning in warnings)),
+                    ),
+                )
+            else:
+                await send_message(
+                    ctx.bot_token,
+                    ctx.chat_id,
+                    i18n.BK_RESTORED.format(
+                        file_name=entry.file_name,
+                        restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
+                    ),
+                )
             return
 
     except ValueError as exc:

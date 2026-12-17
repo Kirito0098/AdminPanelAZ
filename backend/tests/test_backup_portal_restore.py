@@ -118,3 +118,18 @@ def test_restore_response_includes_portal_hint():
     assert response.detail["portal_reprovision_needed"] is True
     assert response.detail["portal_domain"] == "portal.example.com"
     assert "Подписка" in response.detail["hint"]
+
+
+def test_restore_response_exposes_overlay_warnings():
+    warning = "Списки AntiZapret не восстановлены на VPN-узле: node offline"
+    response = backups_mod._restore_response(
+        {
+            "restored": ["db", "configs"],
+            "file_name": "panel.tar.gz",
+            "warnings": [warning],
+        }
+    )
+    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
+    assert response.detail["restart_scheduled"] is True
+    assert response.detail["warnings"] == [warning]
+    assert "Применение" in response.detail["hint"]

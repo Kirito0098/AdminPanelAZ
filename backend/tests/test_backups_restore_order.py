@@ -64,6 +64,49 @@ def test_restore_panel_disposes_engines_before_applying_files(monkeypatch, tmp_p
     assert order == ["load", "overlays:adapter:1:1", "dispose", "apply", "restart"]
 
 
+def test_restore_backup_surfaces_overlay_warnings_after_db_restore(monkeypatch, tmp_path):
+    order: list[str] = []
+    manager = _gate_manager(tmp_path, order)
+    manager.load_restore_payload = lambda file_name: order.append("load") or {
+        "restored": ["db", "configs", "awg2"],
+        "file_name": file_name,
+        "configs": {"include-hosts.txt": "x"},
+        "_files": {"awg2": b"ov"},
+    }
+    adapter = MagicMock()
+    adapter.write_config_file.side_effect = RuntimeError("node offline")
+    adapter.restore_awg2_backup.return_value = {"success": False, "errors": ["awg-quick failed"]}
+    monkeypatch.setattr("app.services.backup_overlays.get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
+    monkeypatch.setattr(backup_operations, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
+    monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: order.append("pause"))
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(backup_operations, "_record_backup_restore_side_effects", lambda **kwargs: order.append("audit"))
+
+    response = backups_mod.restore_backup(
+        MagicMock(file_name="panel.tar.gz"),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(id=1, username="admin"),
+    )
+
+    assert order == ["load", "pause", "dispose", "apply", "restart", "audit"]
+    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
+    assert response.detail["restart_scheduled"] is True
+    assert response.detail["file_name"] == "panel.tar.gz"
+    warnings = response.detail["warnings"]
+    assert any("AntiZapret" in warning and "node offline" in warning for warning in warnings)
+    assert any("AWG 2.0" in warning and "awg-quick failed" in warning for warning in warnings)
+
+
+def test_restore_response_has_no_warnings_for_full_success():
+    response = backups_mod._restore_response({"restored": ["db"], "file_name": "panel.tar.gz"})
+
+    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
+    assert response.detail["warnings"] == []
+
+
 def test_restore_backup_records_audit_after_db_replace(monkeypatch):
     order: list[str] = []
 

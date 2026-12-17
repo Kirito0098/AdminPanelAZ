@@ -393,6 +393,29 @@ class BackgroundTaskService:
                 return detail["message"]
         return str(exc)
 
+    @staticmethod
+    def _task_failure_text(result: dict[str, Any]) -> str:
+        for key in ("error", "message"):
+            value = result.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        errors = result.get("errors")
+        if isinstance(errors, list):
+            parts: list[str] = []
+            for item in errors:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    text = item.get("error") or item.get("message")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+            if parts:
+                return "; ".join(parts)
+        block_reason = result.get("block_reason")
+        if isinstance(block_reason, str) and block_reason.strip():
+            return block_reason.strip()
+        return "Задача завершилась с ошибкой"
+
     def run_background_task(self, task_id: str, task_callable: BackgroundTaskCallable) -> None:
         db = SessionLocal()
         try:
@@ -433,14 +456,57 @@ class BackgroundTaskService:
                     },
                     ensure_ascii=False,
                 )
+            serialized_output = self.trim_background_task_text(
+                output_value if isinstance(output_value, str) else str(output_value or "")
+            )
+
+            current_task = self.get_task(task_id)
+            already_failed = current_task is not None and current_task.status == "failed"
+            result_failed = result.get("success") is False
+            if already_failed or result_failed:
+                failure_text = self._task_failure_text(result)
+                now = datetime.now(timezone.utc)
+                if already_failed:
+                    existing_message = (current_task.message or "").strip()
+                    existing_error = (current_task.error or "").strip()
+                    existing_stage = (current_task.progress_stage or "").strip()
+                    failed_fields: dict[str, Any] = {
+                        "status": "failed",
+                        "finished_at": current_task.finished_at or now,
+                        "message": (
+                            existing_message
+                            if existing_message and existing_message != running_message
+                            else failure_text
+                        )[:255],
+                        "error": self.trim_background_task_text(existing_error or failure_text),
+                        "progress_percent": 100,
+                        "progress_stage": (
+                            existing_stage
+                            if existing_stage and existing_stage != starting_stage
+                            else "Ошибка выполнения"
+                        )[:255],
+                    }
+                    if not (current_task.output or "").strip():
+                        failed_fields["output"] = serialized_output
+                else:
+                    failed_fields = {
+                        "status": "failed",
+                        "finished_at": now,
+                        "message": str(result.get("message") or failure_text)[:255],
+                        "output": serialized_output,
+                        "error": self.trim_background_task_text(failure_text),
+                        "progress_percent": 100,
+                        "progress_stage": "Ошибка выполнения",
+                    }
+                self.update_background_task(task_id, **failed_fields)
+                return
+
             self.update_background_task(
                 task_id,
                 status="completed",
                 finished_at=datetime.now(timezone.utc),
                 message=str(result.get("message") or running_message)[:255],
-                output=self.trim_background_task_text(
-                    output_value if isinstance(output_value, str) else str(output_value or "")
-                ),
+                output=serialized_output,
                 error=None,
                 progress_percent=100,
                 progress_stage=done_stage,

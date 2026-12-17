@@ -9,15 +9,29 @@
 
 from unittest.mock import MagicMock
 
+import json
+from types import SimpleNamespace
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth import verify_password
 from app.database import Base
-from app.models import Node, User, UserAccessRequest, UserRole
+from app.models import (
+    Node,
+    ProvisioningPreset,
+    User,
+    UserAccessRequest,
+    UserRole,
+    VpnConfig,
+    VpnType,
+)
 from app.services import user_access_requests as uar
+
+_REAL_DELIVER_APPROVED_REQUEST = uar.deliver_approved_request
 
 
 @pytest.fixture()
@@ -254,3 +268,194 @@ def test_approve_new_user_with_empty_config_ids_explains_what_to_do(db, monkeypa
 
     assert excinfo.value.status_code == 400
     assert "хотя бы один конфиг" in excinfo.value.detail
+
+
+def test_approve_new_user_applies_custom_base_quota_login_and_password(db):
+    node = _node(db)
+    request = _request(db)
+
+    decided = uar.approve_request(
+        db,
+        request_id=request.id,
+        admin=_admin(db),
+        ad_hoc={
+            "node_ids": [node.id],
+            "protocols": ["openvpn"],
+            "config_count": 2,
+            "username": "ivan_login",
+            "client_base_name": "ivan_base",
+            "config_quota": 5,
+            "panel_login_enabled": True,
+            "password": "StrongPass1",
+        },
+    )
+
+    created = db.get(User, decided.user_id)
+    assert created.username == "ivan_login"
+    assert created.client_base_name == "ivan_base"
+    assert created.config_quota == 5
+    assert created.panel_login_enabled is True
+    assert verify_password("StrongPass1", created.password_hash)
+
+
+def test_approve_new_user_with_preset_uses_preset_config_quota(db):
+    node = _node(db)
+    preset = ProvisioningPreset(
+        name="quota-preset",
+        node_ids=json.dumps([node.id]),
+        protocols=json.dumps(["openvpn"]),
+        config_count=1,
+        config_quota=7,
+    )
+    db.add(preset)
+    db.commit()
+    db.refresh(preset)
+    request = _request(db)
+
+    decided = uar.approve_request(
+        db,
+        request_id=request.id,
+        admin=_admin(db),
+        preset_id=preset.id,
+    )
+
+    created = db.get(User, decided.user_id)
+    assert created.config_quota == 7
+
+
+def test_approve_new_user_from_existing_applies_login_password_and_quota(db, monkeypatch):
+    from app.services import config_ownership
+
+    admin = _admin(db)
+    cfg = VpnConfig(
+        node_id=1, client_name="old-client", vpn_type=VpnType.openvpn, owner_id=admin.id
+    )
+    db.add(cfg)
+    db.commit()
+    db.refresh(cfg)
+    monkeypatch.setattr(config_ownership, "revoke_client_portal_links", lambda *a, **k: 0)
+    monkeypatch.setattr(config_ownership, "maybe_replicate_config_metadata", lambda *a, **k: None)
+    request = _request(db)
+
+    decided = uar.approve_request(
+        db,
+        request_id=request.id,
+        admin=admin,
+        ad_hoc={
+            "config_ids": [cfg.id],
+            "username": "ivan_existing",
+            "config_quota": 5,
+            "panel_login_enabled": True,
+            "password": "StrongPass1",
+        },
+    )
+
+    created = db.get(User, decided.user_id)
+    db.refresh(cfg)
+    assert created.username == "ivan_existing"
+    assert created.config_quota == 5
+    assert created.panel_login_enabled is True
+    assert verify_password("StrongPass1", created.password_hash)
+    assert cfg.owner_id == created.id
+
+
+def test_deliver_approved_request_keeps_requested_panel_login(db, monkeypatch):
+    admin = _admin(db)
+    request = _request(db)
+    request.status = "approved"
+    user = User(
+        username="portal-user",
+        password_hash="x",
+        role=UserRole.user,
+        is_active=True,
+        panel_login_enabled=True,
+        provision_state="unmanaged",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    db.refresh(request)
+    monkeypatch.setattr(uar, "get_or_create_user_portal_token", lambda *a, **k: None)
+    monkeypatch.setattr(
+        uar, "enqueue_user_provision", lambda *a, **k: SimpleNamespace(id="task-1")
+    )
+
+    _REAL_DELIVER_APPROVED_REQUEST(db, request=request, user=user, actor=admin)
+
+    db.refresh(user)
+    assert user.panel_login_enabled is True
+
+
+def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch):
+    from app.routers import users as users_router
+    from app.schemas import ApproveRequest
+
+    request_row = _request(db)
+    captured: dict = {}
+
+    def _fake_decide(_db, **kwargs):
+        captured.update(kwargs)
+        return request_row
+
+    monkeypatch.setattr(users_router, "_require_provisioning", lambda: None)
+    monkeypatch.setattr(users_router, "decide_access_request", _fake_decide)
+
+    users_router.approve_access_request(
+        request_id=request_row.id,
+        payload=ApproveRequest(
+            node_ids=[1],
+            protocols=["openvpn"],
+            config_count=2,
+            username="ivan",
+            client_base_name="ivan-base",
+            config_quota=5,
+            panel_login_enabled=True,
+            password="StrongPass1",
+        ),
+        request=MagicMock(),
+        db=db,
+        admin=_admin(db),
+    )
+
+    ad_hoc = captured["ad_hoc"]
+    assert ad_hoc["client_base_name"] == "ivan-base"
+    assert ad_hoc["config_quota"] == 5
+    assert ad_hoc["panel_login_enabled"] is True
+    assert ad_hoc["password"] == "StrongPass1"
+
+
+def test_approve_endpoint_forwards_fields_over_preset(db, monkeypatch):
+    from app.routers import users as users_router
+    from app.schemas import ApproveRequest
+
+    request_row = _request(db)
+    captured: dict = {}
+
+    def _fake_decide(_db, **kwargs):
+        captured.update(kwargs)
+        return request_row
+
+    monkeypatch.setattr(users_router, "_require_provisioning", lambda: None)
+    monkeypatch.setattr(users_router, "decide_access_request", _fake_decide)
+
+    users_router.approve_access_request(
+        request_id=request_row.id,
+        payload=ApproveRequest(
+            preset_id=3,
+            username="ivan",
+            client_base_name="ivan-base",
+            config_quota=4,
+            panel_login_enabled=True,
+            password="StrongPass1",
+        ),
+        request=MagicMock(),
+        db=db,
+        admin=_admin(db),
+    )
+
+    ad_hoc = captured["ad_hoc"]
+    assert captured["preset_id"] == 3
+    assert ad_hoc["client_base_name"] == "ivan-base"
+    assert ad_hoc["config_quota"] == 4
+    assert ad_hoc["panel_login_enabled"] is True
+    assert ad_hoc["password"] == "StrongPass1"

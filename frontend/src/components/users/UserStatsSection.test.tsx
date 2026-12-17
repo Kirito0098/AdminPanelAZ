@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserStatsSection from './UserStatsSection'
 
@@ -16,7 +16,15 @@ const api = vi.hoisted(() => ({
         daily: [{ date: '2026-12-12', bytes: 1024 }],
       },
     ],
-    totals: { received: 512, sent: 512, bytes: 1024, sessions: 2 },
+    totals: {
+      received: 50 * 1024 ** 3,
+      sent: 0,
+      bytes: 50 * 1024 ** 3,
+      sessions: 2,
+      period_bytes: 5 * 1024 ** 3,
+      period_received: 3 * 1024 ** 3,
+      period_sent: 2 * 1024 ** 3,
+    },
   })),
 }))
 
@@ -58,5 +66,16 @@ describe('UserStatsSection: имена узлов', () => {
 
     expect(await screen.findByText('fi-1')).toBeTruthy()
     expect(screen.queryByText('3')).toBeNull()
+  })
+
+  it('сводка за 30 дней показывает трафик за период, а не за всё время', async () => {
+    render(<UserStatsSection userId={7} />)
+
+    const section = (await screen.findByText('Сводка за 30 дней')).closest('section')
+    expect(section).toBeTruthy()
+    expect(within(section as HTMLElement).getByText(/3,00\s*ГБ/)).toBeTruthy()
+    expect(within(section as HTMLElement).getByText(/2,00\s*ГБ/)).toBeTruthy()
+    expect(within(section as HTMLElement).getByText(/5,00\s*ГБ/)).toBeTruthy()
+    expect(within(section as HTMLElement).queryByText(/50,00\s*ГБ/)).toBeNull()
   })
 })

@@ -37,8 +37,10 @@ def _callbacks(markup) -> list[str]:
     return [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
 
 
-def _run(data: str, backups: list):
+def _run(data: str, backups: list, *, restore_return=None):
     restore = MagicMock()
+    if restore_return is not None:
+        restore.return_value = restore_return
     delete = MagicMock()
     send = AsyncMock()
     edit = AsyncMock()
@@ -72,6 +74,22 @@ def test_restore_targets_confirmed_archive_after_list_shifts():
 
     result.restore.assert_called_once()
     assert result.restore.call_args.args[1].file_name == OLD.file_name
+
+
+def test_restore_reports_overlay_warnings():
+    do_rst = _confirm_callback("rst", OLD, [OLD, OLDER])
+
+    result = _run(
+        do_rst,
+        [NEW, OLD, OLDER],
+        restore_return=SimpleNamespace(
+            detail={"warnings": ["Списки AntiZapret не восстановлены на VPN-узле: node offline"]}
+        ),
+    )
+
+    message = result.send.call_args.args[2]
+    assert "не всё применено" in message
+    assert "Списки AntiZapret не восстановлены на VPN-узле: node offline" in message
 
 
 def test_delete_targets_confirmed_archive_after_list_shifts():

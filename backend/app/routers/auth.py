@@ -25,6 +25,7 @@ from app.auth import (
     get_current_user,
     get_password_hash,
     oauth2_scheme,
+    pending_2fa_token_matches_user,
     require_sensitive_reauth,
     verify_current_password,
 )
@@ -338,12 +339,19 @@ def _record_failed_auth_attempt(client_ip: str, username: str | None = None) -> 
 
 
 def _user_from_2fa_token(db: Session, temp_token: str, client_ip: str) -> User:
-    username = decode_2fa_pending_token(temp_token)
+    payload = decode_2fa_pending_token(temp_token)
+    username = payload["sub"]
     auth_rate_limit_service.check(login_account_key(username))
     user = db.query(User).filter(User.username == username).first()
     if not user or not user.is_active:
         _record_failed_auth_attempt(client_ip, username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный код 2FA")
+    assert_panel_login_allowed(user)
+    if not pending_2fa_token_matches_user(payload, user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Сессия 2FA истекла, войдите снова",
+        )
     if not _requires_2fa(db, user):
         _record_failed_auth_attempt(client_ip, username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="2FA не настроена")
@@ -351,6 +359,7 @@ def _user_from_2fa_token(db: Session, temp_token: str, client_ip: str) -> User:
 
 
 def _complete_2fa_login(user: User, db: Session, request: Request, response: Response, *, details: str) -> Token:
+    assert_panel_login_allowed(user)
     client_ip = ip_restriction_service.get_client_ip(request)
     ip_restriction_service.record_login_attempt(client_ip, success=True)
     auth_rate_limit_service.record_success(login_account_key(user.username))
@@ -420,7 +429,11 @@ def _login_with_checks(
 
     if _requires_2fa(db, user):
         return Login2FARequired(
-            temp_token=create_2fa_pending_token(user.username),
+            temp_token=create_2fa_pending_token(
+                user.username,
+                user_id=user.id,
+                token_version=user.token_version or 0,
+            ),
             passkey_available=user_has_passkeys(db, user.id),
         )
 
@@ -1052,5 +1065,4 @@ def passkey_login_verify(
                 remote_addr=client_ip,
             )
         raise
-    assert_panel_login_allowed(user)
     return _complete_2fa_login(user, db, request, response, details="passkey")

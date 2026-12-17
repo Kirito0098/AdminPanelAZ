@@ -50,6 +50,8 @@ const FILES = [{ key: 'include_ips', title: 'Включить IP/CIDR', filename
 beforeEach(() => {
   node.active = { id: 1, name: 'node-a', status: 'online' }
   for (const fn of Object.values(api)) fn.mockClear()
+  notif.success.mockClear()
+  notif.error.mockClear()
   api.getEditFiles.mockResolvedValue(FILES)
   api.getEditFileContent.mockResolvedValue({ key: 'include_ips', content: '10.0.0.0/8\n' })
 })
@@ -90,6 +92,108 @@ describe('EditFilesPage черновик при смене узла', () => {
     await waitFor(() => expect(screen.getByText(/Правки относятся к файлу другого узла/)).toBeTruthy())
     expect(editor(container).value).toBe('10.0.0.0/8\n192.168.0.0/16\n')
     expect(api.getEditFileContent).toHaveBeenCalledTimes(1)
+  })
+
+  it('сохраняет черновик при возврате на исходный узел', async () => {
+    const { container, rerender } = renderPage()
+    await waitFor(() => expect(editor(container).value).toBe('10.0.0.0/8\n'))
+    fireEvent.change(editor(container), { target: { value: 'edited\n' } })
+
+    node.active = { id: 2, name: 'node-b', status: 'online' }
+    api.getEditFileContent.mockResolvedValue({ key: 'include_ips', content: 'node-b\n' })
+    rerender(
+      <MemoryRouter initialEntries={['/edit-files']}>
+        <EditFilesPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText(/Правки относятся к файлу другого узла/)).toBeTruthy())
+
+    node.active = { id: 1, name: 'node-a', status: 'online' }
+    rerender(
+      <MemoryRouter initialEntries={['/edit-files']}>
+        <EditFilesPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.queryByText(/Правки относятся к файлу другого узла/)).toBeNull())
+
+    expect(api.getEditFileContent).toHaveBeenCalledTimes(1)
+    expect(editor(container).value).toBe('edited\n')
+    expect(screen.getByText('изменено')).toBeTruthy()
+  })
+
+  it('ответ сохранения файла A не применяется к открытому файлу B', async () => {
+    api.getEditFiles.mockResolvedValue([
+      { key: 'include_ips', title: 'Список A', filename: 'include-ips.txt' },
+      { key: 'include_hosts', title: 'Список B', filename: 'include-hosts.txt' },
+    ])
+    api.getEditFileContent.mockImplementation(async (key: string) => ({
+      key,
+      content: key === 'include_ips' ? 'a\n' : 'b\n',
+    }))
+    let resolveSave!: (value: { message: string }) => void
+    api.saveEditFilesBatch.mockReturnValue(
+      new Promise((resolve) => {
+        resolveSave = resolve
+      }),
+    )
+
+    const { container } = renderPage()
+    await waitFor(() => expect(editor(container).value).toBe('a\n'))
+    fireEvent.change(editor(container), { target: { value: 'a edited\n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(api.saveEditFilesBatch).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('Список B'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Переключить' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Переключить' }))
+    await waitFor(() => expect(editor(container).value).toBe('b\n'))
+    expect(screen.queryByText('изменено')).toBeNull()
+
+    resolveSave({ message: 'ok' })
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+
+    expect(editor(container).value).toBe('b\n')
+    expect(screen.queryByText('изменено')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Отменить правки' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  it('ответ «Сохранить и применить» не применяется к другому открытому файлу', async () => {
+    api.getEditFiles.mockResolvedValue([
+      { key: 'include_ips', title: 'Список A', filename: 'include-ips.txt' },
+      { key: 'include_hosts', title: 'Список B', filename: 'include-hosts.txt' },
+    ])
+    api.getEditFileContent.mockImplementation(async (key: string) => ({
+      key,
+      content: key === 'include_ips' ? 'a\n' : 'b\n',
+    }))
+    let resolveApply!: (value: { message: string }) => void
+    api.saveEditFile.mockReturnValue(
+      new Promise((resolve) => {
+        resolveApply = resolve
+      }),
+    )
+
+    const { container } = renderPage()
+    await waitFor(() => expect(editor(container).value).toBe('a\n'))
+    fireEvent.change(editor(container), { target: { value: 'a edited\n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить и применить' }))
+    await waitFor(() => expect(screen.getByText('Применить изменения к VPN?')).toBeTruthy())
+    const applyButtons = screen.getAllByRole('button', { name: 'Сохранить и применить' })
+    fireEvent.click(applyButtons[applyButtons.length - 1])
+    await waitFor(() => expect(api.saveEditFile).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('Список B'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Переключить' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Переключить' }))
+    await waitFor(() => expect(editor(container).value).toBe('b\n'))
+
+    resolveApply({ message: 'ok' })
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+
+    expect(editor(container).value).toBe('b\n')
+    expect(screen.queryByText('изменено')).toBeNull()
   })
 
   it('позволяет явно загрузить файл нового узла', async () => {

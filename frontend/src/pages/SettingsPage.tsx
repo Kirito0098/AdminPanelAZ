@@ -10,6 +10,7 @@ import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
+import { PANEL_USER_DELETE_CONFIG_WARNING, panelUserDeleteResultMessage } from '@/lib/panelUserDelete'
 import { newPasswordError } from '@/lib/passwordPolicy'
 import BackupTab from '@/components/settings/BackupTab'
 import BellNotifyMatrix from '@/components/settings/BellNotifyMatrix'
@@ -150,16 +151,17 @@ export default function SettingsPage() {
       title: 'Удалить пользователя?',
       description: (
         <>
-          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.
+          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.{' '}
+          {PANEL_USER_DELETE_CONFIG_WARNING}
         </>
       ),
       confirmLabel: 'Удалить',
       destructive: true,
       onConfirm: async () => {
         try {
-          await deleteProvisionedUser(id)
+          const result = await deleteProvisionedUser(id)
           setUsers(await getUsers())
-          success(`Пользователь «${name}» удалён`)
+          success(panelUserDeleteResultMessage(result?.message, name))
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
         }

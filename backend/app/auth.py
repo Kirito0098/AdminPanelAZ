@@ -263,27 +263,48 @@ def _tg_mini_token_allowed(request: Request) -> bool:
     return bool(getattr(endpoint, _TG_MINI_ENDPOINT_ATTR, False)) or _endpoint_in_tg_mini_router(request)
 
 
-def create_2fa_pending_token(username: str) -> str:
+def create_2fa_pending_token(
+    username: str,
+    *,
+    user_id: int | None = None,
+    token_version: int = 0,
+) -> str:
     expire = datetime.utcnow() + timedelta(minutes=5)
-    payload = {"sub": username, "exp": expire, "type": "2fa_pending"}
+    payload: dict[str, Any] = {
+        "sub": username,
+        "tv": int(token_version or 0),
+        "exp": expire,
+        "type": "2fa_pending",
+    }
+    if user_id is not None:
+        payload["uid"] = int(user_id)
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
-def decode_2fa_pending_token(token: str) -> str:
+def decode_2fa_pending_token(token: str) -> dict[str, Any]:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Сессия 2FA истекла, войдите снова",
     )
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-        if payload.get("type") != "2fa_pending":
-            raise credentials_exception
-        username: str | None = payload.get("sub")
-        if not username:
-            raise credentials_exception
-        return username
     except jwt.PyJWTError as exc:
         raise credentials_exception from exc
+    if payload.get("type") != "2fa_pending" or not payload.get("sub") or "tv" not in payload:
+        raise credentials_exception
+    return payload
+
+
+def pending_2fa_token_matches_user(payload: dict[str, Any], user: User) -> bool:
+    tv = payload.get("tv")
+    if tv is None or isinstance(tv, bool) or not _token_version_current(payload, user):
+        return False
+    if "uid" in payload:
+        try:
+            return int(payload.get("uid")) == int(user.id)
+        except (TypeError, ValueError):
+            return False
+    return True
 
 
 def assert_panel_login_allowed(user: User, *, mini: bool = False) -> None:

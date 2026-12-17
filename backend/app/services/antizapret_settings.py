@@ -226,13 +226,28 @@ def build_schema() -> list[dict[str, Any]]:
     return schema
 
 
+def split_setup_value(raw: str) -> tuple[str, str]:
+    """Split the tail after ``KEY=`` into (value, comment); comment keeps ``#`` and starts with a space."""
+    hash_index = raw.find("#")
+    if hash_index < 0:
+        return raw.strip(), ""
+    return raw[:hash_index].strip(), f" {raw[hash_index:].strip()}"
+
+
+def read_setup_line_value(content: str, env_name: str) -> str | None:
+    match = re.search(rf"^{re.escape(env_name)}=(.*)$", content, re.M | re.I)
+    if not match:
+        return None
+    return split_setup_value(match.group(1))[0]
+
+
 def read_setup_env_value(setup_path: Path, env_name: str, default: str = "") -> str:
     try:
         content = setup_path.read_text(encoding="utf-8")
     except OSError:
         return default
-    match = re.search(rf"^{re.escape(env_name)}=(.+)$", content, re.M | re.I)
-    return match.group(1).strip() if match else default
+    value = read_setup_line_value(content, env_name)
+    return value if value else default
 
 
 def is_setup_flag_enabled(raw: str | None, *, default: bool = True) -> bool:
@@ -284,7 +299,7 @@ def read_protocol_enable_flags(setup_path: Path) -> dict[str, str]:
 
 
 _PROTOCOL_FLAG_LINE = re.compile(
-    rf"^({'|'.join(_PROTOCOL_ENABLE_ENVS)})=.*$", re.MULTILINE
+    rf"^({'|'.join(_PROTOCOL_ENABLE_ENVS)})=(.*)$", re.MULTILINE
 )
 
 
@@ -309,7 +324,12 @@ def write_protocol_enable_flags(setup_path: Path, flags: Mapping[str, str]) -> N
 
     def _replace(match: re.Match[str]) -> str:
         key = match.group(1)
-        return f"{key}={wanted[key]}" if key in wanted else match.group(0)
+        if key not in wanted:
+            return match.group(0)
+        current, comment = split_setup_value(match.group(2))
+        if current == wanted[key]:
+            return match.group(0)
+        return f"{key}={wanted[key]}{comment}"
 
     updated = _PROTOCOL_FLAG_LINE.sub(_replace, content)
     for key, value in wanted.items():
@@ -332,30 +352,29 @@ def read_antizapret_settings(setup_path: Path) -> dict[str, str]:
     settings: dict[str, str] = {}
     for p in ANTIZAPRET_PARAMS:
         key, env, typ, default = p["key"], p["env"], p["type"], p["default"]
+        raw = read_setup_line_value(content, env)
         if typ == "string":
-            m = re.search(rf"^{re.escape(env)}=(.+)$", content, re.M | re.I)
-            settings[key] = m.group(1).strip() if m else default
+            settings[key] = raw if raw else default
         elif typ == "choice":
-            m = re.search(rf"^{re.escape(env)}=([^\s#]*)", content, re.M | re.I)
-            settings[key] = read_choice_value(p, m.group(1) if m else None)
+            settings[key] = read_choice_value(p, raw)
         elif typ == "number":
-            m = re.search(rf"^{re.escape(env)}=([^\s#]*)", content, re.M | re.I)
-            settings[key] = m.group(1) if m else default
+            settings[key] = raw if raw is not None else default
         else:
-            m = re.search(rf"^{re.escape(env)}=([yn])$", content, re.M | re.I)
-            settings[key] = m.group(1).lower() if m else default
-            # AntiZapret до 26.10.2026 держал часть флагов числом (DNS_WARP=1|2): показываем y/n.
-            legacy_numeric = p.get("legacy_numeric_flag")
-            if m is None and legacy_numeric:
-                raw = re.search(rf"^{re.escape(env)}=(\S+)\s*(#.*)?$", content, re.M | re.I)
-                if raw and raw.group(1) in legacy_numeric:
-                    settings[key] = legacy_numeric[raw.group(1)]
+            normalized = raw.lower() if raw is not None else ""
+            if normalized in ("y", "n"):
+                settings[key] = normalized
+            else:
+                settings[key] = default
+                # AntiZapret до 26.10.2026 держал часть флагов числом (DNS_WARP=1|2): показываем y/n.
+                legacy_numeric = p.get("legacy_numeric_flag")
+                if raw is not None and legacy_numeric and raw in legacy_numeric:
+                    settings[key] = legacy_numeric[raw]
 
     # Legacy BLOCK_ADS → ANTIZAPRET_ADBLOCK (AntiZapret update.sh migrates the same way).
-    if not re.search(r"^ANTIZAPRET_ADBLOCK=", content, re.M | re.I):
-        legacy = re.search(r"^BLOCK_ADS=([yn])$", content, re.M | re.I)
-        if legacy:
-            settings["ANTIZAPRET_ADBLOCK"] = legacy.group(1).lower()
+    if read_setup_line_value(content, "ANTIZAPRET_ADBLOCK") is None:
+        legacy = read_setup_line_value(content, "BLOCK_ADS")
+        if legacy is not None and legacy.lower() in ("y", "n"):
+            settings["ANTIZAPRET_ADBLOCK"] = legacy.lower()
 
     # Protocol enable flags (monitoring / incidents; not in ANTIZAPRET_PARAMS UI schema).
     settings.update(read_protocol_enable_flags(setup_path))
@@ -395,10 +414,10 @@ def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -
         if p["type"] == "flag":
             legacy_numeric = p.get("legacy_numeric_flag")
             if legacy_numeric:
-                raw_legacy = re.search(rf"^{re.escape(env)}=(\S+)\s*(#.*)?$", content, re.M | re.I)
-                if raw_legacy and raw_legacy.group(1) in legacy_numeric:
+                raw_legacy = read_setup_line_value(content, env)
+                if raw_legacy is not None and raw_legacy in legacy_numeric:
                     raise ValueError(
-                        f"{env}: в setup старый формат ({env}={raw_legacy.group(1)}). "
+                        f"{env}: в setup старый формат ({env}={raw_legacy}). "
                         "Обновите AntiZapret-VPN на узле — панель записывает y/n."
                     )
             markers = p.get("numeric_markers") or ()
@@ -409,7 +428,8 @@ def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -
                 )
             desired[env] = normalize_flag(v)
         elif p["type"] == "choice":
-            legacy = re.search(rf"^{re.escape(env)}=[yn]\s*(#.*)?$", content, re.M | re.I) is not None
+            legacy_raw = read_setup_line_value(content, env)
+            legacy = legacy_raw is not None and legacy_raw.lower() in ("y", "n")
             desired[env] = normalize_choice(p, v, legacy_format=legacy)
         elif p["type"] == "number":
             desired[env] = normalize_number(p, v)
@@ -438,23 +458,24 @@ def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -
             new_lines.append(line)
             continue
 
-        key_part = stripped.split("=", 1)[0].strip()
+        key_part, eq, rest = stripped.partition("=")
+        key_part = key_part.strip()
+        if not eq:
+            new_lines.append(line)
+            continue
         # Rename legacy BLOCK_ADS when writing ANTIZAPRET_ADBLOCK (same as update.sh).
         if migrate_block_ads and key_part.upper() == "BLOCK_ADS":
             val = desired["ANTIZAPRET_ADBLOCK"]
-            comment = " " + stripped.split("#", 1)[1].strip() if "#" in stripped else ""
+            _current, comment = split_setup_value(rest)
             new_lines.append(f"ANTIZAPRET_ADBLOCK={val}{comment}\n")
             found.add("ANTIZAPRET_ADBLOCK")
             changes += 1
             continue
         if key_part in desired:
             val = desired[key_part]
-            comment = " " + stripped.split("#", 1)[1].strip() if "#" in stripped else ""
-            current_value = stripped.split("=", 1)[1]
-            if "#" in current_value:
-                current_value = current_value.split("#", 1)[0]
+            current_value, comment = split_setup_value(rest)
             found.add(key_part)
-            if current_value.strip() == val:
+            if current_value == val:
                 # Same value: do not count a change and do not trigger an antizapret restart.
                 new_lines.append(line)
                 continue

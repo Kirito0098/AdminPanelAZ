@@ -82,6 +82,53 @@ describe('BackupTab restore', () => {
     expect(api.getBackups).toHaveBeenCalledTimes(1)
   })
 
+  it('shows a warning instead of success when restore reports overlay warnings', async () => {
+    api.restoreBackup.mockResolvedValueOnce({
+      message: 'Восстановление выполнено. Панель будет перезапущена через несколько секунд.',
+      detail: { warnings: ['Списки AntiZapret не восстановлены на VPN-узле: node offline'] },
+    })
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить' }))
+
+    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', undefined))
+    await waitFor(() =>
+      expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Списки AntiZapret не восстановлены')),
+    )
+    expect(notif.success).not.toHaveBeenCalled()
+  })
+
+  it('shows a warning when upload-and-restore reports overlay warnings', async () => {
+    api.uploadBackup.mockResolvedValueOnce({
+      ...entry,
+      restore_message: 'Восстановление выполнено. Панель будет перезапущена через несколько секунд.',
+      restore_detail: { warnings: ['Слой AWG 2.0 не применён после восстановления: awg-quick failed'] },
+    })
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить и восстановить' }))
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['x'], 'adminpanelaz_2026.tar.gz', { type: 'application/gzip' })],
+      },
+    })
+
+    await waitFor(() => expect(api.uploadBackup).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Слой AWG 2.0 не применён')),
+    )
+    expect(notif.success).not.toHaveBeenCalled()
+  })
+
   it('creates only one archive on a double click', async () => {
     let resolveCreate: (() => void) | undefined
     api.createBackup.mockReturnValue(
