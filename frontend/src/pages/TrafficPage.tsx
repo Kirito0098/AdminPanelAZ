@@ -937,9 +937,10 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     toggleClient(filteredRows[0].common_name, filteredRows[0].protocol_type)
   }
 
+  // Доля считается от всех клиентов, а не от результата поиска: иначе при поиске полоски раздуваются.
   const totalBytes = useMemo(
-    () => filteredRows.reduce((sum, row) => sum + row.total_bytes, 0) || 1,
-    [filteredRows],
+    () => (data?.rows ?? []).reduce((sum, row) => sum + row.total_bytes, 0) || 1,
+    [data?.rows],
   )
 
   const topConsumer = useMemo(() => {
@@ -1319,12 +1320,14 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
               label="Получено (RX)"
               value={formatBytes(summary?.total_received ?? 0)}
               icon={ArrowDownToLine}
+              sub="за всё время"
               accent="text-primary"
             />
             <SummaryCard
               label="Отправлено (TX)"
               value={formatBytes(summary?.total_sent ?? 0)}
               icon={ArrowUpFromLine}
+              sub="за всё время"
               accent="text-amber-500"
             />
             <SummaryCard
