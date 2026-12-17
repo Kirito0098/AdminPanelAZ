@@ -37,7 +37,7 @@ from app.services.node_adapter import node_request_timeout_cap
 from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import find_sync_group_containing_node
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
-from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
+from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files, openvpn_transport
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
@@ -857,15 +857,17 @@ def _list_files_for_configs(db: Session, configs: list[VpnConfig]) -> list[dict]
                 )
             )
             label = f.get("name") or filename
-            out.append(
-                {
-                    "path": path,
-                    "label": label,
-                    "filename": filename,
-                    "vpn_type": protocol,
-                    "config_id": config.id,
-                }
-            )
+            item = {
+                "path": path,
+                "label": label,
+                "filename": filename,
+                "vpn_type": protocol,
+                "config_id": config.id,
+                "client_name": config.client_name,
+            }
+            if protocol == "openvpn":
+                item["transport"] = openvpn_transport(f.get("variant", ""), path)
+            out.append(item)
     return out
 
 
@@ -1129,6 +1131,10 @@ def _portal_file_entries(*, base: str, token: str, files_meta: list[dict]) -> li
             "vpn_type": item["vpn_type"],
             "download_url": download_url,
         }
+        if item.get("client_name"):
+            entry["client_name"] = item["client_name"]
+        if item.get("transport"):
+            entry["transport"] = item["transport"]
         if item["vpn_type"] == "openvpn" or (item["filename"] or "").lower().endswith(".ovpn"):
             entry["openvpn_import_url"] = openvpn_import_url(download_url)
         files.append(entry)

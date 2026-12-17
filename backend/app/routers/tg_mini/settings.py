@@ -37,6 +37,7 @@ from app.services.admin_notify import (
     TG_NOTIFY_EVENT_LABELS,
 )
 from app.services.node_manager import get_active_adapter
+from app.services.notify_time import effective_user_timezone
 from app.services.vpn_profile_visibility import resolve_effective_visible_vpn_profiles
 
 router = APIRouter()
@@ -96,6 +97,7 @@ def mini_settings(db: Session = Depends(get_db), current_user: User = Depends(ge
         "username": current_user.username,
         "role": current_user.role.value,
         "theme": current_user.theme,
+        "timezone": effective_user_timezone(current_user),
         "visible_vpn_profiles": policy,
         "can_manage_configs": (
             True

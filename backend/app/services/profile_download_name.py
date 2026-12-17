@@ -37,13 +37,18 @@ def is_az_profile(*, variant: str, path: str) -> bool:
     return bool(AZ_PROFILE_DIR.search((path or "").replace("\\", "/")))
 
 
+def openvpn_transport(variant: str, path: str = "") -> str:
+    normalized = (variant or PurePosixPath(path).name).strip().lower().removesuffix(".ovpn")
+    if normalized.endswith("-udp"):
+        return "udp"
+    if normalized.endswith("-tcp"):
+        return "tcp"
+    return "both"
+
+
 def _openvpn_suffix(variant: str, path: str) -> str:
-    normalized = f"{variant} {PurePosixPath(path).name}".lower()
-    if "-udp" in normalized:
-        return "-udp"
-    if "-tcp" in normalized:
-        return "-tcp"
-    return ""
+    transport = openvpn_transport(variant, path)
+    return "" if transport == "both" else f"-{transport}"
 
 
 def build_profile_download_filename(

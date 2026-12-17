@@ -44,6 +44,26 @@ describe('portalOpenVpnGroups', () => {
     expect(defaultTransport(groups[0]!)).toBe('both')
   })
 
+  it('groups by backend client name and transport when present', () => {
+    const withMeta = (filename: string, client_name: string, transport: 'both' | 'udp' | 'tcp') => ({
+      ...file(filename),
+      client_name,
+      transport,
+    })
+    // Клиент `work` (udp) и клиент `work-udp` (без суффикса) дают одно имя файла — только метаданные их различают.
+    const groups = groupOpenVpnFiles([
+      withMeta('AZ-work-udp.ovpn', 'work', 'udp'),
+      withMeta('AZ-work-tcp.ovpn', 'work', 'tcp'),
+      withMeta('AZ-work-udp.ovpn', 'work-udp', 'both'),
+    ])
+    expect(groups.map((group) => group.key)).toEqual(['AZ-work', 'AZ-work-udp'])
+    expect(groups[0]?.byTransport.udp).toBeDefined()
+    expect(groups[0]?.byTransport.tcp).toBeDefined()
+    expect(groups[1]?.byTransport.both).toBeDefined()
+    expect(openvpnTransportOf(withMeta('AZ-work-udp.ovpn', 'work-udp', 'both'))).toBe('both')
+    expect(openvpnFamilyKey(withMeta('VPN-a-tcp.ovpn', 'a', 'tcp'))).toBe('VPN-a')
+  })
+
   it('sorts AZ families before VPN ones and keeps unknown keys last', () => {
     const groups = groupOpenVpnFiles([
       file('misc.ovpn'),

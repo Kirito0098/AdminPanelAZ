@@ -20,6 +20,11 @@ const feed = [
 
 const api = vi.hoisted(() => ({
   getTgMeMessages: vi.fn(),
+  getTgMessageLimits: vi.fn(async () => ({
+    message_max_len: 1000,
+    admin_reply_prefix: 'x',
+    admin_reply_max_len: 900,
+  })),
   markTgMeMessagesRead: vi.fn(async () => ({ marked: 1 })),
   sendTgMeMessage: vi.fn(),
   getTgMessageThreads: vi.fn(async () => []),
@@ -45,6 +50,7 @@ const auth = vi.hoisted(() => ({ isAdmin: false }))
 beforeEach(() => {
   vi.useFakeTimers()
   auth.isAdmin = false
+  api.getTgMeMessages.mockClear()
   api.getTgMeMessages.mockResolvedValue(feed)
   api.markTgMeMessagesRead.mockClear()
 })
@@ -63,6 +69,23 @@ describe('Admin chat error state', () => {
 
     expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
     expect(screen.queryByText('Нет диалогов')).toBeNull()
+  })
+})
+
+describe('Subscriber chat limits', () => {
+  it('takes the input limit from the API', async () => {
+    render(<Messages />)
+    await flush()
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(input.maxLength).toBe(1000)
+  })
+
+  it('keeps the fallback limit when the endpoint is missing', async () => {
+    api.getTgMessageLimits.mockRejectedValueOnce(new ApiError('Not Found', 404))
+    render(<Messages />)
+    await flush()
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(input.maxLength).toBe(4096)
   })
 })
 

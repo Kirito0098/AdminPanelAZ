@@ -1290,6 +1290,77 @@ def test_portal_file_entries_expose_opaque_id_not_absolute_path():
     assert "/srv" not in entry["download_url"]
 
 
+def test_portal_file_entries_expose_client_name_and_transport_when_known():
+    files = portal._portal_file_entries(
+        base="https://sub.example.com",
+        token="tok",
+        files_meta=[
+            {
+                "path": "/c/openvpn/antizapret-udp/a.ovpn",
+                "label": "AZ-work-udp-udp.ovpn",
+                "filename": "AZ-work-udp-udp.ovpn",
+                "vpn_type": "openvpn",
+                "client_name": "work-udp",
+                "transport": "udp",
+            },
+            {
+                "path": "/c/wireguard/vpn/a-wg.conf",
+                "label": "WG-VPN-work.conf",
+                "filename": "WG-VPN-work.conf",
+                "vpn_type": "wireguard",
+                "client_name": "work",
+            },
+        ],
+    )
+
+    assert files[0]["client_name"] == "work-udp"
+    assert files[0]["transport"] == "udp"
+    assert files[1]["client_name"] == "work"
+    assert "transport" not in files[1]
+
+
+def test_list_files_reports_transport_independent_of_client_name():
+    db = MagicMock()
+    cfg = MagicMock()
+    cfg.id = 7
+    cfg.node_id = 3
+    cfg.client_name = "work-udp"
+    cfg.vpn_type = VpnType.openvpn
+    cfg.owner_id = None
+    adapter = MagicMock()
+    adapter.get_profile_files_batch.return_value = {
+        profile_files_batch_key("work-udp", VpnType.openvpn): [
+            {
+                "protocol": "openvpn",
+                "variant": variant,
+                "path": f"/client/openvpn/{variant}/{variant}-work-udp.ovpn",
+                "filename": f"{variant}-work-udp.ovpn",
+            }
+            for variant in ("antizapret", "antizapret-udp", "antizapret-tcp")
+        ]
+    }
+    db.query.return_value.filter.return_value.first.return_value = MagicMock()
+
+    with (
+        patch("app.services.client_portal.get_adapter_for_node", return_value=adapter),
+        patch("app.services.feature_guards.get_feature_service") as feats,
+        patch(
+            "app.services.client_portal.get_default_visible_vpn_profiles",
+            return_value={
+                "routes": ["az", "vpn"],
+                "protocols": ["openvpn", "wireguard", "amneziawg", "amneziawg2"],
+                "openvpn_groups": ["udp_tcp", "udp", "tcp"],
+            },
+        ),
+    ):
+        feats.return_value.is_enabled.return_value = True
+        files = portal._list_files_for_configs(db, [cfg])
+
+    assert [f["transport"] for f in files] == ["both", "udp", "tcp"]
+    assert {f["client_name"] for f in files} == {"work-udp"}
+    assert [f["filename"] for f in files] == ["AZ-work-udp.ovpn", "AZ-work-udp-udp.ovpn", "AZ-work-udp-tcp.ovpn"]
+
+
 def _portal_files_db():
     db = MagicMock()
     db.query.return_value.filter.return_value.all.return_value = []

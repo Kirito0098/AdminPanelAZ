@@ -17,6 +17,7 @@ import {
   resolveTelegramInitData,
   waitForTelegramInitData,
 } from '@/tg-mini/lib/telegramInitData'
+import type { MessageLimits } from '@/tg-mini/lib/messageLimits'
 import type {
   AdminNotifySettings,
   ClosedAccessView,
@@ -325,6 +326,10 @@ export async function sendTgMeMessage(text: string): Promise<UserMessageItem> {
 
 export async function getTgMeMessagesUnread(): Promise<{ count: number }> {
   return tgFetch<{ count: number }>('/me/messages/unread')
+}
+
+export async function getTgMessageLimits(): Promise<MessageLimits> {
+  return tgFetch<MessageLimits>('/me/messages/limits')
 }
 
 export async function markTgMeMessagesRead(): Promise<{ marked: number }> {

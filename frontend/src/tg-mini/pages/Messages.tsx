@@ -11,6 +11,7 @@ import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import {
   getTgMeMessages,
+  getTgMessageLimits,
   getTgMessageThread,
   getTgMessageThreads,
   markTgMeMessagesRead,
@@ -18,7 +19,7 @@ import {
   sendTgMessageThread,
 } from '@/tg-mini/api'
 import { formatRelative, formatTime } from '@/lib/datetime'
-import { feedMaxLength } from '@/tg-mini/lib/messageLimits'
+import { feedMaxLength, type MessageLimits } from '@/tg-mini/lib/messageLimits'
 import { threadsSubtitle } from '@/tg-mini/lib/subtitles'
 import { cn } from '@/lib/utils'
 import type { MessageThread, UserMessageItem } from '@/types'
@@ -36,6 +37,24 @@ function sameFeed(prev: UserMessageItem[], next: UserMessageItem[]): boolean {
     prev.length === next.length &&
     prev[prev.length - 1]?.id === next[next.length - 1]?.id
   )
+}
+
+function useMessageLimits(): MessageLimits | undefined {
+  const [limits, setLimits] = useState<MessageLimits>()
+  useEffect(() => {
+    let active = true
+    getTgMessageLimits()
+      .then((data) => {
+        if (active) setLimits(data)
+      })
+      .catch(() => {
+        // Старый бэкенд без этого эндпоинта — остаёмся на запасных лимитах.
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+  return limits
 }
 
 interface ChatFeedProps {
@@ -69,6 +88,7 @@ function ChatFeed({
   warning,
 }: ChatFeedProps) {
   const bottomRef = useRef<HTMLDivElement>(null)
+  const limits = useMessageLimits()
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
@@ -120,7 +140,7 @@ function ChatFeed({
               onSubmit()
             }
           }}
-          maxLength={feedMaxLength(ownDirection)}
+          maxLength={feedMaxLength(ownDirection, limits)}
           rows={2}
           placeholder={placeholder}
           aria-label={placeholder}

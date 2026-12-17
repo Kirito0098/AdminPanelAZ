@@ -9,6 +9,10 @@ export interface PortalFileMeta {
   vpn_type: string
   download_url: string
   openvpn_import_url?: string
+  /** Имя клиента-владельца файла; нет у старого бэкенда. */
+  client_name?: string
+  /** Транспорт OpenVPN-профиля; нет у старого бэкенда и у не-OpenVPN файлов. */
+  transport?: 'both' | 'udp' | 'tcp'
 }
 
 interface PortalStatusMeta {

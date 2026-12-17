@@ -941,6 +941,8 @@ export interface TgMiniSettings {
   username: string
   role: string
   theme: 'light' | 'dark'
+  /** Часовой пояс панели для пользователя; нет у старого бэкенда. */
+  timezone?: string | null
   visible_vpn_profiles?: VisibleVpnProfilesPolicy
   can_manage_configs?: boolean
 }

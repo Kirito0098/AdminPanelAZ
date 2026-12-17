@@ -167,3 +167,15 @@ def test_admin_thread_poll_can_skip_mark_read(client, db, monkeypatch):
     assert quiet.status_code == status.HTTP_200_OK, quiet.text
     assert opening.status_code == status.HTTP_200_OK, opening.text
     assert marked == [ivan.id], marked
+
+
+def test_my_message_limits_expose_backend_constants(client, db):
+    user = _user(db, "ivan")
+    client.app.dependency_overrides[get_tg_mini_user] = lambda: user
+    response = client.get("/api/tg-mini/me/messages/limits")
+    assert response.status_code == 200
+    assert response.json() == {
+        "message_max_len": tg_messages.chat.MESSAGE_MAX_LEN,
+        "admin_reply_prefix": tg_messages.chat.REPLY_PREFIX,
+        "admin_reply_max_len": tg_messages.chat.MESSAGE_MAX_LEN - len(tg_messages.chat.REPLY_PREFIX) - 1,
+    }

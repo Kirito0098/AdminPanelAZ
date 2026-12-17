@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '@/api/client'
 import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
+import { setActiveTimeZone } from '@/lib/datetime'
 import { applyThemeClass, normalizeTheme } from '@/lib/theme'
 import { getFeatureModules } from '@/api/settings'
 import {
@@ -45,6 +46,7 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
     const data = await getTgSettings({ retry: opts?.retry ?? true })
     setSettings(data)
     applyThemeClass(normalizeTheme(data.theme))
+    if (data.timezone) setActiveTimeZone(data.timezone)
     return data
   }, [])
 
