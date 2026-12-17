@@ -121,8 +121,20 @@ vi.stubGlobal(
     }) as MediaQueryList,
 )
 
-function cardFor(state: string): UserProvisioningCard {
-  return { user: { provision_state: state } } as unknown as UserProvisioningCard
+function cardFor(state: string, taskStatus: string | null = 'running'): UserProvisioningCard {
+  return {
+    user: { provision_state: state },
+    last_task: taskStatus
+      ? {
+          task_id: 'task-1',
+          task_type: 'user_provision',
+          status: taskStatus,
+          message: '',
+          progress_percent: 0,
+          progress_stage: '',
+        }
+      : null,
+  } as unknown as UserProvisioningCard
 }
 
 function renderPage() {
@@ -193,5 +205,23 @@ describe('Карточка абонента: опрос pending', () => {
       await vi.advanceTimersByTimeAsync(60_000)
     })
     expect(usersApi.getProvisioning.mock.calls.length).toBe(callsAfterOk)
+  })
+
+  it('не опрашивает pending без активной задачи провижининга', async () => {
+    usersApi.getProvisioning.mockResolvedValue(cardFor('pending', null))
+
+    renderPage()
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        await Promise.resolve()
+      })
+    }
+    expect(usersApi.getProvisioning).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000)
+    })
+
+    expect(usersApi.getProvisioning).toHaveBeenCalledTimes(1)
   })
 })

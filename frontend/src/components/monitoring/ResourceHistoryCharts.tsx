@@ -41,6 +41,7 @@ type ResourceHistoryChartsProps = {
   loading: boolean
   period: ResourceChartPeriod
   onPeriodChange: (period: ResourceChartPeriod) => void
+  error?: string | null
   showLatestSummary?: boolean
   title?: string
   description?: string
@@ -66,6 +67,7 @@ export default function ResourceHistoryCharts({
   loading,
   period,
   onPeriodChange,
+  error,
   showLatestSummary = true,
   title = 'Ресурсы VPN-сервера',
   description,
@@ -105,6 +107,13 @@ export default function ResourceHistoryCharts({
         <CardContent>
           {loading ? (
             <Spinner label="Загрузка истории ресурсов..." className="py-12" />
+          ) : error ? (
+            <EmptyState
+              icon={Cpu}
+              title="Ошибка загрузки истории ресурсов"
+              description={error}
+              className="py-8"
+            />
           ) : !data || chartData.length === 0 ? (
             <EmptyState
               icon={Cpu}

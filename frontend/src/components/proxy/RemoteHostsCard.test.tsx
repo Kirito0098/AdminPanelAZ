@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RemoteHostsCard from '@/components/proxy/RemoteHostsCard'
 import type { Node, NodeHaContext, NodeSyncGroup } from '@/types'
@@ -80,6 +80,32 @@ describe('RemoteHostsCard: read-only по выбранному узлу', () => 
       sync_status: 'synced',
     }
     const input = await renderCard(13)
+    expect(input.disabled).toBe(false)
+  })
+})
+
+describe('RemoteHostsCard: загрузка списка адресов', () => {
+  it('не даёт добавить или сохранить адреса до ответа GET', async () => {
+    let resolveHosts!: (value: { hosts: string[]; apply_to_wireguard: boolean }) => void
+    const pending = new Promise<{ hosts: string[]; apply_to_wireguard: boolean }>((resolve) => {
+      resolveHosts = resolve
+    })
+    api.getNodeRemoteHosts.mockImplementationOnce(() => pending)
+
+    render(<RemoteHostsCard nodeId={10} />)
+
+    const add = screen.getByRole('button', { name: /Добавить адрес/ }) as HTMLButtonElement
+    const save = screen.getByRole('button', { name: /Сохранить адреса/ }) as HTMLButtonElement
+    expect(screen.getByText(/Загрузка адресов/)).toBeTruthy()
+    expect(add.disabled).toBe(true)
+    expect(save.disabled).toBe(true)
+    fireEvent.click(add)
+    fireEvent.click(save)
+    expect(api.putNodeRemoteHosts).not.toHaveBeenCalled()
+
+    resolveHosts({ hosts: ['203.0.113.10'], apply_to_wireguard: false })
+    const input = (await screen.findByLabelText('Первый адрес — слот входа / прокси')) as HTMLInputElement
+    expect(input.value).toBe('203.0.113.10')
     expect(input.disabled).toBe(false)
   })
 })

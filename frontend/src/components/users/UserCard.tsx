@@ -33,7 +33,11 @@ const UserHistorySection = lazy(() => import('./UserHistorySection'))
 
 interface UserCardProps {
   card: UserProvisioningCard
-  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
+  onSave: (
+    id: number,
+    data: Partial<UserUpdatePayload>,
+    message?: string,
+  ) => boolean | void | Promise<boolean | void>
   onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
   onRefresh: () => void
 }
@@ -101,7 +105,13 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
     rootRef.current?.parentElement?.scrollTo({ top: 0 })
   }
 
-  const stateMeta = STATE_LABEL[user.provision_state ?? 'unmanaged']
+  const activeTask =
+    card.last_task?.status === 'queued' || card.last_task?.status === 'running'
+  const stateKey =
+    user.provision_state === 'pending' && !activeTask
+      ? 'partial'
+      : (user.provision_state ?? 'unmanaged')
+  const stateMeta = STATE_LABEL[stateKey]
 
   const now = new Date()
   const accessUntil = parseTimestamp(user.access_until)
@@ -229,8 +239,12 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
           <UserMetric
             icon={KeyRound}
             label="Конфиги"
-            value={`${configCount}${quota != null ? ` / ${quota}` : ''}`}
-            hint={quota != null ? 'лимит имён' : 'без квоты'}
+            value={
+              quota == null
+                ? `${configCount} / общий`
+                : `${configCount} / ${quota === 0 ? '∞' : quota}`
+            }
+            hint={quota == null ? 'общий лимит панели' : quota === 0 ? 'без лимита' : 'лимит имён'}
           />
         </div>
       </div>

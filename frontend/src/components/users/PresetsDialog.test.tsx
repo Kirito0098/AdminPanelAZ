@@ -77,3 +77,38 @@ describe('PresetsDialog: загрузка шаблонов', () => {
     expect(usersApi.listPresets).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('PresetsDialog: узлы и квота', () => {
+  it('квота 0 отображается как без лимита', async () => {
+    usersApi.listPresets.mockResolvedValueOnce([
+      {
+        id: 1,
+        name: 'Базовый',
+        node_ids: [],
+        protocols: ['openvpn'],
+        config_count: 1,
+        config_quota: 0,
+        traffic_limit_bytes: null,
+        access_days: 30,
+        is_default: false,
+      },
+    ])
+
+    render(<PresetsDialog open onOpenChange={() => {}} />)
+
+    expect(await screen.findByText(/без лимита/)).toBeTruthy()
+    expect(screen.queryByText(/квота 0/)).toBeNull()
+  })
+
+  it('ошибка загрузки узлов показывает текст и повтор вместо «Нет доступных узлов»', async () => {
+    usersApi.listPresets.mockResolvedValueOnce([])
+    nodesApi.getNodes.mockRejectedValueOnce(new Error('Узлы недоступны'))
+
+    render(<PresetsDialog open onOpenChange={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Создать шаблон/ }))
+
+    expect(await screen.findByText(/Узлы недоступны/)).toBeTruthy()
+    expect(screen.queryByText('Нет доступных узлов.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
+  })
+})

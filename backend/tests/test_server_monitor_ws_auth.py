@@ -128,3 +128,26 @@ def test_ws_streams_metrics_once_per_ticket(ws):
         assert conn.receive_json()["cpu_percent"] == 1.0
 
     _assert_rejected(ws.client, f"ticket={ticket}")
+
+
+def test_ws_payload_includes_host_snapshot_fields(ws):
+    ws.adapter.get_server_metrics.return_value = {
+        "cpu_percent": 7.0,
+        "memory_percent": 8.0,
+        "memory_used": 1024,
+        "memory_total": 4096,
+        "disk_percent": 42.5,
+        "load_average": {"load_1m": 0.5, "load_5m": 0.4, "load_15m": 0.3},
+        "uptime": "1д 2ч 3м",
+        "timestamp": "2026-12-17T10:00:00+00:00",
+    }
+    ticket = _ticket(ws, "admin")
+    with ws.client.websocket_connect(f"/server-monitor/ws?ticket={ticket}") as conn:
+        payload = conn.receive_json()
+
+    assert payload["disk_percent"] == 42.5
+    assert payload["load_average"] == {"load_1m": 0.5, "load_5m": 0.4, "load_15m": 0.3}
+    assert payload["uptime"] == "1д 2ч 3м"
+    assert payload["memory_used"] == 1024
+    assert payload["memory_total"] == 4096
+    assert payload["timestamp"] == "2026-12-17T10:00:00+00:00"

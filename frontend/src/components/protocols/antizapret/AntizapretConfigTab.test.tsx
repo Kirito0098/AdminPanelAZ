@@ -188,3 +188,145 @@ describe('AntizapretConfigTab: смена активного узла', () => {
     expect(h.updateAntizapretSettings).not.toHaveBeenCalled()
   })
 })
+
+describe('AntizapretConfigTab: несохранённые настройки', () => {
+  it('спрашивает подтверждение перед обновлением и не теряет черновик при отмене', async () => {
+    h.getAntizapretSettings
+      .mockResolvedValueOnce(settingsFor(1, 'a'))
+      .mockResolvedValue(settingsFor(1, 'fresh'))
+
+    renderTab()
+    const marker = (await screen.findByLabelText('Метка')) as HTMLInputElement
+    fireEvent.change(marker, { target: { value: 'edited' } })
+    expect(screen.getByText(/Есть несохранённые изменения/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(screen.getByText('Несохранённые изменения')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+    await waitFor(() => expect(screen.queryByText('Несохранённые изменения')).toBeNull())
+
+    expect(marker.value).toBe('edited')
+    expect(h.getAntizapretSettings).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Обновить настройки' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить настройки' }))
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('Метка') as HTMLInputElement).value).toBe('fresh'),
+    )
+    expect(h.getAntizapretSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it('сохраняет черновик при отмене смены узла и загружает новый только по подтверждению', async () => {
+    h.getAntizapretSettings
+      .mockResolvedValueOnce(settingsFor(1, 'a'))
+      .mockResolvedValue(settingsFor(2, 'b'))
+
+    renderTab()
+    const marker = (await screen.findByLabelText('Метка')) as HTMLInputElement
+    fireEvent.change(marker, { target: { value: 'edited' } })
+
+    setActiveNode(2, 'node-b')
+    await waitFor(() => expect(screen.getByText('Несохранённые изменения')).toBeTruthy())
+    expect(h.getAntizapretSettings).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+    await waitFor(() => expect(screen.queryByText('Несохранённые изменения')).toBeNull())
+    expect(marker.value).toBe('edited')
+    expect(screen.getByText('Настройки другого узла')).toBeTruthy()
+    expect(h.getAntizapretSettings).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить с активного узла' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Загрузить новый узел' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить новый узел' }))
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('Метка') as HTMLInputElement).value).toBe('b'),
+    )
+    expect(h.getAntizapretSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it('считает сохранение успешным, если перечитать настройки после PUT не удалось', async () => {
+    h.getAntizapretSettings
+      .mockResolvedValueOnce(settingsFor(1, 'a'))
+      .mockRejectedValueOnce(new Error('сеть недоступна'))
+      .mockResolvedValue(settingsFor(1, 'edited'))
+    h.updateAntizapretSettings
+      .mockResolvedValueOnce({
+        success: true,
+        message: 'Сохранено',
+        changes: 1,
+        needs_apply: true,
+        warnings: ['предупреждение реплики'],
+        antizapret_restarted: false,
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        message: 'Нечего обновлять',
+        changes: 0,
+        needs_apply: false,
+        warnings: [],
+        antizapret_restarted: false,
+      })
+
+    renderTab()
+    const marker = (await screen.findByLabelText('Метка')) as HTMLInputElement
+    fireEvent.change(marker, { target: { value: 'edited' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    await waitFor(() => expect(h.updateAntizapretSettings).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(h.warning).toHaveBeenCalledWith(expect.stringContaining('не удалось перечитать')),
+    )
+    expect(h.error).not.toHaveBeenCalled()
+    expect(marker.value).toBe('edited')
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(h.updateAntizapretSettings).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByText('ждёт применения')).toBeTruthy())
+    expect(h.error).not.toHaveBeenCalled()
+  })
+
+  it('предупреждает о недоступных remote-хостах и не подменяет HTTPS-порт на 443', async () => {
+    const hostField: AntizapretSettingField = {
+      key: 'openvpn_host',
+      html_id: 'openvpn_host',
+      type: 'string',
+      env: 'OPENVPN_HOST',
+      param_label: 'OPENVPN_HOST',
+      title: 'OpenVPN',
+      description: '',
+    }
+    const backupTcpField: AntizapretSettingField = {
+      key: 'OPENVPN_BACKUP_TCP',
+      html_id: 'OPENVPN_BACKUP_TCP',
+      type: 'flag',
+      env: 'OPENVPN_BACKUP_TCP',
+      param_label: 'OPENVPN_BACKUP_TCP',
+      title: 'Резервные TCP-порты',
+      description: '',
+    }
+    h.getAntizapretSettings.mockResolvedValue({
+      settings: { openvpn_host: 'vpn.example.com', OPENVPN_BACKUP_TCP: 'y' },
+      schema: [hostField, backupTcpField],
+      node_id: 1,
+      node_name: 'node-1',
+    })
+    h.getVpnNetworkSettings.mockRejectedValue(new Error('vpn network failed'))
+    h.getNodeRemoteHosts.mockRejectedValue(new Error('remote hosts failed'))
+
+    renderTab()
+
+    const host = (await screen.findByLabelText('OpenVPN')) as HTMLInputElement
+    expect(host.disabled).toBe(true)
+    expect(screen.getByText(/Не удалось прочитать список remote/)).toBeTruthy()
+    expect(screen.getByText(/Не удалось прочитать HTTPS_PUBLIC_PORT/)).toBeTruthy()
+    expect(screen.queryByText(/Конфликт OPENVPN_BACKUP_TCP с портом 443/)).toBeNull()
+  })
+})

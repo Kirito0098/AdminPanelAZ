@@ -24,6 +24,9 @@ function overallStatus(tg: TelegramSettingsHook) {
   if (tg.interactiveEnabled && tg.relayError) {
     return { label: 'Узел не отвечает', variant: 'warning' as const, dot: 'bg-amber-500' }
   }
+  if (tg.settings?.auth_method === 'none') {
+    return { label: 'Вход через Telegram выключен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
+  }
   if (tg.loginConfigured) {
     return { label: 'Всё работает', variant: 'success' as const, dot: 'bg-emerald-500' }
   }

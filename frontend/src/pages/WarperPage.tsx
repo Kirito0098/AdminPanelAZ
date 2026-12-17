@@ -3,6 +3,7 @@ import { Navigate } from 'react-router-dom'
 import { Activity, Globe, Library, Network, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import CatalogTab from '@/components/warper/CatalogTab'
 import DomainsTab from '@/components/warper/DomainsTab'
 import IpRangesTab from '@/components/warper/IpRangesTab'
@@ -35,6 +36,7 @@ export default function WarperPage() {
   const [trafficToday, setTrafficToday] = useState<Record<string, unknown> | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [partialLoadError, setPartialLoadError] = useState<string | null>(null)
 
   const activeNodeId = activeNode?.id ?? null
   const [loadedNodeId, setLoadedNodeId] = useState<number | null | undefined>(undefined)
@@ -44,26 +46,57 @@ export default function WarperPage() {
     if (!isAdmin) return
     setLoading(true)
     setLoadError(null)
+    setPartialLoadError(null)
     await runLatest(
       requests,
       async () => {
         const healthData = await getWarperHealth()
-        if (!healthData.installed) return { healthData, statusData: null, domainsData: null, trafficData: null }
-        const [statusData, domainsData, trafficData] = await Promise.all([
-          getWarperStatus().catch(() => null),
-          getWarperDomains().catch(() => null),
-          getWarperTraffic('today').catch(() => null),
+        if (!healthData.installed) {
+          return {
+            healthData,
+            statusData: null,
+            domainsData: null,
+            trafficData: null,
+            partialError: null,
+          }
+        }
+        const [statusResult, domainsResult, trafficResult] = await Promise.allSettled([
+          getWarperStatus(),
+          getWarperDomains(),
+          getWarperTraffic('today'),
         ])
-        return { healthData, statusData, domainsData, trafficData }
+        const errors: string[] = []
+        const collectError = (label: string, result: PromiseSettledResult<unknown>) => {
+          if (result.status !== 'rejected') return
+          const reason = result.reason
+          const message =
+            reason instanceof Error
+              ? reason.message
+              : typeof reason === 'string'
+                ? reason
+                : 'неизвестная ошибка'
+          errors.push(`${label}: ${message}`)
+        }
+        collectError('Статус', statusResult)
+        collectError('Домены', domainsResult)
+        collectError('Трафик', trafficResult)
+        return {
+          healthData,
+          statusData: statusResult.status === 'fulfilled' ? statusResult.value : null,
+          domainsData: domainsResult.status === 'fulfilled' ? domainsResult.value : null,
+          trafficData: trafficResult.status === 'fulfilled' ? trafficResult.value : null,
+          partialError: errors.length > 0 ? errors.join('; ') : null,
+        }
       },
       {
-        apply: ({ healthData, statusData, domainsData, trafficData }) => {
+        apply: ({ healthData, statusData, domainsData, trafficData, partialError }) => {
           setLoadedNodeId(activeNodeId)
           setHealth(healthData)
           setStatus(statusData)
           setDomainsPayload(domainsData)
           setDomainCount(domainsData?.domains?.length ?? null)
           setTrafficToday(trafficData?.data ?? null)
+          setPartialLoadError(partialError)
         },
         fail: (err) => {
           setLoadedNodeId(activeNodeId)
@@ -72,6 +105,7 @@ export default function WarperPage() {
           setDomainsPayload(null)
           setDomainCount(null)
           setTrafficToday(null)
+          setPartialLoadError(null)
           setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить AZ-WARP')
         },
         settle: () => setLoading(false),
@@ -108,6 +142,17 @@ export default function WarperPage() {
         readonly={haReplicaReadonly}
         onToggled={() => void load()}
       />
+
+      {partialLoadError && (
+        <SettingsAlert variant="warning" title="Не удалось загрузить часть данных AZ-WARP">
+          <p>{partialLoadError}</p>
+          <div className="mt-3">
+            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+              Повторить
+            </Button>
+          </div>
+        </SettingsAlert>
+      )}
 
       {warperReady && (
         <OverviewCards

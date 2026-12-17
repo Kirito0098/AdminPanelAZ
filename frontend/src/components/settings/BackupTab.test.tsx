@@ -65,6 +65,27 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('BackupTab load failure', () => {
+  it('shows the error and a retry instead of an empty backup list', async () => {
+    api.getBackups.mockRejectedValueOnce(new api.ApiError('Сервис недоступен'))
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Не удалось загрузить резервные копии')).toBeTruthy()
+    expect(screen.getByText('Сервис недоступен')).toBeTruthy()
+    expect(screen.queryByText('Копий пока нет')).toBeNull()
+    expect(screen.queryByText('Авто-копия')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText('adminpanelaz_2026.tar.gz')).toBeTruthy()
+    expect(screen.queryByText('Не удалось загрузить резервные копии')).toBeNull()
+  })
+})
+
 describe('BackupTab restore', () => {
   it('reports success even when the follow-up list reload fails during restart', async () => {
     api.getBackups.mockResolvedValueOnce([{ ...entry }]).mockRejectedValue(new Error('502'))

@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  getWarperMode: vi.fn(async () => ({ mode: { outbound_mode: 'warp', mtu: 1420, log_level: 'info' } })),
+  getWarperMode: vi.fn<() => Promise<{ mode: Record<string, unknown> }>>(async () => ({
+    mode: { outbound_mode: 'warp', mtu: 1420, log_level: 'info' },
+  })),
   getWarperSettingsOptions: vi.fn(async () => ({ warp_keys: [], wg_configs: [], ovpn_configs: [] })),
   getWarperSingboxStatus: vi.fn(async () => ({})),
   getWarperSubnets: vi.fn(async () => ({ subnets: {} })),
@@ -107,5 +109,49 @@ describe('SettingsTab черновики при смене узла', () => {
     const check = (await screen.findByRole('button', { name: /Проверить/ })) as HTMLButtonElement
     expect(check.disabled).toBe(true)
     expect(api.checkWarperUpdates).not.toHaveBeenCalled()
+  })
+})
+
+describe('SettingsTab серверные поля при смене узла', () => {
+  it('после ошибки загрузки нового узла очищает поля и блокирует сохранение', async () => {
+    api.getWarperMode.mockResolvedValueOnce({
+      mode: { outbound_mode: 'warp', mtu: 1300, log_level: 'debug', subnet: '10.1.0.0/16', fullvpn: true },
+    })
+    const { rerender } = render(<SettingsTab health={HEALTH} />)
+    expect(((await screen.findByLabelText('MTU')) as HTMLInputElement).value).toBe('1300')
+    expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('10.1.0.0/16')
+    expect(screen.getByRole('switch', { name: 'FullVPN: включён' })).toBeTruthy()
+
+    api.getWarperMode.mockRejectedValueOnce(new Error('Агент узла не ответил'))
+    node.active = { id: 2, name: 'node-b' }
+    rerender(<SettingsTab health={HEALTH} />)
+
+    expect(await screen.findByText('Не удалось загрузить настройки AZ-WARP')).toBeTruthy()
+    expect((screen.getByLabelText('MTU') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('')
+    expect(screen.getByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
+    const saveButtons = screen.getAllByRole('button', { name: 'Сохранить' }) as HTMLButtonElement[]
+    expect(saveButtons.every((btn) => btn.disabled)).toBe(true)
+  })
+
+  it('не оставляет значения узла A при частичном ответе узла B', async () => {
+    api.getWarperMode.mockResolvedValueOnce({
+      mode: { outbound_mode: 'warp', mtu: 1300, log_level: 'debug', subnet: '10.1.0.0/16', fullvpn: true },
+    })
+    const { rerender } = render(<SettingsTab health={HEALTH} />)
+    expect(((await screen.findByLabelText('MTU')) as HTMLInputElement).value).toBe('1300')
+    expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('10.1.0.0/16')
+
+    api.getWarperMode.mockResolvedValueOnce({ mode: { outbound_mode: 'warp' } })
+    node.active = { id: 2, name: 'node-b' }
+    rerender(<SettingsTab health={HEALTH} />)
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('MTU') as HTMLInputElement).value).toBe(''),
+    )
+    expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('')
+    expect(screen.getByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
+    const saveButtons = screen.getAllByRole('button', { name: 'Сохранить' }) as HTMLButtonElement[]
+    expect(saveButtons.every((btn) => btn.disabled)).toBe(true)
   })
 })

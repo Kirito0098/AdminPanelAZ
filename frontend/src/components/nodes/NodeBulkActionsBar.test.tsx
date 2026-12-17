@@ -64,6 +64,19 @@ describe('NodeBulkActionsBar: выбор только в видимом срез
     ).toBe(false)
   })
 
+  it('не запускает Rolling update для локального и прокси-узлов', () => {
+    const ineligible = [
+      { ...visibleOfflineNodes[0], id: 10, name: 'local', is_local: true },
+      { ...visibleOfflineNodes[1], id: 11, name: 'proxy', node_kind: 'proxy' },
+    ] as unknown as Node[]
+
+    renderBar(ineligible, [10, 11])
+
+    expect(screen.getByRole('button', { name: 'Rolling update' }).hasAttribute('disabled')).toBe(
+      true,
+    )
+  })
+
   it('не активирует действия, если выбраны только скрытые узлы', () => {
     renderBar(visibleOfflineNodes, [3, 4, 5])
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.auth import require_admin
 from app.database import get_db
 from app.routers import monitoring
+from app.schemas import MonitoringOverview
 from app.services.feature_guards import check_path_access
 
 
@@ -35,6 +37,26 @@ def test_overview_passes_node_error_with_code(monkeypatch):
 
     assert response.status_code == 502
     assert response.json()["detail"]["code"] == "node_unreachable"
+
+
+def test_overview_bypass_cache_query_is_forwarded(monkeypatch):
+    seen: dict = {}
+
+    def fake_build(_db, **kwargs):
+        seen.update(kwargs)
+        return MonitoringOverview(
+            timestamp=datetime.utcnow(),
+            services=[],
+            openvpn_clients=[],
+            wireguard_peers=[],
+        )
+
+    monkeypatch.setattr(monitoring, "_build_monitoring_overview", fake_build)
+
+    response = _client().get("/api/monitoring/overview?scope=all&ha_mode=raw&bypass_cache=true")
+
+    assert response.status_code == 200, response.text
+    assert seen == {"scope": "all", "ha_mode": "raw", "bypass_cache": True}
 
 
 def test_incidents_passes_node_timeout(monkeypatch):
@@ -69,7 +91,6 @@ def test_unexpected_error_hides_internals(monkeypatch):
         "/api/monitoring/overview",
         "/api/monitoring/stream",
         "/api/monitoring/incidents",
-        "/api/monitoring/resource-history",
         "/api/monitoring/connection-history",
         "/api/monitoring/panel-resource-current",
     ],
@@ -87,3 +108,17 @@ def test_watch_module_on_leaves_router_open():
     service = SimpleNamespace(is_enabled=lambda key: True)
 
     assert check_path_access("/api/monitoring/resource-history", service=service) is None
+
+
+def test_resource_history_allowed_by_host_module_without_watch_module():
+    service = SimpleNamespace(is_enabled=lambda key: key == "server_monitor")
+
+    assert check_path_access("/api/monitoring/resource-history", service=service) is None
+
+
+def test_resource_history_blocked_when_both_modules_are_off():
+    service = SimpleNamespace(is_enabled=lambda key: key not in {"logs_dashboard", "server_monitor"})
+
+    blocked = check_path_access("/api/monitoring/resource-history", service=service)
+
+    assert blocked is not None

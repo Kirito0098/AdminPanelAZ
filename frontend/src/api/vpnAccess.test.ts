@@ -87,3 +87,25 @@ describe('vpnAccess protocol paths', () => {
     expect(paths).toEqual(['/client-access/wireguard/unblock', '/client-access/amneziawg2/unblock'])
   })
 })
+
+describe('getClientPolicies', () => {
+  it('sends client names in a POST body instead of a long query string', async () => {
+    http.apiFetch.mockClear()
+    await api.getClientPolicies('ivan, petr', '7')
+
+    expect(http.apiFetch).toHaveBeenCalledWith('/client-access/policies', {
+      method: 'POST',
+      body: JSON.stringify({ clients: ['ivan', 'petr'], traffic_period: '7' }),
+    })
+  })
+
+  it('works for a single client and omits an absent period', async () => {
+    http.apiFetch.mockClear()
+    await api.getClientPolicies('ivan')
+
+    expect(http.apiFetch).toHaveBeenCalledWith('/client-access/policies', {
+      method: 'POST',
+      body: JSON.stringify({ clients: ['ivan'] }),
+    })
+  })
+})

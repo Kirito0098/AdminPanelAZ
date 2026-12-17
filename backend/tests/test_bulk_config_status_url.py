@@ -13,6 +13,7 @@ def test_bulk_config_status_url_uses_access_path(monkeypatch):
     monkeypatch.setattr(configs_bulk, "get_settings", lambda: SimpleNamespace(access_path="/panel"))
     monkeypatch.setattr(configs_bulk, "require_ha_primary_for_client_ops", lambda db: None)
     monkeypatch.setattr(configs_bulk, "enqueue_bulk_config_op", lambda db, **kwargs: "abc123")
+    monkeypatch.setattr(configs_bulk, "log_action", lambda *_args, **_kwargs: None)
 
     response = configs_bulk.bulk_config_operation(
         BulkConfigOpRequest(operation="delete", config_ids=[1]),

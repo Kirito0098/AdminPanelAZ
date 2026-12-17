@@ -71,7 +71,12 @@ from app.services.action_log import log_action
 from app.services.proxy_node_endpoint import duplicate_proxy_node_ids, require_unique_proxy_endpoint
 from app.services.crypto import encrypt_secret
 from app.services.feature_guards import module_disabled_message
-from app.services.feature_toggles import is_node_ssh_transport_enabled, is_nodes_enabled, is_proxy_nodes_enabled
+from app.services.feature_toggles import (
+    is_node_ssh_transport_enabled,
+    is_nodes_enabled,
+    is_openvpn_enabled,
+    is_proxy_nodes_enabled,
+)
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_update_roll import (
     NodeUpdateBusyError,
@@ -147,6 +152,14 @@ def _require_nodes_module(db) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=module_disabled_message("nodes"),
+        )
+
+
+def _require_openvpn_module() -> None:
+    if not is_openvpn_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("openvpn"),
         )
 
 
@@ -958,6 +971,7 @@ def patch_node_transport(
     body: NodeTransportUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
@@ -990,7 +1004,36 @@ def patch_node_transport(
         raise HTTPException(status_code=preflight.http_status, detail=detail)
 
     if wanted == TRANSPORT_SSH:
+        was_ssh = current == TRANSPORT_SSH
+        updates = body.model_dump(exclude_unset=True)
+        changed_fields = [
+            key
+            for key in (
+                "ssh_host",
+                "ssh_port",
+                "ssh_username",
+                "ssh_private_key",
+                "ssh_passphrase",
+                "ssh_remote_agent_host",
+                "ssh_remote_agent_port",
+                "ssh_host_key_fingerprint",
+            )
+            if key in updates
+        ]
         node = _apply_ssh_transport_update(node, body, db)
+        if settings.audit_log_enabled and (not was_ssh or changed_fields):
+            log_action(
+                db,
+                action="node_transport_update" if was_ssh else "node_transport_ssh",
+                user_id=admin.id,
+                username=admin.username,
+                remote_addr=ip_restriction_service.get_client_ip(request) if request else None,
+                details=(
+                    f"name={node.name}, id={node.id}, from={current}, to={TRANSPORT_SSH}, "
+                    f"ssh_host={node.ssh_host}, ssh_port={node.ssh_port}, "
+                    f"ssh_username={node.ssh_username}, fields={','.join(changed_fields) or '-'}"
+                ),
+            )
         return _to_response(node)
 
     # mTLS provision talks to node.host:port directly (not via SSH tunnel). SSH-only
@@ -1019,6 +1062,15 @@ def patch_node_transport(
             detail="Не удалось сменить способ связи",
         ) from exc
     _drop_ssh_tunnel_if_needed(node.id, current)
+    if current == TRANSPORT_SSH and wanted == TRANSPORT_HTTP and settings.audit_log_enabled:
+        log_action(
+            db,
+            action="node_transport_http",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=ip_restriction_service.get_client_ip(request) if request else None,
+            details=f"name={node.name}, id={node.id}, from={TRANSPORT_SSH}, to={TRANSPORT_HTTP}",
+        )
 
     return _to_response(node)
 
@@ -1051,6 +1103,7 @@ def preflight_node_transport(
 
 @router.get("/{node_id}/remote-hosts", response_model=NodeRemoteHostsResponse)
 def get_remote_hosts(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_openvpn_module()
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
@@ -1068,6 +1121,7 @@ def put_remote_hosts(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
@@ -1116,6 +1170,7 @@ def allow_first_remote_host(
     db: Session = Depends(get_db),
 ):
     """Append the first saved remote host to allow-ips.txt on the VPN node."""
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
@@ -1168,6 +1223,7 @@ def allow_first_remote_host(
 def get_openvpn_multihome(
     node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
+    _require_openvpn_module()
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
@@ -1197,6 +1253,7 @@ def put_openvpn_multihome(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:

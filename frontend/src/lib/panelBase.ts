@@ -4,7 +4,7 @@ declare global {
   }
 }
 
-const RESERVED_ACCESS_PATH_PREFIXES = ['/api', '/assets', '/.well-known', '/metrics', '/robots.txt']
+const RESERVED_ACCESS_PATH_PREFIXES = ['/api', '/assets', '/.well-known', '/metrics', '/robots.txt', '/p']
 const ACCESS_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 
 function canonicalAccessPath(raw: string | undefined | null): { value: string; valid: boolean } {

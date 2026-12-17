@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { nodesAwg2Unknown, nodesMissingAwg2 } from '@/lib/userPlanHelpers'
+import { nodesAwg2Unknown, nodesMissingAwg2, protocolEnabled } from '@/lib/userPlanHelpers'
+import { REQUEST_PROTOCOLS } from '@/lib/accessRequests'
 import { ListChecks, Plus, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -21,6 +22,7 @@ import { Label } from '@/components/ui/label'
 import { parseTimestamp } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import { protocolLabel } from '@/lib/vpnTypes'
+import { provisionTaskOutcome } from '@/lib/provisionTaskOutcome'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
 
 interface UserAccessSectionProps {
@@ -65,12 +67,21 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
   const provisioningOn = isEnabled('user_provisioning')
+  const availableProtocols = REQUEST_PROTOCOLS.filter((p) => protocolEnabled(isEnabled, p.featureKeys))
+  const allowedProtocolIds = new Set(availableProtocols.map((p) => p.id))
   const [nodes, setNodes] = useState<Node[]>([])
   const [replicaIds, setReplicaIds] = useState<Set<number>>(new Set())
   const [nodesLoading, setNodesLoading] = useState(false)
+  const [nodesError, setNodesError] = useState<string | null>(null)
+  const [syncGroupsError, setSyncGroupsError] = useState(false)
+  const [nodesReloadKey, setNodesReloadKey] = useState(0)
 
   // Без плана подставляем suggested (из уже существующих конфигов) или логин.
-  const initialDraft = draftFromCard(card)
+  const rawInitialDraft = draftFromCard(card)
+  const initialDraft = {
+    ...rawInitialDraft,
+    protocols: rawInitialDraft.protocols.filter((id) => allowedProtocolIds.has(id)),
+  }
   const [draftBaseName, setDraftBaseName] = useState(initialDraft.baseName)
   const [draftNodeIds, setDraftNodeIds] = useState<number[]>(initialDraft.nodeIds)
   const [draftProtocols, setDraftProtocols] = useState<string[]>(initialDraft.protocols)
@@ -79,10 +90,11 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
   const [savedPlan, setSavedPlan] = useState<PlanDraft>(initialDraft)
   const [saving, setSaving] = useState(false)
 
+  const selectedProtocols = draftProtocols.filter((id) => allowedProtocolIds.has(id))
   const draft: PlanDraft = {
     baseName: draftBaseName,
     nodeIds: draftNodeIds,
-    protocols: draftProtocols,
+    protocols: selectedProtocols,
     indexes: draftIndexes,
   }
   const dirty = !sameDraft(draft, savedPlan)
@@ -97,7 +109,11 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
 
   // The comparison base follows the card re-read by the parent: a plan changed by the
   // server (or a node turned replica) must not show phantom "unsaved" changes.
-  const serverDraft = draftFromCard(card)
+  const rawServerDraft = draftFromCard(card)
+  const serverDraft = {
+    ...rawServerDraft,
+    protocols: rawServerDraft.protocols.filter((id) => allowedProtocolIds.has(id)),
+  }
   const serverFingerprint = JSON.stringify(serverDraft)
   const serverFingerprintRef = useRef(serverFingerprint)
   useEffect(() => {
@@ -130,8 +146,16 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
     let cancelled = false
     const load = async () => {
       setNodesLoading(true)
+      setNodesError(null)
+      setSyncGroupsError(false)
       try {
-        const [list, groups] = await Promise.all([getNodes(), getNodeSyncGroups().catch(() => [])])
+        const [list, groups] = await Promise.all([
+          getNodes(),
+          getNodeSyncGroups().catch(() => {
+            if (!cancelled) setSyncGroupsError(true)
+            return []
+          }),
+        ])
         if (cancelled) return
         const replicas = new Set<number>()
         for (const group of groups) {
@@ -146,8 +170,9 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
         setReplicaIds(replicas)
         setDraftNodeIds((prev) => prev.filter((id) => assignableIds.has(id)))
         setSavedPlan((prev) => ({ ...prev, nodeIds: prev.nodeIds.filter((id) => assignableIds.has(id)) }))
-      } catch {
-        /* без списка узлов нельзя редактировать назначения — покажем те, что есть в плане */
+      } catch (err) {
+        if (cancelled) return
+        setNodesError(err instanceof Error ? err.message : 'Не удалось загрузить узлы')
       } finally {
         if (!cancelled) setNodesLoading(false)
       }
@@ -156,7 +181,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [nodesReloadKey])
 
   /** Прокси и реплики HA выдавать нельзя (сервер проверит ещё раз). */
   const assignableNodes = useMemo(
@@ -186,7 +211,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
     !saving &&
     draftBaseName.trim().length > 0 &&
     draftNodeIds.length > 0 &&
-    draftProtocols.length > 0 &&
+    selectedProtocols.length > 0 &&
     draftIndexes.length > 0
 
   const trackTask = (taskId?: string | null) => {
@@ -195,9 +220,11 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
       return
     }
     trackBackgroundTask(taskId, {
-      onComplete: () => {
+      onComplete: (task) => {
         onRefresh?.()
-        success('План применён')
+        const outcome = provisionTaskOutcome(task, 'План применён')
+        if (outcome.ok) success(outcome.message)
+        else notifyError(outcome.message)
       },
       onError: (_task, message) => {
         onRefresh?.()
@@ -431,8 +458,33 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
 
           <div className="space-y-1.5 rounded-xl border bg-muted/20 p-3">
             <Label>Узлы</Label>
+            {syncGroupsError && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+                <span>Не удалось получить HA-группы — реплики могут попасть в список узлов.</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setNodesReloadKey((key) => key + 1)}
+                >
+                  Повторить
+                </Button>
+              </div>
+            )}
             {nodesLoading ? (
               <span className="text-xs text-muted-foreground">Загрузка узлов…</span>
+            ) : nodesError ? (
+              <div className="space-y-2">
+                <p className="text-xs text-destructive">Не удалось загрузить узлы: {nodesError}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setNodesReloadKey((key) => key + 1)}
+                >
+                  Повторить
+                </Button>
+              </div>
             ) : assignableNodes.length === 0 ? (
               <p className="text-xs text-muted-foreground">В панели нет узлов</p>
             ) : (
@@ -478,35 +530,43 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
 
           <div className="space-y-1.5 rounded-xl border bg-muted/20 p-3">
             <Label>Протоколы</Label>
-            <fieldset className="m-0 grid gap-1 border-none p-0 sm:grid-cols-3">
-              <legend className="sr-only">Протоколы</legend>
-              {['wireguard', 'openvpn', 'amneziawg2'].map((proto) => {
-                const label = protocolLabel(proto)
-                const checked = draftProtocols.includes(proto)
-                const awg2Disabled = proto === 'amneziawg2' && awg2Blocked.length > 0 && !checked
-                const disabled = !provisioningOn || expired || awg2Disabled
-                return (
-                  <label
-                    key={proto}
-                    className={cn(
-                      'flex items-center gap-2 rounded-lg border px-2.5 py-2 text-sm transition-colors',
-                      checked
-                        ? 'border-primary bg-primary/5'
-                        : 'border-border/70 hover:bg-muted/50',
-                      disabled ? 'opacity-60' : 'cursor-pointer',
-                    )}
-                  >
-                    <Checkbox
-                      checked={checked}
-                      onCheckedChange={(next) => toggleProtocol(proto, next)}
-                      disabled={disabled}
-                      aria-label={label}
-                    />
-                    {label}
-                  </label>
-                )
-              })}
-            </fieldset>
+            {availableProtocols.length === 0 ? (
+              <p className="text-xs text-destructive">
+                Нет включённых VPN-модулей. Включите OpenVPN / WireGuard / AmneziaWG 1.5 / AWG 2.0 в
+                Настройках → Разделы.
+              </p>
+            ) : (
+              <fieldset className="m-0 grid gap-1 border-none p-0 sm:grid-cols-3">
+                <legend className="sr-only">Протоколы</legend>
+                {availableProtocols.map((proto) => {
+                  const id = proto.id
+                  const label = protocolLabel(id)
+                  const checked = draftProtocols.includes(id)
+                  const awg2Disabled = id === 'amneziawg2' && awg2Blocked.length > 0 && !checked
+                  const disabled = !provisioningOn || expired || awg2Disabled
+                  return (
+                    <label
+                      key={id}
+                      className={cn(
+                        'flex items-center gap-2 rounded-lg border px-2.5 py-2 text-sm transition-colors',
+                        checked
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border/70 hover:bg-muted/50',
+                        disabled ? 'opacity-60' : 'cursor-pointer',
+                      )}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(next) => toggleProtocol(id, next)}
+                        disabled={disabled}
+                        aria-label={label}
+                      />
+                      {label}
+                    </label>
+                  )
+                })}
+              </fieldset>
+            )}
             {awg2Enabled && awg2Blocked.length > 0 ? (
               <p className="text-xs text-muted-foreground">
                 {protocolLabel('amneziawg2')} не установлен на: {awg2Blocked.map((n) => n.name).join(', ')}

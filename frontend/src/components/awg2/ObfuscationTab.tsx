@@ -57,10 +57,9 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = !health?.installed || readonly
-
   const [profile, setProfile] = useState<Awg2ObfuscationResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [reimportAlert, setReimportAlert] = useState(false)
   const [haErrors, setHaErrors] = useState<Array<{ node_name?: string | null; error?: string | null }>>([])
@@ -70,6 +69,8 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   const [fp, setFp] = useState<string>('chrome')
   const [mtu, setMtu] = useState('')
   const [host, setHost] = useState('')
+
+  const disabled = !health?.installed || readonly || loadError != null
 
   const applyProfileToForm = useCallback((data: Awg2ObfuscationResponse) => {
     if (data.preset) setPreset(data.preset)
@@ -82,16 +83,21 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   const load = useCallback(async () => {
     if (!health?.installed) {
       setProfile(null)
+      setLoadError(null)
       setLoading(false)
       return
     }
     setLoading(true)
+    setLoadError(null)
     try {
       const data = await getAwg2Obfuscation()
       setProfile(data)
+      setLoadError(null)
       applyProfileToForm(data)
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Не удалось загрузить профиль обфускации')
+      const message = err instanceof Error && err.message ? err.message : 'Не удалось загрузить профиль обфускации'
+      setLoadError(message)
+      notifyError(message)
     } finally {
       setLoading(false)
     }
@@ -176,6 +182,19 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
     return (
       <div className="flex justify-center py-12">
         <Spinner label="Загрузка обфускации..." />
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="space-y-4">
+        <SettingsAlert variant="danger" title="Не удалось загрузить профиль обфускации">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Повторить
+        </Button>
       </div>
     )
   }

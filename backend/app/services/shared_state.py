@@ -32,6 +32,10 @@ def configure_shared_state(session_factory: Callable[[], Session] | None) -> Non
     _session_factory = session_factory
 
 
+def is_shared() -> bool:
+    return _session_factory is not None
+
+
 def put_state(namespace: str, key: str, value: dict[str, Any], *, ttl: timedelta) -> None:
     now = _now()
     if _session_factory is None:

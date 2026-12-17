@@ -149,7 +149,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
         description="Лимит имён конфигов на всех серверах."
         actions={
           <Badge variant="secondary">
-            {used} / {limit ?? '∞'}
+            {limit == null ? `${used} / общий` : limit === 0 ? `${used} / ∞` : `${used} / ${limit}`}
           </Badge>
         }
       >
@@ -172,7 +172,9 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
           <p className="text-xs text-muted-foreground">
             {limit == null
               ? 'Без личной квоты — действует общий лимит панели.'
-              : 'Достижение квоты блокирует добавление имён.'}
+              : limit === 0
+                ? 'Без лимита — квота имён не ограничена.'
+                : 'Достижение квоты блокирует добавление имён.'}
           </p>
           <div className="flex items-end gap-2">
             <div className="space-y-1">
@@ -182,7 +184,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
                 inputMode="numeric"
                 value={quotaInput}
                 onChange={(e) => setQuotaInput(e.target.value)}
-                placeholder="без квоты"
+                placeholder="общий лимит"
                 className="h-9 w-32"
               />
             </div>
@@ -195,6 +197,9 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
               Сохранить
             </Button>
           </div>
+          <p className="text-xs text-muted-foreground">
+            Пусто — общий лимит панели, 0 — без лимита.
+          </p>
         </div>
       </UserSection>
 

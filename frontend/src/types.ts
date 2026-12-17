@@ -500,6 +500,7 @@ export interface MonitoringNodeSummary {
   node_id: number
   node_name: string
   status: string
+  server_ip?: string | null
   connected_openvpn: number
   connected_wireguard: number
   connected_amneziawg2?: number
@@ -2200,7 +2201,11 @@ type DnsAaaaMode = 'zero' | 'nodata' | 'custom'
 
 export type DnsAaaaTarget = 'antizapret' | 'vpn'
 
-export type DnsAaaaState = Record<DnsAaaaTarget, DnsAaaaMode>
+export interface DnsAaaaState {
+  antizapret: DnsAaaaMode
+  vpn: DnsAaaaMode
+  warnings?: string[]
+}
 
 interface DnsServersOption {
   value: string
@@ -2885,6 +2890,7 @@ export interface AccessRequestResponse {
   reject_reason: string | null
   delivered_at: string | null
   receipt_file_id: string | null
+  access_cascade_warning?: string | null
   created_at: string
 }
 
@@ -3015,6 +3021,7 @@ export interface MessageThread {
   last_text: string
   last_at: string
   last_direction: 'in' | 'out'
+  last_message_id: number
   unread_count: number
 }
 

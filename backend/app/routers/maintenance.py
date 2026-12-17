@@ -9,7 +9,7 @@ from app.database import get_db
 from app.models import User
 from app.schemas import GeoIpStatusResponse, MessageResponse, ServiceRestartRequest
 from app.services import admin_maintenance_operations
-from app.services.admin_action_context import actor_from_request
+from app.services.admin_action_context import actor_from_request, audit_admin_action
 from app.services.background_tasks import background_task_service
 
 # Shared setting helpers (canonical location: app.services.app_setting_store)
@@ -57,6 +57,7 @@ def restart_service(
 
 @router.post("/maintenance/chat-attachments/purge", response_model=MessageResponse)
 def purge_chat_attachments(
+    request: Request,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -75,6 +76,12 @@ def purge_chat_attachments(
     )
     db.commit()
     cached = clear_preview_cache()
+    audit_admin_action(
+        db,
+        actor_from_request(admin, request),
+        "settings_chat_attachments_purge",
+        f"messages={cleared}",
+    )
     logger.info(
         "chat attachments purged by %s: %s messages, %s cached previews",
         admin.username,

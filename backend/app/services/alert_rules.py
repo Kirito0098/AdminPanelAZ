@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import AlertRule, AlertRuleMetric, AlertRuleOperator, Node, NodeStatus, TrafficSessionState
 from app.services.admin_notify import admin_notify_service
-from app.services.noc_report import _wg_profile
+from app.services.protocols import protocol_from_profile
 from app.services.shared_helpers import as_utc, utcnow_naive
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,10 @@ def _session_counts(db: Session) -> tuple[int, int]:
     total_ovpn = 0
     total_wg = 0
     for profile, count in active_rows:
-        if _wg_profile(profile):
+        protocol = protocol_from_profile(profile)
+        if protocol == "amneziawg2":
+            continue
+        if protocol == "wireguard":
             total_wg += int(count or 0)
         else:
             total_ovpn += int(count or 0)

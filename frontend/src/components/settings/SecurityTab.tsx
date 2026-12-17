@@ -154,6 +154,31 @@ function PanelEmpty({
   )
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback
+}
+
+function BlockLoadError({
+  title,
+  message,
+  onRetry,
+}: {
+  title: string
+  message: string
+  onRetry: () => void
+}) {
+  return (
+    <div className="space-y-3">
+      <SettingsAlert variant="danger" title={title}>
+        {message}
+      </SettingsAlert>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        Повторить
+      </Button>
+    </div>
+  )
+}
+
 function formatRemainingSeconds(seconds: number): string {
   if (seconds < 60) return `${seconds} сек`
   const minutes = Math.floor(seconds / 60)
@@ -181,12 +206,16 @@ export default function SecurityTab() {
   const [removingTempIp, setRemovingTempIp] = useState<string | null>(null)
   const [clearingBans, setClearingBans] = useState(false)
   const [sessions, setSessions] = useState<ActiveWebSession[]>([])
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
+  const [bansError, setBansError] = useState<string | null>(null)
   const [revokingSession, setRevokingSession] = useState<string | null>(null)
   const [webhookSettings, setWebhookSettings] = useState<EventWebhookSettings | null>(null)
+  const [webhookError, setWebhookError] = useState<string | null>(null)
   const [webhookUrl, setWebhookUrl] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
   const [savingWebhooks, setSavingWebhooks] = useState(false)
   const [auditStream, setAuditStream] = useState<AuditStreamSettings | null>(null)
+  const [auditStreamError, setAuditStreamError] = useState<string | null>(null)
   const [auditHttpUrl, setAuditHttpUrl] = useState('')
   const [auditSecret, setAuditSecret] = useState('')
   const [auditSyslogHost, setAuditSyslogHost] = useState('')
@@ -201,27 +230,53 @@ export default function SecurityTab() {
       const s = await getSecuritySettings()
       setSettings(s)
       setAllowedIps(s.allowed_ips.join(', '))
-      const [b, ipInfo, activeSessions, hooks, audit] = await Promise.all([
+      const [b, ipInfo, activeSessions, hooks, audit] = await Promise.allSettled([
         getScannerBans(),
         getClientIp(),
-        getActiveWebSessions().catch(() => [] as ActiveWebSession[]),
-        getEventWebhookSettings().catch(() => null),
-        getAuditStreamSettings().catch(() => null),
+        getActiveWebSessions(),
+        getEventWebhookSettings(),
+        getAuditStreamSettings(),
       ])
-      setBans(b.active_bans || [])
-      setClientIp(ipInfo.client_ip)
-      setSessions(activeSessions)
-      if (hooks) {
-        setWebhookSettings(hooks)
-        setWebhookUrl(hooks.url)
+      if (b.status === 'fulfilled') {
+        setBans(b.value.active_bans || [])
+        setBansError(null)
+      } else {
+        setBansError(errorMessage(b.reason, 'Не удалось загрузить активные блокировки'))
       }
-      if (audit) {
-        setAuditStream(audit)
-        setAuditHttpUrl(audit.http_url)
-        setAuditSyslogHost(audit.syslog_host)
+      if (ipInfo.status === 'fulfilled') {
+        setClientIp(ipInfo.value.client_ip)
+      } else {
+        notifyError(errorMessage(ipInfo.reason, 'Не удалось определить IP-адрес'))
+      }
+      if (activeSessions.status === 'fulfilled') {
+        setSessions(activeSessions.value)
+        setSessionsError(null)
+      } else {
+        setSessionsError(errorMessage(activeSessions.reason, 'Не удалось загрузить активные сессии'))
+      }
+      if (hooks.status === 'fulfilled') {
+        const hookSettings = hooks.value
+        if (hookSettings) {
+          setWebhookSettings(hookSettings)
+          setWebhookUrl(hookSettings.url)
+        }
+        setWebhookError(null)
+      } else {
+        setWebhookError(errorMessage(hooks.reason, 'Не удалось загрузить настройки уведомлений'))
+      }
+      if (audit.status === 'fulfilled') {
+        const auditSettings = audit.value
+        if (auditSettings) {
+          setAuditStream(auditSettings)
+          setAuditHttpUrl(auditSettings.http_url)
+          setAuditSyslogHost(auditSettings.syslog_host)
+        }
+        setAuditStreamError(null)
+      } else {
+        setAuditStreamError(errorMessage(audit.reason, 'Не удалось загрузить настройки журнала'))
       }
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки'
+      const message = errorMessage(err, 'Ошибка загрузки')
       setLoadError(message)
       notifyError(message)
     } finally {
@@ -241,16 +296,53 @@ export default function SecurityTab() {
     try {
       const b = await getScannerBans()
       setBans(b.active_bans || [])
-    } catch {
-      // список банов перечитывается фоновым опросом
+      setBansError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить активные блокировки')
+      setBansError(message)
+      notifyError(message)
     }
   }
 
   const loadSessions = async () => {
     try {
       setSessions(await getActiveWebSessions())
-    } catch {
-      // сессии перечитываются фоновым опросом
+      setSessionsError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить активные сессии')
+      setSessionsError(message)
+      notifyError(message)
+    }
+  }
+
+  const loadWebhooks = async () => {
+    try {
+      const hooks = await getEventWebhookSettings()
+      if (hooks) {
+        setWebhookSettings(hooks)
+        setWebhookUrl(hooks.url)
+      }
+      setWebhookError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить настройки уведомлений')
+      setWebhookError(message)
+      notifyError(message)
+    }
+  }
+
+  const loadAuditStream = async () => {
+    try {
+      const audit = await getAuditStreamSettings()
+      if (audit) {
+        setAuditStream(audit)
+        setAuditHttpUrl(audit.http_url)
+        setAuditSyslogHost(audit.syslog_host)
+      }
+      setAuditStreamError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить настройки журнала')
+      setAuditStreamError(message)
+      notifyError(message)
     }
   }
 
@@ -474,8 +566,16 @@ export default function SecurityTab() {
       <InlineProgressBar active={saving} label="Сохранение настроек..." />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <SettingsStatCard label="Web-сессии" value={sessions.length} icon={Monitor} />
-        <SettingsStatCard label="Активные блокировки" value={bans.length} icon={Ban} />
+        <SettingsStatCard
+          label="Web-сессии"
+          value={sessionsError ? '—' : sessions.length}
+          icon={Monitor}
+        />
+        <SettingsStatCard
+          label="Активные блокировки"
+          value={bansError ? '—' : bans.length}
+          icon={Ban}
+        />
         <SettingsStatCard
           label="IP-ограничение"
           value={ipRestrictionActive ? 'Вкл' : 'Выкл'}
@@ -799,7 +899,7 @@ export default function SecurityTab() {
             title="Активные web-сессии"
             description="Открытые вкладки. «Отозвать» сразу завершает сессию на сервере."
             aside={
-              sessions.length > 0 ? (
+              !sessionsError && sessions.length > 0 ? (
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {sessions.length}
                 </Badge>
@@ -807,7 +907,13 @@ export default function SecurityTab() {
             }
           />
           <CardContent className="flex flex-1 flex-col">
-            {sessions.length === 0 ? (
+            {sessionsError ? (
+              <BlockLoadError
+                title="Не удалось загрузить активные сессии"
+                message={sessionsError}
+                onRetry={() => void loadSessions()}
+              />
+            ) : sessions.length === 0 ? (
               <PanelEmpty
                 icon={Shield}
                 title="Нет активных сессий"
@@ -855,7 +961,7 @@ export default function SecurityTab() {
             title="Активные блокировки"
             description="Адреса, которые сейчас не могут подключиться к панели"
             aside={
-              bans.length > 0 ? (
+              !bansError && bans.length > 0 ? (
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {bans.length}
                 </Badge>
@@ -863,7 +969,13 @@ export default function SecurityTab() {
             }
           />
           <CardContent className="flex flex-1 flex-col space-y-3">
-            {bans.length === 0 ? (
+            {bansError ? (
+              <BlockLoadError
+                title="Не удалось загрузить активные блокировки"
+                message={bansError}
+                onRetry={() => void loadBans()}
+              />
+            ) : bans.length === 0 ? (
               <PanelEmpty
                 icon={ShieldOff}
                 title="Активных банов нет"
@@ -933,8 +1045,16 @@ export default function SecurityTab() {
               description="События из журнала действий на внешний URL"
             />
             <CardContent className="flex flex-1 flex-col space-y-3">
-              <ToggleRow
-                id="webhook-enabled"
+              {webhookError ? (
+                <BlockLoadError
+                  title="Не удалось загрузить настройки уведомлений"
+                  message={webhookError}
+                  onRetry={() => void loadWebhooks()}
+                />
+              ) : (
+                <>
+                  <ToggleRow
+                    id="webhook-enabled"
                 label="Отправлять события на внешний URL"
                 description="Интеграция с системами мониторинга и автоматизации"
                 checked={webhookSettings?.enabled ?? false}
@@ -1022,9 +1142,11 @@ export default function SecurityTab() {
                   }
                 }}
               >
-                <Save size={16} />
-                {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
-              </Button>
+                    <Save size={16} />
+                    {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
 
@@ -1035,8 +1157,16 @@ export default function SecurityTab() {
               description="SIEM, syslog или HTTP для продвинутых сценариев"
             />
             <CardContent className="flex flex-1 flex-col space-y-3">
-              <ToggleRow
-                id="audit-stream-enabled"
+              {auditStreamError ? (
+                <BlockLoadError
+                  title="Не удалось загрузить настройки журнала"
+                  message={auditStreamError}
+                  onRetry={() => void loadAuditStream()}
+                />
+              ) : (
+                <>
+                  <ToggleRow
+                    id="audit-stream-enabled"
                 label="Пересылать журнал действий"
                 description="HTTP-эндпоинт или syslog для мониторинга безопасности"
                 checked={auditStream?.enabled ?? false}
@@ -1153,9 +1283,11 @@ export default function SecurityTab() {
                 disabled={savingAuditStream || testingAuditStream}
                 onClick={() => void saveAuditStream()}
               >
-                <Save size={16} />
-                {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
-              </Button>
+                    <Save size={16} />
+                    {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
         </div>

@@ -103,7 +103,11 @@ def resolve_notify_recipient_users(db: Session, get_setting) -> list[User]:
 
     users = (
         db.query(UserModel)
-        .filter(UserModel.telegram_id.isnot(None), UserModel.role == UserRole.admin)
+        .filter(
+            UserModel.is_active.is_(True),
+            UserModel.telegram_id.isnot(None),
+            UserModel.role == UserRole.admin,
+        )
         .all()
     )
     users = [user for user in users if (user.telegram_id or "").strip()]

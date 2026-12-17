@@ -236,8 +236,9 @@ def disable_mtls(db: Session, node: Node, actor: User | None = None) -> Node:
     if node.is_local:
         raise ValueError("Локальный узел не поддерживает mTLS")
 
+    was_mtls_transport = resolve_transport_id(node) == TRANSPORT_MTLS
     was_mtls = False
-    if resolve_transport_id(node) == TRANSPORT_MTLS and _node_kind(node) != NODE_KIND_PROXY:
+    if was_mtls_transport and _node_kind(node) != NODE_KIND_PROXY:
         api_key = get_api_key_plain(node)
         if api_key:
             _disable_agent_mtls(node, api_key)
@@ -255,7 +256,7 @@ def disable_mtls(db: Session, node: Node, actor: User | None = None) -> Node:
         update_node_from_health(node, health, db)
 
     settings = get_settings()
-    if settings.audit_log_enabled and actor is not None:
+    if was_mtls_transport and settings.audit_log_enabled and actor is not None:
         log_action(
             db,
             action="node_mtls_disable",

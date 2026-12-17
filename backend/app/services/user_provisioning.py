@@ -918,13 +918,16 @@ def run_user_provision_task(task_id: str, user_id: int) -> dict[str, Any]:
     finally:
         session.close()
 
+    ok = errors == 0
+    summary_message = f"Готово: создано {created}, удалено {deleted}, ошибок {errors}"
     background_task_service.update_background_task(
         task_id,
-        status="completed",
+        status="completed" if ok else "failed",
         progress_percent=100,
-        progress_stage="Готово",
-        message=f"Готово: создано {created}, удалено {deleted}, ошибок {errors}",
-        output=json.dumps({"success": True, "items": results}, ensure_ascii=False),
+        progress_stage="Готово" if ok else "Ошибка выполнения",
+        message=summary_message,
+        error=None if ok else summary_message,
+        output=json.dumps({"success": ok, "items": results}, ensure_ascii=False),
     )
     # Task 9 hook: после завершения задачи provision — единая доставка «Доступ одобрен».
     try:
@@ -934,7 +937,7 @@ def run_user_provision_task(task_id: str, user_id: int) -> dict[str, Any]:
     except Exception as exc:  # доставка не должна ломать завершение задачи
         logger.exception("delivery follow-up after provision task failed: %s", exc)
 
-    return {"success": True, "items": results}
+    return {"success": ok, "message": summary_message, "items": results}
 
 
 def _resolve_delete_actor(session: Session, actor_username: str | None, fallback: User) -> User:

@@ -35,7 +35,13 @@ import {
   type OpenVpnFamilyGroup,
   type OpenVpnTransport,
 } from '@/lib/portalOpenVpnGroups'
-import { normalizePortalNodes, pickPortalSelection, portalClientKey, portalProfileLabel } from '@/lib/portalNodes'
+import {
+  normalizePortalNodes,
+  pickPortalSelection,
+  portalClientKey,
+  portalProfileLabel,
+  portalStatusForProtocol,
+} from '@/lib/portalNodes'
 import {
   PORTAL_OS_OPTIONS as OS_OPTIONS,
   resolveAppDownload,
@@ -415,6 +421,7 @@ export default function PortalPage() {
   const [redeemCode, setRedeemCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
   const [redeemError, setRedeemError] = useState<string | null>(null)
+  const [metaRefreshError, setMetaRefreshError] = useState<string | null>(null)
   const [bannerDismissed, setBannerDismissed] = useState(false)
   const redeemSectionRef = useRef<HTMLElement | null>(null)
   const redeemInputRef = useRef<HTMLInputElement | null>(null)
@@ -444,44 +451,64 @@ export default function PortalPage() {
     return () => window.clearTimeout(t)
   }, [toast])
 
+  function applyPortalMeta(meta: PortalMetaResponse) {
+    const next = pickPortalSelection(normalizePortalNodes(meta), selectedNodeId, selectedClientKey)
+    setData(meta)
+    setSelectedNodeId(next.node?.node_id ?? null)
+    setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
+    setProtocol(preferredClientProtocol(next.client))
+  }
+
+  async function handlePortalRefresh() {
+    try {
+      const refreshed = await fetchPublicPortalMeta(token)
+      applyPortalMeta(refreshed)
+      setMetaRefreshError(null)
+    } catch (err: unknown) {
+      setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
+    }
+  }
+
   async function handleRedeem(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const code = redeemCode.trim()
     if (!token || !code || redeeming) return
     setRedeeming(true)
     setRedeemError(null)
+    let result: Awaited<ReturnType<typeof redeemPublicPortalCode>>
     try {
-      const result = await redeemPublicPortalCode(token, code)
-      const refreshed = await fetchPublicPortalMeta(token)
-      const next = pickPortalSelection(normalizePortalNodes(refreshed), selectedNodeId, selectedClientKey)
-      setData(refreshed)
-      setSelectedNodeId(next.node?.node_id ?? null)
-      setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
-      setProtocol(preferredClientProtocol(next.client))
-      setRedeemCode('')
-      const applied = result.protocols_applied || []
-      const byProtocol = result.access_until_by_protocol || {}
-      const appliedDates = applied
-        .map((protocol) => byProtocol[protocol])
-        .filter((value): value is string => Boolean(value))
-        .sort()
-      const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
-      const protocolNames = applied
-        .map((protocol) => protocolLabel(protocol))
-        .join(', ')
-      if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
-        setToast(
-          `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
-        )
-      } else if (appliedLatest || result.access_until) {
-        setToast(
-          `Ключ принят${protocolNames ? ` (${protocolNames})` : ''}. Доступ до ${formatPortalDate(appliedLatest || result.access_until!)}`,
-        )
-      } else {
-        setToast('Ключ принят')
-      }
+      result = await redeemPublicPortalCode(token, code)
     } catch (err: unknown) {
       setRedeemError(err instanceof Error ? err.message : 'Не удалось активировать ключ')
+      setRedeeming(false)
+      return
+    }
+    setRedeemCode('')
+    setMetaRefreshError(null)
+    const applied = result.protocols_applied || []
+    const byProtocol = result.access_until_by_protocol || {}
+    const appliedDates = applied
+      .map((protocol) => byProtocol[protocol])
+      .filter((value): value is string => Boolean(value))
+      .sort()
+    const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
+    const protocolNames = applied.map((protocol) => protocolLabel(protocol)).join(', ')
+    if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
+      setToast(
+        `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
+      )
+    } else if (appliedLatest || result.access_until) {
+      setToast(
+        `Ключ принят${protocolNames ? ` (${protocolNames})` : ''}. Доступ до ${formatPortalDate(appliedLatest || result.access_until!)}`,
+      )
+    } else {
+      setToast('Ключ принят')
+    }
+    try {
+      const refreshed = await fetchPublicPortalMeta(token)
+      applyPortalMeta(refreshed)
+    } catch (err: unknown) {
+      setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
     } finally {
       setRedeeming(false)
     }
@@ -502,7 +529,7 @@ export default function PortalPage() {
   }, [activeClient, protocol])
 
   const appLink = resolveAppDownload(data?.app_links, protocol, os)
-  const status = activeClient?.status
+  const status = portalStatusForProtocol(activeClient, protocol)
   const closedAccess: ClosedAccessView | null =
     data && data.kind === 'user' ? (data.closed_access ?? null) : null
 
@@ -739,6 +766,20 @@ export default function PortalPage() {
               </Button>
             </form>
             {redeemError && <p className="text-sm text-amber-300">{redeemError}</p>}
+            {metaRefreshError && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <span>Не удалось обновить данные портала: {metaRefreshError}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
+                  onClick={() => void handlePortalRefresh()}
+                >
+                  Обновить
+                </Button>
+              </div>
+            )}
           </section>
         )}
 

@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
+import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { createLatestRequest } from '@/lib/latestRequest'
 import type { DnsServersState } from '@/types'
@@ -18,6 +19,7 @@ type DnsServersCardProps = {
 
 export default function DnsServersCard({ activeNodeId, disabled = false }: DnsServersCardProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
+  const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const idBase = useId()
   const [state, setState] = useState<DnsServersState | null>(null)
@@ -82,6 +84,12 @@ export default function DnsServersCard({ activeNodeId, disabled = false }: DnsSe
           const updated = await applyDnsServers(Number(antizapret), Number(vpn))
           success('DNS-серверы применены, резолверы перезапущены')
           if (isCurrent()) syncFromState(updated)
+          if (updated.ha_task_id) {
+            trackBackgroundTask(updated.ha_task_id, {
+              onComplete: () => success('HA-синхронизация DNS завершена'),
+              onError: (task, errMessage) => notifyError(task?.error || task?.message || errMessage),
+            })
+          }
           for (const warning of updated.warnings) notifyWarning(warning)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось применить DNS-серверы')

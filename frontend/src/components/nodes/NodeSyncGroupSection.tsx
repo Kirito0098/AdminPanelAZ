@@ -91,7 +91,9 @@ type NodeSyncGroupSectionProps = {
   nodes: Node[]
   initialGroups?: NodeSyncGroup[]
   groupsLoaded?: boolean
+  groupsError?: string | null
   onGroupsChanged?: (groups: NodeSyncGroup[]) => void
+  onRetryGroups?: () => void | Promise<void>
 }
 
 const AUTO_SYNC_POLL_MS = 30_000
@@ -200,6 +202,7 @@ function HaDomainsList({
 type SyncGroupActionsProps = {
   group: NodeSyncGroup
   actionLoading: number | null
+  locked: boolean
   compact?: boolean
   onSetup: () => void
   onDomain: () => void
@@ -211,6 +214,7 @@ type SyncGroupActionsProps = {
 function SyncGroupActions({
   group,
   actionLoading,
+  locked,
   compact = false,
   onSetup,
   onDomain,
@@ -218,8 +222,10 @@ function SyncGroupActions({
   onEdit,
   onDelete,
 }: SyncGroupActionsProps) {
-  const syncBusy = actionLoading === group.id || group.sync_status === 'pending'
   const actionBusy = actionLoading === group.id
+  const otherBusy = locked && !actionBusy
+  const syncBusy = actionBusy || group.sync_status === 'pending' || otherBusy
+  const actBusy = actionBusy || otherBusy
 
   if (compact) {
     return (
@@ -233,13 +239,13 @@ function SyncGroupActions({
           {actionBusy ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
           Синхронизировать
         </Button>
-        <Button variant="outline" size="sm" disabled={actionBusy} onClick={onVerify}>
+        <Button variant="outline" size="sm" disabled={actBusy} onClick={onVerify}>
           <ShieldCheck size={14} />
           Проверить
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" disabled={actionBusy}>
+            <Button variant="outline" size="sm" disabled={actBusy}>
               <MoreHorizontal size={14} />
               Ещё
             </Button>
@@ -250,12 +256,12 @@ function SyncGroupActions({
               Домен
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={actionBusy} onClick={onEdit}>
+            <DropdownMenuItem disabled={actBusy} onClick={onEdit}>
               Изменить
             </DropdownMenuItem>
             <DropdownMenuItem
               className="text-destructive focus:text-destructive"
-              disabled={actionBusy}
+              disabled={actBusy}
               onClick={onDelete}
             >
               <Trash2 size={14} />
@@ -291,17 +297,17 @@ function SyncGroupActions({
       <Button
         variant="outline"
         size="sm"
-        disabled={actionBusy}
+        disabled={actBusy}
         onClick={onVerify}
         title="Только проверить расхождения между основным узлом и репликой (без изменений)"
       >
         <ShieldCheck size={14} />
         Проверить
       </Button>
-      <Button variant="ghost" size="sm" disabled={actionBusy} onClick={onEdit}>
+      <Button variant="ghost" size="sm" disabled={actBusy} onClick={onEdit}>
         Изменить
       </Button>
-      <Button variant="ghost" size="sm" disabled={actionBusy} onClick={onDelete}>
+      <Button variant="ghost" size="sm" disabled={actBusy} onClick={onDelete}>
         <Trash2 size={14} />
       </Button>
     </div>
@@ -311,6 +317,7 @@ function SyncGroupActions({
 function SyncGroupCard({
   group,
   actionLoading,
+  locked,
   onDns,
   onOpenVerifyReport,
   onSetup,
@@ -321,6 +328,7 @@ function SyncGroupCard({
 }: {
   group: NodeSyncGroup
   actionLoading: number | null
+  locked: boolean
   onDns: () => void
   onOpenVerifyReport: () => void
   onSetup: () => void
@@ -374,6 +382,7 @@ function SyncGroupCard({
         <SyncGroupActions
           group={group}
           actionLoading={actionLoading}
+          locked={locked}
           compact
           onSetup={onSetup}
           onDomain={onDomain}
@@ -434,7 +443,9 @@ export default function NodeSyncGroupSection({
   nodes,
   initialGroups,
   groupsLoaded = false,
+  groupsError,
   onGroupsChanged,
+  onRetryGroups,
 }: NodeSyncGroupSectionProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { task, polling, startPoll } = useBackgroundTaskPoll()
@@ -468,6 +479,34 @@ export default function NodeSyncGroupSection({
     () => nodes.filter((n) => n.status === 'online' && (n.node_kind || 'vpn') !== 'proxy'),
     [nodes],
   )
+  const editingPrimaryNode = editing
+    ? nodes.find((node) => node.id === editing.primary_node_id) ?? null
+    : null
+  const primaryOptions = useMemo(() => {
+    const list = [...onlineNodes]
+    if (
+      editingPrimaryNode &&
+      String(editingPrimaryNode.id) === primaryId &&
+      !list.some((node) => node.id === editingPrimaryNode.id)
+    ) {
+      list.unshift(editingPrimaryNode)
+    }
+    return list
+  }, [editingPrimaryNode, onlineNodes, primaryId])
+  const replicaOptions = useMemo(() => {
+    const list = onlineNodes.filter((node) => String(node.id) !== primaryId)
+    if (!editing) return list
+    for (const id of editing.replica_node_ids) {
+      if (!replicaIds.includes(id) || list.some((node) => node.id === id)) continue
+      const current = nodes.find((node) => node.id === id)
+      if (current) list.push(current)
+    }
+    return list
+  }, [editing, nodes, onlineNodes, primaryId, replicaIds])
+  const nodeOptionLabel = (node: Node) =>
+    node.status === 'online' ? node.name : `${node.name} (${nodeStatusRu(node.status)})`
+  const actionsLocked =
+    actionLoading !== null || polling || groups.some((group) => group.sync_status === 'pending')
   const openvpnDomainError = sharedDomainError(sharedDomain, editing?.shared_domain)
   const wireguardDomainError = sharedDomainWireguard.trim()
     ? sharedDomainError(
@@ -548,6 +587,21 @@ export default function NodeSyncGroupSection({
     }
   }, [applyGroups, fetchGroups, notifyError])
 
+  const retryGroups = useCallback(async () => {
+    if (!onRetryGroups) {
+      await load()
+      return
+    }
+    setRefreshing(true)
+    try {
+      await onRetryGroups()
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки групп синхронизации')
+    } finally {
+      setRefreshing(false)
+    }
+  }, [load, notifyError, onRetryGroups])
+
   const pollAutoGroups = useCallback(async () => {
     try {
       applyGroups(await fetchGroups())
@@ -557,6 +611,10 @@ export default function NodeSyncGroupSection({
   }, [applyGroups, fetchGroups])
 
   useEffect(() => {
+    if (groupsError) {
+      setLoading(false)
+      return
+    }
     if (nodes.length < 2) {
       setLoading(false)
       seededFromContextRef.current = false
@@ -575,7 +633,7 @@ export default function NodeSyncGroupSection({
 
     seededFromContextRef.current = true
     void load()
-  }, [groupsLoaded, initialGroups, load, nodes.length, reportReplicationIssues])
+  }, [groupsError, groupsLoaded, initialGroups, load, nodes.length, reportReplicationIssues])
 
   useIntervalWhenVisible(
     () => {
@@ -668,7 +726,7 @@ export default function NodeSyncGroupSection({
   }, [])
 
   useEffect(() => {
-    if (loading || polling) return
+    if (loading || polling || actionLoading !== null) return
     for (const group of groups) {
       const taskId = group.last_sync_task_id
       if (group.sync_status !== 'pending' || !taskId) continue
@@ -688,7 +746,7 @@ export default function NodeSyncGroupSection({
       })
       break
     }
-  }, [groups, loading, load, polling, showSyncResult, startPoll])
+  }, [actionLoading, groups, loading, load, polling, showSyncResult, startPoll])
 
   /** Wrap the callback-based background poll in a promise so steps can be chained. */
   const pollToCompletion = useCallback(
@@ -709,6 +767,10 @@ export default function NodeSyncGroupSection({
    */
   const runHaSetup = useCallback(
     async (group: NodeSyncGroup) => {
+      if (actionsLocked) {
+        notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+        return
+      }
       setActionLoading(group.id)
       setSetupStage(`Синхронизация «${group.name}»: домен → копия на реплику → OpenVPN → проверка…`)
       try {
@@ -737,12 +799,16 @@ export default function NodeSyncGroupSection({
         setActionLoading(null)
       }
     },
-    [applyGroups, fetchGroups, load, notifyError, notifyWarning, pollToCompletion, showSyncResult, showVerifyResult, success],
+    [actionsLocked, applyGroups, fetchGroups, load, notifyError, notifyWarning, pollToCompletion, showSyncResult, showVerifyResult, success],
   )
 
   /** Non-destructive: re-apply the shared domain to all members (used after edits). */
   const runDomainApply = useCallback(
     async (group: NodeSyncGroup) => {
+      if (actionsLocked) {
+        notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+        return
+      }
       setActionLoading(group.id)
       setSetupStage(`Применение домена ${formatHaSharedDomains(group)} на узлах (doall.sh + client.sh 7 + OpenVPN)…`)
       try {
@@ -762,7 +828,7 @@ export default function NodeSyncGroupSection({
         await load()
       }
     },
-    [load, notifyError, pollToCompletion, showSyncResult, success],
+    [actionsLocked, load, notifyError, notifyWarning, pollToCompletion, showSyncResult, success],
   )
 
   const handleSubmit = async (event: FormEvent) => {
@@ -827,6 +893,10 @@ export default function NodeSyncGroupSection({
   }
 
   const handleVerify = async (group: NodeSyncGroup) => {
+    if (actionsLocked) {
+      notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+      return
+    }
     setActionLoading(group.id)
     const previousVerifyAt = group.last_verify_at ?? null
     try {
@@ -891,6 +961,10 @@ export default function NodeSyncGroupSection({
 
   const handleDelete = async () => {
     if (!deleteTarget) return
+    if (actionsLocked) {
+      notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+      return
+    }
     setActionLoading(deleteTarget.id)
     try {
       await deleteNodeSyncGroup(deleteTarget.id)
@@ -932,6 +1006,27 @@ export default function NodeSyncGroupSection({
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {groupsError ? (
+            <div className="space-y-2">
+              <SettingsAlert variant="danger" title="Не удалось загрузить группы синхронизации">
+                {groupsError}
+              </SettingsAlert>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void retryGroups()}
+                disabled={refreshing}
+              >
+                {refreshing ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                Повторить
+              </Button>
+            </div>
+          ) : null}
           <InlineProgressBar
             active={polling || setupStage !== null}
             label={setupStage || task?.progress_stage || task?.message || 'Синхронизация HA…'}
@@ -940,10 +1035,12 @@ export default function NodeSyncGroupSection({
           {loading ? (
             <Spinner label="Загрузка групп синхронизации..." className="py-6" />
           ) : groups.length === 0 ? (
-            <SettingsAlert variant="info" className="py-3">
-              Нет групп. Создайте HA-группу для отказоустойчивости на одном домене — мастер проведёт первичную
-              синхронизацию.
-            </SettingsAlert>
+            groupsError ? null : (
+              <SettingsAlert variant="info" className="py-3">
+                Нет групп. Создайте HA-группу для отказоустойчивости на одном домене — мастер проведёт первичную
+                синхронизацию.
+              </SettingsAlert>
+            )
           ) : (
             <ResponsiveDataView
               mobile={groups.map((group) => (
@@ -951,6 +1048,7 @@ export default function NodeSyncGroupSection({
                   key={group.id}
                   group={group}
                   actionLoading={actionLoading}
+                  locked={actionsLocked}
                   onDns={() => setDnsTarget(group)}
                   onOpenVerifyReport={() => openStoredVerifyResult(group)}
                   onSetup={() => setSetupTarget(group)}
@@ -1011,6 +1109,7 @@ export default function NodeSyncGroupSection({
                           <SyncGroupActions
                             group={group}
                             actionLoading={actionLoading}
+                            locked={actionsLocked}
                             onSetup={() => setSetupTarget(group)}
                             onDomain={() => setDomainApplyTarget(group)}
                             onVerify={() => void handleVerify(group)}
@@ -1100,9 +1199,9 @@ export default function NodeSyncGroupSection({
                       <SelectValue placeholder="Главный узел" />
                     </SelectTrigger>
                     <SelectContent>
-                      {onlineNodes.map((node) => (
+                      {primaryOptions.map((node) => (
                         <SelectItem key={node.id} value={String(node.id)}>
-                          {node.name}
+                          {nodeOptionLabel(node)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1111,19 +1210,17 @@ export default function NodeSyncGroupSection({
                 <div className="grid gap-1.5">
                   <Label>{HA_REPLICA} (мин. 1)</Label>
                   <div className="flex flex-wrap gap-2">
-                    {onlineNodes
-                      .filter((node) => String(node.id) !== primaryId)
-                      .map((node) => (
-                        <Button
-                          key={node.id}
-                          type="button"
-                          size="sm"
-                          variant={replicaIds.includes(node.id) ? 'default' : 'outline'}
-                          onClick={() => toggleReplica(node.id)}
-                        >
-                          {node.name}
-                        </Button>
-                      ))}
+                    {replicaOptions.map((node) => (
+                      <Button
+                        key={node.id}
+                        type="button"
+                        size="sm"
+                        variant={replicaIds.includes(node.id) ? 'default' : 'outline'}
+                        onClick={() => toggleReplica(node.id)}
+                      >
+                        {nodeOptionLabel(node)}
+                      </Button>
+                    ))}
                   </div>
                 </div>
                 <div className="grid gap-1.5">

@@ -42,6 +42,7 @@ export function useRoutingPage() {
     selectedProviderFiles: selection.selectedProviderFiles,
     pendingRollbackStampRef: pipeline.pendingRollbackStampRef,
     recentRollbackStamp: pipeline.recentRollbackStamp,
+    lastTaskFinishedAt: pipeline.lastTaskFinishedAt,
   })
 
   const actions = useCidrPipelineActions({

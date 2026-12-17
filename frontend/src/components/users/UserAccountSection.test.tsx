@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import UserAccountSection from './UserAccountSection'
 import type { UserProvisionSummary } from '@/types'
@@ -33,6 +33,26 @@ describe('UserAccountSection: заметка', () => {
 
     const note = screen.getByPlaceholderText(/Например: оплатил/) as HTMLTextAreaElement
     expect(note.maxLength).toBe(2000)
+  })
+})
+
+describe('UserAccountSection: сохранение входа в панель', () => {
+  it('очищает пароль только после успешного сохранения', async () => {
+    const loginUser = { ...user, panel_login_enabled: true } as unknown as UserProvisionSummary
+    const onSave = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+    render(<UserAccountSection user={loginUser} onSave={onSave} onDelete={vi.fn()} />)
+
+    const password = screen.getByLabelText('Сброс пароля') as HTMLInputElement
+    fireEvent.change(password, { target: { value: 'new-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(password.value).toBe('new-secret')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(password.value).toBe(''))
   })
 })
 

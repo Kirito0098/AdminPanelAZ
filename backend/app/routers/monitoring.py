@@ -114,11 +114,14 @@ def _build_monitoring_overview(
 def monitoring_overview(
     scope: str = Query(default="node", pattern="^(node|all)$"),
     ha_mode: str = Query(default="dedupe", pattern="^(dedupe|raw)$"),
+    bypass_cache: bool = Query(default=False),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        return _build_monitoring_overview(db, scope=scope, ha_mode=ha_mode)
+        return _build_monitoring_overview(
+            db, scope=scope, ha_mode=ha_mode, bypass_cache=bypass_cache
+        )
     except HTTPException:
         # Ошибка узла (502/503/504/401 + {code,message,hint}) должна дойти до фронта как есть.
         raise

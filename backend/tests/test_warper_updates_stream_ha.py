@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, NodeSyncGroup, User, UserRole
+from app.models import Node, NodeStatus, NodeSyncGroup, User, UserActionLog, UserRole
 from app.routers import warper as warper_router
 from app.services.stream_ticket import issue_stream_ticket
 
@@ -101,3 +101,13 @@ def test_updates_stream_still_runs_on_ha_primary(env, monkeypatch):
 
     assert response.status_code == 200, response.text
     assert '"event": "done"' in response.text
+
+    db = env.factory()
+    try:
+        rows = db.query(UserActionLog).filter_by(action="warper_update_start").all()
+    finally:
+        db.close()
+    assert len(rows) == 1
+    assert rows[0].user_id == env.admin.id
+    assert env.primary.name in (rows[0].details or "")
+    assert ticket not in (rows[0].details or "")

@@ -559,6 +559,39 @@ def _notification_counts(
     }
 
 
+def _feed_row_payload(
+    row: AdminPanelNotification,
+    state: AdminPanelNotificationState | None,
+    *,
+    last_read: int,
+    hidden_only: bool,
+    unread_only: bool,
+    needle: str,
+    now: datetime,
+) -> dict[str, object] | None:
+    if bool(state is not None and state.hidden_at is not None) != hidden_only:
+        return None
+    if unread_only and not is_unread(row.id, last_read, state, now):
+        return None
+    if needle and needle not in f"{row.title or ''} {row.message or ''}".casefold():
+        return None
+    state_payload = _state_payload(state)
+    if row.id <= last_read:
+        state_payload["read"] = True
+    return {
+        "id": row.id,
+        "category": row.category,
+        "level": row.level,
+        "event_type": row.event_type,
+        "title": row.title,
+        "message": row.message,
+        "created_at": _iso_utc(row.created_at) or "",
+        "action_payload": _payload(row.action_payload),
+        "details": parse_bell_details(row.message),
+        "state": state_payload,
+    }
+
+
 def list_notifications_for_admin(
     db: Session,
     admin: User,
@@ -574,12 +607,13 @@ def list_notifications_for_admin(
     """Лента админа: items (id DESC), число непрочитанных и счётчики по категориям.
 
     Скрытые уведомления в ленту не попадают, если не запрошены явно (``hidden_only``).
-    Поиск идёт в Python: ``LIKE`` в SQLite не сворачивает регистр кириллицы.
+    Поиск идёт в Python: ``LIKE`` в SQLite не сворачивает регистр кириллицы, поэтому
+    подходящие строки ищутся страницами до заполнения лимита или конца истории.
     """
     limit = max(1, min(int(limit), 100))
     now = datetime.utcnow()
     last_read = admin.last_read_notification_id or 0
-    enabled = enabled_bell_categories(admin)
+    enabled = sorted(enabled_bell_categories(admin))
 
     state_row = aliased(AdminPanelNotificationState)
     query = (
@@ -591,23 +625,18 @@ def list_notifications_for_admin(
                 state_row.user_id == admin.id,
             ),
         )
-        .filter(AdminPanelNotification.category.in_(sorted(enabled)))
+        .filter(AdminPanelNotification.category.in_(enabled))
         .order_by(desc(AdminPanelNotification.id))
     )
     if category:
         query = query.filter(AdminPanelNotification.category == category)
     if level:
         query = query.filter(AdminPanelNotification.level == level)
-    if before_id is not None:
-        query = query.filter(AdminPanelNotification.id < before_id)
     if hidden_only:
         query = query.filter(state_row.hidden_at.isnot(None))
     else:
         query = query.filter(or_(state_row.hidden_at.is_(None), state_row.id.is_(None)))
     if unread_only:
-        # «Непрочитано» считается в Python (is_unread), но колоколу нужны ровно limit строк:
-        # отдаём фильтр в SQL по тем же правилам — водяной знак, прочтение, скрытие, отложенное.
-        # Состояние уникально по (user_id, notification_id), поэтому join не размножает строки.
         query = (
             query.filter(AdminPanelNotification.id > last_read)
             .filter(state_row.read_at.is_(None))
@@ -616,44 +645,149 @@ def list_notifications_for_admin(
         )
 
     needle = (q or "").strip().casefold()
-    # Поиск отсеивается в Python: LIKE в SQLite не сворачивает регистр кириллицы. Поэтому
-    # окно шире страницы, иначе верхние неподходящие строки съедают слоты.
-    rows = query.limit(SEARCH_WINDOW if needle else limit).all()
-    states = _states_by_notification(db, admin.id, [row.id for row in rows])
-
     items: list[dict[str, object]] = []
-    for row in rows:
-        state = states.get(row.id)
-        if bool(state is not None and state.hidden_at is not None) != hidden_only:
-            continue
-        if unread_only and not is_unread(row.id, last_read, state, now):
-            continue
-        if needle and needle not in f"{row.title or ''} {row.message or ''}".casefold():
-            continue
-        state_payload = _state_payload(state)
-        if row.id <= last_read:
-            # Водяной знак — тоже прочтение; без этого карточка выглядит непрочитанной,
-            # хотя бейдж и счётчики считают её прочитанной.
-            state_payload["read"] = True
-        items.append(
-            {
-                "id": row.id,
-                "category": row.category,
-                "level": row.level,
-                "event_type": row.event_type,
-                "title": row.title,
-                "message": row.message,
-                "created_at": _iso_utc(row.created_at) or "",
-                "action_payload": _payload(row.action_payload),
-                "details": parse_bell_details(row.message),
-                "state": state_payload,
-            }
-        )
-        if len(items) >= limit:
-            break
+
+    def consume(rows: list[AdminPanelNotification]) -> bool:
+        states = _states_by_notification(db, admin.id, [row.id for row in rows])
+        for row in rows:
+            payload = _feed_row_payload(
+                row,
+                states.get(row.id),
+                last_read=last_read,
+                hidden_only=hidden_only,
+                unread_only=unread_only,
+                needle=needle,
+                now=now,
+            )
+            if payload is None:
+                continue
+            items.append(payload)
+            if len(items) >= limit:
+                return True
+        return False
+
+    if needle:
+        cursor = before_id
+        while True:
+            chunk_query = query
+            if cursor is not None:
+                chunk_query = chunk_query.filter(AdminPanelNotification.id < cursor)
+            rows = chunk_query.limit(SEARCH_WINDOW).all()
+            if not rows:
+                break
+            done = consume(rows)
+            if done or len(rows) < SEARCH_WINDOW:
+                break
+            cursor = rows[-1].id
+    else:
+        if before_id is not None:
+            query = query.filter(AdminPanelNotification.id < before_id)
+        consume(query.limit(limit).all())
 
     counts = _notification_counts(db, admin, last_read, now)
     return items, int(counts["unread"]), counts
+
+
+def mark_filtered_notifications_read(
+    db: Session,
+    admin: User,
+    *,
+    category: str | None = None,
+    level: str | None = None,
+    unread_only: bool = False,
+    q: str | None = None,
+    hidden_only: bool = False,
+    all_enabled: bool = False,
+) -> int:
+    """Отметить прочитанными уведомления текущего фильтра в включённых категориях."""
+    now = datetime.utcnow()
+    last_read = admin.last_read_notification_id or 0
+    enabled = sorted(enabled_bell_categories(admin))
+    if not enabled:
+        return 0
+
+    state_row = aliased(AdminPanelNotificationState)
+    query = (
+        db.query(
+            AdminPanelNotification.id,
+            AdminPanelNotification.title,
+            AdminPanelNotification.message,
+        )
+        .outerjoin(
+            state_row,
+            and_(
+                state_row.notification_id == AdminPanelNotification.id,
+                state_row.user_id == admin.id,
+            ),
+        )
+        .filter(AdminPanelNotification.category.in_(enabled))
+        .filter(AdminPanelNotification.id > last_read)
+        .filter(state_row.read_at.is_(None))
+        .order_by(desc(AdminPanelNotification.id))
+    )
+    if all_enabled:
+        query = (
+            query.filter(state_row.hidden_at.is_(None))
+            .filter(or_(state_row.snoozed_until.is_(None), state_row.snoozed_until <= now))
+        )
+    else:
+        if category:
+            query = query.filter(AdminPanelNotification.category == category)
+        if level:
+            query = query.filter(AdminPanelNotification.level == level)
+        if hidden_only:
+            query = query.filter(state_row.hidden_at.isnot(None))
+        else:
+            query = query.filter(or_(state_row.hidden_at.is_(None), state_row.id.is_(None)))
+        if unread_only:
+            query = (
+                query.filter(state_row.hidden_at.is_(None))
+                .filter(or_(state_row.snoozed_until.is_(None), state_row.snoozed_until <= now))
+            )
+
+    needle = (q or "").strip().casefold()
+    ids: list[int] = []
+    if needle:
+        cursor: int | None = None
+        while True:
+            chunk_query = query
+            if cursor is not None:
+                chunk_query = chunk_query.filter(AdminPanelNotification.id < cursor)
+            rows = chunk_query.limit(SEARCH_WINDOW).all()
+            if not rows:
+                break
+            for row_id, title, message in rows:
+                if needle in f"{title or ''} {message or ''}".casefold():
+                    ids.append(int(row_id))
+            cursor = int(rows[-1][0])
+            if len(rows) < SEARCH_WINDOW:
+                break
+    else:
+        ids = [int(row[0]) for row in query.all()]
+    if not ids:
+        return 0
+
+    for start in range(0, len(ids), _ID_CHUNK_SIZE):
+        chunk_ids = ids[start : start + _ID_CHUNK_SIZE]
+        statement = sqlite_insert(AdminPanelNotificationState).values(
+            [
+                {
+                    "user_id": admin.id,
+                    "notification_id": notification_id,
+                    "read_at": now,
+                    "updated_at": now,
+                }
+                for notification_id in chunk_ids
+            ]
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["user_id", "notification_id"],
+            set_={"read_at": now, "updated_at": now},
+        )
+        db.execute(statement)
+    db.commit()
+    notify_stream_update()
+    return len(ids)
 
 
 def mark_notifications_read(db: Session, admin: User, up_to_id: int) -> None:

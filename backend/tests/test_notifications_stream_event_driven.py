@@ -135,3 +135,47 @@ def test_stream_passes_viewer_id_and_does_not_wait_in_to_thread(monkeypatch):
         await generator.aclose()
 
     asyncio.run(main())
+
+
+def test_stream_emits_update_again_after_tick_error(monkeypatch):
+    state = {"fail": False, "calls": 0}
+    payload = {
+        "max_notification_id": 1,
+        "pending_request_ids": [],
+        "tasks": [],
+    }
+
+    def snapshot(db, admin_id=None):
+        state["calls"] += 1
+        if state["fail"]:
+            raise RuntimeError("database is locked")
+        return payload
+
+    monkeypatch.setattr(notifications, "admin_from_stream_ticket", lambda db, ticket, name: None)
+    monkeypatch.setattr(
+        notifications, "_db_session_factory", lambda: SimpleNamespace(close=lambda: None)
+    )
+    monkeypatch.setattr(notifications, "notifications_stream_snapshot", snapshot)
+
+    async def main():
+        response = await notifications.notifications_stream(_Request(), ticket="t")
+        generator = response.body_iterator
+        first = await asyncio.wait_for(generator.__anext__(), 2)
+        assert first.startswith("event: update")
+
+        state["fail"] = True
+        pending = asyncio.create_task(generator.__anext__())
+        await asyncio.sleep(0)
+        apn.notify_stream_update()
+        error_event = await asyncio.wait_for(pending, 2)
+        assert error_event.startswith("event: error")
+
+        state["fail"] = False
+        pending = asyncio.create_task(generator.__anext__())
+        await asyncio.sleep(0)
+        apn.notify_stream_update()
+        recovered = await asyncio.wait_for(pending, 2)
+        assert recovered.startswith("event: update")
+        await generator.aclose()
+
+    asyncio.run(main())

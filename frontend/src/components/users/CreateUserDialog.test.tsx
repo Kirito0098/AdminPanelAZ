@@ -49,6 +49,7 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 const { default: CreateUserDialog } = await import('./CreateUserDialog')
 const { setActiveTimeZone } = await import('@/lib/datetime')
 const nodesApi = await import('@/api/nodes')
+const configsApi = await import('@/api/configs')
 
 const originalTz = process.env.TZ
 
@@ -107,6 +108,68 @@ describe('CreateUserDialog: загрузка узлов', () => {
     fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
 
     expect(await screen.findByText(/Не удалось получить HA-группы/)).toBeTruthy()
+  })
+})
+
+describe('CreateUserDialog: квота и ошибки загрузки', () => {
+  it('передаёт введённый 0 как безлимит, а не как общий лимит', async () => {
+    vi.mocked(nodesApi.getNodes).mockResolvedValueOnce([
+      {
+        id: 1,
+        name: 'node-1',
+        node_kind: 'vpn',
+        status: 'online',
+        metadata: {},
+        is_local: true,
+        mtls_enabled: false,
+        host: 'h',
+        port: 9100,
+        created_at: '',
+        updated_at: '',
+      } as never,
+    ])
+    const onCreate = vi.fn()
+    render(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={onCreate} />)
+
+    fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'ivan' } })
+    fireEvent.change(screen.getByLabelText('Базовое имя конфигов'), { target: { value: 'ivan' } })
+    fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Узел node-1' }))
+    fireEvent.change(screen.getByLabelText('Квота имён на пользователя (необязательно)'), {
+      target: { value: '0' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Создать абонента/ }))
+
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config_quota: 0 })),
+    )
+  })
+
+  it('ошибка загрузки узлов показывает сообщение и повтор вместо «Узлов нет»', async () => {
+    vi.mocked(nodesApi.getNodes).mockRejectedValueOnce(new Error('Узлы недоступны'))
+    render(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+
+    fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'ivan' } })
+    fireEvent.change(screen.getByLabelText('Базовое имя конфигов'), { target: { value: 'ivan' } })
+    fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
+
+    expect(await screen.findByText(/Узлы недоступны/)).toBeTruthy()
+    expect(screen.queryByText(/Узлов нет/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
+  })
+
+  it('ошибка загрузки конфигов показывает сообщение и повтор вместо «Нет подходящих конфигов»', async () => {
+    vi.mocked(configsApi.getAssignableConfigs).mockRejectedValueOnce(new Error('Конфиги недоступны'))
+    render(<CreateUserDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />)
+
+    fireEvent.click(screen.getByLabelText('Без новых конфигов (привязать существующие)'))
+    fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'ivan' } })
+    fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
+
+    expect(await screen.findByText(/Конфиги недоступны/)).toBeTruthy()
+    expect(screen.queryByText(/Нет подходящих конфигов/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
   })
 })
 

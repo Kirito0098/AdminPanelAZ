@@ -11,9 +11,13 @@ const api = vi.hoisted(() => ({
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 const replica = vi.hoisted(() => ({ readonly: false }))
+const center = vi.hoisted(() => ({ refetchAll: vi.fn() }))
 
 vi.mock('@/api/notifications', () => api)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
+vi.mock('@/context/NotificationCenterContext', () => ({
+  useNotificationCenter: () => center,
+}))
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({
   useHaReplicaReadonly: () => replica.readonly,
 }))
@@ -70,5 +74,6 @@ describe('BellNotifyMatrix: сохранение и терминология', (
     await waitFor(() => expect(api.saveBellNotifyAdmin).toHaveBeenCalledTimes(1))
     expect(api.saveBellNotifyAdmin).toHaveBeenCalledWith(1, { ...admin.categories, nodes: false })
     expect(notif.success).toHaveBeenCalledWith('Подписка сохранена')
+    expect(center.refetchAll).toHaveBeenCalledTimes(1)
   })
 })

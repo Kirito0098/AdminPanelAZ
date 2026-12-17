@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import type { MessageThread } from '@/types'
 
 const THREADS_PAGE_SIZE = 50
+const MAX_THREADS_LIMIT = 200
 const SKELETON_ROWS = ['one', 'two', 'three', 'four', 'five'] as const
 
 /** Раздел «Сообщения»: список диалогов и лента выбранного (на узких экранах — по очереди). */
@@ -41,7 +42,11 @@ export default function MessagesPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
-  const requests = useLatestRequest(`${query}|${unreadOnly}`)
+  const filterKey = JSON.stringify([query, unreadOnly])
+  const requests = useLatestRequest(filterKey)
+  const filterKeyRef = useRef('')
+  const loadingMoreRef = useRef(false)
+  const loadMoreSeqRef = useRef(0)
 
   const threadsRef = useRef(threads)
   useEffect(() => {
@@ -50,7 +55,13 @@ export default function MessagesPage() {
 
   const load = useCallback(async (silent = false) => {
     const isCurrent = requests.begin()
-    const limit = silent ? Math.max(THREADS_PAGE_SIZE, threadsRef.current.length) : THREADS_PAGE_SIZE
+    loadMoreSeqRef.current += 1
+    loadingMoreRef.current = false
+    setLoadingMore(false)
+    const sameFilter = filterKeyRef.current === filterKey
+    const limit = sameFilter
+      ? Math.min(MAX_THREADS_LIMIT, Math.max(THREADS_PAGE_SIZE, threadsRef.current.length))
+      : THREADS_PAGE_SIZE
     if (!silent) setError(null)
     try {
       const data = await getMessageThreads({
@@ -60,6 +71,7 @@ export default function MessagesPage() {
         offset: 0,
       })
       if (!isCurrent()) return
+      filterKeyRef.current = filterKey
       setThreads(data)
       setHasMore(data.length === limit)
       setError(null)
@@ -70,31 +82,43 @@ export default function MessagesPage() {
     } finally {
       if (isCurrent()) setFirstLoad(false)
     }
-  }, [query, unreadOnly, requests])
+  }, [filterKey, query, requests, unreadOnly])
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || !hasMore) return
+    if (loadingMoreRef.current || !hasMore) return
+    const current = threadsRef.current
+    const last = current[current.length - 1]
     const isCurrent = requests.begin()
+    const seq = ++loadMoreSeqRef.current
+    loadingMoreRef.current = true
     setLoadingMore(true)
     try {
       const data = await getMessageThreads({
         q: query || undefined,
         unread: unreadOnly,
         limit: THREADS_PAGE_SIZE,
-        offset: threads.length,
+        ...(last && typeof last.last_message_id === 'number'
+          ? { beforeLastMessageId: last.last_message_id }
+          : { offset: current.length }),
       })
-      if (!isCurrent()) return
-      setThreads((prev) => [...prev, ...data.filter((row) => !prev.some((item) => item.user_id === row.user_id))])
+      if (!isCurrent() || seq !== loadMoreSeqRef.current) return
+      setThreads((prev) => [
+        ...prev,
+        ...data.filter((row) => !prev.some((item) => item.user_id === row.user_id)),
+      ])
       setHasMore(data.length === THREADS_PAGE_SIZE)
       setError(null)
     } catch (err) {
-      if (isCurrent()) {
+      if (isCurrent() && seq === loadMoreSeqRef.current) {
         setError(err instanceof ApiError ? err.message : 'Не удалось загрузить ещё диалоги')
       }
     } finally {
-      if (isCurrent()) setLoadingMore(false)
+      if (seq === loadMoreSeqRef.current) {
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      }
     }
-  }, [hasMore, loadingMore, query, unreadOnly, requests, threads])
+  }, [hasMore, query, requests, unreadOnly])
 
   useEffect(() => {
     void load()

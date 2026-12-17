@@ -78,8 +78,9 @@ interface NotificationCenterValue {
   streamError: boolean
   retryStream: () => void
   loadMore: () => Promise<void>
-  markAllRead: () => Promise<void>
+  markAllRead: (allEnabled?: boolean) => Promise<void>
   setState: (id: number, patch: NotificationStatePatch) => Promise<void>
+  refetchAll: () => Promise<void>
 }
 
 const NotificationCenterContext = createContext<NotificationCenterValue | null>(null)
@@ -179,14 +180,35 @@ function collectSnoozes(
   return [...result.values()]
 }
 
-function streamSnapshotKey(data: unknown): string | null {
+function parseStreamSnapshot(data: unknown): {
+  key: string
+  maxId: number
+  pendingCount: number
+} | null {
   if (!data || typeof data !== 'object') return null
   const raw = data as Record<string, unknown>
   if (typeof raw.max_notification_id !== 'number') return null
-  const pending = Array.isArray(raw.pending_request_ids)
-    ? raw.pending_request_ids.filter((id): id is number => typeof id === 'number').join(',')
-    : ''
-  return `${raw.max_notification_id}|${pending}`
+  const pendingIds = Array.isArray(raw.pending_request_ids)
+    ? raw.pending_request_ids.filter((id): id is number => typeof id === 'number')
+    : []
+  const viewer =
+    raw.viewer_state && typeof raw.viewer_state === 'object'
+      ? (raw.viewer_state as Record<string, unknown>)
+      : {}
+  const viewerKey = [
+    viewer.last_read ?? null,
+    viewer.bell_categories ?? null,
+    viewer.state_count ?? null,
+    viewer.state_updated_at ?? null,
+    viewer.snoozed_active ?? null,
+  ]
+    .map((value) => JSON.stringify(value))
+    .join('|')
+  return {
+    key: `${raw.max_notification_id}|${pendingIds.join(',')}|${viewerKey}`,
+    maxId: raw.max_notification_id,
+    pendingCount: pendingIds.length,
+  }
 }
 
 export function NotificationCenterProvider({ children }: { children: React.ReactNode }) {
@@ -221,6 +243,8 @@ export function NotificationCenterProvider({ children }: { children: React.React
   const streamFailedRef = useRef(false)
   const lastSnapshotKeyRef = useRef<string | null>(null)
   const streamRef = useRef<StreamHandle | null>(null)
+  const knownMaxNotificationIdRef = useRef(0)
+  const restPendingCountRef = useRef(0)
   const snoozeTrackRef = useRef<Map<number, TrackedSnooze>>(new Map())
 
   const knownItems = useMemo(() => {
@@ -290,6 +314,10 @@ export function NotificationCenterProvider({ children }: { children: React.React
     try {
       const data = await fetchNotifications(buildParams())
       if (generation !== feedGenerationRef.current) return
+      for (const item of data.items) {
+        if (item.id > knownMaxNotificationIdRef.current) knownMaxNotificationIdRef.current = item.id
+      }
+      restPendingCountRef.current = data.pending_requests_count
       setItems(data.items)
       applyCounts(data.counts, countsSeq)
       setHasMore(data.items.length >= PAGE_SIZE)
@@ -317,6 +345,12 @@ export function NotificationCenterProvider({ children }: { children: React.React
     try {
       const data = await fetchNotifications({ limit: BELL_FETCH_LIMIT })
       if (generation === bellGenerationRef.current) {
+        for (const item of data.items) {
+          if (item.id > knownMaxNotificationIdRef.current) {
+            knownMaxNotificationIdRef.current = item.id
+          }
+        }
+        restPendingCountRef.current = data.pending_requests_count
         setBellItems(data.items)
         applyCounts(data.counts, countsSeq)
       }
@@ -340,7 +374,18 @@ export function NotificationCenterProvider({ children }: { children: React.React
       loadMoreSeqRef.current += 1
       loadingMoreRef.current = false
       setLoadingMore(false)
-      const next = { ...queryRef.current, ...patch }
+      const previous = queryRef.current
+      const next = { ...previous, ...patch }
+      const changed =
+        next.category !== previous.category ||
+        next.level !== previous.level ||
+        next.unreadOnly !== previous.unreadOnly ||
+        next.q !== previous.q ||
+        next.hiddenOnly !== previous.hiddenOnly
+      if (changed) {
+        setItems([])
+        setHasMore(false)
+      }
       queryRef.current = next
       setQueryState(next)
       void refetch()
@@ -379,18 +424,23 @@ export function NotificationCenterProvider({ children }: { children: React.React
     if (!isAdmin) return
     const stream = openNotificationsStream(
       (data) => {
-        const key = streamSnapshotKey(data)
-        if (skipInitialSnapshotRef.current && !streamFailedRef.current) {
-          // Сервер всегда шлёт стартовый снимок при подключении; первая загрузка
-          // уже сделана эффектами выше, поэтому её не дублируем.
-          skipInitialSnapshotRef.current = false
-          lastSnapshotKeyRef.current = key
-          return
-        }
+        const snapshot = parseStreamSnapshot(data)
+        const first = skipInitialSnapshotRef.current
         skipInitialSnapshotRef.current = false
+        const recovered = streamFailedRef.current
         streamFailedRef.current = false
-        if (key !== null && key === lastSnapshotKeyRef.current) return
-        lastSnapshotKeyRef.current = key
+        setStreamError(false)
+        if (first && !recovered && snapshot) {
+          const stale =
+            snapshot.maxId > knownMaxNotificationIdRef.current ||
+            snapshot.pendingCount > restPendingCountRef.current
+          if (!stale) {
+            lastSnapshotKeyRef.current = snapshot.key
+            return
+          }
+        }
+        if (snapshot && snapshot.key === lastSnapshotKeyRef.current) return
+        lastSnapshotKeyRef.current = snapshot?.key ?? null
         scheduleRefresh()
       },
       {
@@ -512,19 +562,30 @@ export function NotificationCenterProvider({ children }: { children: React.React
     }
   }, [applyCounts, buildParams, isAdmin, items, notifyError])
 
-  const markAllRead = useCallback(async () => {
-    if (!isAdmin) return
-    try {
-      const latest = await fetchNotifications({ limit: 1 })
-      const topId = latest.items[0]?.id
-      if (!topId) return
-      await markNotificationsRead(topId)
-    } catch {
-      notifyError('Не удалось отметить уведомления прочитанными')
-    } finally {
-      await refetchAll()
-    }
-  }, [isAdmin, notifyError, refetchAll])
+  const markAllRead = useCallback(
+    async (allEnabled = false) => {
+      if (!isAdmin) return
+      const current = queryRef.current
+      const q = current.q.trim().slice(0, MAX_SEARCH_LENGTH)
+      const params = allEnabled
+        ? { all_enabled: true }
+        : {
+            ...(current.category === 'all' ? {} : { category: current.category }),
+            ...(current.level === 'all' ? {} : { level: current.level }),
+            ...(current.unreadOnly ? { unread_only: true } : {}),
+            ...(current.hiddenOnly ? { hidden_only: true } : {}),
+            ...(q ? { q } : {}),
+          }
+      try {
+        await markNotificationsRead(params)
+      } catch {
+        notifyError('Не удалось отметить уведомления прочитанными')
+      } finally {
+        await refetchAll()
+      }
+    },
+    [isAdmin, notifyError, refetchAll],
+  )
 
   const updateTrackedSnooze = useCallback(
     (id: number, patch: NotificationStatePatch) => {
@@ -599,6 +660,7 @@ export function NotificationCenterProvider({ children }: { children: React.React
       loadMore,
       markAllRead,
       setState,
+      refetchAll,
     }),
     [
       items,
@@ -620,6 +682,7 @@ export function NotificationCenterProvider({ children }: { children: React.React
       loadMore,
       markAllRead,
       setState,
+      refetchAll,
     ],
   )
 

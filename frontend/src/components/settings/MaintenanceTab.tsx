@@ -166,9 +166,10 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [nodes, setNodes] = useState<Node[]>([])
   const [rebootNodeId, setRebootNodeId] = useState<number | null>(null)
-  const [pendingReboot, setPendingReboot] = useState<ServerRebootPendingItem | null>(null)
-  const [rebootCountdownSec, setRebootCountdownSec] = useState(0)
-  const [rebootCancelling, setRebootCancelling] = useState(false)
+  const [pendingReboots, setPendingReboots] = useState<ServerRebootPendingItem[]>([])
+  const [pendingRebootsError, setPendingRebootsError] = useState<string | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [rebootCancelling, setRebootCancelling] = useState<string | null>(null)
   const [rebootScheduling, setRebootScheduling] = useState(false)
   const [retention, setRetention] = useState<RetentionSettings | null>(null)
   const retentionSavedRef = useRef<RetentionSettings | null>(null)
@@ -215,44 +216,37 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const pollPendingReboot = useCallback(() => {
     void getPendingServerReboots()
       .then((resp) => {
-        const item = resp.items.find((i) => i.reboot_id === pendingReboot?.reboot_id)
-        setPendingReboot(item ?? null)
+        setPendingReboots(resp.items)
+        setPendingRebootsError(null)
       })
-      .catch(() => {})
-  }, [pendingReboot?.reboot_id])
-
-  useEffect(() => {
-    void getPendingServerReboots()
-      .then((resp) => {
-        if (resp.items.length > 0) setPendingReboot(resp.items[0])
+      .catch((err) => {
+        setPendingRebootsError(
+          err instanceof ApiError ? err.message : 'Не удалось проверить запланированные перезагрузки',
+        )
       })
-      .catch(() => {})
   }, [])
 
-  useIntervalWhenVisible(pollPendingReboot, 3000, {
-    enabled: Boolean(pendingReboot),
-    restartKey: pendingReboot?.reboot_id ?? null,
+  useEffect(() => {
+    pollPendingReboot()
+  }, [pollPendingReboot])
+
+  useIntervalWhenVisible(pollPendingReboot, pendingReboots.length > 0 ? 3000 : 15000, {
+    enabled: true,
     onBecomeVisible: pollPendingReboot,
   })
 
   useEffect(() => {
-    if (!pendingReboot) {
-      setRebootCountdownSec(0)
-      return
-    }
-    const tick = () => {
-      const sec = Math.max(
-        0,
-        Math.ceil((new Date(pendingReboot.execute_at).getTime() - Date.now()) / 1000),
-      )
-      setRebootCountdownSec(sec)
-    }
-    tick()
-    const id = window.setInterval(tick, 1000)
+    if (pendingReboots.length === 0) return
+    setNowMs(Date.now())
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(id)
-  }, [pendingReboot])
+  }, [pendingReboots.length])
+
+  const rebootCountdown = (reboot: ServerRebootPendingItem) =>
+    Math.max(0, Math.ceil((new Date(reboot.execute_at).getTime() - nowMs) / 1000))
 
   const vpnNodes = nodes
+  const pendingNodeIds = new Set(pendingReboots.map((reboot) => reboot.node_id))
   const selectedRebootNode = vpnNodes.find((n) => n.id === rebootNodeId) ?? null
 
   const handlePurgeChatPhotos = () => {
@@ -277,7 +271,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   }
 
   const handleScheduleReboot = () => {
-    if (rebootNodeId == null || pendingReboot) return
+    if (rebootNodeId == null || pendingNodeIds.has(rebootNodeId)) return
     const nodeName = selectedRebootNode?.name ?? String(rebootNodeId)
     confirm({
       title: 'Перезагрузить ОС сервера?',
@@ -300,7 +294,10 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
         setRebootScheduling(true)
         try {
           const resp = await scheduleServerReboot(rebootNodeId, 'REBOOT')
-          setPendingReboot(resp)
+          setPendingReboots((prev) => [
+            ...prev.filter((item) => item.reboot_id !== resp.reboot_id),
+            resp,
+          ])
           success(resp.message || 'Перезагрузка ОС запланирована')
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось запланировать перезагрузку')
@@ -311,17 +308,17 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     })
   }
 
-  const handleCancelReboot = async () => {
-    if (!pendingReboot || rebootCancelling) return
-    setRebootCancelling(true)
+  const handleCancelReboot = async (reboot: ServerRebootPendingItem) => {
+    if (rebootCancelling) return
+    setRebootCancelling(reboot.reboot_id)
     try {
-      await cancelServerReboot(pendingReboot.reboot_id)
-      setPendingReboot(null)
+      await cancelServerReboot(reboot.reboot_id)
+      setPendingReboots((prev) => prev.filter((item) => item.reboot_id !== reboot.reboot_id))
       success('Перезагрузка ОС отменена')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось отменить перезагрузку')
     } finally {
-      setRebootCancelling(false)
+      setRebootCancelling(null)
     }
   }
 
@@ -855,28 +852,32 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {pendingReboot && (
-            <SettingsAlert variant="danger" title="Перезагрузка ОС запланирована">
+          {pendingRebootsError && (
+            <SettingsAlert variant="warning" title="Не удалось проверить запланированные перезагрузки">
+              {pendingRebootsError}
+            </SettingsAlert>
+          )}
+
+          {pendingReboots.map((reboot) => (
+            <SettingsAlert key={reboot.reboot_id} variant="danger" title="Перезагрузка ОС запланирована">
               <div className="space-y-2">
                 <p>
-                  Узел «{pendingReboot.node_name}» будет перезагружен через{' '}
-                  <strong>{rebootCountdownSec} с</strong>.
+                  Узел «{reboot.node_name}» будет перезагружен через{' '}
+                  <strong>{rebootCountdown(reboot)} с</strong>.
                 </p>
-                {pendingReboot.warning && (
-                  <p className="text-destructive">{pendingReboot.warning}</p>
-                )}
+                {reboot.warning && <p className="text-destructive">{reboot.warning}</p>}
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={rebootCancelling}
-                  onClick={() => void handleCancelReboot()}
+                  disabled={rebootCancelling !== null}
+                  onClick={() => void handleCancelReboot(reboot)}
                 >
-                  {rebootCancelling ? 'Отмена...' : 'Отменить перезагрузку'}
+                  {rebootCancelling === reboot.reboot_id ? 'Отмена...' : 'Отменить перезагрузку'}
                 </Button>
               </div>
             </SettingsAlert>
-          )}
+          ))}
 
           {vpnNodes.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border/80 px-3 py-4 text-center text-sm text-muted-foreground">
@@ -888,14 +889,14 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 <button
                   key={node.id}
                   type="button"
-                  disabled={!!pendingReboot}
+                  disabled={pendingNodeIds.has(node.id)}
                   onClick={() => setRebootNodeId(node.id)}
                   className={cn(
                     'rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
                     rebootNodeId === node.id
                       ? 'border-destructive/40 bg-destructive/[0.06] ring-1 ring-destructive/30'
                       : 'hover:border-muted-foreground/30 hover:bg-muted/40',
-                    pendingReboot && 'opacity-60',
+                    pendingNodeIds.has(node.id) && 'opacity-60',
                   )}
                 >
                   <span className="flex flex-wrap items-center gap-2">
@@ -920,7 +921,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
               className="w-full sm:w-auto"
               variant="destructive"
               size="sm"
-              disabled={!!busy || !!pendingReboot || rebootNodeId == null || rebootScheduling}
+              disabled={!!busy || rebootNodeId == null || pendingNodeIds.has(rebootNodeId) || rebootScheduling}
               onClick={handleScheduleReboot}
             >
               <Power size={16} />

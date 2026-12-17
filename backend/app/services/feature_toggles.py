@@ -102,7 +102,13 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="minimal",
         default=True,
         group="app_module",
-        api_prefixes=("/api/client-access/openvpn",),
+        api_prefixes=(
+            "/api/client-access/openvpn",
+            "/api/openvpn-tuning",
+            "/api/dns-servers",
+            "/api/dns-aaaa",
+            "/api/openvpn-buffer-guard",
+        ),
         frontend_paths=("/protocols/openvpn",),
     ),
     FeatureToggleDefinition(
@@ -144,6 +150,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
             "/api/logs/openvpn-events",
             "/api/logs/openvpn-sockets",
             "/api/monitoring/overview",
+            "/api/monitoring/resource-history",
         ),
         # Весь роутер мониторинга: частичный список путей оставлял stream/incidents/историю
         # доступными при выключенном модуле «Наблюдение».
@@ -160,6 +167,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="medium",
         default=True,
         group="app_module",
+        api_paths=("/api/monitoring/resource-history",),
         api_prefixes=("/api/server-monitor",),
         frontend_paths=("/monitoring",),
     ),
@@ -251,7 +259,6 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         api_prefixes=("/api/tg-mini", "/api/telegram"),
         api_paths=(
             "/api/auth/telegram",
-            "/api/auth/telegram/config",
             "/api/settings/telegram",
             "/api/settings/admin-notify",
         ),
@@ -1591,6 +1598,14 @@ def is_nodes_enabled(db=None) -> bool:
 
     _ = db
     return get_feature_service().is_enabled("nodes")
+
+
+def is_openvpn_enabled(db=None) -> bool:
+    """OpenVPN page/mutations gate; handlers under ALWAYS_ALLOWED /api/nodes check it themselves."""
+    from app.services.feature_guards import get_feature_service
+
+    _ = db
+    return get_feature_service().is_enabled("openvpn")
 
 
 def is_node_ssh_transport_enabled(db=None) -> bool:

@@ -28,6 +28,7 @@ from app.models import (
     OpenVpnAccessPolicy,
     User,
     UserPortalToken,
+    UserTrafficSample,
     UserTrafficStatProtocol,
     VpnConfig,
     WgAccessPolicy,
@@ -36,12 +37,20 @@ from app.services.config_access import is_config_owner
 from app.services.node_adapter import node_request_timeout_cap
 from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import find_sync_group_containing_node
+from app.services.openvpn_group import OPENVPN_PROTOCOL_ALL, WIREGUARD_PROTOCOL
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files, openvpn_transport
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
-from app.services.traffic_limit import human_bytes
+from app.services.traffic_limit import (
+    AMNEZIAWG2_PROTOCOL,
+    TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
+    get_client_consumed_traffic_bytes,
+    get_traffic_limit_period_bounds,
+    human_bytes,
+    resolve_traffic_limit_state,
+)
 from app.services.vpn_profile_visibility import (
     feature_flags_from_service,
     get_default_visible_vpn_profiles,
@@ -431,6 +440,15 @@ def _owned_portal_targets(db: Session, *, user_id: int) -> list[tuple[int, str]]
     return targets
 
 
+def _portal_token_expired(db: Session, row: ClientPortalToken | UserPortalToken) -> bool:
+    if row.created_at is None:
+        return False
+    expires_at = portal_link_expires_at(row.created_at, get_portal_link_ttl_days(db))
+    if expires_at is None:
+        return False
+    return datetime.now(timezone.utc).replace(tzinfo=None) >= expires_at
+
+
 def get_or_create_portal_token(
     db: Session,
     *,
@@ -444,6 +462,8 @@ def get_or_create_portal_token(
     name = configs[0].client_name
     existing = _active_token(db, node_id=node_id, client_name=name)
     if existing:
+        if _portal_token_expired(db, existing):
+            return rotate_portal_token(db, client_name=name, creator=creator)
         return existing
     row = ClientPortalToken(
         token=_new_token_value(db, prefix=CLIENT_PORTAL_TOKEN_PREFIX),
@@ -614,6 +634,8 @@ def get_or_create_user_portal_token(
     ensure_portal_user(db, user_id)
     existing = _active_user_token(db, user_id=user_id)
     if existing:
+        if _portal_token_expired(db, existing):
+            return rotate_user_portal_token(db, user_id=user_id, creator=creator)
         return existing
     row = UserPortalToken(
         token=_new_token_value(db, prefix=USER_PORTAL_TOKEN_PREFIX),
@@ -882,42 +904,57 @@ def _format_bytes_label(n: int) -> str:
     return human_bytes(max(0, int(n or 0)), units=("B", "KiB", "MiB", "GiB", "TiB"), digits=2) or "0 B"
 
 
-def _policy_blocked(policy) -> bool:
+_PORTAL_PROTOCOL_TRAFFIC_TYPES: dict[str, frozenset[str]] = {
+    "openvpn": OPENVPN_PROTOCOL_ALL,
+    "wireguard": WIREGUARD_PROTOCOL,
+    "amneziawg": WIREGUARD_PROTOCOL,
+    "amneziawg2": AMNEZIAWG2_PROTOCOL,
+}
+_PORTAL_PROTOCOL_ORDER = ("openvpn", "wireguard", "amneziawg", "amneziawg2")
+
+
+def _policy_blocked(policy, *, now: datetime | None = None) -> bool:
     if policy is None:
         return False
-    if policy.is_permanent_blocked:
+    if getattr(policy, "is_permanent_blocked", False):
         return True
-    if policy.is_temp_blocked:
-        return True
-    until = policy.block_until
+    if not getattr(policy, "is_temp_blocked", False):
+        return False
+    until = getattr(policy, "block_until", None)
     if until is None:
         return False
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    current = now or datetime.now(timezone.utc).replace(tzinfo=None)
     try:
-        return until > now
+        return until > current
     except TypeError:
         return False
 
 
-def _collect_access_policies(db: Session, *, node_id: int, client_name: str, protocols: set[str]) -> list:
-    policies = []
+def _collect_access_policies(
+    db: Session, *, node_id: int, client_name: str, protocols: set[str]
+) -> dict[str, object]:
+    policies: dict[str, object] = {}
     if "openvpn" in protocols:
-        policies.append(
+        row = (
             db.query(OpenVpnAccessPolicy)
             .filter(OpenVpnAccessPolicy.node_id == node_id, OpenVpnAccessPolicy.client_name == client_name)
             .first()
         )
+        if row is not None:
+            policies["openvpn"] = row
     if "wireguard" in protocols or "amneziawg" in protocols:
         # WG policy rows are stored lowercased across the stack.
         wg_name = client_name.lower()
-        policies.append(
+        row = (
             db.query(WgAccessPolicy)
             .filter(WgAccessPolicy.node_id == node_id, WgAccessPolicy.client_name == wg_name)
             .first()
         )
+        if row is not None:
+            policies["wireguard" if "wireguard" in protocols else "amneziawg"] = row
     if "amneziawg2" in protocols:
         awg2_name = client_name.lower()
-        policies.append(
+        row = (
             db.query(AmneziaWg2AccessPolicy)
             .filter(
                 AmneziaWg2AccessPolicy.node_id == node_id,
@@ -925,7 +962,9 @@ def _collect_access_policies(db: Session, *, node_id: int, client_name: str, pro
             )
             .first()
         )
-    return [p for p in policies if p is not None]
+        if row is not None:
+            policies["amneziawg2"] = row
+    return policies
 
 
 def _name_chunks(names: list[str], size: int = 500) -> list[list[str]]:
@@ -970,39 +1009,171 @@ def _access_policies_for_clients(
     }
 
 
-def _portal_policy_rows(rows: dict[str, object], protocols: set[str]) -> list:
-    policies = []
-    if "openvpn" in protocols:
-        policies.append(rows.get("openvpn"))
-    if "wireguard" in protocols or "amneziawg" in protocols:
-        policies.append(rows.get("wireguard"))
-    if "amneziawg2" in protocols:
-        policies.append(rows.get("amneziawg2"))
-    return [p for p in policies if p is not None]
+def _portal_policy_map(rows: dict[str, object] | None, protocols: set[str]) -> dict[str, object]:
+    policies: dict[str, object] = {}
+    if not rows:
+        return policies
+    for protocol in _PORTAL_PROTOCOL_ORDER:
+        if protocol not in protocols:
+            continue
+        key = "wireguard" if protocol == "amneziawg" else protocol
+        row = rows.get(key)
+        if row is not None:
+            policies[protocol] = row
+    return policies
 
 
-def _traffic_used_by_client(db: Session, *, node_id: int, client_names: list[str]) -> dict[str, int]:
-    names = sorted({name for name in client_names if name})
-    if not names:
-        return {}
+def _portal_traffic_period(policy) -> int | None:
+    if policy is None:
+        return None
+    period = getattr(policy, "traffic_limit_period_days", None)
+    if period in TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED:
+        return int(period)
+    return None
+
+
+def _sum_protocol_traffic(by_protocol: dict[str, int], allowed: frozenset[str] | None) -> int:
+    total = 0
+    for protocol_type, value in by_protocol.items():
+        if allowed is None or (protocol_type or "").strip().lower() in allowed:
+            total += int(value or 0)
+    return total
+
+
+def _traffic_by_protocol_for_clients(
+    db: Session,
+    *,
+    node_id: int,
+    clients: dict[str, set[str]],
+    policies: dict[str, dict[str, object]] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Per-protocol traffic for portal clients, matching stored names case-insensitively."""
+    requested_names = {
+        (name or "").strip().lower(): name for name in clients if (name or "").strip()
+    }
+    result: dict[str, dict[str, int]] = {name: {} for name in clients}
+    if not requested_names:
+        return result
+
+    variants: dict[str, list[str]] = {}
+    for (stored_name,) in (
+        db.query(UserTrafficStatProtocol.common_name)
+        .filter(UserTrafficStatProtocol.node_id == node_id)
+        .distinct()
+        .all()
+    ):
+        raw = str(stored_name or "")
+        key = raw.strip().lower()
+        if key in requested_names:
+            variants.setdefault(key, []).append(raw)
+    if not variants:
+        return result
+
+    policies = policies or {}
+    protocol_periods: dict[tuple[str, str], int | None] = {}
+    periods_needed: set[int] = set()
+    for client_name, protocols in clients.items():
+        client_policies = policies.get(client_name) or {}
+        for protocol in protocols:
+            period = _portal_traffic_period(client_policies.get(protocol))
+            protocol_periods[(client_name, protocol)] = period
+            if period is not None:
+                periods_needed.add(period)
+
+    totals: dict[str, dict[str, int]] = {}
+    window_totals: dict[int, dict[str, dict[str, int]]] = {period: {} for period in periods_needed}
+    all_variants = sorted({name for names in variants.values() for name in names})
+    now = datetime.now(timezone.utc)
+    bounds = {
+        period: get_traffic_limit_period_bounds(period, now=now) for period in periods_needed
+    }
     total_expr = func.coalesce(UserTrafficStatProtocol.total_received, 0) + func.coalesce(
         UserTrafficStatProtocol.total_sent, 0
     )
-    used: dict[str, int] = {}
-    for chunk in _name_chunks(names):
-        rows = (
-            db.query(UserTrafficStatProtocol.common_name, func.sum(total_expr))
+    sample_expr = func.coalesce(UserTrafficSample.delta_received, 0) + func.coalesce(
+        UserTrafficSample.delta_sent, 0
+    )
+    for chunk in _name_chunks(all_variants):
+        for stored_name, protocol_type, total in (
+            db.query(
+                UserTrafficStatProtocol.common_name,
+                UserTrafficStatProtocol.protocol_type,
+                func.sum(total_expr),
+            )
             .filter(
                 UserTrafficStatProtocol.node_id == node_id,
                 UserTrafficStatProtocol.common_name.in_(chunk),
             )
-            .group_by(UserTrafficStatProtocol.common_name)
+            .group_by(
+                UserTrafficStatProtocol.common_name,
+                UserTrafficStatProtocol.protocol_type,
+            )
             .all()
+        ):
+            bucket = totals.setdefault(str(stored_name), {})
+            ptype = str(protocol_type or "")
+            bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
+        for period, (start, end) in bounds.items():
+            if start is None or end is None:
+                continue
+            since = start.replace(tzinfo=None) if start.tzinfo else start
+            until = end.replace(tzinfo=None) if end.tzinfo else end
+            target = window_totals[period]
+            for stored_name, protocol_type, total in (
+                db.query(
+                    UserTrafficSample.common_name,
+                    UserTrafficSample.protocol_type,
+                    func.sum(sample_expr),
+                )
+                .filter(
+                    UserTrafficSample.node_id == node_id,
+                    UserTrafficSample.common_name.in_(chunk),
+                    UserTrafficSample.created_at >= since,
+                    UserTrafficSample.created_at < until,
+                )
+                .group_by(
+                    UserTrafficSample.common_name,
+                    UserTrafficSample.protocol_type,
+                )
+                .all()
+            ):
+                bucket = target.setdefault(str(stored_name), {})
+                ptype = str(protocol_type or "")
+                bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
+
+    for client_name, protocols in clients.items():
+        key = (client_name or "").strip().lower()
+        stored_names = variants.get(key, [])
+        for protocol in protocols:
+            allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
+            period = protocol_periods.get((client_name, protocol))
+            source = window_totals.get(period, {}) if period is not None else totals
+            consumed = sum(
+                _sum_protocol_traffic(source.get(stored, {}), allowed) for stored in stored_names
+            )
+            result[client_name][protocol] = consumed
+    return result
+
+
+def _traffic_for_client_protocols(
+    db: Session,
+    *,
+    node_id: int,
+    client_name: str,
+    policy_map: dict[str, object],
+    protocols: set[str],
+) -> dict[str, int]:
+    traffic: dict[str, int] = {}
+    for protocol in protocols:
+        allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
+        traffic[protocol] = get_client_consumed_traffic_bytes(
+            db,
+            client_name=client_name,
+            node_id=node_id,
+            period_days=_portal_traffic_period(policy_map.get(protocol)),
+            protocol_types=allowed,
         )
-        for stored_name, total in rows:
-            key = str(stored_name)
-            used[key] = used.get(key, 0) + int(total or 0)
-    return used
+    return traffic
 
 
 def _earliest_datetime(values: list[datetime | None]) -> datetime | None:
@@ -1029,24 +1200,69 @@ def build_portal_status(
     client_name: str,
     configs: list[VpnConfig],
     policy_rows: dict | None = None,
-    traffic_used_bytes: int | None = None,
+    traffic_by_protocol: dict[str, int] | None = None,
 ) -> dict:
     """Account overview for the public portal (status / expiry / traffic)."""
     protocols = {c.vpn_type.value for c in configs}
     if policy_rows is None:
-        policies = _collect_access_policies(db, node_id=node_id, client_name=client_name, protocols=protocols)
+        policy_map = _collect_access_policies(
+            db, node_id=node_id, client_name=client_name, protocols=protocols
+        )
     else:
-        policies = _portal_policy_rows(policy_rows, protocols)
-    blocked = any(_policy_blocked(p) for p in policies)
+        policy_map = _portal_policy_map(policy_rows, protocols)
+    if traffic_by_protocol is None:
+        traffic_by_protocol = _traffic_for_client_protocols(
+            db,
+            node_id=node_id,
+            client_name=client_name,
+            policy_map=policy_map,
+            protocols=protocols,
+        )
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    blocked = any(_policy_blocked(p, now=now) for p in policy_map.values())
     access_until_candidates: list[datetime | None] = []
-    for p in policies:
+    for p in policy_map.values():
         for attr in ("expires_at", "access_until"):
             value = getattr(p, attr, None)
             if isinstance(value, datetime):
                 access_until_candidates.append(value)
     access_until = _earliest_datetime(access_until_candidates)
     access_expired = bool(access_until and access_until <= now)
+
+    ordered_protocols = [p for p in _PORTAL_PROTOCOL_ORDER if p in protocols] + sorted(
+        protocols - set(_PORTAL_PROTOCOL_ORDER)
+    )
+    states: dict[str, dict] = {}
+    for protocol in ordered_protocols:
+        row = policy_map.get(protocol)
+        limit = getattr(row, "traffic_limit_bytes", None) if row is not None else None
+        state = resolve_traffic_limit_state(
+            traffic_limit_bytes=limit,
+            traffic_limit_period_days=_portal_traffic_period(row),
+            consumed_bytes=int(traffic_by_protocol.get(protocol, 0) or 0),
+        )
+        states[protocol] = state
+        if state["traffic_limit_exceeded"]:
+            blocked = True
+
+    best_state: dict | None = None
+    for protocol in ordered_protocols:
+        state = states[protocol]
+        if state["traffic_limit_bytes"] is None:
+            continue
+        if best_state is None:
+            best_state = state
+            continue
+        ratio = state["traffic_consumed_bytes"] / state["traffic_limit_bytes"]
+        best_ratio = best_state["traffic_consumed_bytes"] / best_state["traffic_limit_bytes"]
+        if ratio > best_ratio:
+            best_state = state
+    if best_state is not None:
+        used_bytes = int(best_state["traffic_consumed_bytes"])
+        limit_bytes = int(best_state["traffic_limit_bytes"])
+    else:
+        used_bytes = sum(int(state["traffic_consumed_bytes"]) for state in states.values())
+        limit_bytes = None
 
     if access_until is not None:
         expires_at = access_until
@@ -1071,22 +1287,6 @@ def build_portal_status(
         status_label = "Активна"
 
     expires_label = _format_expires_label(expires_at, now=now)
-
-    if traffic_used_bytes is None:
-        stats = (
-            db.query(UserTrafficStatProtocol)
-            .filter(
-                UserTrafficStatProtocol.node_id == node_id,
-                UserTrafficStatProtocol.common_name == client_name,
-            )
-            .all()
-        )
-        used_bytes = sum(int(r.total_received or 0) + int(r.total_sent or 0) for r in stats)
-    else:
-        used_bytes = int(traffic_used_bytes)
-
-    limit_candidates = [p.traffic_limit_bytes for p in policies if (p.traffic_limit_bytes or 0) > 0]
-    limit_bytes = min(limit_candidates) if limit_candidates else None
 
     if limit_bytes is None:
         traffic_label = f"{_format_bytes_label(used_bytes)} / ∞"
@@ -1189,7 +1389,19 @@ def _build_node_portal_entries(
         configs_by_name.setdefault(config.client_name, []).append(config)
     files_meta = _list_files_for_configs(db, configs)
     policies_by_client = _access_policies_for_clients(db, node_id=node_id, client_names=client_names)
-    traffic_used = _traffic_used_by_client(db, node_id=node_id, client_names=client_names)
+    client_protocols = {
+        name: {config.vpn_type.value for config in configs_by_name.get(name, [])}
+        for name in client_names
+    }
+    client_policies = {
+        name: policies_by_client.get(name) or {} for name in client_names
+    }
+    traffic_by_client = _traffic_by_protocol_for_clients(
+        db,
+        node_id=node_id,
+        clients=client_protocols,
+        policies=client_policies,
+    )
 
     entries: list[dict] = []
     for client_name in client_names:
@@ -1201,6 +1413,21 @@ def _build_node_portal_entries(
             token=token,
             files_meta=client_files,
         )
+        client_policy_rows = policies_by_client.get(client_name)
+        client_traffic = traffic_by_client.get(client_name) or {}
+        status_by_protocol: dict[str, dict] = {}
+        for config in client_configs:
+            proto = config.vpn_type.value
+            if proto in status_by_protocol:
+                continue
+            status_by_protocol[proto] = build_portal_status(
+                db,
+                node_id=node_id,
+                client_name=client_name,
+                configs=[config],
+                policy_rows=client_policy_rows,
+                traffic_by_protocol={proto: int(client_traffic.get(proto, 0) or 0)},
+            )
         entries.append(
             {
                 "node_id": node_id,
@@ -1212,9 +1439,10 @@ def _build_node_portal_entries(
                     node_id=node_id,
                     client_name=client_name,
                     configs=client_configs,
-                    policy_rows=policies_by_client.get(client_name),
-                    traffic_used_bytes=traffic_used.get(client_name, 0),
+                    policy_rows=client_policy_rows,
+                    traffic_by_protocol=client_traffic,
                 ),
+                "status_by_protocol": status_by_protocol,
             }
         )
     return entries
@@ -1263,6 +1491,7 @@ def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
         "files": entry["files"],
         "unlock_codes_enabled": get_feature_service().is_enabled("unlock_codes"),
         "status": entry["status"],
+        "status_by_protocol": entry.get("status_by_protocol") or {},
     }
 
 
@@ -1339,6 +1568,10 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
                 if not entry["files"]:
                     continue
                 entry["status"] = _apply_user_subscription_status(entry["status"], user)
+                entry["status_by_protocol"] = {
+                    protocol: _apply_user_subscription_status(status, user)
+                    for protocol, status in (entry.get("status_by_protocol") or {}).items()
+                }
                 clients_by_node.setdefault(node_id, []).append(entry)
 
     nodes = [

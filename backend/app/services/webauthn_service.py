@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
-import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, Request, status
@@ -26,53 +24,37 @@ from webauthn.helpers.structs import (
 
 from app.config import get_settings
 from app.models import User, WebAuthnCredential
+from app.services.shared_state import get_state, pop_state, put_state
 
-CHALLENGE_STORE: dict[str, dict[str, Any]] = {}
-CHALLENGE_LOCK = threading.Lock()
+CHALLENGE_STATE_NAMESPACE = "webauthn_challenge"
 CHALLENGE_TTL = 300
 
 
-def _cleanup_challenges() -> None:
-    now = time.time()
-    with CHALLENGE_LOCK:
-        stale = [k for k, v in CHALLENGE_STORE.items() if now - v.get("created", 0) > CHALLENGE_TTL]
-        for k in stale:
-            CHALLENGE_STORE.pop(k, None)
-
-
 def _store_challenge(key: str, *, challenge: bytes, purpose: str, user_id: int | None = None) -> None:
-    _cleanup_challenges()
-    with CHALLENGE_LOCK:
-        CHALLENGE_STORE[key] = {
-            "challenge": challenge,
-            "purpose": purpose,
-            "user_id": user_id,
-            "created": time.time(),
-        }
+    put_state(
+        CHALLENGE_STATE_NAMESPACE,
+        key,
+        {"challenge": bytes_to_base64url(challenge), "purpose": purpose, "user_id": user_id},
+        ttl=timedelta(seconds=CHALLENGE_TTL),
+    )
 
 
 def has_registration_challenge(session_key: str, *, user_id: int) -> bool:
     if not session_key:
         return False
-    now = time.time()
-    with CHALLENGE_LOCK:
-        entry = CHALLENGE_STORE.get(session_key)
+    entry = get_state(CHALLENGE_STATE_NAMESPACE, session_key)
     if not entry:
         return False
-    if entry.get("purpose") != "register" or entry.get("user_id") != user_id:
-        return False
-    return now - float(entry.get("created", 0)) <= CHALLENGE_TTL
+    return entry.get("purpose") == "register" and entry.get("user_id") == user_id
 
 
 def _pop_challenge(key: str, *, purpose: str, user_id: int | None = None) -> bytes:
-    _cleanup_challenges()
-    with CHALLENGE_LOCK:
-        entry = CHALLENGE_STORE.pop(key, None)
+    entry = pop_state(CHALLENGE_STATE_NAMESPACE, key)
     if not entry or entry.get("purpose") != purpose:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Сессия passkey истекла")
     if user_id is not None and entry.get("user_id") != user_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Сессия passkey недействительна")
-    return entry["challenge"]
+    return base64url_to_bytes(entry["challenge"])
 
 
 def _user_id_bytes(user_id: int) -> bytes:

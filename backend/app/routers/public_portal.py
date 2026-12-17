@@ -151,10 +151,22 @@ def portal_redeem(
             remote_addr=client_ip,
             details=f"{_audit_scope(row)} result=ok grant_days={result.get('grant_days')}",
         )
-    return {
+    response = {
         "ok": True,
         "grant_days": result["grant_days"],
         "protocols_applied": result["protocols_applied"],
         "access_until_by_protocol": result.get("access_until_by_protocol") or {},
         "access_until": result.get("access_until"),
     }
+    warnings = result.get("warnings") or []
+    if warnings:
+        response["warnings"] = warnings
+        if settings.audit_log_enabled:
+            log_action(
+                db,
+                action="portal_unlock_redeem_warning",
+                username="public",
+                remote_addr=client_ip,
+                details=f"{_audit_scope(row)} warnings={' | '.join(str(w) for w in warnings)}",
+            )
+    return response

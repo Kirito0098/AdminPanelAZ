@@ -22,7 +22,7 @@ type DnsAaaaCardProps = {
 }
 
 export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaCardProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const idBase = useId()
   const [state, setState] = useState<DnsAaaaState | null>(null)
@@ -64,7 +64,11 @@ export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaC
         setSaving(true)
         try {
           const updated = await setDnsAaaa(target.id, nodata)
-          success(`${target.label}: ${nodata ? 'AAAA отвечает NODATA' : 'AAAA отвечает ::'}`)
+          const warnings = updated.warnings ?? []
+          if (warnings.length === 0) {
+            success(`${target.label}: ${nodata ? 'AAAA отвечает NODATA' : 'AAAA отвечает ::'}`)
+          }
+          for (const warning of warnings) notifyWarning(warning)
           if (isCurrent()) setState(updated)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось изменить ответ на AAAA')
@@ -103,6 +107,16 @@ export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaC
               Повторить загрузку
             </Button>
           </div>
+        )}
+
+        {(state?.warnings?.length ?? 0) > 0 && (
+          <SettingsAlert variant="warning" title="HA-синхронизация: предупреждения">
+            <ul className="list-disc space-y-1 pl-4">
+              {(state?.warnings ?? []).map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </SettingsAlert>
         )}
 
         {activeNodeId != null &&

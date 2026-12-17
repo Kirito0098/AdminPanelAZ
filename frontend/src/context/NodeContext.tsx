@@ -19,6 +19,7 @@ interface NodeContextValue {
   nodes: Node[]
   syncGroups: NodeSyncGroup[]
   syncGroupsLoaded: boolean
+  syncGroupsError: string | null
   loading: boolean
   /** ``nodes`` not yet fetched for the signed-in user (always false for non-admins once checked). */
   nodesLoading: boolean
@@ -42,6 +43,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [nodes, setNodes] = useState<Node[]>([])
   const [syncGroups, setSyncGroups] = useState<NodeSyncGroup[]>([])
   const [syncGroupsLoaded, setSyncGroupsLoaded] = useState(false)
+  const [syncGroupsError, setSyncGroupsError] = useState<string | null>(null)
+  const nodesRequestRef = useRef(0)
+  const syncGroupsRequestRef = useRef(0)
   const [resolvedForUserId, setResolvedForUserId] = useState<number | null>(null)
   const [nodesResolvedForUserId, setNodesResolvedForUserId] = useState<number | null>(null)
   // Pages mount in the same render the user appears, before refresh() runs — loading must already be true then.
@@ -79,37 +83,55 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
 
   const refreshNodes = useCallback(async () => {
     if (!user || user.role !== 'admin') {
+      nodesRequestRef.current += 1
       setNodes([])
       setNodesResolvedForUserId(user?.id ?? null)
       return
     }
+    const requestId = ++nodesRequestRef.current
     const isCurrentUser = () => currentUserIdRef.current === user.id
     try {
       const list = await api.getNodes()
-      if (isCurrentUser()) setNodes(list)
+      if (requestId === nodesRequestRef.current && isCurrentUser()) setNodes(list)
     } finally {
-      if (isCurrentUser()) setNodesResolvedForUserId(user.id)
+      if (requestId === nodesRequestRef.current && isCurrentUser()) {
+        setNodesResolvedForUserId(user.id)
+      }
     }
   }, [user])
 
   const refreshSyncGroups = useCallback(async () => {
     if (!user || user.role !== 'admin') {
+      syncGroupsRequestRef.current += 1
       setSyncGroups([])
+      setSyncGroupsError(null)
       setSyncGroupsLoaded(false)
       return
     }
+    const requestId = ++syncGroupsRequestRef.current
+    const isCurrentUser = () => currentUserIdRef.current === user.id
     try {
-      setSyncGroups(await api.getNodeSyncGroups())
-    } catch {
-      setSyncGroups([])
-    } finally {
+      const groups = await api.getNodeSyncGroups()
+      if (requestId !== syncGroupsRequestRef.current || !isCurrentUser()) return
+      setSyncGroups(groups)
+      setSyncGroupsError(null)
       setSyncGroupsLoaded(true)
+    } catch (err) {
+      if (requestId === syncGroupsRequestRef.current && isCurrentUser()) {
+        setSyncGroupsError(
+          err instanceof api.ApiError ? err.message : 'Не удалось загрузить группы синхронизации',
+        )
+        setSyncGroupsLoaded(false)
+      }
+      throw err
     }
   }, [user])
 
   const applySyncGroups = useCallback(
     (groups: NodeSyncGroup[]) => {
+      syncGroupsRequestRef.current += 1
       setSyncGroups(groups)
+      setSyncGroupsError(null)
       setSyncGroupsLoaded(true)
       // HA-роль активного узла живёт в /nodes/active: без refresh() readonly-режим и
       // HA-гарды отстают от только что сохранённой группы до следующего опроса (45 с).
@@ -126,7 +148,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       showActiveNode({ node: data.node, ha: data.ha ?? null })
       await Promise.all([
         refreshNodes().catch(() => {}),
-        refreshSyncGroups(),
+        refreshSyncGroups().catch(() => {}),
       ])
     },
     [refreshNodes, refreshSyncGroups, showActiveNode],
@@ -163,7 +185,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   }, [refreshNodes])
 
   useEffect(() => {
-    void refreshSyncGroups()
+    void refreshSyncGroups().catch(() => {})
   }, [refreshSyncGroups])
 
   useIntervalWhenVisible(
@@ -171,7 +193,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       void refresh()
       if (user?.role === 'admin') {
         void refreshNodes().catch(() => {})
-        void refreshSyncGroups()
+        void refreshSyncGroups().catch(() => {})
       }
     },
     45_000,
@@ -181,7 +203,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         void refresh()
         if (user?.role === 'admin') {
           void refreshNodes().catch(() => {})
-          void refreshSyncGroups()
+          void refreshSyncGroups().catch(() => {})
         }
       },
     },
@@ -196,6 +218,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       nodes,
       syncGroups,
       syncGroupsLoaded,
+      syncGroupsError,
       loading,
       nodesLoading,
       refresh,
@@ -213,6 +236,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       nodes,
       syncGroups,
       syncGroupsLoaded,
+      syncGroupsError,
       loading,
       nodesLoading,
       refresh,

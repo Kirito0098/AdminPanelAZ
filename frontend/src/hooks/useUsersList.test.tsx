@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUsersList } from './useUsersList'
 
 const api = vi.hoisted(() => {
@@ -22,6 +22,11 @@ vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif 
 beforeEach(() => {
   api.getUsers.mockReset()
   notif.error.mockClear()
+  window.localStorage.clear()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('useUsersList: ошибка загрузки списка', () => {
@@ -57,5 +62,48 @@ describe('useUsersList: ошибка загрузки списка', () => {
     expect(result.current.loadError).toBe('Сервер перезапускается')
     expect(result.current.users).toHaveLength(1)
     expect(notif.error).toHaveBeenCalledWith('Сервер перезапускается')
+  })
+})
+
+describe('useUsersList: срок доступа — naive UTC', () => {
+  async function flushMicrotasks() {
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  it('фильтр «Истекать» и метрика считают 7 дней в UTC, а не от локальной полуночи', async () => {
+    process.env.TZ = 'Asia/Tokyo'
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-17T22:00:00Z'))
+    api.getUsers.mockResolvedValueOnce([
+      { id: 1, username: 'andrew', access_until: '2026-12-25T00:00:00' },
+    ])
+    const { result } = renderHook(() => useUsersList())
+    await flushMicrotasks()
+    expect(result.current.users).toHaveLength(1)
+
+    act(() => result.current.setFilter('expiring'))
+
+    expect(result.current.filteredUsers).toHaveLength(0)
+    expect(result.current.listMetrics.expiringOrExpired).toBe(0)
+  })
+
+  it('истекающий срок в ближайшие часы не считается уже истёкшим', async () => {
+    process.env.TZ = 'Asia/Tokyo'
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-17T22:00:00Z'))
+    api.getUsers.mockResolvedValueOnce([
+      { id: 1, username: 'andrew', access_until: '2026-12-17T22:30:00' },
+    ])
+    const { result } = renderHook(() => useUsersList())
+    await flushMicrotasks()
+
+    act(() => result.current.setFilter('expiring'))
+    expect(result.current.filteredUsers.map((u) => u.id)).toEqual([1])
+    act(() => result.current.setFilter('expired'))
+    expect(result.current.filteredUsers).toHaveLength(0)
   })
 })

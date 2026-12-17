@@ -31,6 +31,7 @@ export interface PortalClientEntry {
   protocols: string[]
   files: PortalFileMeta[]
   status?: PortalStatusMeta
+  status_by_protocol?: Record<string, PortalStatusMeta>
 }
 
 export interface PortalNodeEntry {

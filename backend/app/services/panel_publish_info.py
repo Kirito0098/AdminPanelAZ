@@ -817,6 +817,36 @@ def build_publish_access_url(
     return None
 
 
+def resolve_published_url_root() -> str | None:
+    """Public panel root from current .env/settings without an HTTP request (background workers)."""
+    from app.config import get_settings
+    from app.services.env_file import EnvFileService
+
+    cfg = get_settings()
+    env = EnvFileService(Path(__file__).resolve().parents[2] / ".env")
+    domain = (env.get_env_value("DOMAIN", "") or cfg.domain or "").strip()
+    if not domain:
+        return None
+    behind = cfg.behind_nginx
+    mode = (env.get_env_value("PUBLISH_MODE", "") or "").strip() or (
+        "nginx_le" if behind else "http_direct"
+    )
+    access_path_value = env.get_env_value("ACCESS_PATH", "") or cfg.access_path or ""
+    backend_port = env.get_env_value("BACKEND_PORT", "") or "8000"
+    https_public_port = env.get_env_value("HTTPS_PUBLIC_PORT", "") or str(cfg.https_public_port)
+    try:
+        return build_publish_access_url(
+            publish_mode=mode,
+            domain=domain,
+            backend_port=backend_port,
+            https_public_port=https_public_port,
+            behind_nginx=behind,
+            access_path_value=access_path_value,
+        )
+    except ValueError:
+        return None
+
+
 def panel_restart_command() -> str:
     return f"sudo systemctl restart {PANEL_SYSTEMD_UNIT}"
 

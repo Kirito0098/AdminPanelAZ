@@ -72,3 +72,15 @@ def unban_scanner_ip_action(db: Session, ip: str, actor: AdminActor) -> str:
         check_enabled=True,
     )
     return f"IP {ip} разблокирован"
+
+
+def clear_scanner_bans_action(db: Session, actor: AdminActor) -> str:
+    cleared = ip_restriction_service.clear_all_bans()
+    audit_admin_action(
+        db,
+        actor,
+        "settings_security_clear_bans",
+        f"cleared={cleared}",
+        check_enabled=True,
+    )
+    return "Все баны сканеров сняты"

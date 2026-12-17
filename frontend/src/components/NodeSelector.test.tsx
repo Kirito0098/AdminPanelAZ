@@ -12,6 +12,7 @@ const nodeCtx = vi.hoisted(() => ({
   nodes: [] as Node[],
   syncGroups: [] as NodeSyncGroup[],
   syncGroupsLoaded: true,
+  syncGroupsError: null as string | null,
   activate: vi.fn(async () => undefined),
 }))
 
@@ -93,6 +94,7 @@ beforeEach(() => {
   nodeCtx.nodes = [node(10, 'primary-10'), node(11, 'replica-11')]
   nodeCtx.syncGroups = [group]
   nodeCtx.syncGroupsLoaded = true
+  nodeCtx.syncGroupsError = null
 })
 
 afterEach(cleanup)
@@ -126,6 +128,19 @@ describe('NodeSelector: активная реплика HA-группы', () => 
     fireEvent.change(select, { target: { value: 'group:1' } })
 
     expect(nodeCtx.activate).not.toHaveBeenCalled()
+  })
+})
+
+describe('NodeSelector: ошибка загрузки HA-групп', () => {
+  it('не включает HA-селектор до успешной загрузки групп', () => {
+    nodeCtx.syncGroupsLoaded = false
+    renderSelector('/monitoring')
+
+    const select = screen.getByLabelText('Выбор узла') as HTMLSelectElement
+    const values = Array.from(select.options).map((option) => option.value)
+    expect(select.value).not.toBe('group:1')
+    expect(values).not.toContain('group:1')
+    expect(values).not.toContain('11')
   })
 })
 

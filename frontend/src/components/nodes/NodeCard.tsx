@@ -29,6 +29,7 @@ type NodeCardProps = {
   onRestart: () => void
   onRotateKey: () => void
   onTransportChange: (transport: NodeTransportId) => void
+  onConfigureSsh?: () => void
   onEdit: () => void
   onDelete: () => void
   /** Stage 4: выдать сервер пользователям (показывается только для доступных серверов). */
@@ -52,6 +53,7 @@ export default function NodeCard({
   onRestart,
   onRotateKey,
   onTransportChange,
+  onConfigureSsh,
   onEdit,
   onDelete,
   onAssignToUsers,
@@ -235,6 +237,7 @@ export default function NodeCard({
           onRestart={onRestart}
           onRotateKey={onRotateKey}
           onTransportChange={onTransportChange}
+          onConfigureSsh={onConfigureSsh}
           onEdit={onEdit}
           onDelete={onDelete}
           onAssignToUsers={onAssignToUsers}

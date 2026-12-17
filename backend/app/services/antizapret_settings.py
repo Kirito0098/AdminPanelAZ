@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
+from app.services.atomic_file import atomic_write_text
 from app.services.antizapret_params import ANTIZAPRET_PARAMS, KNOWN_SETTING_KEYS
 
 # systemd unit → setup flag that must be enabled for the unit to be monitored.
@@ -26,6 +30,18 @@ _PROTOCOL_ENABLE_ENVS: tuple[str, ...] = (
 )
 
 _ServiceT = TypeVar("_ServiceT")
+
+
+@contextmanager
+def setup_file_lock(setup_path: Path) -> Iterator[None]:
+    target = Path(setup_path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target.with_name(f"{target.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def normalize_flag(v: Any) -> str:
@@ -317,29 +333,29 @@ def write_protocol_enable_flags(setup_path: Path, flags: Mapping[str, str]) -> N
     }
     if not wanted:
         return
-    try:
-        content = setup_path.read_text(encoding="utf-8")
-    except OSError:
-        content = ""
+    with setup_file_lock(setup_path):
+        try:
+            content = setup_path.read_text(encoding="utf-8")
+        except OSError:
+            content = ""
 
-    def _replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in wanted:
-            return match.group(0)
-        current, comment = split_setup_value(match.group(2))
-        if current == wanted[key]:
-            return match.group(0)
-        return f"{key}={wanted[key]}{comment}"
+        def _replace(match: re.Match[str]) -> str:
+            key = match.group(1)
+            if key not in wanted:
+                return match.group(0)
+            current, comment = split_setup_value(match.group(2))
+            if current == wanted[key]:
+                return match.group(0)
+            return f"{key}={wanted[key]}{comment}"
 
-    updated = _PROTOCOL_FLAG_LINE.sub(_replace, content)
-    for key, value in wanted.items():
-        if not re.search(rf"^{key}=", updated, re.MULTILINE):
-            if updated and not updated.endswith("\n"):
-                updated += "\n"
-            updated += f"{key}={value}\n"
-    if updated != content:
-        setup_path.parent.mkdir(parents=True, exist_ok=True)
-        setup_path.write_text(updated, encoding="utf-8")
+        updated = _PROTOCOL_FLAG_LINE.sub(_replace, content)
+        for key, value in wanted.items():
+            if not re.search(rf"^{key}=", updated, re.MULTILINE):
+                if updated and not updated.endswith("\n"):
+                    updated += "\n"
+                updated += f"{key}={value}\n"
+        if updated != content:
+            atomic_write_text(setup_path, updated)
 
 
 def read_antizapret_settings(setup_path: Path) -> dict[str, str]:
@@ -389,6 +405,14 @@ def _has_numeric_marker(content: str, markers: Sequence[str]) -> bool:
 
 
 def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -> dict[str, Any]:
+    """Apply partial updates to setup file. Unknown keys are ignored."""
+    if not isinstance(new_settings, dict):
+        raise ValueError("Ожидается JSON-объект")
+    with setup_file_lock(setup_path):
+        return _update_antizapret_settings_locked(setup_path, new_settings)
+
+
+def _update_antizapret_settings_locked(setup_path: Path, new_settings: dict[str, Any]) -> dict[str, Any]:
     """Apply partial updates to setup file. Unknown keys are ignored."""
     if not isinstance(new_settings, dict):
         raise ValueError("Ожидается JSON-объект")
@@ -490,8 +514,7 @@ def update_antizapret_settings(setup_path: Path, new_settings: dict[str, Any]) -
             changes += 1
 
     if changes > 0:
-        setup_path.parent.mkdir(parents=True, exist_ok=True)
-        setup_path.write_text("".join(new_lines), encoding="utf-8")
+        atomic_write_text(setup_path, "".join(new_lines))
 
     return {
         "success": True,

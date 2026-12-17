@@ -137,4 +137,83 @@ describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
     expect(screen.getByText('Предупреждения HA-репликации')).toBeTruthy()
     expect(screen.getByText(/replica-1: таймаут синхронизации/)).toBeTruthy()
   })
+
+  it('блокирует очистку БД при пустом выборе провайдеров', () => {
+    render(
+      <CidrPipelineTab
+        {...baseProps({
+          providers: [
+            {
+              filename: 'ripe-ips.txt',
+              name: 'RIPE',
+              category: 'bgp',
+              enabled: true,
+            } as TabProps['providers'][number],
+          ],
+          selectedProviderFiles: [],
+        })}
+      />,
+    )
+
+    const button = screen.getByRole('button', { name: /Очистить БД/ })
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('разрешает очистку БД при выбранных провайдерах', () => {
+    render(
+      <CidrPipelineTab
+        {...baseProps({
+          selectedProviderFiles: ['ripe-ips.txt'],
+        })}
+      />,
+    )
+
+    const button = screen.getByRole('button', { name: /Очистить БД/ })
+    expect((button as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('блокирует откат из копии при пустом выборе провайдеров', () => {
+    const cidrDb = {
+      success: true,
+      providers: {},
+      runtime_backups: [
+        {
+          stamp: '20260101T000000Z',
+          files: ['akamai-ips.txt'],
+          file_count: 1,
+          mtime: 1_700_000_000,
+        },
+      ],
+    } as unknown as CidrDbStatus
+
+    render(<CidrPipelineTab {...baseProps({ cidrDb, selectedProviderFiles: [] })} />)
+    fireEvent.click(screen.getByRole('button', { name: /Показать копии/ }))
+
+    const button = screen.getByRole('button', { name: /Откатить/ })
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('показывает состав файлов копии в таблице копий', () => {
+    const cidrDb = {
+      success: true,
+      providers: {},
+      runtime_backups: [
+        {
+          stamp: '20260101T000000Z',
+          files: ['akamai-ips.txt', 'cloudflare-ips.txt'],
+          file_count: 2,
+          mtime: 1_700_000_000,
+        },
+      ],
+    } as unknown as CidrDbStatus
+
+    render(
+      <CidrPipelineTab
+        {...baseProps({ cidrDb, selectedProviderFiles: ['akamai-ips.txt'] })}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Показать копии/ }))
+
+    expect(screen.getByText(/akamai-ips\.txt, cloudflare-ips\.txt/)).toBeTruthy()
+  })
 })

@@ -11,7 +11,13 @@ function query(params: Record<string, string | number | undefined>): string {
 }
 
 export async function getMessageThreads(
-  params: { q?: string; unread?: boolean; limit?: number; offset?: number } = {},
+  params: {
+    q?: string
+    unread?: boolean
+    limit?: number
+    offset?: number
+    beforeLastMessageId?: number
+  } = {},
 ) {
   return apiFetch<MessageThread[]>(
     `/messages/threads${query({
@@ -19,6 +25,7 @@ export async function getMessageThreads(
       unread: params.unread ? 1 : undefined,
       limit: params.limit,
       offset: params.offset,
+      before_last_message_id: params.beforeLastMessageId,
     })}`,
   )
 }

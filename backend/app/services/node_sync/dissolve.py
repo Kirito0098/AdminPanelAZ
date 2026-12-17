@@ -7,11 +7,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import NodeSyncGroup, VpnConfig
-from app.services.node_sync.groups import parse_replica_node_ids
+from app.services.node_sync.groups import parse_replica_node_ids, reset_sync_group_verify_state
 
 
 def dissolve_sync_group(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
     """Detach HA links in DB; VPN configs and files on each node are kept as-is."""
+    reset_sync_group_verify_state(group)
     replica_ids = set(parse_replica_node_ids(group.replica_node_ids))
 
     primary_configs = (

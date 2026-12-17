@@ -27,6 +27,14 @@ describe('actionLogLabel', () => {
     'server_config_queued',
     'settings_change',
     'edit_files_transfer',
+    'config_update',
+    'config_import',
+    'config_sync',
+    'config_bulk_op',
+    'config_tag_create',
+    'config_tag_update',
+    'config_tag_delete',
+    'config_tag_assign',
   ]
 
   for (const code of codes) {

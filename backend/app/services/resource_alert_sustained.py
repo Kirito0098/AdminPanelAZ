@@ -94,14 +94,14 @@ def is_sustained_high(
     sample_interval_seconds: int,
 ) -> tuple[bool, str | None]:
     """Return True when metric stayed at/above threshold for the configured window."""
-    del sample_interval_seconds  # the window is checked by timestamps, not by a sample count
     if current_value < threshold:
         return False, None
     if sustained_seconds <= 0:
         return True, None
 
+    effective_seconds = max(int(sustained_seconds), max(0, int(sample_interval_seconds or 0)))
     now = _utcnow()
-    cutoff = now - timedelta(seconds=sustained_seconds)
+    cutoff = now - timedelta(seconds=effective_seconds)
     samples = _load_samples(db, source=source, node_id=node_id, cutoff=cutoff)
     if len(samples) < 2:
         return False, None
@@ -113,11 +113,11 @@ def is_sustained_high(
         return False, None
 
     avg = sum(values) / len(values)
-    minutes = sustained_seconds / 60
+    minutes = effective_seconds / 60
     if minutes >= 1:
         window_label = f"{minutes:.0f} мин" if minutes == int(minutes) else f"{minutes:.1f} мин"
     else:
-        window_label = f"{sustained_seconds} сек"
+        window_label = f"{effective_seconds} сек"
     return True, f"средн. {avg:.1f}% за {window_label} ({len(values)} замеров)"
 
 

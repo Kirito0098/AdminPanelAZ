@@ -46,6 +46,15 @@ PROTOCOL_MODULE_LABELS: dict[str, str] = {
 }
 
 
+def protocol_from_profile(profile: str | None) -> str:
+    name = (profile or "").strip().lower()
+    if name.endswith("-awg2"):
+        return "amneziawg2"
+    if name.endswith("-wg") or name.endswith("-awg"):
+        return "wireguard"
+    return "openvpn"
+
+
 def normalize_protocol(protocol: str | None) -> str:
     key = (protocol or "").strip().lower()
     return PROTOCOL_ALIASES.get(key, key)

@@ -43,6 +43,7 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
   const [needs2FA, setNeeds2FA] = useState(false)
   const [passkeyAvailable, setPasskeyAvailable] = useState(false)
+  const [totpAvailable, setTotpAvailable] = useState(true)
   const [tempToken, setTempToken] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const telegramLoginRef = useRef<HTMLDivElement>(null)
@@ -185,6 +186,7 @@ export default function LoginPage() {
     setSubmitting(true)
     try {
       if (needs2FA && tempToken) {
+        if (!totpAvailable) return
         const res = await login2FA(tempToken, totpCode)
         if (setToken) await setToken(res.access_token)
         return
@@ -205,6 +207,7 @@ export default function LoginPage() {
         setNeeds2FA(true)
         setTempToken(res.temp_token)
         setPasskeyAvailable(Boolean(res.passkey_available))
+        setTotpAvailable(res.totp_available !== false)
         return
       }
       if (!sessionApplied && 'access_token' in res && res.access_token && setToken) {
@@ -286,18 +289,27 @@ export default function LoginPage() {
             </div>
             {needs2FA && (
               <div className="space-y-3 rounded-lg border bg-muted/30 p-3 sm:p-4">
-                <div className="space-y-2">
-                  <Label htmlFor="totp" className="text-sm">
-                    Код 2FA
-                  </Label>
-                  <Input
-                    id="totp"
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value.replace(/\s/g, ''))}
-                    placeholder="123456"
-                    autoComplete="one-time-code"
-                  />
-                </div>
+                {totpAvailable ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="totp" className="text-sm">
+                      Код 2FA
+                    </Label>
+                    <Input
+                      id="totp"
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value.replace(/\s/g, ''))}
+                      placeholder="123456"
+                      autoComplete="one-time-code"
+                    />
+                  </div>
+                ) : (
+                  !passkeyAvailable && (
+                    <p className="text-sm text-muted-foreground">
+                      Для этого аккаунта не настроен ни TOTP, ни passkey. Включите 2FA или зарегистрируйте passkey в
+                      профиле.
+                    </p>
+                  )
+                )}
                 {passkeyAvailable && (
                   <div className="space-y-2 border-t pt-3">
                     <p className="text-sm text-muted-foreground">Или войдите с passkey на этом устройстве</p>
@@ -346,16 +358,18 @@ export default function LoginPage() {
                 />
               </div>
             )}
-            <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? (
-                'Вход...'
-              ) : (
-                <>
-                  <LogIn size={16} />
-                  Войти
-                </>
-              )}
-            </Button>
+            {(!needs2FA || totpAvailable) && (
+              <Button type="submit" className="w-full" disabled={submitting}>
+                {submitting ? (
+                  'Вход...'
+                ) : (
+                  <>
+                    <LogIn size={16} />
+                    Войти
+                  </>
+                )}
+              </Button>
+            )}
             {telegramModuleEnabled && !tgOidcStartUrl && !tgBot && tgLoginReason && (
               <p className="rounded-md border border-dashed px-3 py-2 text-center text-xs text-muted-foreground">
                 {tgLoginReason}

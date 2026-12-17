@@ -217,7 +217,8 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
     tg.testingNocReport !== null ||
     tg.testingNotify ||
     !tg.adminNotify?.bot_token_set ||
-    !tg.hasNotifyRecipients
+    !tg.hasNotifyRecipients ||
+    tg.notifySettingsDirty
 
   return (
     <div className="divide-y divide-border/60">
@@ -618,7 +619,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {!tg.loginConfigured && (
+            {!tg.botConfigured && (
               <SettingsAlert variant="warning" title="Сначала настройте бота">
                 Сохраните токен и имя на вкладке <strong>Бот и авторизация</strong>. Убедитесь, что модуль Telegram
                 включён в{' '}
@@ -637,7 +638,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   readOnly
                   value={tg.settings?.mini_app_url || ''}
                   className="w-full font-mono text-xs"
-                  placeholder={tg.loginConfigured ? 'Загрузка ссылки...' : 'Появится после настройки бота'}
+                  placeholder={tg.botConfigured ? 'Загрузка ссылки...' : 'Появится после настройки бота'}
                 />
                 <Button
                   type="button"
@@ -657,7 +658,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
 
             <TelegramMiniAppGuide
               miniAppUrl={tg.settings?.mini_app_url}
-              loginConfigured={tg.loginConfigured}
+              botConfigured={tg.botConfigured}
             />
           </CardContent>
         </Card>
@@ -928,7 +929,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                               tg.testingNocReport !== null ||
                               tg.testingNotify ||
                               !tg.adminNotify?.bot_token_set ||
-                              !tg.hasNotifyRecipients
+                              !tg.hasNotifyRecipients ||
+                              tg.notifySettingsDirty
                             }
                             onToggle={() =>
                               tg.setEventToggles((prev) => ({ ...prev, [event.key]: !enabled }))
@@ -963,7 +965,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'daily' ? 'Отправка...' : 'Ежедневная сводка'}
@@ -975,7 +978,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'weekly' ? 'Отправка...' : 'Еженедельная сводка'}
@@ -987,7 +991,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'image' ? 'Отправка...' : 'Еженедельная картинка'}
@@ -999,6 +1004,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 </p>
               </div>
 
+              {tg.notifySettingsDirty && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Есть несохранённые изменения получателей или событий — сохраните настройки, чтобы отправить
+                  проверочное сообщение.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 border-t pt-4">
                 <Button type="submit" disabled={tg.savingNotify}>
                   {tg.savingNotify ? 'Сохранение...' : 'Сохранить настройки'}
@@ -1007,7 +1018,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   type="button"
                   variant="secondary"
                   onClick={() => void tg.handleTestAdminNotify()}
-                  disabled={tg.testingNotify || !tg.adminNotify?.bot_token_set || !tg.hasNotifyRecipients}
+                  disabled={
+                    tg.testingNotify ||
+                    !tg.adminNotify?.bot_token_set ||
+                    !tg.hasNotifyRecipients ||
+                    tg.notifySettingsDirty
+                  }
                 >
                   {tg.testingNotify ? 'Отправка...' : 'Проверить — отправить тест'}
                 </Button>

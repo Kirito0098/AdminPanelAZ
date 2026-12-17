@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogsPage from '@/pages/LogsPage'
@@ -133,6 +133,18 @@ describe('LogsPage смена активного узла', () => {
     expect(await screen.findByText('Логи недоступны')).toBeTruthy()
     expect(screen.getByText('Узел недоступен')).toBeTruthy()
     expect(screen.queryByText(/node-a-marker/)).toBeNull()
+  })
+
+  it('в embedded-режиме показывает автообновление, кнопку обновления и время событий', async () => {
+    api.getOpenVpnEvents.mockResolvedValue(eventsFor('embedded-controls-marker'))
+
+    renderPage()
+    expect(await screen.findByText(/embedded-controls-marker/)).toBeTruthy()
+    expect(await screen.findByText(/обновлено/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Авто/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Обновить/ }))
+
+    await waitFor(() => expect(api.getOpenVpnEvents).toHaveBeenCalledTimes(2))
   })
 
   it('перезагружает журнал действий и сокеты для нового узла', async () => {

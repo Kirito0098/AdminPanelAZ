@@ -1,0 +1,326 @@
+"""Мутации AZ-AWG2 и Buffer Guard пишутся в журнал действий и уважают HA-primary."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException, UploadFile
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models import Node, NodeStatus, NodeSyncGroup, User, UserRole
+from app.routers import awg2 as awg2_router
+from app.routers import openvpn_buffer_guard as buffer_guard_router
+from app.routers.openvpn_buffer_guard import OpenVpnBufferGuardScanRequest
+from app.schemas import (
+    Awg2ObfuscationApply,
+    Awg2RoutesRefresh,
+    OpenVpnBufferGuardSettingsUpdate,
+)
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def _node(db, name: str, *, is_local: bool) -> Node:
+    node = Node(
+        name=name,
+        host="127.0.0.1" if is_local else "10.0.0.2",
+        port=9100,
+        api_key_hash="hash",
+        api_key_encrypted="enc",
+        status=NodeStatus.online,
+        is_local=is_local,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+    return node
+
+
+@pytest.fixture()
+def topology(db):
+    primary = _node(db, "primary", is_local=True)
+    replica = _node(db, "replica", is_local=False)
+    db.add(
+        NodeSyncGroup(
+            name="main",
+            shared_domain="vpn.example.com",
+            primary_node_id=primary.id,
+            replica_node_ids=f"[{replica.id}]",
+            sync_mode="auto",
+        )
+    )
+    admin = User(username="admin", password_hash="x", role=UserRole.admin)
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    return primary, replica, SimpleNamespace(id=admin.id, username=admin.username)
+
+
+def _collect_log(monkeypatch):
+    calls: list[dict] = []
+
+    def _log(db, **kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(awg2_router, "log_action", _log)
+    monkeypatch.setattr(buffer_guard_router, "log_action", _log)
+    return calls
+
+
+def _routes_result() -> dict:
+    return {
+        "dry_run": False,
+        "routes": ["10.0.0.0/8"],
+        "clients": [],
+        "summary": {"total": 2, "updated": 2, "unchanged": 0, "failed": 0, "routes": 1},
+    }
+
+
+def test_refresh_routes_on_replica_is_forbidden_before_adapter(db, topology, monkeypatch):
+    _primary, replica, admin = topology
+    adapter = SimpleNamespace(awg2_refresh_client_routes=lambda **kwargs: _routes_result())
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: replica)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+    with pytest.raises(HTTPException) as exc:
+        awg2_router.awg2_refresh_client_routes(
+            payload=Awg2RoutesRefresh(dry_run=False),
+            db=db,
+            admin=admin,
+        )
+
+    assert exc.value.status_code == 403
+    assert "replica" in exc.value.detail
+
+
+def test_refresh_routes_apply_logs_action(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    adapter = SimpleNamespace(awg2_refresh_client_routes=lambda **kwargs: _routes_result())
+    calls = _collect_log(monkeypatch)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(
+        awg2_router,
+        "_enqueue_ha_awg2_from_active",
+        lambda *_a, **_k: {"attempted": False, "errors": [], "queued": False},
+    )
+
+    result = awg2_router.awg2_refresh_client_routes(
+        payload=Awg2RoutesRefresh(dry_run=False),
+        db=db,
+        admin=admin,
+    )
+
+    assert result["summary"]["updated"] == 2
+    assert calls[-1]["action"] == "awg2_routes_refresh"
+    assert "updated=2" in calls[-1]["details"]
+
+
+def test_refresh_routes_dry_run_does_not_log(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    adapter = SimpleNamespace(
+        awg2_refresh_client_routes=lambda **kwargs: {**_routes_result(), "dry_run": True}
+    )
+    calls = _collect_log(monkeypatch)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+    awg2_router.awg2_refresh_client_routes(
+        payload=Awg2RoutesRefresh(dry_run=True),
+        db=db,
+        admin=admin,
+    )
+
+    assert calls == []
+
+
+def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    calls = _collect_log(monkeypatch)
+    adapter = SimpleNamespace(
+        restore_awg2_backup=lambda data, name: {"success": True},
+        awg2_obfuscation_regenerate=lambda: {"preset": "medium", "template": "web", "fp": "chrome"},
+        awg2_obfuscation_apply=lambda **kwargs: {"preset": kwargs["preset"], "template": kwargs["template"]},
+    )
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(
+        awg2_router,
+        "_enqueue_ha_awg2_from_active",
+        lambda *_a, **_k: {"attempted": False, "errors": [], "queued": False},
+    )
+    archive = UploadFile(filename="az-awg2-backup.tar.gz", file=io.BytesIO(b"payload"))
+
+    awg2_router.awg2_restore(archive=archive, db=db, admin=admin)
+    awg2_router.regenerate_obfuscation(db=db, admin=admin)
+    awg2_router.apply_obfuscation(
+        payload=Awg2ObfuscationApply(preset="high", template="tls", mtu=1300, host="example.com", fp="firefox"),
+        db=db,
+        admin=admin,
+    )
+
+    actions = [call["action"] for call in calls]
+    assert actions == [
+        "awg2_restore",
+        "awg2_obfuscation_regenerate",
+        "awg2_obfuscation_apply",
+    ]
+    apply_details = calls[-1]["details"]
+    assert "preset=high" in apply_details
+    assert "template=tls" in apply_details
+    assert "mtu=1300" in apply_details
+
+
+def test_awg2_install_stream_on_replica_is_forbidden(db, topology, monkeypatch):
+    _primary, replica, admin = topology
+    factory = sessionmaker(bind=db.get_bind())
+    adapter = SimpleNamespace(
+        awg2_iter_install_stream=lambda *a, **k: iter([{"event": "start"}])
+    )
+    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
+    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: replica)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            awg2_router.awg2_install_stream(
+                request=SimpleNamespace(),
+                ticket="ticket",
+                mode="install",
+                preset=None,
+                template=None,
+                mtu=None,
+            )
+        )
+
+    assert exc.value.status_code == 403
+    assert "replica" in exc.value.detail
+
+
+def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    factory = sessionmaker(bind=db.get_bind())
+    calls = _collect_log(monkeypatch)
+    adapter = SimpleNamespace(
+        awg2_iter_install_stream=lambda *a, **k: iter(
+            [{"event": "start"}, {"event": "done", "success": True}]
+        )
+    )
+    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
+    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+    class _Request:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def _consume():
+        response = await awg2_router.awg2_install_stream(
+            request=_Request(),
+            ticket="ticket",
+            mode="update",
+            preset="medium",
+            template="web",
+            mtu=1300,
+        )
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(_consume())
+
+    assert len(chunks) == 2
+    actions = [call["action"] for call in calls]
+    assert "awg2_install" in actions
+    assert "awg2_install_complete" in actions
+    start = next(call for call in calls if call["action"] == "awg2_install")
+    assert "mode=update" in start["details"]
+    assert "preset=medium" in start["details"]
+    assert "mtu=1300" in start["details"]
+
+
+def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):
+    _primary, replica, admin = topology
+    calls = _collect_log(monkeypatch)
+    payload = OpenVpnBufferGuardSettingsUpdate(
+        node_id=replica.id,
+        enabled=True,
+        mode="notify",
+        threshold_count=40,
+        window_seconds=60,
+        escalate_after_seconds=30,
+        cooldown_minutes=15,
+        temp_ban_minutes=60,
+        watch_units=["antizapret-udp"],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        buffer_guard_router.update_openvpn_buffer_guard_settings(
+            payload=payload,
+            db=db,
+            current_user=admin,
+        )
+
+    assert exc.value.status_code == 403
+    assert "replica" in exc.value.detail
+    assert calls == []
+
+
+def test_buffer_guard_settings_and_scan_log_action(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    calls = _collect_log(monkeypatch)
+    payload = OpenVpnBufferGuardSettingsUpdate(
+        node_id=primary.id,
+        enabled=True,
+        mode="notify",
+        threshold_count=40,
+        window_seconds=60,
+        escalate_after_seconds=30,
+        cooldown_minutes=15,
+        temp_ban_minutes=60,
+        watch_units=["antizapret-udp"],
+    )
+
+    result = buffer_guard_router.update_openvpn_buffer_guard_settings(
+        payload=payload,
+        db=db,
+        current_user=admin,
+    )
+
+    assert result.node_id == primary.id
+    assert calls[-1]["action"] == "openvpn_buffer_guard_settings"
+    assert f"node_id={primary.id}" in calls[-1]["details"]
+
+    monkeypatch.setattr(buffer_guard_router, "get_adapter_for_node", lambda node: SimpleNamespace())
+    monkeypatch.setattr(
+        buffer_guard_router,
+        "run_guard_pass",
+        lambda db, adapter, node_id, manual: [{"action": "notify", "result": "noisy"}],
+    )
+    scanned = buffer_guard_router.scan_openvpn_buffer_guard(
+        payload=OpenVpnBufferGuardScanRequest(node_id=primary.id),
+        db=db,
+        current_user=admin,
+    )
+
+    assert scanned == [{"action": "notify", "result": "noisy"}]
+    assert calls[-1]["action"] == "openvpn_buffer_guard_scan"
+    assert f"node_id={primary.id}" in calls[-1]["details"]

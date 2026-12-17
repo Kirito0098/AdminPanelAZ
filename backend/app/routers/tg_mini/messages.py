@@ -145,11 +145,19 @@ def list_threads(
     unread: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    before_last_message_id: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
     _: User = Depends(require_tg_mini_admin),
 ):
     """Диалоги: последнее сообщение и число непрочитанных, новые сверху."""
-    rows = chat.list_threads(db, query=q, unread_only=unread, limit=limit, offset=offset)
+    rows = chat.list_threads(
+        db,
+        query=q,
+        unread_only=unread,
+        limit=limit,
+        offset=offset,
+        before_last_message_id=before_last_message_id,
+    )
     return [MessageThreadOut(**row) for row in rows]
 
 

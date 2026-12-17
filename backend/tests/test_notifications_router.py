@@ -231,6 +231,54 @@ def test_state_endpoint_validates_snooze_and_unknown_notification(env):
     assert ok.json()["state"]["read"] is True
 
 
+def test_read_endpoint_with_filter_marks_only_selected_enabled_categories(env):
+    session = env.session_factory()
+    admin = session.get(User, env.ids["admin"])
+    admin.bell_notify_categories = json.dumps({"tasks": False})
+    rows = [
+        AdminPanelNotification(
+            category="security", level="info", event_type="x", title="security"
+        ),
+        AdminPanelNotification(category="tasks", level="info", event_type="x", title="tasks"),
+        AdminPanelNotification(
+            category="services", level="info", event_type="x", title="services"
+        ),
+    ]
+    session.add_all(rows)
+    session.commit()
+    security_id, tasks_id, services_id = [row.id for row in rows]
+    session.close()
+
+    filtered = env.client.post("/api/notifications/read", json={"category": "security"})
+    assert filtered.status_code == 200, filtered.text
+    session = env.session_factory()
+    read_ids = {
+        row.notification_id
+        for row in session.query(AdminPanelNotificationState).filter(
+            AdminPanelNotificationState.read_at.isnot(None)
+        )
+    }
+    assert read_ids == {security_id}
+    assert tasks_id not in read_ids
+    assert services_id not in read_ids
+    session.close()
+
+    all_enabled = env.client.post("/api/notifications/read", json={"all_enabled": True})
+    assert all_enabled.status_code == 200, all_enabled.text
+    session = env.session_factory()
+    read_ids = {
+        row.notification_id
+        for row in session.query(AdminPanelNotificationState).filter(
+            AdminPanelNotificationState.read_at.isnot(None)
+        )
+    }
+    assert read_ids == {security_id, services_id}
+    assert tasks_id not in read_ids
+    admin = session.get(User, env.ids["admin"])
+    assert admin.last_read_notification_id is None
+    session.close()
+
+
 def test_get_notifications_returns_hidden_only_items(env):
     session = env.session_factory()
     admin = session.get(User, env.ids["admin"])

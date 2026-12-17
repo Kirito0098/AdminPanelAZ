@@ -66,8 +66,10 @@ export default function TelegramRecipientsPanel({
   }
   const clearBackup = () => onChatIdsChange(manualChatIds)
   const syncBackupFromNotify = () => {
-    const fromNotify = admins
-      .filter((admin) => notifyRecipientIds.includes(admin.id))
+    const selectedAdmins = recipientsAll
+      ? admins
+      : admins.filter((admin) => notifyRecipientIds.includes(admin.id))
+    const fromNotify = selectedAdmins
       .map((admin) => admin.telegram_id!)
       .filter(Boolean)
     onChatIdsChange([...new Set([...fromNotify, ...manualChatIds])])
@@ -91,6 +93,31 @@ export default function TelegramRecipientsPanel({
     if (manualDraft === manualValue) return
     setManualChatIds(manualDraft)
   }
+
+  const manualChatIdsBlock = (
+    <div className="space-y-2 rounded-lg border border-dashed bg-background/40 p-3">
+      <Label htmlFor="manual-chat-ids" className="text-xs font-medium">
+        Группа или канал для бэкапов <span className="font-normal text-muted-foreground">(необязательно)</span>
+      </Label>
+      <Input
+        id="manual-chat-ids"
+        value={manualDraft}
+        onChange={(e) => setManualDraft(e.target.value)}
+        onBlur={commitManualDraft}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          commitManualDraft()
+        }}
+        placeholder="-1001234567890"
+        className="h-9 w-full font-mono text-sm"
+      />
+      <p className="text-xs text-muted-foreground">
+        Chat ID через запятую — применится после ухода из поля или Enter. Если архивы нужны в общий чат, а не в
+        личку администратора.
+      </p>
+    </div>
+  )
 
   if (admins.length === 0) {
     return (
@@ -119,6 +146,7 @@ export default function TelegramRecipientsPanel({
             для нужных администраторов.
           </SettingsAlert>
         )}
+        {manualChatIdsBlock}
       </div>
     )
   }
@@ -277,28 +305,7 @@ export default function TelegramRecipientsPanel({
         })}
       </div>
 
-      <div className="space-y-2 rounded-lg border border-dashed bg-background/40 p-3">
-        <Label htmlFor="manual-chat-ids" className="text-xs font-medium">
-          Группа или канал для бэкапов <span className="font-normal text-muted-foreground">(необязательно)</span>
-        </Label>
-        <Input
-          id="manual-chat-ids"
-          value={manualDraft}
-          onChange={(e) => setManualDraft(e.target.value)}
-          onBlur={commitManualDraft}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter') return
-            event.preventDefault()
-            commitManualDraft()
-          }}
-          placeholder="-1001234567890"
-          className="h-9 w-full font-mono text-sm"
-        />
-        <p className="text-xs text-muted-foreground">
-          Chat ID через запятую — применится после ухода из поля или Enter. Если архивы нужны в общий чат, а не в
-          личку администратора.
-        </p>
-      </div>
+      {manualChatIdsBlock}
 
       {notifyCount === 0 && recipientsAll && (
         <p className="flex items-start gap-1.5 rounded-md bg-sky-500/10 px-2.5 py-2 text-xs text-muted-foreground">

@@ -204,6 +204,7 @@ def _build_node_summary(payload: dict) -> MonitoringNodeSummary:
         node_id=node.id,
         node_name=node.name,
         status=status,
+        server_ip=payload.get("server_ip"),
         connected_openvpn=len(ovpn_clients),
         connected_wireguard=sum(1 for peer in wireguard_peers if _wg_is_online(peer)),
         connected_amneziawg2=sum(1 for peer in amneziawg2_peers if _wg_is_online(peer)),

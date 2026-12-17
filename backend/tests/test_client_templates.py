@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -25,19 +26,25 @@ from sqlalchemy.pool import StaticPool
 from app.auth import get_current_user, require_admin
 from app.database import Base, get_db
 from app.models import (
+    AppSetting,
     ClientTemplate,
     Node,
     NodeStatus,
+    NodeSyncGroup,
     User,
+    UserActionLog,
     UserRole,
     VpnConfig,
     VpnType,
     WgAccessPolicy,
 )
 from app.routers import client_templates as client_templates_router
-from app.schemas import ClientTemplateApplyRequest, ClientTemplateUpdate
+from app.schemas import ClientTemplateApplyRequest, ClientTemplateCreate, ClientTemplateUpdate
 from app.services import client_templates as client_templates_service
 from app.services.access_policy import AccessPolicyService
+
+_REAL_ACTIVE_NODE_ID = client_templates_router._active_node_id
+_ADMIN = SimpleNamespace(id=1, username="admin")
 
 
 @pytest.fixture()
@@ -47,6 +54,19 @@ def db():
     )
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
+    session.add(
+        Node(
+            id=1,
+            name="local",
+            host="127.0.0.1",
+            port=9100,
+            status=NodeStatus.online,
+            is_local=True,
+            node_kind="vpn",
+            node_metadata="{}",
+        )
+    )
+    session.commit()
     try:
         yield session
     finally:
@@ -57,6 +77,11 @@ def db():
 @pytest.fixture(autouse=True)
 def _active_node(monkeypatch):
     monkeypatch.setattr(client_templates_router, "_active_node_id", lambda _db: 1)
+    monkeypatch.setattr(
+        client_templates_router.ip_restriction_service,
+        "get_client_ip",
+        lambda _request: "127.0.0.1",
+    )
 
 
 def _template(db, **fields) -> ClientTemplate:
@@ -85,8 +110,9 @@ def test_patch_clears_traffic_limit_and_description(db):
     response = client_templates_router.update_client_template(
         row.id,
         ClientTemplateUpdate(traffic_limit_value=None, description_template=None),
+        MagicMock(),
         db=db,
-        _=None,
+        _=_ADMIN,
     )
 
     assert response.traffic_limit_value is None
@@ -108,8 +134,9 @@ def test_patch_keeps_fields_that_were_not_sent(db):
     response = client_templates_router.update_client_template(
         row.id,
         ClientTemplateUpdate(name="renamed"),
+        MagicMock(),
         db=db,
-        _=None,
+        _=_ADMIN,
     )
 
     assert response.name == "renamed"
@@ -125,8 +152,9 @@ def test_patch_rejects_null_name(db):
         client_templates_router.update_client_template(
             row.id,
             ClientTemplateUpdate(name=None),
+            MagicMock(),
             db=db,
-            _=None,
+            _=_ADMIN,
         )
 
     assert exc.value.status_code == 400
@@ -140,8 +168,9 @@ def test_patch_rejects_null_sort_order(db):
         client_templates_router.update_client_template(
             row.id,
             ClientTemplateUpdate(sort_order=None),
+            MagicMock(),
             db=db,
-            _=None,
+            _=_ADMIN,
         )
 
     assert exc.value.status_code == 400
@@ -161,8 +190,9 @@ def test_patch_clears_cert_expire_days_and_limit_period(db):
     response = client_templates_router.update_client_template(
         row.id,
         ClientTemplateUpdate(cert_expire_days=None, traffic_limit_period_days=None),
+        MagicMock(),
         db=db,
-        _=None,
+        _=_ADMIN,
     )
 
     assert response.cert_expire_days is None
@@ -661,4 +691,174 @@ def test_apply_openvpn_template_carries_cert_days_into_the_config(db, apply_setu
     assert adapter.added == [("ivanov", 730)]
     assert config.vpn_type == VpnType.openvpn
     assert config.cert_expire_days == 730
+
+
+def test_create_template_trims_name_and_rejects_blank(db):
+    with pytest.raises(ValueError, match="Имя шаблона не может быть пустым"):
+        client_templates_service.create_template(
+            db, 1, name="   ", vpn_type=VpnType.openvpn
+        )
+
+    row = client_templates_service.create_template(
+        db, 1, name="  Germ  ", vpn_type=VpnType.openvpn
+    )
+
+    assert row.name == "Germ"
+    with pytest.raises(ValueError, match="уже существует"):
+        client_templates_service.create_template(
+            db, 1, name="Germ ", vpn_type=VpnType.openvpn
+        )
+
+
+def test_update_template_trims_name_and_rejects_blank(db):
+    row = _template(db)
+
+    with pytest.raises(ValueError, match="Имя шаблона не может быть пустым"):
+        client_templates_service.update_template(db, row, name="   ")
+
+    updated = client_templates_service.update_template(db, row, name="  Neu  ")
+
+    assert updated.name == "Neu"
+
+
+def test_http_patch_rejects_whitespace_name(http_client, db, http_env):
+    row = _http_template(db, http_env.active, "Своя")
+
+    response = http_client.patch(f"/api/client-templates/{row.id}", json={"name": "   "})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Имя шаблона не может быть пустым"
+
+
+def test_templates_use_group_primary_and_refuse_replica_mutations(db, monkeypatch):
+    monkeypatch.setattr(client_templates_router, "_active_node_id", _REAL_ACTIVE_NODE_ID)
+    primary = Node(
+        id=10,
+        name="primary",
+        host="primary.example",
+        port=9100,
+        status=NodeStatus.online,
+        is_local=False,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    replica = Node(
+        id=20,
+        name="replica",
+        host="replica.example",
+        port=9100,
+        status=NodeStatus.online,
+        is_local=False,
+        node_kind="vpn",
+        node_metadata="{}",
+    )
+    db.add_all([primary, replica])
+    db.commit()
+    db.add(
+        NodeSyncGroup(
+            name="HA",
+            shared_domain="vpn.example.com",
+            primary_node_id=10,
+            replica_node_ids="[20]",
+            sync_mode="auto",
+        )
+    )
+    db.add(AppSetting(key="active_node_id", value="20"))
+    admin = User(username="root", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    primary_template = _http_template(db, primary, "Primary")
+    replica_template = _http_template(db, replica, "Replica")
+
+    listed = client_templates_router.list_client_templates(db=db, current_user=admin)
+    assert [row.name for row in listed] == ["Primary"]
+
+    with pytest.raises(HTTPException) as exc_info:
+        client_templates_router.create_client_template(
+            ClientTemplateCreate(name="New", vpn_type=VpnType.openvpn), MagicMock(), db=db, _=admin
+        )
+    assert exc_info.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_info:
+        client_templates_router.update_client_template(
+            primary_template.id,
+            ClientTemplateUpdate(name="Renamed"),
+            MagicMock(),
+            db=db,
+            _=admin,
+        )
+    assert exc_info.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_info:
+        client_templates_router.delete_client_template(
+            primary_template.id, MagicMock(), db=db, _=admin
+        )
+    assert exc_info.value.status_code == 403
+
+    db.expire_all()
+    assert db.get(ClientTemplate, primary_template.id).name == "Primary"
+    assert db.get(ClientTemplate, replica_template.id).name == "Replica"
+
+
+def test_http_template_mutations_log_actions(http_client, db, http_env):
+    created = http_client.post(
+        "/api/client-templates", json={"name": "Новый", "vpn_type": "openvpn"}
+    )
+    assert created.status_code == 201, created.text
+    template_id = created.json()["id"]
+
+    patched = http_client.patch(f"/api/client-templates/{template_id}", json={"name": "Другой"})
+    assert patched.status_code == 200, patched.text
+    deleted = http_client.delete(f"/api/client-templates/{template_id}")
+    assert deleted.status_code == 200, deleted.text
+
+    actions = [row.action for row in db.query(UserActionLog).order_by(UserActionLog.id).all()]
+    assert actions == [
+        "client_template_create",
+        "client_template_update",
+        "client_template_delete",
+    ]
+
+
+def test_apply_client_template_logs_action(db, apply_setup, monkeypatch):
+    node, owner, actor, template, adapter, _queued = apply_setup
+    monkeypatch.setattr(client_templates_router, "_active_node_id", lambda _db: node.id)
+    monkeypatch.setattr(client_templates_router, "get_active_node", lambda _db: node)
+    monkeypatch.setattr(client_templates_router, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(
+        client_templates_router, "enforce_user_can_create_config", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        client_templates_router, "enforce_can_create_vpn_type", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        client_templates_router, "require_ha_primary_for_client_ops", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(client_templates_router, "get_feature_service", lambda: object())
+    monkeypatch.setattr(
+        client_templates_router.admin_notify_service, "send_config_create", lambda *_a, **_k: None
+    )
+    config = SimpleNamespace(
+        id=55, client_name="ivanov", vpn_type=VpnType.wireguard, owner_id=owner.id, node_id=node.id
+    )
+    monkeypatch.setattr(client_templates_router, "apply_template", lambda *_a, **_k: config)
+    monkeypatch.setattr("app.routers.configs._to_response", lambda *_a, **_k: {"id": 55})
+    monkeypatch.setattr("app.routers.configs._viewer_visibility_policy", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.services.vpn_profile_visibility.resolve_openvpn_group_for_user",
+        lambda *_a, **_k: None,
+    )
+
+    client_templates_router.apply_client_template(
+        template.id,
+        ClientTemplateApplyRequest(client_name="ivanov"),
+        MagicMock(),
+        db=db,
+        current_user=actor,
+    )
+
+    row = db.query(UserActionLog).filter_by(action="client_template_apply").one()
+    assert row.username == actor.username
+    assert "ivanov" in (row.details or "")
 

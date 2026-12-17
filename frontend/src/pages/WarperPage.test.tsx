@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WarperPage from '@/pages/WarperPage'
@@ -127,5 +127,28 @@ describe('WarperPage: HA-реплика', () => {
     renderPage()
 
     expect(await screen.findByText(/только просмотр/i)).toBeTruthy()
+  })
+})
+
+describe('WarperPage: частичный отказ загрузки', () => {
+  it('показывает предупреждение при отказе статуса и даёт повторить', async () => {
+    api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })
+    api.getWarperStatus.mockRejectedValueOnce(new Error('Агент узла не ответил'))
+
+    renderPage()
+
+    expect(await screen.findByText('Не удалось загрузить часть данных AZ-WARP')).toBeTruthy()
+    expect(screen.getByText(/Статус: Агент узла не ответил/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+    await waitFor(() => expect(api.getWarperStatus).toHaveBeenCalledTimes(2))
+  })
+
+  it('показывает предупреждение при отказе трафика', async () => {
+    api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })
+    api.getWarperTraffic.mockRejectedValueOnce(new Error('Таймаут трафика'))
+
+    renderPage()
+
+    expect(await screen.findByText(/Трафик: Таймаут трафика/)).toBeTruthy()
   })
 })

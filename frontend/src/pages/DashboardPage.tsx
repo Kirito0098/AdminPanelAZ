@@ -27,6 +27,11 @@ import {
 } from '@/api/client'
 import { downloadUserConfigFile } from '@/api/users'
 import { buildDashboardSummary } from '@/lib/dashboardSummary'
+import { resolveDashboardCreateAvailability } from '@/lib/dashboardCreation'
+import {
+  describeConfigCsvImportResponse,
+  describeConfigCsvImportTask,
+} from '@/lib/configCsvImportTask'
 import { formatDate } from '@/lib/datetime'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
@@ -74,29 +79,37 @@ const SKELETON_CARDS = ['card-1', 'card-2', 'card-3', 'card-4', 'card-5', 'card-
 export default function DashboardPage() {
   const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
+  const isAdmin = user?.role === 'admin'
   const [visibilityPolicy, setVisibilityPolicy] = useState<VisibleVpnProfilesPolicy | null>(null)
+  const [visibilityLoaded, setVisibilityLoaded] = useState(false)
+  const [visibilityError, setVisibilityError] = useState<string | null>(null)
+  const visibilityReady =
+    isAdmin || (visibilityLoaded && !visibilityError && visibilityPolicy != null)
   const openvpnEnabled =
+    visibilityReady &&
     isEnabled('openvpn') &&
-    (user?.role === 'admin' || visibilityPolicy == null || visibilityPolicy.protocols.includes('openvpn')) &&
-    (user?.role === 'admin' ||
-      visibilityPolicy == null ||
-      (visibilityPolicy.openvpn_groups?.length ?? 0) > 0)
+    (isAdmin ||
+      (visibilityPolicy != null &&
+        visibilityPolicy.protocols.includes('openvpn') &&
+        (visibilityPolicy.openvpn_groups?.length ?? 0) > 0))
   const wireguardEnabled =
+    visibilityReady &&
     (isEnabled('wireguard') || isEnabled('amneziawg')) &&
-    (user?.role === 'admin' ||
-      visibilityPolicy == null ||
-      visibilityPolicy.protocols.includes('wireguard') ||
-      visibilityPolicy.protocols.includes('amneziawg'))
+    (isAdmin ||
+      (visibilityPolicy != null &&
+        (visibilityPolicy.protocols.includes('wireguard') ||
+          visibilityPolicy.protocols.includes('amneziawg'))))
   const awg2ToggleOn = isEnabled('awg2')
   const awg2Visible =
+    visibilityReady &&
     awg2ToggleOn &&
-    (user?.role === 'admin' ||
-      visibilityPolicy == null ||
-      visibilityPolicy.protocols.includes('amneziawg2'))
+    (isAdmin ||
+      (visibilityPolicy != null && visibilityPolicy.protocols.includes('amneziawg2')))
   const { activeNode, loading: nodeLoading } = useNode()
   const activeNodeId = activeNode?.id ?? null
-  // Ответы, начатые для прежнего активного узла, к новому не применяются.
-  const requests = useLatestRequest(activeNodeId)
+  const listRequests = useLatestRequest(activeNodeId)
+  const policyRequests = useLatestRequest(activeNodeId)
+  const profileFilesRequests = useLatestRequest(activeNodeId)
   const haReplicaReadonly = useHaReplicaReadonly()
   const { success, error: notifyError, warning: notifyWarning, info: notifyInfo } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
@@ -114,31 +127,63 @@ export default function DashboardPage() {
   const [awg2Installed, setAwg2Installed] = useState(false)
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [policies, setPolicies] = useState<Record<string, ClientPoliciesResponseEntry>>({})
+  const [policiesError, setPoliciesError] = useState<string | null>(null)
   const [trafficPeriod, setTrafficPeriod] = useState<ClientsTrafficPeriod>(() =>
     loadClientsTrafficPeriod(),
   )
+  const trafficPeriodRef = useRef(trafficPeriod)
   const [connectionMap, setConnectionMap] = useState<ClientConnectionMap | null>(null)
   const [panelUsers, setPanelUsers] = useState<User[]>([])
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
-  const isAdmin = user?.role === 'admin'
+  const [quotaLoaded, setQuotaLoaded] = useState(false)
+  const [quotaError, setQuotaError] = useState<string | null>(null)
   const awg2CreateEnabled = awg2Visible && awg2Installed
   const dialogAwg2Installed = isAdmin
     ? activeNode?.awg2_installed === true
     : awg2Installed
-  // Hide create when can_create is false (flag off, quota exhausted or subscription expired).
-  const subscriptionExpired = !isAdmin && quota?.subscription_expired === true
-  const createBlocked = !isAdmin && quota != null && !quota.can_create
+  const {
+    subscriptionExpired,
+    quotaReached,
+    createBlocked,
+    createDisabledByAdmin,
+    quotaFailed,
+  } = resolveDashboardCreateAvailability({
+    isAdmin,
+    quota,
+    quotaLoaded,
+    quotaFailed: quotaError != null,
+  })
   const canCreateClient = (openvpnEnabled || wireguardEnabled || awg2CreateEnabled) && !createBlocked
-  const quotaReached =
-    createBlocked && !subscriptionExpired && quota != null && !quota.unlimited
-  const createDisabledByAdmin =
-    createBlocked && !subscriptionExpired && quota != null && quota.unlimited
 
   useEffect(() => {
+    trafficPeriodRef.current = trafficPeriod
+  }, [trafficPeriod])
+
+  useEffect(() => {
+    setVisibilityLoaded(false)
+    setVisibilityError(null)
+    let cancelled = false
     void getEffectiveVisibleVpnProfiles()
-      .then((data) => setVisibilityPolicy(data.policy))
-      .catch(() => setVisibilityPolicy(null))
-  }, [user?.id])
+      .then((data) => {
+        if (!cancelled) {
+          setVisibilityPolicy(data.policy)
+          setVisibilityLoaded(true)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setVisibilityPolicy(null)
+          setVisibilityLoaded(true)
+          const message =
+            err instanceof ApiError ? err.message : 'Ошибка загрузки видимости профилей'
+          setVisibilityError(message)
+          notifyError(message)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id, notifyError])
 
   useEffect(() => {
     if (!awg2ToggleOn) {
@@ -167,12 +212,16 @@ export default function DashboardPage() {
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
 
-  const loadProfileFiles = async (configsData: VpnConfig[], isCurrent: () => boolean) => {
-    if (configsData.length === 0) return
+  const loadProfileFiles = async (configsData: VpnConfig[]) => {
+    if (configsData.length === 0) {
+      setLoadingFiles(false)
+      return
+    }
+    const isFilesCurrent = profileFilesRequests.begin()
     setLoadingFiles(true)
     try {
       const filesMap = await getConfigProfileFiles(configsData.map((c) => c.id))
-      if (!isCurrent()) return
+      if (!isFilesCurrent()) return
       setConfigs((prev) =>
         prev.map((config) => ({
           ...config,
@@ -180,16 +229,16 @@ export default function DashboardPage() {
         })),
       )
     } catch (err) {
-      if (isCurrent()) {
+      if (isFilesCurrent()) {
         notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файлов профилей')
       }
     } finally {
-      if (isCurrent()) setLoadingFiles(false)
+      if (isFilesCurrent()) setLoadingFiles(false)
     }
   }
 
   const load = async (opts: { silent?: boolean } = {}) => {
-    const isCurrent = requests.begin()
+    const isCurrent = listRequests.begin()
     if (!opts.silent) {
       setLoadError(null)
       setLoading(true)
@@ -231,25 +280,44 @@ export default function DashboardPage() {
       if (user?.role !== 'admin') {
         getConfigQuota()
           .then((q) => {
-            if (isCurrent()) setQuota(q)
+            if (isCurrent()) {
+              setQuota(q)
+              setQuotaLoaded(true)
+              setQuotaError(null)
+            }
           })
-          .catch(() => {
-            if (isCurrent()) setQuota(null)
+          .catch((err) => {
+            if (isCurrent()) {
+              const message = err instanceof ApiError ? err.message : 'Ошибка загрузки квоты'
+              setQuota(null)
+              setQuotaLoaded(false)
+              setQuotaError(message)
+              notifyError(message)
+            }
           })
       } else {
         setQuota(null)
       }
       if (configsData.length > 0) {
         const names = [...new Set(configsData.map((c) => c.client_name))].join(',')
-        getClientPolicies(names, trafficPeriod)
+        const isPolicyCurrent = policyRequests.begin()
+        getClientPolicies(names, trafficPeriodRef.current)
           .then((p) => {
-            if (isCurrent()) setPolicies(p)
+            if (isPolicyCurrent()) {
+              setPolicies(p)
+              setPoliciesError(null)
+            }
           })
-          .catch(() => {
-            if (isCurrent()) setPolicies({})
+          .catch((err) => {
+            if (isPolicyCurrent()) {
+              const message = err instanceof ApiError ? err.message : 'Ошибка загрузки политик'
+              setPoliciesError(message)
+              notifyError(message)
+            }
           })
       } else {
         setPolicies({})
+        setPoliciesError(null)
       }
       const monitoring = await monitoringPromise
       if (!isCurrent()) return
@@ -258,7 +326,7 @@ export default function DashboardPage() {
       }
       setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
       setLoadError(null)
-      void loadProfileFiles(configsData, isCurrent)
+      void loadProfileFiles(configsData)
     } catch (err) {
       if (!isCurrent()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций'
@@ -278,19 +346,28 @@ export default function DashboardPage() {
   }
 
   const handleTrafficPeriodChange = (period: ClientsTrafficPeriod) => {
-    if (period === trafficPeriod) return
+    const previous = trafficPeriodRef.current
+    if (period === previous) return
+    trafficPeriodRef.current = period
     setTrafficPeriod(period)
     saveClientsTrafficPeriod(period)
     const names = [...new Set(configs.map((config) => config.client_name))].join(',')
     if (!names) return
-    const isCurrent = requests.begin()
+    const isPeriodCurrent = policyRequests.begin()
     getClientPolicies(names, period)
       .then((p) => {
-        if (isCurrent()) setPolicies(p)
+        if (isPeriodCurrent()) {
+          setPolicies(p)
+          setPoliciesError(null)
+        }
       })
       .catch((err) => {
-        if (isCurrent()) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки трафика')
+        if (isPeriodCurrent()) {
+          const message = err instanceof ApiError ? err.message : 'Ошибка загрузки трафика'
+          notifyError(message)
+          trafficPeriodRef.current = previous
+          setTrafficPeriod(previous)
+          saveClientsTrafficPeriod(previous)
         }
       })
   }
@@ -310,13 +387,16 @@ export default function DashboardPage() {
       .then((users) => {
         if (!cancelled) setPanelUsers(users)
       })
-      .catch(() => {
-        if (!cancelled) setPanelUsers([])
+      .catch((err) => {
+        if (!cancelled) {
+          setPanelUsers([])
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки пользователей')
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [isAdmin])
+  }, [isAdmin, notifyError])
 
   const handleDownload = async (config: VpnConfig, path: string, filename: string) => {
     const ownerId = config.owner_id
@@ -378,7 +458,10 @@ export default function DashboardPage() {
       if (result.queued && result.task_id) {
         startImportPoll(result.task_id, {
           onComplete: async (task) => {
-            success(task.message || 'Импорт CSV завершён')
+            const notice = describeConfigCsvImportTask(task)
+            if (notice.type === 'success') success(notice.message)
+            else if (notice.type === 'warning') notifyWarning(notice.message)
+            else notifyError(notice.message)
             await load({ silent: true })
             setCsvImporting(false)
           },
@@ -390,7 +473,10 @@ export default function DashboardPage() {
         success(result.message)
         return
       }
-      success(result.message)
+      const notice = describeConfigCsvImportResponse(result)
+      if (notice.type === 'success') success(notice.message)
+      else if (notice.type === 'warning') notifyWarning(notice.message)
+      else notifyError(notice.message)
       await load({ silent: true })
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка импорта CSV')
@@ -490,10 +576,22 @@ export default function DashboardPage() {
         </SettingsAlert>
       )}
 
+      {visibilityError && !isAdmin && (
+        <SettingsAlert variant="danger" title="Не удалось загрузить видимость профилей">
+          {visibilityError}. Список доступных протоколов неизвестен, создание временно недоступно.
+        </SettingsAlert>
+      )}
+
       {subscriptionExpired && (
         <SettingsAlert variant="warning" title="Срок доступа истёк">
           Доступ был до {user?.access_until ? formatDate(user.access_until) : '—'}. Создание новых
           конфигов недоступно, существующие работают и скачиваются. Продлите доступ у администратора.
+        </SettingsAlert>
+      )}
+
+      {quotaError && !subscriptionExpired && (
+        <SettingsAlert variant="danger" title="Не удалось проверить квоту">
+          {quotaError}. Создание новых конфигураций временно недоступно, чтобы не превысить лимит.
         </SettingsAlert>
       )}
 
@@ -503,7 +601,7 @@ export default function DashboardPage() {
         </SettingsAlert>
       )}
 
-      {quota && !quota.unlimited && (
+      {quota && !quota.unlimited && !quotaFailed && (
         <SettingsAlert variant={quotaReached ? 'warning' : 'info'} title="Лимит конфигураций">
           Использовано <strong>{quota.used}</strong> из <strong>{quota.limit}</strong> разрешённых клиентов.
           {quotaReached ? ' Удалите конфиг или обратитесь к администратору для увеличения квоты.' : ''}
@@ -587,6 +685,12 @@ export default function DashboardPage() {
         onInfo={notifyInfo}
         withProgress={withInline}
       />
+
+      {policiesError && configs.length > 0 && (
+        <SettingsAlert variant="warning" title="Не удалось загрузить статусы клиентов">
+          {policiesError}. Блокировки, лимиты и сроки на карточках могут быть неполными.
+        </SettingsAlert>
+      )}
 
       {loadError && configs.length > 0 && (
         <SettingsAlert variant="danger" title="Не удалось обновить список клиентов">
@@ -684,7 +788,9 @@ export default function DashboardPage() {
       ) : user ? (
         <ConfigCardsSection
           configs={configs}
+          activeNodeId={activeNodeId}
           policies={policies}
+          policiesError={policiesError}
           visibilityPolicy={visibilityPolicy}
           userRole={user.role}
           currentUserId={user.id}

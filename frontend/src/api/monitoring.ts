@@ -13,8 +13,10 @@ import type {
 export async function getMonitoring(
   scope: 'node' | 'all' = 'node',
   haMode: 'dedupe' | 'raw' = 'dedupe',
+  options: { bypassCache?: boolean } = {},
 ) {
   const params = new URLSearchParams({ scope, ha_mode: haMode })
+  if (options.bypassCache) params.set('bypass_cache', 'true')
   return apiFetch<MonitoringOverview>(`/monitoring/overview?${params}`)
 }
 

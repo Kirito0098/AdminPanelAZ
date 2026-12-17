@@ -3,14 +3,18 @@ import type { ClientsTrafficPeriod } from '../lib/clientsTrafficPeriod'
 import type { ClientPoliciesResponseEntry } from '../types'
 
 export async function getClientPolicies(
-  clients: string,
+  clients: string | string[],
   trafficPeriod?: ClientsTrafficPeriod,
 ) {
-  const params = new URLSearchParams({ clients })
-  if (trafficPeriod) params.set('traffic_period', trafficPeriod)
-  return apiFetch<Record<string, ClientPoliciesResponseEntry>>(
-    `/client-access/policies?${params}`,
-  )
+  const names = (Array.isArray(clients) ? clients : clients.split(','))
+    .map((name) => name.trim())
+    .filter(Boolean)
+  const body: { clients: string[]; traffic_period?: ClientsTrafficPeriod } = { clients: names }
+  if (trafficPeriod) body.traffic_period = trafficPeriod
+  return apiFetch<Record<string, ClientPoliciesResponseEntry>>('/client-access/policies', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export async function openvpnTempBlock(clientName: string, days: number) {

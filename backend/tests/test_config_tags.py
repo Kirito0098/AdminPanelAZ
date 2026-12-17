@@ -24,6 +24,7 @@ from app.models import (
     NodeStatus,
     NodeSyncGroup,
     User,
+    UserActionLog,
     UserRole,
     VpnConfig,
     VpnConfigTagLink,
@@ -343,12 +344,15 @@ def test_mutating_tags_on_ha_replica_is_forbidden(client, db, env, monkeypatch):
 def test_list_tags_stays_readable_on_ha_replica(client, db, env, monkeypatch):
     _make_ha_group(db, env.active, env.other)
     _activate(monkeypatch, env.other)
-    _tag(db, env.other, "vip")
+    primary_tag = _tag(db, env.active, "vip")
+    _tag(db, env.other, "replica-only")
 
     response = client.get("/api/config-tags")
 
     assert response.status_code == 200, response.text
-    assert [item["name"] for item in response.json()] == ["vip"]
+    assert response.json() == [
+        {"id": primary_tag.id, "name": "vip", "color": "#6366f1", "config_count": 0}
+    ]
 
 
 def test_mutating_tags_on_ha_primary_still_works(client, db, env, monkeypatch):
@@ -358,6 +362,33 @@ def test_mutating_tags_on_ha_primary_still_works(client, db, env, monkeypatch):
     response = client.post("/api/config-tags", json={"name": "vip"})
 
     assert response.status_code == 201, response.text
+
+
+def test_tag_mutations_write_action_log(client, db, env):
+    created = client.post("/api/config-tags", json={"name": "vip"})
+    assert created.status_code == 201, created.text
+    tag_id = created.json()["id"]
+    assert client.patch(f"/api/config-tags/{tag_id}", json={"name": "gold"}).status_code == 200
+    assert (
+        client.put(
+            f"/api/config-tags/configs/{env.config.id}/tags", json={"tag_ids": [tag_id]}
+        ).status_code
+        == 200
+    )
+    assert client.delete(f"/api/config-tags/{tag_id}").status_code == 200
+
+    db.expire_all()
+    rows = db.query(UserActionLog).order_by(UserActionLog.id.asc()).all()
+    assert [row.action for row in rows] == [
+        "config_tag_create",
+        "config_tag_update",
+        "config_tag_assign",
+        "config_tag_delete",
+    ]
+    assert all(row.user_id == env.admin.id and row.username == env.admin.username for row in rows)
+    assert "vip" in rows[0].details
+    assert f"config={env.config.id}" in rows[2].details
+    assert "gold" in rows[3].details
 
 
 # ── Область тегов в массовых операциях ───────────────────────────────────

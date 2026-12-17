@@ -23,6 +23,7 @@ from app.schemas import (
     VpnConfigResponse,
     VpnConfigUpdate,
 )
+from app.services.action_log import log_action
 from app.services.self_service import (
     awg2_ttl_for_actor,
     build_quota_payload,
@@ -115,17 +116,22 @@ def _active_node_id(db: Session) -> int:
     return get_active_node(db).id
 
 
-def _scoped_config_query(db: Session, query=None):
+def _remote_addr(request: Request | None) -> str | None:
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None)
+    return host if isinstance(host, str) else None
+
+
+def _scoped_config_node_id(db: Session) -> int:
     active_node = get_active_node(db)
     group, _role = find_sync_group_containing_node(db, active_node.id)
+    return group.primary_node_id if group else active_node.id
+
+
+def _scoped_config_query(db: Session, query=None):
     base = query if query is not None else db.query(VpnConfig)
-    if group:
-        return base.filter(
-            VpnConfig.node_id == group.primary_node_id,
-            VpnConfig.ha_primary_config_id.is_(None),
-        )
     return base.filter(
-        VpnConfig.node_id == active_node.id,
+        VpnConfig.node_id == _scoped_config_node_id(db),
         VpnConfig.ha_primary_config_id.is_(None),
     )
 
@@ -434,7 +440,7 @@ def list_configs(
     openvpn_group = resolve_openvpn_group_for_user(db, current_user)
     configs = _list_accessible_configs(db, current_user)
     if tag_ids:
-        node_id = _active_node_id(db)
+        node_id = _scoped_config_node_id(db)
         allowed_ids = {c.id for c in configs}
         matched = set(resolve_config_ids_by_tags(db, node_id, tag_ids))
         configs = [c for c in configs if c.id in matched and c.id in allowed_ids]
@@ -559,7 +565,7 @@ def export_configs_csv(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    node_id = _active_node_id(db)
+    node_id = _scoped_config_node_id(db)
     stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
     filename = f"vpn-configs-node{node_id}-{stamp}.csv"
     return StreamingResponse(
@@ -574,6 +580,7 @@ def import_configs_csv(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     require_ha_primary_for_client_ops(db)
     node_id = _active_node_id(db)
@@ -598,6 +605,14 @@ def import_configs_csv(
         task = background_task_service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Не удалось создать задачу")
+        log_action(
+            db,
+            action="config_import",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=_remote_addr(request),
+            details=f"rows={len(rows)}, task={task_id}, async=true",
+        )
         return background_task_service.build_accepted_payload(
             task,
             f"Импорт {len(rows)} клиент(ов) поставлен в очередь",
@@ -609,6 +624,14 @@ def import_configs_csv(
         actor_username=admin.username,
         default_owner_id=admin.id,
     )
+    log_action(
+        db,
+        action="config_import",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=_remote_addr(request),
+        details=f"rows={len(rows)}, {result['message']}",
+    )
     return {"success": True, "async": False, "message": result["message"], "result": json.loads(result["output"])}
 
 
@@ -618,6 +641,7 @@ def create_config(
     payload: VpnConfigCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     # D3: пользователь с планом создаёт конфиги только через «Мои конфиги»
     # (Mini App / /me/plan-configs) или через администратора.
@@ -677,6 +701,14 @@ def create_config(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    log_action(
+        db,
+        action="config_create",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={config.id}, client={config.client_name}, type={config.vpn_type.value}, owner={config.owner_id}",
+    )
     return _to_response(
         config,
         db,
@@ -720,6 +752,7 @@ def update_config(
     payload: VpnConfigUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     config = _get_config_for_active_node(db, config_id)
     if not config or not _can_access_config(current_user, config, db):
@@ -785,6 +818,14 @@ def update_config(
     if metadata_changed:
         maybe_replicate_config_metadata(db, node_id=node.id, primary_config=config)
 
+    log_action(
+        db,
+        action="config_update",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={config.id}, client={config.client_name}, owner={config.owner_id}",
+    )
     return _to_response(
         config,
         db,
@@ -817,23 +858,52 @@ def delete_config(
     _raise_if_cannot_mutate(current_user, config)
 
     require_ha_primary_for_client_ops(db)
+    deleted_id = config.id
     client_name = config.client_name
     owner = db.get(User, config.owner_id)
     was_in_plan = owner is not None and is_in_plan_config(db, owner, config)
     deprovision_config(db, config=config, actor=current_user, notify=True, request=request)
-    if was_in_plan:
-        owner.provision_state = "pending"
+    if was_in_plan and owner is not None:
+        from app.services.user_provisioning import enqueue_user_provision, recompute_provision_state
+
+        owner.provision_state = recompute_provision_state(db, owner)
         db.commit()
+        enqueue_user_provision(
+            db,
+            user_id=owner.id,
+            actor_username=current_user.username,
+            confirm_deletions=False,
+        )
+    log_action(
+        db,
+        action="config_delete",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={deleted_id}, client={client_name}",
+    )
     return MessageResponse(message=f"Клиент '{client_name}' удалён")
 
 
 @router.post("/sync", response_model=MessageResponse)
-def sync_from_antizapret(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def sync_from_antizapret(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    request: Request = None,
+):
     """Синхронизация клиентов AntiZapret с базой данных (импорт с диска и удаление устаревших записей)."""
     require_ha_primary_for_client_ops(db)
-    admin = db.query(User).filter(User.role == UserRole.admin).first()
-    if not admin:
+    owner = db.query(User).filter(User.role == UserRole.admin).first()
+    if not owner:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Администратор не найден")
 
-    result = import_clients_from_disk(db, get_active_node(db), admin.id)
+    result = import_clients_from_disk(db, get_active_node(db), owner.id)
+    log_action(
+        db,
+        action="config_sync",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=_remote_addr(request),
+        details=f"imported={result.imported}, removed={result.removed}",
+    )
     return MessageResponse(message=format_config_disk_sync_message(result))

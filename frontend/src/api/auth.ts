@@ -5,7 +5,7 @@ import type { User, ActiveWebSession } from '../types'
 
 export type LoginResult =
   | { access_token: string; web_session_id?: string; requires_2fa?: false }
-  | { requires_2fa: true; temp_token: string; passkey_available?: boolean }
+  | { requires_2fa: true; temp_token: string; passkey_available?: boolean; totp_available?: boolean }
 
 /** Without the id the tab sends no heartbeat, so revoking its session in the list has no effect. */
 function rememberWebSession<T extends object>(result: T): T {

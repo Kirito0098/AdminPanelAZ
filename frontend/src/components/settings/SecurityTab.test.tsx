@@ -42,6 +42,14 @@ vi.mock('@/api/client', () => api)
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
+vi.mock('@/hooks/useConfirmDialog', () => ({
+  useConfirmDialog: () => ({
+    confirm: (options: { onConfirm?: () => Promise<void> | void }) => {
+      void options.onConfirm?.()
+    },
+    dialogProps: { open: false },
+  }),
+}))
 
 const baseSettings: SecuritySettings = {
   ip_restriction_enabled: false,
@@ -266,6 +274,92 @@ describe('SecurityTab load failure', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
 
     expect(await screen.findByLabelText('Разрешённые адреса')).toBeTruthy()
+  })
+})
+
+const activeSession = {
+  session_id: 'sess-1',
+  username: 'root',
+  remote_addr: '203.0.113.5',
+  user_agent: 'Mozilla/5.0',
+  created_at: '2026-12-17T00:00:00Z',
+  last_seen_at: '2026-12-17T00:01:00Z',
+  is_current: true,
+}
+
+const activeBan = {
+  ip: '198.51.100.7',
+  remaining_seconds: 120,
+  long_term: false,
+  strikes: 2,
+}
+
+describe('SecurityTab partial block failures', () => {
+  it('shows the reason and a retry instead of an empty session list when the request fails', async () => {
+    api.getActiveWebSessions.mockRejectedValueOnce(new api.ApiError('Сессии недоступны'))
+    render(<SecurityTab />)
+
+    expect(await screen.findByText('Не удалось загрузить активные сессии')).toBeTruthy()
+    expect(screen.getByText('Сессии недоступны')).toBeTruthy()
+    expect(screen.queryByText('Нет активных сессий')).toBeNull()
+
+    api.getActiveWebSessions.mockResolvedValueOnce([activeSession] as never)
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText('root')).toBeTruthy()
+    expect(screen.queryByText('Не удалось загрузить активные сессии')).toBeNull()
+  })
+
+  it('shows load errors for integrations instead of disabled-looking toggles', async () => {
+    api.getEventWebhookSettings.mockRejectedValueOnce(new api.ApiError('Webhook недоступен'))
+    api.getAuditStreamSettings.mockRejectedValueOnce(new api.ApiError('Журнал недоступен'))
+    render(<SecurityTab />)
+
+    fireEvent.click(await screen.findByText('Интеграции'))
+
+    expect(await screen.findByText('Не удалось загрузить настройки уведомлений')).toBeTruthy()
+    expect(screen.getByText('Webhook недоступен')).toBeTruthy()
+    expect(screen.getByText('Не удалось загрузить настройки журнала')).toBeTruthy()
+    expect(screen.getByText('Журнал недоступен')).toBeTruthy()
+    expect(screen.queryByText('Отправлять события на внешний URL')).toBeNull()
+    expect(screen.queryByText('Пересылать журнал действий')).toBeNull()
+
+    api.getEventWebhookSettings.mockResolvedValueOnce({
+      url: 'https://example.com/hooks/adminpanel',
+      secret_configured: false,
+      enabled: true,
+      events: [],
+    } as never)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Повторить' })[0])
+    expect(await screen.findByText('Отправлять события на внешний URL')).toBeTruthy()
+  })
+})
+
+describe('SecurityTab reload failures', () => {
+  it('reports a failed ban refresh after unbanning instead of swallowing it', async () => {
+    api.getScannerBans
+      .mockResolvedValueOnce({ active_bans: [activeBan] } as never)
+      .mockRejectedValueOnce(new api.ApiError('Баны недоступны'))
+    render(<SecurityTab />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Разблок/ }))
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Баны недоступны'))
+    expect(await screen.findByText('Не удалось загрузить активные блокировки')).toBeTruthy()
+    expect(screen.getByText('Баны недоступны')).toBeTruthy()
+  })
+
+  it('reports a failed session refresh after revoke instead of swallowing it', async () => {
+    api.getActiveWebSessions
+      .mockResolvedValueOnce([activeSession] as never)
+      .mockRejectedValueOnce(new api.ApiError('Сессии недоступны'))
+    api.revokeActiveWebSession.mockResolvedValueOnce({ message: 'Сессия отозвана' })
+    render(<SecurityTab />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Сессии недоступны'))
+    expect(await screen.findByText('Не удалось загрузить активные сессии')).toBeTruthy()
   })
 })
 

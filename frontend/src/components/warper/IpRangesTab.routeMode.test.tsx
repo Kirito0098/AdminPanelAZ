@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import IpRangesTab from './IpRangesTab'
 import type { WarperHealthResponse } from '@/types'
 
 const api = vi.hoisted(() => ({
   getWarperIpRanges: vi.fn(async () => ({ content: '10.0.0.0/8\n', ranges: [] })),
-  getWarperSubnets: vi.fn(async () => ({ subnets: { route_mode: 'all_vpn' } })),
+  getWarperSubnets: vi.fn<() => Promise<{ subnets?: { route_mode?: string } }>>(async () => ({
+    subnets: { route_mode: 'all_vpn' },
+  })),
   getWarperAutoResolve: vi.fn(async () => ({ enabled: false })),
   getWarperIpRoutes: vi.fn(async () => ({ routes: [] })),
   saveWarperIpRangesText: vi.fn(async () => ({ message: 'ok' })),
@@ -19,9 +21,11 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/client', () => api)
-vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: { id: 1, name: 'node' } }) }))
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+const node = vi.hoisted(() => ({ active: { id: 1, name: 'node-a' } }))
+vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: node.active }) }))
 vi.mock('@/context/NotificationContext', () => ({
-  useNotifications: () => ({ success: vi.fn(), error: vi.fn() }),
+  useNotifications: () => notif,
 }))
 
 const health = {
@@ -32,11 +36,50 @@ const health = {
 
 afterEach(cleanup)
 
+beforeEach(() => {
+  node.active = { id: 1, name: 'node-a' }
+  vi.clearAllMocks()
+  api.getWarperIpRanges.mockReset()
+  api.getWarperIpRanges.mockResolvedValue({ content: '10.0.0.0/8\n', ranges: [] })
+  api.getWarperSubnets.mockReset()
+  api.getWarperSubnets.mockResolvedValue({ subnets: { route_mode: 'all_vpn' } })
+  api.setWarperIpRouteMode.mockReset()
+  api.setWarperIpRouteMode.mockResolvedValue({ message: 'ok' })
+})
+
 describe('IpRangesTab: режим маршрутизации подсетей', () => {
   it('читает route_mode узла вместо жёсткого «Только AntiZapret»', async () => {
     render(<IpRangesTab health={health} />)
 
     expect(await screen.findByText('Весь VPN')).toBeTruthy()
     expect(api.getWarperSubnets).toHaveBeenCalled()
+  })
+
+  it('при смене узла сбрасывает режим и не даёт применить старый, если подсети не загрузились', async () => {
+    api.getWarperSubnets
+      .mockResolvedValueOnce({ subnets: { route_mode: 'all_vpn' } })
+      .mockRejectedValueOnce(new Error('Агент узла не ответил'))
+    const { rerender } = render(<IpRangesTab health={health} />)
+    expect(await screen.findByText('Весь VPN')).toBeTruthy()
+
+    node.active = { id: 2, name: 'node-b' }
+    rerender(<IpRangesTab health={health} />)
+
+    expect(await screen.findByText('Агент узла не ответил')).toBeTruthy()
+    const apply = screen.getByRole('button', { name: 'Применить режим' }) as HTMLButtonElement
+    expect(apply.disabled).toBe(true)
+    expect(screen.queryByText('Весь VPN')).toBeNull()
+    fireEvent.click(apply)
+    expect(api.setWarperIpRouteMode).not.toHaveBeenCalled()
+  })
+
+  it('блокирует применение, если узел не сообщил route_mode', async () => {
+    api.getWarperSubnets.mockResolvedValueOnce({ subnets: {} })
+
+    render(<IpRangesTab health={health} />)
+
+    expect(await screen.findByText('Узел не сообщил режим маршрутизации')).toBeTruthy()
+    const apply = screen.getByRole('button', { name: 'Применить режим' }) as HTMLButtonElement
+    expect(apply.disabled).toBe(true)
   })
 })

@@ -815,7 +815,8 @@ class AntiZapretService:
 
     def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
         """Пропатчить kresd.conf, перезапустить резолверы и записать выбор в setup."""
-        from app.services.antizapret_settings import read_setup_env_value
+        from app.services.antizapret_settings import read_setup_env_value, setup_file_lock
+        from app.services.atomic_file import atomic_write_text
         from app.services.kresd_dns_choice import (
             KresdDnsChoiceError,
             read_dns_choice,
@@ -864,10 +865,11 @@ class AntiZapretService:
         setup_path = self.base_path / "setup"
         vpn_option_before = read_setup_env_value(setup_path, "VPN_DNS", "")
         try:
-            setup_path.write_text(
-                with_setup_dns_keys(setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn),
-                encoding="utf-8",
-            )
+            with setup_file_lock(setup_path):
+                updated_setup = with_setup_dns_keys(
+                    setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn
+                )
+                atomic_write_text(setup_path, updated_setup)
         except OSError as exc:
             warnings.append(f"setup не обновлён ({exc}): следующий setup.sh спросит DNS заново")
 
@@ -913,6 +915,16 @@ class AntiZapretService:
                 for unit in units:
                     failed = self._restart_kresd(unit)
                     if failed is not None:
+                        lower = failed.lower()
+                        if unit == "kresd@3" and any(
+                            marker in lower
+                            for marker in ("not found", "not loaded", "could not be found")
+                        ):
+                            warnings.append(
+                                "kresd@3 отсутствует (Proxy DNS есть только в AntiZapret-VPN с 19.10.2026) — пропущен"
+                            )
+                            failed = None
+                            continue
                         break
                     restarted.append(unit)
                 if failed is not None:

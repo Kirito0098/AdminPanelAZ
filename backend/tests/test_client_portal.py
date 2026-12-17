@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -280,37 +281,22 @@ def test_link_response_builds_page_url():
     assert payload["token"] == "XxYy"
 
 
-def test_build_portal_status_active_unlimited():
-    db = MagicMock()
-    # OpenVPN policy: not blocked, no limit
-    policy = MagicMock()
-    policy.is_permanent_blocked = False
-    policy.is_temp_blocked = False
-    policy.block_until = None
-    policy.traffic_limit_bytes = None
-    policy.expires_at = None
-    # traffic stats
-    stat = MagicMock()
-    stat.total_received = 1024
-    stat.total_sent = 2048
+def test_build_portal_status_active_unlimited(status_db):
+    from app.models import OpenVpnAccessPolicy, UserTrafficStatProtocol
 
-    def query_side_effect(model):
-        q = MagicMock()
-        if model.__name__ == "OpenVpnAccessPolicy":
-            q.filter.return_value.first.return_value = policy
-        elif model.__name__ == "UserTrafficStatProtocol":
-            q.filter.return_value.all.return_value = [stat]
-        else:
-            q.filter.return_value.first.return_value = None
-            q.filter.return_value.all.return_value = []
-        return q
-
-    db.query.side_effect = query_side_effect
-    cfg = MagicMock()
-    cfg.vpn_type = VpnType.openvpn
-    cfg.expires_at = None
-    cfg.cert_expires_at = None
-    status = portal.build_portal_status(db, node_id=1, client_name="alice", configs=[cfg])
+    status_db.add(OpenVpnAccessPolicy(node_id=1, client_name="alice"))
+    status_db.add(
+        UserTrafficStatProtocol(
+            node_id=1,
+            common_name="alice",
+            protocol_type="openvpn",
+            total_received=1024,
+            total_sent=2048,
+        )
+    )
+    status_db.commit()
+    cfg = SimpleNamespace(vpn_type=VpnType.openvpn, expires_at=None, cert_expires_at=None)
+    status = portal.build_portal_status(status_db, node_id=1, client_name="alice", configs=[cfg])
     assert status["status"] == "active"
     assert status["expires_label"] == "Бессрочно"
     assert status["traffic_used_bytes"] == 3072
@@ -318,37 +304,24 @@ def test_build_portal_status_active_unlimited():
     assert "/ ∞" in status["traffic_label"]
 
 
-def test_build_portal_status_marks_access_until_expired_even_if_cert_valid():
-    db = MagicMock()
+def test_build_portal_status_marks_access_until_expired_even_if_cert_valid(status_db):
+    from app.models import OpenVpnAccessPolicy
+
     now = _utc_now_naive()
-
-    policy = MagicMock()
-    policy.is_permanent_blocked = False
-    policy.is_temp_blocked = False
-    policy.block_until = None
-    policy.traffic_limit_bytes = None
-    policy.access_until = now - timedelta(days=1)
-
-    def query_side_effect(model):
-        q = MagicMock()
-        if model.__name__ == "OpenVpnAccessPolicy":
-            q.filter.return_value.first.return_value = policy
-        elif model.__name__ == "UserTrafficStatProtocol":
-            q.filter.return_value.all.return_value = []
-        else:
-            q.filter.return_value.first.return_value = None
-            q.filter.return_value.all.return_value = []
-        return q
-
-    db.query.side_effect = query_side_effect
-    cfg = MagicMock()
-    cfg.vpn_type = VpnType.openvpn
-    cfg.expires_at = None
-    cfg.cert_expires_at = now + timedelta(days=25)
-    status = portal.build_portal_status(db, node_id=1, client_name="test1", configs=[cfg])
+    expired_until = now - timedelta(days=1)
+    status_db.add(
+        OpenVpnAccessPolicy(node_id=1, client_name="test1", access_until=expired_until)
+    )
+    status_db.commit()
+    cfg = SimpleNamespace(
+        vpn_type=VpnType.openvpn,
+        expires_at=None,
+        cert_expires_at=now + timedelta(days=25),
+    )
+    status = portal.build_portal_status(status_db, node_id=1, client_name="test1", configs=[cfg])
     assert status["status"] == "expired"
     assert status["expires_label"].startswith("истёк ")
-    assert status["expires_at"] == (policy.access_until.isoformat() + "Z")
+    assert status["expires_at"] == (expired_until.isoformat() + "Z")
 
 
 def test_public_portal_redeem_returns_access_until(public_client):
@@ -1666,3 +1639,304 @@ def test_public_portal_writes_allow_same_origin_and_direct_clients(public_client
 
     assert redeem_resp.status_code == 200
     assert dismiss_resp.status_code == 204
+
+
+@pytest.fixture()
+def status_db():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.database import Base
+    from app.models import Node, NodeStatus
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    db.add(
+        Node(
+            id=1,
+            name="vpn",
+            host="vpn.example",
+            port=9100,
+            status=NodeStatus.online,
+            is_local=False,
+            node_kind="vpn",
+            node_metadata="{}",
+        )
+    )
+    db.commit()
+    try:
+        yield db
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def _status_config(vpn_type: VpnType) -> SimpleNamespace:
+    return SimpleNamespace(vpn_type=vpn_type, expires_at=None, cert_expires_at=None)
+
+
+def test_build_portal_status_ignores_expired_or_unflagged_temp_block(status_db):
+    from app.models import OpenVpnAccessPolicy
+
+    now = _utc_now_naive()
+    row = OpenVpnAccessPolicy(
+        node_id=1,
+        client_name="alice",
+        is_temp_blocked=True,
+        block_until=now - timedelta(days=1),
+        block_reason="manual_temp",
+    )
+    status_db.add(row)
+    status_db.commit()
+    configs = [_status_config(VpnType.openvpn)]
+
+    assert (
+        portal.build_portal_status(
+            status_db, node_id=1, client_name="alice", configs=configs
+        )["status"]
+        == "active"
+    )
+
+    row.is_temp_blocked = False
+    row.block_until = now + timedelta(days=1)
+    row.block_reason = None
+    status_db.commit()
+    assert (
+        portal.build_portal_status(
+            status_db, node_id=1, client_name="alice", configs=configs
+        )["status"]
+        == "active"
+    )
+
+    row.is_temp_blocked = True
+    status_db.commit()
+    assert (
+        portal.build_portal_status(
+            status_db, node_id=1, client_name="alice", configs=configs
+        )["status"]
+        == "blocked"
+    )
+
+
+def test_build_portal_status_uses_traffic_period_window(status_db):
+    from app.models import OpenVpnAccessPolicy, UserTrafficSample, UserTrafficStatProtocol
+    from app.services.traffic_limit import get_traffic_limit_period_bounds
+
+    gib = 1024**3
+    status_db.add(
+        OpenVpnAccessPolicy(
+            node_id=1,
+            client_name="alice",
+            traffic_limit_bytes=10 * gib,
+            traffic_limit_period_days=30,
+        )
+    )
+    status_db.add(
+        UserTrafficStatProtocol(
+            node_id=1,
+            common_name="alice",
+            protocol_type="openvpn",
+            total_received=20 * gib,
+            total_sent=0,
+        )
+    )
+    period_start, _ = get_traffic_limit_period_bounds(30)
+    start_naive = (
+        period_start.replace(tzinfo=None) if period_start.tzinfo else period_start
+    )
+    status_db.add_all(
+        [
+            UserTrafficSample(
+                node_id=1,
+                common_name="alice",
+                protocol_type="openvpn",
+                delta_received=20 * gib,
+                created_at=start_naive - timedelta(days=1),
+            ),
+            UserTrafficSample(
+                node_id=1,
+                common_name="alice",
+                protocol_type="openvpn",
+                delta_received=gib,
+                created_at=start_naive + timedelta(hours=1),
+            ),
+        ]
+    )
+    status_db.commit()
+
+    status = portal.build_portal_status(
+        status_db,
+        node_id=1,
+        client_name="alice",
+        configs=[_status_config(VpnType.openvpn)],
+    )
+
+    assert status["traffic_used_bytes"] == gib
+    assert status["traffic_limit_bytes"] == 10 * gib
+    assert status["status"] == "active"
+    assert status["traffic_label"] == "1.00 GiB / 10.00 GiB"
+
+
+def test_build_portal_status_mixed_protocols_compare_per_protocol(status_db):
+    from app.models import (
+        OpenVpnAccessPolicy,
+        UserTrafficSample,
+        UserTrafficStatProtocol,
+        WgAccessPolicy,
+    )
+    from app.services.traffic_limit import get_traffic_limit_period_bounds
+
+    gib = 1024**3
+    status_db.add(
+        OpenVpnAccessPolicy(
+            node_id=1,
+            client_name="Alice",
+            traffic_limit_bytes=100 * gib,
+            traffic_limit_period_days=30,
+        )
+    )
+    status_db.add(
+        WgAccessPolicy(
+            node_id=1,
+            client_name="alice",
+            traffic_limit_bytes=50 * gib,
+            traffic_limit_period_days=30,
+        )
+    )
+    status_db.add(
+        UserTrafficStatProtocol(
+            node_id=1,
+            common_name="alice",
+            protocol_type="openvpn",
+            total_received=0,
+            total_sent=0,
+        )
+    )
+    status_db.add(
+        UserTrafficStatProtocol(
+            node_id=1,
+            common_name="alice",
+            protocol_type="wireguard",
+            total_received=0,
+            total_sent=0,
+        )
+    )
+    period_start, _ = get_traffic_limit_period_bounds(30)
+    start_naive = (
+        period_start.replace(tzinfo=None) if period_start.tzinfo else period_start
+    )
+    status_db.add_all(
+        [
+            UserTrafficSample(
+                node_id=1,
+                common_name="alice",
+                protocol_type="openvpn",
+                delta_received=60 * gib,
+                created_at=start_naive + timedelta(hours=1),
+            ),
+            UserTrafficSample(
+                node_id=1,
+                common_name="alice",
+                protocol_type="wireguard",
+                delta_received=20 * gib,
+                created_at=start_naive + timedelta(hours=1),
+            ),
+        ]
+    )
+    status_db.commit()
+    configs = [_status_config(VpnType.openvpn), _status_config(VpnType.wireguard)]
+
+    status = portal.build_portal_status(
+        status_db, node_id=1, client_name="Alice", configs=configs
+    )
+
+    assert status["status"] == "active"
+    assert status["traffic_used_bytes"] == 60 * gib
+    assert status["traffic_limit_bytes"] == 100 * gib
+
+    status_db.add(
+        UserTrafficSample(
+            node_id=1,
+            common_name="alice",
+            protocol_type="wireguard",
+            delta_received=30 * gib,
+            created_at=start_naive + timedelta(hours=2),
+        )
+    )
+    status_db.commit()
+
+    blocked = portal.build_portal_status(
+        status_db, node_id=1, client_name="Alice", configs=configs
+    )
+    assert blocked["status"] == "blocked"
+    assert blocked["traffic_used_bytes"] == 50 * gib
+    assert blocked["traffic_limit_bytes"] == 50 * gib
+
+
+def test_traffic_by_protocol_matches_client_name_case_insensitively(status_db):
+    from app.models import OpenVpnAccessPolicy, UserTrafficStatProtocol
+
+    status_db.add(OpenVpnAccessPolicy(node_id=1, client_name="Alice"))
+    status_db.add(
+        UserTrafficStatProtocol(
+            node_id=1,
+            common_name="alice",
+            protocol_type="openvpn",
+            total_received=1024,
+            total_sent=2048,
+        )
+    )
+    status_db.commit()
+    row = status_db.query(OpenVpnAccessPolicy).filter_by(client_name="Alice").one()
+
+    result = portal._traffic_by_protocol_for_clients(
+        status_db,
+        node_id=1,
+        clients={"Alice": {"openvpn"}},
+        policies={"Alice": {"openvpn": row}},
+    )
+
+    assert result == {"Alice": {"openvpn": 3072}}
+    status = portal.build_portal_status(
+        status_db,
+        node_id=1,
+        client_name="Alice",
+        configs=[_status_config(VpnType.openvpn)],
+    )
+    assert status["traffic_used_bytes"] == 3072
+
+
+def test_public_portal_redeem_includes_reconcile_warnings(public_client):
+    token_row = ClientPortalToken(id=1, token="tok", node_id=1, client_name="alice", revoked_at=None)
+    with (
+        patch("app.routers.public_portal.get_feature_service") as feats,
+        patch("app.routers.public_portal.assert_portal_host"),
+        patch("app.routers.public_portal.ip_restriction_service") as ip_svc,
+        patch("app.routers.public_portal.public_download_rate_limit_service"),
+        patch("app.routers.public_portal.get_valid_portal_token", return_value=token_row),
+        patch(
+            "app.routers.public_portal.redeem_public_portal_code",
+            return_value={
+                "grant_days": 7,
+                "protocols_applied": ["openvpn"],
+                "access_until_by_protocol": {"openvpn": None},
+                "access_until": None,
+                "warnings": ["Политика не применена: node down"],
+            },
+        ),
+    ):
+        feats.return_value.is_enabled.side_effect = lambda key: True
+        ip_svc.get_client_ip.return_value = "198.51.100.1"
+        resp = public_client.post(
+            "/api/public/portal/tok/redeem",
+            json={"code": "ABCD-EFGH-IJKL"},
+            headers={"Host": "sub.example.com"},
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["warnings"] == ["Политика не применена: node down"]

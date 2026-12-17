@@ -7,6 +7,12 @@ export interface BulkTargets {
   tagTargetCount: number
 }
 
+export function parseBulkActionDays(raw: string): number | null {
+  const days = Number.parseInt(raw, 10)
+  if (!Number.isFinite(days) || days < 1 || days > 3650) return null
+  return days
+}
+
 export function resolveBulkTargets(
   configs: VpnConfig[],
   selectedIds: Iterable<number>,

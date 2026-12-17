@@ -425,11 +425,16 @@ def unban_scanner_ip(
 
 
 @router.post("/scanner-bans/clear")
-def clear_scanner_bans(_: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+def clear_scanner_bans(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
 
-    ip_restriction_service.clear_all_bans()
-    return {"message": "Все баны сканеров сняты"}
+    message = security_operations.clear_scanner_bans_action(db, actor_from_request(admin, request))
+    return {"message": message}
 
 
 @router.get("/active-sessions", response_model=list[ActiveWebSessionResponse])

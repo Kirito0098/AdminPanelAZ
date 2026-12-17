@@ -60,21 +60,22 @@ function FeatureTable() {
 
 interface TelegramMiniAppGuideProps {
   miniAppUrl?: string
-  loginConfigured?: boolean
+  botConfigured?: boolean
 }
 
 export default function TelegramMiniAppGuide({
   miniAppUrl = '',
-  loginConfigured = false,
+  botConfigured = false,
 }: TelegramMiniAppGuideProps) {
   return (
     <TelegramInstructionPanel
       icon={Smartphone}
       description="Mini App — мобильная версия панели внутри Telegram: дашборд, конфиги и управление с телефона."
     >
-      {!loginConfigured && (
+      {!botConfigured && (
         <SettingsAlert variant="warning" title="Сначала настройте бота">
-          Сохраните токен на вкладке <strong>Бот и авторизация</strong> — без него ссылка Mini App не появится.
+          Сохраните токен и username на вкладке <strong>Бот и авторизация</strong> — без них ссылка Mini App не
+          появится.
         </SettingsAlert>
       )}
 

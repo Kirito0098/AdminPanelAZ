@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
@@ -6,6 +6,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import User
 from app.schemas import BulkConfigOpQueuedResponse, BulkConfigOpRequest
+from app.services.action_log import log_action
 from app.services.background_tasks import background_task_service
 from app.services.bulk_config_ops import enqueue_bulk_config_op
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
@@ -19,6 +20,7 @@ def bulk_config_operation(
     payload: BulkConfigOpRequest,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     if not payload.config_ids and not payload.tag_ids:
         raise HTTPException(
@@ -32,14 +34,26 @@ def bulk_config_operation(
             operation=payload.operation,
             config_ids=payload.config_ids,
             tag_ids=payload.tag_ids,
-            block_days=payload.block_days or 7,
-            renew_cert_days=payload.renew_cert_days or 3650,
+            block_days=payload.block_days if payload.block_days is not None else 7,
+            renew_cert_days=payload.renew_cert_days if payload.renew_cert_days is not None else 3650,
             owner_id=payload.owner_id,
             actor=admin,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    log_action(
+        db,
+        action="config_bulk_op",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=request.client.host if request and request.client else None,
+        details=(
+            f"operation={payload.operation}, "
+            f"configs={','.join(str(item) for item in payload.config_ids)}, "
+            f"tags={','.join(str(item) for item in payload.tag_ids)}, task={task_id}"
+        ),
+    )
     return BulkConfigOpQueuedResponse(
         task_id=task_id,
         status_url=f"{api_prefix(get_settings())}/tasks/{task_id}",

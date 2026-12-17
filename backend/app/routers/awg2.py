@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 from collections.abc import Iterator
 from time import monotonic
 from typing import Any
@@ -17,6 +18,7 @@ from app.auth import require_admin
 from app.database import SessionLocal, get_db
 from app.models import User
 from app.schemas import Awg2ObfuscationApply, Awg2RoutesRefresh
+from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
@@ -27,6 +29,8 @@ from app.services.stream_ticket import (
     stream_access_allowed,
     stream_ticket_context,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/awg2", tags=["awg2"])
 MAX_AWG2_RESTORE_BYTES = 200 * 1024 * 1024
@@ -121,11 +125,27 @@ def awg2_refresh_client_routes(
     admin: User = Depends(require_admin),
 ):
     node = get_active_node(db)
+    if not payload.dry_run:
+        require_ha_primary_for_config_ops(db, node=node)
     try:
         result = get_active_adapter(db).awg2_refresh_client_routes(dry_run=payload.dry_run)
     except Exception as exc:  # noqa: BLE001
         raise _map_awg2_exc(exc) from exc
     ha = None if payload.dry_run else _enqueue_ha_awg2_from_active(db, username=admin.username)
+    if not payload.dry_run:
+        summary = result.get("summary") if isinstance(result, dict) else None
+        summary = summary if isinstance(summary, dict) else {}
+        log_action(
+            db,
+            action="awg2_routes_refresh",
+            user_id=getattr(admin, "id", None),
+            username=getattr(admin, "username", None),
+            details=(
+                f"node_id={node.id};updated={summary.get('updated', 0)};"
+                f"total={summary.get('total', 0)};failed={summary.get('failed', 0)};"
+                f"ha_queued={bool(isinstance(ha, dict) and ha.get('queued'))}"
+            ),
+        )
     return {**result, **_node_meta(node), "ha": ha}
 
 
@@ -166,6 +186,13 @@ def awg2_restore(
         ) or "AZ-AWG2 runtime apply failed"
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail)
     ha = _enqueue_ha_awg2_from_active(db, username=admin.username)
+    log_action(
+        db,
+        action="awg2_restore",
+        user_id=getattr(admin, "id", None),
+        username=getattr(admin, "username", None),
+        details=f"node_id={node.id};bytes={len(content)};ha_queued={bool(ha.get('queued'))}",
+    )
     return {
         "message": "AZ-AWG2 восстановлен из бэкапа",
         "runtime": runtime,
@@ -196,6 +223,17 @@ def regenerate_obfuscation(
     except Exception as exc:  # noqa: BLE001
         raise _map_awg2_exc(exc) from exc
     ha = _enqueue_ha_awg2_from_active(db, username=admin.username)
+    log_action(
+        db,
+        action="awg2_obfuscation_regenerate",
+        user_id=getattr(admin, "id", None),
+        username=getattr(admin, "username", None),
+        details=(
+            f"node_id={node.id};preset={result.get('preset') or '—'};"
+            f"template={result.get('template') or '—'};fp={result.get('fp') or '—'};"
+            f"ha_queued={bool(ha.get('queued'))}"
+        ),
+    )
     return {**result, **_node_meta(node), "ha": ha, "reimport_required": True}
 
 
@@ -212,6 +250,17 @@ def apply_obfuscation(
     except Exception as exc:  # noqa: BLE001
         raise _map_awg2_exc(exc) from exc
     ha = _enqueue_ha_awg2_from_active(db, username=admin.username)
+    log_action(
+        db,
+        action="awg2_obfuscation_apply",
+        user_id=getattr(admin, "id", None),
+        username=getattr(admin, "username", None),
+        details=(
+            f"node_id={node.id};preset={payload.preset};template={payload.template};"
+            f"fp={payload.fp or '—'};mtu={payload.mtu if payload.mtu is not None else '—'};"
+            f"host={payload.host or '—'};ha_queued={bool(ha.get('queued'))}"
+        ),
+    )
     return {**result, **_node_meta(node), "ha": ha, "reimport_required": True}
 
 
@@ -228,6 +277,21 @@ async def awg2_install_stream(
     try:
         stream_admin = admin_from_stream_ticket(db, ticket, "awg2_install")
         stream_ctx = stream_ticket_context(stream_admin)
+        stream_user_id = getattr(stream_admin, "id", None)
+        stream_username = getattr(stream_admin, "username", None)
+        node = get_active_node(db)
+        require_ha_primary_for_config_ops(db, node=node)
+        node_id = node.id
+        log_action(
+            db,
+            action="awg2_install",
+            user_id=getattr(stream_admin, "id", None),
+            username=getattr(stream_admin, "username", None),
+            details=(
+                f"mode={mode};node_id={node_id};preset={preset or '—'};"
+                f"template={template or '—'};mtu={mtu if mtu is not None else '—'}"
+            ),
+        )
     finally:
         db.close()
 
@@ -238,9 +302,25 @@ async def awg2_install_stream(
         finally:
             check_db.close()
 
+    def _log_stream_complete(outcome: str) -> None:
+        log_db = SessionLocal()
+        try:
+            log_action(
+                log_db,
+                action="awg2_install_complete",
+                user_id=stream_user_id,
+                username=stream_username,
+                details=f"mode={mode};node_id={node_id};outcome={outcome}",
+            )
+        except Exception as exc:  # noqa: BLE001 — журнал не должен ломать закрытие потока
+            logger.warning("awg2 install: completion log failed: %s", exc)
+        finally:
+            log_db.close()
+
     async def event_generator():
         db = SessionLocal()
         last_auth_check = 0.0
+        outcome = "cancelled"
         try:
             adapter = get_active_adapter(db)
             chunks = iterate_in_thread(
@@ -255,18 +335,24 @@ async def awg2_install_stream(
             try:
                 async for chunk in chunks:
                     if await request.is_disconnected():
+                        outcome = "cancelled"
                         break
                     if stream_ctx is not None and monotonic() - last_auth_check >= 5.0:
                         last_auth_check = monotonic()
                         if not await asyncio.to_thread(_stream_access_ok):
+                            outcome = "access_revoked"
                             break
                     yield chunk
+                else:
+                    outcome = "completed"
             finally:
                 await chunks.aclose()
         except Exception as exc:
+            outcome = "error"
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
         finally:
             db.close()
+            _log_stream_complete(outcome)
 
     return StreamingResponse(
         event_generator(),

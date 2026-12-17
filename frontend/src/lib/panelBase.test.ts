@@ -36,6 +36,8 @@ describe('panelBase access path validation', () => {
     '/api',
     '/assets',
     '/metrics',
+    '/p',
+    '/p/abc',
     '/панель',
   ])('отклоняет небезопасный ACCESS_PATH %s', async (raw) => {
     const { normalizeAccessPathInput, apiBaseForAccessPath } = await loadPanelBase(undefined)

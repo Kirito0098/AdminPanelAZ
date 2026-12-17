@@ -51,8 +51,13 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
   const { user } = useAuth()
   const profileLinked = Boolean(user && tg.linkedAccounts.some((account) => account.id === user.id))
 
-  const authLabel =
-    tg.settings?.auth_method === 'oidc'
+  const authMethod = tg.settings?.auth_method
+  const authDisabled = authMethod === 'none'
+  const authComplete = tg.loginConfigured || authDisabled
+  const botReady = Boolean(tg.settings?.bot_token_set && authComplete)
+  const authLabel = authDisabled
+    ? 'Вход через Telegram выключен'
+    : authMethod === 'oidc'
       ? tg.oidcLoginReady
         ? 'OIDC'
         : 'OIDC · настройка'
@@ -65,12 +70,12 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
       tab: 'bot',
       title: 'Бот и авторизация',
       icon: Send,
-      value: tg.settings?.bot_token_set && tg.loginConfigured ? 'Готов' : tg.settings?.bot_token_set ? 'Почти готов' : 'Настроить',
+      value: botReady ? 'Готов' : tg.settings?.bot_token_set ? 'Почти готов' : 'Настроить',
       sub: tg.botUsername
         ? `@${tg.botUsername.replace(/^@/, '')} · ${authLabel}`
         : 'Токен, username и способ входа',
-      accent: tg.settings?.bot_token_set && tg.loginConfigured ? 'border-l-emerald-500' : 'border-l-amber-500',
-      tone: tg.settings?.bot_token_set && tg.loginConfigured ? 'text-emerald-600 dark:text-emerald-400' : undefined,
+      accent: botReady ? 'border-l-emerald-500' : 'border-l-amber-500',
+      tone: botReady ? 'text-emerald-600 dark:text-emerald-400' : undefined,
     },
     {
       tab: 'miniapp',

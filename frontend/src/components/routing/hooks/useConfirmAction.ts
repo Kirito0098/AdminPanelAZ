@@ -109,7 +109,10 @@ export function useConfirmAction({
           return
         }
         const selected_files = resolveSelectedProviderPayload()
-        if (selected_files === undefined) return
+        if (selected_files === undefined) {
+          setRollbackStamp(null)
+          return
+        }
         await withPipelineAction(
           () =>
             rollbackCidrFromBackup({

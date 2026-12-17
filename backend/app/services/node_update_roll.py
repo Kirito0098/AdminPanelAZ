@@ -304,9 +304,20 @@ def enqueue_node_update_roll(
         # End any read snapshot opened before the lock so the active check sees
         # a task created by another process while this request was waiting.
         db.commit()
-        missing = [nid for nid in unique_ids if db.query(Node).filter(Node.id == nid).first() is None]
+        nodes_by_id = {
+            node.id: node for node in db.query(Node).filter(Node.id.in_(unique_ids)).all()
+        }
+        missing = [nid for nid in unique_ids if nid not in nodes_by_id]
         if missing:
             raise ValueError(f"Узлы не найдены: {', '.join(str(x) for x in missing)}")
+        not_updatable = [
+            nodes_by_id[nid]
+            for nid in unique_ids
+            if nodes_by_id[nid].is_local or not is_vpn_node(nodes_by_id[nid])
+        ]
+        if not_updatable:
+            names = ", ".join(node.name or str(node.id) for node in not_updatable)
+            raise ValueError(f"Rolling update доступен только удалённым VPN-узлам: {names}")
 
         active = (
             db.query(BackgroundTask)

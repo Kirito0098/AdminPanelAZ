@@ -73,7 +73,7 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
             <div className="space-y-2">
               <p>Ни у одного из выбранных администраторов нет привязанного Telegram — уведомлять некого. Сбросьте
                 выбор, чтобы слать всем привязанным администраторам.</p>
-              <Button type="button" variant="outline" size="sm" onClick={() => tg.setNotifyRecipientIds([])}>
+              <Button type="button" variant="outline" size="sm" onClick={() => tg.selectAllNotifyRecipients()}>
                 Сбросить выбор
               </Button>
             </div>
@@ -83,15 +83,21 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
       {tg.notifyEnabled &&
         !tg.hasNotifyRecipients &&
         !tg.linkedUsersError &&
-        !(tg.notifyRecipientIds.length > 0 && tg.linkedAdmins.length > 0) && (
-        <SettingsAlert variant="info" title="Уведомления включены, но получателей нет">
-          Ни у одного администратора не указан Telegram ID — уведомлять некого. Привяжите Telegram в{' '}
-          <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
-            Настройки → Пользователи панели
-          </Link>{' '}
-          или отправьте боту <code>/link</code>.
-        </SettingsAlert>
-      )}
+        !(tg.notifyRecipientIds.length > 0 && tg.linkedAdmins.length > 0) &&
+        (tg.linkedAdmins.length === 0 ? (
+          <SettingsAlert variant="info" title="Уведомления включены, но получателей нет">
+            Ни у одного администратора не указан Telegram ID — уведомлять некого. Привяжите Telegram в{' '}
+            <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
+              Настройки → Пользователи панели
+            </Link>{' '}
+            или отправьте боту <code>/link</code>.
+          </SettingsAlert>
+        ) : (
+          <SettingsAlert variant="info" title="Получатели не выбраны">
+            Уведомления включены, но никому не отправляются. Отметьте получателей на вкладке{' '}
+            <strong>Уведомления</strong> или включите «Всем привязанным администраторам».
+          </SettingsAlert>
+        ))}
 
       {!tg.notifyEnabled && tg.notifyEventsEnabled > 0 && (
         <SettingsAlert variant="info" title="Уведомления сохранены, но выключены">

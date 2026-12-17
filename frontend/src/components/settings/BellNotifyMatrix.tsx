@@ -11,6 +11,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { CATEGORY_ICON, CATEGORY_LABEL } from '@/components/notifications/labels'
+import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import {
@@ -31,6 +32,7 @@ const GRID_COLS = 'grid-cols-[minmax(7rem,1.2fr)_repeat(5,minmax(5.5rem,1fr))]'
 
 export default function BellNotifyMatrix() {
   const { success, error: notifyError } = useNotifications()
+  const { refetchAll } = useNotificationCenter()
   const readonly = useHaReplicaReadonly()
   const [admins, setAdmins] = useState<BellNotifyAdmin[]>([])
   const [loading, setLoading] = useState(true)
@@ -66,6 +68,7 @@ export default function BellNotifyMatrix() {
       const saved = await saveBellNotifyAdmin(admin.user_id, next)
       setAdmins((prev) => prev.map((item) => (item.user_id === saved.user_id ? saved : item)))
       success('Подписка сохранена')
+      void refetchAll()
     } catch {
       setAdmins((prev) =>
         prev.map((item) =>

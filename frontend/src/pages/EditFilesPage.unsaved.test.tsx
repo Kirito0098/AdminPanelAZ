@@ -214,4 +214,25 @@ describe('EditFilesPage черновик при смене узла', () => {
 
     await waitFor(() => expect(editor(container).value).toBe('node-b\n'))
   })
+
+  it('не разрешает сравнение с сервером для черновика другого узла', async () => {
+    const { container, rerender } = renderPage()
+    await waitFor(() => expect(editor(container).value).toBe('10.0.0.0/8\n'))
+    fireEvent.change(editor(container), { target: { value: 'edited\n' } })
+
+    node.active = { id: 2, name: 'node-b', status: 'online' }
+    api.getEditFileContent.mockResolvedValue({ key: 'include_ips', content: 'node-b\n' })
+    rerender(
+      <MemoryRouter initialEntries={['/edit-files']}>
+        <EditFilesPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText(/Правки относятся к файлу другого узла/)).toBeTruthy())
+
+    const compare = screen.getByRole('button', { name: 'Сравнить с сервером' }) as HTMLButtonElement
+    expect(compare.disabled).toBe(true)
+    fireEvent.click(compare)
+    expect(api.getEditFileContent).toHaveBeenCalledTimes(1)
+    expect(editor(container).value).toBe('edited\n')
+  })
 })

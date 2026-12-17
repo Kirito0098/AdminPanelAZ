@@ -142,6 +142,24 @@ def test_selected_files_traversal_is_skipped_next_to_a_valid_name(dirs):
     assert os.listdir(list_dir) == [PROVIDER_A]
 
 
+def test_valid_provider_missing_from_backup_refuses_instead_of_restoring_others(dirs):
+    list_dir, backup_root = dirs
+    _make_stamp(backup_root, "20260106T000000Z", {PROVIDER_A: "1.1.1.0/24\n"})
+    (list_dir / PROVIDER_A).write_text("9.9.9.0/24\n", encoding="utf-8")
+
+    result = file_pipeline.rollback_from_runtime_backup(
+        "20260106T000000Z",
+        selected_files=[PROVIDER_B],
+    )
+
+    assert result["success"] is False
+    assert result["restored"] == []
+    assert PROVIDER_B in result["message"]
+    assert result["backup_files"] == [PROVIDER_A]
+    assert (list_dir / PROVIDER_A).read_text(encoding="utf-8") == "9.9.9.0/24\n"
+    assert not (list_dir / PROVIDER_B).exists()
+
+
 def test_stamp_without_provider_files_reports_error(dirs):
     list_dir, backup_root = dirs
     _make_stamp(backup_root, "20260105T000000Z", {"notes.txt": "hello\n"})

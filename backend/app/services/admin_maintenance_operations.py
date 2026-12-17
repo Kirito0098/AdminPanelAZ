@@ -147,8 +147,9 @@ def restart_service(
     payload: ServiceRestartRequest,
     actor: AdminActor,
 ) -> MessageResponse:
-    adapter = get_active_adapter(db)
     node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
+    adapter = get_active_adapter(db)
     node_id, node_name = node.id, node.name
     try:
         db.commit()

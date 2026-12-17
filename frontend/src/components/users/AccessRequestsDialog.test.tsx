@@ -23,7 +23,7 @@ const usersApi = vi.hoisted(() => ({
 }))
 
 const center = vi.hoisted(() => ({ count: 0 }))
-const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/api/users', () => usersApi)
@@ -100,5 +100,65 @@ describe('AccessRequestsDialog: загрузка списка', () => {
     )
     await screen.findByText('Ничего не найдено по запросу «zzz»')
     expect(screen.getByLabelText('Поиск по заявкам')).toBeTruthy()
+  })
+
+  it('ошибка списка показывает текст и «Повторить» вместо пустого состояния', async () => {
+    usersApi.listRequests.mockRejectedValueOnce(new api.ApiError('Сервис заявок недоступен'))
+
+    render(<AccessRequestsDialog {...baseProps} open />)
+
+    expect(await screen.findByText('Сервис заявок недоступен')).toBeTruthy()
+    expect(screen.queryByText('Нет ожидающих заявок')).toBeNull()
+    const retry = screen.getByRole('button', { name: 'Повторить' })
+    usersApi.listRequests.mockResolvedValueOnce([request(1)])
+    fireEvent.click(retry)
+    expect(await screen.findByText('User 1')).toBeTruthy()
+  })
+
+  it('ошибка счётчика не подменяет общий бейдж длиной отфильтрованной страницы', async () => {
+    usersApi.listRequests.mockResolvedValueOnce([request(1)])
+    usersApi.getRequestsCount.mockRejectedValueOnce(new Error('count failed'))
+    const onCountChange = vi.fn()
+
+    render(<AccessRequestsDialog {...baseProps} open onCountChange={onCountChange} />)
+    await screen.findByText('User 1')
+    await waitFor(() => expect(usersApi.getRequestsCount).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onCountChange).not.toHaveBeenCalled())
+  })
+
+  it('медленный ответ прежнего запроса поиска не перезаписывает новый', async () => {
+    let resolveOld!: (value: AccessRequestResponse[]) => void
+    const oldQuery = new Promise<AccessRequestResponse[]>((resolve) => {
+      resolveOld = resolve
+    })
+    usersApi.listRequests.mockResolvedValueOnce([request(900)])
+    render(<AccessRequestsDialog {...baseProps} open />)
+    await screen.findByText('User 900')
+
+    usersApi.listRequests.mockImplementationOnce(() => oldQuery)
+    fireEvent.change(screen.getByLabelText('Поиск по заявкам'), { target: { value: 'a' } })
+    await waitFor(
+      () =>
+        expect(usersApi.listRequests).toHaveBeenLastCalledWith(
+          expect.objectContaining({ q: 'a' }),
+        ),
+      { timeout: 1500 },
+    )
+
+    usersApi.listRequests.mockResolvedValueOnce([request(2)])
+    fireEvent.change(screen.getByLabelText('Поиск по заявкам'), { target: { value: 'ab' } })
+    await waitFor(
+      () =>
+        expect(usersApi.listRequests).toHaveBeenLastCalledWith(
+          expect.objectContaining({ q: 'ab' }),
+        ),
+      { timeout: 1500 },
+    )
+    await screen.findByText('User 2')
+
+    resolveOld([request(1)])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(screen.getByText('User 2')).toBeTruthy()
+    expect(screen.queryByText('User 1')).toBeNull()
   })
 })

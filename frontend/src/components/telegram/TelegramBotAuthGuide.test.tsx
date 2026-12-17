@@ -17,4 +17,16 @@ describe('TelegramBotAuthGuide: ссылка на настройки уведо�
     const link = screen.getByRole('link', { name: /Telegram → Уведомления/ })
     expect(link.getAttribute('href')).toBe('/telegram?tab=notify')
   })
+
+  it('режим «Без входа через Telegram» показывает завершённый бейдж без «Классический виджет»', () => {
+    render(
+      <MemoryRouter>
+        <TelegramBotAuthGuide panelDomain="panel.example" authMethod="none" loginConfigured={false} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Инструкция/ }))
+
+    expect(screen.getByText('Вход через Telegram выключен')).toBeTruthy()
+    expect(screen.queryByText(/Классический виджет\s*[✓…]/)).toBeNull()
+  })
 })

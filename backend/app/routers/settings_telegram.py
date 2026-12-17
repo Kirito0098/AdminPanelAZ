@@ -57,7 +57,7 @@ from app.services.telegram_transport import (
     relay_node_ineligible_reason,
 )
 from app.services import telegram_settings_service
-from app.services.admin_action_context import actor_from_request
+from app.services.admin_action_context import actor_from_request, audit_admin_action
 from app.services.telegram_recipients import (
     get_notify_recipient_user_ids,
     get_setting_chat_ids,
@@ -135,6 +135,33 @@ def update_telegram_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    return _update_telegram_settings_impl(
+        payload, request, background=background, db=db, admin=admin, audit=True
+    )
+
+
+def update_telegram_settings_from_bot(
+    payload: TelegramSettingsUpdate,
+    request: Request,
+    *,
+    background: BackgroundTasks = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    return _update_telegram_settings_impl(
+        payload, request, background=background, db=db, admin=admin, audit=False
+    )
+
+
+def _update_telegram_settings_impl(
+    payload: TelegramSettingsUpdate,
+    request: Request,
+    *,
+    background: BackgroundTasks = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    audit: bool = True,
+):
     root = resolve_request_url_root(request, behind_nginx=get_settings().behind_nginx).rstrip("/")
     return telegram_settings_service.update_telegram_settings(
         payload,
@@ -149,7 +176,7 @@ def update_telegram_settings(
         delete_webhook_fn=delete_webhook_sync,
         set_webhook_fn=set_webhook_sync,
         configure_menu_fn=_configure_bot_menu,
-        audit=payload.bot_token is None,
+        audit=audit,
     )
 
 
@@ -440,6 +467,12 @@ def update_telegram_relay(
                     "telegram bot menu configuration failed after switching to relay: %s", webhook_warning
                 )
     db.commit()
+    audit_admin_action(
+        db,
+        actor_from_request(admin, request),
+        "settings_telegram_relay",
+        details=f"action={'enable' if payload.node_ids else 'disable'}; nodes={len(payload.node_ids)}",
+    )
     admin_notify_service.send_settings_change(
         db,
         actor_username=admin.username,

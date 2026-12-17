@@ -20,6 +20,7 @@ from app.schemas import (
     RoutingOverview,
 )
 from app.services.antizapret_params import needs_antizapret_restart
+from app.services.action_log import log_action
 from app.services.antizapret_settings import (
     VERIFIED_WRITE_TYPES,
     az_host_updates_conflict_with_panel_domain,
@@ -238,6 +239,13 @@ def save_provider(
         warning = _import_custom_provider_to_db(db, cidr_db)
         if warning:
             result = {**result, "warnings": [*result.get("warnings", []), warning]}
+    log_action(
+        db,
+        action="routing_provider_save",
+        user_id=_.id,
+        username=_.username,
+        details=f"{filename}: cidr_count={result.get('cidr_count')}",
+    )
     return result
 
 
@@ -261,6 +269,13 @@ def toggle_provider(
                     *_replica_error_warnings(replicate.errors),
                 ],
             }
+    log_action(
+        db,
+        action="routing_provider_toggle",
+        user_id=_.id,
+        username=_.username,
+        details=f"{filename}: enabled={payload.enabled}",
+    )
     return result
 
 
@@ -277,6 +292,13 @@ def sync_providers(admin: User = Depends(require_admin), db: Session = Depends(g
             },
         )
     task = _enqueue_routing_sync_task(db, created_by_username=admin.username)
+    log_action(
+        db,
+        action="routing_sync_queued",
+        user_id=admin.id,
+        username=admin.username,
+        details=f"task_id={getattr(task, 'id', None)}",
+    )
     return background_task_service.build_accepted_payload(
         task,
         "Синхронизация провайдеров запущена в фоне",
@@ -457,10 +479,22 @@ def put_antizapret_settings(
     active_node = get_active_node(db)
     group = find_sync_group_for_primary(db, active_node.id)
     if group and is_auto_sync_enabled(group):
-        replicate_antizapret_settings(db, group, filtered)
+        replication = replicate_antizapret_settings(db, group, filtered)
+        if replication.errors:
+            result["warnings"] = [
+                *(result.get("warnings") or []),
+                *_replica_error_warnings(replication.errors),
+            ]
         if apply:
             _enqueue_routing_apply_tasks(db, created_by_username=admin.username)
 
+    log_action(
+        db,
+        action="routing_antizapret_settings_update",
+        user_id=admin.id,
+        username=admin.username,
+        details="keys=" + ",".join(sorted(filtered)),
+    )
     return AntizapretSettingsUpdateResponse(**result)
 
 
@@ -496,4 +530,11 @@ def apply_routing(admin: User = Depends(require_admin), db: Session = Depends(ge
     )
     if replica_entries:
         payload["replica_tasks"] = replica_entries
+    log_action(
+        db,
+        action="routing_apply_queued",
+        user_id=admin.id,
+        username=admin.username,
+        details=f"task_id={getattr(task, 'id', None)}",
+    )
     return payload

@@ -65,6 +65,7 @@ import { DOCS } from '@/lib/docsUrls'
 import { gridColsClass } from '@/lib/configCardViewPrefs'
 import { nodeLabelMap, userNodeLabels } from '@/lib/nodeLabels'
 import { pluralRu } from '@/lib/plural'
+import { provisionTaskOutcome } from '@/lib/provisionTaskOutcome'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { cn } from '@/lib/utils'
 import {
@@ -375,11 +376,16 @@ export default function UsersPage() {
       await reloadUsers()
       if (created.task_id) {
         trackBackgroundTask(created.task_id, {
-          onComplete: () => {
+          onComplete: (task) => {
             void reloadUsers()
-            success(`План для «${data.username}» применён`)
+            const outcome = provisionTaskOutcome(task, `План для «${data.username}» применён`)
+            if (outcome.ok) success(outcome.message)
+            else notifyError(outcome.message)
           },
-          onError: (_task, message) => notifyError(message),
+          onError: (_task, message) => {
+            void reloadUsers()
+            notifyError(message)
+          },
         })
       }
       void navigate(`/users/${created.user.id}`, { replace: false })
@@ -496,8 +502,9 @@ export default function UsersPage() {
   const performExtend = async (user: User, days: number) => {
     setCardBusyId(user.id)
     try {
-      await extendUserAccess(user.id, days)
-      success(`Доступ «${user.username}» продлён на ${days} дн.`)
+      const updated = await extendUserAccess(user.id, days)
+      if (updated?.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» продлён на ${days} дн.`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось продлить доступ')
@@ -622,13 +629,16 @@ export default function UsersPage() {
     userId: number,
     data: UserUpdatePayload,
     message?: string,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const updated = await updateUser(userId, data)
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u)))
+      // PATCH возвращает UserResponse без вычисляемых полей списка — перечитываем список.
+      await reloadUsers()
       success(message ?? `Данные «${updated.username}» сохранены`)
+      return true
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения пользователя')
+      return false
     }
   }
 
@@ -1120,7 +1130,7 @@ export default function UsersPage() {
             key={detailId}
             userId={detailId}
             onBack={closeDetail}
-            onSave={(id, data, message) => void handleSaveUser(id, data, message)}
+            onSave={(id, data, message) => handleSaveUser(id, data, message)}
             onDelete={(user, options) =>
               void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
             }
@@ -1283,7 +1293,11 @@ function UserCardView({
 }: {
   userId: number
   onBack: () => void
-  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
+  onSave: (
+    id: number,
+    data: Partial<UserUpdatePayload>,
+    message?: string,
+  ) => boolean | void | Promise<boolean | void>
   onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
@@ -1332,9 +1346,12 @@ function UserCardView({
   }, [load])
 
   const provisionState = card?.user.provision_state
+  const lastTaskStatus = card?.last_task?.status ?? null
 
   useEffect(() => {
     if (provisionState !== 'pending') return
+    // Опрашиваем только пока реально идёт задача: pending без задачи не «применяется».
+    if (lastTaskStatus !== 'queued' && lastTaskStatus !== 'running') return
     let cancelled = false
     let timer: number | undefined
     const run = async () => {
@@ -1353,7 +1370,7 @@ function UserCardView({
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [provisionState, load])
+  }, [provisionState, lastTaskStatus, load])
 
   if (loading) return <Spinner label="Загрузка карточки…" className="py-16" />
   if (!card) return null
@@ -1363,7 +1380,11 @@ function UserCardView({
       {pollError && <p className="text-xs text-destructive">{pollError}</p>}
       <UserCard
         card={card}
-        onSave={onSave}
+        onSave={async (id, data, message) => {
+          const ok = await onSave(id, data, message)
+          if (ok !== false) await load({ silent: true })
+          return ok
+        }}
         onDelete={onDelete}
         onRefresh={() => void load()}
       />

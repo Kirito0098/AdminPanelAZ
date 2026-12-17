@@ -90,25 +90,33 @@ def _intent_fields(node, state: dict) -> dict:
     }
 
 
+def _tuning_response(
+    db: Session,
+    state: dict,
+    *,
+    ha_task_id: str | None = None,
+) -> OpenVpnTuningStateOut:
+    node = get_active_node(db)
+    intent = _intent_fields(node, state)
+    warnings = list(state.get("warnings") or [])
+    if not intent["in_sync"]:
+        warnings.append(
+            "Выбор панели расходится с конфигом на узле. Нажмите «Вернуть выбор панели»: "
+            "конфиг будет перезаписан, службы OpenVPN перезапустятся."
+        )
+    return OpenVpnTuningStateOut(
+        **{**state, **intent, "restore_needed": not intent["in_sync"], "warnings": warnings, "ha_task_id": ha_task_id}
+    )
+
+
 @router.get("", response_model=OpenVpnTuningStateOut)
 def get_openvpn_tuning(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     adapter = get_active_adapter(db)
-    node = get_active_node(db)
     try:
         state = adapter.get_openvpn_tuning()
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
-    intent = _intent_fields(node, state)
-    if not intent["in_sync"]:
-        state = {
-            **state,
-            "warnings": [
-                *(state.get("warnings") or []),
-                "Выбор панели расходится с конфигом на узле. Нажмите «Вернуть выбор панели»: "
-                "конфиг будет перезаписан, службы OpenVPN перезапустятся.",
-            ],
-        }
-    return OpenVpnTuningStateOut(**{**state, **intent, "restore_needed": not intent["in_sync"]})
+    return _tuning_response(db, state)
 
 
 @router.put("", response_model=OpenVpnTuningStateOut)
@@ -151,7 +159,7 @@ def apply_openvpn_tuning(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
+    return _tuning_response(db, result, ha_task_id=replica_task_id)
 
 
 def _enqueue_replica_apply(db: Session, apply_to_replica, label: str, username: str | None) -> str | None:
@@ -195,7 +203,7 @@ def apply_mtu(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
+    return _tuning_response(db, result, ha_task_id=replica_task_id)
 
 
 @router.put("/dco", response_model=OpenVpnTuningStateOut)
@@ -220,7 +228,7 @@ def apply_dco(
         username=current_user.username,
         details=f"enabled={payload.enabled};restarted={','.join(result.get('restarted') or [])}",
     )
-    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
+    return _tuning_response(db, result, ha_task_id=replica_task_id)
 
 
 @router.put("/protocols", response_model=OpenVpnTuningStateOut)
@@ -245,7 +253,7 @@ def apply_protocols(
         username=current_user.username,
         details=";".join(f"{unit}={enabled}" for unit, enabled in payload.units.items()),
     )
-    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
+    return _tuning_response(db, result, ha_task_id=replica_task_id)
 
 
 @router.post("/patch", response_model=OpenVpnTuningStateOut)
@@ -270,4 +278,4 @@ def apply_openvpn_patch(
         username=current_user.username,
         details=f"algorithm={payload.algorithm}",
     )
-    return OpenVpnTuningStateOut(**{**result, "ha_task_id": replica_task_id})
+    return _tuning_response(db, result, ha_task_id=replica_task_id)

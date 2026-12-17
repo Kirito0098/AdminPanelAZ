@@ -340,8 +340,11 @@ export default function MonitorSettingsCard() {
                 <span className="text-xs text-muted-foreground">сек</span>
               </div>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                0 — сразу после превышения. При интервале {formatInterval(intervalSec)} и значении{' '}
-                {formatSustained(sustainedSec)} — несколько замеров подряд.
+                {sustainedSec === 0
+                  ? '0 — сразу после превышения, без ожидания.'
+                  : sustainedSec < intervalSec
+                    ? `Окно не может быть короче интервала проверки: удержание считается не менее ${formatInterval(intervalSec)}.`
+                    : `Несколько замеров подряд в течение ${formatSustained(sustainedSec)}.`}
               </p>
             </div>
           </div>

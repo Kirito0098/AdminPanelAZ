@@ -50,9 +50,22 @@ function envRowValue(
   return row && row.value !== "—" ? row.value : "";
 }
 
-function panelHttpsPortIs443(port: string | undefined): boolean {
-  const normalized = (port || "").trim() || "443";
-  return normalized === "443";
+type LoadedResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function loadResult<T>(promise: Promise<T>): Promise<LoadedResult<T>> {
+  return promise
+    .then((value) => ({ ok: true as const, value }))
+    .catch((error: unknown) => ({ ok: false as const, error }));
+}
+
+function loadErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return "неизвестная ошибка";
+}
+
+function panelHttpsPortIs443(port: string | null | undefined): boolean {
+  return (port || "").trim() === "443";
 }
 
 export default function AntizapretConfigTab() {
@@ -66,9 +79,11 @@ export default function AntizapretConfigTab() {
   const [saved, setSaved] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [nodeName, setNodeName] = useState<string | null>(null);
-  const [httpsPublicPort, setHttpsPublicPort] = useState("443");
+  const [httpsPublicPort, setHttpsPublicPort] = useState<string | null>(null);
   // Список remote читается только для подсказки «из списка»: правится он на странице OpenVPN.
   const [savedRemoteHosts, setSavedRemoteHosts] = useState<string[]>([]);
+  const [remoteHostsLoaded, setRemoteHostsLoaded] = useState(false);
+  const [loadWarnings, setLoadWarnings] = useState<string[]>([]);
   const [applyFirstRemoteToWireguard, setApplyFirstRemoteToWireguard] = useState(false);
 
   const [loading, setLoading] = useState(true);
@@ -89,7 +104,11 @@ export default function AntizapretConfigTab() {
   const controlsDisabled = saving || applying || haReplicaReadonly || formStale;
   const httpsIs443 = panelHttpsPortIs443(httpsPublicPort);
   const backupTcpPortConflict = httpsIs443 && isFlagOn(draft.OPENVPN_BACKUP_TCP);
-  const openvpnHostLockedByList = Boolean(firstNonEmptyRemoteHost(savedRemoteHosts));
+  const openvpnHostLockedByList =
+    !remoteHostsLoaded || Boolean(firstNonEmptyRemoteHost(savedRemoteHosts));
+  const lastNodeIdRef = useRef<number | null | undefined>(undefined);
+  const loadedNodeIdRef = useRef<number | null | undefined>(loadedNodeId);
+  const dirtyRef = useRef(false);
 
   // Сбрасывает всё, что описывает один узел: чужие значения не должны ни рисоваться, ни сохраняться.
   const resetNodeState = useCallback(() => {
@@ -97,30 +116,29 @@ export default function AntizapretConfigTab() {
     setSaved({});
     setDraft({});
     setNodeName(null);
+    setHttpsPublicPort(null);
     setSavedRemoteHosts([]);
+    setRemoteHostsLoaded(false);
+    setLoadWarnings([]);
     setApplyFirstRemoteToWireguard(false);
     setNeedsApply(false);
     setLoadedNodeId(undefined);
   }, []);
 
-  const stateNodeIdRef = useRef(activeNodeId);
-  useEffect(() => {
-    if (stateNodeIdRef.current === activeNodeId) return;
-    stateNodeIdRef.current = activeNodeId;
-    resetNodeState();
-  }, [activeNodeId, resetNodeState]);
-
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setLoadWarnings([]);
     // Ответ запроса, начатого для прежнего узла, к текущему не применяется.
     await runLatest(
       requests,
       () =>
         Promise.all([
           getAntizapretSettings(),
-          getVpnNetworkSettings().catch(() => null),
-          activeNodeId != null ? getNodeRemoteHosts(activeNodeId).catch(() => null) : null,
+          loadResult(getVpnNetworkSettings()),
+          activeNodeId != null
+            ? loadResult(getNodeRemoteHosts(activeNodeId))
+            : Promise.resolve(null),
         ]),
       {
         apply: ([data, vpn, remotes]) => {
@@ -135,13 +153,35 @@ export default function AntizapretConfigTab() {
           setDraft(data.settings);
           setNodeName(data.node_name ?? activeNode?.name ?? null);
           setNeedsApply(false);
-          if (vpn) {
-            setHttpsPublicPort(envRowValue(vpn.env_rows, "HTTPS_PUBLIC_PORT") || "443");
+          const warnings: string[] = [];
+          if (vpn.ok) {
+            setHttpsPublicPort(envRowValue(vpn.value.env_rows, "HTTPS_PUBLIC_PORT") || "443");
           } else {
-            setHttpsPublicPort("443");
+            setHttpsPublicPort(null);
+            warnings.push(
+              `Не удалось прочитать HTTPS_PUBLIC_PORT из настроек сети панели: ${loadErrorMessage(vpn.error)}. Проверка конфликта с портом 443 недоступна.`,
+            );
           }
-          setSavedRemoteHosts(remotes?.hosts ?? []);
-          setApplyFirstRemoteToWireguard(Boolean(remotes?.apply_to_wireguard));
+          if (remotes === null) {
+            setSavedRemoteHosts([]);
+            setApplyFirstRemoteToWireguard(false);
+            setRemoteHostsLoaded(false);
+          } else if (remotes.ok) {
+            setSavedRemoteHosts(remotes.value.hosts ?? []);
+            setApplyFirstRemoteToWireguard(Boolean(remotes.value.apply_to_wireguard));
+            setRemoteHostsLoaded(true);
+            for (const warning of remotes.value.warnings ?? []) {
+              warnings.push(warning);
+            }
+          } else {
+            setSavedRemoteHosts([]);
+            setApplyFirstRemoteToWireguard(false);
+            setRemoteHostsLoaded(false);
+            warnings.push(
+              `Не удалось прочитать список remote-адресов узла: ${loadErrorMessage(remotes.error)}. Поля адресов подключения заблокированы до обновления.`,
+            );
+          }
+          setLoadWarnings(warnings);
           setLoadedNodeId(activeNodeId);
         },
         fail: (err) => {
@@ -157,11 +197,6 @@ export default function AntizapretConfigTab() {
       },
     );
   }, [activeNodeId, activeNode?.name, notifyError, requests, resetNodeState]);
-
-  useEffect(() => {
-    if (nodeLoading) return;
-    void load();
-  }, [load, nodeLoading, activeNode?.id]);
 
   const sections = useMemo(() => groupSchema(schema), [schema]);
   const sectionsByTitle = useMemo(() => indexSectionsByTitle(sections), [sections]);
@@ -182,6 +217,67 @@ export default function AntizapretConfigTab() {
   );
   const dirty = dirtyKeys.length > 0;
   const dirtySet = useMemo(() => new Set(dirtyKeys), [dirtyKeys]);
+  dirtyRef.current = dirty;
+  loadedNodeIdRef.current = loadedNodeId;
+
+  const handleRefresh = useCallback(() => {
+    if (dirty) {
+      confirm({
+        title: "Несохранённые изменения",
+        description: "Обновить настройки? Несохранённые правки будут потеряны.",
+        confirmLabel: "Обновить настройки",
+        destructive: true,
+        onConfirm: () => {
+          resetNodeState();
+          void load();
+        },
+      });
+      return;
+    }
+    void load();
+  }, [confirm, dirty, load, resetNodeState]);
+
+  const handleLoadActiveNode = useCallback(() => {
+    if (dirty) {
+      confirm({
+        title: "Несохранённые изменения",
+        description:
+          "Загрузить настройки активного узла? Несохранённые правки будут потеряны.",
+        confirmLabel: "Загрузить новый узел",
+        destructive: true,
+        onConfirm: () => {
+          resetNodeState();
+          void load();
+        },
+      });
+      return;
+    }
+    resetNodeState();
+    void load();
+  }, [confirm, dirty, load, resetNodeState]);
+
+  useEffect(() => {
+    if (nodeLoading) return;
+    if (lastNodeIdRef.current === activeNodeId) return;
+    lastNodeIdRef.current = activeNodeId;
+    const loadedForNode = loadedNodeIdRef.current;
+    if (loadedForNode != null && loadedForNode !== activeNodeId && dirtyRef.current) {
+      confirm({
+        title: "Несохранённые изменения",
+        description:
+          "Активный узел сменился. Загрузить настройки нового узла? Несохранённые правки будут потеряны.",
+        confirmLabel: "Загрузить новый узел",
+        destructive: true,
+        onConfirm: () => {
+          resetNodeState();
+          void load();
+        },
+      });
+      return;
+    }
+    resetNodeState();
+    void load();
+  }, [activeNodeId, nodeLoading, confirm, load, resetNodeState]);
 
   const handleDraftChange = useCallback(
     (key: string, value: string) => {
@@ -230,6 +326,7 @@ export default function AntizapretConfigTab() {
           disabled={controlsDisabled}
           onDraftChange={handleDraftChange}
           savedRemoteHosts={savedRemoteHosts}
+          remoteHostsLoaded={remoteHostsLoaded}
           applyFirstRemoteToWireguard={applyFirstRemoteToWireguard}
         />
       );
@@ -262,23 +359,31 @@ export default function AntizapretConfigTab() {
     try {
       const updates = Object.fromEntries(dirtyKeys.map((key) => [key, draft[key]]));
       const result = await updateAntizapretSettings(updates);
-      const refreshed = await getAntizapretSettings();
-      // Запись уходит в активный узел: если он сменился по ходу сохранения, черновик не подменяем.
-      if (refreshed.node_id != null && targetNodeId != null && refreshed.node_id !== targetNodeId) {
-        resetNodeState();
-        setLoadError("Активный узел сменился во время сохранения — обновите настройки");
-        notifyWarning("Правки записаны в узел, который стал активным. Проверьте настройки перед «Применить на узле».");
-        return;
-      }
-      setSaved(refreshed.settings);
-      setDraft(refreshed.settings);
-      setNeedsApply(result.needs_apply);
+      setNeedsApply((prev) => result.needs_apply || (result.changes === 0 && prev));
       success(result.message);
       if (result.antizapret_restarted) {
         success("Служба antizapret перезапущена — правила iptables/WARP применены");
       }
       for (const w of result.warnings ?? []) {
         notifyWarning(w);
+      }
+      try {
+        const refreshed = await getAntizapretSettings();
+        // Запись уходит в активный узел: если он сменился по ходу сохранения, черновик не подменяем.
+        if (refreshed.node_id != null && targetNodeId != null && refreshed.node_id !== targetNodeId) {
+          resetNodeState();
+          setLoadError("Активный узел сменился во время сохранения — обновите настройки");
+          notifyWarning(
+            "Правки записаны в узел, который стал активным. Проверьте настройки перед «Применить на узле».",
+          );
+          return;
+        }
+        setSaved(refreshed.settings);
+        setDraft(refreshed.settings);
+      } catch (refreshErr) {
+        notifyWarning(
+          `Настройки сохранены, но не удалось перечитать их с узла: ${loadErrorMessage(refreshErr)}`,
+        );
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : "Ошибка сохранения настроек");
@@ -417,8 +522,8 @@ export default function AntizapretConfigTab() {
                       variant="secondary"
                       size="sm"
                       className="w-full sm:w-auto"
-                      onClick={() => void load()}
-                      disabled={controlsDisabled}
+                      onClick={handleRefresh}
+                      disabled={saving || applying || haReplicaReadonly}
                     >
                       <RefreshCw className="mr-1.5 h-4 w-4" />
                       Обновить
@@ -442,6 +547,36 @@ export default function AntizapretConfigTab() {
               <ConfigWorkflowSteps dirty={dirty} pendingApply={pendingApply} />
             </div>
           </div>
+
+          {formStale && schema.length > 0 && (
+            <SettingsAlert variant="warning" title="Настройки другого узла">
+              <p>
+                {nodeName ? `Показаны настройки узла «${nodeName}». ` : ""}
+                Активный узел — «{activeNode?.name ?? "не выбран"}». Черновик не потерян:
+                загрузите настройки активного узла, чтобы продолжить.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={handleLoadActiveNode}
+                disabled={saving || applying || haReplicaReadonly}
+              >
+                Загрузить с активного узла
+              </Button>
+            </SettingsAlert>
+          )}
+
+          {loadWarnings.length > 0 && (
+            <SettingsAlert variant="warning" title="Часть данных не прочитана">
+              <ul className="list-disc space-y-1 pl-4">
+                {loadWarnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </SettingsAlert>
+          )}
 
           {(dirty || needsApply) && (
             <div

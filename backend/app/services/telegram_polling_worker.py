@@ -13,6 +13,7 @@ from app.services.background_gate import run_background_step
 from app.services.telegram_api import ALLOWED_UPDATES
 from app.services.telegram_bot_loop import run_on_bot_loop
 from app.services.telegram_transport import RELAY_NODES_SETTING, bot_api_post, last_relay_node_name
+from app.services.telegram_settings_service import resolve_telegram_mini_app_url
 from app.services.telegram_update_dedup import claim_telegram_update
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ def _polling_config() -> tuple[str, str] | None:
             return None
         if _get_setting(db, "telegram_bot_interactive_enabled", "false") != "true":
             return None
-        return token, _get_setting(db, "telegram_mini_app_url")
+        return token, resolve_telegram_mini_app_url(db)
 
 
 def _record(**values: str) -> None:

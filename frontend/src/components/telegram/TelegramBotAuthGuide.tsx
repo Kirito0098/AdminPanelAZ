@@ -30,7 +30,7 @@ export default function TelegramBotAuthGuide({
   oidcCallbackUrl = '',
   oidcTrustedOrigin = '',
 }: TelegramBotAuthGuideProps) {
-  const authReady = authMethod === 'oidc' ? oidcLoginReady : legacyLoginReady
+  const authReady = authMethod === 'none' ? true : authMethod === 'oidc' ? oidcLoginReady : legacyLoginReady
 
   return (
     <TelegramInstructionPanel
@@ -153,9 +153,15 @@ export default function TelegramBotAuthGuide({
               <Badge variant={botUsername ? 'outline' : 'secondary'} className="text-[10px]">
                 {botUsername ? `@${botUsername.replace(/^@/, '')}` : 'Нет username'}
               </Badge>
-              <Badge variant={authReady ? 'success' : 'warning'} className="text-[10px]">
-                {authMethod === 'oidc' ? 'OIDC' : 'Классический виджет'} {authReady ? '✓' : '…'}
-              </Badge>
+              {authMethod === 'none' ? (
+                <Badge variant="outline" className="text-[10px]">
+                  Вход через Telegram выключен
+                </Badge>
+              ) : (
+                <Badge variant={authReady ? 'success' : 'warning'} className="text-[10px]">
+                  {authMethod === 'oidc' ? 'OIDC' : 'Классический виджет'} {authReady ? '✓' : '…'}
+                </Badge>
+              )}
             </div>
           </div>
         </div>
@@ -252,7 +258,7 @@ export default function TelegramBotAuthGuide({
               Классический виджет не грузится — проверьте <code>/setdomain</code> и что username бота совпадает с BotFather.
             </span>
           </li>
-          {!loginConfigured && (
+          {authMethod !== 'none' && !loginConfigured && (
             <li className="flex gap-2">
               <span className="text-muted-foreground/60">•</span>
               <span>

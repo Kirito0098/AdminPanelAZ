@@ -39,6 +39,9 @@ vi.mock('@/context/AuthContext', () => ({
 vi.mock('@/context/NodeContext', () => ({
   useNode: () => ({ activeNode: nodeCtx.activeNode, loading: nodeCtx.loading }),
 }))
+vi.mock('@/context/FeatureModulesContext', () => ({
+  useFeatureModules: () => ({ isEnabled: () => true }),
+}))
 const notif = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),

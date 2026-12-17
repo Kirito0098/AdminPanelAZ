@@ -31,6 +31,7 @@ from app.models import (
     UserNodeAssignment,
     UserRole,
     VpnConfig,
+    VpnType,
 )
 from app.services.admin_panel_notifications import write_admin_panel_notification
 from app.services.app_setting_store import _get_setting, _set_setting
@@ -48,6 +49,7 @@ from app.services.protocols import protocol_badge
 from app.services import telegram_api
 from app.services.telegram_api import send_message
 from app.services.user_provisioning import (
+    _protocol_feature_enabled,
     enqueue_user_provision,
     plan_add_index,
     plan_name_count,
@@ -1116,7 +1118,10 @@ def _resolve_plan(
         count = int((ad_hoc or {}).get("count") or 1)
         return {"count": count}
     if request.request_type == REQUEST_TYPE_EXTEND:
-        days = int((ad_hoc or {}).get("days") or 30)
+        detail = ad_hoc or {}
+        if detail.get("access_until") is not None:
+            return {"access_until": detail["access_until"]}
+        days = int(detail.get("days") or 30)
         return {"days": days}
     raise ValueError(f"Неизвестный тип заявки: {request.request_type}")
 
@@ -1155,6 +1160,13 @@ def _create_user_for_request(
         base = username
     config_count = int(plan.get("config_count") or 1)
     protocols = list(plan.get("protocols") or [])
+    allowed_protocols = {vt.value for vt in VpnType}
+    feature = get_feature_service()
+    for proto in protocols:
+        if proto not in allowed_protocols:
+            raise ValueError(f"Протокол «{proto}» не поддерживается")
+        if not _protocol_feature_enabled(feature, proto):
+            raise ValueError(f"Протокол «{proto}» отключён администратором")
     config_quota = plan.get("config_quota")
     if config_quota is not None:
         config_quota = int(config_quota)
@@ -1246,7 +1258,7 @@ def _bump_config_quota(user: User, *, added: int) -> None:
 
     Для абонента план и квота — одна величина: если расширить только план,
     карточка показывает ``3 / 2``, а самосервис считает лимит достигнутым.
-    ``None``/0 означают «общий лимит панели» — их не трогаем.
+    ``None`` — общий лимит панели, ``0`` — безлимит: их не трогаем.
     """
     quota = user.config_quota
     if quota is None or quota <= 0:
@@ -1378,11 +1390,20 @@ def approve_request(
         assert user is not None and plan is not None
         from app.services.user_subscription import set_user_access_until
 
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-        new_until = max(now_naive, user.access_until or now_naive) + timedelta(days=int(plan["days"]))
+        if plan.get("access_until") is not None:
+            new_until = plan["access_until"]
+            if getattr(new_until, "tzinfo", None) is not None:
+                new_until = new_until.astimezone(timezone.utc).replace(tzinfo=None)
+        else:
+            now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+            new_until = max(now_naive, user.access_until or now_naive) + timedelta(
+                days=int(plan["days"])
+            )
         _, cascade = set_user_access_until(db, user, new_until, actor=admin.username, commit=True)
-        if cascade and cascade.get("warning"):
-            logger.warning("approve request %s: extend cascade warning: %s", request_id, cascade["warning"])
+        warning = (cascade or {}).get("warning")
+        if warning:
+            logger.warning("approve request %s: extend cascade warning: %s", request_id, warning)
+            request.access_cascade_warning = warning
 
     if plan is not None and plan.get("config_ids"):
         # Конфиги уже привязаны: провижининг не нужен, сразу пишем абоненту.

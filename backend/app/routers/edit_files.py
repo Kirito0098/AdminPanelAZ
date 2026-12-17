@@ -65,9 +65,13 @@ def save_edit_file(
 ):
     require_ha_primary_for_config_ops(db)
     node = get_active_node(db)
+    try:
+        filename = _filename_for_key(file_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if is_kresd_custom_key(file_key):
         adapter = get_active_adapter(db)
-        adapter.write_config_file(EDITABLE_FILES[file_key], payload.content)
+        adapter.write_config_file(filename, payload.content)
         task = enqueue_doall_and_replicate(
             node_id=node.id,
             file_keys=[file_key],
@@ -77,13 +81,20 @@ def save_edit_file(
             run_replicate=True,
             queued_message="DNS-файл сохранён — HA-репликация в фоне…",
         )
+        log_action(
+            db,
+            action="edit_file_save",
+            user_id=current_user.id,
+            username=current_user.username,
+            details=f"key={file_key};file={filename};run_doall=false;task_id={task.id}",
+        )
         return MessageResponse(
             message="Файл сохранён, DNS-резолвер перезапущен; HA в фоне",
             task_id=task.id,
         )
     try:
         adapter = get_active_adapter(db)
-        adapter.write_config_file(_filename_for_key(file_key), payload.content)
+        adapter.write_config_file(filename, payload.content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -97,6 +108,13 @@ def save_edit_file(
         run_doall=True,
         run_replicate=True,
         queued_message="Файл сохранён — doall в фоне…",
+    )
+    log_action(
+        db,
+        action="edit_file_save",
+        user_id=current_user.id,
+        username=current_user.username,
+        details=f"key={file_key};file={filename};run_doall=true;task_id={task.id}",
     )
     return MessageResponse(
         message="Файл сохранён, применение (doall) запущено в фоне",
@@ -133,6 +151,16 @@ def save_batch(
             else "Файлы сохранены — HA-репликация в фоне…"
         ),
     )
+    log_action(
+        db,
+        action="edit_files_batch_save",
+        user_id=current_user.id,
+        username=current_user.username,
+        details=(
+            f"keys={','.join(payload.files.keys())};files={','.join(filenames.values())};"
+            f"run_doall={run_doall};task_id={task.id}"
+        ),
+    )
     return MessageResponse(
         message="Файлы сохранены" + (", применение в фоне" if run_doall else ""),
         task_id=task.id,
@@ -155,6 +183,7 @@ def transfer_edit_files(
             source_node_id=payload.source_node_id,
             run_doall=payload.run_doall,
             content_overrides=payload.content_overrides,
+            skip_unsupported=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

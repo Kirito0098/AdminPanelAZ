@@ -15,6 +15,7 @@ _RESERVED_PREFIXES = frozenset(
         "/.well-known",
         "/metrics",
         "/robots.txt",
+        "/p",
     }
 )
 _SEGMENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")

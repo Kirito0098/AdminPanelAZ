@@ -240,7 +240,7 @@ function pushWireGuardStyleRows(
 ) {
   for (const peer of peers) {
     const online = options.isOnline(peer)
-    const key = `${options.keyPrefix}-${peer.ha?.sync_group_id ?? peer.active_node_id ?? peer.node_id ?? 'node'}-${peer.interface}-${peer.public_key}`
+    const key = `${options.keyPrefix}-${peer.active_node_id ?? peer.node_id ?? peer.ha?.sync_group_id ?? 'node'}-${peer.interface}-${peer.public_key}`
     const rate = options.rates?.get(key)
     rows.push({
       key,
@@ -291,7 +291,7 @@ export function buildMonitoringConnectionRows(
 
   if (options.showOpenVpn) {
     for (const client of openvpnClients) {
-      const key = `ovpn-${client.ha?.sync_group_id ?? client.active_node_id ?? client.node_id ?? 'node'}-${client.common_name}-${client.real_address}`
+      const key = `ovpn-${client.active_node_id ?? client.node_id ?? client.ha?.sync_group_id ?? 'node'}-${client.common_name}-${client.real_address}`
       const rate = rates?.get(key)
       rows.push({
         key,

@@ -56,6 +56,27 @@ describe('MonitorSettingsCard load failure', () => {
   })
 })
 
+describe('MonitorSettingsCard sustained hint', () => {
+  it('explains that the sustained window is not shorter than the polling interval', async () => {
+    api.getMonitorSettings.mockResolvedValueOnce({
+      ...loadedSettings,
+      interval_seconds: 300,
+      sustained_seconds: 60,
+    })
+    render(<MonitorSettingsCard />)
+
+    expect(await screen.findByText(/удержание считается не менее 5 мин/)).toBeTruthy()
+  })
+
+  it('does not promise several samples when sustained is zero', async () => {
+    api.getMonitorSettings.mockResolvedValueOnce({ ...loadedSettings, sustained_seconds: 0 })
+    render(<MonitorSettingsCard />)
+
+    expect(await screen.findByText(/0 — сразу после превышения/)).toBeTruthy()
+    expect(screen.queryByText(/несколько замеров подряд/i)).toBeNull()
+  })
+})
+
 describe('MonitorSettingsCard selection state', () => {
   it('announces the selected preset in each group', async () => {
     api.getMonitorSettings.mockResolvedValueOnce(loadedSettings)

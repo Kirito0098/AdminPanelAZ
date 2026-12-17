@@ -39,6 +39,7 @@ import {
   setWarperSubnet,
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -163,8 +164,8 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   const [ovpnConfigs, setOvpnConfigs] = useState<WarperOvpnConfig[]>([])
   const [singbox, setSingbox] = useState<WarperSingboxStatusResponse | null>(null)
   const [subnets, setSubnets] = useState<Record<string, string>>({})
-  const [mtu, setMtu] = useState('1420')
-  const [logLevel, setLogLevel] = useState<string>('info')
+  const [mtu, setMtu] = useState('')
+  const [logLevel, setLogLevel] = useState<string>('')
   const [subnet, setSubnet] = useState('')
   const [fullVpn, setFullVpn] = useState(false)
   const [autopatch, setAutopatch] = useState<boolean | null>(null)
@@ -181,6 +182,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   const [ovpnUser, setOvpnUser] = useState('')
   const [ovpnPassword, setOvpnPassword] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const draftsNodeRef = useRef<number | null | undefined>(undefined)
   const modeRequests = useLatestRequest(activeNode?.id ?? null)
@@ -214,8 +216,24 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   const hy2Ready = Boolean(hy2Link.trim()) && !hy2Error
   const ovpnReady = Boolean(ovpnPath.trim()) && !ovpnPasswordMissing && !ovpnPasswordWithoutUser
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
-  const logLevelDirty = logLevel !== savedLogLevel
+  const logLevelDirty = Boolean(logLevel) && logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
+
+  const resetServerFields = useCallback(() => {
+    setMode({})
+    setWarpKeys([])
+    setWgConfigs([])
+    setOvpnConfigs([])
+    setSingbox(null)
+    setSubnets({})
+    setMtu('')
+    setLogLevel('')
+    setSubnet('')
+    setFullVpn(false)
+    setAutopatch(null)
+    setWarpKeySource('auto')
+    setModeDraft('warp')
+  }, [])
 
   const loadExtras = useCallback(async () => {
     await runLatest(
@@ -232,9 +250,10 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   }, [extrasRequests])
 
   const load = useCallback(async () => {
+    resetServerFields()
+    setLoadError(null)
     if (!health?.installed) {
       modeRequests.begin()
-      setMode({})
       setLoading(false)
       return
     }
@@ -252,27 +271,32 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
         setWgConfigs(configs)
         const ovpn = optionsResponse.ovpn_configs ?? []
         setOvpnConfigs(ovpn)
-        if (typeof modeData.mtu === 'number') setMtu(String(modeData.mtu))
-        if (typeof modeData.log_level === 'string') setLogLevel(modeData.log_level)
-        if (typeof modeData.subnet === 'string') setSubnet(modeData.subnet)
-        if (typeof modeData.fullvpn === 'boolean') setFullVpn(modeData.fullvpn)
+        setMtu(typeof modeData.mtu === 'number' ? String(modeData.mtu) : '')
+        setLogLevel(typeof modeData.log_level === 'string' ? modeData.log_level : '')
+        setSubnet(typeof modeData.subnet === 'string' ? modeData.subnet : '')
+        setFullVpn(typeof modeData.fullvpn === 'boolean' ? modeData.fullvpn : false)
         setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
         const active = normalizeOutboundMode(modeData.outbound_mode ?? modeData.mode)
-        if (active) setModeDraft(active)
-        const keySource = resolveWarpKeySource(modeData.warp_keys_source)
-        if (keySource) setWarpKeySource(keySource)
-        if (configs.length > 0) {
-          setWgConfigPath((current) => (current && configs.includes(current) ? current : configs[0]))
-        }
-        if (ovpn.length > 0) {
-          setOvpnPath((current) => (current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path))
-        }
+        setModeDraft(active ?? 'warp')
+        setWarpKeySource(resolveWarpKeySource(modeData.warp_keys_source) ?? 'auto')
+        setWgConfigPath((current) => {
+          if (configs.length === 0) return ''
+          return current && configs.includes(current) ? current : configs[0]
+        })
+        setOvpnPath((current) => {
+          if (ovpn.length === 0) return ''
+          return current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path
+        })
       },
-      fail: (err) => notifyError(err instanceof Error ? err.message : 'Не удалось загрузить настройки'),
+      fail: (err) => {
+        const message = err instanceof Error ? err.message : 'Не удалось загрузить настройки'
+        setLoadError(message)
+        notifyError(message)
+      },
       settle: () => setLoading(false),
     })
     void loadExtras()
-  }, [health?.installed, loadExtras, modeRequests, notifyError])
+  }, [health?.installed, loadExtras, modeRequests, notifyError, resetServerFields])
 
   useEffect(() => {
     // Drafts belong to the node they were typed for: switching the node must not send
@@ -472,11 +496,22 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   }
 
   const modeIcons = { warp: Cloud, slave: Server, wg: Shield, vless: Zap, hy2: Zap, openvpn: FileKey } as const
-  const controlsDisabled = disabled || busy
+  const controlsDisabled = disabled || busy || loadError != null
 
   return (
     <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      {loadError && (
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки AZ-WARP">
+          <p>{loadError}</p>
+          <div className="mt-3">
+            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+              <RefreshCw className="mr-1.5 h-4 w-4" />
+              Повторить
+            </Button>
+          </div>
+        </SettingsAlert>
+      )}
       <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -505,7 +540,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
           value={formatOutboundMode(currentMode ?? (typeof mode.outbound_mode === 'string' ? mode.outbound_mode : null))}
           hint={outboundLabel ?? 'Активная конфигурация выхода'}
         />
-        <WarperStatTile label="MTU sing-box" value={mtu} hint="1280–1500" />
+        <WarperStatTile label="MTU sing-box" value={mtu || '—'} hint="1280–1500" />
         <WarperStatTile
           label="sing-box"
           value={singbox ? singboxStateLabel(singbox) : '—'}
@@ -951,6 +986,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
                   type="number"
                   min={MTU_MIN}
                   max={MTU_MAX}
+                  placeholder="1420"
                   value={mtu}
                   disabled={controlsDisabled}
                   aria-invalid={Boolean(mtuError)}
@@ -971,9 +1007,9 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
             <div className="space-y-2">
               <Label>Уровень логов</Label>
               <div className="flex gap-2">
-                <Select value={logLevel} onValueChange={setLogLevel} disabled={controlsDisabled}>
+                <Select value={logLevel || undefined} onValueChange={setLogLevel} disabled={controlsDisabled}>
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue placeholder="Неизвестно" />
                   </SelectTrigger>
                   <SelectContent>
                     {LOG_LEVELS.map((level) => (

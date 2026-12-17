@@ -91,6 +91,47 @@ describe('TelegramRecipientsPanel: поле Chat ID через запятую', 
   })
 })
 
+describe('TelegramRecipientsPanel: бэкапы как уведомления', () => {
+  it('в режиме «всем» переносит Telegram ID всех администраторов и сохраняет ручные chat ID', () => {
+    const onChatIdsChange = renderPanel({
+      admins,
+      recipientsAll: true,
+      notifyRecipientIds: [],
+      chatIds: ['-100999'],
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Бэкапы как уведомления' }))
+
+    expect(onChatIdsChange).toHaveBeenCalledWith(['1001', '-100999'])
+  })
+
+  it('в явном режиме переносит только отмеченных получателей', () => {
+    const twoAdmins = [...admins, { id: 2, username: 'ops', role: 'admin' as const, telegram_id: '1002' }]
+    const onChatIdsChange = renderPanel({
+      admins: twoAdmins,
+      recipientsAll: false,
+      notifyRecipientIds: [2],
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Бэкапы как уведомления' }))
+
+    expect(onChatIdsChange).toHaveBeenCalledWith(['1002'])
+  })
+})
+
+describe('TelegramRecipientsPanel: без администраторов', () => {
+  it('оставляет доступным ручной ввод Chat ID для бэкапов', () => {
+    const onChatIdsChange = renderPanel({ admins: [], chatIds: [] })
+
+    const input = screen.getByLabelText(/Группа или канал для бэкапов/i) as HTMLInputElement
+    expect(screen.getByText('Нет администраторов с Telegram ID')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '-1005555' } })
+    fireEvent.blur(input)
+
+    expect(onChatIdsChange).toHaveBeenCalledWith(['-1005555'])
+  })
+})
+
 describe('TelegramRecipientsPanel: ошибка загрузки администраторов', () => {
   it('без админов при ошибке показывает ошибку и повтор, а не «нет администраторов»', () => {
     const onRetry = vi.fn()

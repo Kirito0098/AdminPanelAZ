@@ -109,6 +109,7 @@ class Login2FARequired(BaseModel):
     requires_2fa: bool = True
     temp_token: str
     passkey_available: bool = False
+    totp_available: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -840,6 +841,10 @@ class BulkConfigOpRequest(BaseModel):
     def validate_change_owner(self) -> "BulkConfigOpRequest":
         if self.operation == "change_owner" and self.owner_id is None:
             raise ValueError("Для смены владельца укажите owner_id")
+        if self.operation == "block_temp" and self.block_days is None:
+            raise ValueError("Укажите срок блокировки")
+        if self.operation == "renew_cert" and self.renew_cert_days is None:
+            raise ValueError("Укажите срок сертификата")
         return self
 
 
@@ -942,6 +947,7 @@ class MonitoringNodeSummary(BaseModel):
     node_id: int
     node_name: str
     status: str
+    server_ip: str | None = None
     connected_openvpn: int = 0
     connected_wireguard: int = 0
     connected_amneziawg2: int = 0
@@ -1294,6 +1300,7 @@ class OpenVpnBufferGuardEventOut(BaseModel):
 class DnsAaaaStateOut(BaseModel):
     antizapret: Literal["zero", "nodata", "custom"]
     vpn: Literal["zero", "nodata", "custom"]
+    warnings: list[str] = []
 
 
 class DnsAaaaUpdate(BaseModel):
@@ -2053,6 +2060,7 @@ class AccessRequestResponse(BaseModel):
     reject_reason: str | None = None
     delivered_at: datetime | None = None
     receipt_file_id: str | None = None
+    access_cascade_warning: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -2081,6 +2089,7 @@ class MessageThreadOut(BaseModel):
     last_text: str
     last_at: datetime
     last_direction: str
+    last_message_id: int
     unread_count: int
 
 
@@ -2967,7 +2976,13 @@ class NotificationStateResponse(BaseModel):
 
 
 class MarkReadRequest(BaseModel):
-    up_to_id: int = Field(ge=1)
+    up_to_id: int | None = Field(default=None, ge=1)
+    category: str | None = None
+    level: Literal["info", "warning", "error"] | None = None
+    unread_only: bool = False
+    q: str | None = Field(default=None, max_length=100)
+    hidden_only: bool = False
+    all_enabled: bool = False
 
 
 class MarkReadResponse(BaseModel):

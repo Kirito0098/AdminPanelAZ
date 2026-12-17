@@ -240,6 +240,9 @@ describe('NotificationCenterContext: свежесть ответов', () => {
 
 describe('NotificationCenterContext: SSE и ошибки загрузки', () => {
   it('пропускает стартовый снимок и коалесцирует пачку событий в один refresh', async () => {
+    mocks.fetchNotifications.mockImplementation(async () =>
+      response([makeItem(5)], { pending_requests_count: 1, counts: emptyCounts(1) }),
+    )
     const { result } = useCenter()
     await flush()
     expect(result.current.loading).toBe(false)
@@ -272,6 +275,163 @@ describe('NotificationCenterContext: SSE и ошибки загрузки', () =
       await new Promise((resolve) => setTimeout(resolve, 350))
     })
     expect(mocks.fetchNotifications).toHaveBeenCalledTimes(4)
+  })
+
+  it('первый снимок SSE новее REST запускает обновление ленты', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-16T10:00:00Z'))
+    let calls = 0
+    mocks.fetchNotifications.mockImplementation(async () => {
+      calls += 1
+      return calls <= 2 ? response() : response([makeItem(7)], { counts: emptyCounts(1) })
+    })
+    const { result } = useCenter()
+    await flushFake()
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(2)
+    const stream = streams[0]
+
+    await act(async () => {
+      stream.onUpdate({ max_notification_id: 7, pending_request_ids: [] })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    await flushFake()
+
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(4)
+    expect(result.current.items.map((item) => item.id)).toEqual([7])
+  })
+
+  it('успешный update после ошибки потока снимает streamError и останавливает fallback-опрос', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-16T10:00:00Z'))
+    const { result } = useCenter()
+    await flushFake()
+    const stream = streams[0]
+
+    await act(async () => {
+      stream.options.onError?.()
+    })
+    await flushFake()
+    expect(result.current.streamError).toBe(true)
+
+    await act(async () => {
+      stream.onUpdate({ max_notification_id: 1, pending_request_ids: [] })
+    })
+    await flushFake()
+    expect(result.current.streamError).toBe(false)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    await flushFake()
+    const stableCalls = mocks.fetchNotifications.mock.calls.length
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    await flushFake()
+    expect(mocks.fetchNotifications.mock.calls.length).toBe(stableCalls)
+  })
+
+  it('обновляет ленту при изменении viewer_state в SSE-снимке', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-16T10:00:00Z'))
+    mocks.fetchNotifications.mockImplementation(async () =>
+      response([makeItem(5)], { pending_requests_count: 1, counts: emptyCounts(1) }),
+    )
+    useCenter()
+    await flushFake()
+    const stream = streams[0]
+    const base = {
+      max_notification_id: 5,
+      pending_request_ids: [1],
+      viewer_state: {
+        last_read: 0,
+        bell_categories: '{"security": true}',
+        state_count: 0,
+        state_updated_at: null,
+        snoozed_active: 0,
+      },
+    }
+
+    await act(async () => {
+      stream.onUpdate(base)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    await flushFake()
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      stream.onUpdate({
+        ...base,
+        viewer_state: { ...base.viewer_state, last_read: 5 },
+      })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    await flushFake()
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(4)
+  })
+
+  it('при смене фильтра сбрасывает старые карточки и показывает ошибку нового запроса', async () => {
+    const pending = deferred<ListResponse>()
+    const initialItems = Array.from({ length: 50 }, (_, index) => makeItem(50 - index))
+    mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string }) => {
+      if (params?.limit === 12) return response()
+      if (params?.q === 'tasks') return pending.promise
+      return response(initialItems, { counts: emptyCounts(50) })
+    })
+    const { result } = useCenter()
+    await flush()
+    expect(result.current.items).toHaveLength(50)
+    expect(result.current.hasMore).toBe(true)
+
+    act(() => result.current.setQuery({ q: 'tasks' }))
+    expect(result.current.items).toEqual([])
+    expect(result.current.hasMore).toBe(false)
+
+    await act(async () => {
+      pending.reject(new Error('boom'))
+      await Promise.resolve()
+    })
+    await flush()
+    expect(result.current.items).toEqual([])
+    expect(result.current.feedError).toBe(true)
+  })
+
+  it('«Отметить всё» отправляет текущий фильтр, а не глобальный watermark', async () => {
+    mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number }) => {
+      if (params?.limit === 12) return response()
+      return response([makeItem(1)], { counts: emptyCounts(1) })
+    })
+    const { result } = useCenter()
+    await flush()
+
+    act(() =>
+      result.current.setQuery({ category: 'security', level: 'error', unreadOnly: true, q: 'fail' }),
+    )
+    await flush()
+    mocks.markNotificationsRead.mockClear()
+
+    await act(async () => {
+      await result.current.markAllRead()
+    })
+    expect(mocks.markNotificationsRead).toHaveBeenCalledWith({
+      category: 'security',
+      level: 'error',
+      unread_only: true,
+      q: 'fail',
+    })
+
+    mocks.markNotificationsRead.mockClear()
+    await act(async () => {
+      await result.current.markAllRead(true)
+    })
+    expect(mocks.markNotificationsRead).toHaveBeenCalledWith({ all_enabled: true })
   })
 
   it('показывает ошибку ленты, сбрасывает её после повтора и обрезает q до 100', async () => {

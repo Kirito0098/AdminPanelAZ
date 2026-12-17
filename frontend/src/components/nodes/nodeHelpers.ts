@@ -55,6 +55,10 @@ export function mtlsSwitchCandidates(nodes: Node[]): Node[] {
   )
 }
 
+export function rollingUpdateCandidates(nodes: Node[]): Node[] {
+  return nodes.filter((node) => !node.is_local && !isProxyNode(node))
+}
+
 /** Зеркало backend/app/routers/node_sync.py::_is_bare_host: значение уходит в OPENVPN_HOST/WIREGUARD_HOST. */
 export function isBareHost(value: string): boolean {
   const host = value.trim()

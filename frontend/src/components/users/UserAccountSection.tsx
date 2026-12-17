@@ -13,7 +13,11 @@ import UserSection from './UserSection'
 
 interface UserAccountSectionProps {
   user: UserProvisionSummary
-  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
+  onSave: (
+    id: number,
+    data: Partial<UserUpdatePayload>,
+    message?: string,
+  ) => boolean | void | Promise<boolean | void>
   onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }
 
@@ -32,13 +36,13 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
 
   const hasChanges = panelLogin !== Boolean(user.panel_login_enabled) || password.trim().length > 0
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const updates: Partial<UserUpdatePayload> = {}
     if (panelLogin !== Boolean(user.panel_login_enabled)) updates.panel_login_enabled = panelLogin
     if (password.trim().length > 0) updates.password = password.trim()
     if (Object.keys(updates).length === 0) return
-    onSave(user.id, updates)
-    if (updates.password) setPassword('')
+    const ok = await onSave(user.id, updates)
+    if (ok !== false && updates.password) setPassword('')
   }
 
   const handleCreateLinkCode = async () => {
@@ -129,7 +133,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
               Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.
             </p>
           )}
-          <Button type="button" onClick={handleSave} disabled={!hasChanges} title={!hasChanges ? 'Нет изменений' : undefined}>
+          <Button type="button" onClick={() => void handleSave()} disabled={!hasChanges} title={!hasChanges ? 'Нет изменений' : undefined}>
             Сохранить
           </Button>
         </div>

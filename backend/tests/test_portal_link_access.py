@@ -306,3 +306,45 @@ def test_portal_link_ttl_normalization():
     assert normalize_portal_link_ttl_days("-5") == 30
     assert normalize_portal_link_ttl_days("garbage") == 30
     assert normalize_portal_link_ttl_days("99999") == 3650
+
+
+def test_create_client_link_rotates_expired_link(factory):
+    from app.models import AppSetting
+    from app.services.client_portal import get_or_create_portal_token
+
+    with factory() as db:
+        db.add(AppSetting(key="portal_link_ttl_days", value="30"))
+        db.commit()
+        _config(db, "alice", owner_id=OWNER)
+        _aged_link(db, "c_old", days_old=31)
+
+        rotated = get_or_create_portal_token(db, client_name="alice")
+        again = get_or_create_portal_token(db, client_name="alice")
+
+        assert rotated.token != "c_old"
+        assert again.token == rotated.token
+        db.expire_all()
+        old_row = db.query(ClientPortalToken).filter_by(token="c_old").one()
+        assert old_row.revoked_at is not None
+
+
+def test_create_user_link_rotates_expired_link(factory):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import AppSetting, UserPortalToken
+    from app.services.client_portal import get_or_create_user_portal_token
+
+    with factory() as db:
+        db.add(AppSetting(key="portal_link_ttl_days", value="30"))
+        old_created = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=31)
+        db.add(UserPortalToken(token="u_old", user_id=OWNER, created_at=old_created))
+        db.commit()
+
+        rotated = get_or_create_user_portal_token(db, user_id=OWNER)
+        again = get_or_create_user_portal_token(db, user_id=OWNER)
+
+        assert rotated.token != "u_old"
+        assert again.token == rotated.token
+        db.expire_all()
+        old_row = db.query(UserPortalToken).filter_by(token="u_old").one()
+        assert old_row.revoked_at is not None

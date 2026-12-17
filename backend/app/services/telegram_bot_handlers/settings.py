@@ -107,9 +107,9 @@ def _apply_telegram_patch(
 ) -> Any:
     try:
         if payload.bot_token is not None:
-            from app.routers.settings_telegram import update_telegram_settings
+            from app.routers.settings_telegram import update_telegram_settings_from_bot
 
-            result = update_telegram_settings(
+            result = update_telegram_settings_from_bot(
                 payload,
                 _make_bot_request(ctx),
                 db=ctx.db,

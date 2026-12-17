@@ -5,15 +5,18 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin, tg_mini_token_allowed
+from app.config import get_settings
 from app.database import get_db
 from app.models import User
+from app.services.action_log import log_action
 from app.services.app_setting_store import _get_setting
 from app.services.feature_guards import get_feature_service, module_disabled_message
+from app.services.ip_restriction import ip_restriction_service
 from app.services.telegram import send_tg_message
 from app.services.unlock_codes import (
     create_unlock_code,
@@ -28,6 +31,29 @@ router = APIRouter(
     prefix="/unlock-codes",
     tags=["unlock-codes"],
 )
+settings = get_settings()
+
+
+def _audit_unlock_action(
+    db: Session,
+    request: Request,
+    *,
+    actor: User,
+    action: str,
+    details: str,
+    target_user_id: int | None = None,
+) -> None:
+    if not settings.audit_log_enabled:
+        return
+    log_action(
+        db,
+        action=action,
+        user_id=actor.id,
+        username=actor.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=details,
+        target_user_id=target_user_id,
+    )
 
 
 class UnlockCodeCreateRequest(BaseModel):
@@ -74,6 +100,7 @@ def get_unlock_codes(
 @tg_mini_token_allowed
 def post_unlock_code(
     payload: UnlockCodeCreateRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
@@ -99,6 +126,17 @@ def post_unlock_code(
         target_user = db.get(User, row.target_user_id)
         target_name = target_user.username if target_user is not None else None
     result = serialize_unlock_code(row, target_user_name=target_name)
+    _audit_unlock_action(
+        db,
+        request,
+        actor=current_user,
+        action="unlock_code_create",
+        details=(
+            f"code_id={row.id} days={row.grant_days} mode={row.mode} "
+            f"target_user_id={row.target_user_id}"
+        ),
+        target_user_id=row.target_user_id,
+    )
     sent = False
     if payload.send_to_user_id is not None:
         target = db.get(User, payload.send_to_user_id)
@@ -121,6 +159,7 @@ def post_unlock_code(
 @tg_mini_token_allowed
 def revoke_code(
     code_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
@@ -129,4 +168,11 @@ def revoke_code(
         revoke_unlock_code(db, code_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _audit_unlock_action(
+        db,
+        request,
+        actor=_,
+        action="unlock_code_revoke",
+        details=f"code_id={code_id}",
+    )
     return {"ok": True, "id": code_id}

@@ -103,7 +103,7 @@ export function useRoutingPipelineTask({ loadRef, loadPipelineMetaRef }: Args) {
         onError: (task, message) => {
           trackedTaskIdRef.current = null
           setPendingPipelineAction(null)
-          notifyError(task?.error || task?.message || message)
+          notifyError(task?.error || message || task?.message || 'Ошибка выполнения задачи')
           void loadPipelineMetaRef.current()
         },
       })

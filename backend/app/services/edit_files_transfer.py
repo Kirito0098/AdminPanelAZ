@@ -41,8 +41,10 @@ def _load_file_contents(
     content_overrides: dict[str, str] | None,
     *,
     skip_unsupported: bool = False,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], list[str], list[str]]:
     contents: dict[str, str] = {}
+    unsupported: list[str] = []
+    unsupported_details: list[str] = []
     for key in file_keys:
         if content_overrides and key in content_overrides:
             contents[key] = content_overrides[key]
@@ -50,10 +52,12 @@ def _load_file_contents(
         fname = EDITABLE_FILES[key]
         try:
             contents[key] = source_adapter.read_config_file(fname)
-        except ConfigFileUnsupportedError:
+        except ConfigFileUnsupportedError as exc:
             if not skip_unsupported:
                 raise
-    return contents
+            unsupported.append(fname)
+            unsupported_details.append(str(exc.detail))
+    return contents, unsupported, unsupported_details
 
 
 def _error_text(exc: Exception) -> str:
@@ -94,11 +98,15 @@ def run_edit_files_transfer(
         raise ValueError(f"Не удалось подключиться к исходному узлу «{source.name}»: {exc}") from exc
 
     try:
-        contents = _load_file_contents(
+        contents, source_unsupported, source_unsupported_details = _load_file_contents(
             source_adapter, validated_keys, content_overrides, skip_unsupported=skip_unsupported
         )
     except ConfigFileUnsupportedError as exc:
         raise ValueError(f"Исходный узел «{source.name}»: {exc.detail}") from exc
+    if source_unsupported and not contents:
+        detail = source_unsupported_details[0] if source_unsupported_details else "файл не поддерживается node agent"
+        raise ValueError(f"Исходный узел «{source.name}»: {detail}")
+    unsupported_files: list[str] = list(source_unsupported)
 
     if all_online:
         nodes, skipped = resolve_deploy_targets(db, all_online=True)
@@ -171,6 +179,8 @@ def run_edit_files_transfer(
             except ConfigFileUnsupportedError as exc:
                 if skip_unsupported:
                     unsupported.append(fname)
+                    if fname not in unsupported_files:
+                        unsupported_files.append(fname)
                 else:
                     failed.append({"file": fname, "error": str(exc.detail)})
             except Exception as exc:
@@ -227,15 +237,20 @@ def run_edit_files_transfer(
         nodes_success += 1
         total_transferred += len(transferred)
 
-    filenames = [EDITABLE_FILES[key] for key in validated_keys]
+    filenames = [EDITABLE_FILES[key] for key in validated_keys if key in contents]
+    skipped_note = (
+        f"; пропущены неподдерживаемые node agent: {', '.join(unsupported_files)}"
+        if unsupported_files
+        else ""
+    )
     if nodes_success and not nodes_failed:
-        message = f"Перенесено {len(filenames)} файл(ов) на {nodes_success} узел(ов)"
+        message = f"Перенесено {len(filenames)} файл(ов) на {nodes_success} узел(ов){skipped_note}"
     elif nodes_success:
-        message = f"Частичный успех: {nodes_success} узел(ов), ошибок: {nodes_failed}"
+        message = f"Частичный успех: {nodes_success} узел(ов), ошибок: {nodes_failed}{skipped_note}"
     elif nodes_skipped and not nodes_failed:
-        message = "Нет подходящих целевых узлов (все пропущены или offline)"
+        message = f"Нет подходящих целевых узлов (все пропущены или offline){skipped_note}"
     else:
-        message = "Перенос не выполнен"
+        message = f"Перенос не выполнен{skipped_note}"
 
     return {
         "success": nodes_success > 0 and nodes_failed == 0,
@@ -244,6 +259,7 @@ def run_edit_files_transfer(
         "source_node_name": source.name,
         "files": filenames,
         "file_keys": validated_keys,
+        "unsupported_files": unsupported_files,
         "run_doall": run_doall,
         "nodes_success": nodes_success,
         "nodes_failed": nodes_failed,

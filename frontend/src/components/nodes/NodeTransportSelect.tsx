@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { Settings } from 'lucide-react'
 import { listNodeTransports } from '@/api/nodes'
+import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -38,12 +40,14 @@ type NodeTransportSelectProps = {
   node: Node
   compact?: boolean
   onChange: (transport: NodeTransportId) => void
+  onConfigureSsh?: () => void
 }
 
 export default function NodeTransportSelect({
   node,
   compact = false,
   onChange,
+  onConfigureSsh,
 }: NodeTransportSelectProps) {
   const [items, setItems] = useState<NodeTransportOption[]>(DEFAULT_ITEMS)
   const current = nodeTransportId(node)
@@ -65,7 +69,7 @@ export default function NodeTransportSelect({
     }
   }, [])
 
-  return (
+  const select = (
     <Select
       value={current}
       disabled={node.is_local}
@@ -98,4 +102,26 @@ export default function NodeTransportSelect({
       </SelectContent>
     </Select>
   )
+
+  if (current === 'ssh' && onConfigureSsh && !node.is_local) {
+    return (
+      <div className="inline-flex items-center gap-1">
+        {select}
+        <Button
+          type="button"
+          variant="outline"
+          size={compact ? 'icon' : 'sm'}
+          className={compact ? 'h-8 w-8' : 'h-9'}
+          title="Настроить SSH"
+          aria-label="Настроить SSH"
+          onClick={onConfigureSsh}
+        >
+          <Settings size={14} />
+          {!compact && 'Настроить SSH'}
+        </Button>
+      </div>
+    )
+  }
+
+  return select
 }

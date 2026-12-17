@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -217,6 +217,7 @@ export default function BackupTab() {
   const [includeAntizapretBackup, setIncludeAntizapretBackup] = useState(false)
   const [includeAwg2Backup, setIncludeAwg2Backup] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [savingSettings, setSavingSettings] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [backupBusy, setBackupBusy] = useState(false)
@@ -234,20 +235,32 @@ export default function BackupTab() {
   const passwordResolverRef = useRef<((value: string | null) => void) | null>(null)
   const pendingRestoreRef = useRef(false)
 
-  const load = async () => {
+  const load = useCallback(async () => {
     const [list, cfg, preRestore] = await Promise.all([getBackups(), getBackupSettings(), getPreRestoreSnapshots()])
     setBackups(list)
     setSnapshots(preRestore)
     setSettings(cfg)
     setSettingsDraft(cfg)
-  }
+    setLoadError(null)
+  }, [])
+
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      await load()
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить резервные копии'
+      setLoadError(message)
+      notifyError(message)
+    } finally {
+      setLoading(false)
+    }
+  }, [load, notifyError])
 
   useEffect(() => {
-    setLoading(true)
-    load()
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить резервные копии'))
-      .finally(() => setLoading(false))
-  }, [notifyError])
+    void reload()
+  }, [reload])
 
   const patchDraft = (patch: Partial<BackupSettings>) => {
     setSettingsDraft((prev) => (prev ? { ...prev, ...patch } : prev))
@@ -566,6 +579,19 @@ export default function BackupTab() {
 
   if (loading) {
     return <Spinner label="Загрузка резервных копий..." className="py-12" />
+  }
+
+  if (loadError) {
+    return (
+      <div className="space-y-3">
+        <SettingsAlert variant="danger" title="Не удалось загрузить резервные копии">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>
+          Повторить
+        </Button>
+      </div>
+    )
   }
 
   return (

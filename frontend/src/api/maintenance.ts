@@ -254,7 +254,7 @@ export async function updateAdminNotifySettings(data: {
 }
 
 export async function testAdminNotify() {
-  return apiFetch('/settings/admin-notify/test', { method: 'POST' })
+  return apiFetch<{ message: string }>('/settings/admin-notify/test', { method: 'POST' })
 }
 
 export async function testAdminNotifyEvent(event: string) {

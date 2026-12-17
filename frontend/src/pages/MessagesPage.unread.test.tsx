@@ -35,6 +35,7 @@ const thread: MessageThread = {
   last_at: '2026-12-12T00:00:00',
   last_text: 'привет',
   last_direction: 'in',
+  last_message_id: 1,
 }
 
 beforeEach(() => {

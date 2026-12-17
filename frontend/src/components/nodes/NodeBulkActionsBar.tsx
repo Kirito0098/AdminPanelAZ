@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import type { Node } from '@/types'
 import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
-import { getSelectedNodes, mtlsSwitchCandidates } from './nodeHelpers'
+import { getSelectedNodes, mtlsSwitchCandidates, rollingUpdateCandidates } from './nodeHelpers'
 
 type NodeBulkActionsBarProps = {
   nodes: Node[]
@@ -52,6 +52,7 @@ export default function NodeBulkActionsBar({
   const selected = getSelectedNodes(nodes, selection.selectedIds)
   const remoteSelected = selected.filter((node) => !node.is_local)
   const mtlsCandidates = mtlsSwitchCandidates(selected)
+  const rollingCandidates = rollingUpdateCandidates(selected)
   const { allSelected, selectedCount } = selection
   const busy = bulkBusy || rollingUpdating || rollPolling
 
@@ -101,8 +102,13 @@ export default function NodeBulkActionsBar({
             size="sm"
             variant="outline"
             className="h-7 text-xs max-md:min-h-[44px]"
-            disabled={busy || selectedCount === 0}
+            disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}
             onClick={onBulkRollingUpdate}
+            title={
+              selectedCount > 0 && rollingCandidates.length === 0
+                ? 'Rolling update доступен только удалённым VPN-узлам'
+                : undefined
+            }
           >
             {rollingUpdating || rollPolling ? (
               <Loader2 size={12} className="animate-spin" />
@@ -158,7 +164,10 @@ export default function NodeBulkActionsBar({
                 <HeartPulse size={14} />
                 Проверить здоровье
               </DropdownMenuItem>
-              <DropdownMenuItem disabled={busy || selectedCount === 0} onClick={onBulkRollingUpdate}>
+              <DropdownMenuItem
+                disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}
+                onClick={onBulkRollingUpdate}
+              >
                 <Download size={14} />
                 Rolling update
               </DropdownMenuItem>

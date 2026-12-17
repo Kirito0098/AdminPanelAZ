@@ -124,10 +124,8 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
         .toLowerCase()
       return hay.includes(q)
     })
-    const now = new Date()
-    now.setHours(0, 0, 0, 0)
-    const weekLater = new Date(now)
-    weekLater.setDate(weekLater.getDate() + 7)
+    const now = Date.now()
+    const weekLater = now + 7 * 86_400_000
     // «Удаляется» — отдельный список: обычные фильтры удаляемых не показывают.
     const deleting = filter === 'deleting'
     list = list.filter((u) => (u.provision_state === 'pending_deletion') === deleting)
@@ -150,14 +148,15 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
       case 'expiring':
         list = list.filter((u) => {
           if (!u.access_until) return false
-          const d = new Date(u.access_until)
-          return d >= now && d <= weekLater
+          const d = parseTimestamp(u.access_until)?.getTime()
+          return d != null && d >= now && d <= weekLater
         })
         break
       case 'expired':
         list = list.filter((u) => {
           if (!u.access_until) return false
-          return new Date(u.access_until) < now
+          const d = parseTimestamp(u.access_until)?.getTime()
+          return d != null && d < now
         })
         break
       case 'suspended':
@@ -211,8 +210,8 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
       const seenAt = u.last_seen_at ? parseTimestamp(u.last_seen_at)?.getTime() : null
       if (seenAt != null && seenAt >= dayAgo) active24h += 1
       if (u.access_until) {
-        const t = new Date(u.access_until).getTime()
-        if (t < now || t <= week) expiringOrExpired += 1
+        const t = parseTimestamp(u.access_until)?.getTime()
+        if (t != null && (t < now || t <= week)) expiringOrExpired += 1
       }
     }
     return { total: users.length, withPlan, expiringOrExpired, suspended, active24h }

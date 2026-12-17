@@ -16,6 +16,10 @@ import { NodeStatusBadge } from '@/components/NodeSelector'
 import ProxyNodePanel, { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
 import { DOCS } from '@/lib/docsUrls'
 import { isProxyNode } from '@/components/nodes/nodeKind'
+import {
+  pickDefaultRemotesNodeId,
+  proxyLinkedToVpnNode,
+} from '@/lib/proxyLinkTarget'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import RemoteHostsCard from '@/components/proxy/RemoteHostsCard'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
@@ -77,24 +81,6 @@ function vpnSelectLabel(node: Node, syncGroups: NodeSyncGroup[]): string {
   return node.name
 }
 
-function pickDefaultRemotesNodeId(
-  vpnNodes: Node[],
-  proxyNodes: Node[],
-  activeNode: Node | null,
-): number | null {
-  if (vpnNodes.length === 0) return null
-  if (activeNode && !isProxyNode(activeNode) && vpnNodes.some((n) => n.id === activeNode.id)) {
-    return activeNode.id
-  }
-  const linkedIds = new Set(
-    proxyNodes
-      .map((p) => p.linked_vpn_node_id)
-      .filter((id): id is number => typeof id === 'number' && id > 0),
-  )
-  const linked = vpnNodes.find((n) => linkedIds.has(n.id))
-  return linked?.id ?? vpnNodes[0].id
-}
-
 export default function ProxyHubView() {
   const { activeNode, nodes, syncGroups, refreshNodes, refreshSyncGroups } = useNode()
   const { error: notifyError } = useNotifications()
@@ -102,6 +88,7 @@ export default function ProxyHubView() {
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [remotesNodeId, setRemotesNodeId] = useState<number | null>(null)
+  const [remotesPicked, setRemotesPicked] = useState(false)
 
   const proxyNodes = useMemo(() => nodes.filter(isProxyNode), [nodes])
   const vpnNodes = useMemo(() => nodes.filter((n) => !isProxyNode(n)), [nodes])
@@ -129,10 +116,15 @@ export default function ProxyHubView() {
 
   useEffect(() => {
     setRemotesNodeId((prev) => {
-      if (prev != null && vpnNodes.some((n) => n.id === prev)) return prev
-      return pickDefaultRemotesNodeId(vpnNodes, proxyNodes, activeNode)
+      if (remotesPicked && prev != null && vpnNodes.some((n) => n.id === prev)) return prev
+      return pickDefaultRemotesNodeId(vpnNodes, proxyNodes, activeNode, syncGroups)
     })
-  }, [vpnNodes, proxyNodes, activeNode])
+  }, [vpnNodes, proxyNodes, activeNode, syncGroups, remotesPicked])
+
+  const pickRemotesNode = useCallback((id: number) => {
+    setRemotesPicked(true)
+    setRemotesNodeId(id)
+  }, [])
 
   const handlePanelUpdated = useCallback(async () => {
     try {
@@ -151,8 +143,10 @@ export default function ProxyHubView() {
 
   const proxiesLinkedToRemotes = useMemo(() => {
     if (remotesNodeId == null) return []
-    return proxyNodes.filter((p) => p.linked_vpn_node_id === remotesNodeId)
-  }, [proxyNodes, remotesNodeId])
+    return proxyNodes.filter((p) =>
+      proxyLinkedToVpnNode(p.linked_vpn_node_id, remotesNodeId, syncGroups),
+    )
+  }, [proxyNodes, remotesNodeId, syncGroups])
 
   return (
     <div className="space-y-6">
@@ -247,9 +241,18 @@ export default function ProxyHubView() {
                         vpnNodes.some((v) => v.id === node.linked_vpn_node_id) && (
                           <Button
                             type="button"
-                            variant={remotesNodeId === node.linked_vpn_node_id ? 'secondary' : 'outline'}
+                            variant={
+                              node.linked_vpn_node_id != null &&
+                              proxyLinkedToVpnNode(
+                                node.linked_vpn_node_id,
+                                remotesNodeId,
+                                syncGroups,
+                              )
+                                ? 'secondary'
+                                : 'outline'
+                            }
                             size="sm"
-                            onClick={() => setRemotesNodeId(node.linked_vpn_node_id!)}
+                            onClick={() => pickRemotesNode(node.linked_vpn_node_id!)}
                           >
                             <Cable className="mr-1.5 h-3.5 w-3.5" />
                             Адреса VPN
@@ -300,7 +303,7 @@ export default function ProxyHubView() {
               <Label htmlFor="proxy-remotes-vpn">VPN-узел для списка remote</Label>
               <Select
                 value={remotesNodeId != null ? String(remotesNodeId) : undefined}
-                onValueChange={(value) => setRemotesNodeId(Number(value))}
+                onValueChange={(value) => pickRemotesNode(Number(value))}
               >
                 <SelectTrigger id="proxy-remotes-vpn">
                   <SelectValue placeholder="Выберите VPN-узел" />

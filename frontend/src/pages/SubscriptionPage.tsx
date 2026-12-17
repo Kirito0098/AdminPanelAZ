@@ -58,34 +58,59 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   const [unlockCodesBusyId, setUnlockCodesBusyId] = useState<number | null>(null)
   const [unlockCreateOpen, setUnlockCreateOpen] = useState(false)
   const [linkTtlDays, setLinkTtlDays] = useState(30)
+  const [linkTtlLoaded, setLinkTtlLoaded] = useState(false)
+  const [linkTtlError, setLinkTtlError] = useState<string | null>(null)
   const [linkTtlSaving, setLinkTtlSaving] = useState(false)
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!isAdmin || !clientPortalEnabled) {
       setPortalStatus(null)
       setLoading(false)
       return
     }
-    if (!clientPortalEnabled) {
-      setPortalStatus(null)
-      setLoading(false)
-      return
-    }
+    let cancelled = false
     setLoading(true)
     void getPortalPublishStatus()
-      .then(setPortalStatus)
+      .then((status) => {
+        if (!cancelled) setPortalStatus(status)
+      })
       .catch((err) => {
+        if (cancelled) return
         setPortalStatus(null)
         notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
       })
-      .finally(() => setLoading(false))
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
-    if (!isAdmin || !clientPortalEnabled) return
+    if (!isAdmin || !clientPortalEnabled) {
+      setLinkTtlLoaded(false)
+      setLinkTtlError(null)
+      return
+    }
+    let cancelled = false
+    setLinkTtlLoaded(false)
+    setLinkTtlError(null)
     void getSecuritySettings()
-      .then((settings) => setLinkTtlDays(settings.portal_link_ttl_days))
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки настроек портала'))
+      .then((settings) => {
+        if (cancelled) return
+        setLinkTtlDays(settings.portal_link_ttl_days)
+        setLinkTtlLoaded(true)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        const message = err instanceof ApiError ? err.message : 'Ошибка загрузки настроек портала'
+        setLinkTtlError(message)
+        notifyError(message)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
@@ -94,11 +119,22 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
       setUnlockCodesLoading(false)
       return
     }
+    let cancelled = false
     setUnlockCodesLoading(true)
     void getUnlockCodes()
-      .then(setUnlockCodes)
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей'))
-      .finally(() => setUnlockCodesLoading(false))
+      .then((codes) => {
+        if (!cancelled) setUnlockCodes(codes)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей')
+      })
+      .finally(() => {
+        if (!cancelled) setUnlockCodesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [isAdmin, notifyError, unlockCodesEnabled])
 
   const availableUnlockProtocols: UnlockCodeProtocol[] = []
@@ -140,6 +176,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   }
 
   const saveLinkTtl = async () => {
+    if (!linkTtlLoaded) return
     setLinkTtlSaving(true)
     try {
       const updated = await updateSecuritySettings({ portal_link_ttl_days: linkTtlDays })
@@ -244,6 +281,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                       min={0}
                       max={3650}
                       value={linkTtlDays}
+                      disabled={!linkTtlLoaded || linkTtlSaving}
                       onChange={(e) => setLinkTtlDays(Number(e.target.value))}
                     />
                   </div>
@@ -251,11 +289,17 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                     type="button"
                     size="sm"
                     onClick={() => void saveLinkTtl()}
-                    disabled={linkTtlSaving}
+                    disabled={!linkTtlLoaded || linkTtlSaving}
                   >
                     {linkTtlSaving ? 'Сохранение…' : 'Сохранить'}
                   </Button>
                 </div>
+
+                {linkTtlError ? (
+                  <SettingsAlert variant="danger" title="Не удалось загрузить срок жизни ссылки">
+                    {linkTtlError}
+                  </SettingsAlert>
+                ) : null}
 
                 {portalStatus.warnings.length > 0 ? (
                   <div className="space-y-1">

@@ -134,6 +134,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   const [warning, setWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const loadTokenRef = useRef(0)
   // Колбэки держим в ref: иначе inline-пропсы меняют identity `load` и запускают
   // бесконечный цикл «загрузка → markRead → onRead → ре-рендер → загрузка».
   const onReadRef = useRef(onRead)
@@ -143,7 +144,18 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     onSentRef.current = onSent
   }, [onRead, onSent])
 
+  const applyLoaded = useCallback((next: UserMessageItem[]) => {
+    setMessages((prev) => {
+      const nextMax = next.reduce((max, message) => (message.id > max ? message.id : max), 0)
+      const known = new Set(next.map((message) => message.id))
+      const newerLocal = prev.filter((message) => !known.has(message.id) && message.id > nextMax)
+      if (newerLocal.length === 0) return next
+      return [...next, ...newerLocal].sort((a, b) => a.id - b.id)
+    })
+  }, [])
+
   const load = useCallback(async () => {
+    const token = ++loadTokenRef.current
     // Смена диалога не должна показывать сообщения предыдущего абонента.
     setMessages([])
     setDraft('')
@@ -151,18 +163,22 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setLoading(true)
     try {
       const loaded = await getUserMessages(userId, { limit: 100 })
-      setMessages(loaded)
+      if (token !== loadTokenRef.current) return
+      applyLoaded(loaded)
       await markMessagesRead(
         userId,
         loaded.map((message) => message.id),
       )
+      if (token !== loadTokenRef.current) return
       onReadRef.current?.()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Не удалось загрузить переписку')
+      if (token === loadTokenRef.current) {
+        setError(err instanceof ApiError ? err.message : 'Не удалось загрузить переписку')
+      }
     } finally {
-      setLoading(false)
+      if (token === loadTokenRef.current) setLoading(false)
     }
-  }, [userId])
+  }, [applyLoaded, userId])
 
   useEffect(() => {
     void load()
@@ -175,22 +191,25 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
 
   // Автообновление ленты: раз в 10 с, только на видимой вкладке, без мигания.
   const refresh = useCallback(async () => {
+    const token = ++loadTokenRef.current
     try {
       const next = await getUserMessages(userId, { limit: 100 })
+      if (token !== loadTokenRef.current) return
       const prev = messagesRef.current
       const same =
         prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
       if (same) return
-      setMessages(next)
+      applyLoaded(next)
       await markMessagesRead(
         userId,
         next.map((message) => message.id),
       )
+      if (token !== loadTokenRef.current) return
       onReadRef.current?.()
     } catch {
       // Тик best-effort: ошибку покажет следующая ручная загрузка/открытие диалога.
     }
-  }, [userId])
+  }, [applyLoaded, userId])
 
   useEffect(() => {
     const timer = window.setInterval(() => {

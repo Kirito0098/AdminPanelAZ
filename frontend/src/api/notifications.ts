@@ -116,10 +116,20 @@ export async function setNotificationState(
   })
 }
 
-export async function markNotificationsRead(up_to_id: number) {
+export interface NotificationReadParams {
+  up_to_id?: number
+  category?: NotificationCategory
+  level?: NotificationLevel
+  unread_only?: boolean
+  q?: string
+  hidden_only?: boolean
+  all_enabled?: boolean
+}
+
+export async function markNotificationsRead(params: NotificationReadParams) {
   return apiFetch('/notifications/read', {
     method: 'POST',
-    body: JSON.stringify({ up_to_id }),
+    body: JSON.stringify(params),
   })
 }
 

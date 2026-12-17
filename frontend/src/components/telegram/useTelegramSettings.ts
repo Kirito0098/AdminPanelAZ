@@ -26,6 +26,12 @@ function normalizeAuthMethod(value: string | null | undefined): TelegramAuthMeth
   return value === 'oidc' || value === 'none' ? value : 'legacy'
 }
 
+function sameIdSet(left: readonly number[], right: readonly number[]): boolean {
+  if (left.length !== right.length) return false
+  const set = new Set(left)
+  return right.every((id) => set.has(id))
+}
+
 export type TelegramSection = 'bot' | 'miniapp' | 'interactive' | 'relay' | 'notify'
 
 export function useTelegramSettings() {
@@ -148,7 +154,8 @@ export function useTelegramSettings() {
       settings?.bot_token_set &&
       settings?.bot_username,
   )
-  const miniAppReady = Boolean(settings?.mini_app_url)
+  const miniAppReady = Boolean(settings?.bot_token_set && settings?.bot_username?.trim())
+  const botConfigured = Boolean(settings?.bot_token_set && settings?.bot_username?.trim())
   const webhookReady = Boolean(settings?.webhook_registered)
   const relayEnabled = Boolean(settings?.relay_node_ids.length)
   const relayError = relayEnabled ? (settings?.relay_last_error ?? '') : ''
@@ -179,6 +186,28 @@ export function useTelegramSettings() {
     },
     [],
   )
+  const selectAllNotifyRecipients = useCallback(() => {
+    setNotifyRecipientIdsState([])
+    setNotifyRecipientsAll(true)
+  }, [])
+  const notifySettingsDirty = useMemo(() => {
+    if (!adminNotify) return false
+    const savedAll = Boolean(adminNotify.recipient_user_ids_all)
+    if (notifyRecipientsAll !== savedAll) return true
+    if (!savedAll && !sameIdSet(notifyRecipientIds, adminNotify.recipient_user_ids ?? [])) return true
+    const savedEvents = new Map((adminNotify.events ?? []).map((item) => [item.key, Boolean(item.enabled)]))
+    for (const [key, saved] of savedEvents) {
+      if (Boolean(eventToggles[key]) !== saved) return true
+    }
+    const savedGrace = adminNotify.node_offline_grace_seconds ?? 180
+    const savedMinutes = String(Math.max(1, Math.round(savedGrace / 60)))
+    return nodeOfflineGraceMinutes.trim() !== savedMinutes
+  }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes])
+  const notifyTestBlocked = useCallback(() => {
+    if (!notifySettingsDirty) return false
+    notifyError('Сначала сохраните настройки уведомлений — тест отправится сохранённым получателям')
+    return true
+  }, [notifySettingsDirty, notifyError])
 
   const handleSaveBot = async (e: FormEvent) => {
     e.preventDefault()
@@ -396,10 +425,11 @@ export function useTelegramSettings() {
   }
 
   const handleTestAdminNotify = async () => {
+    if (notifyTestBlocked()) return
     setTestingNotify(true)
     try {
-      await testAdminNotify()
-      success('Тестовое уведомление отправлено выбранным получателям')
+      const result = await testAdminNotify()
+      success(result.message || 'Тестовое уведомление отправлено выбранным получателям')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки')
     } finally {
@@ -408,6 +438,7 @@ export function useTelegramSettings() {
   }
 
   const handleTestNotifyEvent = async (eventKey: string) => {
+    if (notifyTestBlocked()) return
     setTestingNotifyEvent(eventKey)
     try {
       const result = await testAdminNotifyEvent(eventKey)
@@ -420,6 +451,7 @@ export function useTelegramSettings() {
   }
 
   const handleTestNocReport = async (period: 'daily' | 'weekly') => {
+    if (notifyTestBlocked()) return
     setTestingNocReport(period)
     try {
       const result = await testNocReportPreview(period)
@@ -432,6 +464,7 @@ export function useTelegramSettings() {
   }
 
   const handleTestNocWeeklyImage = async () => {
+    if (notifyTestBlocked()) return
     setTestingNocReport('image')
     try {
       const result = await testNocWeeklyImagePreview()
@@ -463,8 +496,10 @@ export function useTelegramSettings() {
     setChatIds,
     notifyRecipientIds,
     setNotifyRecipientIds,
+    selectAllNotifyRecipients,
     recipientsAll,
     setNotifyRecipientsAll,
+    notifySettingsDirty,
     hasNotifyRecipients,
     notifyAllAdmins,
     hasBackupRecipients,
@@ -504,6 +539,7 @@ export function useTelegramSettings() {
     oidcLoginReady,
     legacyLoginReady,
     miniAppReady,
+    botConfigured,
     webhookReady,
     relayEnabled,
     relayError,

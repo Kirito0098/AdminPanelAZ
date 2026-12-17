@@ -511,6 +511,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const [events, setEvents] = useState<OpenVpnEventProfile[]>([])
   const [openVpnSockets, setOpenVpnSockets] = useState<OpenVpnSocketStatus[]>([])
   const [socketsTimestamp, setSocketsTimestamp] = useState<string | null>(null)
+  const [eventsTimestamp, setEventsTimestamp] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -572,7 +573,10 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
         const socketsPromise = fetchSockets ? getOpenVpnSockets() : Promise.resolve(undefined)
         const [evt, sockets] = await Promise.all([evtPromise, socketsPromise])
         if (!isCurrent()) return
-        if (evt !== undefined) setEvents(evt.profiles)
+        if (evt !== undefined) {
+          setEvents(evt.profiles)
+          setEventsTimestamp(evt.timestamp)
+        }
         if (sockets !== undefined) {
           setOpenVpnSockets(sockets.sockets)
           setSocketsTimestamp(sockets.timestamp)
@@ -619,6 +623,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
       setActions([])
       setOpenVpnSockets([])
       setSocketsTimestamp(null)
+      setEventsTimestamp(null)
       setSelectedProfile('all')
       setExpandedActionGroups(new Set())
       setLoadError(null)
@@ -692,6 +697,19 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
 
   const handleRefresh = () => load(true)
 
+  const autoRefreshControl = (
+    <AutoRefreshControl
+      enabled={autoRefresh}
+      onToggle={() => setAutoRefresh((v) => !v)}
+      intervalSec={REFRESH_INTERVAL}
+      refreshing={refreshing}
+      onManualRefresh={handleRefresh}
+      onAutoRefresh={() => void load(false, false)}
+      onBecomeVisible={() => void load(false, false)}
+      resetKey={refreshSeq}
+    />
+  )
+
   const handleExportActions = async () => {
     setExportingActions(true)
     try {
@@ -750,18 +768,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
               docsHref={DOCS.logs}
               titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
               description="События OpenVPN и действия администраторов"
-              actions={
-                <AutoRefreshControl
-                  enabled={autoRefresh}
-                  onToggle={() => setAutoRefresh((v) => !v)}
-                  intervalSec={REFRESH_INTERVAL}
-                  refreshing={refreshing}
-                  onManualRefresh={handleRefresh}
-                  onAutoRefresh={() => void load(false, false)}
-                  onBecomeVisible={() => void load(false, false)}
-                  resetKey={refreshSeq}
-                />
-              }
+              actions={autoRefreshControl}
             />
 
             <SettingsAlert variant="info" title="Данные активного узла">
@@ -803,6 +810,8 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
               Связь с узлом не подтверждена. Запустите проверку здоровья на странице «Узлы».
             </SettingsAlert>
           )}
+
+          {embedded && <div className="flex flex-wrap items-center justify-end gap-2">{autoRefreshControl}</div>}
 
           <InlineProgressBar active={refreshing} label="Обновление логов..." />
         </>
@@ -873,6 +882,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                 <CardTitle className="text-base">События management interface</CardTitle>
                 <CardDescription>
                   Хвост логов из Unix-сокетов OpenVPN на активном узле
+                  {eventsTimestamp && <> · обновлено {formatDateTime(eventsTimestamp)}</>}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">

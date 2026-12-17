@@ -62,6 +62,7 @@ interface ConfigCardProps {
   config: VpnConfig
   tab: ProtocolTab
   policy?: ClientAccessPolicy
+  policyUnavailable?: boolean
   openvpnGroup?: string | null
   userRole: UserRole
   filesLoading?: boolean
@@ -458,6 +459,7 @@ export default function ConfigCard({
   config,
   tab,
   policy,
+  policyUnavailable = false,
   openvpnGroup = null,
   userRole,
   filesLoading = false,
@@ -477,7 +479,10 @@ export default function ConfigCard({
   localIp = null,
   viewPrefs = DEFAULT_CONFIG_CARD_VIEW_PREFS,
 }: ConfigCardProps) {
-  const status = getConfigStatus(config, tab, policy)
+  const status =
+    policyUnavailable && !policy
+      ? { label: 'Не загружено', variant: 'secondary' as const }
+      : getConfigStatus(config, tab, policy)
   const StatusIcon = statusIcons[status.variant]
   const trafficGroup = tab === 'openvpn' ? openvpnGroup : null
   const { tone } = buildAccessMeta(config, tab, policy, trafficGroup)

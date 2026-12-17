@@ -100,3 +100,63 @@ export function linkedVpnNodeIdFromSelectorValue(
 export function proxyLinkSelectorOptions(nodes: Node[], syncGroups: NodeSyncGroup[]): HaSelectorOption[] {
   return buildHaSelectorOptions(nodes, syncGroups)
 }
+
+export function proxyLinkedToVpnNode(
+  linkedVpnNodeId: number | null | undefined,
+  vpnNodeId: number | null | undefined,
+  syncGroups: NodeSyncGroup[],
+): boolean {
+  if (linkedVpnNodeId == null || vpnNodeId == null) return false
+  if (linkedVpnNodeId === vpnNodeId) return true
+  const linkedMembership = findNodeHaMembership(linkedVpnNodeId, syncGroups)
+  const nodeMembership = findNodeHaMembership(vpnNodeId, syncGroups)
+  return Boolean(
+    linkedMembership && nodeMembership && linkedMembership.groupId === nodeMembership.groupId,
+  )
+}
+
+function editableVpnNodeId(
+  node: Node,
+  vpnNodes: Node[],
+  syncGroups: NodeSyncGroup[],
+): number {
+  const membership = findNodeHaMembership(node.id, syncGroups)
+  if (!membership) return node.id
+  const group = syncGroups.find((item) => item.id === membership.groupId)
+  if (
+    group &&
+    group.primary_node_id !== node.id &&
+    vpnNodes.some((item) => item.id === group.primary_node_id)
+  ) {
+    return group.primary_node_id
+  }
+  return node.id
+}
+
+export function pickDefaultRemotesNodeId(
+  vpnNodes: Node[],
+  proxyNodes: Node[],
+  activeNode: Node | null,
+  syncGroups: NodeSyncGroup[],
+): number | null {
+  if (vpnNodes.length === 0) return null
+  if (activeNode) {
+    const activeVpn = vpnNodes.find((node) => node.id === activeNode.id)
+    if (activeVpn) return editableVpnNodeId(activeVpn, vpnNodes, syncGroups)
+  }
+  for (const proxy of proxyNodes) {
+    const linkedId = proxy.linked_vpn_node_id
+    if (linkedId == null) continue
+    const linkedVpn = vpnNodes.find((node) => node.id === linkedId)
+    if (linkedVpn) return editableVpnNodeId(linkedVpn, vpnNodes, syncGroups)
+    const membership = findNodeHaMembership(linkedId, syncGroups)
+    if (membership) {
+      const group = syncGroups.find((item) => item.id === membership.groupId)
+      const primary = group
+        ? vpnNodes.find((node) => node.id === group.primary_node_id)
+        : undefined
+      if (primary) return primary.id
+    }
+  }
+  return editableVpnNodeId(vpnNodes[0], vpnNodes, syncGroups)
+}

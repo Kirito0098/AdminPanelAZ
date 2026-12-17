@@ -35,6 +35,31 @@ describe('refreshAccessToken mutex', () => {
   })
 })
 
+describe('refreshAccessToken keeps the web session id', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('stores web_session_id returned by /auth/refresh', async () => {
+    vi.spyOn(accessToken, 'setAccessToken').mockImplementation(() => {})
+    const storeSpy = vi.spyOn(webSession, 'storeWebSessionId').mockImplementation(() => {})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ access_token: 't1', web_session_id: 'sess-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+
+    await expect(refreshAccessToken()).resolves.toBe('t1')
+
+    expect(storeSpy).toHaveBeenCalledWith('sess-1')
+  })
+})
+
 describe('apiFetchAtBase session vs node-key auth', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

@@ -6,6 +6,7 @@ import heapq
 import ipaddress
 import threading
 import time
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -14,9 +15,11 @@ from app.config import get_settings
 from app.services.panel_paths import get_ip_blocked_paths, with_access_path
 from app.services.scanner_firewall_store import scanner_firewall_store
 from app.services.security import SecurityService
+from app.services.shared_state import get_state, is_shared, put_state
 
 settings = get_settings()
 LOGIN_ATTEMPTS: dict[str, dict[str, Any]] = {}
+LOGIN_ATTEMPTS_NAMESPACE = "login_attempts"
 LOGIN_LOCK = threading.Lock()
 MAX_LOGIN_ATTEMPT_ENTRIES = 10000
 
@@ -274,9 +277,11 @@ class IpRestrictionService:
             results = [self._firewall.unban_ip(key, clear_strikes=True) for key in keys]
             return any(results)
 
-    def clear_all_bans(self) -> None:
+    def clear_all_bans(self) -> int:
         with self._scanner_lock:
+            cleared = len(self._firewall.get_active_bans())
             self._firewall.clear_all()
+            return cleared
 
     def sync_firewall(self) -> None:
         self._firewall.sync_firewall_from_store()
@@ -311,6 +316,20 @@ class IpRestrictionService:
         now = time.time()
         window = self._login_attempt_window_seconds()
         key = rate_limit_ip_key(client_ip)
+        if is_shared():
+            entry = get_state(LOGIN_ATTEMPTS_NAMESPACE, key) or {"count": 0, "last": 0}
+            if entry.get("last") and now - float(entry["last"]) > window:
+                entry["count"] = 0
+            if not success:
+                entry["count"] = int(entry.get("count") or 0) + 1
+                entry["last"] = now
+                put_state(
+                    LOGIN_ATTEMPTS_NAMESPACE,
+                    key,
+                    entry,
+                    ttl=timedelta(seconds=max(window, 1.0)),
+                )
+            return int(entry.get("count") or 0)
         with LOGIN_LOCK:
             entry = LOGIN_ATTEMPTS.setdefault(key, {"count": 0, "last": 0})
             if entry.get("last") and now - float(entry["last"]) > window:
@@ -325,6 +344,11 @@ class IpRestrictionService:
         now = time.time()
         window = self._login_attempt_window_seconds()
         key = rate_limit_ip_key(client_ip)
+        if is_shared():
+            entry = get_state(LOGIN_ATTEMPTS_NAMESPACE, key) or {}
+            if entry.get("last") and now - float(entry["last"]) > window:
+                return False
+            return int(entry.get("count") or 0) > 2
         with LOGIN_LOCK:
             entry = LOGIN_ATTEMPTS.get(key) or {}
             if entry.get("last") and now - float(entry["last"]) > window:

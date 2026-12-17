@@ -16,10 +16,12 @@ const api = vi.hoisted(() => ({
 }))
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
+const progress = vi.hoisted(() => ({ trackBackgroundTask: vi.fn() }))
 const confirmState = vi.hoisted(() => ({ options: null as null | { onConfirm: () => Promise<void> } }))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
+vi.mock('@/context/ProgressContext', () => ({ useProgress: () => progress }))
 vi.mock('@/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({
     confirm: (options: { onConfirm: () => Promise<void> }) => {
@@ -76,8 +78,10 @@ beforeEach(() => {
   api.getDnsServers.mockReset()
   api.getDnsServers.mockResolvedValue(state())
   api.applyDnsServers.mockReset()
+  notif.success.mockReset()
   notif.warning.mockReset()
   notif.error.mockReset()
+  progress.trackBackgroundTask.mockReset()
 })
 
 afterEach(cleanup)
@@ -96,5 +100,22 @@ describe('DnsServersCard: предупреждения после примене
 
     await waitFor(() => expect(notif.warning).toHaveBeenCalledWith(warning))
     expect(notif.error).not.toHaveBeenCalled()
+  })
+
+  it('передаёт ha_task_id в trackBackgroundTask после применения DNS', async () => {
+    api.applyDnsServers.mockResolvedValue({ ...state(), antizapret: '2', ha_task_id: 'ha-dns-1' })
+    render(<DnsServersCard activeNodeId={1} />)
+
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    await waitFor(() => expect(confirmState.options).not.toBeNull())
+    await confirmState.options?.onConfirm()
+
+    await waitFor(() => expect(api.applyDnsServers).toHaveBeenCalledWith(2, 2))
+    expect(progress.trackBackgroundTask).toHaveBeenCalledWith(
+      'ha-dns-1',
+      expect.objectContaining({ onComplete: expect.any(Function), onError: expect.any(Function) }),
+    )
   })
 })

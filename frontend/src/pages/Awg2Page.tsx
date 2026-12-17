@@ -1,7 +1,7 @@
 import { Download, Eye, Route, Shield } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { getAwg2Health, getAwg2Status } from '@/api/client'
+import { ApiError, getAwg2Health, getAwg2Status } from '@/api/client'
 import Awg2Hero from '@/components/awg2/Awg2Hero'
 import Awg2OverviewCards from '@/components/awg2/Awg2OverviewCards'
 import BackupTab from '@/components/awg2/BackupTab'
@@ -33,21 +33,41 @@ export default function Awg2Page() {
   const [status, setStatus] = useState<Awg2StatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!isAdmin) return
     const isCurrent = requests.begin()
     setLoading(true)
     setLoadError(null)
+    setStatusError(null)
     try {
       const healthData = await getAwg2Health()
       if (!isCurrent()) return
       setHealth(healthData)
-      if (healthData.installed) {
-        const statusData = await getAwg2Status().catch(() => null)
-        if (isCurrent()) setStatus(statusData)
-      } else if (isCurrent()) {
+      if (!healthData.installed) {
         setStatus(null)
+        return
+      }
+      try {
+        const statusData = await getAwg2Status()
+        if (isCurrent()) setStatus(statusData)
+      } catch (err) {
+        if (!isCurrent()) return
+        if (err instanceof ApiError && err.status === 409) {
+          const freshHealth = await getAwg2Health().catch(() => null)
+          if (!isCurrent()) return
+          if (freshHealth) setHealth(freshHealth)
+          setStatus(null)
+          if (!freshHealth || freshHealth.installed) {
+            setStatusError(err.message || 'Не удалось получить статус слоя')
+          }
+        } else {
+          setStatus(null)
+          setStatusError(
+            err instanceof Error && err.message ? err.message : 'Не удалось получить статус слоя',
+          )
+        }
       }
     } catch (err) {
       if (!isCurrent()) return
@@ -74,6 +94,7 @@ export default function Awg2Page() {
     setHealth(null)
     setStatus(null)
     setLoadError(null)
+    setStatusError(null)
     setLoading(true)
   }, [activeNodeId])
 
@@ -97,6 +118,12 @@ export default function Awg2Page() {
       {loadError && (
         <SettingsAlert variant="danger" title="Ошибка загрузки">
           {loadError}
+        </SettingsAlert>
+      )}
+
+      {statusError && (
+        <SettingsAlert variant="warning" title="Не удалось получить статус слоя">
+          {statusError}
         </SettingsAlert>
       )}
 

@@ -24,6 +24,7 @@ from app.services.openvpn_group import (
     OPENVPN_PROTOCOL_UDP,
     is_openvpn_protocol_type,
 )
+from app.services.protocols import protocol_from_profile
 from app.config import get_settings
 from app.services.traffic.period import TrafficPeriodWindow, resolve_traffic_period
 from app.services.wireguard_status import wireguard_peer_is_online
@@ -45,11 +46,9 @@ def protocol_type_from_profile(profile: str | None) -> str:
     Legacy combined OpenVPN profiles without a transport suffix stay as ``openvpn``.
     """
     name = (profile or "").strip().lower()
-    # Must check -awg2 before -awg: the stock -awg suffix maps to wireguard.
-    if name.endswith("-awg2"):
-        return "amneziawg2"
-    if name.endswith("-wg") or name.endswith("-awg"):
-        return "wireguard"
+    family = protocol_from_profile(name)
+    if family != "openvpn":
+        return family
     if name.endswith("-udp"):
         return OPENVPN_PROTOCOL_UDP
     if name.endswith("-tcp"):

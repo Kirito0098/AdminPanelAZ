@@ -435,6 +435,8 @@ export default function EditFilesPage() {
     if (unsavedRef.current && loaded) {
       if (loaded.nodeId !== nodeId) {
         setStaleDraftNodeId(nodeId)
+        setDiffOpen(false)
+        resetDiffBaseline()
         return
       }
       if (loaded.key === activeKey) {
@@ -444,7 +446,7 @@ export default function EditFilesPage() {
     }
     setStaleDraftNodeId(null)
     loadFileContent(activeKey)
-  }, [activeKey, loadFileContent, activeNode?.id])
+  }, [activeKey, loadFileContent, activeNode?.id, resetDiffBaseline])
 
   const selectFile = (key: string) => {
     if (key === activeKey) return
@@ -573,7 +575,14 @@ export default function EditFilesPage() {
   }
 
   const handleCompareWithDisk = async () => {
-    if (!activeKey || nodeOffline || fileLoading) return
+    if (
+      !activeKey ||
+      nodeOffline ||
+      fileLoading ||
+      staleDraftNodeId != null ||
+      !editorInSync
+    )
+      return
     setDiskCompareLoading(true)
     const isCurrent = fileRequests.begin()
     try {
@@ -959,7 +968,17 @@ export default function EditFilesPage() {
                         size="sm"
                         className="h-8 gap-1.5"
                         onClick={() => void handleCompareWithDisk()}
-                        disabled={diskCompareLoading || nodeReadonly}
+                        disabled={
+                          diskCompareLoading ||
+                          nodeReadonly ||
+                          staleDraftNodeId != null ||
+                          !editorInSync
+                        }
+                        title={
+                          staleDraftNodeId != null || !editorInSync
+                            ? 'Сравнение недоступно, пока черновик от другого узла'
+                            : undefined
+                        }
                         aria-label="Сравнить с сервером"
                       >
                         {diskCompareLoading ? (

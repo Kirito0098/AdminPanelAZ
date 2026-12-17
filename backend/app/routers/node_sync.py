@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
+from app.config import get_settings
 from app.database import get_db
 from app.models import NodeSyncGroup, SyncStatus, User, UserNodeAssignment
 from app.schemas import (
@@ -23,17 +24,24 @@ from app.schemas import (
     NodeSyncVerifyResponse,
     normalize_sync_mode,
 )
+from app.services.action_log import log_action
 from app.services.antizapret_settings import shared_domain_conflicts_with_panel_domain
 from app.services.background_tasks import background_task_service
 from app.services.env_file import EnvFileService
+from app.services.feature_guards import module_disabled_message
+from app.services.feature_toggles import is_nodes_enabled
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_sync.groups import (
     apply_group_fields,
     effective_openvpn_domain,
     effective_wireguard_domain,
+    format_shared_domains_label,
     group_to_dict,
     is_auto_sync_enabled,
+    optional_wireguard_domain,
     parse_replica_node_ids,
     raise_if_preflight_errors,
+    reset_sync_group_verify_state,
     validate_sync_group_payload,
 )
 from app.services.node_sync.dissolve import clear_shadow_links_for_group, dissolve_sync_group
@@ -46,8 +54,43 @@ from app.services.node_sync.verify import verify_sync_group
 from app.services.user_provisioning import move_user_node_assignments
 
 _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+settings = get_settings()
 
 router = APIRouter(prefix="/nodes/sync-groups", tags=["node-sync"])
+
+
+def _require_nodes_module(db: Session) -> None:
+    if not is_nodes_enabled(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("nodes"),
+        )
+
+
+def _remote_addr(request: Request | None) -> str | None:
+    if request is None:
+        return None
+    return ip_restriction_service.get_client_ip(request)
+
+
+def _log_group_action(
+    db: Session,
+    *,
+    action: str,
+    admin: User | None,
+    details: str,
+    request: Request | None = None,
+) -> None:
+    if admin is None or not settings.audit_log_enabled:
+        return
+    log_action(
+        db,
+        action=action,
+        user_id=getattr(admin, "id", None),
+        username=getattr(admin, "username", None),
+        remote_addr=_remote_addr(request),
+        details=details,
+    )
 
 
 def _to_response(group: NodeSyncGroup, db: Session) -> NodeSyncGroupResponse:
@@ -181,9 +224,11 @@ def list_sync_groups(_: User = Depends(require_admin), db: Session = Depends(get
 @router.post("", response_model=NodeSyncGroupResponse, status_code=status.HTTP_201_CREATED)
 def create_sync_group(
     payload: NodeSyncGroupCreate,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    _require_nodes_module(db)
     openvpn_domain = payload.shared_domain.strip()
     wireguard_domain = _normalize_wireguard_domain(payload.shared_domain_wireguard)
     _validate_shared_domain_input(openvpn_domain)
@@ -213,6 +258,16 @@ def create_sync_group(
         db.commit()
     else:
         link_primary_configs_to_group(db, group)
+    _log_group_action(
+        db,
+        action="node_sync_group_create",
+        admin=admin,
+        details=(
+            f"group_id={group.id}, name={group.name}, primary_node_id={group.primary_node_id}, "
+            f"replica_node_ids={group.replica_node_ids}"
+        ),
+        request=request,
+    )
     return _to_response(group, db)
 
 
@@ -232,9 +287,11 @@ def get_sync_group(
 def update_sync_group(
     group_id: int,
     payload: NodeSyncGroupUpdate,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
@@ -258,6 +315,7 @@ def update_sync_group(
         primary_node_id=primary_id,
         replica_node_ids=replica_ids,
         exclude_group_id=group.id,
+        existing_group=group,
     )
     raise_if_preflight_errors(errors)
     if payload.shared_domain is not None:
@@ -278,6 +336,23 @@ def update_sync_group(
     membership_changed = primary_id != group.primary_node_id or sorted(new_replica_ids) != sorted(
         old_replica_ids
     )
+    new_sync_mode = None if payload.sync_mode is None else _sync_mode_or_400(payload.sync_mode)
+    old_openvpn_domain = effective_openvpn_domain(group)
+    old_wireguard_domain = effective_wireguard_domain(group)
+    new_openvpn_domain = (
+        payload.shared_domain.strip() if payload.shared_domain is not None else old_openvpn_domain
+    )
+    if payload.shared_domain_wireguard is not None:
+        new_wg_override = _normalize_wireguard_domain(payload.shared_domain_wireguard)
+    else:
+        new_wg_override = optional_wireguard_domain(group)
+    new_wireguard_domain = new_wg_override or new_openvpn_domain
+    domain_changed = (
+        new_openvpn_domain != old_openvpn_domain or new_wireguard_domain != old_wireguard_domain
+    )
+    new_mode_value = new_sync_mode if new_sync_mode is not None else group.sync_mode
+    mode_changed = new_mode_value.strip().lower() != previous_sync_mode.strip().lower()
+
     if membership_changed:
         dissolve_sync_group(db, group)
     apply_group_fields(
@@ -287,8 +362,10 @@ def update_sync_group(
         shared_domain_wireguard=payload.shared_domain_wireguard,
         primary_node_id=payload.primary_node_id,
         replica_node_ids=payload.replica_node_ids,
-        sync_mode=None if payload.sync_mode is None else _sync_mode_or_400(payload.sync_mode),
+        sync_mode=new_sync_mode,
     )
+    if membership_changed or domain_changed or mode_changed:
+        reset_sync_group_verify_state(group)
     db.commit()
     db.refresh(group)
     _move_active_off_group_replicas(db, group)
@@ -319,6 +396,16 @@ def update_sync_group(
             for user_id in user_ids:
                 move_user_node_assignments(db, user_id, node_id, primary_id)
         db.commit()
+        _log_group_action(
+            db,
+            action="node_sync_group_update",
+            admin=admin,
+            details=(
+                f"group_id={group.id}, name={group.name}, primary_node_id={group.primary_node_id}, "
+                f"replica_node_ids={group.replica_node_ids}, sync_mode={group.sync_mode}"
+            ),
+            request=request,
+        )
         return _to_response(group, db)
     new_mode = group.sync_mode.strip().lower()
     prev_mode = previous_sync_mode.strip().lower()
@@ -328,22 +415,45 @@ def update_sync_group(
     if is_auto_sync_enabled(group) and prev_mode != "auto":
         link_shadow_configs_for_group(db, group)
         db.commit()
+    _log_group_action(
+        db,
+        action="node_sync_group_update",
+        admin=admin,
+        details=(
+            f"group_id={group.id}, name={group.name}, primary_node_id={group.primary_node_id}, "
+            f"replica_node_ids={group.replica_node_ids}, sync_mode={group.sync_mode}"
+        ),
+        request=request,
+    )
     return _to_response(group, db)
 
 
 @router.delete("/{group_id}", response_model=MessageResponse)
 def delete_sync_group(
     group_id: int,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
     _reject_if_pending(group)
+    details = (
+        f"group_id={group.id}, name={group.name}, primary_node_id={group.primary_node_id}, "
+        f"replica_node_ids={group.replica_node_ids}"
+    )
     dissolve_sync_group(db, group)
     db.delete(group)
     db.commit()
+    _log_group_action(
+        db,
+        action="node_sync_group_delete",
+        admin=admin,
+        details=details,
+        request=request,
+    )
     return MessageResponse(
         message="Sync group расформирована: узлы независимы, конфиги и файлы на каждом сервере сохранены"
     )
@@ -388,8 +498,10 @@ def setup_sync_group(
     group_id: int,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """One-shot HA bring-up: shared domain → full push to replicas → verify (single task)."""
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
@@ -425,7 +537,7 @@ def setup_sync_group(
             },
         )
 
-    return _enqueue_pending_group_task(
+    response = _enqueue_pending_group_task(
         db,
         group,
         admin=admin,
@@ -434,6 +546,14 @@ def setup_sync_group(
         queued_message="Настройка HA-группы поставлена в очередь",
         accepted_message="Настройка HA запущена в фоне (домен → полная синхронизация → проверка)",
     )
+    _log_group_action(
+        db,
+        action="node_sync_group_setup",
+        admin=admin,
+        details=f"group_id={group.id}, name={group.name}, task_id={response.task_id}",
+        request=request,
+    )
+    return response
 
 
 @router.post(
@@ -445,8 +565,10 @@ def apply_shared_domain_endpoint(
     group_id: int,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Write shared_domain → OPENVPN_HOST/WIREGUARD_HOST on all members, then doall.sh + client.sh 7."""
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
@@ -486,7 +608,7 @@ def apply_shared_domain_endpoint(
             },
         )
 
-    return _enqueue_pending_group_task(
+    response = _enqueue_pending_group_task(
         db,
         group,
         admin=admin,
@@ -495,6 +617,17 @@ def apply_shared_domain_endpoint(
         queued_message="Применение shared domain поставлено в очередь",
         accepted_message="Применение shared domain запущено в фоне (setup + doall.sh + client.sh 7)",
     )
+    _log_group_action(
+        db,
+        action="node_sync_group_apply_shared_domain",
+        admin=admin,
+        details=(
+            f"group_id={group.id}, name={group.name}, task_id={response.task_id}, "
+            f"domains={format_shared_domains_label(group)}"
+        ),
+        request=request,
+    )
+    return response
 
 
 @router.post("/{group_id}/verify", response_model=NodeSyncVerifyResponse)
@@ -503,6 +636,7 @@ def verify_sync_group_endpoint(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")

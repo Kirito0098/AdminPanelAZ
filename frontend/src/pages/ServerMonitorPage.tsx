@@ -54,6 +54,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useAuth } from '@/context/AuthContext'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
@@ -244,31 +245,48 @@ type ServerMonitorPageProps = {
   embedded?: boolean
 }
 
+type LiveHostSnapshot = {
+  diskPercent: number | null
+  memoryUsed: number | null
+  memoryTotal: number | null
+  loadAverage: Record<string, number> | null
+  uptime: string | null
+  timestamp: string | null
+}
+
 export default function ServerMonitorPage({ embedded = false }: ServerMonitorPageProps) {
   const { user } = useAuth()
   const canLoad = embedded || user?.role === 'admin'
   const { activeNode, loading: nodeLoading } = useNode()
+  const { isEnabled } = useFeatureModules()
+  const resourceCollectionEnabled = isEnabled('resource_monitor') && isEnabled('resource_metrics')
   const activeNodeId = activeNode?.id ?? null
-  const { error: notifyError, success } = useNotifications()
+  const { error: notifyError, success, warning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [liveCpu, setLiveCpu] = useState<number | null>(null)
   const [liveRam, setLiveRam] = useState<number | null>(null)
   const [liveBw, setLiveBw] = useState<{ rx: number; tx: number } | null>(null)
+  const [liveHost, setLiveHost] = useState<LiveHostSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [bwLoading, setBwLoading] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
+  const [wsError, setWsError] = useState<string | null>(null)
   const [iface, setIface] = useState('')
   const [ifaces, setIfaces] = useState<string[]>([])
   const [primaryInterface, setPrimaryInterface] = useState<string | null>(null)
   const [interfaceGroups, setInterfaceGroups] = useState<Record<string, string[]>>({})
   const [range, setRange] = useState<'1d' | '7d' | '30d'>('1d')
   const [resourceHistory, setResourceHistory] = useState<ResourceHistory | null>(null)
+  const [resourceHistoryKey, setResourceHistoryKey] = useState<string | null>(null)
+  const [resourceError, setResourceError] = useState<{ key: string; message: string } | null>(null)
   const [resourceLoading, setResourceLoading] = useState(false)
   const [resourcePeriod, setResourcePeriod] = useState<'1d' | '7d' | '30d'>('1d')
   const [bwChart, setBwChart] = useState<BandwidthChart | null>(null)
+  const [bwChartKey, setBwChartKey] = useState<string | null>(null)
+  const [bwError, setBwError] = useState<{ key: string; message: string } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   // Ответы, начатые для прежнего узла/интерфейса/периода, к текущему экрану не относятся.
   const nodeRequests = useLatestRequest(activeNodeId)
@@ -279,7 +297,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     const isCurrent = nodeRequests.begin()
     try {
       const [m, ifData] = await Promise.all([getServerMetrics(), getServerInterfaces()])
-      if (!isCurrent()) return m
+      if (!isCurrent()) return true
       setMetrics(m)
       setLoadError(null)
       const list = ifData.interfaces || []
@@ -292,52 +310,74 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
         if (list.length && (!current || !list.includes(current))) return list[0]
         return current || list[0] || ''
       })
-      return m
+      return true
     } catch (err) {
       if (isCurrent()) {
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки метрик'
         setLoadError(message)
         notifyError(message)
       }
-      return null
+      return false
     }
   }, [notifyError, nodeRequests])
 
   const loadBandwidth = useCallback(
     async (targetIface: string, targetRange: '1d' | '7d' | '30d') => {
-      if (!targetIface) return
+      if (!targetIface) return true
       const isCurrent = bwRequests.begin()
+      const key = `${activeNodeId}|${targetIface}|${targetRange}`
       setBwLoading(true)
       try {
         const chart = await getBandwidthChart(targetIface, targetRange)
-        if (isCurrent()) setBwChart(chart)
+        if (isCurrent()) {
+          setBwChart(chart)
+          setBwChartKey(key)
+          setBwError(null)
+        }
+        return true
       } catch (err) {
         if (isCurrent()) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка vnStat')
+          const message = err instanceof ApiError ? err.message : 'Ошибка vnStat'
+          setBwChart(null)
+          setBwChartKey(key)
+          setBwError({ key, message })
+          notifyError(message)
         }
+        return false
       } finally {
         if (isCurrent()) setBwLoading(false)
       }
     },
-    [notifyError, bwRequests],
+    [activeNodeId, notifyError, bwRequests],
   )
 
   const loadResourceHistory = useCallback(
     async (period: '1d' | '7d' | '30d') => {
       const isCurrent = historyRequests.begin()
+      const key = `${activeNodeId}|${period}`
       setResourceLoading(true)
       try {
         const hist = await getResourceHistory(period)
-        if (isCurrent()) setResourceHistory(hist)
+        if (isCurrent()) {
+          setResourceHistory(hist)
+          setResourceHistoryKey(key)
+          setResourceError(null)
+        }
+        return true
       } catch (err) {
         if (isCurrent()) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов')
+          const message = err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов'
+          setResourceHistory(null)
+          setResourceHistoryKey(key)
+          setResourceError({ key, message })
+          notifyError(message)
         }
+        return false
       } finally {
         if (isCurrent()) setResourceLoading(false)
       }
     },
-    [notifyError, historyRequests],
+    [activeNodeId, notifyError, historyRequests],
   )
 
   const stateNodeIdRef = useRef(activeNodeId)
@@ -347,10 +387,16 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     stateNodeIdRef.current = activeNodeId
     setMetrics(null)
     setBwChart(null)
+    setBwChartKey(null)
+    setBwError(null)
     setResourceHistory(null)
+    setResourceHistoryKey(null)
+    setResourceError(null)
     setLiveCpu(null)
     setLiveRam(null)
     setLiveBw(null)
+    setLiveHost(null)
+    setWsError(null)
     setLoadError(null)
     setLoading(true)
   }, [activeNodeId])
@@ -379,12 +425,27 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   }, [canLoad, nodeLoading, loadResourceHistory, resourcePeriod, activeNodeId])
 
   useEffect(() => {
+    setLiveCpu(null)
+    setLiveRam(null)
+    setLiveBw(null)
+    setLiveHost(null)
+    setWsError(null)
+    setWsConnected(false)
     if (!canLoad || !iface) return
 
     let ws: WebSocket | null = null
     let attempt = 0
     let reconnectTimer: number | null = null
     let disposed = false
+    let lastNotified: string | null = null
+
+    const reportError = (message: string) => {
+      setWsError(message)
+      if (lastNotified !== message) {
+        lastNotified = message
+        notifyError(message)
+      }
+    }
 
     const clearReconnect = () => {
       if (reconnectTimer !== null) {
@@ -423,7 +484,9 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       let ticket: string
       try {
         ticket = await getStreamTicket('server_monitor')
-      } catch {
+      } catch (err) {
+        if (disposed || current !== attempt) return
+        reportError(err instanceof ApiError ? err.message : 'Не удалось подключиться к потоку метрик')
         scheduleReconnect()
         return
       }
@@ -448,13 +511,45 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       socket.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data)
+          if (typeof data.error === 'string' && data.error) {
+            setLiveCpu(null)
+            setLiveRam(null)
+            setLiveBw(null)
+            setLiveHost(null)
+            reportError(data.error)
+            return
+          }
           if (typeof data.cpu_percent === 'number') setLiveCpu(data.cpu_percent)
           if (typeof data.memory_percent === 'number') setLiveRam(data.memory_percent)
           if (data.bandwidth) {
             setLiveBw({ rx: data.bandwidth.rx_mbps_latest, tx: data.bandwidth.tx_mbps_latest })
+          } else {
+            setLiveBw(null)
           }
+          const hasHostFields =
+            typeof data.disk_percent === 'number' ||
+            typeof data.memory_used === 'number' ||
+            typeof data.memory_total === 'number' ||
+            (data.load_average && typeof data.load_average === 'object') ||
+            typeof data.uptime === 'string' ||
+            typeof data.timestamp === 'string'
+          if (hasHostFields) {
+            setLiveHost((prev) => ({
+              diskPercent: typeof data.disk_percent === 'number' ? data.disk_percent : (prev?.diskPercent ?? null),
+              memoryUsed: typeof data.memory_used === 'number' ? data.memory_used : (prev?.memoryUsed ?? null),
+              memoryTotal: typeof data.memory_total === 'number' ? data.memory_total : (prev?.memoryTotal ?? null),
+              loadAverage:
+                data.load_average && typeof data.load_average === 'object'
+                  ? data.load_average
+                  : (prev?.loadAverage ?? null),
+              uptime: typeof data.uptime === 'string' ? data.uptime : (prev?.uptime ?? null),
+              timestamp: typeof data.timestamp === 'string' ? data.timestamp : (prev?.timestamp ?? null),
+            }))
+          }
+          setWsError(null)
+          lastNotified = null
         } catch {
-          /* ignore */
+          reportError('Некорректный ответ потока метрик сервера')
         }
       }
     }
@@ -481,17 +576,20 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       setWsConnected(false)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [user?.role, iface, activeNode?.id])
+  }, [canLoad, iface, activeNode?.id, notifyError])
 
   const handleRefresh = async () => {
     setRefreshing(true)
     try {
+      let allOk = true
       await withInline(async () => {
-        await loadMetrics()
-        await loadBandwidth(iface, range)
-        await loadResourceHistory(resourcePeriod)
+        const metricsOk = await loadMetrics()
+        const bwOk = await loadBandwidth(iface, range)
+        const historyOk = await loadResourceHistory(resourcePeriod)
+        allOk = metricsOk && bwOk && historyOk
       }, 'Обновление метрик сервера...')
-      success('Метрики сервера обновлены')
+      if (allOk) success('Метрики сервера обновлены')
+      else warning('Часть данных сервера обновить не удалось')
     } finally {
       setRefreshing(false)
     }
@@ -507,39 +605,70 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
 
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
-  const metricsUnavailable = !!loadError || (!metrics && !liveCpu && !liveRam)
+  const metricsUnavailable = !metrics && liveCpu === null && liveRam === null
 
   const cpu = liveCpu ?? metrics?.cpu_percent ?? 0
   const ram = liveRam ?? metrics?.memory_percent ?? 0
-  const disk = metrics?.disk_percent ?? 0
-  const ramSub = metrics
-    ? `${formatSize(metrics.memory_used)} / ${formatSize(metrics.memory_total)}`
-    : undefined
+  const disk = liveHost?.diskPercent ?? metrics?.disk_percent ?? 0
+  const memoryUsed = liveHost?.memoryUsed ?? metrics?.memory_used ?? null
+  const memoryTotal = liveHost?.memoryTotal ?? metrics?.memory_total ?? null
+  const ramSub =
+    memoryUsed !== null && memoryTotal !== null
+      ? `${formatSize(memoryUsed)} / ${formatSize(memoryTotal)}`
+      : undefined
+  const loadAverage = liveHost?.loadAverage ?? metrics?.load_average
+  const uptime = liveHost?.uptime ?? metrics?.uptime
+  const snapshotTimestamp = liveHost?.timestamp ?? metrics?.timestamp
 
+  const bwKey = `${activeNodeId}|${iface}|${range}`
+  const activeBwChart = bwChartKey === bwKey ? bwChart : null
+  const activeBwError = bwError?.key === bwKey ? bwError.message : null
   const chartData =
-    bwChart?.labels?.map((label, i) => ({
-      label: bwChart.timestamps?.[i]
-        ? range === '1d'
-          ? formatTime(bwChart.timestamps[i], { hour: '2-digit', minute: '2-digit' })
-          : formatDate(bwChart.timestamps[i], { day: '2-digit', month: '2-digit' })
-        : label,
-      rx: bwChart.rx_mbps[i] ?? 0,
-      tx: bwChart.tx_mbps[i] ?? 0,
-    })) ?? []
+    activeBwChart?.labels?.flatMap((label, i) => {
+      const timestamp = activeBwChart.timestamps?.[i] ?? ''
+      if (!label && !timestamp) return []
+      return [
+        {
+          label: timestamp
+            ? range === '1d'
+              ? formatTime(timestamp, { hour: '2-digit', minute: '2-digit' })
+              : formatDate(timestamp, { day: '2-digit', month: '2-digit' })
+            : label,
+          rx: activeBwChart.rx_mbps[i] ?? 0,
+          tx: activeBwChart.tx_mbps[i] ?? 0,
+        },
+      ]
+    }) ?? []
   const bandwidthAxisCaption =
-    bwChart?.timestamps?.length && bwChart.time_base === 'node_local'
-      ? `Ось: пояс профиля · данные vnStat собраны в TZ узла (${bwChart.node_timezone ?? 'UTC'})`
-      : bwChart
+    activeBwChart?.timestamps?.length && activeBwChart.time_base === 'node_local'
+      ? `Ось: пояс профиля · данные vnStat собраны в TZ узла (${activeBwChart.node_timezone ?? 'UTC'})`
+      : activeBwChart
         ? 'Ось: локальное время узла (TZ неизвестен)'
         : null
 
+  const resourceKey = `${activeNodeId}|${resourcePeriod}`
+  const activeResourceHistory = resourceHistoryKey === resourceKey ? resourceHistory : null
+  const activeResourceError = resourceError?.key === resourceKey ? resourceError.message : null
+
   const interfaceList = ifaces.length ? ifaces : iface ? [iface] : []
   const selectedGroups = getInterfaceGroups(iface, interfaceGroups)
+  const wsBadge = wsConnected ? (
+    <Badge variant="success" className="gap-1 text-[10px]">
+      <Wifi size={10} />
+      Live
+    </Badge>
+  ) : (
+    <Badge variant="secondary" className="gap-1 text-[10px]">
+      <WifiOff size={10} />
+      WS
+    </Badge>
+  )
 
   return (
     <div className={embedded ? 'space-y-4' : 'space-y-6'}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {wsBadge}
           <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
             <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
             Обновить
@@ -553,17 +682,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
           titleAddon={
             <>
               <NodeBadge name={activeNode?.name ?? metrics?.node_name} status={activeNode?.status} />
-              {wsConnected ? (
-                <Badge variant="success" className="gap-1 text-[10px]">
-                  <Wifi size={10} />
-                  Live
-                </Badge>
-              ) : (
-                <Badge variant="secondary" className="gap-1 text-[10px]">
-                  <WifiOff size={10} />
-                  WS
-                </Badge>
-              )}
+              {wsBadge}
             </>
           }
           description={
@@ -598,6 +717,25 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       {nodeUnknown && !nodeOffline && (
         <SettingsAlert variant="warning" title="Статус узла неизвестен">
           Связь с узлом не подтверждена. Запустите проверку здоровья на странице «Узлы».
+        </SettingsAlert>
+      )}
+
+      {loadError && !metricsUnavailable && (
+        <SettingsAlert variant="warning" title="Не удалось обновить метрики">
+          {loadError}
+        </SettingsAlert>
+      )}
+
+      {wsError && (
+        <SettingsAlert variant="warning" title="Поток метрик недоступен">
+          {wsError}
+        </SettingsAlert>
+      )}
+
+      {!resourceCollectionEnabled && (
+        <SettingsAlert variant="info" title="Сбор метрик ресурсов отключён">
+          История CPU/RAM/диска не пополняется: в настройках разделов выключен «Мониторинг нагрузки CPU/RAM» или
+          «Метрики ресурсов VPN-узлов».
         </SettingsAlert>
       )}
 
@@ -643,15 +781,16 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
           </div>
 
           <ResourceHistoryCharts
-            data={resourceHistory}
+            data={activeResourceHistory}
+            error={activeResourceError}
             loading={resourceLoading}
             period={resourcePeriod}
             onPeriodChange={setResourcePeriod}
             showLatestSummary={false}
             title="История CPU / RAM / Диск"
             description={`Снимки каждые ~60 с · ${RANGE_LABELS[resourcePeriod]}${
-              resourceHistory && resourceHistory.sample_count > 0
-                ? ` · ${resourceHistory.sample_count} точек`
+              activeResourceHistory && activeResourceHistory.sample_count > 0
+                ? ` · ${activeResourceHistory.sample_count} точек`
                 : ''
             }`}
           />
@@ -677,10 +816,10 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
                     <Clock size={16} />
                   </div>
                 </div>
-                <div className="mono mt-2 text-2xl font-bold tracking-tight">{metrics?.uptime || '—'}</div>
-                {metrics?.timestamp && (
+                <div className="mono mt-2 text-2xl font-bold tracking-tight">{uptime || '—'}</div>
+                {snapshotTimestamp && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Снимок: {formatDateTime(metrics.timestamp)}
+                    Снимок: {formatDateTime(snapshotTimestamp)}
                   </p>
                 )}
               </CardContent>
@@ -724,14 +863,21 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
             <CardContent>
               {bwLoading ? (
                 <Spinner label="Загрузка графика..." className="py-12" />
-              ) : bwChart?.error ? (
+              ) : activeBwError ? (
+                <EmptyState
+                  icon={Network}
+                  title="Не удалось загрузить трафик"
+                  description={activeBwError}
+                  className="py-8"
+                />
+              ) : activeBwChart?.error ? (
                 <EmptyState
                   icon={Network}
                   title="vnStat недоступен"
                   description={
-                    bwChart.error.includes('vnstat не установлен')
+                    activeBwChart.error.includes('vnstat не установлен')
                       ? `${activeNode?.is_local ? 'На этом сервере' : `На узле «${activeNode?.name ?? metrics?.node_name ?? 'удалённый'}»`} не установлен vnStat. Подключитесь по SSH к VPN-узлу и выполните: apt install -y vnstat && sudo ./scripts/setup-vnstat.sh`
-                      : bwChart.error
+                      : activeBwChart.error
                   }
                   className="py-8"
                 />
@@ -823,7 +969,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
                   { key: 'load_5m', label: '5 мин' },
                   { key: 'load_15m', label: '15 мин' },
                 ].map(({ key, label }) => {
-                  const value = metrics?.load_average?.[key]
+                  const value = loadAverage?.[key]
                   return (
                     <div key={key} className="rounded-lg border bg-muted/30 px-4 py-3 text-center">
                       <p className="text-xs text-muted-foreground">{label}</p>

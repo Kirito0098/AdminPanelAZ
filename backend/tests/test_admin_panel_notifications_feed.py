@@ -14,6 +14,7 @@ from app.services.admin_panel_notifications import (
     _notification_counts,
     _states_by_notification,
     list_notifications_for_admin,
+    mark_filtered_notifications_read,
 )
 from app.services.shared_helpers import utcnow_naive
 
@@ -215,3 +216,70 @@ def test_search_window_and_state_lookup_are_bounded(db):
     assert SEARCH_WINDOW <= 1000
     assert len(calls) == 3
     assert max(calls) <= 501
+
+
+def test_notification_search_finds_match_older_than_scan_window(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    session.add(admin)
+    old = AdminPanelNotification(
+        category="security", level="info", event_type="x", title="СТАРОЕ совпадение"
+    )
+    session.add(old)
+    session.flush()
+    old_id = old.id
+    for _ in range(SEARCH_WINDOW + 5):
+        session.add(
+            AdminPanelNotification(
+                category="security", level="info", event_type="x", title="Новое событие"
+            )
+        )
+    session.commit()
+
+    items, _unread, _counts = list_notifications_for_admin(
+        session, admin, q="старое совпадение"
+    )
+
+    assert [item["id"] for item in items] == [old_id]
+
+
+def test_filtered_mark_read_marks_only_selected_enabled_categories(db):
+    session, _engine = db
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    admin.bell_notify_categories = '{"tasks": false}'
+    session.add(admin)
+    session.flush()
+    security = _notification(session, "security", "info")
+    _notification(session, "security", "error")
+    tasks = _notification(session, "tasks", "info")
+    services = _notification(session, "services", "info")
+    session.commit()
+    security_id = security.id
+    tasks_id = tasks.id
+    services_id = services.id
+
+    marked = mark_filtered_notifications_read(session, admin, category="security")
+
+    assert marked == 2
+    read_ids = {
+        state.notification_id
+        for state in session.query(AdminPanelNotificationState).filter(
+            AdminPanelNotificationState.read_at.isnot(None)
+        )
+    }
+    assert security_id in read_ids
+    assert tasks_id not in read_ids
+    assert services_id not in read_ids
+    session.refresh(admin)
+    assert admin.last_read_notification_id is None
+
+    marked_all = mark_filtered_notifications_read(session, admin, all_enabled=True)
+    assert marked_all == 1
+    read_ids = {
+        state.notification_id
+        for state in session.query(AdminPanelNotificationState).filter(
+            AdminPanelNotificationState.read_at.isnot(None)
+        )
+    }
+    assert services_id in read_ids
+    assert tasks_id not in read_ids

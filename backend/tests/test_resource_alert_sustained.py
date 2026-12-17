@@ -16,6 +16,7 @@ from app.models import (
     PANEL_SAMPLE_SOURCE_HOST,
     PanelResourceSample,
 )
+from app.services import resource_alert_sustained
 from app.services.resource_alert_sustained import SustainedMetricSource, is_sustained_high
 from app.services.shared_helpers import utcnow_naive
 
@@ -138,6 +139,69 @@ def test_low_sample_inside_window_cancels_sustained(db):
         current_value=96,
         sustained_seconds=180,
         sample_interval_seconds=60,
+    )
+
+    assert ok is False
+
+
+def test_effective_window_is_at_least_poll_interval(db, monkeypatch):
+    now = utcnow_naive()
+    monkeypatch.setattr(resource_alert_sustained, "_utcnow", lambda: now)
+    _panel(
+        db,
+        created_at=now - timedelta(seconds=301),
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        backend=95,
+    )
+    _panel(
+        db,
+        created_at=now - timedelta(seconds=2),
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        backend=96,
+    )
+    db.commit()
+
+    ok, detail = is_sustained_high(
+        db,
+        source=SustainedMetricSource.panel_backend_cpu,
+        node_id=None,
+        threshold=90,
+        current_value=96,
+        sustained_seconds=60,
+        sample_interval_seconds=300,
+    )
+
+    assert ok is True
+    assert detail is not None
+    assert "за 5 мин" in detail
+    assert "(2 замеров)" in detail
+
+
+def test_samples_spanning_less_than_poll_interval_do_not_sustain(db, monkeypatch):
+    now = utcnow_naive()
+    monkeypatch.setattr(resource_alert_sustained, "_utcnow", lambda: now)
+    _panel(
+        db,
+        created_at=now - timedelta(seconds=100),
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        backend=95,
+    )
+    _panel(
+        db,
+        created_at=now - timedelta(seconds=2),
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        backend=96,
+    )
+    db.commit()
+
+    ok, _detail = is_sustained_high(
+        db,
+        source=SustainedMetricSource.panel_backend_cpu,
+        node_id=None,
+        threshold=90,
+        current_value=96,
+        sustained_seconds=60,
+        sample_interval_seconds=300,
     )
 
     assert ok is False

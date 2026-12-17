@@ -49,7 +49,7 @@ import {
 import { protocolModuleLabel } from '@/lib/vpnTypes'
 import { pluralRu } from '@/lib/plural'
 import { configOwnerCandidates } from '@/lib/configOwners'
-import { resolveBulkTargets } from '@/lib/bulkConfigOps'
+import { parseBulkActionDays, resolveBulkTargets } from '@/lib/bulkConfigOps'
 import { describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
 import {
   copyConfigPortalLink,
@@ -79,7 +79,9 @@ import { useEffect, useMemo, useState } from 'react'
 
 interface ConfigCardsSectionProps {
   configs: VpnConfig[]
+  activeNodeId?: number | null
   policies: Record<string, ClientPoliciesResponseEntry>
+  policiesError?: string | null
   visibilityPolicy: VisibleVpnProfilesPolicy | null
   userRole: UserRole
   currentUserId?: number
@@ -110,7 +112,8 @@ type LoadingKey = `${number}-${'download' | 'block' | 'unblock' | 'delete' | 'po
 function useVisibleTabs(visibilityPolicy: VisibleVpnProfilesPolicy | null, userRole: UserRole): ProtocolTab[] {
   const { isEnabled } = useFeatureModules()
   return TAB_ORDER.filter((tab) => {
-    if (userRole !== 'admin' && visibilityPolicy) {
+    if (userRole !== 'admin') {
+      if (!visibilityPolicy) return false
       if (!visibilityPolicy.protocols.includes(tab)) return false
       if (tab === 'openvpn' && visibilityPolicy.openvpn_groups.length === 0) return false
     }
@@ -123,7 +126,9 @@ function useVisibleTabs(visibilityPolicy: VisibleVpnProfilesPolicy | null, userR
 
 export default function ConfigCardsSection({
   configs,
+  activeNodeId = null,
   policies,
+  policiesError = null,
   visibilityPolicy,
   userRole,
   currentUserId,
@@ -206,11 +211,28 @@ export default function ConfigCardsSection({
   }, [openvpnTabEnabled])
 
   useEffect(() => {
+    setTagFilterIds([])
+    setSelectedIds(new Set())
+    setAllTags([])
+  }, [activeNodeId])
+
+  useEffect(() => {
     if (!isAdmin) return
+    let cancelled = false
     void getConfigTags()
-      .then(setAllTags)
-      .catch(() => setAllTags([]))
-  }, [isAdmin, configs.length])
+      .then((tags) => {
+        if (!cancelled) setAllTags(tags)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAllTags([])
+          onNotifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки тегов')
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeNodeId, configs, isAdmin, onNotifyError])
 
   const matchesTagFilter = (config: VpnConfig) => {
     if (!tagFilterIds.length) return true
@@ -441,6 +463,11 @@ export default function ConfigCardsSection({
 
   const clearSelection = () => setSelectedIds(new Set())
 
+  const clearFilters = () => {
+    setSelectedIds(new Set())
+    setTagFilterIds([])
+  }
+
   const openBulkAction = (action: Exclude<BulkAction, null>) => {
     setBulkAction(action)
     if (action === 'change_owner' && bulkOwnerId == null) {
@@ -465,15 +492,23 @@ export default function ConfigCardsSection({
       onNotifyError('Выберите нового владельца')
       return
     }
+    const days = parseBulkActionDays(bulkDays)
+    if ((bulkAction === 'block_temp' || bulkAction === 'renew_cert') && days == null) {
+      onNotifyError(
+        bulkAction === 'renew_cert'
+          ? 'Срок сертификата: от 1 до 3650 дней'
+          : 'Срок блокировки: от 1 до 3650 дней',
+      )
+      return
+    }
     setBulkBusy(true)
     try {
-      const days = Number.parseInt(bulkDays, 10)
       const resp = await bulkConfigOp({
         operation: bulkAction,
         config_ids: configIds,
         tag_ids: tagIds,
-        block_days: bulkAction === 'block_temp' ? days : undefined,
-        renew_cert_days: bulkAction === 'renew_cert' ? days : undefined,
+        block_days: bulkAction === 'block_temp' ? days ?? undefined : undefined,
+        renew_cert_days: bulkAction === 'renew_cert' ? days ?? undefined : undefined,
         owner_id: bulkAction === 'change_owner' ? bulkOwnerId ?? undefined : undefined,
       })
       setBulkAction(null)
@@ -722,7 +757,7 @@ export default function ConfigCardsSection({
                     <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={selectAllVisible}>
                       Все на вкладке
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={clearSelection}>
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={clearFilters}>
                       Сброс
                     </Button>
                     <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly} onClick={() => openBulkAction('block_temp')}>
@@ -775,6 +810,7 @@ export default function ConfigCardsSection({
                         config={config}
                         tab={tab}
                         policy={getPolicyForConfig(config, policies)}
+                        policyUnavailable={Boolean(policiesError)}
                         openvpnGroup={tab === 'openvpn' ? openvpnGroup : null}
                         userRole={userRole}
                         filesLoading={filesLoading}

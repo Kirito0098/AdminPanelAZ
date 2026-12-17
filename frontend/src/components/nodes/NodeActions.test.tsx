@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import NodeActions from './NodeActions'
 import type { Node } from '@/types'
 
@@ -75,6 +75,35 @@ describe('NodeActions: локальный узел', () => {
     renderActions(false, remoteNode)
     expect(screen.getByRole('button', { name: 'Обновить' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Перезапуск' })).toBeTruthy()
+  })
+})
+
+describe('NodeActions: SSH-узел', () => {
+  it('передаёт действие «Настроить SSH» для SSH-узла', () => {
+    const onConfigureSsh = vi.fn()
+    const sshNode = { ...remoteNode, transport: 'ssh' } as Node
+    render(
+      <NodeActions
+        node={sshNode}
+        isActive={false}
+        isReplica={false}
+        isProxy={false}
+        healthLoading={false}
+        activateLoading={false}
+        onActivate={noop}
+        onHealth={noop}
+        onUpdate={noop}
+        onRestart={noop}
+        onRotateKey={noop}
+        onTransportChange={noop}
+        onConfigureSsh={onConfigureSsh}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    )
+
+    fireEvent.click(screen.getByTitle('Настроить SSH'))
+    expect(onConfigureSsh).toHaveBeenCalledTimes(1)
   })
 })
 

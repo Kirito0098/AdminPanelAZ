@@ -8,7 +8,7 @@ import {
   notifyActiveNodeChanged,
 } from '@/lib/expectedNode'
 import { notifySessionLost } from '@/lib/sessionLost'
-import { getWebSessionId } from '@/lib/webSession'
+import { getWebSessionId, storeWebSessionId } from '@/lib/webSession'
 
 export class ApiError extends Error {
   status: number
@@ -112,6 +112,8 @@ function requestRefresh(): Promise<string | null> {
       const data = await response.json()
       const token = data.access_token as string
       setAccessToken(token)
+      const sessionId = data.web_session_id
+      if (typeof sessionId === 'string' && sessionId) storeWebSessionId(sessionId)
       return token
     })
     .finally(() => clearTimeout(timer))

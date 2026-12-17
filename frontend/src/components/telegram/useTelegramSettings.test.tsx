@@ -258,6 +258,117 @@ describe('useTelegramSettings: отвязка Telegram', () => {
   })
 })
 
+describe('useTelegramSettings: готовность Mini App и бота', () => {
+  it('miniAppReady требует и токен, и username, а не только mini_app_url', async () => {
+    api.getTelegramSettings.mockResolvedValue(
+      makeSettings({
+        bot_token_set: false,
+        bot_username: 'testbot',
+        mini_app_url: 'https://panel.example/api/tg-mini',
+      }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.miniAppReady).toBe(false)
+    expect(result.current.botConfigured).toBe(false)
+  })
+
+  it('miniAppReady и botConfigured включаются при сохранённых токене и username', async () => {
+    api.getTelegramSettings.mockResolvedValue(
+      makeSettings({
+        bot_token_set: true,
+        bot_username: 'testbot',
+        auth_method: 'none',
+        login_ready: false,
+        mini_app_url: 'https://panel.example/api/tg-mini',
+      }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.miniAppReady).toBe(true)
+    expect(result.current.botConfigured).toBe(true)
+  })
+})
+
+describe('useTelegramSettings: сброс выбора получателей', () => {
+  it('selectAllNotifyRecipients очищает список и включает режим «всем»', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [99], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasNotifyRecipients).toBe(false)
+
+    act(() => result.current.selectAllNotifyRecipients())
+
+    expect(result.current.recipientsAll).toBe(true)
+    expect(result.current.notifyRecipientIds).toEqual([])
+    expect(result.current.hasNotifyRecipients).toBe(true)
+  })
+})
+
+describe('useTelegramSettings: тесты уведомлений по сохранённым настройкам', () => {
+  it('не отправляет тест при несохранённом списке получателей', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1], recipient_user_ids_all: false }),
+    )
+    api.testAdminNotify.mockResolvedValue({ message: 'Тестовое сообщение отправлено (1 из 1)' })
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.notifySettingsDirty).toBe(false)
+
+    act(() => result.current.setNotifyRecipientIds([2]))
+    expect(result.current.notifySettingsDirty).toBe(true)
+
+    await act(async () => {
+      await result.current.handleTestAdminNotify()
+    })
+
+    expect(api.testAdminNotify).not.toHaveBeenCalled()
+    const calls = notif.error.mock.calls
+    expect(String(calls[calls.length - 1]?.[0])).toMatch(/сохраните/i)
+  })
+
+  it('не отправляет пример события при несохранённых событиях', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1], recipient_user_ids_all: false }),
+    )
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.setEventToggles((prev) => ({ ...prev, login_success: false })))
+    expect(result.current.notifySettingsDirty).toBe(true)
+
+    await act(async () => {
+      await result.current.handleTestNotifyEvent('login_success')
+    })
+
+    expect(api.testAdminNotifyEvent).not.toHaveBeenCalled()
+    const calls = notif.error.mock.calls
+    expect(String(calls[calls.length - 1]?.[0])).toMatch(/сохраните/i)
+  })
+
+  it('показывает в тосте серверный результат отправки теста', async () => {
+    api.getAdminNotifySettings.mockResolvedValue(
+      makeNotify({ recipient_user_ids: [1], recipient_user_ids_all: false }),
+    )
+    api.testAdminNotify.mockResolvedValue({ message: 'Тестовое сообщение отправлено (1 из 1)' })
+    const { result } = renderHook(() => useTelegramSettings())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => {
+      await result.current.handleTestAdminNotify()
+    })
+
+    expect(api.testAdminNotify).toHaveBeenCalledTimes(1)
+    expect(notif.success).toHaveBeenCalledWith('Тестовое сообщение отправлено (1 из 1)')
+  })
+})
+
 describe('useTelegramSettings: сохранение уведомлений', () => {
   it('не отправляет PATCH Telegram-авторизации, если менялись только подписки', async () => {
     const { result } = renderHook(() => useTelegramSettings())

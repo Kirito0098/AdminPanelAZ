@@ -409,7 +409,8 @@ export default function UserAccessControlSection({
 
   const handleExtend = (days: number) => {
     void run(async () => {
-      await extendUserAccess(user.id, days)
+      const updated = await extendUserAccess(user.id, days)
+      return updated?.access_cascade_warning ?? null
     }, `Доступ продлён на ${days} дн.`)
   }
 
@@ -418,7 +419,8 @@ export default function UserAccessControlSection({
     if (value && !iso) return
     void run(
       async () => {
-        await updateUser(user.id, { access_until: iso })
+        const updated = await updateUser(user.id, { access_until: iso })
+        return updated?.access_cascade_warning ?? null
       },
       iso
         ? `Доступ установлен до ${formatDate(iso)}`

@@ -38,6 +38,7 @@ from app.services.admin_panel_notifications import (
     _UNSET,
     clear_stream_update,
     list_notifications_for_admin,
+    mark_filtered_notifications_read,
     mark_notifications_read,
     notifications_stream_snapshot,
     set_notification_state,
@@ -66,6 +67,7 @@ _STREAM_NAME = "notifications"
 _POLL_INTERVAL_SECONDS = 15.0
 _HEARTBEAT_INTERVAL_SECONDS = 15
 _STREAM_SIGNAL_POLL_SECONDS = 0.25
+_MAX_CONSECUTIVE_TICK_ERRORS = 3
 
 # Фабрика сессий для тиков SSE-потока. В проде — SessionLocal (живая БД),
 # в тестах подменяется на тестовую sqlite-сессию через monkeypatch.
@@ -238,7 +240,27 @@ def post_read(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    mark_notifications_read(db, admin, body.up_to_id)
+    has_filters = (
+        body.category is not None
+        or body.level is not None
+        or body.unread_only
+        or bool((body.q or "").strip())
+        or body.hidden_only
+        or body.all_enabled
+    )
+    if body.up_to_id is not None and not has_filters:
+        mark_notifications_read(db, admin, body.up_to_id)
+    else:
+        mark_filtered_notifications_read(
+            db,
+            admin,
+            category=body.category,
+            level=body.level,
+            unread_only=body.unread_only,
+            q=body.q,
+            hidden_only=body.hidden_only,
+            all_enabled=body.all_enabled,
+        )
     return {"ok": True}
 
 
@@ -319,6 +341,7 @@ async def notifications_stream(
 
     async def event_generator() -> str:
         previous: str | None = None
+        consecutive_errors = 0
         last_heartbeat = monotonic()
         while True:
             if await request.is_disconnected():
@@ -345,8 +368,13 @@ async def notifications_stream(
                 )
             except Exception as exc:  # тик потока не должен рвать соединение
                 logger.warning("notifications stream tick failed: %s", exc)
+                previous = None
+                consecutive_errors += 1
                 yield f"event: error\ndata: {json.dumps({'detail': str(exc)}, default=str)}\n\n"
+                if consecutive_errors >= _MAX_CONSECUTIVE_TICK_ERRORS:
+                    break
             else:
+                consecutive_errors = 0
                 payload = json.dumps(snap, sort_keys=True, default=str)
                 if payload != previous:
                     previous = payload

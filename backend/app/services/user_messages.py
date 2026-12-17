@@ -127,6 +127,7 @@ def list_threads(
     unread_only: bool = False,
     limit: int = 50,
     offset: int = 0,
+    before_last_message_id: int | None = None,
 ) -> list[dict[str, Any]]:
     unread = (
         db.query(
@@ -159,6 +160,8 @@ def list_threads(
         rows = rows.filter(User.username.ilike(f"%{query}%"))
     if unread_only:
         rows = rows.filter(func.coalesce(unread.c.unread_count, 0) > 0)
+    if before_last_message_id is not None:
+        rows = rows.filter(UserMessage.id < before_last_message_id)
     return [
         {
             "user_id": user.id,
@@ -166,6 +169,7 @@ def list_threads(
             "last_text": message.text,
             "last_at": message.created_at,
             "last_direction": message.direction,
+            "last_message_id": message.id,
             "unread_count": int(unread_count or 0),
         }
         for user, message, unread_count in rows.offset(offset).limit(limit).all()

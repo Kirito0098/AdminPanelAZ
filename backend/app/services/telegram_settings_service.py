@@ -39,6 +39,7 @@ from app.services.admin_notify import (
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.notify_time import effective_user_timezone
+from app.services.panel_publish_info import resolve_published_url_root
 from app.services.telegram import send_tg_message
 from app.services.telegram_api import (
     delete_webhook_sync,
@@ -79,6 +80,19 @@ def ensure_webhook_secret(db: Session) -> str:
 def webhook_url(request_root: str, secret: str) -> str:
     root = (request_root or "").rstrip("/")
     return f"{root}/api/telegram/webhook/{secret}"
+
+
+def build_mini_app_url(root: str) -> str:
+    return f"{(root or '').rstrip('/')}/api/tg-mini"
+
+
+def resolve_telegram_mini_app_url(db: Session, *, request_root: str | None = None) -> str:
+    if request_root:
+        return build_mini_app_url(request_root)
+    published_root = resolve_published_url_root()
+    if published_root:
+        return build_mini_app_url(published_root)
+    return _get_setting(db, "telegram_mini_app_url")
 
 
 def configure_bot_menu(db: Session, token: str) -> None:
@@ -176,7 +190,7 @@ def build_telegram_settings_response(
         bot_token_set=bot_token_set,
         bot_username=bot_username,
         auth_max_age_seconds=max_age,
-        mini_app_url=f"{root}/api/tg-mini",
+        mini_app_url=build_mini_app_url(root),
         chat_id=join_chat_ids(chat_ids),
         chat_ids=chat_ids,
         notify_on_backup=_get_setting(db, "backup_telegram_enabled", "false") == "true",
@@ -305,6 +319,8 @@ def update_telegram_settings(
         _set_setting(db, "telegram_accept_access_requests", "true" if payload.accept_access_requests else "false")
     if payload.pending_request_cap is not None:
         _set_setting(db, "telegram_new_user_request_pending_cap", str(payload.pending_request_cap))
+    if request_root:
+        _set_setting(db, "telegram_mini_app_url", build_mini_app_url(request_root))
     if token_changed:
         _set_setting(db, "telegram_webhook_secret", "")
         _set_setting(db, "telegram_webhook_secret_required", "false")

@@ -344,7 +344,7 @@ export default function CidrPipelineTab({
                   size="sm"
                   variant="outline"
                   className="text-destructive hover:text-destructive"
-                  disabled={pipelineBusy || readonly}
+                  disabled={pipelineBusy || readonly || selectedProviderFiles.length === 0}
                   onClick={() => setConfirmClear(true)}
                 >
                   <Trash2 size={14} className="mr-1.5" />
@@ -504,7 +504,7 @@ export default function CidrPipelineTab({
         {(cidrDb?.runtime_backups?.length ?? 0) > 0 && (
           <RuntimeBackupsPanel
             backups={cidrDb!.runtime_backups!}
-            pipelineBusy={pipelineBusy || readonly}
+            pipelineBusy={pipelineBusy || readonly || selectedProviderFiles.length === 0}
             recentRollbackStamp={recentRollbackStamp}
             onRollback={onRollback}
           />
@@ -700,9 +700,11 @@ export default function CidrPipelineTab({
         onOpenChange={setConfirmClear}
         title="Очистить данные CIDR БД?"
         description={
-          selectedProviderFiles.length > 0 && selectedProviderFiles.length < providers.length
-            ? `Будут удалены записи SQLite для ${selectedProviderFiles.length} выбранных провайдеров. Файлы на узлах не затрагиваются.`
-            : 'Будут удалены все записи провайдеров в SQLite на контроллере. Файлы на узлах не затрагиваются.'
+          selectedProviderFiles.length === 0
+            ? 'Сначала выберите хотя бы одного провайдера на этапе 1.'
+            : selectedProviderFiles.length < providers.length
+              ? `Будут удалены записи SQLite для ${selectedProviderFiles.length} выбранных провайдеров. Файлы на узлах не затрагиваются.`
+              : 'Будут удалены все записи провайдеров в SQLite на контроллере. Файлы на узлах не затрагиваются.'
         }
         confirmLabel="Очистить"
         destructive

@@ -49,7 +49,7 @@ function mergeDashboardSummaryMonitoring(
     connected_amneziawg2: connectedAmneziawg2,
     active_services: activeServices,
     total_services: totalServices,
-    server_ip: overview.server_ip || base.server_ip || '',
+    server_ip: activeNodeSummary?.server_ip || overview.server_ip || base.server_ip || '',
     node_name: overview.node_name || base.node_name || '',
   }
 }

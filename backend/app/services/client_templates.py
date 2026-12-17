@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import ClientTemplate, User, UserRole, VpnConfig, VpnType
@@ -58,13 +59,19 @@ def get_template(db: Session, node_id: int, template_id: int) -> ClientTemplate 
 
 def create_template(db: Session, node_id: int, **fields) -> ClientTemplate:
     name = str(fields.get("name") or "").strip()
+    if not name:
+        raise ValueError("Имя шаблона не может быть пустым")
     conflict = (
         db.query(ClientTemplate)
-        .filter(ClientTemplate.node_id == node_id, ClientTemplate.name == name)
+        .filter(
+            ClientTemplate.node_id == node_id,
+            func.trim(ClientTemplate.name) == name,
+        )
         .first()
     )
     if conflict:
         raise ValueError("Шаблон с таким именем уже существует")
+    fields["name"] = name
     row = ClientTemplate(node_id=node_id, is_builtin=False, **fields)
     db.add(row)
     db.commit()
@@ -75,11 +82,13 @@ def create_template(db: Session, node_id: int, **fields) -> ClientTemplate:
 def update_template(db: Session, template: ClientTemplate, **fields) -> ClientTemplate:
     if "name" in fields and fields["name"] is not None:
         name = str(fields["name"]).strip()
+        if not name:
+            raise ValueError("Имя шаблона не может быть пустым")
         conflict = (
             db.query(ClientTemplate)
             .filter(
                 ClientTemplate.node_id == template.node_id,
-                ClientTemplate.name == name,
+                func.trim(ClientTemplate.name) == name,
                 ClientTemplate.id != template.id,
             )
             .first()

@@ -99,7 +99,7 @@ import { useConnectionRates } from '@/hooks/useConnectionRates'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
 import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { groupConnectionsByOwner } from '@/lib/connectionUserGroups'
 import { cn } from '@/lib/utils'
 import { isWireGuardOnline } from '@/lib/wireguardStatus'
@@ -130,6 +130,14 @@ const REFRESH_INTERVAL = 10
 const INCIDENTS_REFRESH_INTERVAL_MS = 60_000
 const STORAGE_PREFIX = 'noc-monitoring'
 const storage = createStorage(STORAGE_PREFIX)
+
+function isStaleOverviewSnapshot(current?: string | null, incoming?: string | null) {
+  if (!current || !incoming) return false
+  const currentMs = parseTimestamp(current)?.getTime()
+  const incomingMs = parseTimestamp(incoming)?.getTime()
+  if (currentMs == null || incomingMs == null) return false
+  return incomingMs < currentMs
+}
 
 type MonitoringScope = 'node' | 'all'
 type ProtocolFilter = 'all' | 'openvpn' | 'wireguard' | 'amneziawg2'
@@ -311,14 +319,22 @@ export default function MonitoringPage() {
   const [haMode, setHaMode] = useState<'dedupe' | 'raw'>(
     () => storage.readChoice('haMode', ['dedupe', 'raw'] as const) ?? 'dedupe',
   )
-  const [data, setData] = useState<MonitoringOverview | null>(null)
+  const [overviewState, setOverviewState] = useState<{ key: string; data: MonitoringOverview } | null>(null)
   const [incidents, setIncidents] = useState<NocIncidentItem[]>([])
-  const [connectionHistory, setConnectionHistory] = useState<ConnectionHistoryResponse | null>(null)
   const [connectionHistoryPeriod, setConnectionHistoryPeriod] = useState<'1h' | '6h' | '24h'>('1h')
+  const [connectionHistoryState, setConnectionHistoryState] = useState<{
+    key: string
+    data: ConnectionHistoryResponse
+  } | null>(null)
+  const [connectionHistoryErrorState, setConnectionHistoryErrorState] = useState<{
+    key: string
+    message: string
+  } | null>(null)
   const [connectionHistoryLoading, setConnectionHistoryLoading] = useState(false)
   const [liveLoading, setLiveLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadErrorState, setLoadErrorState] = useState<{ key: string; message: string } | null>(null)
+  const [streamErrorState, setStreamErrorState] = useState<{ key: string; message: string } | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [search, setSearch] = useState('')
   const [connectionsView, setConnectionsView] = useState<ConnectionsViewMode>(
@@ -343,8 +359,36 @@ export default function MonitoringPage() {
   const [restartingService, setRestartingService] = useState<string | null>(null)
   const [resourcePeriod, setResourcePeriod] = useState<'1d' | '7d' | '30d'>('1d')
   const [panelResourcePeriod, setPanelResourcePeriod] = useState<'1d' | '7d' | '30d'>('1d')
-  const [resourceHistory, setResourceHistory] = useState<ResourceHistory | null>(null)
+  const [resourceHistoryState, setResourceHistoryState] = useState<{
+    key: string
+    data: ResourceHistory
+  } | null>(null)
+  const [resourceErrorState, setResourceErrorState] = useState<{
+    key: string
+    message: string
+  } | null>(null)
   const [resourceLoading, setResourceLoading] = useState(false)
+  const overviewKey = `${activeNode?.id ?? 'none'}|${scope}|${haMode}`
+  const connectionHistoryKey = `${overviewKey}|${connectionHistoryPeriod}`
+  const resourceHistoryKey = `${activeNode?.id ?? 'none'}|${resourcePeriod}`
+  const overviewStateRef = useRef<{ key: string; data: MonitoringOverview } | null>(null)
+  const overviewKeyRef = useRef(overviewKey)
+  overviewKeyRef.current = overviewKey
+  const streamErrorRef = useRef<string | null>(null)
+  const data = overviewState?.key === overviewKey ? overviewState.data : null
+  const loadError = loadErrorState?.key === overviewKey ? loadErrorState.message : null
+  const streamError = streamErrorState?.key === overviewKey ? streamErrorState.message : null
+  const connectionHistory =
+    connectionHistoryState?.key === connectionHistoryKey ? connectionHistoryState.data : null
+  const connectionHistoryError =
+    connectionHistoryErrorState?.key === connectionHistoryKey
+      ? connectionHistoryErrorState.message
+      : null
+  const resourceHistory =
+    resourceHistoryState?.key === resourceHistoryKey ? resourceHistoryState.data : null
+  const resourceError =
+    resourceErrorState?.key === resourceHistoryKey ? resourceErrorState.message : null
+  const isFederated = scope === 'all'
   const loadRef = useRef<(opts?: { initial?: boolean; manual?: boolean }) => Promise<void>>()
   const lastIncidentsAtRef = useRef(0)
   const activeNodeIdRef = useRef(activeNode?.id)
@@ -380,26 +424,44 @@ export default function MonitoringPage() {
     return request
   }, [])
 
+  const requests = useLatestRequest(overviewKey)
+  const connectionHistoryRequests = useLatestRequest(connectionHistoryKey)
+  const resourceHistoryRequests = useLatestRequest(resourceHistoryKey)
+
+  const applyOverview = useCallback((incoming: MonitoringOverview, key: string) => {
+    const current = overviewStateRef.current
+    if (current && current.key === key && isStaleOverviewSnapshot(current.data.timestamp, incoming.timestamp)) {
+      return false
+    }
+    overviewStateRef.current = { key, data: incoming }
+    setOverviewState(overviewStateRef.current)
+    return true
+  }, [])
+
   const loadConnectionHistory = useCallback(
     async (
       period: '1h' | '6h' | '24h',
       historyScope: MonitoringScope,
       historyHaMode: 'dedupe' | 'raw',
     ) => {
+      const isCurrent = connectionHistoryRequests.begin()
       setConnectionHistoryLoading(true)
       try {
-        setConnectionHistory(await getConnectionHistory(period, historyScope, historyHaMode))
-      } catch {
-        /* chart falls back to live tail */
+        const history = await getConnectionHistory(period, historyScope, historyHaMode)
+        if (!isCurrent()) return
+        setConnectionHistoryState({ key: connectionHistoryKey, data: history })
+        setConnectionHistoryErrorState(null)
+      } catch (err) {
+        if (!isCurrent()) return
+        setConnectionHistoryState(null)
+        const message = err instanceof ApiError ? err.message : 'Ошибка загрузки истории подключений'
+        setConnectionHistoryErrorState({ key: connectionHistoryKey, message })
       } finally {
-        setConnectionHistoryLoading(false)
+        if (isCurrent()) setConnectionHistoryLoading(false)
       }
     },
-    [],
+    [connectionHistoryRequests, connectionHistoryKey],
   )
-
-  // Обзор меняется от узла, охвата и HA-режима: ответы прежней комбинации не применяются.
-  const requests = useLatestRequest(`${activeNode?.id ?? 'none'}|${scope}|${haMode}`)
 
   const load = useCallback(
     async (opts: { initial?: boolean; manual?: boolean } = {}) => {
@@ -412,16 +474,19 @@ export default function MonitoringPage() {
         setRefreshing(true)
       }
       try {
-        const overview = await getMonitoring(scope, haMode)
+        const overview = await getMonitoring(scope, haMode, { bypassCache: manual })
         if (!isCurrent()) return
-        setData(overview)
-        setLoadError(null)
+        const applied = applyOverview(overview, overviewKey)
+        setLoadErrorState(null)
         void refreshIncidents({ force: manual })
-        if (manual) success('Данные мониторинга обновлены')
+        if (manual) {
+          if (overview.served_from_cache) success('Данные мониторинга из кэша')
+          else if (applied) success('Данные мониторинга обновлены')
+        }
       } catch (err) {
         if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки мониторинга'
-        setLoadError(message)
+        setLoadErrorState({ key: overviewKey, message })
         notifyError(message)
       } finally {
         // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
@@ -433,7 +498,18 @@ export default function MonitoringPage() {
         if (initial) doneGlobal()
       }
     },
-    [startGlobal, doneGlobal, success, notifyError, scope, haMode, refreshIncidents, requests],
+    [
+      startGlobal,
+      doneGlobal,
+      success,
+      notifyError,
+      scope,
+      haMode,
+      overviewKey,
+      applyOverview,
+      refreshIncidents,
+      requests,
+    ],
   )
 
   loadRef.current = load
@@ -467,6 +543,10 @@ export default function MonitoringPage() {
   }, [haMode])
 
   useEffect(() => {
+    if (!isFederated && filterNode) setFilterNode('')
+  }, [isFederated, filterNode])
+
+  useEffect(() => {
     storage.write('filterNode', filterNode)
   }, [filterNode])
 
@@ -492,20 +572,34 @@ export default function MonitoringPage() {
 
   const loadResourceHistory = useCallback(
     async (period: '1d' | '7d' | '30d') => {
+      const isCurrent = resourceHistoryRequests.begin()
       setResourceLoading(true)
       try {
-        setResourceHistory(await getResourceHistory(period))
+        const history = await getResourceHistory(period)
+        if (!isCurrent()) return
+        setResourceHistoryState({ key: resourceHistoryKey, data: history })
+        setResourceErrorState(null)
       } catch (err) {
+        if (!isCurrent()) return
+        setResourceHistoryState(null)
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки истории ресурсов'
+        setResourceErrorState({ key: resourceHistoryKey, message })
         notifyError(message)
       } finally {
-        setResourceLoading(false)
+        if (isCurrent()) setResourceLoading(false)
       }
     },
-    [notifyError],
+    [notifyError, resourceHistoryKey, resourceHistoryRequests],
   )
 
   const scopeReady = !nodeLoading && scopeInitialized
+
+  useEffect(() => {
+    if (overviewStateRef.current && overviewStateRef.current.key !== overviewKey) {
+      overviewStateRef.current = null
+      setOverviewState(null)
+    }
+  }, [overviewKey])
 
   useEffect(() => {
     if (!scopeReady || !nocActive) return
@@ -534,6 +628,7 @@ export default function MonitoringPage() {
   useEffect(() => {
     if (!autoRefresh || !scopeReady || !nocActive) return
 
+    const streamKey = overviewKey
     let stream: StreamHandle | null = null
 
     const disconnect = () => {
@@ -545,11 +640,20 @@ export default function MonitoringPage() {
       disconnect()
       stream = openMonitoringStream(
         (payload) => {
-          setData(payload)
-          setLoadError(null)
+          if (overviewKeyRef.current !== streamKey) return
+          applyOverview(payload, streamKey)
+          setLoadErrorState(null)
+          setStreamErrorState(null)
+          streamErrorRef.current = null
           void refreshIncidents()
         },
-        () => {},
+        (message) => {
+          setStreamErrorState({ key: streamKey, message })
+          if (streamErrorRef.current !== message) {
+            streamErrorRef.current = message
+            notifyError(message)
+          }
+        },
         scope,
         haMode,
       )
@@ -572,9 +676,19 @@ export default function MonitoringPage() {
       disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [autoRefresh, scopeReady, scope, haMode, activeNode?.id, refreshIncidents, nocActive])
+  }, [
+    autoRefresh,
+    scopeReady,
+    scope,
+    haMode,
+    activeNode?.id,
+    overviewKey,
+    applyOverview,
+    refreshIncidents,
+    notifyError,
+    nocActive,
+  ])
 
-  const isFederated = scope === 'all' || data?.scope === 'all'
   const showNodeColumn = isFederated
   const hasMultipleNodes = nodes.length > 1
 
@@ -662,13 +776,12 @@ export default function MonitoringPage() {
   const visibleOpenVpn = showOpenVpn ? filteredOpenVpn : []
   const visibleWireGuardList = showWireGuard ? visibleWireGuard : []
   const visibleAmneziaWg2List = showAmneziaWg2 ? visibleAmneziaWg2 : []
-  const visibleCount =
-    visibleOpenVpn.length + visibleWireGuardList.length + visibleAmneziaWg2List.length
   const filteredTotalCount =
     (showOpenVpn ? filteredOpenVpn.length : 0) +
     (showWireGuard ? filteredWireGuard.length : 0) +
     (showAmneziaWg2 ? filteredAmneziaWg2.length : 0)
-  const hasFilteredClients = visibleCount > 0
+  const hasSourceConnections =
+    openvpnClients.length + wireguardPeers.length + amneziawg2Peers.length > 0
 
   const baseConnectionRows = useMemo(
     () =>
@@ -689,6 +802,7 @@ export default function MonitoringPage() {
       showAmneziaWg2,
     ],
   )
+  const hasFilteredClients = baseConnectionRows.length > 0
 
   const rates = useConnectionRates(baseConnectionRows, data?.timestamp)
 
@@ -705,7 +819,7 @@ export default function MonitoringPage() {
         }
       })
       .filter((row) => {
-        if (filterNode) {
+        if (isFederated && filterNode) {
           const nodeLabel = row.activeNodeName || row.nodeName || ''
           if (nodeLabel !== filterNode) return false
         }
@@ -722,7 +836,7 @@ export default function MonitoringPage() {
         if (minSec != null && (row.durationSec == null || row.durationSec < minSec)) return false
         return true
       })
-  }, [baseConnectionRows, rates, filterNode, filterCity, filterIsp, minDuration])
+  }, [baseConnectionRows, rates, isFederated, filterNode, filterCity, filterIsp, minDuration])
 
   const connectionUserGroups = useMemo(
     () => (connectionsView === 'users' ? groupConnectionsByOwner(connectionRows) : []),
@@ -763,6 +877,10 @@ export default function MonitoringPage() {
     load({ manual: true })
     loadResourceHistory(resourcePeriod)
     void loadConnectionHistory(connectionHistoryPeriod, scope, haMode)
+  }
+
+  const handleAutoRefresh = () => {
+    void load({ manual: false })
   }
 
   const handleDisconnectOpenVpn = (clientName: string, nodeId?: number | null) => {
@@ -963,6 +1081,7 @@ export default function MonitoringPage() {
                 intervalSec={REFRESH_INTERVAL}
                 refreshing={refreshing}
                 onManualRefresh={handleRefresh}
+                onAutoRefresh={handleAutoRefresh}
                 resetKey={data?.timestamp ?? null}
               />
             </>
@@ -1012,6 +1131,12 @@ export default function MonitoringPage() {
                 </>
               )}
             </SettingsAlert>
+
+            {autoRefresh && streamError && (
+              <SettingsAlert variant="warning" title="Поток мониторинга недоступен">
+                {streamError}. Данные обновляются резервным запросом по таймеру.
+              </SettingsAlert>
+            )}
 
             <GeoRoutingHintBanner enabled={hasMultipleNodes} />
 
@@ -1082,6 +1207,12 @@ export default function MonitoringPage() {
             ) : (
               data && (
                 <>
+                  {loadError && (
+                    <SettingsAlert variant="danger" title="Ошибка обновления мониторинга">
+                      {loadError}
+                    </SettingsAlert>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2">
                     {data?.server_ip && (
                       <Badge variant="outline" className="gap-1">
@@ -1417,9 +1548,10 @@ export default function MonitoringPage() {
                         historyPeriod={connectionHistoryPeriod}
                         onHistoryPeriodChange={setConnectionHistoryPeriod}
                         historyLoading={connectionHistoryLoading}
+                        historyError={connectionHistoryError}
                       />
                     </Suspense>
-                    {totalConnections > 0 && hasFilteredClients && (
+                    {hasFilteredClients && (
                       <Suspense fallback={<ChartFallback />}>
                         <MonitoringGeoSummary
                           openvpnClients={visibleOpenVpn}
@@ -1447,13 +1579,13 @@ export default function MonitoringPage() {
                               VPN-клиенты
                             </CardTitle>
                             <CardDescription>
-                              {totalConnections === 0
+                              {!hasSourceConnections
                                 ? 'Нет активных подключений'
                                 : connectionsView === 'users'
-                                  ? `${connectionUserGroups.length} пользователей · ${onlineUserGroupsCount} онлайн · ${visibleCount} подключений`
+                                  ? `${connectionUserGroups.length} пользователей · ${onlineUserGroupsCount} онлайн · ${connectionRows.length} подключений`
                                   : onlineOnly
-                                    ? `${visibleCount} онлайн${filteredTotalCount > visibleCount ? ` из ${filteredTotalCount}` : ''}`
-                                    : `${visibleCount} из ${openvpnClients.length + wireguardPeers.length + amneziawg2Peers.length} записей`}
+                                    ? `${connectionRows.length} онлайн${filteredTotalCount > connectionRows.length ? ` из ${filteredTotalCount}` : ''}`
+                                    : `${connectionRows.length} из ${filteredTotalCount} записей`}
                             </CardDescription>
                           </div>
                           <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:w-auto lg:justify-end">
@@ -1529,7 +1661,7 @@ export default function MonitoringPage() {
                             }}
                             onSortDirChange={setSortDir}
                           />
-                          {totalConnections === 0 ? (
+                          {!hasSourceConnections ? (
                             <EmptyState
                               icon={WifiOff}
                               title="Нет подключённых клиентов"
@@ -1545,6 +1677,13 @@ export default function MonitoringPage() {
                                   ? 'Снимите фильтр «Только онлайн» или измените поисковый запрос'
                                   : 'Измените поисковый запрос или сбросьте фильтр протокола'
                               }
+                              className="py-8"
+                            />
+                          ) : connectionRows.length === 0 ? (
+                            <EmptyState
+                              icon={Search}
+                              title="Нет совпадений"
+                              description="Измените фильтры узла, города, провайдера или длительности"
                               className="py-8"
                             />
                           ) : connectionsView === 'users' ? (
@@ -1690,6 +1829,7 @@ export default function MonitoringPage() {
                     loading={resourceLoading}
                     period={resourcePeriod}
                     onPeriodChange={setResourcePeriod}
+                    error={resourceError}
                   />
                 </Suspense>
               </>

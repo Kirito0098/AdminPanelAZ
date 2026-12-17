@@ -340,7 +340,9 @@ def authenticate_user(db: Session, username: str, password: str) -> User | None:
     return user
 
 
-def get_active_user_from_access_token(db: Session, token: str) -> User | None:
+def get_active_user_from_access_token(
+    db: Session, token: str, *, allow_revoked_session: bool = False
+) -> User | None:
     payload = _decode_access_payload(token)
     if payload is None:
         return None
@@ -352,7 +354,7 @@ def get_active_user_from_access_token(db: Session, token: str) -> User | None:
         return None
     if not _payload_uid_matches_user(db, payload, user):
         return None
-    if _web_session_revoked(db, payload.get("sid")):
+    if not allow_revoked_session and _web_session_revoked(db, payload.get("sid")):
         return None
     return user
 

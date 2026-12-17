@@ -435,6 +435,7 @@ def _login_with_checks(
                 token_version=user.token_version or 0,
             ),
             passkey_available=user_has_passkeys(db, user.id),
+            totp_available=bool(user.totp_enabled),
         )
 
     ip_restriction_service.record_login_attempt(client_ip, success=True)
@@ -728,7 +729,7 @@ def refresh_token(request: Request, response: Response, db: Session = Depends(ge
     )
     if new_raw is not None:
         _set_refresh_cookie(response, new_raw, request)
-    return Token(access_token=access)
+    return Token(access_token=access, web_session_id=family_id)
 
 
 @router.post("/logout", response_model=MessageResponse)

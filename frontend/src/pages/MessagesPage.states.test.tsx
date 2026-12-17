@@ -32,6 +32,7 @@ function thread(id: number, direction: 'in' | 'out' = 'in'): MessageThread {
     last_at: '2026-12-12T00:00:00',
     last_text: 'привет',
     last_direction: direction,
+    last_message_id: id,
   }
 }
 

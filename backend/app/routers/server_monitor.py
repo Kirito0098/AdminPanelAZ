@@ -124,9 +124,14 @@ async def monitor_ws(websocket: WebSocket):
                 metrics, live = await asyncio.to_thread(_read_metrics)
 
                 payload = {
-                    "cpu_percent": metrics["cpu_percent"],
-                    "memory_percent": metrics["memory_percent"],
-                    "timestamp": metrics["timestamp"],
+                    "cpu_percent": metrics.get("cpu_percent"),
+                    "memory_percent": metrics.get("memory_percent"),
+                    "memory_used": metrics.get("memory_used"),
+                    "memory_total": metrics.get("memory_total"),
+                    "disk_percent": metrics.get("disk_percent"),
+                    "load_average": metrics.get("load_average"),
+                    "uptime": metrics.get("uptime"),
+                    "timestamp": metrics.get("timestamp"),
                 }
                 rows = live.get("interfaces") or []
                 row = next((r for r in rows if r.get("name") == iface), rows[0] if rows else None)

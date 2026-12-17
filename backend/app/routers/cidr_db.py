@@ -368,6 +368,13 @@ def cidr_db_refresh(
             inner_db.close()
 
     start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_db_refresh_queued",
+        user_id=user.id,
+        username=user.username,
+        details=f"dry_run={payload.dry_run} selected={len(selected_files or [])}",
+    )
     return {
         "success": True,
         "queued": True,
@@ -472,6 +479,13 @@ def cidr_db_generate(
             return estimate_cidr_matches_from_db(progress_callback=progress_callback, **common_kwargs)
 
         start_cidr_task(task_id, _estimate_runner)
+        log_action(
+            db,
+            action="settings_cidr_db_generate_queued",
+            user_id=_.id,
+            username=_.username,
+            details=f"action=estimate dry_run={dry_run}",
+        )
         return {"success": True, "queued": True, "task_id": task_id, "message": "Dry-run генерации из БД запущен"}
     # The compile is long and its apply step would fail on a busy node: reject
     # before the task exists instead of failing after a 10-minute compile.
@@ -546,6 +560,16 @@ def cidr_db_generate(
         return result
 
     start_cidr_task(task_id, _generate_runner)
+    log_action(
+        db,
+        action="settings_cidr_db_generate_queued",
+        user_id=_.id,
+        username=_.username,
+        details=(
+            f"action={action} deploy_after={payload.deploy_after} "
+            f"target_node_id={payload.target_node_id}"
+        ),
+    )
     return {"success": True, "queued": True, "task_id": task_id, "message": "Генерация CIDR-файлов из БД запущена"}
 
 
@@ -723,6 +747,13 @@ def cidr_db_clear(
     )
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "Ошибка очистки"))
+    log_action(
+        db,
+        action="settings_cidr_db_clear",
+        user_id=user.id,
+        username=user.username,
+        details=f"selected={len(payload.selected_files or [])}",
+    )
     return result
 
 
@@ -765,6 +796,13 @@ def antifilter_refresh(user: User = Depends(require_admin), db: Session = Depend
             inner_db.close()
 
     start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_antifilter_refresh_queued",
+        user_id=user.id,
+        username=user.username,
+        details=f"task_id={task_id}",
+    )
     return {
         "success": True,
         "queued": True,

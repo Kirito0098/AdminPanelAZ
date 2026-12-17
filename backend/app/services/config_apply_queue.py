@@ -85,7 +85,7 @@ def enqueue_doall_and_replicate(
             if captured_replicate and captured_keys:
                 if progress_updater:
                     progress_updater(70, f"{node.name}: HA-репликация файлов…")
-                maybe_replicate_config_files(
+                replication = maybe_replicate_config_files(
                     db,
                     node_id=captured_node_id,
                     file_keys=captured_keys,
@@ -93,7 +93,36 @@ def enqueue_doall_and_replicate(
                     content_overrides=captured_overrides,
                 )
                 db.commit()
-            return {"ok": True, "output": output, "node_id": captured_node_id}
+                errors = (replication or {}).get("errors") or []
+                if errors:
+                    details = "; ".join(
+                        f"{item.get('node_name') or item.get('node_id') or 'реплика'}: "
+                        f"{item.get('error') or item.get('message') or 'ошибка'}"
+                        for item in errors
+                        if isinstance(item, dict)
+                    )
+                    message = "Файлы сохранены, но HA-репликация завершилась с ошибками"
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": f"{message}: {details}" if details else message,
+                        "output": output,
+                        "node_id": captured_node_id,
+                    }
+                if (
+                    isinstance(replication, dict)
+                    and replication.get("success") is False
+                    and not replication.get("skipped")
+                ):
+                    message = "Файлы сохранены, но HA-репликация не удалась"
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "output": output,
+                        "node_id": captured_node_id,
+                    }
+            return {"success": True, "ok": True, "output": output, "node_id": captured_node_id}
         finally:
             db.close()
 

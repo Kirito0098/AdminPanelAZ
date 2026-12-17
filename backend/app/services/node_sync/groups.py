@@ -95,6 +95,7 @@ def validate_sync_group_payload(
     primary_node_id: int,
     replica_node_ids: list[int],
     exclude_group_id: int | None = None,
+    existing_group: NodeSyncGroup | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not replica_node_ids:
@@ -102,10 +103,15 @@ def validate_sync_group_payload(
     if primary_node_id in replica_node_ids:
         errors.append("Primary не может быть в списке replica")
 
+    existing_primary_id = existing_group.primary_node_id if existing_group else None
+    existing_replica_ids = (
+        set(parse_replica_node_ids(existing_group.replica_node_ids)) if existing_group else set()
+    )
+
     primary = db.get(Node, primary_node_id)
     if not primary:
         errors.append(f"Primary узел {primary_node_id} не найден")
-    elif primary.status != NodeStatus.online:
+    elif primary.status != NodeStatus.online and primary.id != existing_primary_id:
         errors.append(f"Primary узел «{primary.name}» не online")
 
     replica_nodes: list[Node] = []
@@ -114,7 +120,7 @@ def validate_sync_group_payload(
         if not node:
             errors.append(f"Replica узел {node_id} не найден")
             continue
-        if node.status != NodeStatus.online:
+        if node.status != NodeStatus.online and node_id not in existing_replica_ids:
             errors.append(f"Replica «{node.name}» не online")
         existing = find_group_for_node(db, node_id, exclude_group_id=exclude_group_id)
         if existing:
@@ -165,6 +171,13 @@ def raise_if_preflight_errors(errors: list[str]) -> None:
         # message keeps the preflight reason readable for the UI parser; errors stays for callers.
         detail={"message": "; ".join(errors), "errors": errors},
     )
+
+
+def reset_sync_group_verify_state(group: NodeSyncGroup) -> None:
+    group.last_verify_result = None
+    group.last_verify_at = None
+    group.last_sync_error = None
+    group.sync_status = SyncStatus.unknown
 
 
 def apply_group_fields(

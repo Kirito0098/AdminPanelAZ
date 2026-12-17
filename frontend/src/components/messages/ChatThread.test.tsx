@@ -214,3 +214,73 @@ describe('ChatThread поле ответа', () => {
     expect(messagesApi.sendUserMessage).toHaveBeenCalledWith(1, 'первая\nвторая')
   })
 })
+
+describe('ChatThread защита от устаревших ответов', () => {
+  it('сохраняет отправленное сообщение, если первичная загрузка ответила позже', async () => {
+    const initial = deferred<UserMessageItem[]>()
+    messagesApi.getUserMessages.mockReset()
+    messagesApi.getUserMessages.mockReturnValueOnce(initial.promise)
+    messagesApi.sendUserMessage.mockReset()
+    messagesApi.sendUserMessage.mockResolvedValue({
+      message: message(10, false),
+      delivered: true,
+      warning: null,
+    })
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    fireEvent.change(screen.getByLabelText('Ответ абоненту'), { target: { value: 'новое' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+    await flush()
+    expect(screen.getByText('сообщение 10')).toBeTruthy()
+
+    await act(async () => {
+      initial.resolve([message(1, false)])
+    })
+    await flush()
+
+    expect(screen.getByText('сообщение 1')).toBeTruthy()
+    expect(screen.getByText('сообщение 10')).toBeTruthy()
+  })
+
+  it('сохраняет отправленное сообщение, если обновление ленты ответило позже', async () => {
+    vi.useFakeTimers()
+    try {
+      const refresh = deferred<UserMessageItem[]>()
+      messagesApi.getUserMessages.mockReset()
+      messagesApi.getUserMessages.mockResolvedValueOnce([message(1, false)])
+      messagesApi.getUserMessages.mockReturnValueOnce(refresh.promise)
+      messagesApi.sendUserMessage.mockReset()
+      messagesApi.sendUserMessage.mockResolvedValue({
+        message: message(10, false),
+        delivered: true,
+        warning: null,
+      })
+
+      render(<ChatThread userId={1} />)
+      await flush()
+      expect(screen.getByText('сообщение 1')).toBeTruthy()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      await flush()
+
+      fireEvent.change(screen.getByLabelText('Ответ абоненту'), { target: { value: 'новое' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+      await flush()
+      expect(screen.getByText('сообщение 10')).toBeTruthy()
+
+      await act(async () => {
+        refresh.resolve([message(1, false)])
+      })
+      await flush()
+
+      expect(screen.getByText('сообщение 1')).toBeTruthy()
+      expect(screen.getByText('сообщение 10')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

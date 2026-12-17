@@ -45,6 +45,7 @@ import {
   isWrongVersionSslError,
   mtlsSwitchCandidates,
   nodeTransportId,
+  rollingUpdateCandidates,
 } from '@/components/nodes/nodeHelpers'
 import { isProxyNode, PROXY_DEFAULT_PORT, VPN_DEFAULT_PORT } from '@/components/nodes/nodeKind'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
@@ -105,6 +106,10 @@ import {
   resolveProxyLinkSelectorValue,
 } from '@/lib/proxyLinkTarget'
 import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
+import {
+  formatRollingUpdateIssue,
+  parseRollingUpdateSummary,
+} from '@/lib/rollingUpdateSummary'
 import { cn } from '@/lib/utils'
 import type {
   Node,
@@ -150,6 +155,7 @@ export default function NodesPage() {
     nodes,
     syncGroups,
     syncGroupsLoaded,
+    syncGroupsError,
     refresh,
     refreshNodes,
     refreshSyncGroups,
@@ -824,13 +830,34 @@ export default function NodesPage() {
       notifyError('Выберите хотя бы один узел')
       return
     }
+    const candidates = rollingUpdateCandidates(getSelectedNodes(nodes, nodeIds))
+    if (candidates.length === 0) {
+      notifyError('Rolling update доступен только удалённым VPN-узлам')
+      return
+    }
     setRollingUpdating(true)
     try {
-      const result = await rollingNodeUpdate(nodeIds)
+      const result = await rollingNodeUpdate(candidates.map((node) => node.id))
       if (result.task_id) {
         startRollPoll(result.task_id, {
           onComplete: async (task) => {
-            success(task.message || 'Rolling update завершён')
+            const summary = parseRollingUpdateSummary(task)
+            if (summary && summary.failed.length > 0) {
+              notifyError(
+                `Rolling update: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
+              )
+              if (summary.skipped.length > 0) {
+                warning(
+                  `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                )
+              }
+            } else if (summary && summary.skipped.length > 0) {
+              warning(
+                `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+              )
+            } else {
+              success(task.message || 'Rolling update завершён')
+            }
             setSelectedNodeIds([])
             await reloadNodes()
             setRollingUpdating(false)
@@ -980,6 +1007,7 @@ export default function NodesPage() {
         const mtlsCandidates = mtlsSwitchCandidates(selected)
         let enabled = 0
         const failed: string[] = []
+        const unhealthy: string[] = []
         for (const node of mtlsCandidates) {
           try {
             const preflight = await preflightNodeTransport(node.id, 'mtls')
@@ -990,11 +1018,20 @@ export default function NodesPage() {
               continue
             }
             await patchNodeTransport(node.id, 'mtls')
-            enabled += 1
             try {
-              await checkNodeHealth(node.id)
-            } catch {
-              // health after mTLS is best-effort
+              const health = await checkNodeHealth(node.id)
+              if (health.status === 'online') {
+                enabled += 1
+              } else {
+                const label = statusLabels[health.status] ?? health.status
+                const errDetail =
+                  typeof health.health?.error === 'string' ? health.health.error : null
+                unhealthy.push(`${node.name}: ${errDetail ?? label}`)
+              }
+            } catch (err) {
+              unhealthy.push(
+                `${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки здоровья'}`,
+              )
             }
           } catch (err) {
             failed.push(`${node.name}: ${err instanceof ApiError ? err.message : 'ошибка'}`)
@@ -1002,12 +1039,19 @@ export default function NodesPage() {
         }
         closeBulkConfirm()
         await reloadNodes()
-        if (failed.length === 0) {
+        const issues = [...failed, ...unhealthy]
+        if (issues.length === 0) {
           success(`mTLS включён на ${enabled} узл(ах)`)
         } else if (enabled === 0) {
-          notifyError(`Не удалось включить mTLS. ${failed[0]}`)
+          if (failed.length > 0) {
+            notifyError(`Не удалось включить mTLS. ${failed[0]}`)
+          } else {
+            notifyError(`mTLS включён, но узлы не ответили: ${unhealthy.join('; ')}`)
+          }
         } else {
-          warning(`mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов)`)
+          warning(
+            `mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов). ${issues.join('; ')}`,
+          )
         }
       }
     } finally {
@@ -1103,7 +1147,9 @@ export default function NodesPage() {
         nodes={nodes}
         initialGroups={syncGroups}
         groupsLoaded={syncGroupsLoaded}
+        groupsError={syncGroupsError}
         onGroupsChanged={applySyncGroups}
+        onRetryGroups={refreshSyncGroups}
       />
 
       {(rollPolling || rollTask) && (
@@ -1271,6 +1317,7 @@ export default function NodesPage() {
                     onRestart={() => handleRestartAgent(node)}
                     onRotateKey={() => handleRotateKey(node)}
                     onTransportChange={(transport) => handleTransportChange(node, transport)}
+                    onConfigureSsh={() => openSshDialog(node)}
                     onEdit={() => openEdit(node)}
                     onDelete={() => handleDelete(node)}
                     onAssignToUsers={
@@ -1452,6 +1499,7 @@ export default function NodesPage() {
                                     onTransportChange={(transport) =>
                                       handleTransportChange(node, transport)
                                     }
+                                    onConfigureSsh={() => openSshDialog(node)}
                                     onEdit={() => openEdit(node)}
                                     onDelete={() => handleDelete(node)}
                                     onAssignToUsers={

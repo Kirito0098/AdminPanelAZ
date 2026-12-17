@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodeTransportSelect from './NodeTransportSelect'
 import type { Node } from '@/types'
@@ -51,5 +51,25 @@ describe('NodeTransportSelect: список транспортов', () => {
     await act(async () => {
       resolve({ items: [{ id: 'http', label: 'HTTP', available: true }] })
     })
+  })
+
+  it('для SSH-узла показывает действие «Настроить SSH»', () => {
+    api.listNodeTransports.mockResolvedValue({
+      items: [{ id: 'ssh', label: 'SSH tunnel', available: true }],
+    })
+    const onConfigureSsh = vi.fn()
+    const sshNode = { ...node(), transport: 'ssh' } as Node
+
+    const view = render(
+      <NodeTransportSelect node={sshNode} onConfigureSsh={onConfigureSsh} onChange={() => {}} />,
+    )
+
+    fireEvent.click(screen.getByTitle('Настроить SSH'))
+    expect(onConfigureSsh).toHaveBeenCalledTimes(1)
+
+    view.rerender(
+      <NodeTransportSelect node={node()} onConfigureSsh={onConfigureSsh} onChange={() => {}} />,
+    )
+    expect(screen.queryByTitle('Настроить SSH')).toBeNull()
   })
 })

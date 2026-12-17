@@ -42,6 +42,7 @@ def captured(monkeypatch):
     """Run the router task synchronously and capture pipeline kwargs."""
     seen: dict = {}
     monkeypatch.setattr(cidr_db_router, "require_ha_primary_for_config_ops", lambda db: None)
+    monkeypatch.setattr(cidr_db_router, "log_action", lambda *_a, **_k: None)
     monkeypatch.setattr(
         cidr_db_router, "start_pipeline_task", lambda task_type, message: ("task-1", None)
     )
@@ -72,7 +73,9 @@ def test_generate_forwards_dpi_fields(captured):
         dpi_priority_min_budget=50,
     )
 
-    cidr_db_router.cidr_db_generate(payload, None, db=object())
+    cidr_db_router.cidr_db_generate(
+        payload, SimpleNamespace(id=1, username="admin"), db=object()
+    )
 
     assert captured["compile"]["dpi_priority_files"] == [AKAMAI]
     assert captured["compile"]["dpi_mandatory_files"] == [CLOUDFLARE]
@@ -86,7 +89,9 @@ def test_estimate_forwards_dpi_fields(captured):
         dpi_priority_min_budget=10,
     )
 
-    cidr_db_router.cidr_db_generate(payload, None, db=object())
+    cidr_db_router.cidr_db_generate(
+        payload, SimpleNamespace(id=1, username="admin"), db=object()
+    )
 
     assert captured["estimate"]["dpi_priority_files"] == [CLOUDFLARE]
     assert captured["estimate"]["dpi_mandatory_files"] is None
@@ -96,7 +101,9 @@ def test_estimate_forwards_dpi_fields(captured):
 def test_dry_run_uses_estimate_without_dpi_fields(captured):
     payload = cidr_db_router.CidrDbGenerateRequest(action="generate", dry_run=True)
 
-    cidr_db_router.cidr_db_generate(payload, None, db=object())
+    cidr_db_router.cidr_db_generate(
+        payload, SimpleNamespace(id=1, username="admin"), db=object()
+    )
 
     assert "compile" not in captured
     assert captured["estimate"]["dpi_priority_files"] is None

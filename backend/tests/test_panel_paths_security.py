@@ -24,6 +24,8 @@ from app.services.panel_paths import AccessPathError, normalize_access_path_inpu
         "/a#b",
         "/api",
         "/assets",
+        "/p",
+        "/p/token",
     ],
 )
 def test_access_path_input_rejects_unsafe_values(raw):

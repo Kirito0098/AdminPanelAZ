@@ -769,8 +769,44 @@ def redeem_unlock_code(
         raise
 
     if owner_user is not None and user_subscription is not None:
-        user_subscription.reconcile_owned_clients_access_until(db, owner_user)
-        user_subscription.replicate_access_until_changes(db, user_changes, actor="unlock_codes")
+        reconcile = {"synced": 0, "reconcile_errors": [], "warning": None}
+        warnings: list[str] = []
+        try:
+            reconcile = user_subscription.reconcile_owned_clients_access_until(db, owner_user)
+        except Exception as exc:  # noqa: BLE001 — код уже списан, ошибка reconcile не должна ронять ответ
+            logger.warning(
+                "unlock redeem owner reconcile failed user_id=%s: %s",
+                owner_user.id,
+                exc,
+                exc_info=True,
+            )
+            reconcile = {
+                "synced": 0,
+                "reconcile_errors": [{"error": str(exc)}],
+                "warning": f"Каскад срока подписки частично выполнен — reconcile: {exc}",
+            }
+        if reconcile.get("warning"):
+            warnings.append(str(reconcile["warning"]))
+        replicate_errors: list[dict] = []
+        try:
+            replicate_errors = user_subscription.replicate_access_until_changes(
+                db, user_changes, actor="unlock_codes"
+            )
+        except Exception as exc:  # noqa: BLE001 — HA-репликация best-effort после коммита
+            logger.warning(
+                "unlock redeem owner HA replicate failed user_id=%s: %s",
+                owner_user.id,
+                exc,
+                exc_info=True,
+            )
+            replicate_errors = [{"error": str(exc)}]
+        if replicate_errors:
+            warning = user_subscription._format_cascade_warning(
+                reconcile_errors=list(reconcile.get("reconcile_errors") or []),
+                replicate_errors=replicate_errors,
+            )
+            if warning and warning not in warnings:
+                warnings.append(warning)
         # Task 7: owner redeem is an extension — reset traffic counter, lift
         # user_traffic_limit, auto-apply creations, notify owner.
         from app.services.user_access_extend import on_user_access_extended
@@ -783,18 +819,42 @@ def redeem_unlock_code(
             )
             .all()
         )
-        on_user_access_extended(
-            db,
-            owner_user,
-            actor="unlock_codes",
-            previous_access_until=previous_access_until,
-            configs_were_kept=len(owned) > 0,
-        )
+        try:
+            on_user_access_extended(
+                db,
+                owner_user,
+                actor="unlock_codes",
+                previous_access_until=previous_access_until,
+                configs_were_kept=len(owned) > 0,
+            )
+        except Exception as exc:  # noqa: BLE001 — побочный хук после коммита кода не должен ронять ответ
+            logger.warning(
+                "unlock redeem owner extension hook failed user_id=%s: %s",
+                owner_user.id,
+                exc,
+                exc_info=True,
+            )
+            warnings.append(f"Продление оформлено, но хук после продления не выполнен: {exc}")
+    else:
+        warnings = []
 
     if owner_user is None:
         for protocol in protocols_applied:
             policy_client_name = canonical_client_name if protocol == "openvpn" else canonical_client_name.lower()
-            _reconcile_access_until(policy_service, protocol, policy_client_name)
+            try:
+                _reconcile_access_until(policy_service, protocol, policy_client_name)
+            except Exception as exc:  # noqa: BLE001 — код уже списан, ошибка узла не должна ронять ответ
+                logger.warning(
+                    "unlock redeem reconcile failed protocol=%s node_id=%s client=%s: %s",
+                    protocol,
+                    node_id,
+                    policy_client_name,
+                    exc,
+                    exc_info=True,
+                )
+                warnings.append(
+                    f"Не удалось применить политику доступа на узле ({protocol}): {exc}"
+                )
 
     _replicate_redeemed_access_until(
         db,
@@ -807,11 +867,12 @@ def redeem_unlock_code(
         "grant_days": grant_days,
         "protocols_applied": protocols_applied,
         "access_until_by_protocol": access_until_by_protocol,
+        "warnings": warnings,
     }
 
 
 def redeem_unlock_code_for_user(db: Session, *, code: str, user: User) -> dict:
-    """Owner-scope redeem: anchor on first owned primary config (lowest node_id, name)."""
+    """Owner-scope redeem: try every owned primary config until one fits the code."""
     configs = (
         db.query(VpnConfig)
         .filter(VpnConfig.owner_id == user.id, VpnConfig.ha_primary_config_id.is_(None))
@@ -820,19 +881,34 @@ def redeem_unlock_code_for_user(db: Session, *, code: str, user: User) -> dict:
     )
     if not configs:
         raise ValueError("Нет конфигураций для продления — обратитесь к администратору")
-    anchor = configs[0]
-    result = redeem_unlock_code(
-        db,
-        code=code,
-        client_name=anchor.client_name,
-        node_id=anchor.node_id,
-        user_id=user.id,
+    retryable_messages = {
+        _REDEEM_CLIENT_NOT_ALLOWED_MESSAGE,
+        _REDEEM_PROTOCOL_MISMATCH_MESSAGE,
+        _REDEEM_MANUAL_BLOCK_MESSAGE,
+    }
+    last_retryable_error: str | None = None
+    for config in configs:
+        try:
+            result = redeem_unlock_code(
+                db,
+                code=code,
+                client_name=config.client_name,
+                node_id=config.node_id,
+                user_id=user.id,
+            )
+        except ValueError as exc:
+            if str(exc) in retryable_messages:
+                last_retryable_error = str(exc)
+                continue
+            raise
+        _notify_unlock_redeemed(
+            db,
+            user_id=user.id,
+            client_name=config.client_name,
+            code=code,
+            grant_days=int(result.get("grant_days") or 0),
+        )
+        return result
+    raise ValueError(
+        last_retryable_error or "Нет конфигураций для продления — обратитесь к администратору"
     )
-    _notify_unlock_redeemed(
-        db,
-        user_id=user.id,
-        client_name=anchor.client_name,
-        code=code,
-        grant_days=int(result.get("grant_days") or 0),
-    )
-    return result

@@ -33,7 +33,7 @@ from app.services.feature_guards import get_feature_service
 from app.services.feature_toggles import is_awg2_enabled
 from app.services.node_compare_metrics import get_traffic_totals_by_node
 from app.services.notify_time import _timezone_suffix, format_notify_when, resolve_notify_timezone
-from app.services.protocols import protocol_badge
+from app.services.protocols import protocol_badge, protocol_from_profile
 from app.services.resource_metrics import get_latest_samples_by_node, get_resource_stats_by_node
 from app.services.telegram import send_tg_message, send_tg_message_result, send_tg_photo
 from app.services.traffic_limit import human_bytes
@@ -46,10 +46,6 @@ DAILY_REPORT_DAYS = 1
 DAILY_TOP_CLIENTS_LIMIT = 3
 WEEKLY_TOP_CLIENTS_LIMIT = 5
 _CIDR_OK_STATUSES = frozenset({"ok", "success"})
-
-
-def _wg_profile(profile: str | None) -> bool:
-    return "-wg" in (profile or "").lower()
 
 
 def _to_naive_utc(dt: datetime) -> datetime:
@@ -70,7 +66,8 @@ def _session_active_interval(
         return None
 
     connected_ts = int(session.connected_since_ts or 0)
-    is_wg = _wg_profile(session.profile)
+    protocol = protocol_from_profile(session.profile)
+    is_wg = protocol in {"wireguard", "amneziawg2"}
 
     if connected_ts > 0:
         sess_start = datetime.utcfromtimestamp(connected_ts)
@@ -159,12 +156,15 @@ def _session_stats_by_node(
     fleet_intervals: dict[str, list[tuple[datetime, datetime]]] = {"openvpn": [], "wireguard": []}
 
     for session in _query_period_sessions(db, since=since):
+        protocol = protocol_from_profile(session.profile)
+        if protocol == "amneziawg2":
+            continue
         interval = _session_active_interval(session, since, until)
         if interval is None:
             continue
         start, end = interval
         node_id = int(session.node_id)
-        bucket = "wireguard" if _wg_profile(session.profile) else "openvpn"
+        bucket = "wireguard" if protocol == "wireguard" else "openvpn"
         overlap_totals[node_id][bucket] += (end - start).total_seconds()
         intervals_by_node[node_id][bucket].append(interval)
         fleet_intervals[bucket].append(interval)
@@ -305,8 +305,11 @@ def build_noc_summary(db: Session) -> dict:
     total_ovpn = 0
     total_wg = 0
     for node_id, profile, count in active_rows:
+        protocol = protocol_from_profile(profile)
+        if protocol == "amneziawg2":
+            continue
         bucket = sessions_by_node.setdefault(int(node_id), {"openvpn": 0, "wireguard": 0})
-        if _wg_profile(profile):
+        if protocol == "wireguard":
             bucket["wireguard"] += int(count or 0)
             total_wg += int(count or 0)
         else:

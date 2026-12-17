@@ -77,7 +77,9 @@ export function configMatchesTab(config: VpnConfig, tab: ProtocolTab): boolean {
   }
   if (config.vpn_type === 'amneziawg2') return false
   if (tab === 'openvpn') return config.vpn_type === 'openvpn'
-  if (!config.profile_files?.length) return config.vpn_type === 'wireguard'
+  if (!config.profile_files?.length) {
+    return tab === 'wireguard' && config.vpn_type === 'wireguard'
+  }
   if (tab === 'amneziawg') return hasProtocolProfiles(config, 'amneziawg')
   return hasProtocolProfiles(config, 'wireguard')
 }

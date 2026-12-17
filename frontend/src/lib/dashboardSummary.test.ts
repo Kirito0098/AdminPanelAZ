@@ -88,4 +88,39 @@ describe('buildDashboardSummary', () => {
     expect(summary.connected_wireguard).toBe(0)
     expect(summary.connected_amneziawg2).toBe(2)
   })
+
+  it('uses the active node IP instead of all cluster IPs', () => {
+    const summary = buildDashboardSummary(
+      [],
+      overview({
+        node_id: 2,
+        node_name: 'node-b',
+        server_ip: '10.0.0.1, 10.0.0.2',
+        nodes_summary: [
+          {
+            node_id: 1,
+            node_name: 'node-a',
+            server_ip: '10.0.0.1',
+            status: 'online',
+            connected_openvpn: 0,
+            connected_wireguard: 0,
+            active_services: 0,
+            total_services: 0,
+          },
+          {
+            node_id: 2,
+            node_name: 'node-b',
+            server_ip: '10.0.0.2',
+            status: 'online',
+            connected_openvpn: 0,
+            connected_wireguard: 0,
+            active_services: 0,
+            total_services: 0,
+          },
+        ],
+      }),
+    )
+
+    expect(summary.server_ip).toBe('10.0.0.2')
+  })
 })

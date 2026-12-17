@@ -85,7 +85,7 @@ export default function NotificationBell() {
               streamError={streamError}
               onRetryStream={retryStream}
               onRetry={() => void refetchBell()}
-              onMarkAllRead={() => void markAllRead()}
+              onMarkAllRead={() => void markAllRead(true)}
               onMarkRead={markRead}
             />
           </DropdownMenuContent>
@@ -119,7 +119,7 @@ export default function NotificationBell() {
           streamError={streamError}
           onRetryStream={retryStream}
           onRetry={() => void refetchBell()}
-          onMarkAllRead={() => void markAllRead()}
+          onMarkAllRead={() => void markAllRead(true)}
           onMarkRead={markRead}
         />
       </div>

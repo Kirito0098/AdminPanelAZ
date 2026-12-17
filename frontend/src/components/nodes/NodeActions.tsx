@@ -27,6 +27,7 @@ type NodeActionsProps = {
   onRestart: () => void
   onRotateKey: () => void
   onTransportChange: (transport: NodeTransportId) => void
+  onConfigureSsh?: () => void
   onEdit: () => void
   onDelete: () => void
   /** Stage 4: выдать сервер пользователям (показывается только для доступных серверов). */
@@ -47,6 +48,7 @@ export default function NodeActions({
   onRestart,
   onRotateKey,
   onTransportChange,
+  onConfigureSsh,
   onEdit,
   onDelete,
   onAssignToUsers,
@@ -116,6 +118,7 @@ export default function NodeActions({
             node={node}
             compact={compact}
             onChange={onTransportChange}
+            onConfigureSsh={onConfigureSsh}
           />
           {!isProxy && (
             <Button

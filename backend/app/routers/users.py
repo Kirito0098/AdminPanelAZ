@@ -136,6 +136,7 @@ from app.services.user_identity_conflict import (
 )
 from app.services.user_provisioning import (
     TASK_TYPE,
+    _protocol_feature_enabled,
     apply_users_list_filters,
     compute_plan,
     enqueue_user_delete_cleanup,
@@ -194,6 +195,13 @@ def _validate_protocols(protocols: list[str]) -> list[str]:
     for proto in protocols:
         if proto not in allowed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Протокол «{proto}» не поддерживается")
+    feature = get_feature_service()
+    disabled = [proto for proto in protocols if not _protocol_feature_enabled(feature, proto)]
+    if disabled:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Протокол «{disabled[0]}» отключён администратором",
+        )
     return list(protocols)
 
 
@@ -445,7 +453,11 @@ def list_telegram_linked_users(
     """Лёгкий список пользователей с Telegram ID: странице Telegram не нужен полный UserResponse."""
     rows = (
         db.query(User)
-        .filter(User.telegram_id.isnot(None), User.telegram_id != "")
+        .filter(
+            User.is_active.is_(True),
+            User.telegram_id.isnot(None),
+            User.telegram_id != "",
+        )
         .order_by(User.id)
         .all()
     )
@@ -1008,8 +1020,8 @@ def approve_access_request(
                     status.HTTP_400_BAD_REQUEST,
                     detail="Дата продления должна быть позже текущего срока доступа",
                 )
-            # Сервис продлевает на целое число дней от max(сейчас, текущий срок).
-            ad_hoc = {"days": max(1, math.ceil(delta / 86400))}
+            # Явная дата из календаря — точный срок, без округления до суток.
+            ad_hoc = {"access_until": target}
         else:
             ad_hoc = {"days": payload.days}
     try:
@@ -1662,11 +1674,13 @@ def extend_user_access(
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
     new_until = compute_extended_access_until(get_user_access_until(user), payload.days)
-    set_user_access_until(db, user, new_until, actor=current_user.username)
+    _, cascade = set_user_access_until(db, user, new_until, actor=current_user.username)
     _record_user_history(
         db, action="user_extend", current_user=current_user, user=user, request=request
     )
-    return UserResponse.model_validate(user)
+    response = UserResponse.model_validate(user)
+    response.access_cascade_warning = (cascade or {}).get("warning")
+    return response
 
 
 @router.post("/{user_id}/traffic-counter/reset")
@@ -2132,7 +2146,7 @@ def config_delete(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    """D2: deprovision конфига; если в плане — provision_state = pending."""
+    """D2: deprovision конфига; если он в плане — ставим задачу провижининга."""
     config = _get_owned_config(db, user_id, config_id)
     op_config, node = _resolve_op_config_and_node(db, config)
     require_ha_primary_for_client_ops(db, node=node)
@@ -2140,8 +2154,14 @@ def config_delete(
     plan_delete = is_in_plan_config(db, user, op_config)
     deprovision_config(db, config=op_config, actor=current_user, notify=True, request=request)
     if plan_delete:
-        user.provision_state = "pending"
+        user.provision_state = recompute_provision_state(db, user)
         db.commit()
+        enqueue_user_provision(
+            db,
+            user_id=user.id,
+            actor_username=current_user.username,
+            confirm_deletions=False,
+        )
     return MessageResponse(message=f"Клиент '{op_config.client_name}' удалён")
 
 
@@ -2481,7 +2501,8 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
     warning: str | None = None
     if action == "extend":
         new_until = compute_extended_access_until(get_user_access_until(user), payload.days or 0)
-        set_user_access_until(db, user, new_until, actor=current_user.username)
+        _, cascade = set_user_access_until(db, user, new_until, actor=current_user.username)
+        warning = (cascade or {}).get("warning")
     elif action == "suspend":
         if user.role == UserRole.admin:
             raise HTTPException(

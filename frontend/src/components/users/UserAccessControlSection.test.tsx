@@ -5,6 +5,19 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import type { UserProvisioningCard } from '@/types'
 
 const updateUser = vi.fn()
+const usersApi = vi.hoisted(() => ({
+  extendUserAccess: vi.fn(),
+  resumeUser: vi.fn(),
+  suspendUser: vi.fn(),
+}))
+const notif = vi.hoisted(() => ({
+  notify: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+  dismiss: vi.fn(),
+}))
 
 vi.mock('@/api/client', () => ({
   ApiError: class ApiError extends Error {},
@@ -14,11 +27,7 @@ vi.mock('@/api/client', () => ({
   rotateUserPortalLink: vi.fn(),
 }))
 
-vi.mock('@/api/users', () => ({
-  extendUserAccess: vi.fn(),
-  resumeUser: vi.fn(),
-  suspendUser: vi.fn(),
-}))
+vi.mock('@/api/users', () => usersApi)
 
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
@@ -34,14 +43,7 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 }))
 
 vi.mock('@/context/NotificationContext', () => ({
-  useNotifications: () => ({
-    notify: vi.fn(),
-    success: vi.fn(),
-    error: vi.fn(),
-    warning: vi.fn(),
-    info: vi.fn(),
-    dismiss: vi.fn(),
-  }),
+  useNotifications: () => notif,
 }))
 
 const { default: UserAccessControlSection } = await import('./UserAccessControlSection')
@@ -77,7 +79,10 @@ beforeEach(() => {
   process.env.TZ = 'Asia/Tokyo'
   setActiveTimeZone('Europe/Moscow')
   updateUser.mockReset()
-  updateUser.mockResolvedValue(undefined)
+  updateUser.mockResolvedValue({})
+  usersApi.extendUserAccess.mockReset()
+  usersApi.extendUserAccess.mockResolvedValue({})
+  for (const fn of Object.values(notif)) fn.mockReset()
 })
 
 afterEach(() => {
@@ -121,5 +126,31 @@ describe('UserAccessControlSection access date', () => {
         access_until: '2027-01-15T20:59:59.999Z',
       }),
     )
+  })
+
+  it('показывает предупреждение каскада вместо успеха при установке даты', async () => {
+    updateUser.mockResolvedValueOnce({
+      access_cascade_warning: 'частично: клиент не синхронизирован',
+    })
+    render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Установить дату' }))
+
+    await waitFor(() =>
+      expect(notif.warning).toHaveBeenCalledWith('частично: клиент не синхронизирован'),
+    )
+    expect(notif.success).not.toHaveBeenCalled()
+  })
+
+  it('показывает предупреждение каскада при продлении на дни', async () => {
+    usersApi.extendUserAccess.mockResolvedValueOnce({
+      access_cascade_warning: 'частично: узел офлайн',
+    })
+    render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '+30 дней' }))
+
+    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith('частично: узел офлайн'))
+    expect(notif.success).not.toHaveBeenCalled()
   })
 })

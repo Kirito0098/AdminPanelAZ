@@ -20,6 +20,8 @@ function stub(overrides: Partial<TelegramSettingsHook> = {}): TelegramSettingsHo
     hasNotifyRecipients: true,
     notifyRecipientIds: [],
     linkedAdmins: [],
+    selectAllNotifyRecipients: vi.fn(),
+    setNotifyRecipientsAll: vi.fn(),
     setNotifyRecipientIds: vi.fn(),
     linkedUsersError: null,
     load: vi.fn(),
@@ -61,21 +63,48 @@ describe('TelegramAlerts: ошибки загрузки', () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
-  it('выбранные отвязанные получатели: предупреждает и даёт сбросить выбор', () => {
-    const setNotifyRecipientIds = vi.fn()
+  it('выбранные отвязанные получатели: предупреждает и переводит на «всем привязанным»', () => {
+    const selectAllNotifyRecipients = vi.fn()
     const linkedAdmins = [{ id: 1, username: 'root', role: 'admin', telegram_id: '1001' }] as TelegramLinkedUser[]
     renderAlerts(
       stub({
         hasNotifyRecipients: false,
         notifyRecipientIds: [99],
         linkedAdmins,
-        setNotifyRecipientIds,
+        selectAllNotifyRecipients,
       }),
     )
 
     expect(screen.getByText('Выбранные получатели отвязаны от Telegram')).toBeTruthy()
     expect(screen.queryByText('Уведомления включены, но получателей нет')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить выбор' }))
-    expect(setNotifyRecipientIds).toHaveBeenCalledWith([])
+    expect(selectAllNotifyRecipients).toHaveBeenCalledTimes(1)
+  })
+
+  it('пустой явный список при привязанных администраторах объясняет, что уведомления никому не идут', () => {
+    const linkedAdmins = [{ id: 1, username: 'root', role: 'admin', telegram_id: '1001' }] as TelegramLinkedUser[]
+    renderAlerts(
+      stub({
+        hasNotifyRecipients: false,
+        notifyRecipientIds: [],
+        linkedAdmins,
+      }),
+    )
+
+    expect(screen.getByText('Получатели не выбраны')).toBeTruthy()
+    expect(screen.queryByText(/Ни у одного администратора не указан Telegram ID/)).toBeNull()
+  })
+
+  it('без привязанных администраторов показывает отсутствие Telegram ID', () => {
+    renderAlerts(
+      stub({
+        hasNotifyRecipients: false,
+        notifyRecipientIds: [],
+        linkedAdmins: [],
+      }),
+    )
+
+    expect(screen.getByText('Уведомления включены, но получателей нет')).toBeTruthy()
+    expect(screen.getByText(/Ни у одного администратора не указан Telegram ID/)).toBeTruthy()
   })
 })

@@ -48,6 +48,7 @@ interface MonitoringChartsProps {
   historyPeriod?: '1h' | '6h' | '24h'
   onHistoryPeriodChange?: (period: '1h' | '6h' | '24h') => void
   historyLoading?: boolean
+  historyError?: string | null
 }
 
 export default function MonitoringCharts({
@@ -56,6 +57,7 @@ export default function MonitoringCharts({
   historyPeriod = '1h',
   onHistoryPeriodChange,
   historyLoading = false,
+  historyError,
 }: MonitoringChartsProps) {
   const { isEnabled } = useFeatureModules()
   const showAwg2 = isEnabled('awg2')
@@ -135,6 +137,8 @@ export default function MonitoringCharts({
       >
         {historyLoading && serverPoints.length < 2 ? (
           <MonitoringChartEmpty>Загрузка истории...</MonitoringChartEmpty>
+        ) : historyError && serverPoints.length < 2 ? (
+          <MonitoringChartEmpty>{historyError}</MonitoringChartEmpty>
         ) : history.length < 2 ? (
           <MonitoringChartEmpty>Ожидание данных... (минимум 2 точки)</MonitoringChartEmpty>
         ) : (

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodeSyncGroupSection from './NodeSyncGroupSection'
 import type { Node, NodeSyncGroup } from '@/types'
@@ -66,15 +66,17 @@ vi.mock('@/components/ui/select', () => ({
   SelectTrigger: () => null,
   SelectValue: () => null,
   SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  SelectItem: ({ value }: { value: string }) => <option value={value}>{value}</option>,
+  SelectItem: ({ value, children }: { value: string; children?: React.ReactNode }) => (
+    <option value={value}>{children ?? value}</option>
+  ),
 }))
 
-function node(id: number, name: string): Node {
+function node(id: number, name: string, status: Node['status'] = 'online'): Node {
   return {
     id,
     name,
     host: `10.0.0.${id}`,
-    status: 'online',
+    status,
     node_kind: 'vpn',
     is_local: false,
     transport: 'http',
@@ -296,5 +298,136 @@ describe('NodeSyncGroupSection: блок доменов одинаков в ка
 
     expect(screen.getAllByText('ovpn.example.com').length).toBeGreaterThan(0)
     expect(screen.getAllByText('wg.example.com').length).toBeGreaterThan(0)
+  })
+})
+
+describe('NodeSyncGroupSection: одна операция на все группы', () => {
+  it('блокирует действия других групп, пока идёт проверка', async () => {
+    const groupA: NodeSyncGroup = { ...createdGroup(), id: 5, name: 'A' }
+    const groupB: NodeSyncGroup = { ...createdGroup(), id: 6, name: 'B' }
+    let resolveVerify!: (value: unknown) => void
+    api.verifyNodeSyncGroup.mockReset()
+    api.verifyNodeSyncGroup.mockReturnValue(
+      new Promise((resolve) => {
+        resolveVerify = resolve
+      }),
+    )
+
+    render(
+      <NodeSyncGroupSection
+        nodes={nodes}
+        groupsLoaded
+        initialGroups={[groupA, groupB]}
+      />,
+    )
+
+    const verifyButtons = screen.getAllByRole('button', { name: /Проверить/ })
+    expect(verifyButtons).toHaveLength(2)
+    fireEvent.click(verifyButtons[0])
+
+    await waitFor(() => expect(api.verifyNodeSyncGroup).toHaveBeenCalledWith(5))
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole('button', { name: /Проверить/ })
+          .every((button) => button.hasAttribute('disabled')),
+      ).toBe(true)
+    })
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Проверить/ })[1])
+    expect(api.verifyNodeSyncGroup).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveVerify({
+        ready: true,
+        shared_domain: 'ovpn.example.com',
+        primary_node_id: 11,
+        replicas: [],
+        summary: 'ok',
+      })
+    })
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+  })
+})
+
+describe('NodeSyncGroupSection: ошибка загрузки групп из контекста', () => {
+  it('показывает ошибку с повтором вместо пустого состояния', async () => {
+    const onRetryGroups = vi.fn(async () => undefined)
+    render(
+      <NodeSyncGroupSection
+        nodes={nodes}
+        groupsLoaded={false}
+        initialGroups={[]}
+        groupsError="Сервис недоступен"
+        onRetryGroups={onRetryGroups}
+      />,
+    )
+
+    expect(await screen.findByText('Сервис недоступен')).toBeTruthy()
+    expect(screen.queryByText(/Нет групп/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Повторить/ }))
+    expect(onRetryGroups).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('NodeSyncGroupSection: offline-участники в редактировании', () => {
+  const mixedNodes = [
+    node(10, 'primary-10'),
+    node(11, 'replica-11', 'offline'),
+    node(12, 'replica-12'),
+  ]
+  const group: NodeSyncGroup = {
+    ...createdGroup(),
+    id: 7,
+    primary_node_id: 10,
+    replica_node_ids: [11, 12],
+    replica_node_names: ['replica-11', 'replica-12'],
+  }
+
+  it('показывает offline-реплику с пометкой и позволяет снять её', async () => {
+    api.updateNodeSyncGroup.mockReset()
+    api.updateNodeSyncGroup.mockResolvedValue({ ...group, replica_node_ids: [12] })
+    render(<NodeSyncGroupSection nodes={mixedNodes} groupsLoaded initialGroups={[group]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+    const offlineReplica = await screen.findByRole('button', {
+      name: /replica-11.*Не в сети/i,
+    })
+    fireEvent.click(offlineReplica)
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    await waitFor(() =>
+      expect(api.updateNodeSyncGroup).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ primary_node_id: 10, replica_node_ids: [12] }),
+      ),
+    )
+  })
+
+  it('показывает offline-primary выбранным и с пометкой', () => {
+    const offlinePrimaryGroup: NodeSyncGroup = {
+      ...group,
+      primary_node_id: 10,
+      replica_node_ids: [11],
+      replica_node_names: ['replica-11'],
+    }
+    const offlineNodes = [
+      node(10, 'primary-10', 'offline'),
+      node(11, 'replica-11'),
+    ]
+    render(
+      <NodeSyncGroupSection
+        nodes={offlineNodes}
+        groupsLoaded
+        initialGroups={[offlinePrimaryGroup]}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+    const select = primarySelect()
+    const option = Array.from(select.options).find((item) => item.value === '10')
+
+    expect(select.value).toBe('10')
+    expect(option?.textContent).toContain('Не в сети')
   })
 })

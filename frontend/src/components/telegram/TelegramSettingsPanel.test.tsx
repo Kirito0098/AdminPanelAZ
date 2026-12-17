@@ -82,10 +82,10 @@ function panelStub(): TelegramSettingsHook {
   } as unknown as TelegramSettingsHook
 }
 
-function renderPanel() {
+function renderPanel(activeTab: 'notify' | 'miniapp' = 'notify', overrides: Record<string, unknown> = {}) {
   render(
     <MemoryRouter>
-      <TelegramSettingsPanel tg={panelStub()} activeTab="notify" />
+      <TelegramSettingsPanel tg={{ ...panelStub(), ...overrides } as unknown as TelegramSettingsHook} activeTab={activeTab} />
     </MemoryRouter>,
   )
 }
@@ -106,5 +106,31 @@ describe('TelegramSettingsPanel: уведомления', () => {
     expect(screen.getByText(/по расписанию из профиля/)).toBeTruthy()
     expect(screen.getByText(/Значение также показывается в карточке на странице Узлы/)).toBeTruthy()
     expect(screen.queryByText(/То же значение настраивается/)).toBeNull()
+  })
+
+  it('предупреждает о несохранённых получателях и блокирует проверку', () => {
+    renderPanel('notify', { notifySettingsDirty: true })
+
+    expect(screen.getByText(/сохраните настройки, чтобы отправить проверочное сообщение/i)).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Проверить — отправить тест' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+  })
+})
+
+describe('TelegramSettingsPanel: вкладка приложения', () => {
+  it('не требует готовности входа, если токен и username бота сохранены', () => {
+    renderPanel('miniapp', {
+      settings: {
+        mini_app_url: 'https://panel.example/api/tg-mini',
+        bot_token_set: true,
+        bot_username: 'testbot',
+      },
+      loginConfigured: false,
+      miniAppReady: true,
+      botConfigured: true,
+    })
+
+    expect(screen.queryByText('Сначала настройте бота')).toBeNull()
+    expect(screen.getByDisplayValue('https://panel.example/api/tg-mini')).toBeTruthy()
   })
 })
