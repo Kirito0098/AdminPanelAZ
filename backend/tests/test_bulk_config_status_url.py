@@ -24,6 +24,34 @@ def test_bulk_config_status_url_uses_access_path(monkeypatch):
     assert response.status_url == "/panel/api/tasks/abc123"
 
 
+def test_bulk_config_operation_logs_resolved_client_ip(monkeypatch):
+    import app.config as config_module
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        config_module,
+        "get_settings",
+        lambda: SimpleNamespace(trusted_proxy_ip_list=["127.0.0.1"]),
+    )
+    monkeypatch.setattr(configs_bulk, "get_settings", lambda: SimpleNamespace(access_path=""))
+    monkeypatch.setattr(configs_bulk, "require_ha_primary_for_client_ops", lambda db: None)
+    monkeypatch.setattr(configs_bulk, "enqueue_bulk_config_op", lambda db, **kwargs: "abc123")
+    monkeypatch.setattr(configs_bulk, "log_action", lambda _db, **kwargs: calls.append(kwargs))
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7, 203.0.113.5"},
+    )
+
+    configs_bulk.bulk_config_operation(
+        BulkConfigOpRequest(operation="delete", config_ids=[1]),
+        db=object(),
+        admin=SimpleNamespace(id=1, username="admin"),
+        request=request,
+    )
+
+    assert calls[0]["remote_addr"] == "203.0.113.5"
+
+
 def test_accepted_payload_status_url_uses_settings_prefix(monkeypatch):
     task = SimpleNamespace(
         id="task-1",

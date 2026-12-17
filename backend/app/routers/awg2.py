@@ -22,6 +22,7 @@ from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.stream_ticket import (
@@ -123,6 +124,7 @@ def awg2_refresh_client_routes(
     payload: Awg2RoutesRefresh,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     node = get_active_node(db)
     if not payload.dry_run:
@@ -140,6 +142,7 @@ def awg2_refresh_client_routes(
             action="awg2_routes_refresh",
             user_id=getattr(admin, "id", None),
             username=getattr(admin, "username", None),
+            remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
             details=(
                 f"node_id={node.id};updated={summary.get('updated', 0)};"
                 f"total={summary.get('total', 0)};failed={summary.get('failed', 0)};"
@@ -167,6 +170,7 @@ def awg2_restore(
     archive: UploadFile = File(...),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
@@ -191,6 +195,7 @@ def awg2_restore(
         action="awg2_restore",
         user_id=getattr(admin, "id", None),
         username=getattr(admin, "username", None),
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"node_id={node.id};bytes={len(content)};ha_queued={bool(ha.get('queued'))}",
     )
     return {
@@ -215,6 +220,7 @@ def get_obfuscation(db: Session = Depends(get_db), _: User = Depends(require_adm
 def regenerate_obfuscation(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
@@ -228,6 +234,7 @@ def regenerate_obfuscation(
         action="awg2_obfuscation_regenerate",
         user_id=getattr(admin, "id", None),
         username=getattr(admin, "username", None),
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=(
             f"node_id={node.id};preset={result.get('preset') or '—'};"
             f"template={result.get('template') or '—'};fp={result.get('fp') or '—'};"
@@ -242,6 +249,7 @@ def apply_obfuscation(
     payload: Awg2ObfuscationApply,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
@@ -255,6 +263,7 @@ def apply_obfuscation(
         action="awg2_obfuscation_apply",
         user_id=getattr(admin, "id", None),
         username=getattr(admin, "username", None),
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=(
             f"node_id={node.id};preset={payload.preset};template={payload.template};"
             f"fp={payload.fp or '—'};mtu={payload.mtu if payload.mtu is not None else '—'};"
@@ -282,11 +291,15 @@ async def awg2_install_stream(
         node = get_active_node(db)
         require_ha_primary_for_config_ops(db, node=node)
         node_id = node.id
+        remote_addr = (
+            ip_restriction_service.get_client_ip(request) if request is not None else None
+        )
         log_action(
             db,
             action="awg2_install",
             user_id=getattr(stream_admin, "id", None),
             username=getattr(stream_admin, "username", None),
+            remote_addr=remote_addr,
             details=(
                 f"mode={mode};node_id={node_id};preset={preset or '—'};"
                 f"template={template or '—'};mtu={mtu if mtu is not None else '—'}"
@@ -305,12 +318,17 @@ async def awg2_install_stream(
     def _log_stream_complete(outcome: str) -> None:
         log_db = SessionLocal()
         try:
+            continues = outcome in {"access_revoked", "cancelled"}
             log_action(
                 log_db,
                 action="awg2_install_complete",
                 user_id=stream_user_id,
                 username=stream_username,
-                details=f"mode={mode};node_id={node_id};outcome={outcome}",
+                remote_addr=remote_addr,
+                details=(
+                    f"mode={mode};node_id={node_id};outcome={outcome};"
+                    f"operation_continues={'true' if continues else 'false'}"
+                ),
             )
         except Exception as exc:  # noqa: BLE001 — журнал не должен ломать закрытие потока
             logger.warning("awg2 install: completion log failed: %s", exc)

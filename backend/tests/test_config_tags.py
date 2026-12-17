@@ -415,3 +415,35 @@ def test_resolve_by_tags_intersects_explicit_config_ids(db, env):
     assert resolve_config_ids_by_tags(db, env.active.id, [tag.id]) == sorted(
         [selected.id, other_with_tag.id, hidden_with_tag.id]
     )
+
+
+def test_tag_mutations_log_resolved_client_ip(client, db, env, monkeypatch):
+    import app.config as config_module
+
+    monkeypatch.setattr(
+        config_module,
+        "get_settings",
+        lambda: SimpleNamespace(trusted_proxy_ip_list=["testclient"]),
+    )
+    headers = {"X-Forwarded-For": "198.51.100.7, 203.0.113.5"}
+
+    created = client.post("/api/config-tags", json={"name": "vip"}, headers=headers)
+    assert created.status_code == 201, created.text
+    tag_id = created.json()["id"]
+    assert (
+        client.patch(f"/api/config-tags/{tag_id}", json={"name": "gold"}, headers=headers).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"/api/config-tags/configs/{env.config.id}/tags",
+            json={"tag_ids": [tag_id]},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert client.delete(f"/api/config-tags/{tag_id}", headers=headers).status_code == 200
+
+    db.expire_all()
+    rows = db.query(UserActionLog).order_by(UserActionLog.id.asc()).all()
+    assert [row.remote_addr for row in rows] == ["203.0.113.5"] * 4

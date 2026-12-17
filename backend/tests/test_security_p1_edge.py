@@ -474,7 +474,7 @@ def test_x_forwarded_proto_ignored_from_untrusted_peer(monkeypatch):
 def test_panel_publish_info_ignores_spoofed_forwarded_proto(monkeypatch):
     from app.services import panel_publish_info
 
-    patched = Settings(https_public_port=443, access_path="")
+    patched = Settings(domain="", https_public_port=443, access_path="")
     monkeypatch.setattr("app.config.get_settings", lambda: patched)
     untrusted = _http_request(
         scheme="http", client_ip="203.0.113.5", headers=[(b"x-forwarded-proto", b"https")]
@@ -485,6 +485,67 @@ def test_panel_publish_info_ignores_spoofed_forwarded_proto(monkeypatch):
 
     assert panel_publish_info.resolve_request_url_root(untrusted, behind_nginx=True) == "http://panel.example.com/"
     assert panel_publish_info.resolve_request_url_root(trusted, behind_nginx=True) == "https://panel.example.com/"
+
+
+def test_panel_publish_info_ignores_spoofed_forwarded_host(monkeypatch):
+    from app.services import panel_publish_info
+
+    patched = Settings(domain="", https_public_port=443, access_path="")
+    monkeypatch.setattr("app.config.get_settings", lambda: patched)
+    untrusted = _http_request(
+        scheme="http",
+        client_ip="203.0.113.5",
+        headers=[(b"x-forwarded-host", b"attacker.example")],
+    )
+    trusted = _http_request(
+        scheme="https",
+        client_ip="127.0.0.1",
+        headers=[(b"x-forwarded-host", b"attacker.example")],
+    )
+
+    assert panel_publish_info.resolve_request_url_root(untrusted, behind_nginx=True) == "http://panel.example.com/"
+    assert panel_publish_info.resolve_request_url_root(trusted, behind_nginx=True) == "https://panel.example.com/"
+
+
+def test_panel_publish_info_rejects_host_outside_configured_domain(monkeypatch):
+    from app.services import panel_publish_info
+
+    patched = Settings(domain="panel.example.com", https_public_port=443, access_path="/panel")
+    monkeypatch.setattr("app.config.get_settings", lambda: patched)
+    spoofed_proxy = _http_request(host="attacker.example", scheme="https", client_ip="127.0.0.1")
+    spoofed_direct = _http_request(host="attacker.example", scheme="https", client_ip="203.0.113.5")
+
+    assert (
+        panel_publish_info.resolve_request_url_root(spoofed_proxy, behind_nginx=True)
+        == "https://panel.example.com/panel/"
+    )
+    assert (
+        panel_publish_info.resolve_request_url_root(spoofed_direct, behind_nginx=False)
+        == "https://panel.example.com/panel/"
+    )
+
+
+def test_panel_publish_info_keeps_matching_domain_and_subpath(monkeypatch):
+    from app.services import panel_publish_info
+
+    patched = Settings(domain="panel.example.com", https_public_port=8443, access_path="/panel")
+    monkeypatch.setattr("app.config.get_settings", lambda: patched)
+    proxied = _http_request(
+        host="panel.example.com",
+        scheme="http",
+        client_ip="127.0.0.1",
+        headers=[(b"x-forwarded-proto", b"https")],
+    )
+    direct = _http_request(host="panel.example.com:8443", scheme="https", client_ip="203.0.113.5")
+
+    assert (
+        panel_publish_info.resolve_request_url_root(proxied, behind_nginx=True)
+        == "https://panel.example.com:8443/panel/"
+    )
+    assert (
+        panel_publish_info.resolve_request_url_root(direct, behind_nginx=False)
+        == "https://panel.example.com:8443/panel/"
+    )
 
 
 def test_webauthn_origin_ignores_spoofed_forwarded_proto(monkeypatch):

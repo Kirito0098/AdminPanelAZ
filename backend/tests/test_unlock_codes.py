@@ -1706,6 +1706,37 @@ def test_redeem_owner_reconcile_exception_does_not_fail_after_commit(db):
     assert db.query(UnlockCodeRedemption).count() == 1
 
 
+def test_redeem_unlock_code_for_user_sanitizes_warnings(db):
+    node = _make_node(db)
+    owner = _make_user(db, username="owner-safe", role=UserRole.user)
+    _owned_client(db, node.id, owner.id, "Alice", _OWNER_NOW + timedelta(days=2))
+    _owned_client(db, node.id, owner.id, "Bob", _OWNER_NOW + timedelta(days=3))
+    _owner_code(db, owner, "OWNER-SAFE-01")
+
+    with (
+        patch("app.services.unlock_codes._now", return_value=_OWNER_NOW),
+        patch("app.services.access_until.get_adapter_for_node", return_value=_adapter()),
+        patch("app.services.unlock_codes._notify_unlock_redeemed"),
+        patch(
+            "app.services.user_subscription.reconcile_owned_clients_access_until",
+            side_effect=RuntimeError("replica-9 node down"),
+        ),
+        patch(
+            "app.services.node_sync.policy_sync.maybe_replicate_policy_op",
+            return_value={},
+        ),
+    ):
+        result = redeem_unlock_code_for_user(db, code="OWNER-SAFE-01", user=owner)
+
+    assert result["grant_days"] == 30
+    assert result["warnings"] == [
+        "Код активирован, но часть изменений не применилась — проверьте статус подключения"
+    ]
+    joined = " ".join(result["warnings"])
+    assert "Alice" not in joined and "Bob" not in joined
+    assert "replica-9" not in joined and "node down" not in joined
+
+
 def test_redeem_unlock_code_for_user_tries_other_owned_configs(db):
     node_a = _make_node(db, name="node-a")
     node_b = _make_node(db, name="node-b", is_local=False)

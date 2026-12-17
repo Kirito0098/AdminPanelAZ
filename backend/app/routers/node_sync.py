@@ -217,6 +217,7 @@ def _enqueue_pending_group_task(
 
 @router.get("", response_model=list[NodeSyncGroupResponse])
 def list_sync_groups(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_nodes_module(db)
     groups = db.query(NodeSyncGroup).order_by(NodeSyncGroup.name).all()
     return [_to_response(group, db) for group in groups]
 
@@ -277,6 +278,7 @@ def get_sync_group(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
@@ -465,6 +467,7 @@ def sync_group_status(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")

@@ -270,7 +270,7 @@ def test_delete_config_logs_action(db, monkeypatch):
 
     configs_router.delete_config(
         config_id,
-        SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
+        SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}),
         db=db,
         current_user=admin,
     )

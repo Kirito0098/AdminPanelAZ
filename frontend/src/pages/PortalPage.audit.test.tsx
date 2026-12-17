@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PortalPage from '@/pages/PortalPage'
@@ -194,6 +194,218 @@ describe('PortalPage: срок действия, баннер и смена то
 
     expect(await screen.findByText('Свежий портал')).toBeTruthy()
     expect(screen.queryByText('Ссылка устарела')).toBeNull()
+  })
+
+  it('не применяет поздний ручной refresh предыдущего токена после смены токена', async () => {
+    let resolveRefresh: (value: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен A' }))
+      .mockRejectedValueOnce(new Error('Не удалось обновить'))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve }))
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен B' }))
+    portalApi.redeemPublicPortalCode.mockResolvedValue({
+      ok: true,
+      grant_days: 7,
+      protocols_applied: [],
+      access_until: null,
+      access_until_by_protocol: {},
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Токен A')
+    fireEvent.change(screen.getByPlaceholderText('Введите код'), { target: { value: 'ABCD-EFGH' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(3))
+
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Токен B')).toBeTruthy()
+    await act(async () => {
+      resolveRefresh(clientMeta({ brand_title: 'Старый токен' }))
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByText('Старый токен')).toBeNull()
+    expect(screen.getByText('Токен B')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull()
+  })
+
+  it('не показывает ошибку позднего ручного refresh предыдущего токена на новом токене', async () => {
+    let rejectRefresh: (err: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен A' }))
+      .mockRejectedValueOnce(new Error('Не удалось обновить'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRefresh = reject }))
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен B' }))
+    portalApi.redeemPublicPortalCode.mockResolvedValue({
+      ok: true,
+      grant_days: 7,
+      protocols_applied: [],
+      access_until: null,
+      access_until_by_protocol: {},
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Токен A')
+    fireEvent.change(screen.getByPlaceholderText('Введите код'), { target: { value: 'ABCD-EFGH' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(3))
+
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Токен B')).toBeTruthy()
+    await act(async () => {
+      rejectRefresh(new Error('Поздняя ошибка старого токена'))
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByText(/Поздняя ошибка старого токена/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull()
+    expect(screen.getByText('Токен B')).toBeTruthy()
+  })
+
+  it('не применяет поздний ответ redeem предыдущего токена после смены токена', async () => {
+    let resolveRedeem: (value: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен A' }))
+      .mockResolvedValueOnce(clientMeta({ brand_title: 'Токен B' }))
+    portalApi.redeemPublicPortalCode.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRedeem = resolve }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Токен A')
+    fireEvent.change(screen.getByPlaceholderText('Введите код'), { target: { value: 'ABCD-EFGH' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
+    await waitFor(() => expect(portalApi.redeemPublicPortalCode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Токен B')).toBeTruthy()
+    expect(screen.queryByText('Проверка…')).toBeNull()
+    await act(async () => {
+      resolveRedeem({
+        ok: true,
+        grant_days: 7,
+        protocols_applied: ['openvpn'],
+        access_until: '2030-01-08T12:30:00',
+        access_until_by_protocol: { openvpn: '2030-01-08T12:30:00' },
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByText(/Ключ принят/)).toBeNull()
+    expect(screen.getByText('Токен B')).toBeTruthy()
+    expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(2)
+  })
+
+  it('не скрывает баннер нового токена поздним ответом dismiss предыдущего', async () => {
+    let resolveDismiss: (value: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockResolvedValueOnce({
+        kind: 'user',
+        brand_title: 'Подключение',
+        unlock_codes_enabled: false,
+        nodes: [],
+        closed_access: null,
+        portal_banner: { text: 'Старое уведомление', created_at: null },
+      })
+      .mockResolvedValueOnce({
+        kind: 'user',
+        brand_title: 'Подключение',
+        unlock_codes_enabled: false,
+        nodes: [],
+        closed_access: null,
+        portal_banner: { text: 'Новое уведомление', created_at: null },
+      })
+    portalApi.dismissPublicPortalBanner.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveDismiss = resolve }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Старое уведомление')
+    fireEvent.click(screen.getByRole('button', { name: 'Понятно' }))
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Новое уведомление')).toBeTruthy()
+
+    await act(async () => {
+      resolveDismiss(undefined)
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('Новое уведомление')).toBeTruthy()
+  })
+
+  it('не показывает ошибку позднего dismiss предыдущего токена на новом токене', async () => {
+    let rejectDismiss: (err: unknown) => void = () => {}
+    portalApi.fetchPublicPortalMeta
+      .mockResolvedValueOnce({
+        kind: 'user',
+        brand_title: 'Подключение',
+        unlock_codes_enabled: false,
+        nodes: [],
+        closed_access: null,
+        portal_banner: { text: 'Старое уведомление', created_at: null },
+      })
+      .mockResolvedValueOnce({
+        kind: 'user',
+        brand_title: 'Подключение',
+        unlock_codes_enabled: false,
+        nodes: [],
+        closed_access: null,
+        portal_banner: { text: 'Новое уведомление', created_at: null },
+      })
+    portalApi.dismissPublicPortalBanner.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectDismiss = reject }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/p/tok-1']}>
+        <Link to="/p/tok-2">другая ссылка</Link>
+        <Routes>
+          <Route path="/p/:token" element={<PortalPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('Старое уведомление')
+    fireEvent.click(screen.getByRole('button', { name: 'Понятно' }))
+    fireEvent.click(screen.getByText('другая ссылка'))
+    expect(await screen.findByText('Новое уведомление')).toBeTruthy()
+
+    await act(async () => {
+      rejectDismiss(new Error('Поздняя ошибка уведомления'))
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByText(/Поздняя ошибка уведомления/)).toBeNull()
+    expect(screen.getByText('Новое уведомление')).toBeTruthy()
   })
 
   it('не применяет ответ предыдущего токена, пришедший после ответа нового', async () => {

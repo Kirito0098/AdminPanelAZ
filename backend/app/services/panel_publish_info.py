@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from fastapi import Request
 
@@ -149,6 +149,19 @@ def is_whitelist_port_firewall_applicable(*, get_env_value: GetEnvValue | None =
     return mode in WHITELIST_PORT_FIREWALL_MODES
 
 
+def _url_hostname(host: str) -> str:
+    value = (host or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(f"//{value}")
+    except ValueError:
+        return ""
+    if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
 def _host_has_explicit_port(host: str) -> bool:
     if host.startswith("["):
         return "]:" in host
@@ -188,17 +201,20 @@ def resolve_request_url_root(
     behind_nginx: bool,
     https_public_port: int | None = None,
     access_path_value: str | None = None,
+    domain_value: str | None = None,
 ) -> str:
-    """Current browser URL root, honoring reverse-proxy forwarded headers."""
+    """Current browser URL root; client-supplied forwarded host headers are ignored."""
     from app.config import get_settings
     from app.services.panel_paths import append_access_path_to_url_root
 
-    if https_public_port is None or access_path_value is None:
-        cfg = get_settings()
-        if https_public_port is None:
-            https_public_port = cfg.https_public_port
-        if access_path_value is None:
-            access_path_value = cfg.access_path
+    cfg = get_settings()
+    if https_public_port is None:
+        https_public_port = cfg.https_public_port
+    if access_path_value is None:
+        access_path_value = cfg.access_path
+    if domain_value is None:
+        domain_value = cfg.domain
+    allowed_host = _url_hostname(domain_value)
 
     class _PathSettings:
         access_path = access_path_value or ""
@@ -208,16 +224,30 @@ def resolve_request_url_root(
 
         proto = request_scheme(request) or "http"
         host = (
-            request.headers.get("x-forwarded-host")
-            or request.headers.get("host")
+            request.headers.get("host")
             or request.url.netloc
             or ""
         ).split(",")[0].strip()
+        if allowed_host and _url_hostname(host) != allowed_host:
+            host = allowed_host
         if proto and host:
             if proto == "https":
                 host = _append_public_https_port(host, proto=proto, https_public_port=https_public_port)
             return append_access_path_to_url_root(f"{proto}://{host}/", _PathSettings())
     base = str(request.base_url)
+    if allowed_host:
+        try:
+            parsed = urlsplit(base)
+            hostname = _url_hostname(parsed.netloc)
+        except ValueError:
+            parsed = None
+            hostname = ""
+        if hostname != allowed_host:
+            from app.services.ip_restriction import request_scheme
+
+            proto = request_scheme(request) or (parsed.scheme if parsed else "") or "http"
+            path = parsed.path if parsed and parsed.path else "/"
+            base = urlunsplit((proto, allowed_host, path, "", ""))
     return append_access_path_to_url_root(base, _PathSettings())
 
 
@@ -243,11 +273,18 @@ def resolve_vpn_network_request_url(
         env_key_defined=env_key_defined,
         settings_fallback=settings.access_path,
     )
+    domain_value = _resolve_env_string(
+        "DOMAIN",
+        gv=env_get,
+        env_key_defined=env_key_defined,
+        settings_fallback=settings.domain,
+    )
     return resolve_request_url_root(
         request,
         behind_nginx=behind_nginx,
         https_public_port=https_public_port,
         access_path_value=access_path_value,
+        domain_value=domain_value,
     )
 
 

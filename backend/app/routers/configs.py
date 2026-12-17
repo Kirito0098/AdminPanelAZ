@@ -45,6 +45,7 @@ from app.services.config_csv_ops import (
 )
 from app.services.config_tags import get_tags_for_configs, resolve_config_ids_by_tags
 from app.services.feature_guards import get_feature_service, require_vpn_type
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
 from app.services.client_local_ip import build_client_local_ip_map
 from app.services.config_import import format_config_disk_sync_message, import_clients_from_disk
@@ -117,9 +118,9 @@ def _active_node_id(db: Session) -> int:
 
 
 def _remote_addr(request: Request | None) -> str | None:
-    client = getattr(request, "client", None)
-    host = getattr(client, "host", None)
-    return host if isinstance(host, str) else None
+    if request is None:
+        return None
+    return ip_restriction_service.get_client_ip(request)
 
 
 def _scoped_config_node_id(db: Session) -> int:

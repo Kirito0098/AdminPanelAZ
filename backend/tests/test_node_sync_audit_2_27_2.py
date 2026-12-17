@@ -358,3 +358,39 @@ def test_node_sync_mutations_reject_when_nodes_module_disabled(db, monkeypatch):
 
     db.expire_all()
     assert db.get(NodeSyncGroup, group.id) is not None
+
+
+def test_node_sync_reads_reject_when_nodes_module_disabled(db, monkeypatch):
+    primary = _node(db, "primary")
+    replica = _node(db, "replica")
+    group = _group(db, primary, [replica])
+    monkeypatch.setattr(node_sync_router, "is_nodes_enabled", lambda _db: False)
+    admin = SimpleNamespace(id=7, username="admin")
+
+    calls = [
+        lambda: node_sync_router.list_sync_groups(_=admin, db=db),
+        lambda: node_sync_router.get_sync_group(group.id, _=admin, db=db),
+        lambda: node_sync_router.sync_group_status(group.id, _=admin, db=db),
+    ]
+
+    for call in calls:
+        with pytest.raises(HTTPException) as exc:
+            call()
+        assert exc.value.status_code == 403
+        assert "Узлы" in str(exc.value.detail)
+
+
+def test_node_sync_reads_work_when_nodes_module_enabled(db, monkeypatch):
+    primary = _node(db, "primary")
+    replica = _node(db, "replica")
+    group = _group(db, primary, [replica])
+    monkeypatch.setattr(node_sync_router, "is_nodes_enabled", lambda _db: True)
+    admin = SimpleNamespace(id=7, username="admin")
+
+    listed = node_sync_router.list_sync_groups(_=admin, db=db)
+    fetched = node_sync_router.get_sync_group(group.id, _=admin, db=db)
+    status = node_sync_router.sync_group_status(group.id, _=admin, db=db)
+
+    assert [item.id for item in listed] == [group.id]
+    assert fetched.id == group.id
+    assert status.group_id == group.id

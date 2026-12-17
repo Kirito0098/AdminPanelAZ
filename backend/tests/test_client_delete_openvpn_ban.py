@@ -129,7 +129,12 @@ def test_delete_route_unbans_the_openvpn_name(db):
         patch("app.services.config_provisioning.admin_notify_service"),
         patch("app.services.config_provisioning.get_client_timezone_from_request", return_value="UTC"),
     ):
-        configs_router.delete_config(config.id, SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")), db, user)
+        configs_router.delete_config(
+            config.id,
+            SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}),
+            db,
+            user,
+        )
 
     adapter.delete_openvpn_client.assert_called_once_with("mira")
     adapter.write_config_file.assert_called_once_with("banned_clients", "other\n")

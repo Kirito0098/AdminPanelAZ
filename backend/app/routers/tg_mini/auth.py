@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.models import User
+from app.services.action_log import log_action
 from app.services.tg_mini_asset_marker import set_tg_mini_asset_marker_cookie
 from app.services.tg_mini_auth_rate_limit import tg_mini_auth_rate_limit_service
 
@@ -28,7 +29,8 @@ def tg_auth(
     # Counted before HMAC verification and any DB lookup: every attempt with a
     # valid signature but unknown account notifies the admins, so an
     # unauthenticated caller must not be able to drive that at will.
-    tg_mini_auth_rate_limit_service.consume(root.ip_restriction_service.get_client_ip(request))
+    client_ip = root.ip_restriction_service.get_client_ip(request)
+    tg_mini_auth_rate_limit_service.consume(client_ip)
     token = root._get_bot_token(db)
     if not token:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Telegram bot не настроен")
@@ -48,13 +50,22 @@ def tg_auth(
         root.admin_notify_service.send_tg_login_unlinked(
             db,
             telegram_id=tg_id,
-            remote_addr=root.ip_restriction_service.get_client_ip(request),
+            remote_addr=client_ip,
             mini=True,
             client_timezone=root.get_client_timezone_from_request(request),
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Этот Telegram аккаунт не привязан ни к одному пользователю панели",
+        )
+    if get_settings().audit_log_enabled:
+        log_action(
+            db,
+            action="login_success",
+            user_id=user.id,
+            username=user.username,
+            remote_addr=client_ip,
+            details="telegram_mini",
         )
     access_token = root.create_tg_mini_token(
         user.username,

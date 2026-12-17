@@ -14,6 +14,7 @@ from app.services.config_tags import (
     list_tags,
     update_tag,
 )
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_manager import get_active_node
 from app.services.node_sync.groups import find_sync_group_containing_node, require_ha_primary_for_config_ops
 
@@ -62,7 +63,7 @@ def create_config_tag(
         action="config_tag_create",
         user_id=admin.id,
         username=admin.username,
-        remote_addr=request.client.host if request and request.client else None,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"id={tag.id}, name={tag.name}",
     )
     return _tag_response(tag, 0)
@@ -97,7 +98,7 @@ def update_config_tag(
         action="config_tag_update",
         user_id=admin.id,
         username=admin.username,
-        remote_addr=request.client.host if request and request.client else None,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"id={tag.id}, name={tag.name}",
     )
     return _tag_response(tag, count)
@@ -121,7 +122,7 @@ def delete_config_tag(
         action="config_tag_delete",
         user_id=admin.id,
         username=admin.username,
-        remote_addr=request.client.host if request and request.client else None,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"id={tag_id}, name={tag_name}",
     )
     return MessageResponse(message="Тег удалён")
@@ -149,7 +150,7 @@ def set_config_tags(
         action="config_tag_assign",
         user_id=admin.id,
         username=admin.username,
-        remote_addr=request.client.host if request and request.client else None,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=(
             f"config={config.id}, client={config.client_name}, "
             f"tags={','.join(str(tag.id) for tag in tags)}"

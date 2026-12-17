@@ -27,9 +27,27 @@ def _no_ha(monkeypatch, module):
     monkeypatch.setattr(module, "require_ha_primary_for_config_ops", lambda _db: None)
 
 
+def _client_request():
+    return SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7, 203.0.113.5"},
+    )
+
+
+def _trusted_proxy_settings(monkeypatch):
+    import app.config as config_module
+
+    monkeypatch.setattr(
+        config_module,
+        "get_settings",
+        lambda: SimpleNamespace(trusted_proxy_ip_list=["127.0.0.1"]),
+    )
+
+
 def test_save_provider_logs_action(monkeypatch):
     calls = _recorder(monkeypatch, routing)
     _no_ha(monkeypatch, routing)
+    _trusted_proxy_settings(monkeypatch)
     adapter = MagicMock()
     adapter.save_provider_content.return_value = {"filename": "ripe-ips.txt", "cidr_count": 3}
     monkeypatch.setattr(routing, "get_active_adapter", lambda _db: adapter)
@@ -42,18 +60,21 @@ def test_save_provider_logs_action(monkeypatch):
         _=ADMIN,
         db=MagicMock(),
         cidr_db=MagicMock(),
+        request=_client_request(),
     )
 
     assert calls
     assert calls[0]["action"] == "routing_provider_save"
     assert calls[0]["user_id"] == ADMIN.id
     assert calls[0]["username"] == ADMIN.username
+    assert calls[0]["remote_addr"] == "203.0.113.5"
     assert "ripe-ips.txt" in (calls[0].get("details") or "")
 
 
 def test_toggle_provider_logs_action(monkeypatch):
     calls = _recorder(monkeypatch, routing)
     _no_ha(monkeypatch, routing)
+    _trusted_proxy_settings(monkeypatch)
     adapter = MagicMock()
     adapter.set_provider_enabled.return_value = {"filename": "ripe-ips.txt", "enabled": True}
     monkeypatch.setattr(routing, "get_active_adapter", lambda _db: adapter)
@@ -65,17 +86,20 @@ def test_toggle_provider_logs_action(monkeypatch):
         routing.ProviderEnabledUpdate(enabled=True),
         _=ADMIN,
         db=MagicMock(),
+        request=_client_request(),
     )
 
     assert calls
     assert calls[0]["action"] == "routing_provider_toggle"
     assert calls[0]["username"] == ADMIN.username
+    assert calls[0]["remote_addr"] == "203.0.113.5"
     assert "ripe-ips.txt" in (calls[0].get("details") or "")
 
 
 def test_put_antizapret_settings_logs_action(monkeypatch):
     calls = _recorder(monkeypatch, routing)
     _no_ha(monkeypatch, routing)
+    _trusted_proxy_settings(monkeypatch)
     monkeypatch.setattr(routing, "filter_known_keys", lambda payload: dict(payload))
     monkeypatch.setattr(routing, "az_host_updates_conflict_with_panel_domain", lambda *_a: None)
     env = MagicMock()
@@ -98,16 +122,19 @@ def test_put_antizapret_settings_logs_action(monkeypatch):
         apply=False,
         admin=ADMIN,
         db=MagicMock(),
+        request=_client_request(),
     )
 
     assert calls
     assert calls[0]["action"] == "routing_antizapret_settings_update"
     assert calls[0]["username"] == ADMIN.username
+    assert calls[0]["remote_addr"] == "203.0.113.5"
 
 
 def test_sync_providers_logs_action(monkeypatch):
     calls = _recorder(monkeypatch, routing)
     _no_ha(monkeypatch, routing)
+    _trusted_proxy_settings(monkeypatch)
     monkeypatch.setattr(routing.background_task_service, "find_active_task", lambda _type: None)
     monkeypatch.setattr(
         routing,
@@ -120,16 +147,18 @@ def test_sync_providers_logs_action(monkeypatch):
         lambda task, message: {"task_id": task.id, "message": message},
     )
 
-    routing.sync_providers(admin=ADMIN, db=MagicMock())
+    routing.sync_providers(admin=ADMIN, db=MagicMock(), request=_client_request())
 
     assert calls
     assert calls[0]["action"] == "routing_sync_queued"
     assert calls[0]["username"] == ADMIN.username
+    assert calls[0]["remote_addr"] == "203.0.113.5"
 
 
 def test_apply_routing_logs_action(monkeypatch):
     calls = _recorder(monkeypatch, routing)
     _no_ha(monkeypatch, routing)
+    _trusted_proxy_settings(monkeypatch)
     monkeypatch.setattr(routing, "assert_heavy_apply_idle", lambda _db: None)
     monkeypatch.setattr(routing.background_task_service, "find_active_task", lambda _type: None)
     monkeypatch.setattr(
@@ -143,11 +172,12 @@ def test_apply_routing_logs_action(monkeypatch):
         lambda task, message: {"task_id": task.id, "message": message},
     )
 
-    routing.apply_routing(admin=ADMIN, db=MagicMock())
+    routing.apply_routing(admin=ADMIN, db=MagicMock(), request=_client_request())
 
     assert calls
     assert calls[0]["action"] == "routing_apply_queued"
     assert calls[0]["username"] == ADMIN.username
+    assert calls[0]["remote_addr"] == "203.0.113.5"
 
 
 def test_cidr_db_refresh_logs_action(monkeypatch):

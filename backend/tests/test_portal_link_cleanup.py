@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -110,7 +111,12 @@ def test_delete_config_route_revokes_link(factory, monkeypatch):
         _link(db, "alice", "c_alice")
         monkeypatch.setattr(configs_router, "_get_config_for_active_node", lambda _db, _id: config)
 
-        configs_router.delete_config(config.id, MagicMock(), db, db.get(User, 1))
+        configs_router.delete_config(
+            config.id,
+            SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}),
+            db,
+            db.get(User, 1),
+        )
 
         assert _active_links(db, "alice") == []
 

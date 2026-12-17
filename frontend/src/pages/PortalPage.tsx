@@ -21,6 +21,7 @@ import {
   type PortalFileMeta,
   type PortalMetaResponse,
 } from '@/api/portal'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import Spinner from '@/components/ui/Spinner'
@@ -434,16 +435,25 @@ export default function PortalPage() {
   const [bannerDismissed, setBannerDismissed] = useState(false)
   const redeemSectionRef = useRef<HTMLElement | null>(null)
   const redeemInputRef = useRef<HTMLInputElement | null>(null)
+  const requests = useLatestRequest(token)
+  const tokenRef = useRef(token)
+  tokenRef.current = token
 
   useEffect(() => {
+    setError(null)
+    setData(null)
+    setMetaRefreshError(null)
+    setBannerDismissed(false)
+    setRedeemError(null)
+    setToast(null)
+    setRedeemCode('')
+    setRedeeming(false)
     if (!token) {
       setError('Ссылка недействительна')
       setLoading(false)
       return
     }
     let cancelled = false
-    setError(null)
-    setData(null)
     setLoading(true)
     fetchPublicPortalMeta(token)
       .then((meta) => {
@@ -480,11 +490,16 @@ export default function PortalPage() {
   }
 
   async function handlePortalRefresh() {
+    const requestToken = token
+    const isCurrent = requests.begin(requestToken)
+    const stillCurrent = () => requestToken === tokenRef.current && isCurrent()
     try {
-      const refreshed = await fetchPublicPortalMeta(token)
+      const refreshed = await fetchPublicPortalMeta(requestToken)
+      if (!stillCurrent()) return
       applyPortalMeta(refreshed)
       setMetaRefreshError(null)
     } catch (err: unknown) {
+      if (!stillCurrent()) return
       setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
     }
   }
@@ -493,16 +508,20 @@ export default function PortalPage() {
     event.preventDefault()
     const code = redeemCode.trim()
     if (!token || !code || redeeming) return
+    const requestToken = token
+    const stillOnToken = () => requestToken === tokenRef.current
     setRedeeming(true)
     setRedeemError(null)
     let result: Awaited<ReturnType<typeof redeemPublicPortalCode>>
     try {
-      result = await redeemPublicPortalCode(token, code)
+      result = await redeemPublicPortalCode(requestToken, code)
     } catch (err: unknown) {
+      if (!stillOnToken()) return
       setRedeemError(err instanceof Error ? err.message : 'Не удалось активировать ключ')
       setRedeeming(false)
       return
     }
+    if (!stillOnToken()) return
     setRedeemCode('')
     setMetaRefreshError(null)
     const applied = result.protocols_applied || []
@@ -524,13 +543,16 @@ export default function PortalPage() {
     } else {
       setToast('Ключ принят')
     }
+    const isMetaCurrent = requests.begin(requestToken)
     try {
-      const refreshed = await fetchPublicPortalMeta(token)
+      const refreshed = await fetchPublicPortalMeta(requestToken)
+      if (!stillOnToken() || !isMetaCurrent()) return
       applyPortalMeta(refreshed)
     } catch (err: unknown) {
+      if (!stillOnToken() || !isMetaCurrent()) return
       setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
     } finally {
-      setRedeeming(false)
+      if (stillOnToken()) setRedeeming(false)
     }
   }
 
@@ -557,10 +579,13 @@ export default function PortalPage() {
     data && data.kind === 'user' && !bannerDismissed ? (data.portal_banner ?? null) : null
 
   const handleDismissBanner = async () => {
+    const requestToken = token
     try {
-      await dismissPublicPortalBanner(token)
+      await dismissPublicPortalBanner(requestToken)
+      if (requestToken !== tokenRef.current) return
       setBannerDismissed(true)
     } catch (err: unknown) {
+      if (requestToken !== tokenRef.current) return
       setToast(err instanceof Error ? err.message : 'Не удалось скрыть уведомление')
     }
   }

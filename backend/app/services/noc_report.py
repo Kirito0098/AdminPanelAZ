@@ -1075,17 +1075,18 @@ def send_weekly_image_report(
 
 
 def _notify_recipients(db: Session) -> list[User]:
-    from app.services.telegram_recipients import filter_notify_recipients
+    from app.services.telegram_recipients import resolve_notify_recipient_users
 
-    users = [
-        user
-        for user in db.query(User).filter(User.telegram_id.isnot(None)).all()
-        if user.has_tg_notify_event(NOC_REPORT_EVENT)
-    ]
-    return filter_notify_recipients(
-        users,
+    users = resolve_notify_recipient_users(
+        db,
         lambda key, default="": _get_setting(db, key, default),
     )
+    return [
+        user
+        for user in users
+        if user.provision_state != "pending_deletion"
+        and user.has_tg_notify_event(NOC_REPORT_EVENT)
+    ]
 
 
 def send_noc_report(db: Session, *, period: str, recipients: list[User] | None = None) -> dict:

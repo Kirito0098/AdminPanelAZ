@@ -85,6 +85,23 @@ def _collect_log(monkeypatch):
     return calls
 
 
+def _client_request():
+    return SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7, 203.0.113.5"},
+    )
+
+
+def _trusted_proxy_settings(monkeypatch):
+    import app.config as config_module
+
+    monkeypatch.setattr(
+        config_module,
+        "get_settings",
+        lambda: SimpleNamespace(trusted_proxy_ip_list=["127.0.0.1"]),
+    )
+
+
 def _routes_result() -> dict:
     return {
         "dry_run": False,
@@ -115,6 +132,7 @@ def test_refresh_routes_apply_logs_action(db, topology, monkeypatch):
     primary, _replica, admin = topology
     adapter = SimpleNamespace(awg2_refresh_client_routes=lambda **kwargs: _routes_result())
     calls = _collect_log(monkeypatch)
+    _trusted_proxy_settings(monkeypatch)
     monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
     monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
     monkeypatch.setattr(
@@ -127,10 +145,12 @@ def test_refresh_routes_apply_logs_action(db, topology, monkeypatch):
         payload=Awg2RoutesRefresh(dry_run=False),
         db=db,
         admin=admin,
+        request=_client_request(),
     )
 
     assert result["summary"]["updated"] == 2
     assert calls[-1]["action"] == "awg2_routes_refresh"
+    assert calls[-1]["remote_addr"] == "203.0.113.5"
     assert "updated=2" in calls[-1]["details"]
 
 
@@ -155,6 +175,7 @@ def test_refresh_routes_dry_run_does_not_log(db, topology, monkeypatch):
 def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch):
     primary, _replica, admin = topology
     calls = _collect_log(monkeypatch)
+    _trusted_proxy_settings(monkeypatch)
     adapter = SimpleNamespace(
         restore_awg2_backup=lambda data, name: {"success": True},
         awg2_obfuscation_regenerate=lambda: {"preset": "medium", "template": "web", "fp": "chrome"},
@@ -168,13 +189,15 @@ def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch
         lambda *_a, **_k: {"attempted": False, "errors": [], "queued": False},
     )
     archive = UploadFile(filename="az-awg2-backup.tar.gz", file=io.BytesIO(b"payload"))
+    request = _client_request()
 
-    awg2_router.awg2_restore(archive=archive, db=db, admin=admin)
-    awg2_router.regenerate_obfuscation(db=db, admin=admin)
+    awg2_router.awg2_restore(archive=archive, db=db, admin=admin, request=request)
+    awg2_router.regenerate_obfuscation(db=db, admin=admin, request=request)
     awg2_router.apply_obfuscation(
         payload=Awg2ObfuscationApply(preset="high", template="tls", mtu=1300, host="example.com", fp="firefox"),
         db=db,
         admin=admin,
+        request=request,
     )
 
     actions = [call["action"] for call in calls]
@@ -183,6 +206,7 @@ def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch
         "awg2_obfuscation_regenerate",
         "awg2_obfuscation_apply",
     ]
+    assert [call["remote_addr"] for call in calls] == ["203.0.113.5"] * 3
     apply_details = calls[-1]["details"]
     assert "preset=high" in apply_details
     assert "template=tls" in apply_details
@@ -220,6 +244,7 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
     primary, _replica, admin = topology
     factory = sessionmaker(bind=db.get_bind())
     calls = _collect_log(monkeypatch)
+    _trusted_proxy_settings(monkeypatch)
     adapter = SimpleNamespace(
         awg2_iter_install_stream=lambda *a, **k: iter(
             [{"event": "start"}, {"event": "done", "success": True}]
@@ -231,6 +256,9 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
     monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
 
     class _Request:
+        client = SimpleNamespace(host="127.0.0.1")
+        headers = {"x-forwarded-for": "198.51.100.7, 203.0.113.5"}
+
         async def is_disconnected(self) -> bool:
             return False
 
@@ -255,6 +283,52 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
     assert "mode=update" in start["details"]
     assert "preset=medium" in start["details"]
     assert "mtu=1300" in start["details"]
+    assert start["remote_addr"] == "203.0.113.5"
+    complete = next(call for call in calls if call["action"] == "awg2_install_complete")
+    assert complete["remote_addr"] == "203.0.113.5"
+
+
+def test_awg2_install_stream_access_revoked_logs_outcome_and_continues(db, topology, monkeypatch):
+    primary, _replica, admin = topology
+    factory = sessionmaker(bind=db.get_bind())
+    calls = _collect_log(monkeypatch)
+    _trusted_proxy_settings(monkeypatch)
+    adapter = SimpleNamespace(
+        awg2_iter_install_stream=lambda *a, **k: iter(
+            [{"event": "start"}, {"event": "done", "success": True}]
+        )
+    )
+    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
+    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
+    monkeypatch.setattr(awg2_router, "stream_ticket_context", lambda _admin: {"user_id": 1})
+    monkeypatch.setattr(awg2_router, "stream_access_allowed", lambda *_a, **_k: False)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+    class _Request:
+        client = SimpleNamespace(host="127.0.0.1")
+        headers = {"x-forwarded-for": "198.51.100.7, 203.0.113.5"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def _consume():
+        response = await awg2_router.awg2_install_stream(
+            request=_Request(),
+            ticket="ticket",
+            mode="update",
+            preset=None,
+            template=None,
+            mtu=None,
+        )
+        return [chunk async for chunk in response.body_iterator]
+
+    asyncio.run(_consume())
+
+    complete = next(call for call in calls if call["action"] == "awg2_install_complete")
+    assert "outcome=access_revoked" in complete["details"]
+    assert "operation_continues=true" in complete["details"]
+    assert complete["remote_addr"] == "203.0.113.5"
 
 
 def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):

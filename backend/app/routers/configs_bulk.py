@@ -9,6 +9,7 @@ from app.schemas import BulkConfigOpQueuedResponse, BulkConfigOpRequest
 from app.services.action_log import log_action
 from app.services.background_tasks import background_task_service
 from app.services.bulk_config_ops import enqueue_bulk_config_op
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.panel_paths import api_prefix
 
@@ -47,7 +48,7 @@ def bulk_config_operation(
         action="config_bulk_op",
         user_id=admin.id,
         username=admin.username,
-        remote_addr=request.client.host if request and request.client else None,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=(
             f"operation={payload.operation}, "
             f"configs={','.join(str(item) for item in payload.config_ids)}, "

@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from app.services.background_tasks import (
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 from app.services.env_file import EnvFileService
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.antizapret_sync import enqueue_ha_routing_apply_replicas, replicate_antizapret_settings
 from app.services.node_sync.groups import find_sync_group_for_primary, is_auto_sync_enabled, require_ha_primary_for_config_ops
@@ -219,6 +220,7 @@ def save_provider(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
     cidr_db: Session = Depends(get_cidr_db),
+    request: Request = None,
 ):
     require_ha_primary_for_config_ops(db)
     result = get_active_adapter(db).save_provider_content(filename, payload.content)
@@ -244,6 +246,7 @@ def save_provider(
         action="routing_provider_save",
         user_id=_.id,
         username=_.username,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"{filename}: cidr_count={result.get('cidr_count')}",
     )
     return result
@@ -255,6 +258,7 @@ def toggle_provider(
     payload: ProviderEnabledUpdate,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     require_ha_primary_for_config_ops(db)
     result = get_active_adapter(db).set_provider_enabled(filename, payload.enabled)
@@ -274,13 +278,18 @@ def toggle_provider(
         action="routing_provider_toggle",
         user_id=_.id,
         username=_.username,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"{filename}: enabled={payload.enabled}",
     )
     return result
 
 
 @router.post("/sync", status_code=status.HTTP_202_ACCEPTED)
-def sync_providers(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+def sync_providers(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    request: Request = None,
+):
     require_ha_primary_for_config_ops(db)
     active = background_task_service.find_active_task("routing_sync")
     if active:
@@ -297,6 +306,7 @@ def sync_providers(admin: User = Depends(require_admin), db: Session = Depends(g
         action="routing_sync_queued",
         user_id=admin.id,
         username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"task_id={getattr(task, 'id', None)}",
     )
     return background_task_service.build_accepted_payload(
@@ -428,6 +438,7 @@ def put_antizapret_settings(
     apply: bool = Query(False, description="После сохранения поставить apply в очередь (только HA auto)"),
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     _validate_setting_payload(payload)
     require_ha_primary_for_config_ops(db)
@@ -493,13 +504,18 @@ def put_antizapret_settings(
         action="routing_antizapret_settings_update",
         user_id=admin.id,
         username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details="keys=" + ",".join(sorted(filtered)),
     )
     return AntizapretSettingsUpdateResponse(**result)
 
 
 @router.post("/apply", status_code=status.HTTP_202_ACCEPTED)
-def apply_routing(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+def apply_routing(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    request: Request = None,
+):
     require_ha_primary_for_config_ops(db)
     active = background_task_service.find_active_task("routing_apply")
     if active:
@@ -535,6 +551,7 @@ def apply_routing(admin: User = Depends(require_admin), db: Session = Depends(ge
         action="routing_apply_queued",
         user_id=admin.id,
         username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request) if request is not None else None,
         details=f"task_id={getattr(task, 'id', None)}",
     )
     return payload

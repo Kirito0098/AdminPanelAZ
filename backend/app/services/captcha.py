@@ -22,7 +22,8 @@ class CaptchaService:
         self.font_path = font_path
 
     def generate_text(self) -> str:
-        return "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        alphabet = string.ascii_uppercase + string.digits
+        return "".join(secrets.choice(alphabet) for _ in range(6))
 
     def create_captcha(self) -> tuple[str, bytes]:
         captcha_id = secrets.token_hex(16)

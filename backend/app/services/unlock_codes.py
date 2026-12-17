@@ -65,6 +65,18 @@ _REDEEM_GENERIC_ERROR_MESSAGE = (
 )
 _REDEEM_NOTHING_TO_EXTEND_MESSAGE = "Продлевать нечего: срок ваших конфигов не ограничен."
 _REDEEM_WRONG_USER_MESSAGE = "Этот ключ выдан другому абоненту."
+PUBLIC_REDEEM_PARTIAL_WARNING = (
+    "Код активирован, но часть изменений не применилась — проверьте статус подключения"
+)
+
+
+def public_redeem_warnings(raw_warnings: object) -> list[str]:
+    """User-facing redeem warnings without client names, node ids or raw errors."""
+    if not raw_warnings:
+        return []
+    if isinstance(raw_warnings, (list, tuple, set)) and not any(raw_warnings):
+        return []
+    return [PUBLIC_REDEEM_PARTIAL_WARNING]
 
 
 def _now() -> datetime:
@@ -866,6 +878,14 @@ def redeem_unlock_code(
         client_key=client_key,
         granted_until_by_protocol=granted_until_by_protocol,
     )
+    if warnings:
+        logger.warning(
+            "unlock redeem partial failure node_id=%s client=%s owner_id=%s details=%s",
+            node_id,
+            client_key,
+            owner_user.id if owner_user is not None else None,
+            " | ".join(str(warning) for warning in warnings),
+        )
 
     return {
         "grant_days": grant_days,
@@ -912,6 +932,7 @@ def redeem_unlock_code_for_user(db: Session, *, code: str, user: User) -> dict:
             code=code,
             grant_days=int(result.get("grant_days") or 0),
         )
+        result["warnings"] = public_redeem_warnings(result.get("warnings"))
         return result
     raise ValueError(
         last_retryable_error or "Нет конфигураций для продления — обратитесь к администратору"

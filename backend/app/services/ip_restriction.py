@@ -15,7 +15,7 @@ from app.config import get_settings
 from app.services.panel_paths import get_ip_blocked_paths, with_access_path
 from app.services.scanner_firewall_store import scanner_firewall_store
 from app.services.security import SecurityService
-from app.services.shared_state import get_state, is_shared, put_state
+from app.services.shared_state import get_state, is_shared, mutate_state
 
 settings = get_settings()
 LOGIN_ATTEMPTS: dict[str, dict[str, Any]] = {}
@@ -317,18 +317,25 @@ class IpRestrictionService:
         window = self._login_attempt_window_seconds()
         key = rate_limit_ip_key(client_ip)
         if is_shared():
-            entry = get_state(LOGIN_ATTEMPTS_NAMESPACE, key) or {"count": 0, "last": 0}
-            if entry.get("last") and now - float(entry["last"]) > window:
-                entry["count"] = 0
             if not success:
-                entry["count"] = int(entry.get("count") or 0) + 1
-                entry["last"] = now
-                put_state(
+                def _increment(entry: dict[str, Any] | None) -> dict[str, Any]:
+                    current = entry or {"count": 0, "last": 0}
+                    if current.get("last") and now - float(current["last"]) > window:
+                        current["count"] = 0
+                    current["count"] = int(current.get("count") or 0) + 1
+                    current["last"] = now
+                    return current
+
+                updated = mutate_state(
                     LOGIN_ATTEMPTS_NAMESPACE,
                     key,
-                    entry,
+                    _increment,
                     ttl=timedelta(seconds=max(window, 1.0)),
                 )
+                return int(updated.get("count") or 0)
+            entry = get_state(LOGIN_ATTEMPTS_NAMESPACE, key) or {}
+            if entry.get("last") and now - float(entry["last"]) > window:
+                return 0
             return int(entry.get("count") or 0)
         with LOGIN_LOCK:
             entry = LOGIN_ATTEMPTS.setdefault(key, {"count": 0, "last": 0})

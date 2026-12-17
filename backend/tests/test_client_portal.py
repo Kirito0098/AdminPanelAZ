@@ -1911,8 +1911,9 @@ def test_traffic_by_protocol_matches_client_name_case_insensitively(status_db):
     assert status["traffic_used_bytes"] == 3072
 
 
-def test_public_portal_redeem_includes_reconcile_warnings(public_client):
+def test_public_portal_redeem_sanitizes_reconcile_warnings(public_client):
     token_row = ClientPortalToken(id=1, token="tok", node_id=1, client_name="alice", revoked_at=None)
+    raw_warning = "reconcile: 1 сбой(ев), первый bob@7: node down"
     with (
         patch("app.routers.public_portal.get_feature_service") as feats,
         patch("app.routers.public_portal.assert_portal_host"),
@@ -1926,10 +1927,13 @@ def test_public_portal_redeem_includes_reconcile_warnings(public_client):
                 "protocols_applied": ["openvpn"],
                 "access_until_by_protocol": {"openvpn": None},
                 "access_until": None,
-                "warnings": ["Политика не применена: node down"],
+                "warnings": [raw_warning],
             },
         ),
+        patch("app.routers.public_portal.log_action") as log_action,
+        patch("app.routers.public_portal.settings") as settings_mock,
     ):
+        settings_mock.audit_log_enabled = True
         feats.return_value.is_enabled.side_effect = lambda key: True
         ip_svc.get_client_ip.return_value = "198.51.100.1"
         resp = public_client.post(
@@ -1939,4 +1943,47 @@ def test_public_portal_redeem_includes_reconcile_warnings(public_client):
         )
 
     assert resp.status_code == 200
-    assert resp.json()["warnings"] == ["Политика не применена: node down"]
+    assert resp.json()["warnings"] == [
+        "Код активирован, но часть изменений не применилась — проверьте статус подключения"
+    ]
+    assert "bob" not in resp.text
+    assert "node down" not in resp.text
+    warning_calls = [
+        call for call in log_action.call_args_list
+        if call.kwargs.get("action") == "portal_unlock_redeem_warning"
+    ]
+    assert len(warning_calls) == 1
+    details = warning_calls[0].kwargs["details"]
+    assert "warnings=1" in details
+    assert "protocols=openvpn" in details
+    assert "bob" not in details
+    assert "node down" not in details
+
+
+def test_redeem_public_portal_code_sanitizes_raw_warnings():
+    token_row = ClientPortalToken(id=1, token="tok", node_id=1, client_name="alice", revoked_at=None)
+    resolution = portal.PortalTokenResolution(kind="client", client_row=token_row)
+    raw_warning = "Не удалось применить политику доступа на узле (openvpn): bob@7 node down"
+    with (
+        patch(
+            "app.services.unlock_codes.redeem_unlock_code",
+            return_value={
+                "grant_days": 7,
+                "protocols_applied": ["openvpn"],
+                "access_until_by_protocol": {"openvpn": None},
+                "warnings": [raw_warning],
+            },
+        ),
+        patch("app.services.access_until.effective_access_until_for_client", return_value=None),
+    ):
+        result = portal.redeem_public_portal_code(
+            MagicMock(),
+            resolution,
+            code="ABCD-EFGH-IJKL",
+        )
+
+    assert result["warnings"] == [
+        "Код активирован, но часть изменений не применилась — проверьте статус подключения"
+    ]
+    assert "bob" not in " ".join(result["warnings"])
+    assert "node down" not in " ".join(result["warnings"])

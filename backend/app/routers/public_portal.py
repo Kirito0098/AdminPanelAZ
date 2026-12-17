@@ -24,6 +24,7 @@ from app.services.file_download import attachment_response
 from app.services.ip_restriction import ip_restriction_service
 from app.services.portal_redeem_lockout import portal_redeem_lockout_service
 from app.services.public_download_rate_limit import public_download_rate_limit_service
+from app.services.unlock_codes import public_redeem_warnings
 
 router = APIRouter(prefix="/public/portal", tags=["public-portal"])
 settings = get_settings()
@@ -158,15 +159,17 @@ def portal_redeem(
         "access_until_by_protocol": result.get("access_until_by_protocol") or {},
         "access_until": result.get("access_until"),
     }
-    warnings = result.get("warnings") or []
+    raw_warnings = result.get("warnings") or []
+    warnings = public_redeem_warnings(raw_warnings)
     if warnings:
         response["warnings"] = warnings
         if settings.audit_log_enabled:
+            protocols = ",".join(str(protocol) for protocol in (result.get("protocols_applied") or []))
             log_action(
                 db,
                 action="portal_unlock_redeem_warning",
                 username="public",
                 remote_addr=client_ip,
-                details=f"{_audit_scope(row)} warnings={' | '.join(str(w) for w in warnings)}",
+                details=f"{_audit_scope(row)} warnings={len(raw_warnings)} protocols={protocols}",
             )
     return response

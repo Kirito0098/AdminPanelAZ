@@ -1748,6 +1748,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
         return {
             **result,
             "access_until": access_until.isoformat() if access_until else None,
+            "warnings": unlock_codes_service.public_redeem_warnings(result.get("warnings")),
         }
 
     if resolution.user_row is None:
@@ -1781,6 +1782,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
         return {
             **result,
             "access_until": access_until.isoformat() if access_until else None,
+            "warnings": unlock_codes_service.public_redeem_warnings(result.get("warnings")),
         }
 
     raise ValueError(last_retryable_error or "Профили пользователя не найдены")
