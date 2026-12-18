@@ -1,7 +1,8 @@
-"""Per-device OpenVPN disconnect: session id only, no cooldown, no policy replication."""
+"""Per-device OpenVPN disconnect: session id only, no cooldown; block_minutes replicates (HA-6)."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -12,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, User, UserRole
+from app.models import Node, NodeStatus, User, UserRole, VpnType
 from app.routers import client_access as access_router
 
 
@@ -94,7 +95,12 @@ def test_disconnect_session_with_block_sets_a_temp_block(db, monkeypatch):
     monkeypatch.setattr(access_router, "get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(access_router, "log_action", lambda *_a, **_k: None)
     blocks: list[tuple] = []
-    monkeypatch.setattr(access_router, "_apply_openvpn_temp_block", lambda *args: blocks.append(args))
+    until = datetime(2026, 12, 13, 12, 15, 0)
+    monkeypatch.setattr(
+        access_router, "_apply_openvpn_temp_block", lambda *args: blocks.append(args) or until
+    )
+    replicated: list[dict] = []
+    monkeypatch.setattr(access_router, "maybe_replicate_policy_op", lambda *_a, **kw: replicated.append(kw))
 
     result = access_router.openvpn_disconnect_session(
         _payload(client_name="bob", block_minutes=15), MagicMock(), db=db, user=_admin(db)
@@ -103,6 +109,16 @@ def test_disconnect_session_with_block_sets_a_temp_block(db, monkeypatch):
     assert result["block_minutes"] == 15
     assert len(blocks) == 1
     assert blocks[0][2:] == ("bob", 15, "admin")
+    assert replicated == [
+        {
+            "node_id": 1,
+            "client_name": "bob",
+            "vpn_type": VpnType.openvpn,
+            "op": "block_temp",
+            "actor": "admin",
+            "block_until": until,
+        }
+    ]
 
 
 def test_disconnect_session_refuses_to_block_without_a_client_name(db, monkeypatch):

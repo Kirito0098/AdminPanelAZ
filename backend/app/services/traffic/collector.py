@@ -24,6 +24,7 @@ from app.services.openvpn_group import (
     OPENVPN_PROTOCOL_UDP,
     is_openvpn_protocol_type,
 )
+from app.services.protocols import protocol_from_profile
 from app.config import get_settings
 from app.services.traffic.period import TrafficPeriodWindow, resolve_traffic_period
 from app.services.wireguard_status import wireguard_peer_is_online
@@ -36,11 +37,6 @@ _recent_usage_cache: dict[tuple, tuple[float, dict]] = {}
 _CLIENT_INDEX_MIN_WINDOW = timedelta(days=3)
 
 
-def clear_recent_usage_cache() -> None:
-    """Test helper — drop TTL cache for overview recent-usage aggregates."""
-    with _recent_usage_lock:
-        _recent_usage_cache.clear()
-
 
 def protocol_type_from_profile(profile: str | None) -> str:
     """Derive persisted ``protocol_type`` from a collector profile name.
@@ -50,11 +46,9 @@ def protocol_type_from_profile(profile: str | None) -> str:
     Legacy combined OpenVPN profiles without a transport suffix stay as ``openvpn``.
     """
     name = (profile or "").strip().lower()
-    # Must check -awg2 before -awg: the stock -awg suffix maps to wireguard.
-    if name.endswith("-awg2"):
-        return "amneziawg2"
-    if name.endswith("-wg") or name.endswith("-awg"):
-        return "wireguard"
+    family = protocol_from_profile(name)
+    if family != "openvpn":
+        return family
     if name.endswith("-udp"):
         return OPENVPN_PROTOCOL_UDP
     if name.endswith("-tcp"):
@@ -343,6 +337,7 @@ class TrafficCollectorService:
         ha_info: VpnConfigHaInfo | None = None,
         node_names: dict[int, str] | None = None,
         active_by_node: dict[int, set[str]] | None = None,
+        active_by_node_protocol: dict[int, dict[str, set[str]]] | None = None,
         period_window: TrafficPeriodWindow | None = None,
     ) -> tuple[list[TrafficClientRow], TrafficSummary]:
         """Aggregate persisted traffic stats into per-client rows.
@@ -365,7 +360,14 @@ class TrafficCollectorService:
                 tz_name="UTC",
             )
 
-        def _node_active(node_id: int, name: str) -> bool:
+        active_folded = {
+            node_id: {protocol: {name.lower() for name in names} for protocol, names in by_protocol.items()}
+            for node_id, by_protocol in (active_by_node_protocol or {}).items()
+        }
+
+        def _node_active(node_id: int, name: str, protocol: str) -> bool:
+            if active_by_node_protocol is not None:
+                return name.lower() in active_folded.get(node_id, {}).get(protocol, set())
             if active_by_node is not None:
                 return name in active_by_node.get(node_id, set())
             return name in active_names
@@ -408,6 +410,8 @@ class TrafficCollectorService:
                     "rx_az": 0,
                     "tx_az": 0,
                     "traffic_period": 0,
+                    "period_rx": 0,
+                    "period_tx": 0,
                     "total_sessions": 0,
                     "first_seen_at": None,
                     "last_seen_at": None,
@@ -436,6 +440,8 @@ class TrafficCollectorService:
             recent = recent_usage.get((row.node_id, client_lower, row.protocol_type), {})
             node_period = int(recent.get("period", 0))
             agg["traffic_period"] += node_period
+            agg["period_rx"] += int(recent.get("rx", 0))
+            agg["period_tx"] += int(recent.get("tx", 0))
 
             if row.first_seen_at is not None:
                 if agg["first_seen_at"] is None or row.first_seen_at < agg["first_seen_at"]:
@@ -444,7 +450,7 @@ class TrafficCollectorService:
                 if agg["last_seen_at"] is None or row.last_seen_at > agg["last_seen_at"]:
                     agg["last_seen_at"] = row.last_seen_at
 
-            node_active = _node_active(row.node_id, row.common_name)
+            node_active = _node_active(row.node_id, row.common_name, protocol)
             if node_active:
                 agg["is_active"] = True
 
@@ -463,6 +469,7 @@ class TrafficCollectorService:
         total_rx = total_tx = 0
         total_rx_vpn = total_tx_vpn = 0
         total_rx_az = total_tx_az = 0
+        total_period_rx = total_period_tx = 0
 
         for key in order:
             agg = aggregates[key]
@@ -478,6 +485,8 @@ class TrafficCollectorService:
             total_tx_vpn += tx_vpn
             total_rx_az += rx_az
             total_tx_az += tx_az
+            total_period_rx += agg["period_rx"]
+            total_period_tx += agg["period_tx"]
 
             breakdown = None
             if ha_info is not None and agg["breakdown"]:
@@ -502,6 +511,8 @@ class TrafficCollectorService:
                     total_sent_antizapret=tx_az,
                     total_bytes_antizapret=rx_az + tx_az,
                     traffic_period=agg["traffic_period"],
+                    period_received=agg["period_rx"],
+                    period_sent=agg["period_tx"],
                     total_sessions=agg["total_sessions"],
                     first_seen_at=agg["first_seen_at"].isoformat() if agg["first_seen_at"] else None,
                     last_seen_at=agg["last_seen_at"].isoformat() if agg["last_seen_at"] else None,
@@ -530,6 +541,8 @@ class TrafficCollectorService:
             total_sent_vpn=total_tx_vpn,
             total_received_antizapret=total_rx_az,
             total_sent_antizapret=total_tx_az,
+            period_received=total_period_rx,
+            period_sent=total_period_tx,
             latest_sample_at=latest_sample.isoformat() if latest_sample else None,
             db_age_seconds=db_age_seconds,
             db_is_stale=db_age_seconds is not None and db_age_seconds > stale_seconds,
@@ -581,6 +594,8 @@ class TrafficCollectorService:
                 func.lower(UserTrafficSample.common_name).label("cn"),
                 UserTrafficSample.protocol_type,
                 func.sum(delta).label("period_bytes"),
+                func.sum(func.coalesce(UserTrafficSample.delta_received, 0)).label("rx_bytes"),
+                func.sum(func.coalesce(UserTrafficSample.delta_sent, 0)).label("tx_bytes"),
             )
             .filter(
                 UserTrafficSample.node_id.in_(scope_ids),
@@ -598,33 +613,14 @@ class TrafficCollectorService:
         result: dict[tuple[int, str, str], dict[str, int]] = {}
         for row in rows:
             key = (row.node_id, row.cn or "", row.protocol_type)
-            entry = result.setdefault(key, {"period": 0})
+            entry = result.setdefault(key, {"period": 0, "rx": 0, "tx": 0})
             entry["period"] += int(row.period_bytes or 0)
+            entry["rx"] += int(row.rx_bytes or 0)
+            entry["tx"] += int(row.tx_bytes or 0)
         if ttl > 0:
             with _recent_usage_lock:
                 _recent_usage_cache[cache_key] = (now_mono + ttl, result)
         return result
-
-    def reset_traffic(self, scope: str = "all") -> int:
-        q_samples = self.db.query(UserTrafficSample).filter(UserTrafficSample.node_id == self.node_id)
-        q_sessions = self.db.query(TrafficSessionState).filter(TrafficSessionState.node_id == self.node_id)
-        q_stats = self.db.query(UserTrafficStatProtocol).filter(UserTrafficStatProtocol.node_id == self.node_id)
-
-        if scope == "openvpn":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type.like("openvpn%"))
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type.like("openvpn%"))
-        elif scope == "wireguard":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type == "wireguard")
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type == "wireguard")
-        elif scope == "amneziawg2":
-            q_samples = q_samples.filter(UserTrafficSample.protocol_type == "amneziawg2")
-            q_stats = q_stats.filter(UserTrafficStatProtocol.protocol_type == "amneziawg2")
-
-        deleted = q_samples.delete(synchronize_session=False)
-        q_sessions.delete(synchronize_session=False)
-        q_stats.delete(synchronize_session=False)
-        self.db.commit()
-        return deleted
 
 
 def collect_traffic_snapshot_for_node(db: Session, node_id: int) -> dict:

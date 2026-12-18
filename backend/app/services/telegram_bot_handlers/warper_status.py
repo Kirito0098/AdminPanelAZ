@@ -36,7 +36,7 @@ async def handle_warper_status(ctx: BotContext, *, message_id: int | None = None
             node_host=escape(str(payload["node_host"])),
             status=escape(str(payload["status"])),
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - status screen must show the error instead of breaking the bot
         from app.services.telegram_api import send_message
 
         await send_message(ctx.bot_token, ctx.chat_id, i18n.WARPER_ERROR.format(detail=escape(str(exc))))

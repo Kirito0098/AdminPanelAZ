@@ -8,8 +8,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from starlette.requests import Request
 
-_request_timezone: str | None = None
-
 
 def _normalize_timezone_name(raw: str | None) -> str | None:
     name = str(raw or "").strip()
@@ -17,15 +15,15 @@ def _normalize_timezone_name(raw: str | None) -> str | None:
         return None
     try:
         ZoneInfo(name)
-    except ZoneInfoNotFoundError:
+    except (ZoneInfoNotFoundError, ValueError, OSError):
         return None
     return name
 
 
 def get_client_timezone_from_request(request: Request | None = None) -> str | None:
-    if request is not None:
-        return _normalize_timezone_name(request.headers.get("X-Client-Timezone"))
-    return _request_timezone
+    if request is None:
+        return None
+    return _normalize_timezone_name(request.headers.get("X-Client-Timezone"))
 
 
 def effective_user_timezone(user: Any | None) -> str | None:
@@ -85,12 +83,14 @@ def remember_client_timezone(
     return True
 
 
-def _timezone_suffix(tz: ZoneInfo, dt: datetime) -> str:
+def _timezone_suffix(dt: datetime) -> str:
     abbrev = dt.strftime("%Z")
-    if abbrev and abbrev != "UTC" and not abbrev.startswith("+"):
+    if abbrev and not abbrev.startswith(("+", "-")) and not abbrev.lstrip("-").isdigit():
         return abbrev
     offset = dt.utcoffset()
     if offset is None:
+        return "UTC"
+    if offset.total_seconds() == 0:
         return "UTC"
     total_minutes = int(offset.total_seconds() // 60)
     sign = "+" if total_minutes >= 0 else "-"
@@ -108,6 +108,6 @@ def format_notify_when(tz_name: str | None = None) -> str:
     if resolved:
         tz = ZoneInfo(resolved)
         local = now_utc.astimezone(tz)
-        suffix = _timezone_suffix(tz, local)
+        suffix = _timezone_suffix(local)
         return f"{local.strftime('%Y-%m-%d %H:%M')} {suffix}"
     return now_utc.strftime("%Y-%m-%d %H:%M UTC")

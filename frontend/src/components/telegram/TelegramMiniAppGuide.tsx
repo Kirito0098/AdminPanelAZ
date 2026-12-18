@@ -1,6 +1,7 @@
 import { AlertCircle, Globe, Link2, Smartphone, Sparkles, Zap } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import TelegramInstructionPanel from '@/components/telegram/TelegramInstructionPanel'
+import GuideStep from '@/components/telegram/GuideStep'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
@@ -20,30 +21,6 @@ const MINI_FEATURES: FeatureRow[] = [
   { name: 'AZ-WARP и CIDR pipeline', user: false, admin: true, note: 'если модули включены' },
   { name: 'Часть настроек панели', user: false, admin: true },
 ]
-
-function GuideStep({
-  step,
-  title,
-  children,
-}: {
-  step: number
-  title: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex gap-3">
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-        {step}
-      </div>
-      <div className="min-w-0 space-y-1">
-        <p className="font-medium leading-snug">{title}</p>
-        <div className="text-sm text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_strong]:text-foreground">
-          {children}
-        </div>
-      </div>
-    </div>
-  )
-}
 
 function FeatureTable() {
   return (
@@ -83,39 +60,42 @@ function FeatureTable() {
 
 interface TelegramMiniAppGuideProps {
   miniAppUrl?: string
-  loginConfigured?: boolean
+  botConfigured?: boolean
 }
 
 export default function TelegramMiniAppGuide({
   miniAppUrl = '',
-  loginConfigured = false,
+  botConfigured = false,
 }: TelegramMiniAppGuideProps) {
   return (
     <TelegramInstructionPanel
       icon={Smartphone}
       description="Mini App — мобильная версия панели внутри Telegram: дашборд, конфиги и управление с телефона."
     >
-      {!loginConfigured && (
+      {!botConfigured && (
         <SettingsAlert variant="warning" title="Сначала настройте бота">
-          Сохраните токен на вкладке <strong>Бот и авторизация</strong> — без него ссылка Mini App не появится.
+          Сохраните токен и username на вкладке <strong>Бот и авторизация</strong> — без них ссылка Mini App не
+          появится.
         </SettingsAlert>
       )}
 
       <div className="space-y-4">
         <p className="text-sm font-semibold">Подключение</p>
-        <GuideStep step={1} title="Сохраните токен бота">
-          На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather. URL приложения
-          формируется автоматически: <code>{miniAppUrl || 'https://ваш-домен/panel/api/tg-mini'}</code>.
-          При публикации по подпути (<code>ACCESS_PATH</code>) URL включает префикс, например{' '}
-          <code>/panel/api/tg-mini</code>.
-        </GuideStep>
-        <GuideStep step={2} title="Привяжите Telegram к аккаунту">
-          В <Link to="/settings/personal">Мой профиль</Link> получите код и отправьте боту{' '}
-          <code>/link &lt;код&gt;</code>. Без привязки Mini App не авторизует пользователя.
-        </GuideStep>
-        <GuideStep step={3} title="Откройте приложение">
-          В Telegram: inline <code>@ваш_бот</code> → «AdminPanelAZ Mini App», либо кнопка на карточке конфига в боте.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Сохраните токен бота">
+            На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather. URL приложения
+            формируется автоматически: <code>{miniAppUrl || 'https://ваш-домен/panel/api/tg-mini'}</code>.
+            При публикации по подпути (<code>ACCESS_PATH</code>) URL включает префикс, например{' '}
+            <code>/panel/api/tg-mini</code>.
+          </GuideStep>
+          <GuideStep step={2} title="Привяжите Telegram к аккаунту">
+            В <Link to="/settings/personal">Мой профиль</Link> получите код и отправьте боту{' '}
+            <code>/link &lt;код&gt;</code>. Без привязки Mini App не авторизует пользователя.
+          </GuideStep>
+          <GuideStep step={3} title="Откройте приложение">
+            В Telegram: inline <code>@ваш_бот</code> → «AdminPanelAZ Mini App», либо кнопка на карточке конфига в боте.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">

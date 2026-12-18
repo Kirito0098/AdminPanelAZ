@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from html import escape
 from typing import Any
 
 from sqlalchemy import func
@@ -21,6 +22,8 @@ SETTING_BOT_TOKEN = "telegram_bot_token"
 DIRECTION_IN = "in"
 DIRECTION_OUT = "out"
 REPLY_PREFIX = "Сообщение от администратора:"
+# Префикс уходит в Telegram вместе с текстом ответа — отсюда меньший лимит.
+ADMIN_REPLY_MAX_LEN = MESSAGE_MAX_LEN - len(REPLY_PREFIX) - 1
 
 
 def _now() -> datetime:
@@ -83,7 +86,9 @@ def deliver_to_user(db: Session, *, user: User, text: str) -> tuple[bool, str | 
 
     if not get_feature_service().is_enabled("telegram"):
         return False, "модуль Telegram выключен"
-    ok, code = send_tg_message_result(token, str(user.telegram_id), f"{REPLY_PREFIX}\n{text}")
+    ok, code = send_tg_message_result(
+        token, str(user.telegram_id), f"{REPLY_PREFIX}\n{escape(text)}"
+    )
     if ok:
         return True, None
     if code == 403:
@@ -124,6 +129,7 @@ def list_threads(
     unread_only: bool = False,
     limit: int = 50,
     offset: int = 0,
+    before_last_message_id: int | None = None,
 ) -> list[dict[str, Any]]:
     unread = (
         db.query(
@@ -156,6 +162,8 @@ def list_threads(
         rows = rows.filter(User.username.ilike(f"%{query}%"))
     if unread_only:
         rows = rows.filter(func.coalesce(unread.c.unread_count, 0) > 0)
+    if before_last_message_id is not None:
+        rows = rows.filter(UserMessage.id < before_last_message_id)
     return [
         {
             "user_id": user.id,
@@ -163,22 +171,25 @@ def list_threads(
             "last_text": message.text,
             "last_at": message.created_at,
             "last_direction": message.direction,
+            "last_message_id": message.id,
             "unread_count": int(unread_count or 0),
         }
         for user, message, unread_count in rows.offset(offset).limit(limit).all()
     ]
 
 
-def mark_read(db: Session, *, user_id: int) -> int:
-    updated = (
-        db.query(UserMessage)
-        .filter(
-            UserMessage.user_id == user_id,
-            UserMessage.direction == DIRECTION_IN,
-            UserMessage.read_by_admin_at.is_(None),
-        )
-        .update({UserMessage.read_by_admin_at: _now()}, synchronize_session=False)
+def mark_read(db: Session, *, user_id: int, ids: list[int] | None = None) -> int:
+    query = db.query(UserMessage).filter(
+        UserMessage.user_id == user_id,
+        UserMessage.direction == DIRECTION_IN,
+        UserMessage.read_by_admin_at.is_(None),
     )
+    if ids is not None:
+        unique_ids = {int(message_id) for message_id in ids}
+        if not unique_ids:
+            return 0
+        query = query.filter(UserMessage.id.in_(unique_ids))
+    updated = query.update({UserMessage.read_by_admin_at: _now()}, synchronize_session=False)
     db.commit()
     return int(updated or 0)
 

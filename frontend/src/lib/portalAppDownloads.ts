@@ -9,7 +9,7 @@
 
 export type PortalOsId = 'windows' | 'android' | 'ios' | 'mac' | 'linux'
 
-export interface PortalAppLink {
+interface PortalAppLink {
   label: string
   url: string
 }

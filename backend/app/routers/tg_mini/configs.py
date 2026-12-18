@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session, joinedload
 from app.auth import get_tg_mini_user
 from app.database import get_db
 from app.models import User, UserRole, VpnConfig
-from app.schemas import MessageResponse
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.vpn_profile_visibility import (
@@ -19,7 +18,12 @@ from app.services.vpn_profile_visibility import (
     resolve_effective_visible_vpn_profiles,
 )
 
-from .helpers import SendConfigV2Request, _get_accessible_config, _send_config_file
+from .helpers import (
+    SendConfigResponse,
+    SendConfigV2Request,
+    _get_accessible_config,
+    _send_config_file,
+)
 
 router = APIRouter()
 
@@ -66,7 +70,10 @@ def mini_config_files(
 ):
     config = _get_accessible_config(db, config_id, current_user)
     adapter = get_active_adapter(db)
-    files = adapter.get_profile_files(config.client_name, config.vpn_type)
+    client_name = config.client_name
+    vpn_type = config.vpn_type
+    db.commit()  # сетевой вызов к узлу не идёт при открытой read-транзакции SQLite
+    files = adapter.get_profile_files(client_name, vpn_type)
     policy = resolve_effective_visible_vpn_profiles(db, current_user)
     files = filter_profile_files(files, policy)
     if not files:
@@ -74,7 +81,7 @@ def mini_config_files(
     return {"files": enrich_profile_files(config.client_name, files)}
 
 
-@router.post("/configs/{config_id}/send", response_model=MessageResponse)
+@router.post("/configs/{config_id}/send", response_model=SendConfigResponse)
 def mini_send_config(
     config_id: int,
     payload: SendConfigV2Request,
@@ -83,7 +90,10 @@ def mini_send_config(
 ):
     config = _get_accessible_config(db, config_id, current_user)
     adapter = get_active_adapter(db)
-    files = adapter.get_profile_files(config.client_name, config.vpn_type)
+    client_name = config.client_name
+    vpn_type = config.vpn_type
+    db.commit()  # сетевой вызов к узлу не идёт при открытой read-транзакции SQLite
+    files = adapter.get_profile_files(client_name, vpn_type)
     match = next((item for item in files if item.get("path") == payload.path), None)
     policy = resolve_effective_visible_vpn_profiles(db, current_user)
     if match is None or not profile_file_allowed(

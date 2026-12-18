@@ -34,3 +34,8 @@ export function groupConsecutiveActionLogs(entries: ActionLogEntry[]): ActionLog
 
   return groups
 }
+
+export function actionSearchScopeHint(loadedCount: number, limit: number): string | null {
+  if (loadedCount < limit) return null
+  return `Поиск идёт только по последним ${limit} записям. Весь журнал — в «Экспорт CSV».`
+}

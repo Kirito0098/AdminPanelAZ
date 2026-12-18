@@ -19,7 +19,6 @@ interface ResponsiveDataViewProps {
   desktop: ReactNode
   mobileClassName?: string
   desktopClassName?: string
-  className?: string
 }
 
 function useMinWidth(breakpoint: ResponsiveBreakpoint): boolean {
@@ -50,12 +49,11 @@ export default function ResponsiveDataView({
   desktop,
   mobileClassName,
   desktopClassName,
-  className,
 }: ResponsiveDataViewProps) {
   const isDesktop = useMinWidth(breakpoint)
 
   return (
-    <div className={className}>
+    <div>
       {isDesktop ? (
         <div className={cn(desktopClassName)}>{desktop}</div>
       ) : (

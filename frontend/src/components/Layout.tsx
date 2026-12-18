@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { LogOut, Menu, Moon, Radio, Shield, Sun, User } from 'lucide-react'
+import { LogOut, Menu, Moon, Radio, Shield, Star, Sun, User } from 'lucide-react'
 import NodeSelector from '@/components/NodeSelector'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import ActiveNodeChangedBanner from '@/components/ActiveNodeChangedBanner'
@@ -10,11 +10,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { DOCS, FEEDBACK_URL } from '@/lib/docsUrls'
+import { DOCS, FEEDBACK_URL, REPO_URL } from '@/lib/docsUrls'
+import { ApiError } from '@/api/client'
 import { getMessageUnreadCount } from '@/api/messages'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
+import { useNotifications } from '@/context/NotificationContext'
 import { useTheme } from '@/context/ThemeContext'
 import {
   getVisibleSidebarNav,
@@ -99,7 +101,20 @@ function SidebarNavLink({
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { user, logout } = useAuth()
+  const { error: notifyError } = useNotifications()
   const { isEnabled, loading: featuresLoading, features } = useFeatureModules()
+  const handleLogout = async () => {
+    try {
+      await logout()
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.message : ''
+      notifyError(
+        detail
+          ? `Не удалось выйти. Сессия остаётся активной. ${detail}`
+          : 'Не удалось выйти. Сессия остаётся активной — проверьте подключение и попробуйте ещё раз.',
+      )
+    }
+  }
   const { theme, toggleTheme } = useTheme()
   // Живой счётчик из общего SSE-потока: не застывает до перезагрузки страницы.
   const { pendingRequestsCount } = useNotificationCenter()
@@ -193,7 +208,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             <Shield size={20} strokeWidth={2} />
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold leading-tight">AntiZapret</h1>
+            <span className="block text-sm font-semibold leading-tight">AntiZapret</span>
             <p className="orientation-compact-sidebar-brand-sub text-xs leading-relaxed text-muted-foreground">
               NOC · VPN OPS
             </p>
@@ -259,7 +274,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
           <div className="flex items-center gap-3 rounded-xl border border-border/80 bg-muted/20 p-2.5">
             <Avatar className="h-9 w-9 shrink-0">
-              <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials}</AvatarFallback>
+              <AvatarFallback className="bg-primary/15 text-xs font-semibold text-foreground">{initials}</AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium leading-tight">{user?.username}</p>
@@ -271,8 +286,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
           <Button
             variant="ghost"
-            className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
-            onClick={logout}
+            className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
+            onClick={() => void handleLogout()}
           >
             <LogOut size={16} />
             Выйти
@@ -289,23 +304,33 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             href={FEEDBACK_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="block px-1 pb-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            className="block px-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
             Обратная связь
+          </a>
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Понравился проект? Поставьте звезду на GitHub"
+            className="flex items-center justify-center gap-1 px-1 pb-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          >
+            <Star size={12} />
+            Поддержать звездой на GitHub
           </a>
         </div>
 
         <div className="orientation-compact-sidebar-footer-inline hidden items-center gap-2">
           <Avatar className="h-8 w-8 shrink-0">
-            <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials}</AvatarFallback>
+            <AvatarFallback className="bg-primary/15 text-xs font-semibold text-foreground">{initials}</AvatarFallback>
           </Avatar>
           <p className="min-w-0 flex-1 truncate text-sm font-medium">{user?.username}</p>
           {themeToggle}
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-            onClick={logout}
+            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
+            onClick={() => void handleLogout()}
             aria-label="Выйти"
           >
             <LogOut size={16} />
@@ -317,7 +342,6 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export default function Layout() {
-  const { user } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
 
   return (
@@ -341,13 +365,24 @@ export default function Layout() {
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex h-14 items-center gap-4 border-b bg-background px-4 pt-safe lg:px-6 lg:pt-0 orientation-compact-header">
-          <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)}>
+        <header className="orientation-compact-header sticky top-0 z-40 flex min-h-14 items-center gap-1.5 border-b bg-background px-3 pt-safe sm:gap-4 sm:px-4 lg:px-6 lg:pt-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            aria-label="Открыть меню"
+            onClick={() => setMobileOpen(true)}
+          >
             <Menu size={20} />
           </Button>
           <div className="min-w-0 flex-1">
-            <p className="orientation-compact-header-subtitle text-xs text-muted-foreground">Network Operations Center</p>
-            <h1 className="truncate text-sm font-semibold leading-tight">AntiZapret VPN</h1>
+            <p className="orientation-compact-header-subtitle hidden text-xs text-muted-foreground sm:block">
+              Network Operations Center
+            </p>
+            {/* Бренд — не заголовок: единственный H1 страницы приходит из PageSectionHeader. */}
+            <span className="block truncate text-[13px] font-semibold leading-tight tracking-tight sm:text-sm">
+              AntiZapret<span className="hidden min-[380px]:inline"> VPN</span>
+            </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <div className="sm:hidden">
@@ -358,9 +393,6 @@ export default function Layout() {
             </div>
             {/* Один экземпляр: два колокола давали дубли тостов и SSE. */}
             <NotificationBell />
-            <span className="mono hidden text-xs text-muted-foreground sm:inline">
-              SESS · {user?.username?.toUpperCase()}
-            </span>
             <span className="orientation-compact-header-subtitle hidden sm:inline">
               <LiveClock />
             </span>

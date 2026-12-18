@@ -4,7 +4,6 @@ import { LogIn, Send, Shield } from 'lucide-react'
 import {
   ApiError,
   getCaptchaRequired,
-  getFeatureModules,
   getPasskeyLoginOptions,
   getTelegramLoginConfig,
   login2FA,
@@ -24,16 +23,7 @@ import { clearWebSessionId, storeWebSessionId } from '@/lib/webSession'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 
-import { apiBase as API_BASE } from '@/lib/panelBase'
-
-function resolveApiBase(): string {
-  const base = API_BASE
-  if (base.startsWith('http://') || base.startsWith('https://')) {
-    return base.replace(/\/$/, '')
-  }
-  const path = base.startsWith('/') ? base : `/${base}`
-  return `${window.location.origin}${path}`.replace(/\/$/, '')
-}
+import { publicApiUrl } from '@/lib/panelBase'
 
 export default function LoginPage() {
   const { user, login, loading, setToken, unavailable, retry, sessionEnded } = useAuth()
@@ -53,14 +43,14 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
   const [needs2FA, setNeeds2FA] = useState(false)
   const [passkeyAvailable, setPasskeyAvailable] = useState(false)
+  const [totpAvailable, setTotpAvailable] = useState(true)
   const [tempToken, setTempToken] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const telegramLoginRef = useRef<HTMLDivElement>(null)
   const telegramAuthCallback = useMemo(
-    () => (typeof window !== 'undefined' ? `${resolveApiBase()}/auth/telegram` : ''),
+    () => (typeof window !== 'undefined' ? publicApiUrl('/auth/telegram') : ''),
     [],
   )
-  const [redirectTo, setRedirectTo] = useState<string | null>(null)
 
   useEffect(() => {
     const { token, webSessionId, tgError } = readLoginRedirectParams(window.location.hash, searchParams)
@@ -68,7 +58,7 @@ export default function LoginPage() {
       if (webSessionId) storeWebSessionId(webSessionId)
       else clearWebSessionId()
       setToken(token)
-      if (window.location.hash.startsWith('#token=')) {
+      if (window.location.hash) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search)
       }
     }
@@ -82,16 +72,24 @@ export default function LoginPage() {
   }, [searchParams, setToken, notifyError])
 
   const refreshCaptcha = async () => {
-    const resp = await fetch(`${API_BASE}/auth/captcha`)
-    const id = resp.headers.get('X-Captcha-Id') || ''
-    const blob = await resp.blob()
-    setCaptchaId(id)
-    setCaptchaImageUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev)
-      return URL.createObjectURL(blob)
-    })
-    setCaptchaText('')
-    setCaptchaRequired(true)
+    try {
+      const resp = await fetch(publicApiUrl('/auth/captcha'))
+      const id = resp.headers.get('X-Captcha-Id') || ''
+      const contentType = resp.headers.get('content-type') || ''
+      if (!resp.ok || !contentType.startsWith('image/') || !id) {
+        throw new ApiError('Не удалось получить капчу', resp.status)
+      }
+      const blob = await resp.blob()
+      setCaptchaId(id)
+      setCaptchaImageUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return URL.createObjectURL(blob)
+      })
+      setCaptchaText('')
+      setCaptchaRequired(true)
+    } catch {
+      notifyError('Не удалось получить капчу — проверьте связь с панелью и нажмите «Обновить капчу»')
+    }
   }
 
   useEffect(() => {
@@ -180,44 +178,52 @@ export default function LoginPage() {
     )
   }
 
-  if (user) return <Navigate to={redirectTo ?? '/'} replace />
+  if (user) return <Navigate to="/" replace />
   if (unavailable) return <ServerUnavailableScreen message={unavailable} onRetry={() => void retry()} />
+
+  const resetTwoFactorStep = () => {
+    setNeeds2FA(false)
+    setTempToken('')
+    setTotpCode('')
+    setPasskeyAvailable(false)
+    setTotpAvailable(true)
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setSubmitting(true)
     try {
       if (needs2FA && tempToken) {
+        if (!totpAvailable) return
         const res = await login2FA(tempToken, totpCode)
         if (setToken) await setToken(res.access_token)
         return
       }
-      let res
+      if (captchaRequired && !captchaId) {
+        notifyError('Капча не загружена — нажмите «Обновить капчу», чтобы получить новую')
+        return
+      }
+      let res: Awaited<ReturnType<typeof login>>
+      let sessionApplied = false
       if (captchaRequired && captchaId) {
         res = await loginWithCaptcha(username, password, captchaId, captchaText)
       } else {
         res = await login(username, password)
+        sessionApplied = true
       }
       if ('requires_2fa' in res && res.requires_2fa) {
         setNeeds2FA(true)
         setTempToken(res.temp_token)
         setPasskeyAvailable(Boolean(res.passkey_available))
+        setTotpAvailable(res.totp_available !== false)
         return
       }
-      if ('access_token' in res && res.access_token && setToken) {
+      if (!sessionApplied && 'access_token' in res && res.access_token && setToken) {
         await setToken(res.access_token)
-        // Пост-логиновый редирект: если «Клиенты» выключен, а «Пользователи» включён — на /users.
-        try {
-          const modules = await getFeatureModules()
-          const clientsPage = Boolean(modules.features?.clients_page ?? true)
-          const userProvisioning = Boolean(modules.features?.user_provisioning ?? false)
-          setRedirectTo(!clientsPage && userProvisioning ? '/users' : '/')
-        } catch {
-          setRedirectTo('/')
-        }
       }
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Ошибка входа'
+      if (needs2FA && err instanceof ApiError && err.status === 401 && msg.includes('истекла')) resetTwoFactorStep()
       const needsCaptcha =
         err instanceof ApiError &&
         (err.status === 400 || msg.toLowerCase().includes('капч'))
@@ -244,6 +250,7 @@ export default function LoginPage() {
       const res = await verifyPasskeyLogin(tempToken, sessionKey, credential)
       if (setToken) await setToken(res.access_token)
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && err.message.includes('истекла')) resetTwoFactorStep()
       notifyError(err instanceof Error ? err.message : 'Passkey вход не выполнен')
     } finally {
       setSubmitting(false)
@@ -257,7 +264,7 @@ export default function LoginPage() {
           <div className="mx-auto mb-2 flex h-14 w-14 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Shield size={28} />
           </div>
-          <CardTitle className="text-2xl">Admin Panel</CardTitle>
+          <CardTitle className="text-2xl">Панель администратора</CardTitle>
           <CardDescription>Вход в панель</CardDescription>
         </CardHeader>
         <CardContent className="min-w-0">
@@ -275,7 +282,7 @@ export default function LoginPage() {
                 onChange={(e) => setUsername(e.target.value)}
                 autoComplete="username"
                 placeholder="admin"
-                required
+                required={!needs2FA}
               />
             </div>
             <div className="space-y-2">
@@ -287,23 +294,32 @@ export default function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 placeholder="••••••••"
-                required
+                required={!needs2FA}
               />
             </div>
             {needs2FA && (
               <div className="space-y-3 rounded-lg border bg-muted/30 p-3 sm:p-4">
-                <div className="space-y-2">
-                  <Label htmlFor="totp" className="text-sm">
-                    Код 2FA
-                  </Label>
-                  <Input
-                    id="totp"
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value.replace(/\s/g, ''))}
-                    placeholder="123456"
-                    autoComplete="one-time-code"
-                  />
-                </div>
+                {totpAvailable ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="totp" className="text-sm">
+                      Код 2FA
+                    </Label>
+                    <Input
+                      id="totp"
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value.replace(/\s/g, ''))}
+                      placeholder="123456"
+                      autoComplete="one-time-code"
+                    />
+                  </div>
+                ) : (
+                  !passkeyAvailable && (
+                    <p className="text-sm text-muted-foreground">
+                      Для этого аккаунта не настроен ни TOTP, ни passkey. Включите 2FA или зарегистрируйте passkey в
+                      профиле.
+                    </p>
+                  )
+                )}
                 {passkeyAvailable && (
                   <div className="space-y-2 border-t pt-3">
                     <p className="text-sm text-muted-foreground">Или войдите с passkey на этом устройстве</p>
@@ -322,11 +338,13 @@ export default function LoginPage() {
             )}
             {captchaRequired && !needs2FA && (
               <div className="space-y-2">
-                <Label className="text-sm">Капча</Label>
+                <Label htmlFor="captcha" className="text-sm">
+                  Капча
+                </Label>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <img
                     src={captchaImageUrl || undefined}
-                    alt="captcha"
+                    alt="Капча"
                     className="h-12 max-w-full rounded border object-contain"
                   />
                   <Button
@@ -334,12 +352,15 @@ export default function LoginPage() {
                     variant="outline"
                     size="sm"
                     className="w-full shrink-0 sm:w-auto"
-                    onClick={refreshCaptcha}
+                    onClick={() => void refreshCaptcha()}
+                    title="Обновить капчу"
+                    aria-label="Обновить капчу"
                   >
                     ↻
                   </Button>
                 </div>
                 <Input
+                  id="captcha"
                   value={captchaText}
                   onChange={(e) => setCaptchaText(e.target.value.toUpperCase())}
                   placeholder="Код с картинки"
@@ -347,16 +368,18 @@ export default function LoginPage() {
                 />
               </div>
             )}
-            <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? (
-                'Вход...'
-              ) : (
-                <>
-                  <LogIn size={16} />
-                  Войти
-                </>
-              )}
-            </Button>
+            {(!needs2FA || totpAvailable) && (
+              <Button type="submit" className="w-full" disabled={submitting}>
+                {submitting ? (
+                  'Вход...'
+                ) : (
+                  <>
+                    <LogIn size={16} />
+                    Войти
+                  </>
+                )}
+              </Button>
+            )}
             {telegramModuleEnabled && !tgOidcStartUrl && !tgBot && tgLoginReason && (
               <p className="rounded-md border border-dashed px-3 py-2 text-center text-xs text-muted-foreground">
                 {tgLoginReason}

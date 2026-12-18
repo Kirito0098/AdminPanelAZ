@@ -183,6 +183,40 @@ out="$(unset WIZ_ADMIN_PASSWORD; run_env_apply Env-pass-777 false)"
 grep -qx "WIZ=Env-pass-777" <<<"$out" || fail "пароль из .env не попадёт в итог"
 echo "  OK"
 
+# apply_wiz_env_settings при set -u без мастера: WIZ_ADMIN_* из окружения, MUST_CHANGE в MUST_STATE.
+run_must_change_apply() {
+  MUST_STATE="$1" bash -c '
+    set -euo pipefail
+    command_not_found_handle() { return 0; }
+    env_set() { echo "SET $1=$2"; }
+    env_get() { return 0; }
+    log() { :; }
+    warn() { echo "WARN $*" >&2; }
+    random_hex() { od -An -N16 -tx1 /dev/urandom | tr -d " \n"; echo; }
+    BACKEND_DIR=/nonexistent
+    WIZARD_RAN=false
+    WIZ_ADMIN_USERNAME=admin
+    WIZ_ADMIN_PASSWORD=Strong-pass-42
+    case "$MUST_STATE" in
+      unset) unset WIZ_ADMIN_MUST_CHANGE_PASSWORD ;;
+      *) WIZ_ADMIN_MUST_CHANGE_PASSWORD="$MUST_STATE" ;;
+    esac
+    eval "$1"
+    apply_wiz_env_settings
+  ' bash "$ENV_APPLY_FNS" 2>"$TMP_DIR/stderr"
+}
+
+# Контракт окружения: --non-interactive не подключает install-wizard.sh, где задан дефолт
+# WIZ_ADMIN_MUST_CHANGE_PASSWORD; при set -u голое обращение к нему роняло установку.
+echo "[test] WIZ_ADMIN_MUST_CHANGE_PASSWORD: не задан — установка не падает, в .env true; явный false сохраняется"
+out="$(run_must_change_apply unset)" \
+  || fail "apply_wiz_env_settings упал при незаданном WIZ_ADMIN_MUST_CHANGE_PASSWORD: $(cat "$TMP_DIR/stderr")"
+grep -qx "SET DEFAULT_ADMIN_MUST_CHANGE_PASSWORD=true" <<<"$out" || fail "DEFAULT_ADMIN_MUST_CHANGE_PASSWORD не записан как true"
+out="$(run_must_change_apply false)" \
+  || fail "apply_wiz_env_settings упал при WIZ_ADMIN_MUST_CHANGE_PASSWORD=false: $(cat "$TMP_DIR/stderr")"
+grep -qx "SET DEFAULT_ADMIN_MUST_CHANGE_PASSWORD=false" <<<"$out" || fail "явный false не сохранён"
+echo "  OK"
+
 echo "[test] итог установки не показывает admin, если пароль не менялся"
 out="$(bash -c '
   set -o pipefail

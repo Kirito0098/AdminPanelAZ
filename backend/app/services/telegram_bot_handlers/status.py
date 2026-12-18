@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from datetime import datetime
 from html import escape
 
 from app.services.telegram_api import send_message
@@ -8,19 +10,49 @@ from app.services.telegram_bot_handlers.base import BotContext, inline_button, i
 from app.services.telegram_bot_handlers.ui import format_bot_timestamp, nav_footer_keyboard, send_or_edit
 from app.services import telegram_bot_i18n as i18n
 
+logger = logging.getLogger(__name__)
+
 
 async def handle_status(ctx: BotContext, *, message_id: int | None = None) -> None:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
         return
 
-    # «Статус панели» показывает узел, число конфигов, подключения и IP сервера —
-    # это админские данные, абоненту их видеть не нужно.
+    # Пользователь видит свою сводку доступа — как в hub-виде status.
     if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        from app.services.telegram_bot_data import list_user_configs
+
+        configs_count = len(list_user_configs(ctx.db, ctx.user))
+        until = ctx.user.access_until
+        until_text = (
+            until.strftime("%d.%m.%Y")
+            if isinstance(until, datetime)
+            else i18n.STATUS_USER_UNTIL_FOREVER
+        )
+        text = i18n.STATUS_USER_BODY.format(
+            title=i18n.STATUS_USER_TITLE,
+            configs=configs_count,
+            until=escape(until_text),
+        )
+        await send_or_edit(
+            ctx,
+            text,
+            markup=nav_footer_keyboard(refresh="nav:status"),
+            message_id=message_id,
+        )
         return
 
-    summary = build_dashboard_summary(ctx.db, ctx.user)
+    try:
+        summary = build_dashboard_summary(ctx.db, ctx.user)
+    except Exception:  # noqa: BLE001 — ошибка узла не должна оставлять /status без ответа
+        logger.warning("telegram status: dashboard summary failed", exc_info=True)
+        await send_or_edit(
+            ctx,
+            i18n.STATUS_UNAVAILABLE,
+            markup=nav_footer_keyboard(refresh="nav:status"),
+            message_id=message_id,
+        )
+        return
     text = i18n.STATUS_BODY.format(
         title=i18n.STATUS_TITLE,
         node_name=escape(str(summary["node_name"])),
@@ -30,10 +62,13 @@ async def handle_status(ctx: BotContext, *, message_id: int | None = None) -> No
         server_ip=escape(str(summary["server_ip"] or "—")),
     )
 
-    if is_admin(ctx.user):
+    try:
         server_block = build_server_status_block(ctx.db)
-        if server_block:
-            text += server_block
+    except Exception:  # noqa: BLE001 — блок ресурсов сервера необязателен для статуса
+        logger.warning("telegram status: server status block failed", exc_info=True)
+        server_block = ""
+    if server_block:
+        text += server_block
 
     text += i18n.STATUS_FOOTER.format(timestamp=format_bot_timestamp(summary["timestamp"]))
 

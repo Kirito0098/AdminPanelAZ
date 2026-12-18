@@ -10,15 +10,16 @@ from app.config import Settings
 def client_request_is_https(request: Request | None) -> bool | None:
     """Whether the browser-facing request used HTTPS.
 
-    Returns ``None`` when ``request`` is missing. Prefers ``X-Forwarded-Proto``
-    (first hop) when present so TLS-terminated proxies still count as HTTPS.
+    Returns ``None`` when ``request`` is missing. ``X-Forwarded-Proto`` is only
+    trusted when the TCP peer is in ``TRUSTED_PROXY_IPS``.
     """
     if request is None:
         return None
-    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    scheme = forwarded or (request.url.scheme or "").strip().lower()
-    if scheme == "https":
+    from app.services.ip_restriction import request_is_https
+
+    if request_is_https(request):
         return True
+    scheme = (request.url.scheme or "").strip().lower()
     if scheme == "http":
         return False
     return None

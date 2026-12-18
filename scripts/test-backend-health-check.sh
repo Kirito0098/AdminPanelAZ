@@ -55,6 +55,7 @@ reset_bhc() {
   BHC_BACKEND_PORT=""
   BHC_BACKEND_LOG="$TMP/empty.log"
   : >"$BHC_BACKEND_LOG"
+  BHC_ACCESS_PATH=""
 }
 
 test_mode_scheme() {
@@ -120,6 +121,43 @@ BHC_WIZ_NGINX_MODE="uvicorn_selfsigned"
 urls="$(bhc_probe_urls 8000 /api/health)"
 assert_urls_contain "$urls" "https://127.0.0.1:8000/api/health" "https url"
 assert_urls_contain "$urls" "http://127.0.0.1:8000/api/health" "http fallback"
+# Пустой ACCESS_PATH — ровно те же два URL, что и до поддержки подпутя.
+assert_eq "$urls" "$(printf '%s\n%s' \
+  "https://127.0.0.1:8000/api/health" \
+  "http://127.0.0.1:8000/api/health")" "без ACCESS_PATH URL не изменились"
+
+echo "[test] ACCESS_PATH=/panel: health под подпутём, корневой /api/health остаётся fallback"
+cat >"$TMP/subpath.env" <<'EOF'
+USE_HTTPS=false
+BACKEND_PORT=8000
+ACCESS_PATH=/panel
+EOF
+reset_bhc
+BHC_ENV_FILE="$TMP/subpath.env"
+BHC_WIZ_NGINX_MODE="http_direct"
+urls="$(bhc_probe_urls 8000 /api/health)"
+assert_urls_first "$urls" "http://127.0.0.1:8000/panel/api/health" "первый probe с ACCESS_PATH"
+assert_urls_contain "$urls" "http://127.0.0.1:8000/api/health" "корневой /api/health как fallback"
+urls="$(bhc_probe_urls 8000 /api/health/deep)"
+assert_urls_first "$urls" "http://127.0.0.1:8000/panel/api/health/deep" "deep health с ACCESS_PATH"
+
+assert_eq "$(BHC_ENV_FILE="$TMP/subpath.env" BHC_ACCESS_PATH="" bhc_probe_urls 8000 /api/health | head -1)" \
+  "http://127.0.0.1:8000/panel/api/health" "пустой BHC_ACCESS_PATH не перекрывает .env"
+
+echo "[test] ACCESS_PATH нормализуется, BHC_ACCESS_PATH — override для install.sh"
+cat >"$TMP/subpath-raw.env" <<'EOF'
+USE_HTTPS=false
+ACCESS_PATH= /panel// 
+EOF
+reset_bhc
+BHC_ENV_FILE="$TMP/subpath-raw.env"
+assert_urls_first "$(bhc_probe_urls 8000 /api/health)" \
+  "http://127.0.0.1:8000/panel/api/health" "хвостовой / и пробелы сняты"
+reset_bhc
+BHC_ACCESS_PATH="/panel/"
+assert_urls_first "$(bhc_probe_urls 8000 /api/health)" \
+  "http://127.0.0.1:8000/panel/api/health" "BHC_ACCESS_PATH без записи в .env"
+BHC_ACCESS_PATH=""
 
 echo "[test] порт из backend.log"
 BHC_BACKEND_LOG="$TMP/backend.log"

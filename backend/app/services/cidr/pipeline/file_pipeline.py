@@ -140,13 +140,29 @@ def rollback_from_runtime_backup(
             "backup_stamp": safe_stamp,
         }
 
-    requested = selected_files or available
-    normalized = [name for name in requested if name in IP_FILES and name in available]
+    requested = list(selected_files) if selected_files else list(available)
+    valid_requested = [name for name in requested if name in IP_FILES]
+    if selected_files and not valid_requested:
+        # Only unknown/traversal names were sent: keep the whole stamp as the safe fallback.
+        valid_requested = list(available)
+    normalized = [name for name in valid_requested if name in available]
+    missing = [name for name in valid_requested if name not in available]
     if not normalized:
-        normalized = available
+        _emit_progress(progress_callback, 100, "Откат завершен")
+        return {
+            "success": False,
+            "message": (
+                f"В резервной копии {safe_stamp} нет выбранных провайдеров: "
+                + ", ".join(missing)
+            ),
+            "restored": [],
+            "missing": missing,
+            "backup_stamp": safe_stamp,
+            "backup_dir": backup_dir,
+            "backup_files": available,
+        }
 
     restored = []
-    missing = []
     total_files = len(normalized)
     for index, file_name in enumerate(normalized, start=1):
         progress_start = 8 + int(((index - 1) / max(total_files, 1)) * 90)

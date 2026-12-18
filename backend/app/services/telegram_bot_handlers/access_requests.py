@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from sqlalchemy.orm import Session
 
@@ -32,15 +33,14 @@ from app.services.user_access_requests import (
     Banned,
     CooldownActive,
     NotBound,
+    PresetRequired,
     ReceiptMustBePhoto,
     RequestsClosed,
     TelegramAlreadyBound,
-    approve_request,
     attach_receipt_from_update,
-    reject_request,
-    submit_access_request,
-    sync_admin_request_messages,
+    decide_access_request_async,
     send_receipt_card_to_admins,
+    submit_access_request,
 )
 
 SETTING_BOT_TOKEN = "telegram_bot_token"
@@ -52,8 +52,8 @@ async def _tg_answer(bot_token: str, callback_id: str, **kwargs: object) -> None
         return
     try:
         await answer_callback_query(bot_token, callback_id, **kwargs)
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 — повторный/просроченный callback не должен ломать хендлер
+        logger.debug("telegram callback answer failed", exc_info=True)
 
 
 def _panel_request_markup(ctx: BotContext, request_id: int) -> dict | None:
@@ -85,15 +85,27 @@ def _linked_keyboard(ctx: BotContext) -> dict | None:
     return build_reply_keyboard(ctx)
 
 
-async def handle_request_access(ctx: BotContext) -> None:
-    """«Запросить доступ» — новая заявка new_user (только если приём включён)."""
+async def _submit_and_reply(
+    ctx: BotContext,
+    *,
+    request_type: str,
+    ok_text: str | None = None,
+    user_id: int | None = None,
+    requested_count: int = 1,
+) -> UserAccessRequest | None:
+    """Единая подача заявки и ответ на доменные ошибки.
+
+    ``ok_text=None`` — успешный ответ отправляет вызывающий (карточка new_user).
+    """
     try:
         request = submit_access_request(
             ctx.db,
-            request_type="new_user",
+            request_type=request_type,
             telegram_id=ctx.telegram_user_id,
             telegram_username=ctx.telegram_username or None,
             telegram_name=ctx.telegram_name or None,
+            user_id=user_id,
+            requested_count=requested_count,
         )
     except AlreadyHasAccess as exc:
         # Старая клавиатура «Запросить доступ» после одобрения: заявку не создаём,
@@ -104,25 +116,34 @@ async def handle_request_access(ctx: BotContext) -> None:
             str(exc),
             reply_markup=_linked_keyboard(ctx),
         )
-        return
+        return None
     except RequestsClosed as exc:
         await send_message(ctx.bot_token, ctx.chat_id, str(exc) or i18n.REQUESTS_CLOSED)
-        return
+        return None
     except AlreadyPending as exc:
         await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
+        return None
     except CooldownActive as exc:
         await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
+        return None
     except Banned as exc:
         await send_message(ctx.bot_token, ctx.chat_id, str(exc) or i18n.REQUESTS_CLOSED)
-        return
+        return None
+    except NotBound:
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_NEED_LINK)
+        return None
     except TelegramAlreadyBound:
-        await send_message(
-            ctx.bot_token,
-            ctx.chat_id,
-            "Этот Telegram уже привязан к аккаунту в панели. Войдите в панель или напишите администратору.",
-        )
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_E1)
+        return None
+    if ok_text is not None:
+        await send_message(ctx.bot_token, ctx.chat_id, ok_text)
+    return request
+
+
+async def handle_request_access(ctx: BotContext) -> None:
+    """«Запросить доступ» — новая заявка new_user (только если приём включён)."""
+    request = await _submit_and_reply(ctx, request_type="new_user")
+    if request is None:
         return
     from app.services.telegram_widgets import send_access_request_card
 
@@ -141,34 +162,13 @@ async def handle_request_more_config(ctx: BotContext) -> None:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.UNLINKED)
         return
-    try:
-        submit_access_request(
-            ctx.db,
-            request_type="add_config",
-            telegram_id=ctx.telegram_user_id,
-            telegram_username=ctx.telegram_username or None,
-            telegram_name=ctx.telegram_name or None,
-            user_id=ctx.user.id,
-            requested_count=1,
-        )
-    except RequestsClosed as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc) or i18n.REQUESTS_CLOSED)
-        return
-    except AlreadyPending as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
-    except CooldownActive as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
-    except NotBound:
-        await send_message(ctx.bot_token, ctx.chat_id, "Ваш Telegram не привязан к пользователю панели.")
-        return
-    await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_MORE_SUBMITTED)
-
-
-async def handle_link_code(ctx: BotContext) -> None:
-    """«У меня есть код привязки» — подсказка /link <код>."""
-    await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_LINK_HINT)
+    await _submit_and_reply(
+        ctx,
+        request_type="add_config",
+        ok_text=i18n.REQUEST_MORE_SUBMITTED,
+        user_id=ctx.user.id,
+        requested_count=1,
+    )
 
 
 async def handle_pay_request(ctx: BotContext) -> None:
@@ -176,29 +176,13 @@ async def handle_pay_request(ctx: BotContext) -> None:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_NEED_LINK)
         return
-    try:
-        submit_access_request(
-            ctx.db,
-            request_type="extend_access",
-            telegram_id=ctx.telegram_user_id,
-            telegram_username=ctx.telegram_username or None,
-            telegram_name=ctx.telegram_name or None,
-            user_id=ctx.user.id,
-            requested_count=1,
-        )
-    except RequestsClosed as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc) or i18n.REQUESTS_CLOSED)
-        return
-    except AlreadyPending as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
-    except CooldownActive as exc:
-        await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-        return
-    except NotBound:
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_NEED_LINK)
-        return
-    await send_message(ctx.bot_token, ctx.chat_id, i18n.PAY_REQUEST_CREATED)
+    await _submit_and_reply(
+        ctx,
+        request_type="extend_access",
+        ok_text=i18n.PAY_REQUEST_CREATED,
+        user_id=ctx.user.id,
+        requested_count=1,
+    )
 
 
 def _record_receipt_in_chat(ctx: BotContext, req: UserAccessRequest, message: dict) -> None:
@@ -226,18 +210,25 @@ def _record_receipt_in_chat(ctx: BotContext, req: UserAccessRequest, message: di
         logger.warning("receipt chat record failed", exc_info=True)
 
 
+def _pending_request(
+    ctx: BotContext, *, request_type: str | None = None
+) -> UserAccessRequest | None:
+    query = ctx.db.query(UserAccessRequest).filter(
+        UserAccessRequest.telegram_id == ctx.telegram_user_id,
+        UserAccessRequest.status == "pending",
+    )
+    if request_type is not None:
+        query = query.filter(UserAccessRequest.request_type == request_type)
+    return query.order_by(UserAccessRequest.id.desc()).first()
+
+
 async def handle_request_photo(ctx: BotContext, message: dict) -> bool:
     """Фото от пользователя — приложить как чек к его pending-заявке. True — обработано."""
-    req = (
-        ctx.db.query(UserAccessRequest)
-        .filter(
-            UserAccessRequest.telegram_id == ctx.telegram_user_id,
-            UserAccessRequest.status == "pending",
-        )
-        .order_by(UserAccessRequest.id.desc())
-        .first()
-    )
+    req = _pending_request(ctx, request_type="extend_access")
     if req is None:
+        if _pending_request(ctx) is not None:
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.RECEIPT_ONLY_FOR_EXTEND)
+            return True
         return False
     try:
         req = attach_receipt_from_update(
@@ -262,18 +253,13 @@ async def handle_request_photo(ctx: BotContext, message: dict) -> bool:
     return True
 
 
-async def handle_request_document(ctx: BotContext, message: dict) -> bool:
+async def handle_request_document(ctx: BotContext) -> bool:
     """Документ вместо чека у пользователя с pending-заявкой — нейтральный ответ."""
-    req = (
-        ctx.db.query(UserAccessRequest)
-        .filter(
-            UserAccessRequest.telegram_id == ctx.telegram_user_id,
-            UserAccessRequest.status == "pending",
-        )
-        .order_by(UserAccessRequest.id.desc())
-        .first()
-    )
+    req = _pending_request(ctx, request_type="extend_access")
     if req is None:
+        if _pending_request(ctx) is not None:
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.RECEIPT_ONLY_FOR_EXTEND)
+            return True
         return False
     await send_message(ctx.bot_token, ctx.chat_id, i18n.RECEIPT_NOT_PHOTO)
     return True
@@ -295,29 +281,13 @@ async def handle_admin_request_callback(
             await send_message(ctx.bot_token, ctx.chat_id, i18n.UNLINKED)
             await _tg_answer(ctx.bot_token, callback_id)
             return True
-        try:
-            submit_access_request(
-                ctx.db,
-                request_type="extend_access",
-                telegram_id=ctx.telegram_user_id,
-                telegram_username=ctx.telegram_username or None,
-                telegram_name=ctx.telegram_name or None,
-                user_id=ctx.user.id,
-                requested_count=1,
-            )
-        except RequestsClosed as exc:
-            await send_message(ctx.bot_token, ctx.chat_id, str(exc) or i18n.REQUESTS_CLOSED)
-            await _tg_answer(ctx.bot_token, callback_id)
-            return True
-        except AlreadyPending as exc:
-            await send_message(ctx.bot_token, ctx.chat_id, str(exc))
-            await _tg_answer(ctx.bot_token, callback_id)
-            return True
-        except NotBound:
-            await send_message(ctx.bot_token, ctx.chat_id, "Ваш Telegram не привязан к пользователю панели.")
-            await _tg_answer(ctx.bot_token, callback_id)
-            return True
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_MORE_SUBMITTED)
+        await _submit_and_reply(
+            ctx,
+            request_type="extend_access",
+            ok_text=i18n.PAY_REQUEST_CREATED,
+            user_id=ctx.user.id,
+            requested_count=1,
+        )
         await _tg_answer(ctx.bot_token, callback_id)
         return True
     if not is_admin(ctx.user):
@@ -338,50 +308,39 @@ async def handle_admin_request_callback(
         await _tg_answer(ctx.bot_token, callback_id, text=i18n.REQUEST_ALREADY_DECIDED, show_alert=True)
         return True
 
-    try:
-        if action == "a":
-            if request.request_type == "new_user":
-                from app.services.user_access_requests import _default_preset_id
-
-                preset_id = _default_preset_id(db)
-                if preset_id is None:
-                    await _send_open_in_panel(ctx, request_id, i18n.REQUEST_NEED_PRESET)
-                    await _tg_answer(ctx.bot_token, callback_id)
-                    return True
-                approve_request(db, request_id=request_id, admin=admin, preset_id=preset_id)
-            elif request.request_type == "add_config":
-                approve_request(
-                    db,
-                    request_id=request_id,
-                    admin=admin,
-                    ad_hoc={"count": max(1, int(request.requested_count or 1))},
-                )
-            else:
-                await _tg_answer(
-                    ctx.bot_token, callback_id, text="Это заявка не на выдачу конфига", show_alert=True
-                )
-                return True
-        elif action == "r":
-            reject_request(db, request_id=request_id, admin=admin)
-        elif action in ("e30", "e60"):
-            if request.request_type != "extend_access":
-                await _tg_answer(
-                    ctx.bot_token, callback_id, text="Это заявка не на продление", show_alert=True
-                )
-                return True
-            approve_request(
-                db,
-                request_id=request_id,
-                admin=admin,
-                ad_hoc={"days": 30 if action == "e30" else 60},
+    if action == "ec":
+        if request.request_type != "extend_access":
+            await _tg_answer(
+                ctx.bot_token, callback_id, text="Это заявка не на продление", show_alert=True
             )
-        elif action == "ec":
-            await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_EXTEND_CUSTOM_TEXT)
-            await _send_open_in_panel(ctx, request_id)
-            await _tg_answer(ctx.bot_token, callback_id)
             return True
-        else:
-            return True
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_EXTEND_CUSTOM_TEXT)
+        await _send_open_in_panel(ctx, request_id)
+        await _tg_answer(ctx.bot_token, callback_id)
+        return True
+    if action == "a" and request.request_type not in ("new_user", "add_config"):
+        await _tg_answer(
+            ctx.bot_token, callback_id, text="Это заявка не на выдачу конфига", show_alert=True
+        )
+        return True
+    if action in ("e30", "e60") and request.request_type != "extend_access":
+        await _tg_answer(
+            ctx.bot_token, callback_id, text="Это заявка не на продление", show_alert=True
+        )
+        return True
+    if action not in ("a", "r", "e30", "e60"):
+        return True
+
+    approve = action in ("a", "e30", "e60")
+    days = 30 if action == "e30" else 60 if action == "e60" else None
+    try:
+        await decide_access_request_async(
+            db,
+            request_id=request_id,
+            admin=admin,
+            approve=approve,
+            days=days,
+        )
     except AlreadyDecided:
         if message_id is not None:
             await edit_message_reply_markup(
@@ -389,31 +348,23 @@ async def handle_admin_request_callback(
             )
         await _tg_answer(ctx.bot_token, callback_id, text=i18n.REQUEST_ALREADY_DECIDED, show_alert=True)
         return True
+    except PresetRequired:
+        await _send_open_in_panel(ctx, request_id, i18n.REQUEST_NEED_PRESET)
+        await _tg_answer(ctx.bot_token, callback_id)
+        return True
     except TelegramAlreadyBound as exc:
         # E1: администратору — чёткий admin_detail (и только ему), заявляющему — нейтральный текст.
         await _tg_answer(ctx.bot_token, callback_id, text=exc.admin_detail, show_alert=True)
         try:
             await send_message(ctx.bot_token, str(request.telegram_id), i18n.REQUEST_E1)
-        except Exception:  # уведомление requester'а не ломает решение
-            pass
+        except Exception:  # noqa: BLE001 — уведомление requester'а не ломает решение
+            logger.warning(
+                "already-bound notify failed for request %s", request_id, exc_info=True
+            )
         return True
     except ValueError as exc:
         await _tg_answer(ctx.bot_token, callback_id, text=str(exc), show_alert=True)
         return True
 
-    # Решение зафиксировано — обновить карточки у всех админов (убрать клавиатуру).
-    approved = action in ("a", "e30", "e60")
-    text = (
-        i18n.ADMIN_REQUEST_APPROVED.format(admin=admin.username)
-        if approved
-        else i18n.ADMIN_REQUEST_REJECTED.format(admin=admin.username)
-    )
-    await sync_admin_request_messages(db, request, text=text)
-    try:
-        from app.services.telegram_widgets import refresh_access_request_cards
-
-        await refresh_access_request_cards(request_id)
-    except Exception:  # noqa: BLE001 — карточка не должна ломать решение
-        logger.warning("widget card refresh failed for request %s", request_id, exc_info=True)
     await answer_callback_query(ctx.bot_token, callback_id)
     return True

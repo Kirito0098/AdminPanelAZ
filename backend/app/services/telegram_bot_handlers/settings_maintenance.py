@@ -9,16 +9,16 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from app.models import Node, NodeStatus
-from app.services.node_manager import is_vpn_node
-from app.routers.settings_reboot import cancel_server_reboot, schedule_server_reboot
 from app.schemas import ServerRebootRequest, ServiceRestartRequest
+from app.services import admin_maintenance_operations
 from app.services import telegram_bot_i18n as i18n
+from app.services.admin_action_context import actor_from_telegram_bot
+from app.services.long_task_executor import run_long_task
+from app.services.node_manager import is_vpn_node
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers.nodes import _list_nodes
 from app.services.telegram_bot_handlers.settings import (
-    _log_bot_action,
-    _make_bot_request,
     _require_admin_ctx,
     _send_or_edit,
 )
@@ -39,6 +39,10 @@ VPN_SERVICES = (
 )
 
 
+def _actor(ctx: BotContext):
+    return actor_from_telegram_bot(ctx.user, ctx.telegram_user_id)
+
+
 def _antizapret_path(ctx: BotContext) -> str:
     from app.services.node_manager import get_node_antizapret_path
 
@@ -46,24 +50,26 @@ def _antizapret_path(ctx: BotContext) -> str:
 
 
 def _format_maintenance_menu(ctx: BotContext) -> str:
-    path = _antizapret_path(ctx)
-    return (
-        "🔧 <b>Обслуживание</b>\n\n"
-        f"AntiZapret path:\n<code>{path}</code>\n\n"
-        "Опасные операции требуют подтверждения."
+    path = escape(_antizapret_path(ctx))
+    return "\n\n".join(
+        (
+            i18n.MNT_TITLE,
+            i18n.MNT_ANTIZAPRET_PATH_LINE.format(path=path),
+            i18n.MNT_DANGER_NOTE,
+        )
     )
 
 
 def _maintenance_keyboard() -> dict:
     return inline_keyboard(
         [
-            [inline_button("▶️ doall.sh", callback_data="st:mnt:cfrm:doall")],
-            [inline_button("♻️ Пересоздать профили", callback_data="st:mnt:cfrm:recreate")],
-            [inline_button("🔁 Перезагрузка сервера", callback_data="st:mnt:reboot")],
-            [inline_button("🔄 Перезапуск службы", callback_data="st:mnt:svc")],
+            [inline_button(i18n.MNT_BTN_DOALL, callback_data="st:mnt:cfrm:doall")],
+            [inline_button(i18n.MNT_BTN_RECREATE, callback_data="st:mnt:cfrm:recreate")],
+            [inline_button(i18n.MNT_BTN_REBOOT, callback_data="st:mnt:reboot")],
+            [inline_button(i18n.MNT_BTN_SERVICE, callback_data="st:mnt:svc")],
             [
-                inline_button("🔄 Обновить", callback_data="st:mnt"),
-                inline_button("◀️ Настройки", callback_data="st:root"),
+                inline_button(i18n.BTN_REFRESH, callback_data="st:mnt"),
+                inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root"),
             ],
         ]
     )
@@ -76,7 +82,7 @@ def _service_keyboard() -> dict:
         if idx % 2 == 0:
             rows.append([])
         rows[-1].append(inline_button(short, callback_data=f"st:mnt:cfrm:rst:{idx}"))
-    rows.append([inline_button("◀️ Назад", callback_data="st:mnt")])
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:mnt")])
     return inline_keyboard(rows)
 
 
@@ -90,14 +96,14 @@ def _reboot_nodes_keyboard(nodes: list[Node]) -> dict:
         status = node.status
         icon = _REBOOT_STATUS_ICON.get(status, "🟡")
         rows.append([inline_button(f"{icon} {node.name}", callback_data=f"st:mnt:reboot:n:{node.id}")])
-    rows.append([inline_button("◀️ Назад", callback_data="st:mnt")])
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:mnt")])
     return inline_keyboard(rows)
 
 
 async def _show_reboot_nodes(ctx: BotContext, *, message_id: int | None = None) -> None:
     nodes = [n for n in _list_nodes(ctx.db) if is_vpn_node(n)]
     if not nodes:
-        await send_message(ctx.bot_token, ctx.chat_id, "❌ Нет доступных узлов.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_NO_NODES)
         return
     await _send_or_edit(
         ctx,
@@ -110,13 +116,13 @@ async def _show_reboot_nodes(ctx: BotContext, *, message_id: int | None = None) 
 async def _show_reboot_confirm(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
     node = _get_node(ctx.db, node_id)
     if not node:
-        await send_message(ctx.bot_token, ctx.chat_id, "❌ Узел не найден.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_NODE_NOT_FOUND)
         return
     markup = inline_keyboard(
         [
             [
-                inline_button("✅ Да", callback_data=f"st:mnt:reboot:ask:{node_id}"),
-                inline_button("❌ Отмена", callback_data="st:mnt"),
+                inline_button(i18n.BTN_YES, callback_data=f"st:mnt:reboot:ask:{node_id}"),
+                inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
             ]
         ]
     )
@@ -133,13 +139,13 @@ async def _show_reboot_execute_confirm(
 ) -> None:
     node = _get_node(ctx.db, node_id)
     if not node:
-        await send_message(ctx.bot_token, ctx.chat_id, "❌ Узел не найден.")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_NODE_NOT_FOUND)
         return
     markup = inline_keyboard(
         [
             [
                 inline_button(i18n.BTN_MNT_REBOOT_EXECUTE, callback_data=f"st:mnt:reboot:do:{node_id}"),
-                inline_button("❌ Отмена", callback_data="st:mnt"),
+                inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
             ]
         ]
     )
@@ -153,26 +159,25 @@ async def _show_reboot_execute_confirm(
 
 async def _schedule_reboot(ctx: BotContext, node_id: int) -> None:
     try:
-        result = schedule_server_reboot(
-            ServerRebootRequest(node_id=node_id, confirm="REBOOT"),
-            _make_bot_request(ctx),
+        result = await run_long_task(
+            admin_maintenance_operations.schedule_server_reboot,
             ctx.db,
-            ctx.user,
-        )
-        _log_bot_action(
-            ctx,
-            "settings_reboot_schedule",
-            f"node_id={node_id}; reboot_id={result.reboot_id}",
+            ServerRebootRequest(node_id=node_id, confirm="REBOOT"),
+            _actor(ctx),
         )
         warning = f"\n⚠️ {result.warning}" if result.warning else ""
         markup = inline_keyboard(
-            [[inline_button("❌ Отменить", callback_data=f"st:mnt:reboot:cancel:{result.reboot_id}")]]
+            [[inline_button(i18n.MNT_BTN_REBOOT_CANCEL, callback_data=f"st:mnt:reboot:cancel:{result.reboot_id}")]]
         )
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
-            f"✅ Перезагрузка <b>{escape(result.node_name)}</b> через {result.delay_seconds} с.{escape(warning)}\n"
-            f"Выполнение: <code>{result.execute_at.isoformat()}</code>",
+            i18n.MNT_REBOOT_SCHEDULED.format(
+                node_name=escape(result.node_name),
+                delay_seconds=result.delay_seconds,
+                warning=escape(warning),
+                execute_at=escape(result.execute_at.isoformat()),
+            ),
             reply_markup=markup,
         )
     except HTTPException as exc:
@@ -181,7 +186,7 @@ async def _schedule_reboot(ctx: BotContext, node_id: int) -> None:
 
 
 async def handle_settings_maintenance(ctx: BotContext, *, message_id: int | None = None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="maintenance"):
         return
     await _send_or_edit(
         ctx,
@@ -192,7 +197,7 @@ async def handle_settings_maintenance(ctx: BotContext, *, message_id: int | None
 
 
 async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="maintenance"):
         return
 
     rest = data[len("st:mnt") :].lstrip(":")
@@ -205,7 +210,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest == "svc":
             await _send_or_edit(
                 ctx,
-                "🔄 <b>Перезапуск службы VPN</b>\n\nВыберите службу:",
+                i18n.MNT_SVC_TITLE,
                 markup=_service_keyboard(),
                 message_id=message_id,
             )
@@ -215,55 +220,57 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Запустить", callback_data="st:mnt:do:doall"),
-                        inline_button("❌ Отмена", callback_data="st:mnt"),
+                        inline_button(i18n.MNT_BTN_START, callback_data="st:mnt:do:doall"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ Запустить <b>doall.sh</b>?\nОперация может занять несколько минут.",
+                i18n.MNT_DOALL_CONFIRM,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest == "do:doall":
-            from app.routers.maintenance import run_doall
-
-            result = run_doall(_make_bot_request(ctx), ctx.db, ctx.user)
+            result = await run_long_task(
+                admin_maintenance_operations.run_doall,
+                ctx.db,
+                _actor(ctx),
+            )
             if isinstance(result, JSONResponse):
                 body = json.loads(result.body.decode())
-                detail = body.get("detail", "doall уже выполняется")
+                detail = body.get("detail", i18n.MNT_DOALL_BUSY_FALLBACK)
                 await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(detail)}")
                 return
-            _log_bot_action(ctx, "settings_run_doall", "action=doall")
-            message = result.get("message", "doall поставлен в очередь")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {message}")
+            message = result.get("message", i18n.MNT_DOALL_QUEUED_FALLBACK)
+            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {escape(message)}")
             return
 
         if rest == "cfrm:recreate":
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Пересоздать", callback_data="st:mnt:do:recreate"),
-                        inline_button("❌ Отмена", callback_data="st:mnt"),
+                        inline_button(i18n.MNT_BTN_RECREATE_CONFIRM, callback_data="st:mnt:do:recreate"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ Пересоздать профили клиентов?\nМожет затронуть активные подключения.",
+                i18n.MNT_RECREATE_CONFIRM,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest == "do:recreate":
-            from app.routers.settings import recreate_profiles
-
-            result = recreate_profiles(_make_bot_request(ctx), ctx.db, ctx.user)
-            _log_bot_action(ctx, "settings_recreate_profiles", "action=recreate_profiles")
+            result = await run_long_task(
+                admin_maintenance_operations.recreate_profiles,
+                ctx.db,
+                _actor(ctx),
+            )
             msg = result["message"] if isinstance(result, dict) else getattr(result, "message", "OK")
             await send_message(ctx.bot_token, ctx.chat_id, f"✅ {msg}")
             return
@@ -271,22 +278,20 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("cfrm:rst:"):
             idx = int(rest.split(":", 2)[2]) if rest.split(":", 2)[2].isdigit() else -1
             if idx < 0 or idx >= len(VPN_SERVICES):
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестная служба.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_UNKNOWN_SERVICE)
                 return
             service = VPN_SERVICES[idx]
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Перезапустить", callback_data=f"st:mnt:do:rst:{idx}"),
-                        inline_button("❌ Отмена", callback_data="st:mnt:svc"),
+                        inline_button(i18n.MNT_BTN_RESTART, callback_data=f"st:mnt:do:rst:{idx}"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:mnt:svc"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ <b>Перезапустить службу?</b>\n"
-                f"<code>{service}</code>\n\n"
-                "Активные VPN-сессии будут прерваны.",
+                i18n.MNT_SVC_CONFIRM.format(service=escape(service)),
                 markup=markup,
                 message_id=message_id,
             )
@@ -295,18 +300,15 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("do:rst:"):
             idx = int(rest.split(":", 2)[2]) if rest.split(":", 2)[2].isdigit() else -1
             if idx < 0 or idx >= len(VPN_SERVICES):
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестная служба.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_UNKNOWN_SERVICE)
                 return
             service = VPN_SERVICES[idx]
-            from app.routers.maintenance import restart_service
-
-            result = restart_service(
-                ServiceRestartRequest(service_name=service),
-                _make_bot_request(ctx),
+            result = await run_long_task(
+                admin_maintenance_operations.restart_service,
                 ctx.db,
-                ctx.user,
+                ServiceRestartRequest(service_name=service),
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_restart_service", f"service={service}")
             await send_message(ctx.bot_token, ctx.chat_id, f"✅ {result.message}")
             return
 
@@ -317,7 +319,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("reboot:n:"):
             node_id_raw = rest.split(":", 2)[2]
             if not node_id_raw.isdigit():
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Некорректный узел.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_BAD_NODE)
                 return
             await _show_reboot_confirm(ctx, int(node_id_raw), message_id=message_id)
             return
@@ -325,7 +327,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("reboot:ask:"):
             node_id_raw = rest.split(":", 2)[2]
             if not node_id_raw.isdigit():
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Некорректный узел.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_BAD_NODE)
                 return
             await _show_reboot_execute_confirm(ctx, int(node_id_raw), message_id=message_id)
             return
@@ -333,11 +335,11 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("reboot:do:"):
             node_id_raw = rest.split(":", 2)[2]
             if not node_id_raw.isdigit():
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Некорректный узел.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_BAD_NODE)
                 return
             node = _get_node(ctx.db, int(node_id_raw))
             if not node:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Узел не найден.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_NODE_NOT_FOUND)
                 return
             await _schedule_reboot(ctx, int(node_id_raw))
             return
@@ -345,18 +347,18 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
         if rest.startswith("reboot:cancel:"):
             reboot_id = rest.split(":", 2)[2]
             if not reboot_id:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Некорректный идентификатор.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_BAD_ID)
                 return
-            result = cancel_server_reboot(reboot_id, _make_bot_request(ctx), ctx.db, ctx.user)
-            _log_bot_action(
-                ctx,
-                "settings_reboot_cancel",
-                f"node_id={result.node_id}; reboot_id={reboot_id}",
+            result = await run_long_task(
+                admin_maintenance_operations.cancel_server_reboot,
+                ctx.db,
+                reboot_id,
+                _actor(ctx),
             )
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                f"✅ Перезагрузка <b>{escape(result.node_name)}</b> отменена.",
+                i18n.MNT_REBOOT_CANCELLED.format(node_name=escape(result.node_name)),
             )
             return
 

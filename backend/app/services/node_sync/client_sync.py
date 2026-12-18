@@ -5,15 +5,19 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import BackgroundTask, Node, VpnConfig, VpnType
-from app.services.access_policy import forget_deleted_openvpn_client
+from app.services.access_policy import delete_policy_for_deleted_client, forget_deleted_openvpn_client
 from app.services.background_tasks import background_task_service
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import (
@@ -25,6 +29,8 @@ from app.services.node_sync.group_status import group_is_pending
 from app.services.node_sync.manual_link import link_primary_config_to_group
 from app.services.node_sync.replicate import (
     ReplicateOperation,
+    ReplicateResult,
+    finalize_replicate_outcome,
     get_shadow_configs,
     replicate_to_replicas,
 )
@@ -39,6 +45,18 @@ logger = logging.getLogger(__name__)
 HA_CLIENT_SYNC_TASK = "ha_client_sync"
 
 HA_GROUP_LOCK_DIR = Path(os.environ.get("HA_GROUP_LOCK_DIR", "/run/adminpanelaz/ha-locks"))
+_PENDING_WAIT_SECONDS = 900
+_GROUP_LOCK_STATE = threading.local()
+
+
+def _ha_group_lock_dir() -> Path:
+    try:
+        HA_GROUP_LOCK_DIR.mkdir(parents=True, exist_ok=True)
+        return HA_GROUP_LOCK_DIR
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "adminpanelaz-ha-locks"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 @contextmanager
@@ -47,13 +65,22 @@ def ha_group_lock(group_id: int) -> Iterator[None]:
 
     File-based ``flock``: cross-process safe (multi-worker) and still serializes
     threads within one process (separate open file descriptions block each other).
+    Re-entrant within one thread so Setup -> shared domain -> Push full can nest.
     """
-    HA_GROUP_LOCK_DIR.mkdir(parents=True, exist_ok=True)
-    handle = (HA_GROUP_LOCK_DIR / f"group-{group_id}.lock").open("a+")
+    held = getattr(_GROUP_LOCK_STATE, "held", None)
+    if held is None:
+        held = set()
+        _GROUP_LOCK_STATE.held = held
+    if group_id in held:
+        yield
+        return
+    handle = (_ha_group_lock_dir() / f"group-{group_id}.lock").open("a+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        held.add(group_id)
         yield
     finally:
+        held.discard(group_id)
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         handle.close()
 
@@ -130,6 +157,21 @@ def maybe_replicate_config_metadata(
     return result.to_legacy_dict()
 
 
+def _group_is_pending_now(group_id: int) -> bool:
+    from app.models import NodeSyncGroup
+
+    check_db = SessionLocal()
+    try:
+        status = (
+            check_db.query(NodeSyncGroup.sync_status)
+            .filter(NodeSyncGroup.id == group_id)
+            .scalar()
+        )
+        return status == "pending" or getattr(status, "value", None) == "pending"
+    finally:
+        check_db.close()
+
+
 def _enqueue_ha_client_sync(
     *,
     group_id: int,
@@ -141,10 +183,18 @@ def _enqueue_ha_client_sync(
     subject_key = f"ha-group:{group_id}"
 
     def _callable(progress_updater=None) -> dict[str, Any]:
-        with _ha_group_lock(group_id):
-            if progress_updater:
-                progress_updater(20, f"HA sync ({op})…")
-            return _run_ha_client_sync_payload(payload)
+        if progress_updater:
+            progress_updater(20, f"HA sync ({op})…")
+        deadline = time.monotonic() + _PENDING_WAIT_SECONDS
+        while True:
+            with _ha_group_lock(group_id):
+                if not _group_is_pending_now(group_id):
+                    return _run_ha_client_sync_payload(payload)
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"HA-группа {group_id} остаётся в статусе pending — повторите синхронизацию клиента"
+                )
+            time.sleep(0.5)
 
     return background_task_service.enqueue_background_task(
         HA_CLIENT_SYNC_TASK,
@@ -244,6 +294,28 @@ def _run_ha_client_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
         db.close()
 
 
+def _delete_replica_shadow_and_policy(
+    db: Session,
+    replica_node: Node,
+    *,
+    client_name: str,
+    vpn_type: VpnType,
+) -> None:
+    """Delete replica shadow row and access policy for a client removed on primary."""
+    shadow_query = db.query(VpnConfig).filter(
+        VpnConfig.node_id == replica_node.id,
+        VpnConfig.vpn_type == vpn_type,
+    )
+    if vpn_type == VpnType.openvpn:
+        shadow_query = shadow_query.filter(VpnConfig.client_name == client_name)
+    else:
+        shadow_query = shadow_query.filter(func.lower(VpnConfig.client_name) == client_name.strip().lower())
+    shadow_query.delete(synchronize_session=False)
+    delete_policy_for_deleted_client(
+        db, node_id=replica_node.id, client_name=client_name, vpn_type=vpn_type
+    )
+
+
 def _sync_delete_to_replicas_disk(
     db: Session,
     group,
@@ -252,13 +324,16 @@ def _sync_delete_to_replicas_disk(
     client_name: str,
     vpn_type: VpnType,
 ) -> dict[str, Any]:
-    """After primary disk delete (+ DB purge), push crypto state to replicas."""
+    """After primary disk delete (+ DB purge), push crypto state to replicas.
+
+    Завершается через ``finalize_replicate_outcome``: ошибка на реплике должна
+    отмечаться в ``sync_status`` группы и уведомлять о дрейфе, как у остальных HA-операций.
+    """
     primary_node = db.get(Node, node_id)
     if not primary_node:
         raise RuntimeError(f"Primary node {node_id} не найден")
     primary_adapter = get_adapter_for_node(primary_node)
-    successes: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
+    result = ReplicateResult(operation=ReplicateOperation.CLIENT_DELETE)
     for replica_node in get_replica_nodes(db, group):
         # Сброс banned_clients прошлой итерации не должен держать write-lock,
         # пока идёт сеть к следующей реплике.
@@ -277,15 +352,18 @@ def _sync_delete_to_replicas_disk(
                 forget_deleted_openvpn_client(
                     db, replica_adapter, node_id=replica_node.id, client_name=client_name
                 )
-            successes.append({"node_id": replica_node.id, "node_name": replica_node.name})
+            _delete_replica_shadow_and_policy(
+                db, replica_node, client_name=client_name, vpn_type=vpn_type
+            )
+            result.successes.append({"node_id": replica_node.id, "node_name": replica_node.name})
         except ReplicaRuntimeError as exc:
             logger.warning(
                 "HA async delete: runtime drift on replica %s: %s",
                 replica_node.name,
                 exc,
             )
-            successes.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "drift": str(exc)}
+            result.drifts.append(
+                {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
             )
         except Exception as exc:
             logger.warning(
@@ -293,10 +371,20 @@ def _sync_delete_to_replicas_disk(
                 replica_node.name,
                 exc,
             )
-            errors.append(
+            result.errors.append(
                 {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
             )
-    return {"deleted": successes, "errors": errors, "successes": successes}
+    finalize_replicate_outcome(
+        db,
+        group,
+        result,
+        payload={"client_name": client_name},
+        set_synced_on_success=False,
+    )
+    legacy = result.to_legacy_dict()
+    legacy["successes"] = result.successes
+    legacy["drifts"] = result.drifts
+    return legacy
 
 
 def enqueue_maybe_replicate_create(
@@ -378,77 +466,3 @@ def enqueue_maybe_replicate_cert_renew(
         },
     )
     return {"task_id": task.id, "queued": True}
-
-
-# Sync wrappers kept for tests / callers that still need in-process replicate.
-def maybe_replicate_create(db: Session, *, node_id: int, primary_config: VpnConfig) -> dict[str, Any] | None:
-    group = find_sync_group_for_primary(db, node_id)
-    if not group:
-        return None
-    if is_auto_sync_enabled(group):
-        return replicate_client_create(db, group, primary_config)
-
-    crypto = replicate_primary_crypto_to_replicas(db, group, primary_config)
-    link_primary_config_to_group(db, group, primary_config)
-    return {
-        "replicated": crypto.get("successes") or [],
-        "errors": crypto.get("errors") or [],
-        "skipped": False,
-        "linked": True,
-        "crypto": crypto,
-    }
-
-
-def maybe_replicate_delete(db: Session, *, node_id: int, primary_config: VpnConfig) -> dict[str, Any] | None:
-    group = find_sync_group_for_primary(db, node_id)
-    if not group:
-        return None
-    if is_auto_sync_enabled(group):
-        result = replicate_client_delete(db, group, primary_config)
-        if not (result.get("deleted") or result.get("errors")):
-            crypto = replicate_primary_crypto_to_replicas(db, group, primary_config)
-            return {
-                "deleted": crypto.get("successes") or [],
-                "errors": crypto.get("errors") or [],
-                "skipped": False,
-                "crypto": crypto,
-                "fallback": True,
-            }
-        return result
-
-    crypto = replicate_primary_crypto_to_replicas(db, group, primary_config)
-    return {
-        "deleted": crypto.get("successes") or [],
-        "errors": crypto.get("errors") or [],
-        "skipped": False,
-        "crypto": crypto,
-    }
-
-
-def maybe_replicate_cert_renew(
-    db: Session,
-    *,
-    node_id: int,
-    primary_config: VpnConfig,
-    cert_expire_days: int,
-) -> dict[str, Any] | None:
-    group = find_sync_group_for_primary(db, node_id)
-    if not group:
-        return None
-    if is_auto_sync_enabled(group):
-        result = replicate_to_replicas(
-            db,
-            group,
-            ReplicateOperation.CLIENT_RENEW_CERT,
-            {"primary_config": primary_config, "cert_expire_days": cert_expire_days},
-        )
-        return result.to_legacy_dict()
-
-    if primary_config.vpn_type.value != "openvpn":
-        return None
-    crypto = replicate_primary_crypto_to_replicas(db, group, primary_config)
-    for shadow in get_shadow_configs(db, group, primary_config):
-        shadow.cert_expire_days = cert_expire_days
-        shadow.cert_expires_at = primary_config.cert_expires_at
-    db.flush()
-    return {"successes": crypto.get("successes") or [], "errors": crypto.get("errors") or [], "crypto": crypto}

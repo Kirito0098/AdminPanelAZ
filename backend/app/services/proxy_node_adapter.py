@@ -11,11 +11,17 @@ from typing import Any
 import httpx
 
 from app.services.node_mtls import (
+    NodeMtlsMaterialsError,
     build_node_agent_ssl_context,
     node_agent_base_scheme,
 )
+from app.services.node_mtls_certs import agent_cert_path_for_node
 
-HTTP_TIMEOUT = 30.0
+# Agent budgets: iptables-save 30s; rewrite plan commands 30s each; netfilter-persistent 60s;
+# final iptables-save 30s. The panel must outlive the sum with a network margin.
+PROXY_STATUS_TIMEOUT = 60.0
+PROXY_DESTINATION_TIMEOUT = 210.0
+HTTP_TIMEOUT = 60.0
 
 
 class ProxyNodeAdapter:
@@ -28,12 +34,33 @@ class ProxyNodeAdapter:
         api_key: str,
         *,
         mtls_enabled: bool = False,
+        node_id: int | None = None,
     ):
         self._mtls_enabled = mtls_enabled
+        self.node_id = node_id
         scheme = node_agent_base_scheme(mtls_enabled=mtls_enabled)
-        self.base_url = f"{scheme}://{host}:{port}"
+        from app.services.node_adapter import url_host
+
+        self.base_url = f"{scheme}://{url_host(host)}:{port}"
         self.api_key = api_key
-        self._verify = build_node_agent_ssl_context(mtls_enabled=mtls_enabled)
+        from app.services.node_http_gate import node_http_gate_key
+
+        self._http_gate_key = node_http_gate_key(host, port)
+        # Proxy mTLS is flag-only: the agent certificate is installed manually on the proxy
+        # host, so the panel pins node_id only when its agent.crt was also provisioned here.
+        # Without that file proxy connections trust the shared CA (documented threat-model limit).
+        pinned_node_id = None
+        if node_id is not None and agent_cert_path_for_node(node_id).is_file():
+            pinned_node_id = node_id
+        try:
+            self._verify = build_node_agent_ssl_context(
+                mtls_enabled=mtls_enabled,
+                node_id=pinned_node_id,
+            )
+        except NodeMtlsMaterialsError as exc:
+            from app.services.node_link_errors import CODE_TLS_MISMATCH, raise_link_error
+
+            raise_link_error(CODE_TLS_MISMATCH, str(exc))
 
     def _get_http_client(self) -> httpx.Client:
         from app.services.node_adapter import shared_http_client
@@ -62,6 +89,8 @@ class ProxyNodeAdapter:
             headers=self._headers(),
             timeout=timeout,
             mtls_enabled=self._mtls_enabled,
+            gate_key=self._http_gate_key,
+            force_slot=True,
             agent_label="proxy_agent",
             **kwargs,
         )
@@ -72,11 +101,16 @@ class ProxyNodeAdapter:
 
     def proxy_status(self) -> dict[str, Any]:
         """GET /proxy/status → { installed, destination_ip, detail }."""
-        return self._request("GET", "/proxy/status")
+        return self._request("GET", "/proxy/status", timeout=PROXY_STATUS_TIMEOUT)
 
     def set_destination(self, ip: str) -> dict[str, Any]:
         """PUT /proxy/destination → updated status."""
-        return self._request("PUT", "/proxy/destination", json={"destination_ip": ip})
+        return self._request(
+            "PUT",
+            "/proxy/destination",
+            json={"destination_ip": ip},
+            timeout=PROXY_DESTINATION_TIMEOUT,
+        )
 
     def mappings(self) -> dict[str, Any]:
         """GET /proxy/mappings → { mappings: [...] }."""

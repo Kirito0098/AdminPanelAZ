@@ -30,9 +30,6 @@ def list_presets(db: Session) -> list[ProvisioningPreset]:
     return db.query(ProvisioningPreset).order_by(ProvisioningPreset.id.asc()).all()
 
 
-def get_preset(db: Session, preset_id: int) -> ProvisioningPreset | None:
-    return db.get(ProvisioningPreset, preset_id)
-
 
 def create_preset(
     db: Session,
@@ -81,6 +78,7 @@ def update_preset(
     traffic_limit_bytes: int | None = None,
     access_days: int | None = None,
     is_default: bool | None = None,
+    fields_set: set[str] | None = None,
 ) -> ProvisioningPreset | None:
     row = db.get(ProvisioningPreset, preset_id)
     if row is None:
@@ -100,12 +98,10 @@ def update_preset(
         row.protocols = _as_json_list(protocols)
     if config_count is not None:
         row.config_count = config_count
-    if config_quota is not None:
-        row.config_quota = config_quota
-    if traffic_limit_bytes is not None:
-        row.traffic_limit_bytes = traffic_limit_bytes
-    if access_days is not None:
-        row.access_days = access_days
+    nullable = {"config_quota": config_quota, "traffic_limit_bytes": traffic_limit_bytes, "access_days": access_days}
+    for field, value in nullable.items():
+        if value is not None or (fields_set is not None and field in fields_set):
+            setattr(row, field, value)
     if is_default is not None:
         row.is_default = is_default
     db.commit()

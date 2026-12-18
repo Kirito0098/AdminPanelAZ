@@ -99,6 +99,7 @@ class User(Base):
     totp_secret_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     totp_backup_codes_encrypted: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    totp_last_used_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     telegram_id: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
     tg_notify_events: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     bell_notify_categories: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
@@ -138,9 +139,11 @@ class User(Base):
 
     def get_tg_notify_events(self) -> dict[str, bool]:
         try:
-            return json.loads(self.tg_notify_events or "{}")
+            stored = json.loads(self.tg_notify_events or "{}")
         except (ValueError, TypeError):
             return {}
+        # Valid JSON of the wrong shape (e.g. ["login_success"]) must not reach dict lookups.
+        return stored if isinstance(stored, dict) else {}
 
     def has_tg_notify_event(self, event_type: str) -> bool:
         events = self.get_tg_notify_events()
@@ -218,7 +221,11 @@ class ActiveWebSession(Base):
 
 class VpnConfig(Base):
     __tablename__ = "vpn_configs"
-    __table_args__ = (UniqueConstraint("node_id", "client_name", "vpn_type", name="uq_node_client_vpn_type"),)
+    __table_args__ = (
+        UniqueConstraint("node_id", "client_name", "vpn_type", name="uq_node_client_vpn_type"),
+        # Covers quota counts and «my clients»: filter by owner over real (non-herald) configs.
+        Index("ix_vpn_configs_owner_active", "owner_id", "ha_primary_config_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
@@ -436,7 +443,7 @@ class WgAccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -456,7 +463,7 @@ class AmneziaWg2AccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -476,13 +483,15 @@ class OpenVpnAccessPolicy(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    access_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     is_temp_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_permanent_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     block_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     block_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     block_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Disconnect-kick cooldown: the name stays in banned_clients until this moment.
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -561,12 +570,13 @@ class UnlockCodeRedemption(Base):
     code_id: Mapped[int] = mapped_column(ForeignKey("unlock_codes.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     client_name: Mapped[str] = mapped_column(String(64), index=True)
-    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
+    # Owner-scoped redemptions are kept when the last node is deleted (node_id becomes NULL).
+    node_id: Mapped[int | None] = mapped_column(ForeignKey("nodes.id"), index=True, nullable=True)
     redeemed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     code: Mapped["UnlockCode"] = relationship(back_populates="redemptions")
     user: Mapped[User | None] = relationship()
-    node: Mapped["Node"] = relationship()
+    node: Mapped["Node | None"] = relationship()
 
 
 class ClientPortalToken(Base):
@@ -665,13 +675,39 @@ class ConnectionCountSample(Base):
     openvpn_count: Mapped[int] = mapped_column(Integer, default=0)
     wireguard_count: Mapped[int] = mapped_column(Integer, default=0)
     amneziawg2_count: Mapped[int] = mapped_column(Integer, default=0)
+    openvpn_deduped_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wireguard_deduped_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    amneziawg2_deduped_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+PANEL_SAMPLE_SOURCE_FULL = "panel_full"
+PANEL_SAMPLE_SOURCE_HOST = "host_snapshot"
+
+
+def _panel_sample_source(context) -> str:
+    params = context.get_current_parameters() or {}
+    if params.get("source"):
+        return str(params["source"])
+    has_backend = any(
+        params.get(key)
+        for key in ("backend_memory_mb", "backend_workers", "total_panel_memory_mb")
+    )
+    has_host = bool(params.get("host_cpu_percent") or params.get("host_memory_percent"))
+    if has_host and not has_backend:
+        return PANEL_SAMPLE_SOURCE_HOST
+    return PANEL_SAMPLE_SOURCE_FULL
 
 
 class PanelResourceSample(Base):
     __tablename__ = "panel_resource_sample"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(
+        String(32),
+        default=_panel_sample_source,
+        server_default=PANEL_SAMPLE_SOURCE_FULL,
+    )
     backend_cpu_percent: Mapped[float] = mapped_column(Float, default=0.0)
     backend_memory_mb: Mapped[int] = mapped_column(Integer, default=0)
     backend_workers: Mapped[int] = mapped_column(Integer, default=0)
@@ -711,7 +747,7 @@ class UserTrafficSample(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"))
     common_name: Mapped[str] = mapped_column(String(128))
     network_type: Mapped[str] = mapped_column(String(16), default="vpn")
     protocol_type: Mapped[str] = mapped_column(String(16), default="openvpn")
@@ -928,7 +964,7 @@ class OpenVpnBufferGuardEvent(Base):
     result: Mapped[str] = mapped_column(String(32), default="failed")
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
-    ban_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ban_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
 
 class WebhookDelivery(Base):
@@ -992,6 +1028,10 @@ class SharedState(Base):
 
 class AdminPanelNotification(Base):
     __tablename__ = "admin_panel_notifications"
+    __table_args__ = (
+        Index("ix_admin_panel_notifications_category_id", "category", "id"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     category: Mapped[str] = mapped_column(String(16), index=True)
@@ -1021,6 +1061,9 @@ class AdminPanelNotificationState(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=True
+    )
 
 
 class ProvisioningPreset(Base):

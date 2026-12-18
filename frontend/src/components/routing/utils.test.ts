@@ -3,15 +3,19 @@ import { describe, expect, it } from 'vitest'
 import {
   getIngestKind,
   getPipelineStage,
+  isReplicaTaskTerminal,
   pendingMatchesStage,
+  replicaTaskWarning,
+  statusBadgeVariant,
   statusLabel,
-  statusMeta,
   taskBelongsToStage,
+  taskWarnings,
 } from './utils'
 
 describe('statusLabel', () => {
   it.each([
     ['success', 'Успех'],
+    ['warning', 'Предупреждение'],
     ['skipped', 'Пропущен'],
     ['cancelled', 'Отменено'],
     ['unknown-status', 'Неизвестно'],
@@ -22,9 +26,10 @@ describe('statusLabel', () => {
   })
 
   it('keeps the badge variant in sync with the label', () => {
-    expect(statusMeta('cancelled')).toEqual({ label: 'Отменено', badge: 'outline' })
-    expect(statusMeta('success').badge).toBe('success')
-    expect(statusMeta('unknown-status').badge).toBe('outline')
+    expect(statusBadgeVariant('cancelled')).toBe('outline')
+    expect(statusBadgeVariant('success')).toBe('success')
+    expect(statusBadgeVariant('warning')).toBe('warning')
+    expect(statusBadgeVariant('unknown-status')).toBe('outline')
   })
 })
 
@@ -54,6 +59,7 @@ describe('stage task types', () => {
   it('maps task types to numeric stages', () => {
     expect(getPipelineStage('cidr_db_refresh')).toBe(1)
     expect(getPipelineStage('cidr_db_refresh_dry_run')).toBe(1)
+    expect(getPipelineStage('cidr_db_snapshot')).toBe(1)
     expect(getPipelineStage('antifilter_refresh')).toBe(1)
     expect(getPipelineStage('cidr_generate_from_db')).toBe(2)
     expect(getPipelineStage('cidr_estimate_from_db')).toBe(2)
@@ -83,8 +89,70 @@ describe('stage task types', () => {
   it('separates ingest kinds', () => {
     expect(getIngestKind('cidr_db_refresh')).toBe('providers')
     expect(getIngestKind('cidr_db_refresh_dry_run')).toBe('providers')
+    expect(getIngestKind('cidr_db_snapshot')).toBe('providers')
     expect(getIngestKind('antifilter_refresh')).toBe('antifilter')
     expect(getIngestKind('cidr_deploy')).toBeNull()
     expect(getIngestKind('')).toBeNull()
   })
+})
+
+describe('taskWarnings', () => {
+  it('извлекает непустые предупреждения задачи и переживает мусор', () => {
+    expect(
+      taskWarnings({
+        result: {
+          warnings: [
+            'HA-реплика «replica-1»: таймаут синхронизации',
+            '  ',
+            'HA-реплики не обновлены: SSH',
+          ],
+        },
+      }),
+    ).toEqual(['HA-реплика «replica-1»: таймаут синхронизации', 'HA-реплики не обновлены: SSH'])
+    expect(taskWarnings(null)).toEqual([])
+    expect(taskWarnings({ result: {} })).toEqual([])
+    expect(taskWarnings({ result: { warnings: 'string' } })).toEqual([])
+  })
+})
+
+describe('replica task helpers', () => {
+  it('treats only completed and failed tasks as terminal', () => {
+    expect(isReplicaTaskTerminal('completed')).toBe(true)
+    expect(isReplicaTaskTerminal('failed')).toBe(true)
+    expect(isReplicaTaskTerminal('queued')).toBe(false)
+    expect(isReplicaTaskTerminal('running')).toBe(false)
+    expect(isReplicaTaskTerminal(null)).toBe(false)
+  })
+
+  const warningCases: Array<
+    [Parameters<typeof replicaTaskWarning>[0], { name: string; reason: string } | null]
+  > = [
+    [
+      {
+        task_id: 'task-2',
+        node_name: 'replica-1',
+        status: 'failed',
+        error: 'SSH-туннель не поднялся',
+      },
+      { name: 'replica-1', reason: 'SSH-туннель не поднялся' },
+    ],
+    [
+      { task_id: 'task-3', status: 'failed', message: 'Задача завершилась с ошибкой' },
+      { name: 'task-3', reason: 'Задача завершилась с ошибкой' },
+    ],
+    [{ task_id: 'task-4', node_name: 'replica-1', status: 'completed' }, null],
+  ]
+
+  it.each(warningCases)(
+    'строит предупреждение только для failed-задачи с именем/причиной',
+    (task, expected) => {
+      const warning = replicaTaskWarning(task)
+      if (!expected) {
+        expect(warning).toBeNull()
+        return
+      }
+      expect(warning).toContain(expected.name)
+      expect(warning).toContain(expected.reason)
+    },
+  )
 })

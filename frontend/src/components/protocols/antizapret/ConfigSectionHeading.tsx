@@ -32,7 +32,7 @@ export default function ConfigSectionHeading({
           {section.title === "Cloudflare WARP" && (
             <Link
               to="/protocols/warper"
-              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
+              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline max-md:min-h-[44px]"
             >
               Управление AZ-WARP
               <ArrowRight className="h-3 w-3" />

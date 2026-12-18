@@ -24,9 +24,11 @@ logger = logging.getLogger(__name__)
 FEATURE_BY_COMMAND: dict[str, str] = {
     "unlock": "unlock_codes",
     "cidr": "routing",
+    "nodes": "nodes",
     "warper": "warper",
     "awg2": "awg2",
     "portal": "client_portal",
+    "admin": "user_messaging",
 }
 
 
@@ -67,31 +69,91 @@ def sync_bot_commands(db: Session, bot_token: str) -> dict[str, Any]:
         .filter(User.role == UserRole.admin, User.telegram_id.isnot(None))
         .all()
     )
+    admin_targets: list[tuple[str, int]] = []
     for admin in admins:
         chat_id = (admin.telegram_id or "").strip()
-        if not chat_id.lstrip("-").isdigit():
-            continue
+        if chat_id.lstrip("-").isdigit():
+            admin_targets.append((admin.username, int(chat_id)))
+    # Список чатов собран заранее: сетевые setMyCommands не должны идти внутри транзакции SQLite.
+    db.commit()
+    for username, chat_id in admin_targets:
         ok_admin, err_admin = set_my_commands_sync(
             bot_token,
             build_commands(i18n.BOT_COMMANDS_ADMIN),
-            scope={"type": "chat", "chat_id": int(chat_id)},
+            scope={"type": "chat", "chat_id": chat_id},
         )
-        result["admins"][admin.username] = ok_admin
+        result["admins"][username] = ok_admin
         if not ok_admin and err_admin:
-            result["errors"].append(f"{admin.username}: {err_admin}")
+            result["errors"].append(f"{username}: {err_admin}")
     return result
 
 
-async def sync_admin_chat_commands(bot_token: str, telegram_id: str) -> bool:
-    """Выставить админский набор команд в конкретном чате (после привязки админа)."""
+def _chat_scope(telegram_id: str) -> dict[str, Any] | None:
     chat_id = (telegram_id or "").strip()
     if not chat_id.lstrip("-").isdigit():
+        return None
+    return {"type": "chat", "chat_id": int(chat_id)}
+
+
+async def sync_chat_commands(bot_token: str, telegram_id: str, entries) -> bool:
+    scope = _chat_scope(telegram_id)
+    if scope is None:
         return False
-    ok, error = await set_my_commands(
-        bot_token,
-        build_commands(i18n.BOT_COMMANDS_ADMIN),
-        scope={"type": "chat", "chat_id": int(chat_id)},
-    )
+    ok, error = await set_my_commands(bot_token, build_commands(entries), scope=scope)
     if not ok:
-        logger.warning("bot commands: admin scope failed for chat %s: %s", chat_id, error)
+        logger.warning("bot commands: chat scope failed for %s: %s", telegram_id, error)
     return ok
+
+
+def sync_chat_commands_sync(bot_token: str, telegram_id: str, entries) -> bool:
+    scope = _chat_scope(telegram_id)
+    if scope is None:
+        return False
+    ok, error = set_my_commands_sync(bot_token, build_commands(entries), scope=scope)
+    if not ok:
+        logger.warning("bot commands: chat scope failed for %s: %s", telegram_id, error)
+    return ok
+
+
+async def sync_admin_chat_commands(bot_token: str, telegram_id: str) -> bool:
+    return await sync_chat_commands(bot_token, telegram_id, i18n.BOT_COMMANDS_ADMIN)
+
+
+async def sync_user_chat_commands(bot_token: str, telegram_id: str) -> bool:
+    return await sync_chat_commands(bot_token, telegram_id, i18n.BOT_COMMANDS_USER)
+
+
+def sync_admin_chat_commands_sync(bot_token: str, telegram_id: str) -> bool:
+    return sync_chat_commands_sync(bot_token, telegram_id, i18n.BOT_COMMANDS_ADMIN)
+
+
+def sync_user_chat_commands_sync(bot_token: str, telegram_id: str) -> bool:
+    return sync_chat_commands_sync(bot_token, telegram_id, i18n.BOT_COMMANDS_USER)
+
+
+def clear_chat_commands_sync(bot_token: str, telegram_id: str) -> bool:
+    scope = _chat_scope(telegram_id)
+    if scope is None:
+        return False
+    ok, error = set_my_commands_sync(bot_token, [], scope=scope)
+    if not ok:
+        logger.warning("bot commands: clear chat scope failed for %s: %s", telegram_id, error)
+    return ok
+
+
+def resync_user_chat_commands_sync(db: Session, user: User) -> None:
+    from app.services.app_setting_store import _get_setting
+
+    bot_token = (_get_setting(db, "telegram_bot_token", "") or "").strip()
+    telegram_id = (user.telegram_id or "").strip()
+    if not bot_token or not telegram_id:
+        return
+    try:
+        if not user.is_active:
+            clear_chat_commands_sync(bot_token, telegram_id)
+        elif user.role == UserRole.admin:
+            sync_admin_chat_commands_sync(bot_token, telegram_id)
+        else:
+            sync_user_chat_commands_sync(bot_token, telegram_id)
+    except Exception:  # noqa: BLE001 — меню команд не должно ломать сохранение пользователя
+        logger.warning("bot commands: resync failed for %s", telegram_id, exc_info=True)

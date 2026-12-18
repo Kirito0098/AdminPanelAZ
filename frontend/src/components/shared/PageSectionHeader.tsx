@@ -16,7 +16,6 @@ interface PageSectionHeaderProps {
   docsLabel?: string
   /** Wrap the header in the standard gradient hero card (off inside a custom card). */
   card?: boolean
-  className?: string
   iconClassName?: string
 }
 
@@ -33,7 +32,6 @@ export default function PageSectionHeader({
   docsHref,
   docsLabel,
   card = true,
-  className,
   iconClassName,
 }: PageSectionHeaderProps) {
   const docsControl = docsHref ? (
@@ -42,10 +40,7 @@ export default function PageSectionHeader({
 
   const content = (
     <div
-      className={cn(
-        'flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between',
-        className,
-      )}
+      className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between"
     >
       <div className="flex items-start gap-3">
         <div
@@ -58,7 +53,7 @@ export default function PageSectionHeader({
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-2xl font-bold tracking-tight">{title}</h2>
+            <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
             {titleAddon}
           </div>
           {description ? <div className="text-sm text-muted-foreground">{description}</div> : null}
@@ -66,8 +61,9 @@ export default function PageSectionHeader({
       </div>
       {actions || docsControl ? (
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-          {docsControl}
           {actions}
+          {/* Рабочие контролы выше справки; в колонке ссылка не растягивается на всю ширину. */}
+          {docsControl ? <div className="self-start sm:self-auto">{docsControl}</div> : null}
         </div>
       ) : null}
     </div>

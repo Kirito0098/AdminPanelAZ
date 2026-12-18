@@ -2,11 +2,14 @@
 
 import fcntl
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from app.services.atomic_file import atomic_write_text
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class EnvFileService:
@@ -30,6 +33,10 @@ class EnvFileService:
             self._set_env_value(key, value)
 
     def _set_env_value(self, key: str, value: str) -> None:
+        if not _ENV_KEY_RE.match(key or ""):
+            raise ValueError("Некорректное имя ключа .env")
+        if "\n" in value or "\r" in value:
+            raise ValueError("Перевод строки в значении .env недопустим")
         env_path = self.env_file_path
         lines: list[str] = []
         if env_path.exists():
@@ -66,13 +73,18 @@ class EnvFileService:
 
     def get_env_value(self, key: str, default: str = "") -> str:
         env_path = self.env_file_path
+        found = False
+        value = ""
         if env_path.exists():
             for raw in env_path.read_text(encoding="utf-8").splitlines():
                 line = raw.strip()
                 if not line or line.startswith("#"):
                     continue
                 if line.startswith(f"{key}="):
-                    return line.split("=", 1)[1].strip()
+                    value = line.split("=", 1)[1].strip()
+                    found = True
+        if found:
+            return value
         return os.getenv(key, default)
 
     def env_key_defined_in_file(self, key: str) -> bool:

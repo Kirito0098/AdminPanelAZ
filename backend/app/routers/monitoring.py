@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -35,7 +36,13 @@ from app.services.panel_resource_collector import collect_panel_metrics
 from app.services.panel_resource_metrics import VALID_PERIODS as PANEL_VALID_PERIODS
 from app.services.panel_resource_metrics import query_history as query_panel_history
 from app.services.resource_metrics import VALID_PERIODS, query_history
-from app.services.stream_ticket import admin_from_stream_ticket
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
@@ -107,16 +114,23 @@ def _build_monitoring_overview(
 def monitoring_overview(
     scope: str = Query(default="node", pattern="^(node|all)$"),
     ha_mode: str = Query(default="dedupe", pattern="^(dedupe|raw)$"),
+    bypass_cache: bool = Query(default=False),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        return _build_monitoring_overview(db, scope=scope, ha_mode=ha_mode)
-    except Exception as exc:
+        return _build_monitoring_overview(
+            db, scope=scope, ha_mode=ha_mode, bypass_cache=bypass_cache
+        )
+    except HTTPException:
+        # Ошибка узла (502/503/504/401 + {code,message,hint}) должна дойти до фронта как есть.
+        raise
+    except Exception:
+        logger.exception("monitoring overview build failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка сборки мониторинга: {exc}",
-        ) from exc
+            detail="Ошибка сборки мониторинга",
+        )
 
 
 @router.get("/incidents", response_model=NocIncidentsResponse)
@@ -127,11 +141,14 @@ def monitoring_incidents(
 ):
     try:
         return build_noc_incidents(db, limit=limit)
-    except Exception as exc:
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("monitoring incidents build failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка сборки инцидентов: {exc}",
-        ) from exc
+            detail="Ошибка сборки инцидентов",
+        )
 
 
 @router.get("/stream")
@@ -143,9 +160,17 @@ async def monitoring_stream(
 ):
     db = SessionLocal()
     try:
-        admin_from_stream_ticket(db, ticket, "monitoring")
+        stream_admin = admin_from_stream_ticket(db, ticket, "monitoring")
+        stream_ctx = stream_ticket_context(stream_admin)
     finally:
         db.close()
+
+    def _stream_access_ok() -> bool:
+        check_db = SessionLocal()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
 
     def _overview_payload(coalesce_ttl: float) -> dict:
         db = SessionLocal()
@@ -165,6 +190,8 @@ async def monitoring_stream(
     async def event_generator():
         while True:
             if await request.is_disconnected():
+                break
+            if stream_ctx is not None and not await asyncio.to_thread(_stream_access_ok):
                 break
             # Re-read each tick so env/settings changes apply without reconnect.
             tick_interval = _stream_interval_seconds()
@@ -210,20 +237,27 @@ def resource_history(
 def connection_history(
     period: str = Query(default="1h", pattern="^(1h|6h|24h)$"),
     scope: str = Query(default="node", pattern="^(node|all)$"),
+    ha_mode: str = Query(default="dedupe", pattern="^(dedupe|raw)$"),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        points, sample_count = query_connection_history(db, period=period, scope=scope)
-    except Exception as exc:
+        points, sample_count = query_connection_history(
+            db, period=period, scope=scope, ha_mode=ha_mode
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("monitoring connection history failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ошибка истории подключений: {exc}",
-        ) from exc
+            detail="Ошибка истории подключений",
+        )
     return ConnectionHistoryResponse(
         period=period,
         sample_count=sample_count,
         scope=scope,
+        ha_mode=ha_mode,
         points=[ConnectionHistoryPoint(**p) for p in points],
     )
 

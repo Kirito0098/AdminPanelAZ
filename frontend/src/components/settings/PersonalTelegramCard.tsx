@@ -17,7 +17,7 @@ import { useNotifications } from '@/context/NotificationContext'
 export default function PersonalTelegramCard() {
   const { isEnabled } = useFeatureModules()
   const { user, refreshUser } = useAuth()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   const [linkCode, setLinkCode] = useState<string | null>(null)
   const [expiresIn, setExpiresIn] = useState<number | null>(null)
   const [unlinking, setUnlinking] = useState(false)
@@ -81,13 +81,18 @@ export default function PersonalTelegramCard() {
       await updateUser(user.id, { telegram_id: '' })
       setLinkCode(null)
       setExpiresIn(null)
-      await refreshUser()
-      success('Telegram отвязан от аккаунта')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось отвязать Telegram')
-    } finally {
       setUnlinking(false)
+      return
     }
+    success('Telegram отвязан от аккаунта')
+    try {
+      await refreshUser()
+    } catch {
+      warning('Telegram отвязан, но профиль не обновился — обновите страницу')
+    }
+    setUnlinking(false)
   }
 
   const botLink = botUrl ? (

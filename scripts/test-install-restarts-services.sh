@@ -9,7 +9,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export LOG="$TMP/calls.log"
 
-FNS="$(for fn in run_install_flow start_daemon start_node_via_systemd restart_services_after_nginx; do
+FNS="$(for fn in run_install_flow restart_services_after_nginx; do
   sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/install.sh"
 done)"
 
@@ -18,11 +18,11 @@ fail=0
 ok() { pass=$((pass + 1)); echo "  OK  $1"; }
 bad() { fail=$((fail + 1)); echo "  FAIL $1" >&2; }
 
-# run_flow <WITH_SYSTEMD> <WITH_DAEMON> <WIZ_NGINX_MODE>: run_install_flow, все шаги установки — заглушки
+# run_flow <WITH_SYSTEMD> <WIZ_NGINX_MODE>: run_install_flow, все шаги установки — заглушки
 run_flow() {
   : >"$LOG"
   set +e
-  WITH_SYSTEMD="$1" WITH_DAEMON="$2" WIZ_NGINX_MODE="$3" bash -c '
+  WITH_SYSTEMD="$1" WIZ_NGINX_MODE="$2" bash -c '
     set -euo pipefail
     systemctl() { echo "systemctl $*" >>"$LOG"; }
     log() { :; }
@@ -50,10 +50,10 @@ EXPECTED="systemctl restart adminpanelaz
 systemctl restart adminpanelaz-node
 systemctl restart adminpanelaz-proxy"
 
-for mode in "true false none systemd" "false true none daemon" "true false le systemd+nginx"; do
-  read -r with_systemd with_daemon nginx_mode name <<<"$mode"
+for mode in "true none systemd" "true le systemd+nginx"; do
+  read -r with_systemd nginx_mode name <<<"$mode"
   echo "[test] --with-$name: панель, node agent и proxy agent перезапускаются по одному разу"
-  run_flow "$with_systemd" "$with_daemon" "$nginx_mode"
+  run_flow "$with_systemd" "$nginx_mode"
   [[ "$rc" -eq 0 ]] && ok "установка прошла" || bad "код $rc: $(cat "$TMP/err")"
   ! grep -q "command not found" "$TMP/err" && ok "все шаги заглушены" || bad "неизвестный шаг: $(grep "command not found" "$TMP/err")"
   [[ "$(cat "$LOG")" == "$EXPECTED" ]] && ok "systemctl restart для трёх сервисов" || bad "вызовы: $(tr '\n' ';' <"$LOG")"

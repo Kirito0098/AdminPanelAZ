@@ -20,7 +20,12 @@ from app.services.app_setting_store import _get_setting
 from app.services.feature_guards import get_feature_service
 from app.services.self_service import record_reminder_sent, reminder_recently_sent
 from app.services.telegram import send_tg_message
-from app.services.traffic_limit import get_client_consumed_traffic_bytes, human_bytes
+from app.services.traffic_limit import (
+    consumed_bytes_by_names,
+    human_bytes,
+    normalize_client_name,
+    normalize_traffic_since,
+)
 from app.services.user_blocks import apply_user_block, lift_user_block
 
 logger = logging.getLogger(__name__)
@@ -52,11 +57,38 @@ def user_consumed_bytes(db: Session, user: User) -> int:
     """
     if not user.traffic_limit_bytes or not user.traffic_counter_reset_at:
         return 0
-    since = user.traffic_counter_reset_at
-    total = 0
-    for name in _owned_config_names(db, user.id):
-        total += get_client_consumed_traffic_bytes(db, client_name=name, since=since)
-    return total
+    names = _owned_config_names(db, user.id)
+    if not names:
+        return 0
+    totals = consumed_bytes_by_names(
+        db, names_since=[(name, user.traffic_counter_reset_at) for name in names]
+    )
+    return sum(sum(by_since.values()) for by_since in totals.values())
+
+
+def users_consumed_bytes(db: Session, users: list[User], names_by_user) -> dict[int, int]:
+    """То же, что ``user_consumed_bytes``, для списка абонентов — одним агрегатным запросом.
+
+    ``names_by_user`` — уже собранные имена owned-конфигов ``{user_id: iterable[str]}``,
+    чтобы список не делал запрос на каждого пользователя.
+    """
+    limited = [u for u in users if u.traffic_limit_bytes and u.traffic_counter_reset_at]
+    totals = consumed_bytes_by_names(
+        db,
+        names_since=[
+            (name, user.traffic_counter_reset_at)
+            for user in limited
+            for name in names_by_user.get(user.id, ())
+        ],
+    )
+    consumed: dict[int, int] = {}
+    for user in limited:
+        since = normalize_traffic_since(user.traffic_counter_reset_at)
+        consumed[user.id] = sum(
+            totals.get(normalize_client_name(name), {}).get(since, 0)
+            for name in names_by_user.get(user.id, ())
+        )
+    return consumed
 
 
 def _tg_text_exhausted(limit: int) -> str:
@@ -132,18 +164,33 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     users = db.query(User).filter(User.traffic_limit_bytes.isnot(None)).all()
     for user in users:
+        limit = int(user.traffic_limit_bytes or 0)
+        if limit <= 0:
+            was_blocked = bool(user.traffic_limit_blocked)
+            user.traffic_limit_bytes = None
+            user.traffic_limit_blocked = False
+            db.add(user)
+            db.commit()
+            if was_blocked:
+                lift_user_block(db, user, "user_traffic_limit", actor="user_traffic_limit")
+                if user.suspended_at is not None:
+                    apply_user_block(db, user, "user_suspended", actor="user_traffic_limit")
+                _notify_limit_cleared(db, user)
+                unblocked += 1
+            continue
         if user.traffic_counter_reset_at is None:
             user.traffic_counter_reset_at = now
             db.add(user)
-            db.flush()
+            db.commit()
         consumed = user_consumed_bytes(db, user)
-        limit = int(user.traffic_limit_bytes or 0)
         for pct in TRAFFIC_REMINDER_PCT:
             if limit > 0 and consumed >= limit * pct // 100:
                 key = f"{user.traffic_counter_reset_at.isoformat()}:{pct}"
                 if not reminder_recently_sent(db, user.id, REMINDER_USER_TRAFFIC, key):
+                    db.commit()  # no open transaction while Telegram is called
                     _notify_owner(db, user, _tg_text_reminder(pct, consumed, limit))
                     record_reminder_sent(db, user.id, REMINDER_USER_TRAFFIC, key)
+                    db.commit()
                     reminded += 1
         if consumed >= limit and not user.traffic_limit_blocked:
             if user.suspended_at is None:  # suspend outranks traffic

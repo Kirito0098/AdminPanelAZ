@@ -10,15 +10,23 @@
 
 from __future__ import annotations
 
+import json
+import os
+import stat
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, status
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
-from app.database import get_db
+from app.cidr_database import get_cidr_db
+from app.database import Base, get_db
+from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
 from app.routers import routing
 from app.services.background_tasks import background_task_service as real_task_service
 from app.services.node_sync import provider_sync
@@ -75,6 +83,7 @@ def _client(monkeypatch, task_service: _FakeTaskService | None = None) -> TestCl
     app.include_router(routing.router)
     app.dependency_overrides[require_admin] = lambda: ADMIN
     app.dependency_overrides[get_db] = lambda: MagicMock()
+    app.dependency_overrides[get_cidr_db] = lambda: MagicMock()
     if task_service is not None:
         monkeypatch.setattr(routing, "background_task_service", task_service)
     return TestClient(app)
@@ -162,6 +171,183 @@ def test_provider_toggle_requires_primary(monkeypatch):
     )
 
     assert resp.status_code == 403
+
+
+def test_provider_save_replicates_content_and_reports_failure(monkeypatch, ha_toggle):
+    ha_toggle.primary_adapter.save_provider_content.return_value = {
+        "filename": "AP-1-include-ips.txt",
+        "cidr_count": 2,
+    }
+    client = _client(monkeypatch)
+
+    resp = client.put(
+        "/routing/providers/AP-1-include-ips.txt",
+        json={"content": "203.0.113.0/24\n"},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["filename"] == "AP-1-include-ips.txt"
+    assert body["cidr_count"] == 2
+    assert any("replica-down" in warning for warning in body["warnings"])
+    ha_toggle.primary_adapter.save_provider_content.assert_called_once_with(
+        "AP-1-include-ips.txt", "203.0.113.0/24\n"
+    )
+    ha_toggle.up_adapter.save_provider_content.assert_called_once_with(
+        "AP-1-include-ips.txt", "203.0.113.0/24\n"
+    )
+
+
+def test_provider_save_without_replica_errors_has_no_warnings(monkeypatch, ha_toggle):
+    ha_toggle.primary_adapter.save_provider_content.return_value = {
+        "filename": "AP-1-include-ips.txt",
+        "cidr_count": 1,
+    }
+    monkeypatch.setattr(provider_sync, "get_replica_nodes", lambda _db, _group: [ha_toggle.up])
+    client = _client(monkeypatch)
+
+    resp = client.put(
+        "/routing/providers/AP-1-include-ips.txt",
+        json={"content": "203.0.113.0/24\n"},
+    )
+
+    assert resp.status_code == 200
+    assert "warnings" not in resp.json()
+
+
+def test_apply_routing_returns_ha_replica_apply_tasks(monkeypatch):
+    node = _node(5, "primary")
+    service = _FakeTaskService(task_type="routing_apply", task_id="apply-1")
+    group = MagicMock(id=10)
+    replica_tasks: list[dict] = []
+
+    def fake_enqueue_replicas(db, group_arg, *, created_by_username=None, entries=None):
+        assert group_arg is group
+        assert created_by_username == "admin"
+        if entries is not None:
+            entries.extend(
+                [
+                    {"task_id": "rep-1", "node_id": 2, "node_name": "replica-1"},
+                    {"task_id": "rep-2", "node_id": 3, "node_name": "replica-2"},
+                ]
+            )
+        replica_tasks.extend(entries or [])
+        return [SimpleNamespace(id="rep-1"), SimpleNamespace(id="rep-2")]
+
+    monkeypatch.setattr(routing, "enqueue_ha_routing_apply_replicas", fake_enqueue_replicas)
+    monkeypatch.setattr(routing, "require_ha_primary_for_config_ops", lambda _db: None)
+    monkeypatch.setattr(routing, "assert_heavy_apply_idle", lambda _db: None)
+    monkeypatch.setattr(routing, "find_active_heavy_apply_task", lambda _db, node_id=None: None)
+    monkeypatch.setattr(routing, "get_active_node", lambda _db: node)
+    monkeypatch.setattr(routing, "find_sync_group_for_primary", lambda _db, _node_id: group)
+    monkeypatch.setattr(routing, "is_auto_sync_enabled", lambda _group: True)
+    client = _client(monkeypatch, service)
+
+    resp = client.post("/routing/apply")
+
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["task_id"] == "apply-1"
+    assert body["replica_tasks"] == [
+        {"task_id": "rep-1", "node_id": 2, "node_name": "replica-1"},
+        {"task_id": "rep-2", "node_id": 3, "node_name": "replica-2"},
+    ]
+    assert replica_tasks == body["replica_tasks"]
+
+
+# --- provider list staging failure ------------------------------------------
+
+
+def _provider_cluster(db):
+    primary = Node(
+        name="primary", host="127.0.0.1", port=9100, api_key_hash="",
+        api_key_encrypted="", status=NodeStatus.online, is_local=True, node_metadata="{}",
+    )
+    replica = Node(
+        name="replica", host="127.0.0.2", port=9100, api_key_hash="",
+        api_key_encrypted="", status=NodeStatus.online, is_local=False, node_metadata="{}",
+    )
+    db.add_all([primary, replica])
+    db.commit()
+    db.refresh(primary)
+    db.refresh(replica)
+    group = NodeSyncGroup(
+        name="g", shared_domain="vpn.example", primary_node_id=primary.id,
+        replica_node_ids=json.dumps([replica.id]), sync_mode="auto",
+        sync_status=SyncStatus.synced,
+    )
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+@pytest.fixture
+def provider_db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+def test_provider_deploy_read_failure_is_not_success(provider_db, monkeypatch, tmp_path):
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
+    }
+    adapter.get_provider_content.side_effect = RuntimeError("агент занят")
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is False
+    assert result["filenames"] == []
+    provider_db.refresh(group)
+    assert group.sync_status != SyncStatus.synced
+    assert group.last_sync_error
+    assert "google-ips.txt" in group.last_sync_error
+
+
+def test_provider_deploy_without_sources_stays_success(provider_db, monkeypatch, tmp_path):
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": False}]
+    }
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is True
+    provider_db.refresh(group)
+    assert group.sync_status == SyncStatus.synced
+    adapter.get_provider_content.assert_not_called()
+
+
+def test_provider_deploy_stages_lists_atomically(provider_db, monkeypatch, tmp_path):
+    """LIST_DIR is read by route_budget/deploy: a half-written list must never appear (nodes-02-F13)."""
+    group = _provider_cluster(provider_db)
+    adapter = MagicMock()
+    adapter.get_routing_overview.return_value = {
+        "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
+    }
+    adapter.get_provider_content.return_value = {"content": "142.250.0.0/15\n"}
+    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
+    monkeypatch.setattr(provider_sync, "run_multi_deploy", MagicMock(return_value={"success": True, "per_node": []}))
+
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+
+    assert result["success"] is True
+    assert result["filenames"] == ["google-ips.txt"]
+    staged_path = os.path.join(str(tmp_path), "google-ips.txt")
+    with open(staged_path, encoding="utf-8") as handle:
+        assert handle.read() == "142.250.0.0/15\n"
+    assert stat.S_IMODE(os.stat(staged_path).st_mode) == 0o600
+    assert not [name for name in os.listdir(tmp_path) if name.startswith(".tmp_")]
 
 
 # --- routing apply node pinning --------------------------------------------

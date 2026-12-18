@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.config import get_settings
+from app.services.ip_restriction import rate_limit_ip_key
 from app.services.rate_limit.sliding_window import LazyRateLimiter
 
 _PUBLIC_DL_DETAIL = "Слишком много запросов на скачивание. Повторите позже."
@@ -17,7 +17,7 @@ class PublicDownloadRateLimitService(LazyRateLimiter):
     def consume(self, client_ip: str) -> None:
         # Always on for public surfaces — independent of general API rate limiting.
         self._get_limiter().consume(
-            client_ip,
+            rate_limit_ip_key(client_ip),
             _PUBLIC_DL_LIMIT,
             _PUBLIC_DL_WINDOW,
             detail=_PUBLIC_DL_DETAIL,

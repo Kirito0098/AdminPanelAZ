@@ -45,8 +45,8 @@ import type { ChangelogBlock, LatestChangelog } from '@/types'
 
 const UPDATE_STEPS = [
   { icon: GitCommit, label: 'Загрузка кода', detail: 'git fetch и pull с GitHub' },
-  { icon: Package, label: 'Зависимости', detail: 'pip install и npm ci' },
-  { icon: Rocket, label: 'Сборка UI', detail: 'npm run build:all' },
+  { icon: Package, label: 'Зависимости', detail: 'pip install и при необходимости npm ci' },
+  { icon: Rocket, label: 'Интерфейс', detail: 'готовый dist из GitHub или npm run build:all' },
   { icon: Server, label: 'Перезапуск', detail: 'adminpanelaz через systemd' },
 ] as const
 
@@ -114,6 +114,9 @@ export default function UpdatesTab() {
     local_hash?: string
     remote_hash?: string
     error?: string
+    frontend_artifact_ready?: boolean
+    frontend_artifact_reason?: string
+    local_build_risky?: boolean
   } | null>(null)
   const [changelog, setChangelog] = useState<LatestChangelog | null>(null)
   const [loading, setLoading] = useState(true)
@@ -123,11 +126,11 @@ export default function UpdatesTab() {
   const [serverPending, setServerPending] = useState(0)
   const navigate = useNavigate()
 
-  const load = async () => {
+  const load = async (force = false) => {
     setLoading(true)
     try {
       const [updates, changelogResp] = await Promise.all([
-        checkSystemUpdates(),
+        checkSystemUpdates(force),
         getLatestChangelog().catch(() => null),
       ])
       setInfo(updates)
@@ -149,33 +152,57 @@ export default function UpdatesTab() {
   }, [])
 
   const handleUpdate = () => {
+    const artifactMissing = Boolean(hasUpdate && info?.frontend_artifact_ready === false)
+    const artifactReason =
+      info?.frontend_artifact_reason || 'Готовой сборки интерфейса для нового коммита нет на GitHub.'
     confirm({
-      title: 'Применить обновление?',
-      description: 'Загрузит новую версию панели, обновит зависимости и перезапустит сервис.',
-      alert: {
-        variant: 'warning',
-        title: 'Перед обновлением',
-        children: (
-          <>
-            Рекомендуется создать бэкап. Панель перезапустится автоматически через несколько секунд после сборки.
-            <br />
-            <br />
-            {UPDATE_CONFIRM_DURATION_NOTICE}
-          </>
-        ),
-      },
-      confirmLabel: 'Применить обновление',
+      title: artifactMissing ? 'Собрать интерфейс на сервере?' : 'Применить обновление?',
+      description: artifactMissing
+        ? 'Готовой сборки интерфейса нет — обновление соберёт его на этом сервере.'
+        : 'Загрузит новую версию панели, обновит зависимости и перезапустит сервис.',
+      alert: artifactMissing
+        ? {
+            variant: 'danger',
+            title: 'Нет готовой сборки интерфейса',
+            children: (
+              <>
+                {artifactReason}
+                {info?.local_build_risky
+                  ? ' На сервере мало RAM/swap: сборка может упасть с «JavaScript heap out of memory».'
+                  : ''}
+                <br />
+                <br />
+                Лучше отменить и повторить, когда CI опубликует сборку (2–5 минут): «Проверить снова».{' '}
+                {UPDATE_CONFIRM_DURATION_NOTICE}
+              </>
+            ),
+          }
+        : {
+            variant: 'warning',
+            title: 'Перед обновлением',
+            children: (
+              <>
+                Рекомендуется создать бэкап. Панель перезапустится автоматически через несколько секунд после сборки.
+                <br />
+                <br />
+                {UPDATE_CONFIRM_DURATION_NOTICE}
+              </>
+            ),
+          },
+      confirmLabel: artifactMissing ? 'Продолжить со сборкой' : 'Применить обновление',
       destructive: true,
       onConfirm: async () => {
         setUpdating(true)
         try {
-          const resp = await applySystemUpdate()
+          const resp = await applySystemUpdate(artifactMissing)
           trackBackgroundTask(resp.task_id, {
             onComplete: () => {
+              setUpdating(false)
               success(resp.message || 'Обновление применено')
               void load()
             },
             onError: (task, message) => {
+              setUpdating(false)
               const resolved = resolveUpdateTaskErrorMessage(message, task)
               if (isLikelyBuildBusyPollError(message, task)) {
                 notifyWarning(resolved)
@@ -185,9 +212,8 @@ export default function UpdatesTab() {
             },
           })
         } catch (err) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка обновления')
-        } finally {
           setUpdating(false)
+          notifyError(err instanceof ApiError ? err.message : 'Ошибка обновления')
         }
       },
     })
@@ -231,7 +257,7 @@ export default function UpdatesTab() {
               variant="outline"
               size="sm"
               className="shrink-0 gap-2"
-              onClick={load}
+              onClick={() => load(true)}
               disabled={loading || updating}
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
@@ -349,6 +375,15 @@ export default function UpdatesTab() {
           </CardHeader>
           <CardContent className="space-y-4">
             <UpdatePipeline />
+            {hasUpdate && info?.frontend_artifact_ready === false ? (
+              <SettingsAlert variant="danger" title="Готовой сборки интерфейса нет">
+                {info.frontend_artifact_reason || 'Сборки для нового коммита ещё нет на GitHub.'}{' '}
+                {info.local_build_risky
+                  ? 'На сервере мало RAM/swap: сборка на сервере может упасть. '
+                  : ''}
+                Лучше дождаться публикации сборки CI (2–5 минут) и нажать «Проверить снова».
+              </SettingsAlert>
+            ) : null}
             <SettingsAlert variant="info" title="Длительность обновления">
               {UPDATE_LONG_RUNNING_NOTICE}
             </SettingsAlert>

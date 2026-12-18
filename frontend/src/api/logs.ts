@@ -14,7 +14,9 @@ export async function getOpenVpnSockets() {
   )
 }
 
-export async function getActionLogs(limit = 100) {
+export const ACTION_LOG_LIMIT = 100
+
+export async function getActionLogs(limit = ACTION_LOG_LIMIT) {
   return apiFetch<ActionLogEntry[]>(`/logs/actions?limit=${limit}`)
 }
 

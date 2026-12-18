@@ -9,9 +9,7 @@ interface InlineProgress {
   label?: string
 }
 
-interface TrackBackgroundTaskOptions extends BackgroundTaskPollOptions {
-  okMessage?: string
-}
+type TrackBackgroundTaskOptions = BackgroundTaskPollOptions
 
 interface ProgressContextValue {
   globalActive: boolean
@@ -34,7 +32,6 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   const [globalActive, setGlobalActive] = useState(false)
   const [inline, setInline] = useState<InlineProgress>({ active: false })
   const globalCountRef = useRef(0)
-  const callbacksRef = useRef<TrackBackgroundTaskOptions>({})
   const { task: backgroundTask, polling: backgroundTaskPolling, startPoll, stopPoll } = useBackgroundTaskPoll()
 
   const startGlobal = useCallback(() => {
@@ -87,7 +84,6 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
 
   const trackBackgroundTask = useCallback(
     (taskId: string, options: TrackBackgroundTaskOptions = {}) => {
-      callbacksRef.current = options
       startPoll(taskId, {
         ...options,
         onComplete: (task) => {

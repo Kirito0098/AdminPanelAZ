@@ -13,7 +13,6 @@ type ViewModeToggleProps<T extends string> = {
   onChange: (value: T) => void
   options: readonly ViewModeOption<T>[]
   ariaLabel: string
-  className?: string
 }
 
 /** Compact segmented control for switching how a data list is grouped. */
@@ -22,16 +21,12 @@ export default function ViewModeToggle<T extends string>({
   onChange,
   options,
   ariaLabel,
-  className,
 }: ViewModeToggleProps<T>) {
   return (
     <div
       role="group"
       aria-label={ariaLabel}
-      className={cn(
-        'inline-flex h-9 shrink-0 items-center rounded-lg border bg-muted/40 p-0.5',
-        className,
-      )}
+      className="inline-flex h-9 shrink-0 items-center rounded-lg border bg-muted/40 p-0.5"
     >
       {options.map((option) => {
         const active = value === option.value

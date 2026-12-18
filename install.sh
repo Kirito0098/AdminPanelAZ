@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # AdminPanelAZ — установщик веб-панели управления AntiZapret VPN
-# Поддерживаемые ОС: Ubuntu 24.04+ / Debian 13+
+# Поддерживаемые ОС: Ubuntu 24.04–26.04 / Debian 13 (как у AntiZapret-VPN)
 #
 # Быстрый старт:
 #   sudo ./install.sh           # интерактивное меню с подсказками
@@ -124,7 +124,6 @@ PROXY_ENV_EXAMPLE="$BACKEND_DIR/proxy_agent.env.example"
 # shellcheck source=scripts/adminpanel-menu.sh
 source "$ROOT_DIR/scripts/adminpanel-menu.sh"
 
-WITH_DAEMON=false
 WITH_SYSTEMD=false
 WITH_NODE_AGENT=false
 NODE_ONLY=false
@@ -271,7 +270,6 @@ usage() {
 has_explicit_install_intent() {
   [[ "$NON_INTERACTIVE" == true ]] && return 0
   [[ "$WITH_SYSTEMD" == true ]] && return 0
-  [[ "$WITH_DAEMON" == true ]] && return 0
   [[ "$WITH_NODE_AGENT" == true ]] && return 0
   [[ "$NODE_ONLY" == true ]] && return 0
   [[ "$PROXY_ONLY" == true ]] && return 0
@@ -329,9 +327,6 @@ validate_install_flags() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --with-daemon)
-        WITH_DAEMON=true
-        ;;
       --with-systemd)
         WITH_SYSTEMD=true
         ;;
@@ -719,7 +714,7 @@ check_os() {
   if [[ "$supported" == true ]]; then
     log "ОС: ${PRETTY_NAME:-unknown} — поддерживается"
   else
-    warn "ОС ${PRETTY_NAME:-unknown} не в списке протестированных (Ubuntu 24.04 / Debian 13+). Продолжаем на свой риск."
+    warn "ОС ${PRETTY_NAME:-unknown} не в списке протестированных (Ubuntu 24.04–26.04 / Debian 13). Продолжаем на свой риск."
   fi
 }
 
@@ -898,6 +893,8 @@ init_backend_health_check() {
   BHC_BACKEND_PORT="${BACKEND_PORT:-}"
   BHC_WIZ_BACKEND_PORT="${WIZ_BACKEND_PORT:-}"
   BHC_BACKEND_LOG="${ADMINPANELAZ_STATE_DIR:-${WIZ_STATE_DIR:-/var/lib/adminpanelaz}}/logs/backend.log"
+  # Подпуть API: .env с ACCESS_PATH пишется на шаге nginx, до этого берём WIZ_ACCESS_PATH.
+  BHC_ACCESS_PATH="${WIZ_ACCESS_PATH:-}"
   # shellcheck source=scripts/backend-health-check.sh
   source "$ROOT_DIR/scripts/backend-health-check.sh"
 }
@@ -950,16 +947,16 @@ install_system_deps() {
   ui_progress_start "Установка системных зависимостей"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  # Backend: Ubuntu 24.04 → python3.12; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
+  # Backend: Ubuntu 24.04 → python3.12; Ubuntu 26.04 → python3.14; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
   apt-get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"
 
   if ! py_mm="$(ap_apt_install_python)"; then
-    die "Не удалось установить Python из apt (нужен 3.12 на Ubuntu 24.04 или 3.13 на Debian 13: python3.XX{,-venv,-dev}). Либо задайте ADMINPANELAZ_PYTHON_BIN"
+    die "Не удалось установить Python из apt (нужен 3.12 на Ubuntu 24.04, 3.14 на Ubuntu 26.04 или 3.13 на Debian 13: python3.XX{,-venv,-dev}). Либо задайте ADMINPANELAZ_PYTHON_BIN"
   fi
   log "Установлен Python ${py_mm} (пакеты apt)"
 
   if ! py_bin="$(ap_resolve_python)"; then
-    die "После apt не найден подходящий Python (3.12/3.13). Ubuntu 24.04: python3.12{,-venv,-dev}; Debian 13: python3.13{,-venv,-dev}"
+    die "После apt не найден подходящий Python (3.12/3.13/3.14). Ubuntu 24.04: python3.12{,-venv,-dev}; Ubuntu 26.04: python3.14{,-venv,-dev}; Debian 13: python3.13{,-venv,-dev}"
   fi
   log "Python для backend: ${py_bin} ($(ap_python_report_version "$py_bin"))"
 
@@ -1224,7 +1221,8 @@ apply_wiz_env_settings() {
     if [[ -n "$WIZ_ADMIN_PASSWORD" ]]; then
       env_set DEFAULT_ADMIN_PASSWORD "$WIZ_ADMIN_PASSWORD"
     fi
-    env_set DEFAULT_ADMIN_MUST_CHANGE_PASSWORD "$WIZ_ADMIN_MUST_CHANGE_PASSWORD"
+    # Мастер не подключён при --non-interactive: дефолт тот же, что WIZ_ADMIN_MUST_CHANGE_PASSWORD в install-wizard.sh.
+    env_set DEFAULT_ADMIN_MUST_CHANGE_PASSWORD "${WIZ_ADMIN_MUST_CHANGE_PASSWORD:-true}"
   fi
   if _wiz_should_apply WIZ_BACKEND_HOST; then
     env_set BACKEND_HOST "$WIZ_BACKEND_HOST"
@@ -1344,7 +1342,9 @@ setup_env() {
     die "Не найден $ENV_EXAMPLE"
   fi
 
+  local env_existed=false
   if [[ -f "$ENV_FILE" && "$FORCE" != true ]]; then
+    env_existed=true
     log "backend/.env уже существует — не перезаписываем (флаг --force для перезаписи)"
   elif [[ -f "$ENV_FILE" && "$FORCE" == true ]]; then
     log "Перезапись backend/.env из .env.example (--force)"
@@ -1375,7 +1375,12 @@ setup_env() {
 
     if [[ "$NON_INTERACTIVE" == true ]]; then
       env_set LOCAL_ANTIZAPRET_ENABLED "false"
-      env_set APP_ENV "development"
+      local app_env="${WIZ_APP_ENV:-}"
+      if [[ -z "$app_env" && "$env_existed" == true ]]; then
+        app_env="$(env_get APP_ENV || true)"
+      fi
+      [[ -n "$app_env" ]] || app_env="production"
+      env_set APP_ENV "$app_env"
       local admin_user admin_pw
       admin_user="$(env_get DEFAULT_ADMIN_USERNAME)"
       admin_pw="$(env_get DEFAULT_ADMIN_PASSWORD)"
@@ -1672,16 +1677,6 @@ setup_proxy_agent_systemd() {
   GENERATED_PROXY_KEY="$api_key"
 }
 
-start_daemon() {
-  # --with-daemon → тот же путь, что --with-systemd
-  if ! install_controller_selected; then
-    return 0
-  fi
-  warn "--with-daemon устарел: используйте --with-systemd (systemctl start adminpanelaz)"
-  setup_systemd
-  systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz"
-}
-
 ddns_config_quote() {
   local value="$1"
   value="${value//\'/\'\\\'\'}"
@@ -1858,7 +1853,7 @@ restart_services_after_nginx() {
   if ! install_controller_selected; then
     return 0
   fi
-  if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+  if [[ "$WITH_SYSTEMD" == true ]]; then
     setup_systemd
     systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz (проверьте: systemctl status adminpanelaz)"
   fi
@@ -1948,20 +1943,6 @@ setup_firewall_if_selected() {
       false false "$panel_ip" true "$proxy_port" || \
       warn "Не удалось применить правила firewall — см. SECURITY.md"
   fi
-}
-
-start_node_via_systemd() {
-  # --with-daemon → тот же путь, что --with-systemd
-  if ! install_node_selected; then
-    return 0
-  fi
-  local api_key="${1:-${GENERATED_NODE_KEY:-}}"
-  if [[ -n "$api_key" ]]; then
-    GENERATED_NODE_KEY="$api_key"
-  fi
-  warn "--with-daemon устарел: используйте --with-systemd (systemctl start adminpanelaz-node)"
-  setup_node_agent_systemd
-  systemctl restart adminpanelaz-node 2>/dev/null || warn "Не удалось запустить adminpanelaz-node"
 }
 
 setup_console_command() {
@@ -2193,7 +2174,7 @@ print_post_install() {
   ui_separator
   ui_bold "Следующий шаг"
   echo
-  if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+  if [[ "$WITH_SYSTEMD" == true ]]; then
     if install_controller_selected; then
       print_info "systemctl start adminpanelaz"
     fi
@@ -2290,9 +2271,6 @@ run_install_flow() {
     if install_controller_selected && [[ "${WIZ_NGINX_MODE:-none}" == "none" ]]; then
       systemctl restart adminpanelaz 2>/dev/null || warn "Не удалось запустить adminpanelaz (проверьте: systemctl status adminpanelaz)"
     fi
-  elif [[ "$WITH_DAEMON" == true ]]; then
-    install_set_step "Запуск daemon панели"
-    start_daemon
   fi
 
   setup_ddns_if_selected
@@ -2305,14 +2283,11 @@ run_install_flow() {
     if [[ "$WITH_SYSTEMD" == true ]]; then
       setup_node_agent_systemd
       systemctl restart adminpanelaz-node 2>/dev/null || warn "Не удалось запустить adminpanelaz-node"
-    elif [[ "$WITH_DAEMON" == true ]]; then
-      install_set_step "Запуск daemon node agent"
-      start_node_via_systemd "$GENERATED_NODE_KEY"
     fi
   fi
 
   if install_proxy_selected; then
-    if [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; then
+    if [[ "$WITH_SYSTEMD" == true ]]; then
       setup_proxy_agent_systemd
       systemctl restart adminpanelaz-proxy 2>/dev/null || warn "Не удалось запустить adminpanelaz-proxy"
     else
@@ -2321,7 +2296,7 @@ run_install_flow() {
     fi
   fi
 
-  if install_controller_selected && { [[ "$WITH_SYSTEMD" == true ]] || [[ "$WITH_DAEMON" == true ]]; }; then
+  if install_controller_selected && [[ "$WITH_SYSTEMD" == true ]]; then
     install_set_step "Проверка запуска backend"
     verify_controller_running
   fi

@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from sqlalchemy.orm import Session
 
 from app.models import User, UserConfigAccess, UserRole, VpnConfig
 
+logger = logging.getLogger(__name__)
+
 _BASE_N_RE = re.compile(r"^(.+)-(\d+)$")
+
+# One-shot startup upgrade flags (see privacy_upgrade.run_privacy_upgrade).
+GRANT_PREFIX_MARKER = "config_access_explicit_prefix"
+GRANT_PREFIX_REVERTED_MARKER = "config_access_prefix_rewrite_reverted"
+GRANT_PREFIX_REVERTED_EVENT = "config_access_grants_reverted"
+_BELL_MESSAGE_LIMIT = 4000
 
 
 def _grant_matches(client_name: str, grant: str) -> bool:
@@ -112,22 +121,113 @@ def set_user_config_access(db: Session, user_id: int, config_groups: list[str]) 
 
 
 def migrate_grants_to_explicit_prefix(db: Session) -> int:
-    """One-time: rewrite grants without ``*`` to ``name*`` so access stays the same after exact match."""
+    """One-shot marker: grants keep exact + ``base-N`` access, they are not rewritten.
+
+    2.27.0/2.27.1 rewrote every plain grant into ``name*``, which widened access
+    (``ivan*`` matched ``ivanov``) and contradicted :func:`_grant_matches`. The current
+    matcher already covers ``ivan``, ``ivan-2``…``ivan-20``, so only the marker is set;
+    :func:`revert_grant_prefix_rewrite` narrows installs that ran the old rewrite.
+    The return value is kept for the startup log and is always 0.
+    """
     from app.services.app_setting_store import _get_setting, _set_setting
 
-    if _get_setting(db, "config_access_explicit_prefix", "") == "1":
+    if _get_setting(db, GRANT_PREFIX_MARKER, "") == "1":
         return 0
+    _set_setting(db, GRANT_PREFIX_MARKER, "1")
+    db.commit()
+    return 0
+
+
+def revert_grant_prefix_rewrite(db: Session) -> int:
+    """Counter-step for grants rewritten into ``name*`` by 2.27.0/2.27.1 — runs once.
+
+    Must run before :func:`migrate_grants_to_explicit_prefix`: the old rewrite set the
+    same marker this function reads to recognise an install that needs narrowing. When
+    the marker is absent the rewrite never ran here, so an admin's explicit ``*`` stays.
+    Each ``name*`` becomes ``name``; an identical plain grant of the same user wins and
+    the prefix row is dropped. One bell row lists user + old → new so an intentional
+    prefix can be restored from the panel.
+    """
+    from app.services.app_setting_store import _get_setting, _set_setting
+
+    if _get_setting(db, GRANT_PREFIX_REVERTED_MARKER, "") == "1":
+        return 0
+    if _get_setting(db, GRANT_PREFIX_MARKER, "") != "1":
+        _set_setting(db, GRANT_PREFIX_REVERTED_MARKER, "1")
+        db.commit()
+        return 0
+
     rows = db.query(UserConfigAccess).all()
-    changed = 0
+    existing: dict[int, set[str]] = {}
+    for row in rows:
+        existing.setdefault(row.user_id, set()).add((row.config_group or "").strip().casefold())
+
+    changed: list[tuple[int, str, str]] = []
     for row in rows:
         group = (row.config_group or "").strip()
-        if not group or group.endswith("*"):
+        if not group.endswith("*"):
             continue
-        row.config_group = f"{group}*"
-        changed += 1
-    _set_setting(db, "config_access_explicit_prefix", "1")
+        target = group[:-1].strip()
+        if not target:
+            continue  # bare ``*`` grants nothing; leave it for the admin
+        user_id = row.user_id
+        if target.casefold() in existing.get(user_id, set()):
+            db.delete(row)
+        else:
+            row.config_group = target
+            existing.setdefault(user_id, set()).add(target.casefold())
+        changed.append((user_id, group, target))
+
+    _set_setting(db, GRANT_PREFIX_REVERTED_MARKER, "1")
+    db.commit()
     if changed:
-        db.commit()
-    else:
-        db.commit()
-    return changed
+        logger.info("Config ACL: grants reverted from name* to plain names: %s", changed)
+        _notify_grant_prefix_reverted(db, changed)
+    return len(changed)
+
+
+def _notify_grant_prefix_reverted(db: Session, changed: list[tuple[int, str, str]]) -> None:
+    """One bell row: which prefix grants were narrowed, so the admin can restore them."""
+    from app.services.admin_panel_notifications import write_admin_panel_notification
+
+    user_ids = {user_id for user_id, _, _ in changed}
+    usernames = {
+        user.id: user.username
+        for user in db.query(User).filter(User.id.in_(user_ids)).all()
+    }
+    by_user: dict[int, list[str]] = {}
+    for user_id, old, new in changed:
+        by_user.setdefault(user_id, []).append(f"{old} → {new}")
+
+    header = (
+        "Гранты, переписанные прошлым обновлением в вид «имя*», возвращены к точным именам: "
+        "«имя» снова покрывает имя и имя-2…имя-20, но не чужие имена вроде ivanov."
+    )
+    footer = (
+        "Если префиксный доступ был нужен специально, добавьте грант со звёздочкой заново "
+        "в карточке пользователя."
+    )
+    lines = [
+        f"{usernames.get(user_id) or f'ID {user_id}'}: {', '.join(entries)}"
+        for user_id, entries in by_user.items()
+    ]
+    kept: list[str] = []
+    size = len(header) + len(footer)
+    for line in lines:
+        if size + len(line) + 1 > _BELL_MESSAGE_LIMIT:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    omitted = len(lines) - len(kept)
+    message = "\n".join([header, *kept])
+    if omitted:
+        message += f"\n… и ещё {omitted} — полный список в журнале панели."
+    message += f"\n{footer}"
+
+    write_admin_panel_notification(
+        db,
+        event_type=GRANT_PREFIX_REVERTED_EVENT,
+        title="Гранты доступа к конфигам сужены",
+        message=message,
+        level="warning",
+    )

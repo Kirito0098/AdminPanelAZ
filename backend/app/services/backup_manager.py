@@ -1,4 +1,5 @@
 import glob
+import itertools
 import json
 import logging
 import os
@@ -8,14 +9,23 @@ import sqlite3
 import tarfile
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, status
 
 from app.services.atomic_file import atomic_write_bytes
+from app.services.backup_telegram_privacy import (
+    ENCRYPTED_SUFFIX,
+    archive_is_encrypted,
+    decrypted_backup_archive,
+)
+from app.services.traffic_limit import TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED
 
 logger = logging.getLogger(__name__)
+
+# A traffic limit counts at most the longest allowed window back; one extra day covers the window's partial day.
+BACKUP_TRAFFIC_SAMPLE_DAYS = max(TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED) + 1
 
 
 def remove_sqlite_sidecars(db_path: Path) -> None:
@@ -64,10 +74,11 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
 
 
 def backup_meta_path(archive_path: Path) -> Path:
-    """Sidecar JSON next to a .tar.gz archive (not Path.with_suffix, which yields .tar.json)."""
+    """Sidecar JSON next to an archive (not Path.with_suffix, which yields .tar.json)."""
     name = archive_path.name
-    if name.endswith(".tar.gz"):
-        return archive_path.with_name(name[: -len(".tar.gz")] + ".json")
+    for suffix in (".tar.gz.enc", ".tar.gz"):
+        if name.endswith(suffix):
+            return archive_path.with_name(name[: -len(suffix)] + ".json")
     return archive_path.with_suffix(".json")
 
 
@@ -87,6 +98,9 @@ class BackupManager:
     RESTORE_FREE_SPACE_MARGIN = 64 * 1024 * 1024
     PARTIAL_SUFFIX = ".partial"
     STALE_PARTIAL_SECONDS = 24 * 3600
+    SNAPSHOT_TMP_PREFIX = ".tmp_dbsnap_"
+    ARCHIVE_SUFFIX = ".tar.gz"
+    ENCRYPTED_ARCHIVE_SUFFIX = ARCHIVE_SUFFIX + ENCRYPTED_SUFFIX
 
     def __init__(
         self,
@@ -115,7 +129,10 @@ class BackupManager:
     def list_backups(self) -> list[dict]:
         self._ensure_backup_root()
         archives = sorted(
-            self.backup_root.glob("*.tar.gz"),
+            itertools.chain(
+                self.backup_root.glob(f"*{self.ARCHIVE_SUFFIX}"),
+                self.backup_root.glob(f"*{self.ENCRYPTED_ARCHIVE_SUFFIX}"),
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -200,14 +217,9 @@ class BackupManager:
     ) -> None:
         with tarfile.open(archive_path, "w:gz") as tar:
             if self.db_path.exists():
-                self._add_sqlite_snapshot(tar, self.db_path, "data/adminpanel.db")
+                self._add_trimmed_db_snapshot(tar, self.db_path, "data/adminpanel.db")
                 components.append("db")
                 summary_parts.append("DB:1")
-
-            if self.cidr_db_path is not None and self.cidr_db_path.exists():
-                self._add_sqlite_snapshot(tar, self.cidr_db_path, "data/cidr/cidr.db")
-                components.append("cidr_db")
-                summary_parts.append("CIDR_DB:1")
 
             if self.env_path.exists():
                 tar.add(self.env_path, arcname="env/.env")
@@ -240,7 +252,7 @@ class BackupManager:
                 summary_parts.append("AWG2:1")
 
     def inspect_backup_archive(self, archive_path: Path) -> dict:
-        path = archive_path.resolve()
+        path = Path(archive_path)
         if not path.is_file():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл архива не найден")
         try:
@@ -278,16 +290,32 @@ class BackupManager:
             "created_at": created_at,
         }
 
-    def import_uploaded_backup(self, source_path: Path, *, original_name: str | None = None) -> dict:
+    def import_uploaded_backup(
+        self,
+        source_path: Path,
+        *,
+        original_name: str | None = None,
+        password: str | None = None,
+    ) -> dict:
+        """Add an uploaded archive; an encrypted one is validated with the password and stored as-is."""
         source = source_path.resolve()
-        metadata = self.inspect_backup_archive(source)
+        encrypted = archive_is_encrypted(source)
+        if encrypted:
+            try:
+                with decrypted_backup_archive(source, password) as plain:
+                    metadata = self.inspect_backup_archive(Path(plain))
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            metadata = self.inspect_backup_archive(source)
         self._ensure_backup_root()
 
-        target_name = self._upload_target_name(original_name)
+        target_name = self._upload_target_name(original_name, encrypted=encrypted)
         target_path = self.backup_root / target_name
         if target_path.exists():
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            target_name = f"adminpanelaz_{stamp}_upload.tar.gz"
+            suffix = self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX
+            target_name = f"adminpanelaz_{stamp}_upload{suffix}"
             target_path = self.backup_root / target_name
 
         shutil.move(str(source), str(target_path))
@@ -576,12 +604,12 @@ class BackupManager:
         backup_meta_path(archive_path).unlink(missing_ok=True)
         archive_path.with_suffix(".json").unlink(missing_ok=True)
 
-    def get_backup_path(self, file_name: str) -> Path:
-        return self._resolve_archive(file_name)
+    def get_backup_path(self, file_name: str, *, allow_absolute_path: bool = False) -> Path:
+        return self._resolve_archive(file_name, allow_absolute_path=allow_absolute_path)
 
     def _resolve_archive(self, file_name: str, *, allow_absolute_path: bool = False) -> Path:
         safe_name = os.path.basename(file_name)
-        if not safe_name.endswith(".tar.gz"):
+        if not safe_name.endswith((self.ARCHIVE_SUFFIX, self.ENCRYPTED_ARCHIVE_SUFFIX)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Недопустимое имя архива")
 
         if os.path.isabs(file_name):
@@ -590,7 +618,7 @@ class BackupManager:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Укажите имя архива из каталога резервных копий",
                 )
-            candidate = Path(file_name).resolve()
+            candidate = Path(file_name)
             if candidate.is_file():
                 return candidate
 
@@ -601,32 +629,71 @@ class BackupManager:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Архив не найден")
         return path
 
-    def _upload_target_name(self, original_name: str | None) -> str:
-        safe_name = os.path.basename(original_name or "").strip()
-        if safe_name.endswith(".tar.gz") and safe_name.startswith("adminpanelaz_"):
-            return safe_name
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        return f"adminpanelaz_{stamp}_upload.tar.gz"
+    def _upload_target_name(self, original_name: str | None, *, encrypted: bool) -> str:
+        stem = os.path.basename(original_name or "").strip()
+        for suffix in (self.ENCRYPTED_ARCHIVE_SUFFIX, self.ARCHIVE_SUFFIX, ".tgz", ENCRYPTED_SUFFIX):
+            if stem.lower().endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        stem = stem.strip()
+        if not stem.startswith("adminpanelaz_"):
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            stem = f"adminpanelaz_{stamp}_upload"
+        return f"{stem}{self.ENCRYPTED_ARCHIVE_SUFFIX if encrypted else self.ARCHIVE_SUFFIX}"
 
-    def _add_sqlite_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
-        fd, tmp_name = tempfile.mkstemp(prefix="adminpanelaz-bak-", suffix=".db")
-        os.close(fd)
-        tmp = Path(tmp_name)
+    def _add_trimmed_db_snapshot(self, tar: tarfile.TarFile, db_path: Path, arcname: str) -> None:
+        """Archive a compact copy of the panel DB; the live file is only read."""
+        self._ensure_snapshot_space(db_path)
+        work_dir = Path(tempfile.mkdtemp(prefix=self.SNAPSHOT_TMP_PREFIX, dir=self.backup_root))
         try:
-            src = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
-            try:
-                dst = sqlite3.connect(str(tmp))
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close()
-            finally:
-                src.close()
-            tar.add(tmp, arcname=arcname)
+            copy = work_dir / "adminpanel.db"
+            self._copy_trimmed_db(db_path, copy)
+            info = tar.gettarinfo(str(copy), arcname=arcname)
+            info.mode = 0o600
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = int(time.time())
+            with copy.open("rb") as fh:
+                tar.addfile(info, fh)
         finally:
-            tmp.unlink(missing_ok=True)
-            Path(f"{tmp}-wal").unlink(missing_ok=True)
-            Path(f"{tmp}-shm").unlink(missing_ok=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _ensure_snapshot_space(self, db_path: Path) -> None:
+        """The temp copy takes one DB size and VACUUM up to as much again."""
+        size = sum(p.stat().st_size for p in (db_path, Path(f"{db_path}-wal")) if p.exists())
+        required = 2 * size + self.RESTORE_FREE_SPACE_MARGIN
+        if shutil.disk_usage(self.backup_root).free < required:
+            raise HTTPException(
+                status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                detail=(
+                    f"Недостаточно места на диске для резервной копии ({self.backup_root}): "
+                    f"нужно около {required // (1024 * 1024)} МБ свободного места"
+                ),
+            )
+
+    @staticmethod
+    def _copy_trimmed_db(src: Path, dest: Path) -> None:
+        source = sqlite3.connect(f"file:{src.resolve().as_posix()}?mode=ro", uri=True)
+        try:
+            target = sqlite3.connect(str(dest))
+            try:
+                source.backup(target)
+                target.execute("PRAGMA journal_mode=DELETE")
+                cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=BACKUP_TRAFFIC_SAMPLE_DAYS)
+                has_samples = target.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_traffic_sample'"
+                ).fetchone()
+                if has_samples:
+                    target.execute(
+                        "DELETE FROM user_traffic_sample WHERE created_at < ?",
+                        (cutoff.strftime("%Y-%m-%d %H:%M:%S.%f"),),
+                    )
+                    target.commit()
+                target.execute("VACUUM")
+            finally:
+                target.close()
+        finally:
+            source.close()
 
     def _validate_tar_members(self, tar: tarfile.TarFile) -> None:
         for member in tar.getmembers():
@@ -663,12 +730,20 @@ class BackupManager:
             except OSError:
                 pass
 
-        dated: list[tuple[float, str]] = []
-        for name in glob.glob(str(self.backup_root / "*.tar.gz")):
+        for leftover in self.backup_root.glob(f"{self.SNAPSHOT_TMP_PREFIX}*"):
             try:
-                dated.append((os.path.getmtime(name), name))
+                if leftover.stat().st_mtime < stale_before:
+                    shutil.rmtree(leftover, ignore_errors=True)
             except OSError:
-                continue
+                pass
+
+        dated: list[tuple[float, str]] = []
+        for pattern in (self.ARCHIVE_SUFFIX, self.ENCRYPTED_ARCHIVE_SUFFIX):
+            for name in glob.glob(str(self.backup_root / f"*{pattern}")):
+                try:
+                    dated.append((os.path.getmtime(name), name))
+                except OSError:
+                    continue
         dated.sort(reverse=True)
         complete = [(mtime, name) for mtime, name in dated if self._has_metadata(Path(name))]
         if len(complete) <= count:

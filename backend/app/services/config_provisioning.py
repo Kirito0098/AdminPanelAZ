@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import Request
+from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,74 @@ _VPN_PROTOCOLS = {
     VpnType.wireguard: "wireguard",
     VpnType.amneziawg2: "amneziawg2",
 }
+
+
+def _delete_client_on_node(adapter, config: VpnConfig) -> None:
+    if config.vpn_type == VpnType.openvpn:
+        adapter.delete_openvpn_client(config.client_name)
+    elif config.vpn_type == VpnType.amneziawg2:
+        adapter.awg2_delete_client(config.client_name)
+    else:
+        adapter.delete_wireguard_client(config.client_name)
+
+
+def _remove_client_after_failed_commit(adapter, client_name: str, vpn_type: VpnType) -> bool:
+    try:
+        if vpn_type == VpnType.openvpn:
+            adapter.delete_openvpn_client(client_name)
+        elif vpn_type == VpnType.amneziawg2:
+            adapter.awg2_delete_client(client_name)
+        else:
+            adapter.delete_wireguard_client(client_name)
+        return True
+    except Exception as exc:  # noqa: BLE001 — the commit error is the one to report; a leftover client is warned about
+        logger.warning(
+            "provision rollback: could not delete client %s on the node: %s", client_name, exc
+        )
+        return False
+
+
+def inherit_owner_access_restrictions(
+    db: Session,
+    config: VpnConfig,
+    *,
+    actor: User,
+    node: Node,
+    adapter,
+    antizapret_path: Path | None = None,
+) -> dict:
+    """Stamp a freshly created config with the owner's access deadline and sticky block."""
+    inherit = apply_owner_access_until_to_config(
+        db, config, actor=actor.username, commit=True, replicate=False
+    )
+
+    owner = db.query(User).filter(User.id == config.owner_id).first() if config.owner_id else None
+    if owner is not None:
+        protocol = _VPN_PROTOCOLS.get(config.vpn_type)
+        if protocol is not None:
+            if owner.suspended_at is not None:
+                reason = "user_suspended"
+            elif owner.traffic_limit_blocked:
+                reason = "user_traffic_limit"
+            else:
+                reason = None
+            if reason is not None:
+                if antizapret_path is None:
+                    antizapret_path = Path(
+                        str(
+                            node_metadata_dict(node).get("antizapret_path")
+                            or get_settings().antizapret_path
+                        )
+                    )
+                svc = AccessPolicyService(
+                    db,
+                    antizapret_path=antizapret_path,
+                    node_id=node.id,
+                    node_name=node.name,
+                    adapter=adapter,
+                )
+                svc.set_reason_block(protocol, config.client_name, reason, actor=actor.username)
+    return inherit
 
 
 def provision_config(
@@ -124,36 +192,24 @@ def provision_config(
     refresh_config_cert_expiry(config, adapter)
     purge_traffic_history_for_reused_name(db, node_id=node.id, client_name=client_name)
     db.add(config)
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 — the node client already exists and must not stay unmanaged
+        db.rollback()
+        removed = _remove_client_after_failed_commit(adapter, client_name, vpn_type)
+        if removed:
+            detail = f"Не удалось сохранить конфигурацию «{client_name}»: клиент на узле удалён, повторите создание"
+        else:
+            detail = (
+                f"Не удалось сохранить конфигурацию «{client_name}»: клиент остался на узле — "
+                "удалите его в разделе клиентов и повторите создание"
+            )
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
     db.refresh(config)
 
-    inherit = apply_owner_access_until_to_config(
-        db, config, actor=actor.username, commit=True, replicate=False
+    inherit = inherit_owner_access_restrictions(
+        db, config, actor=actor, node=node, adapter=adapter
     )
-
-    # Stage 3: a config created for a suspended / traffic-limited owner inherits the sticky block.
-    owner = config.owner
-    if owner is not None:
-        protocol = _VPN_PROTOCOLS.get(config.vpn_type)
-        if protocol is not None:
-            if owner.suspended_at is not None:
-                reason = "user_suspended"
-            elif owner.traffic_limit_blocked:
-                reason = "user_traffic_limit"
-            else:
-                reason = None
-            if reason is not None:
-                antizapret_path = Path(
-                    str(node_metadata_dict(node).get("antizapret_path") or get_settings().antizapret_path)
-                )
-                svc = AccessPolicyService(
-                    db,
-                    antizapret_path=antizapret_path,
-                    node_id=node.id,
-                    node_name=node.name,
-                    adapter=adapter,
-                )
-                svc.set_reason_block(protocol, config.client_name, reason, actor=actor.username)
 
     ha_replicate_warning: str | None = None
     ha_sync_task_id: str | None = None
@@ -204,13 +260,21 @@ def deprovision_config(
     """
     node = db.get(Node, config.node_id)
     adapter = get_adapter_for_node(node)
+    try:
+        _delete_client_on_node(adapter, config)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        # The client is already gone on the node (a previous attempt deleted it, or the agent
+        # lost the profile): the DB row must still go away, otherwise the panel keeps a dead client.
+        logger.warning(
+            "deprovision: client %s already absent on node %s: %s",
+            config.client_name,
+            config.node_id,
+            exc.detail,
+        )
     if config.vpn_type == VpnType.openvpn:
-        adapter.delete_openvpn_client(config.client_name)
         forget_deleted_openvpn_client(db, adapter, node_id=config.node_id, client_name=config.client_name)
-    elif config.vpn_type == VpnType.amneziawg2:
-        adapter.awg2_delete_client(config.client_name)
-    else:
-        adapter.delete_wireguard_client(config.client_name)
 
     client_name = config.client_name
     vpn_type = config.vpn_type.value
@@ -233,7 +297,17 @@ def deprovision_config(
     purge_ha_shadow_configs(db, config.id)
     db.delete(config)
     cleanup_deleted_client_records(db, config)
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 — report that the node is already clean and keep the row for a retry
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                f"Клиент «{client_name}» удалён на узле, но запись в панели не удалена — "
+                "повторите удаление"
+            ),
+        ) from exc
 
     if notify:
         admin_notify_service.send_config_delete(

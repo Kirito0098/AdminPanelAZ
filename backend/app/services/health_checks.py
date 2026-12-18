@@ -66,7 +66,7 @@ def _sqlite_ok(engine, label: str) -> dict[str, Any]:
         return {"status": "error", "label": label, "error": str(exc)}
 
 
-def build_deep_health(db: Session, *, app_root: Path) -> dict[str, Any]:
+def build_deep_health(db: Session) -> dict[str, Any]:
     payload: dict[str, Any] = {
         **build_light_health(),
         "started_at": _APP_STARTED_AT,

@@ -41,23 +41,6 @@ def test_create_backup_honors_retention(tmp_path: Path):
     assert not list((tmp_path / "backups").glob("*.tar.json"))
 
 
-def test_restore_backup_writes_cidr_db(tmp_path: Path):
-    cidr = tmp_path / "cidr.db"
-    conn = sqlite3.connect(cidr)
-    conn.execute("CREATE TABLE t(x INTEGER)")
-    conn.execute("INSERT INTO t VALUES (7)")
-    conn.commit()
-    conn.close()
-    mgr = _manager(tmp_path, cidr_db_path=cidr)
-    created = mgr.create_backup()
-    cidr.unlink()
-    restored_cidr = tmp_path / "restored-cidr.db"
-    mgr.cidr_db_path = restored_cidr
-    mgr.restore_backup(created["file_name"])
-    rows = sqlite3.connect(restored_cidr).execute("SELECT x FROM t").fetchall()
-    assert rows == [(7,)]
-
-
 def test_create_backup_captures_wal_committed_rows(tmp_path: Path):
     db = tmp_path / "adminpanel.db"
     conn = sqlite3.connect(db)
@@ -331,26 +314,6 @@ def test_pre_restore_copy_includes_uncheckpointed_wal_rows(tmp_path: Path):
     assert rows == [(1,), (99,)]
 
 
-def test_pre_restore_copy_keeps_same_named_databases_apart(tmp_path: Path):
-    cidr_dir = tmp_path / "cidr"
-    cidr_dir.mkdir()
-    cidr = cidr_dir / "adminpanel.db"
-    _db_with_row(cidr, 7)
-    mgr = _manager(tmp_path, cidr_db_path=cidr)
-    _db_with_row(mgr.db_path, 1)
-    created = mgr.create_backup()
-
-    applied = mgr.restore_backup(created["file_name"])
-
-    snapshot = Path(applied["pre_restore_snapshot"])
-    names = sorted(p.name for p in snapshot.iterdir())
-    assert len(names) == 3
-    values = sorted(
-        sqlite3.connect(p).execute("SELECT x FROM t").fetchone()[0] for p in snapshot.iterdir() if p.name != ".env"
-    )
-    assert values == [1, 7]
-
-
 def test_archive_validation_leaves_no_temp_files(tmp_path: Path, monkeypatch):
     import tempfile
 
@@ -401,7 +364,7 @@ def test_failed_backup_leaves_no_partial_archive_and_keeps_good_ones(tmp_path: P
     def disk_full(*_args, **_kwargs):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(mgr, "_add_sqlite_snapshot", disk_full)
+    monkeypatch.setattr(mgr, "_add_trimmed_db_snapshot", disk_full)
     with pytest.raises(OSError):
         mgr.create_backup(retention=2)
 

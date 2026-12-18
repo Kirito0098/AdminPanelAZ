@@ -1,9 +1,23 @@
-import { apiFetch, apiFetchAtBase, setApiTransport } from '@/api/http'
+import {
+  apiFetch,
+  apiFetchAtBase,
+  ApiError,
+  API_BASE as PANEL_API_BASE,
+  SERVER_UNREACHABLE_MESSAGE,
+  setApiTransport,
+} from '@/api/http'
+import {
+  applyExpectedNodeHeader,
+  isActiveNodeChangedPayload,
+  notifyActiveNodeChanged,
+  setExpectedNodeId,
+} from '@/lib/expectedNode'
 import {
   getTelegramWebApp,
   resolveTelegramInitData,
   waitForTelegramInitData,
 } from '@/tg-mini/lib/telegramInitData'
+import type { MessageLimits } from '@/tg-mini/lib/messageLimits'
 import type {
   AdminNotifySettings,
   ClosedAccessView,
@@ -12,6 +26,7 @@ import type {
   SelfServiceLimits,
   SendMessageResult,
   TelegramSettings,
+  TgMePlanName,
   TgMiniAuthResponse,
   TgMiniConfig,
   TgMiniConfigFile,
@@ -27,7 +42,7 @@ import type {
 } from '@/types'
 import { apiBase } from '@/lib/panelBase'
 
-const API_BASE = `${apiBase}/tg-mini`
+const TG_API_BASE = `${apiBase}/tg-mini`
 const LEGACY_TOKEN_KEY = 'tg_token'
 
 /** Kept in memory only: Telegram re-sends initData on every launch, so a persisted JWT buys nothing. */
@@ -44,12 +59,17 @@ export function getTgToken(): string | null {
   return tgToken
 }
 
-export function setTgToken(token: string): void {
+function setTgToken(token: string): void {
   tgToken = token
 }
 
 export function clearTgToken(): void {
   tgToken = null
+}
+
+/** The node this Mini App shows: node-scoped writes name it, so a node switched elsewhere gives 409. */
+export function setTgExpectedNodeId(id: number | null): void {
+  setExpectedNodeId(id)
 }
 
 /**
@@ -59,11 +79,21 @@ export function clearTgToken(): void {
  */
 setApiTransport({
   token: () => tgToken,
+  prepareHeaders(headers, { base, options }) {
+    // Обе базы — API этой панели; записи называют узел, который Mini App показывает (как панель).
+    if (base === PANEL_API_BASE || base === TG_API_BASE) {
+      applyExpectedNodeHeader(headers, options.method)
+    }
+  },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),
+  networkError: () => new ApiError(SERVER_UNREACHABLE_MESSAGE, 0),
+  onConflict(payload) {
+    if (isActiveNodeChangedPayload(payload)) notifyActiveNodeChanged()
+  },
 })
 
 async function tgFetch<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  return apiFetchAtBase<T>(API_BASE, path, options, retry)
+  return apiFetchAtBase<T>(TG_API_BASE, path, options, retry)
 }
 
 function queryString(params: Record<string, string | number | undefined>): string {
@@ -100,7 +130,7 @@ async function renewTgSession(): Promise<boolean> {
 }
 
 /** Re-issue JWT from Telegram initData; parallel callers share one /auth round-trip. */
-export function refreshTgSession(): Promise<boolean> {
+function refreshTgSession(): Promise<boolean> {
   refreshInFlight ??= renewTgSession().finally(() => {
     refreshInFlight = null
   })
@@ -130,11 +160,13 @@ export async function getTgMeConfigs(): Promise<{
   configs: TgMeConfig[]
   closed_access: ClosedAccessView | null
   status: TgMeStatus
+  plan_names?: TgMePlanName[]
 }> {
   return tgFetch<{
     configs: TgMeConfig[]
     closed_access: ClosedAccessView | null
     status: TgMeStatus
+    plan_names?: TgMePlanName[]
   }>('/me/configs')
 }
 
@@ -154,20 +186,20 @@ export async function redeemTgMeCode(code: string): Promise<{
   })
 }
 
-/** Самосервис плана конфигов: добавить следующее свободное имя. */
+/** Самосервис плана конфигов: добавить следующее свободное имя (панельный путь /api/me). */
 export async function createTgMePlanConfig(): Promise<{ index: number; task_id: string }> {
-  return tgFetch<{ index: number; task_id: string }>('/me/plan-configs', {
+  return apiFetch<{ index: number; task_id: string }>('/me/plan-configs', {
     method: 'POST',
   })
 }
 
 /** Самосервис плана конфигов: убрать имя по индексу. */
-export async function removeTgMePlanConfig(
+export async function deleteTgMePlanConfig(
   index: number,
   confirmDeletions = false,
 ): Promise<{ task_id: string }> {
   const qs = confirmDeletions ? '?confirm_deletions=true' : ''
-  return tgFetch<{ task_id: string }>(`/me/plan-configs/${index}${qs}`, {
+  return apiFetch<{ task_id: string }>(`/me/plan-configs/${index}${qs}`, {
     method: 'DELETE',
   })
 }
@@ -181,8 +213,8 @@ export async function getTgConfigFiles(configId: number): Promise<{ files: TgMin
 export async function sendTgConfig(
   configId: number,
   data: { path?: string; destination: 'self' | 'owner'; platform?: InstallPlatform },
-): Promise<{ message: string }> {
-  return tgFetch<{ message: string }>(`/me/configs/${configId}/send`, {
+): Promise<{ message: string; sent: boolean }> {
+  return tgFetch<{ message: string; sent: boolean }>(`/me/configs/${configId}/send`, {
     method: 'POST',
     body: JSON.stringify(data),
   })
@@ -248,11 +280,15 @@ export async function testTgTelegram(): Promise<{ message: string }> {
 }
 
 export async function getTgNodes(): Promise<TgMiniNodesResponse> {
-  return tgFetch<TgMiniNodesResponse>('/nodes')
+  const data = await tgFetch<TgMiniNodesResponse>('/nodes')
+  setTgExpectedNodeId(data.active_node_id)
+  return data
 }
 
 export async function activateTgNode(nodeId: number): Promise<TgMiniNodeActionResponse> {
-  return tgFetch<TgMiniNodeActionResponse>(`/nodes/${nodeId}/activate`, { method: 'POST' })
+  const data = await tgFetch<TgMiniNodeActionResponse>(`/nodes/${nodeId}/activate`, { method: 'POST' })
+  setTgExpectedNodeId(data.node.id)
+  return data
 }
 
 /** Публичный конфиг Mini App: без токена, только имя бота для ссылки на вход. */
@@ -277,8 +313,8 @@ export async function getTgAdminConfigFiles(
 export async function sendTgAdminConfig(
   configId: number,
   data: { path?: string; destination: 'self' | 'owner'; platform?: InstallPlatform },
-): Promise<{ message: string }> {
-  return tgFetch<{ message: string }>(`/configs/${configId}/send`, {
+): Promise<{ message: string; sent: boolean }> {
+  return tgFetch<{ message: string; sent: boolean }>(`/configs/${configId}/send`, {
     method: 'POST',
     body: JSON.stringify(data),
   })
@@ -306,6 +342,10 @@ export async function getTgMeMessagesUnread(): Promise<{ count: number }> {
   return tgFetch<{ count: number }>('/me/messages/unread')
 }
 
+export async function getTgMessageLimits(): Promise<MessageLimits> {
+  return tgFetch<MessageLimits>('/me/messages/limits')
+}
+
 export async function markTgMeMessagesRead(): Promise<{ marked: number }> {
   return tgFetch<{ marked: number }>('/me/messages/read', { method: 'POST' })
 }
@@ -321,10 +361,14 @@ export async function getTgMessageThreads(
 
 export async function getTgMessageThread(
   userId: number,
-  params: { beforeId?: number; limit?: number } = {},
+  params: { beforeId?: number; limit?: number; markRead?: boolean } = {},
 ): Promise<UserMessageItem[]> {
   return tgFetch<UserMessageItem[]>(
-    `/messages/${userId}${queryString({ before_id: params.beforeId, limit: params.limit })}`,
+    `/messages/${userId}${queryString({
+      before_id: params.beforeId,
+      limit: params.limit,
+      mark_read: params.markRead === false ? 0 : undefined,
+    })}`,
   )
 }
 

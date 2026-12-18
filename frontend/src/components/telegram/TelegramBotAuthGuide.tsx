@@ -4,31 +4,8 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import TelegramInstructionPanel from '@/components/telegram/TelegramInstructionPanel'
+import GuideStep from '@/components/telegram/GuideStep'
 import type { TelegramAuthMethod } from './useTelegramSettings'
-
-function GuideStep({
-  step,
-  title,
-  children,
-}: {
-  step: number
-  title: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex gap-3">
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-        {step}
-      </div>
-      <div className="min-w-0 space-y-1">
-        <p className="font-medium leading-snug">{title}</p>
-        <div className="text-sm text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_strong]:text-foreground">
-          {children}
-        </div>
-      </div>
-    </div>
-  )
-}
 
 interface TelegramBotAuthGuideProps {
   panelDomain: string
@@ -53,7 +30,7 @@ export default function TelegramBotAuthGuide({
   oidcCallbackUrl = '',
   oidcTrustedOrigin = '',
 }: TelegramBotAuthGuideProps) {
-  const authReady = authMethod === 'oidc' ? oidcLoginReady : legacyLoginReady
+  const authReady = authMethod === 'none' ? true : authMethod === 'oidc' ? oidcLoginReady : legacyLoginReady
 
   return (
     <TelegramInstructionPanel
@@ -62,46 +39,53 @@ export default function TelegramBotAuthGuide({
     >
       <div className="space-y-4">
         <p className="text-sm font-semibold">С чего начать</p>
-        <GuideStep step={1} title="Создайте бота в @BotFather">
-          Команда <code>/newbot</code> → сохраните <strong>токен</strong> и <strong>username</strong> (латиницей, без
-          @). Эти же данные вставьте в форму ниже.
-        </GuideStep>
-        <GuideStep step={2} title="Включите модуль Telegram">
-          В{' '}
-          <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
-            Настройки → Модули
-          </Link>{' '}
-          должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
-        </GuideStep>
-        <GuideStep step={3} title="Выберите способ входа">
-          <strong>Legacy</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
-          <strong>OpenID Connect</strong> — рекомендуемый способ (oauth.telegram.org, PKCE + JWT). Активен только
-          один метод.
-        </GuideStep>
-        <GuideStep step={4} title="Настройте BotFather под выбранный метод">
-          {authMethod === 'legacy' ? (
-            <>
-              <code>/setdomain</code> → домен <code>{panelDomain}</code> (без <code>https://</code>). Затем сохраните
-              токен, username и нажмите <strong>Сохранить</strong>.
-            </>
-          ) : (
-            <>
-              Bot Settings → Web Login → Switch to OpenID Connect. Добавьте Redirect URI и Trusted Origin из формы
-              ниже, скопируйте Client ID / Secret в панель.
-            </>
-          )}
-        </GuideStep>
-        <GuideStep step={5} title="Привяжите Telegram ID администратора">
-          Вход через Telegram сработает только если у пользователя панели указан{' '}
-          <code>telegram_id</code> — через{' '}
-          <Link to="/settings/personal" className="font-medium text-primary underline-offset-4 hover:underline">
-            карточку Telegram в «Моём профиле»
-          </Link>{' '}
-          или в «Настройки → Пользователи панели».
-        </GuideStep>
-        <GuideStep step={6} title="Проверьте вход">
-          Откройте <Link to="/login">страницу входа</Link> → «Войти через Telegram». Нужен HTTPS.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Создайте бота в @BotFather">
+            Команда <code>/newbot</code> → сохраните <strong>токен</strong> и <strong>username</strong> (латиницей, без
+            @). Эти же данные вставьте в форму ниже.
+          </GuideStep>
+          <GuideStep step={2} title="Включите модуль Telegram">
+            В{' '}
+            <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
+              Настройки → Модули
+            </Link>{' '}
+            должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
+          </GuideStep>
+          <GuideStep step={3} title="Выберите способ входа">
+            <strong>Классический виджет</strong> — виджет telegram.org, нужен <code>/setdomain</code>.{' '}
+            <strong>OpenID Connect</strong> — рекомендуемый способ (oauth.telegram.org, PKCE + JWT). Активен только
+            один метод.
+          </GuideStep>
+          <GuideStep step={4} title="Настройте BotFather под выбранный метод">
+            {authMethod === 'none' ? (
+              <>
+                Вход через Telegram выключен. Выберите способ входа в форме и сохраните настройки, когда нужно
+                включить его снова.
+              </>
+            ) : authMethod === 'legacy' ? (
+              <>
+                <code>/setdomain</code> → домен <code>{panelDomain}</code> (без <code>https://</code>). Затем сохраните
+                токен, username и нажмите <strong>Сохранить</strong>.
+              </>
+            ) : (
+              <>
+                Bot Settings → Web Login → Switch to OpenID Connect. Добавьте{' '}
+                <strong>адрес возврата (Redirect URI)</strong> и <strong>доверенный источник (Trusted Origin)</strong> из
+                формы ниже, скопируйте <strong>ID клиента</strong> и <strong>секрет клиента</strong> в панель.
+              </>
+            )}
+          </GuideStep>
+          <GuideStep step={5} title="Привяжите Telegram ID администратора">
+            Вход через Telegram сработает только если у пользователя панели указан <code>telegram_id</code> — через{' '}
+            <Link to="/settings/personal" className="font-medium text-primary underline-offset-4 hover:underline">
+              карточку Telegram в «Моём профиле»
+            </Link>{' '}
+            или в «Настройки → Пользователи панели».
+          </GuideStep>
+          <GuideStep step={6} title="Проверьте вход">
+            Откройте <Link to="/login">страницу входа</Link> → «Войти через Telegram». Нужен HTTPS.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="overflow-hidden rounded-lg border">
@@ -109,7 +93,7 @@ export default function TelegramBotAuthGuide({
           <thead>
             <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
               <th className="px-3 py-2 font-medium">Параметр</th>
-              <th className="px-3 py-2 font-medium">Legacy</th>
+              <th className="px-3 py-2 font-medium">Классический виджет</th>
               <th className="px-3 py-2 font-medium">OpenID Connect</th>
             </tr>
           </thead>
@@ -136,7 +120,7 @@ export default function TelegramBotAuthGuide({
             <tr className="border-b">
               <td className="px-3 py-2 align-top font-medium text-foreground">Доп. поля в панели</td>
               <td className="px-3 py-2 align-top">Срок действия входа (сек)</td>
-              <td className="px-3 py-2 align-top">Client ID, Client Secret</td>
+              <td className="px-3 py-2 align-top">ID клиента, секрет клиента</td>
             </tr>
             <tr>
               <td className="px-3 py-2 align-top font-medium text-foreground">Когда выбирать</td>
@@ -154,7 +138,7 @@ export default function TelegramBotAuthGuide({
             <p className="font-medium">Токен используется везде</p>
             <p className="mt-1 text-xs text-muted-foreground">
               Один бот — для входа, webhook-команд, Mini App, уведомлений и отправки бэкапов. Username нужен для
-              виджета legacy и ссылок <code>t.me/…</code>.
+              классического виджета и ссылок <code>t.me/…</code>.
             </p>
           </div>
         </div>
@@ -169,9 +153,15 @@ export default function TelegramBotAuthGuide({
               <Badge variant={botUsername ? 'outline' : 'secondary'} className="text-[10px]">
                 {botUsername ? `@${botUsername.replace(/^@/, '')}` : 'Нет username'}
               </Badge>
-              <Badge variant={authReady ? 'success' : 'warning'} className="text-[10px]">
-                {authMethod === 'oidc' ? 'OIDC' : 'Legacy'} {authReady ? '✓' : '…'}
-              </Badge>
+              {authMethod === 'none' ? (
+                <Badge variant="outline" className="text-[10px]">
+                  Вход через Telegram выключен
+                </Badge>
+              ) : (
+                <Badge variant={authReady ? 'success' : 'warning'} className="text-[10px]">
+                  {authMethod === 'oidc' ? 'OIDC' : 'Классический виджет'} {authReady ? '✓' : '…'}
+                </Badge>
+              )}
             </div>
           </div>
         </div>
@@ -182,19 +172,19 @@ export default function TelegramBotAuthGuide({
           <p className="text-xs font-medium">Значения для BotFather → Web Login</p>
           {oidcCallbackUrl && (
             <p className="font-mono text-[11px] text-muted-foreground break-all">
-              Redirect: <span className="text-foreground">{oidcCallbackUrl}</span>
+              Адрес возврата: <span className="text-foreground">{oidcCallbackUrl}</span>
             </p>
           )}
           {oidcTrustedOrigin && (
             <p className="font-mono text-[11px] text-muted-foreground break-all">
-              Origin: <span className="text-foreground">{oidcTrustedOrigin}</span>
+              Источник: <span className="text-foreground">{oidcTrustedOrigin}</span>
             </p>
           )}
         </div>
       )}
 
       {authMethod === 'legacy' && (
-        <SettingsAlert variant="info" title="Legacy: домен панели">
+        <SettingsAlert variant="info" title="Классический виджет: домен панели">
           В BotFather укажите <code>{panelDomain}</code> — только домен, без пути и без <code>https://</code>.
         </SettingsAlert>
       )}
@@ -226,8 +216,8 @@ export default function TelegramBotAuthGuide({
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              <Link to="/settings/notifications" className="font-medium text-primary underline-offset-4 hover:underline">
-                Настройки → Уведомления
+              <Link to="/telegram?tab=notify" className="font-medium text-primary underline-offset-4 hover:underline">
+                Telegram → Уведомления
               </Link>{' '}
               — алерты и бэкапы в Telegram.
             </span>
@@ -245,7 +235,7 @@ export default function TelegramBotAuthGuide({
             <span className="text-muted-foreground/60">•</span>
             <span>
               На странице входа нет кнопки — проверьте модуль Telegram, сохранённый токен и завершённость настройки{' '}
-              {authMethod === 'oidc' ? 'OIDC (Client ID + Secret)' : 'legacy (домен + username)'}.
+              {authMethod === 'oidc' ? 'OIDC (ID и секрет клиента)' : 'классического виджета (домен + username)'}.
             </span>
           </li>
           <li className="flex gap-2">
@@ -258,17 +248,17 @@ export default function TelegramBotAuthGuide({
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              OIDC: Redirect URI и Trusted Origin в BotFather должны совпадать с полями формы{' '}
+              OIDC: адрес возврата и доверенный источник в BotFather должны совпадать с полями формы{' '}
               <strong className="text-foreground">символ в символ</strong>.
             </span>
           </li>
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              Legacy: виджет не грузится — проверьте <code>/setdomain</code> и что username бота совпадает с BotFather.
+              Классический виджет не грузится — проверьте <code>/setdomain</code> и что username бота совпадает с BotFather.
             </span>
           </li>
-          {!loginConfigured && (
+          {authMethod !== 'none' && !loginConfigured && (
             <li className="flex gap-2">
               <span className="text-muted-foreground/60">•</span>
               <span>
@@ -283,7 +273,7 @@ export default function TelegramBotAuthGuide({
       <div className="flex gap-2 rounded-lg border bg-background/50 p-3 text-sm">
         <Shield size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
         <p className="text-xs text-muted-foreground">
-          Токен бота и Client Secret — секреты. Не публикуйте их и не коммитьте в git. При утечке перевыпустите в
+          Токен бота и секрет клиента — секреты. Не публикуйте их и не коммитьте в git. При утечке перевыпустите в
           BotFather.
         </p>
       </div>

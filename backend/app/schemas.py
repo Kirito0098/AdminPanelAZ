@@ -1,13 +1,26 @@
 import json
 import re
-from datetime import datetime
-from typing import Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.models import NodeStatus, SyncStatus, UserRole, VpnType
 
 DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _date_only_as_calendar_date(value: Any) -> Any:
+    if isinstance(value, str):
+        raw = value.strip()
+        if DATE_ONLY_RE.fullmatch(raw):
+            return date.fromisoformat(raw)
+    return value
+
+
+# Голая дата от старых сборок панели/CLI/бота означает конец этого дня в часовом поясе
+# панели; роутер разворачивает её через resolve_access_until_input.
+AccessUntilInput = Annotated[datetime | date, BeforeValidator(_date_only_as_calendar_date)]
 
 # Значения публикации пишутся в .env и подставляются в конфиг nginx скриптами (sed): перевод строки
 # добавил бы ключ в .env, а `;` и `{` — директивы в vhost.
@@ -28,6 +41,23 @@ def _publish_text(value: Any) -> str | None:
     if _CONTROL_CHARS_RE.search(text):
         raise ValueError("Недопустимые символы")
     return text.strip() or None
+
+
+SYNC_MODES: tuple[str, ...] = ("manual_full", "auto")
+
+
+def normalize_sync_mode(value: Any) -> str:
+    """Trim/case-normalize an HA sync mode; anything but the two real modes is an error.
+
+    Storage keeps only ``manual_full``/``auto`` so a typo can never silently turn
+    auto-replication off (`is_auto_sync_enabled` matches exactly ``auto``).
+    """
+    text = str(value or "").strip().lower()
+    if text not in SYNC_MODES:
+        raise ValueError(
+            "Неизвестный режим синхронизации: ожидается manual_full или auto"
+        )
+    return text
 
 
 def validate_publish_domain(value: Any) -> str | None:
@@ -79,6 +109,7 @@ class Login2FARequired(BaseModel):
     requires_2fa: bool = True
     temp_token: str
     passkey_available: bool = False
+    totp_available: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -97,6 +128,10 @@ class TelegramOidcTokenRequest(BaseModel):
     id_token: str = Field(min_length=20)
 
 
+class TwoFASetupRequest(BaseModel):
+    current_password: str | None = Field(default=None, max_length=256)
+
+
 class TwoFASetupResponse(BaseModel):
     secret: str
     otpauth_uri: str
@@ -105,10 +140,12 @@ class TwoFASetupResponse(BaseModel):
 
 class TwoFAEnableRequest(BaseModel):
     code: str = Field(min_length=6, max_length=8)
+    current_password: str | None = Field(default=None, max_length=256)
 
 
 class TwoFADisableRequest(BaseModel):
     code: str = Field(min_length=6, max_length=16)
+    current_password: str | None = Field(default=None, max_length=256)
 
 
 class TwoFAStatusResponse(BaseModel):
@@ -120,6 +157,11 @@ class TwoFABackupCodesResponse(BaseModel):
     backup_codes: list[str]
 
 
+class PasskeyRegisterOptionsRequest(BaseModel):
+    current_password: str | None = Field(default=None, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
+
+
 class PasskeyRegisterOptionsResponse(BaseModel):
     options: dict[str, Any]
 
@@ -128,6 +170,8 @@ class PasskeyRegisterVerifyRequest(BaseModel):
     credential: dict[str, Any]
     session_key: str
     nickname: str | None = Field(default=None, max_length=128)
+    current_password: str | None = Field(default=None, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
 
 
 class PasskeyAuthOptionsRequest(BaseModel):
@@ -191,6 +235,7 @@ class NodeSshFields(BaseModel):
     ssh_passphrase: str | None = None
     ssh_remote_agent_host: str | None = Field(default=None, max_length=255)
     ssh_remote_agent_port: int | None = Field(default=None, ge=1, le=65535)
+    ssh_host_key_fingerprint: str | None = Field(default=None, max_length=128)
 
     @field_validator(
         # transport живёт в наследниках, у базовой модели такого поля нет
@@ -200,6 +245,7 @@ class NodeSshFields(BaseModel):
         "ssh_private_key",
         "ssh_passphrase",
         "ssh_remote_agent_host",
+        "ssh_host_key_fingerprint",
         mode="before",
         check_fields=False,
     )
@@ -214,6 +260,15 @@ class NodeTransportUpdate(NodeSshFields):
     transport: str
 
 
+class NodeSshHostKeyProbe(BaseModel):
+    ssh_host: str = Field(min_length=1, max_length=255)
+    ssh_port: int = Field(default=22, ge=1, le=65535)
+
+
+class NodeSshHostKeyProbeResponse(BaseModel):
+    fingerprint: str
+
+
 class NodeTransportPreflightResponse(BaseModel):
     ok: bool
     current: str
@@ -222,6 +277,8 @@ class NodeTransportPreflightResponse(BaseModel):
     hint: str | None = None
     probe_status: str | None = None
     probe_error: str | None = None
+    ssh_host_key_fingerprint: str | None = None
+    requires_host_key_confirmation: bool = False
 
 
 class NodeRemoteHostsBody(BaseModel):
@@ -268,7 +325,7 @@ class UserUpdate(BaseModel):
     role: UserRole | None = None
     theme: str | None = None
     is_active: bool | None = None
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     password: str | None = Field(default=None, min_length=4)
     telegram_id: str | None = None
     config_quota: int | None = Field(default=None, ge=0, le=1000)
@@ -280,16 +337,18 @@ class UserUpdate(BaseModel):
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
     note: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("access_until", mode="before")
-    @classmethod
-    def _access_until_end_of_day(cls, value: Any) -> Any:
-        """A bare `YYYY-MM-DD` means the end of that day, as on the client level.
 
-        Without this, "доступ до 1 окт" would cut access at 00:00 on Oct 1.
-        """
-        if isinstance(value, str) and DATE_ONLY_RE.fullmatch(value.strip()):
-            return f"{value.strip()}T23:59:59.999999+00:00"
-        return value
+class TelegramLinkedUser(BaseModel):
+    id: int
+    username: str
+    role: UserRole
+    telegram_id: str
+
+
+class DeleteUserResponse(BaseModel):
+    message: str
+    # id фоновой задачи очистки; None — удаление выполнено сразу.
+    task_id: str | None = None
 
 
 class UserSuspendRequest(BaseModel):
@@ -341,6 +400,10 @@ class BulkUsersResult(BaseModel):
     total: int
     succeeded: int
     failed: list[BulkUsersFailure]
+    warnings: list[str] = []
+    # Массовые suspend/resume с notify_telegram: сколько получателей ушло в фоновую рассылку.
+    notified: int = 0
+    notify_task_id: str | None = None
 
 
 class UserResponse(UserBase):
@@ -386,19 +449,14 @@ class UserResponse(UserBase):
     @field_validator("visible_vpn_profiles", mode="before")
     @classmethod
     def _parse_visible_vpn_profiles(cls, value):
+        # Single parser with the users list: the service normalization drops unknown
+        # keys/values, so list and detail responses cannot disagree.
+        from app.services.vpn_profile_visibility import parse_user_visible_vpn_profiles
+
         if value is None or value == "":
             return None
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, str):
-            import json
-
-            try:
-                parsed = json.loads(value)
-            except (ValueError, TypeError):
-                return None
-            return parsed if isinstance(parsed, dict) else None
-        return None
+        raw = json.dumps(value) if isinstance(value, dict) else value
+        return parse_user_visible_vpn_profiles(raw)
 
 
 class ProvisionPlanItem(BaseModel):
@@ -427,7 +485,7 @@ class UserProvisionedCreate(BaseModel):
     protocols: list[str]
     config_count: int = Field(default=1, ge=1, le=20)
     config_quota: int | None = Field(default=None, ge=0, le=1000)
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
     telegram_id: str | None = None
@@ -437,21 +495,10 @@ class UserFromExistingCreate(BaseModel):
     username: str
     config_ids: list[int] = []
     config_quota: int | None = Field(default=None, ge=0, le=1000)
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
     telegram_id: str | None = None
-
-    @field_validator("access_until", mode="before")
-    @classmethod
-    def _access_until_end_of_day(cls, value: Any) -> Any:
-        """A bare `YYYY-MM-DD` means the end of that day, as on the client level.
-
-        Without this, "доступ до 1 окт" would cut access at 00:00 on Oct 1.
-        """
-        if isinstance(value, str) and DATE_ONLY_RE.fullmatch(value.strip()):
-            return f"{value.strip()}T23:59:59.999999+00:00"
-        return value
 
 
 class UserProvisionSummary(BaseModel):
@@ -698,6 +745,7 @@ class VpnConfigResponse(BaseModel):
     ha: VpnConfigHaInfo | None = None
     ha_replicate_warning: str | None = None
     ha_sync_task_id: str | None = None
+    cert_renew_warning: str | None = None
     local_ip: str | None = None
 
     model_config = {"from_attributes": True}
@@ -750,6 +798,14 @@ class ClientTemplateCreate(BaseModel):
     description_template: str | None = Field(default=None, max_length=255)
     sort_order: int = 0
 
+    @model_validator(mode="after")
+    def _limit_value_and_unit_together(self):
+        has_value = self.traffic_limit_value is not None
+        has_unit = bool((self.traffic_limit_unit or "").strip())
+        if has_value != has_unit:
+            raise ValueError("Лимит трафика: укажите значение и единицу вместе или не указывайте оба")
+        return self
+
 
 class ClientTemplateUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
@@ -793,6 +849,10 @@ class BulkConfigOpRequest(BaseModel):
     def validate_change_owner(self) -> "BulkConfigOpRequest":
         if self.operation == "change_owner" and self.owner_id is None:
             raise ValueError("Для смены владельца укажите owner_id")
+        if self.operation == "block_temp" and self.block_days is None:
+            raise ValueError("Укажите срок блокировки")
+        if self.operation == "renew_cert" and self.renew_cert_days is None:
+            raise ValueError("Укажите срок сертификата")
         return self
 
 
@@ -895,6 +955,7 @@ class MonitoringNodeSummary(BaseModel):
     node_id: int
     node_name: str
     status: str
+    server_ip: str | None = None
     connected_openvpn: int = 0
     connected_wireguard: int = 0
     connected_amneziawg2: int = 0
@@ -988,6 +1049,7 @@ class ConnectionHistoryResponse(BaseModel):
     period: str
     sample_count: int
     scope: str = "node"
+    ha_mode: str = "dedupe"
     points: list[ConnectionHistoryPoint]
 
 
@@ -1090,6 +1152,7 @@ class BackupEntry(BaseModel):
     created_at: str
     components: list[str] = []
     summary: str = ""
+    encrypted: bool = False
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
 
@@ -1182,7 +1245,7 @@ class AlertRuleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     metric: str
     operator: str = "gt"
-    threshold: float
+    threshold: float = Field(ge=0, le=1_000_000_000)
     node_id: int | None = None
     cooldown_minutes: int = Field(default=30, ge=1, le=1440)
     enabled: bool = True
@@ -1192,27 +1255,10 @@ class AlertRuleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     metric: str | None = None
     operator: str | None = None
-    threshold: float | None = None
+    threshold: float | None = Field(default=None, ge=0, le=1_000_000_000)
     node_id: int | None = None
     cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
     enabled: bool | None = None
-
-
-class AlertRuleEvaluateResult(BaseModel):
-    rule_id: int
-    name: str
-    metric: str
-    value: float | None = None
-    threshold: float
-    operator: str
-    triggered: bool
-    skipped_reason: str | None = None
-
-
-class AlertRuleEvaluateResponse(BaseModel):
-    evaluated: int
-    triggered: int
-    results: list[AlertRuleEvaluateResult]
 
 
 class OpenVpnBufferGuardSettingsOut(BaseModel):
@@ -1262,6 +1308,7 @@ class OpenVpnBufferGuardEventOut(BaseModel):
 class DnsAaaaStateOut(BaseModel):
     antizapret: Literal["zero", "nodata", "custom"]
     vpn: Literal["zero", "nodata", "custom"]
+    warnings: list[str] = []
 
 
 class DnsAaaaUpdate(BaseModel):
@@ -1286,6 +1333,8 @@ class DnsServersStateOut(BaseModel):
     vpn_options: list[DnsServersOption] = []
     warnings: list[str] = []
     restarted: list[str] = []
+    # Задача фонового обхода реплик HA; None — реплик нет или sync_mode=manual_full.
+    ha_task_id: str | None = None
 
 
 class DnsServersUpdate(BaseModel):
@@ -1320,6 +1369,8 @@ class OpenVpnTuningStateOut(BaseModel):
     duplicate_cn_desired: bool | None = None
     logs_desired: bool | None = None
     in_sync: bool = True
+    # Заданное панелью расходится с конфигом узла: восстановление — явное действие админа.
+    restore_needed: bool = False
     mtu_openvpn: int | Literal["mixed"] | None = None
     mtu_wireguard: int | Literal["mixed"] | None = None
     dco: Literal["on", "off", "mixed", "unknown"] = "unknown"
@@ -1331,6 +1382,8 @@ class OpenVpnTuningStateOut(BaseModel):
     restarted: list[str] = []
     applied: list[OpenVpnAppliedState] = []
     patch_output: str | None = None
+    # Задача фонового обхода реплик HA; None — реплик нет или sync_mode=manual_full.
+    ha_task_id: str | None = None
 
 
 class OpenVpnTuningUpdate(BaseModel):
@@ -1510,6 +1563,16 @@ class ServerConfigApplyRequest(BaseModel):
     steps: list[str] = Field(default_factory=list)
 
 
+class SystemUpdateRequest(BaseModel):
+    # Без готовой сборки интерфейса обновление начинается только с явным согласием на сборку на сервере.
+    allow_local_build: bool = False
+
+
+class SystemRebuildRequest(BaseModel):
+    # Переустановка интерфейса на сервере с малым RAM/swap — только с явным согласием на сборку.
+    allow_local_build: bool = False
+
+
 class TelegramRelayNode(BaseModel):
     id: int
     name: str
@@ -1536,6 +1599,7 @@ class TelegramSettingsResponse(BaseModel):
     webhook_registered: bool = False
     webhook_secret_set: bool = False
     webhook_set_at: str = ""
+    webhook_error: str = ""
     oidc_enabled: bool = False
     oidc_client_id: str = ""
     oidc_client_secret_set: bool = False
@@ -1577,7 +1641,7 @@ class TelegramSettingsUpdate(BaseModel):
     notify_enabled: bool | None = None
     notify_on_backup: bool | None = None
     interactive_enabled: bool | None = None
-    auth_method: Literal["oidc", "legacy"] | None = None
+    auth_method: Literal["oidc", "legacy", "none"] | None = None
     oidc_enabled: bool | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
@@ -1621,6 +1685,8 @@ class UserTrafficTotals(BaseModel):
     sent_antizapret: int = 0
     sessions: int = 0
     period_bytes: int = 0
+    period_received: int = 0
+    period_sent: int = 0
 
 
 class UserTrafficStatRow(BaseModel):
@@ -1636,6 +1702,8 @@ class UserTrafficStatRow(BaseModel):
     total_sent_antizapret: int = 0
     total_sessions: int = 0
     period_bytes: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     daily: list[dict[str, Any]] = Field(default_factory=list)
@@ -1675,6 +1743,9 @@ class AdminNotifyGroupInfo(BaseModel):
 class AdminNotifySettingsResponse(BaseModel):
     telegram_id: str = ""
     recipient_user_ids: list[int] = Field(default_factory=list)
+    # Пустой recipient_user_ids означает «все привязанные администраторы» (старая
+    # семантика telegram_recipients.filter_notify_recipients); флаг называет её явно.
+    recipient_user_ids_all: bool = False
     notify_enabled: bool = False
     bot_token_set: bool = False
     events: list[AdminNotifyEventItem]
@@ -1685,6 +1756,7 @@ class AdminNotifySettingsResponse(BaseModel):
 class AdminNotifySettingsUpdate(BaseModel):
     telegram_id: str | None = None
     recipient_user_ids: list[int] | None = None
+    recipient_user_ids_all: bool | None = None
     events: dict[str, bool] | None = None
     node_offline_grace_seconds: int | None = None
 
@@ -1996,6 +2068,7 @@ class AccessRequestResponse(BaseModel):
     reject_reason: str | None = None
     delivered_at: datetime | None = None
     receipt_file_id: str | None = None
+    access_cascade_warning: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -2024,11 +2097,16 @@ class MessageThreadOut(BaseModel):
     last_text: str
     last_at: datetime
     last_direction: str
+    last_message_id: int
     unread_count: int
 
 
 class SendMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4096)
+
+
+class MarkMessagesReadRequest(BaseModel):
+    ids: list[int] | None = None
 
 
 class SendMessageResult(BaseModel):
@@ -2044,9 +2122,13 @@ class ApproveRequest(BaseModel):
     config_count: int | None = Field(default=None, ge=1, le=20)
     # Одобрение с привязкой готовых конфигов вместо выпуска новых.
     config_ids: list[int] | None = None
-    access_until: datetime | None = None
+    access_until: AccessUntilInput | None = None
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
     username: str | None = Field(default=None, min_length=1, max_length=64)
+    client_base_name: str | None = Field(default=None, max_length=64)
+    config_quota: int | None = Field(default=None, ge=0, le=1000)
+    panel_login_enabled: bool | None = None
+    password: str | None = Field(default=None, max_length=256)
     count: int | None = Field(default=None, ge=1, le=20)
     days: int | None = Field(default=None, ge=1, le=3650)
 
@@ -2078,6 +2160,15 @@ class RejectRequest(BaseModel):
     ban: bool = False
 
 
+def _normalize_node_name(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Имя узла не может быть пустым")
+        return stripped
+    return value
+
+
 class NodeBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)
@@ -2086,6 +2177,8 @@ class NodeBase(BaseModel):
 
 
 class NodeCreate(NodeBase, NodeSshFields):
+    _name = field_validator("name", mode="before")(_normalize_node_name)
+
     # Optional so proxy can default to 9101 when omitted (vpn keeps 9100).
     port: int | None = Field(default=None, ge=1, le=65535)
     api_key: str | None = Field(default=None, min_length=8)
@@ -2096,6 +2189,8 @@ class NodeCreate(NodeBase, NodeSshFields):
 
 
 class NodeUpdate(BaseModel):
+    _name = field_validator("name", mode="before")(_normalize_node_name)
+
     name: str | None = Field(default=None, min_length=1, max_length=128)
     host: str | None = Field(default=None, min_length=1, max_length=255)
     port: int | None = Field(default=None, ge=1, le=65535)
@@ -2117,12 +2212,14 @@ class NodeResponse(NodeBase):
     ssh_key_configured: bool = False
     ssh_remote_agent_host: str | None = None
     ssh_remote_agent_port: int | None = None
+    ssh_host_key_fingerprint: str | None = None
     destination_ip: str | None = None
     linked_vpn_node_id: int | None = None
     portal_label: str | None = None
     last_seen_at: datetime | None = None
     metadata: dict[str, Any] = {}
     awg2_installed: bool | None = None
+    duplicate_proxy_endpoint: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -2144,6 +2241,10 @@ class ProxyStatusResponse(BaseModel):
     installed: bool
     destination_ip: str | None = None
     detail: str | None = None
+    # PUT /proxy/destination only: did netfilter-persistent save the rules for reboot.
+    # None = agent did not report it (older proxy_agent).
+    persisted: bool | None = None
+    warn: str | None = None
 
 
 class ActiveNodeResponse(BaseModel):
@@ -2153,14 +2254,14 @@ class ActiveNodeResponse(BaseModel):
 
 
 class NodeHaContext(BaseModel):
-    sync_group_id: int
-    group_name: str
-    shared_domain: str
+    sync_group_id: int | None = None
+    group_name: str | None = None
+    shared_domain: str | None = None
     shared_domain_wireguard: str | None = None
     role: str
-    primary_node_id: int
+    primary_node_id: int | None = None
     primary_node_name: str | None = None
-    sync_mode: str
+    sync_mode: str | None = None
     sync_status: SyncStatus
 
 
@@ -2195,7 +2296,7 @@ class NodeSyncGroupCreate(BaseModel):
     shared_domain_wireguard: str | None = Field(default=None, max_length=255)
     primary_node_id: int = Field(ge=1)
     replica_node_ids: list[int] = Field(min_length=1)
-    sync_mode: str = Field(default="manual_full", max_length=32)
+    sync_mode: Literal["auto", "manual_full"] = "manual_full"
 
 
 class NodeSyncGroupUpdate(BaseModel):
@@ -2204,7 +2305,21 @@ class NodeSyncGroupUpdate(BaseModel):
     shared_domain_wireguard: str | None = Field(default=None, max_length=255)
     primary_node_id: int | None = Field(default=None, ge=1)
     replica_node_ids: list[int] | None = None
-    sync_mode: str | None = Field(default=None, max_length=32)
+    sync_mode: Literal["auto", "manual_full"] | None = None
+
+
+class OpenVpnProfileCertIssue(BaseModel):
+    client_name: str
+    path: str | None = None
+    filename: str | None = None
+    serial_hex: str | None = None
+    status: str
+
+
+class OpenVpnProfileCertsVerify(BaseModel):
+    ready: bool
+    primary_issues: list[OpenVpnProfileCertIssue] = []
+    replica_issues: dict[str, list[OpenVpnProfileCertIssue]] = {}
 
 
 class NodeSyncMismatch(BaseModel):
@@ -2216,6 +2331,7 @@ class NodeSyncMismatch(BaseModel):
     primary: str | None = None
     replica: str | None = None
     detail: str | None = None
+    issues: list[OpenVpnProfileCertIssue] = []
 
 
 class NodeSyncReplicaVerifyResult(BaseModel):
@@ -2225,6 +2341,12 @@ class NodeSyncReplicaVerifyResult(BaseModel):
     mismatches: list[NodeSyncMismatch] = []
 
 
+class NodeSyncFileDetailNote(BaseModel):
+    node_id: int
+    node_name: str | None = None
+    detail: str
+
+
 class NodeSyncVerifyResponse(BaseModel):
     ready: bool
     shared_domain: str
@@ -2232,6 +2354,9 @@ class NodeSyncVerifyResponse(BaseModel):
     primary_node_id: int
     replicas: list[NodeSyncReplicaVerifyResult] = []
     summary: str = ""
+    openvpn_profile_certs: OpenVpnProfileCertsVerify | None = None
+    file_detail_unavailable: list[NodeSyncFileDetailNote] = []
+    auto_heal_failures: int | None = None
 
 
 class NodeSyncGroupMember(BaseModel):
@@ -2262,7 +2387,7 @@ class NodeSyncGroupResponse(BaseModel):
     last_verify_at: datetime | None = None
     last_sync_task_id: str | None = None
     last_sync_error: str | None = None
-    last_verify_result: NodeSyncVerifyResponse | dict[str, Any] | None = None
+    last_verify_result: NodeSyncVerifyResponse | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -2389,6 +2514,8 @@ class WarperDomainCreate(BaseModel):
 
 
 class WarperDomainListsStatus(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     gemini: bool = False
     chatgpt: bool = False
 
@@ -2459,6 +2586,11 @@ class WarperModeResponse(BaseModel):
     mode: dict = Field(default_factory=dict)
     node_id: int | None = None
     node_name: str | None = None
+
+
+class WarperToggleRequest(BaseModel):
+    # Желаемое состояние; None — прежний «переключить» для старых клиентов.
+    enable: bool | None = None
 
 
 class WarperMtuUpdate(BaseModel):
@@ -2599,6 +2731,8 @@ class WarperCatalogInstalledResponse(BaseModel):
 
 
 class WarperUpdatesCheckResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     current: str | None = None
     remote: str | None = None
     update_available: bool = False
@@ -2631,6 +2765,8 @@ class TrafficClientRow(BaseModel):
     total_sent_antizapret: int = 0
     total_bytes_antizapret: int = 0
     traffic_period: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     total_sessions: int = 0
     first_seen_at: str | None = None
     last_seen_at: str | None = None
@@ -2651,6 +2787,8 @@ class TrafficSummary(BaseModel):
     total_sent_vpn: int = 0
     total_received_antizapret: int = 0
     total_sent_antizapret: int = 0
+    period_received: int = 0
+    period_sent: int = 0
     latest_sample_at: str | None = None
     db_age_seconds: int | None = None
     db_is_stale: bool = False
@@ -2662,6 +2800,7 @@ class TrafficHaContext(BaseModel):
     shared_domain: str
     node_count: int
     member_node_ids: list[int]
+    # Legacy-поле: всегда "sum", backend его не вычисляет, frontend не читает (dead-code-audit §1.4).
     aggregation_mode: str = "sum"
 
 
@@ -2746,8 +2885,12 @@ class TrafficClientSessionsResponse(BaseModel):
     client: str
     total_sessions: int = 0
     unique_sources: int = 0
+    sources_total: int = 0
+    sources_truncated: int = 0
     unique_virtual_addresses: int = 0
     by_source: list[TrafficSessionSourceRow] = Field(default_factory=list)
+    # Устарело: всегда пусто начиная с 2.27.3, оставлено на один релиз для внешних
+    # потребителей; удалить в 2.28.
     recent_sessions: list[TrafficSessionItem] = Field(default_factory=list)
     node_id: int | None = None
     node_name: str | None = None
@@ -2761,6 +2904,11 @@ class Awg2ObfuscationApply(BaseModel):
     mtu: int | None = Field(default=None, ge=576, le=1500)
     host: str | None = Field(default=None, max_length=253)
     fp: Literal["chrome", "firefox", "safari"] | None = None
+
+
+class Awg2RoutesRefresh(BaseModel):
+    dry_run: bool = False
+    only: list[str] | None = Field(default=None, max_length=200)
 
 
 class StreamTicketRequest(BaseModel):
@@ -2849,7 +2997,13 @@ class NotificationStateResponse(BaseModel):
 
 
 class MarkReadRequest(BaseModel):
-    up_to_id: int = Field(ge=1)
+    up_to_id: int | None = Field(default=None, ge=1)
+    category: str | None = None
+    level: Literal["info", "warning", "error"] | None = None
+    unread_only: bool = False
+    q: str | None = Field(default=None, max_length=100)
+    hidden_only: bool = False
+    all_enabled: bool = False
 
 
 class MarkReadResponse(BaseModel):

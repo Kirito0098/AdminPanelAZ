@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
+import { PASSWORD_POLICY_HINT, newPasswordError } from '@/lib/passwordPolicy'
 
 export default function ForcePasswordChange() {
   const { refreshUser, logout } = useAuth()
@@ -16,18 +17,32 @@ export default function ForcePasswordChange() {
   const [confirmPwd, setConfirmPwd] = useState('')
   const [saving, setSaving] = useState(false)
 
+  const handleLogout = async () => {
+    try {
+      await logout()
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.message : ''
+      notifyError(
+        detail
+          ? `Не удалось выйти. Сессия остаётся активной. ${detail}`
+          : 'Не удалось выйти. Сессия остаётся активной — проверьте подключение и попробуйте ещё раз.',
+      )
+    }
+  }
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!currentPwd.trim()) {
       notifyError('Укажите текущий пароль')
       return
     }
-    if (!newPwd || newPwd.length < 8) {
-      notifyError('Новый пароль: минимум 8 символов')
+    if (!newPwd) {
+      notifyError('Введите пароль')
       return
     }
-    if (newPwd !== confirmPwd) {
-      notifyError('Пароли не совпадают')
+    const passwordError = newPasswordError(newPwd, confirmPwd)
+    if (passwordError) {
+      notifyError(passwordError)
       return
     }
     setSaving(true)
@@ -71,7 +86,7 @@ export default function ForcePasswordChange() {
                 value={newPwd}
                 onChange={(e) => setNewPwd(e.target.value)}
               />
-              <p className="text-xs text-muted-foreground">Минимум 8 символов, буквы и цифры</p>
+              <p className="text-xs text-muted-foreground">{PASSWORD_POLICY_HINT}</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="forceConfirm">Подтверждение</Label>
@@ -85,7 +100,7 @@ export default function ForcePasswordChange() {
             <Button type="submit" className="w-full" disabled={saving}>
               {saving ? 'Сохранение...' : 'Сохранить пароль'}
             </Button>
-            <Button type="button" variant="ghost" className="w-full" onClick={logout}>
+            <Button type="button" variant="ghost" className="w-full" onClick={() => void handleLogout()}>
               Выйти
             </Button>
           </form>

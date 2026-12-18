@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from html import escape
 from typing import Any
@@ -12,20 +14,26 @@ from starlette.requests import Request
 
 from app.schemas import TelegramSettingsUpdate
 from app.services.action_log import log_action
-from app.services.telegram_api import get_webhook_info_result, send_message
+from app.services.admin_action_context import AdminActor, actor_from_telegram_bot
+from app.services.feature_guards import get_feature_service, module_disabled_message
+from app.services.long_task_executor import run_long_task
+from app.services import telegram_settings_service
+from app.services.telegram_api import delete_message, get_webhook_info_result, send_message
 from app.services.telegram_bot_handlers.base import (
     BotContext,
     TelegramBotSettingsSnapshot,
     inline_button,
     inline_keyboard,
     is_admin,
+    load_telegram_bot_settings_snapshot,
+    panel_root_url,
     unlinked_message,
 )
 from app.services.telegram_bot_handlers.ui import send_or_edit as _send_or_edit
 from app.services.telegram_bot_handlers import settings_fsm
+from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services import telegram_bot_i18n as i18n
 
-_SECTION_LABELS: dict[str, str] = i18n.SETTINGS_SECTION_LABELS
 _TG_WEBHOOK_TEXT_LIMIT = 3500
 
 
@@ -61,6 +69,14 @@ def _remote_addr(ctx: BotContext) -> str:
     return f"telegram:{ctx.telegram_user_id}"
 
 
+def _bot_actor(ctx: BotContext) -> AdminActor:
+    return actor_from_telegram_bot(ctx.user, ctx.telegram_user_id)
+
+
+def _request_root(ctx: BotContext) -> str:
+    return panel_root_url(ctx.mini_app_url) or "https://localhost"
+
+
 def _log_bot_action(ctx: BotContext, action: str, details: str) -> None:
     if ctx.user is None:
         return
@@ -77,9 +93,9 @@ def _log_bot_action(ctx: BotContext, action: str, details: str) -> None:
 
 
 def _get_telegram_settings(ctx: BotContext):
-    from app.routers.settings_telegram import _telegram_settings_response
-
-    return _telegram_settings_response(ctx.db, _make_bot_request(ctx))
+    return telegram_settings_service.build_telegram_settings_response(
+        ctx.db, request_root=_request_root(ctx)
+    )
 
 
 def _apply_telegram_patch(
@@ -89,12 +105,31 @@ def _apply_telegram_patch(
     log_action_name: str = "settings_telegram_update",
     log_details: str,
 ) -> Any:
-    from app.routers.settings_telegram import update_telegram_settings
-
     try:
-        result = update_telegram_settings(payload, _make_bot_request(ctx), ctx.db, ctx.user)
-        _log_bot_action(ctx, log_action_name, log_details)
-        return result
+        if payload.bot_token is not None:
+            from app.routers.settings_telegram import update_telegram_settings_from_bot
+
+            result = update_telegram_settings_from_bot(
+                payload,
+                _make_bot_request(ctx),
+                db=ctx.db,
+                admin=ctx.user,
+                background=None,
+            )
+            _log_bot_action(ctx, log_action_name, log_details)
+            return result
+        return telegram_settings_service.update_telegram_settings(
+            payload,
+            db=ctx.db,
+            admin=ctx.user,
+            actor=_bot_actor(ctx),
+            request_root=_request_root(ctx),
+            public_webhook_root=False,
+            background=None,
+            audit=True,
+            audit_action=log_action_name,
+            audit_details=log_details,
+        )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         raise ValueError(detail) from exc
@@ -128,8 +163,8 @@ def _mask_webhook_url(url: str) -> str:
         else:
             masked_path = path
         return escape(urlunsplit((parts.scheme, parts.netloc, masked_path, "", "")))
-    except Exception:
-        return escape(raw)
+    except Exception:  # noqa: BLE001 - unparseable URL may carry the webhook secret; echo a placeholder
+        return i18n.TG_WEBHOOK_URL_UNREADABLE
 
 
 def _format_webhook_timestamp(value: Any) -> str:
@@ -205,8 +240,34 @@ def format_webhook_health_text(info: dict) -> str:
 
 
 def format_webhook_health_error_text(error: str) -> str:
-    detail = escape((error or "").strip() or "Неизвестная ошибка Telegram API.")
+    detail = escape((error or "").strip() or i18n.SETTINGS_TG_WEBHOOK_URL_UNREADABLE_ERROR)
     return i18n.TG_WEBHOOK_FETCH_FAILED.format(detail=detail)
+
+
+def _relay_enabled(ctx: BotContext) -> bool:
+    from app.services.app_setting_store import _get_setting
+    from app.services.telegram_transport import RELAY_NODES_SETTING, parse_relay_node_ids
+
+    return bool(parse_relay_node_ids(_get_setting(ctx.db, RELAY_NODES_SETTING, "")))
+
+
+def _relay_state(settings) -> str:
+    if settings.relay_last_error:
+        return i18n.TG_RELAY_STATE_ERROR
+    if settings.relay_last_ok_at:
+        return i18n.TG_RELAY_STATE_OK
+    return i18n.TG_RELAY_STATE_PENDING
+
+
+def _relay_status_text(settings) -> str:
+    lines = [
+        i18n.TG_RELAY_STATUS_TITLE,
+        i18n.TG_RELAY_NODE_LINE.format(value=escape(settings.relay_last_node or "—")),
+        i18n.TG_RELAY_LAST_OK_LINE.format(value=escape(settings.relay_last_ok_at or "—")),
+    ]
+    if settings.relay_last_error:
+        lines.append(i18n.TG_RELAY_LAST_ERROR_LINE.format(value=escape(settings.relay_last_error)))
+    return "\n".join(lines)
 
 
 def _format_telegram_menu(settings) -> str:
@@ -214,19 +275,33 @@ def _format_telegram_menu(settings) -> str:
     if username and not username.startswith("@"):
         username = f"@{username}"
     chat = settings.chat_id or i18n.TG_CHAT_DEFAULT
+    if settings.relay_node_ids:
+        return i18n.TG_SETTINGS_BODY_RELAY.format(
+            title=i18n.TG_SETTINGS_TITLE,
+            token_icon=_yes_no(settings.bot_token_set),
+            token_state=i18n.token_set(settings.bot_token_set),
+            username=escape(username),
+            max_age=settings.auth_max_age_seconds,
+            chat_id=escape(chat),
+            notify=_on_off(settings.notify_enabled),
+            notify_backup=_on_off(settings.notify_on_backup),
+            interactive=_on_off(settings.interactive_enabled),
+            relay_state=_relay_state(settings),
+            mini_app_url=escape(settings.mini_app_url or ""),
+        )
     return i18n.TG_SETTINGS_BODY.format(
         title=i18n.TG_SETTINGS_TITLE,
         token_icon=_yes_no(settings.bot_token_set),
         token_state=i18n.token_set(settings.bot_token_set),
-        username=username,
+        username=escape(username),
         max_age=settings.auth_max_age_seconds,
-        chat_id=chat,
+        chat_id=escape(chat),
         notify=_on_off(settings.notify_enabled),
         notify_backup=_on_off(settings.notify_on_backup),
         interactive=_on_off(settings.interactive_enabled),
         webhook_icon=_yes_no(settings.webhook_registered),
         webhook_state=i18n.webhook_registered(settings.webhook_registered),
-        mini_app_url=settings.mini_app_url,
+        mini_app_url=escape(settings.mini_app_url or ""),
     )
 
 
@@ -238,83 +313,101 @@ def _telegram_keyboard(settings) -> dict:
     rows = [
         [
             inline_button(
-                f"🔔 Уведомления: {_on_off(ne)}",
+                i18n.BTN_TG_NOTIFY.format(state=_on_off(ne)),
                 callback_data=f"st:tg:ne:{0 if ne else 1}",
             )
         ],
         [
             inline_button(
-                f"📦 TG при бэкапе: {_on_off(nb)}",
+                i18n.BTN_TG_BACKUP.format(state=_on_off(nb)),
                 callback_data=f"st:tg:nb:{0 if nb else 1}",
             )
         ],
         [
             inline_button(
-                f"🤖 Интерактив: {_on_off(ie)}",
+                i18n.BTN_TG_INTERACTIVE.format(state=_on_off(ie)),
                 callback_data="st:tg:ie:1" if not ie else "st:tg:cfrm:ie:0",
             )
         ],
         [
-            inline_button("✏️ Username", callback_data="st:tg:ask:user"),
-            inline_button("✏️ Chat ID", callback_data="st:tg:ask:chat"),
+            inline_button(i18n.BTN_TG_USERNAME, callback_data="st:tg:ask:user"),
+            inline_button(i18n.BTN_TG_CHAT, callback_data="st:tg:ask:chat"),
         ],
         [
-            inline_button("✏️ Max auth age", callback_data="st:tg:ask:age"),
-            inline_button("🔑 Сменить токен", callback_data="st:tg:ask:token"),
+            inline_button(i18n.BTN_TG_AGE, callback_data="st:tg:ask:age"),
+            inline_button(i18n.BTN_TG_TOKEN, callback_data="st:tg:ask:token"),
         ],
     ]
     action_row: list = []
     if token_ok and settings.chat_id:
-        action_row.append(inline_button("📤 Тест chat_id", callback_data="st:tg:test"))
+        action_row.append(inline_button(i18n.BTN_TG_TEST_CHAT, callback_data="st:tg:test"))
     action_row.append(
-        inline_button(i18n.BTN_TG_WEBHOOK_STATUS, callback_data="st:tg:wh:status")
+        inline_button(
+            i18n.BTN_TG_RELAY_STATUS if settings.relay_node_ids else i18n.BTN_TG_WEBHOOK_STATUS,
+            callback_data="st:tg:wh:status",
+        )
     )
     if action_row:
         rows.append(action_row)
     rows.extend(
         [
-            [inline_button("🔄 Обновить", callback_data="st:tg")],
-            [inline_button("◀️ Настройки", callback_data="st:root")],
+            [inline_button(i18n.BTN_REFRESH, callback_data="st:tg")],
+            [inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root")],
         ]
     )
     return inline_keyboard(rows)
 
 
-def _settings_root_keyboard() -> dict:
-    return inline_keyboard(
-        [
+def _settings_root_keyboard(*, relay_enabled: bool = False) -> dict:
+    features = get_feature_service()
+    rows: list[list[dict]] = []
+    if not relay_enabled:
+        rows.append(
             [
                 inline_button(
                     i18n.BTN_SETTINGS_TELEGRAM_WEBHOOK,
                     callback_data="st:tg:wh:status",
                 )
-            ],
+            ]
+        )
+    rows.extend(
+        [
             [
                 inline_button(i18n.BTN_SETTINGS_TELEGRAM, callback_data="st:tg"),
                 inline_button(i18n.BTN_SETTINGS_NOTIFY, callback_data="st:an"),
-            ],
-            [
-                inline_button(i18n.BTN_SETTINGS_BACKUPS, callback_data="st:bk"),
-                inline_button(i18n.BTN_SETTINGS_MONITOR, callback_data="st:mon"),
-            ],
-            [
-                inline_button(i18n.BTN_SETTINGS_SECURITY, callback_data="st:sec"),
-                inline_button(i18n.BTN_SETTINGS_MAINTENANCE, callback_data="st:mnt"),
-            ],
-            [inline_button(i18n.BTN_BACK, callback_data="st:back")],
+            ]
         ]
     )
+    monitoring_row = [
+        inline_button(i18n.BTN_SETTINGS_MONITOR, callback_data="st:mon"),
+    ]
+    if features.is_enabled("backups"):
+        monitoring_row.insert(
+            0, inline_button(i18n.BTN_SETTINGS_BACKUPS, callback_data="st:bk")
+        )
+    rows.append(monitoring_row)
+    module_row: list[dict] = []
+    if features.is_enabled("security"):
+        module_row.append(inline_button(i18n.BTN_SETTINGS_SECURITY, callback_data="st:sec"))
+    if features.is_enabled("maintenance"):
+        module_row.append(
+            inline_button(i18n.BTN_SETTINGS_MAINTENANCE, callback_data="st:mnt")
+        )
+    if module_row:
+        rows.append(module_row)
+    rows.append([inline_button(i18n.BTN_BACK, callback_data="st:back")])
+    return inline_keyboard(rows)
 
 
-def _webhook_health_keyboard() -> dict:
-    return inline_keyboard(
-        [
-            [inline_button(i18n.BTN_REFRESH, callback_data="st:tg:wh:status")],
-            [inline_button(i18n.BTN_TG_WEBHOOK_REREGISTER, callback_data="st:tg:wh:reg")],
-            [inline_button(i18n.BTN_TG_WEBHOOK_DELETE, callback_data="st:tg:cfrm:wh:del")],
-            [inline_button(i18n.BTN_BACK_SETTINGS, callback_data="st:tg")],
-        ]
-    )
+def _webhook_health_keyboard(*, relay_enabled: bool = False) -> dict:
+    rows: list[list[dict]] = [
+        [inline_button(i18n.BTN_REFRESH, callback_data="st:tg:wh:status")],
+    ]
+    if not relay_enabled:
+        rows.append([inline_button(i18n.BTN_TG_WEBHOOK_REREGISTER, callback_data="st:tg:wh:reg")])
+        rows.append([inline_button(i18n.BTN_TG_WEBHOOK_DELETE, callback_data="st:tg:cfrm:wh:del")])
+    rows.append([inline_button(i18n.BTN_BACK_SETTINGS, callback_data="st:tg")])
+    return inline_keyboard(rows)
 
 
 def _settings_root_text(settings: TelegramBotSettingsSnapshot) -> str:
@@ -326,24 +419,37 @@ def _settings_root_text(settings: TelegramBotSettingsSnapshot) -> str:
     )
 
 
-async def _require_admin_ctx(ctx: BotContext) -> bool:
+async def _require_admin_ctx(ctx: BotContext, *, feature: str | None = None) -> bool:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
         return False
     if not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
         return False
+    if feature is not None:
+        if not get_feature_service().is_enabled(feature):
+            await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message(feature))
+            return False
     return True
+
+
+def _parse_int(raw: str, *, lo: int, hi: int) -> int | None:
+    if not raw.isdigit():
+        return None
+    value = int(raw)
+    if value < lo or value > hi:
+        return None
+    return value
 
 
 async def handle_settings_root(ctx: BotContext, *, message_id: int | None = None) -> None:
     if not await _require_admin_ctx(ctx):
         return
-    settings_fsm.clear_pending(ctx.telegram_user_id)
+    reset_user_flows(ctx.telegram_user_id)
     await _send_or_edit(
         ctx,
         _settings_root_text(ctx.settings),
-        markup=_settings_root_keyboard(),
+        markup=_settings_root_keyboard(relay_enabled=_relay_enabled(ctx)),
         message_id=message_id,
     )
 
@@ -351,6 +457,7 @@ async def handle_settings_root(ctx: BotContext, *, message_id: int | None = None
 async def handle_settings_telegram(ctx: BotContext, *, message_id: int | None = None) -> None:
     if not await _require_admin_ctx(ctx):
         return
+    reset_user_flows(ctx.telegram_user_id)
     settings = _get_telegram_settings(ctx)
     await _send_or_edit(
         ctx,
@@ -362,6 +469,15 @@ async def handle_settings_telegram(ctx: BotContext, *, message_id: int | None = 
 
 async def handle_webhook_health(ctx: BotContext, *, message_id: int | None = None) -> None:
     if not await _require_admin_ctx(ctx):
+        return
+    if _relay_enabled(ctx):
+        settings = _get_telegram_settings(ctx)
+        await _send_or_edit(
+            ctx,
+            _relay_status_text(settings),
+            markup=_webhook_health_keyboard(relay_enabled=True),
+            message_id=message_id,
+        )
         return
     result = await get_webhook_info_result(ctx.bot_token)
     text = (
@@ -388,10 +504,17 @@ async def _ask_text_input(ctx: BotContext, field: settings_fsm.FieldKind, prompt
 
 
 async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
+    keeps_token_step = data in {"st:tg:cfrm:token", "st:tg:do:token"}
+    keeps_security_step = data.startswith("st:sec:tmp:") and data.rsplit(":", 1)[-1].isdigit()
+    reset_user_flows(
+        ctx.telegram_user_id,
+        keep="settings" if keeps_token_step or keeps_security_step else None,
+    )
     if data == "st:back":
         from app.services.telegram_bot_handlers.start import handle_start
 
-        settings_fsm.clear_pending(ctx.telegram_user_id)
+        if message_id is not None:
+            await delete_message(ctx.bot_token, ctx.chat_id, message_id)
         await handle_start(ctx)
         return
 
@@ -444,7 +567,8 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
     try:
         if rest.startswith("ne:"):
             enabled = rest.endswith(":1")
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(notify_enabled=enabled),
                 log_details=f"field=notify_enabled; value={enabled}",
@@ -454,7 +578,8 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
 
         if rest.startswith("nb:"):
             enabled = rest.endswith(":1")
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(notify_on_backup=enabled),
                 log_details=f"field=notify_on_backup; value={enabled}",
@@ -463,7 +588,8 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
             return
 
         if rest == "ie:1":
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(interactive_enabled=True),
                 log_details="field=interactive_enabled; value=true",
@@ -475,21 +601,22 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Да", callback_data="st:tg:do:ie:0"),
-                        inline_button("❌ Отмена", callback_data="st:tg"),
+                        inline_button(i18n.BTN_YES, callback_data="st:tg:do:ie:0"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:tg"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ Выключить интерактивный бот?\nWebhook будет удалён.",
+                i18n.SETTINGS_TG_CONFIRM_DISABLE,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest == "do:ie:0":
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(interactive_enabled=False),
                 log_details="field=interactive_enabled; value=false",
@@ -521,14 +648,14 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Да", callback_data="st:tg:do:token"),
-                        inline_button("❌ Отмена", callback_data="st:tg"),
+                        inline_button(i18n.BTN_YES, callback_data="st:tg:do:token"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:tg"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ Заменить токен бота?\nСтарый перестанет работать.",
+                i18n.SETTINGS_TG_CONFIRM_TOKEN,
                 markup=markup,
                 message_id=message_id,
             )
@@ -539,32 +666,60 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
             if not pending or pending.field != "token" or not pending.value:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.TG_NO_PENDING_TOKEN_SHORT)
                 return
-            token = pending.value
+            token = pending.value.strip()
             settings_fsm.clear_pending(ctx.telegram_user_id)
-            _apply_telegram_patch(
+            result = await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(bot_token=token),
                 log_action_name="settings_telegram_token",
                 log_details="action=token_change",
             )
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Токен бота обновлён.")
-            await handle_settings_telegram(ctx)
+            new_ctx = replace(
+                ctx,
+                bot_token=token,
+                settings=load_telegram_bot_settings_snapshot(ctx.db),
+            )
+            from app.routers.settings_telegram import _sync_bot_commands_best_effort
+
+            await asyncio.to_thread(_sync_bot_commands_best_effort, token)
+            text = "✅ Токен бота обновлён."
+            webhook_error = getattr(result, "webhook_error", "") or ""
+            if webhook_error:
+                text += f"\n⚠️ {escape(webhook_error)}"
+            elif (
+                getattr(result, "interactive_enabled", False)
+                and not getattr(result, "relay_node_ids", [])
+                and not getattr(result, "webhook_registered", False)
+            ):
+                text += "\n⚠️ Webhook не зарегистрирован — откройте «Telegram» и нажмите «Подключить бота»."
+            await send_message(new_ctx.bot_token, new_ctx.chat_id, text)
+            await handle_settings_telegram(new_ctx)
             return
 
         if rest == "test":
-            from app.routers.settings_telegram import test_telegram
-
-            test_telegram(ctx.db, ctx.user)
-            _log_bot_action(ctx, "settings_telegram_test", "action=test")
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Тестовое сообщение отправлено в chat_id.")
+            result = await run_long_task(
+                telegram_settings_service.test_telegram,
+                ctx.db,
+                _bot_actor(ctx),
+                audit=True,
+            )
+            message = result.message if result is not None else ""
+            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {message}")
             return
 
         if rest == "wh:reg":
-            from app.routers.settings_telegram import register_telegram_webhook
-
-            register_telegram_webhook(_make_bot_request(ctx), ctx.db, ctx.user)
-            _log_bot_action(ctx, "settings_telegram_webhook", "action=register")
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Webhook зарегистрирован.")
+            if _relay_enabled(ctx):
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_RELAY_NO_WEBHOOK)
+                return
+            await run_long_task(
+                telegram_settings_service.register_telegram_webhook,
+                ctx.db,
+                _bot_actor(ctx),
+                request_root=_request_root(ctx),
+                audit=True,
+            )
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_WEBHOOK_REGISTERED)
             await handle_webhook_health(ctx, message_id=message_id)
             return
 
@@ -573,28 +728,37 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
             return
 
         if rest == "cfrm:wh:del":
+            if _relay_enabled(ctx):
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_RELAY_NO_WEBHOOK)
+                return
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Да", callback_data="st:tg:do:wh:del"),
-                        inline_button("❌ Отмена", callback_data="st:tg"),
+                        inline_button(i18n.BTN_YES, callback_data="st:tg:do:wh:del"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:tg"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ Удалить webhook?\nБот перестанет принимать команды.",
+                i18n.SETTINGS_TG_CONFIRM_WEBHOOK_DELETE,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest == "do:wh:del":
-            from app.routers.settings_telegram import unregister_telegram_webhook
-
-            unregister_telegram_webhook(_make_bot_request(ctx), ctx.db, ctx.user)
-            _log_bot_action(ctx, "settings_telegram_webhook", "action=delete")
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Webhook удалён.")
+            if _relay_enabled(ctx):
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_RELAY_NO_WEBHOOK)
+                return
+            await run_long_task(
+                telegram_settings_service.unregister_telegram_webhook,
+                ctx.db,
+                _bot_actor(ctx),
+                request_root=_request_root(ctx),
+                audit=True,
+            )
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_WEBHOOK_DELETED)
             await handle_webhook_health(ctx, message_id=message_id)
             return
 
@@ -607,7 +771,7 @@ async def handle_settings_callback(ctx: BotContext, data: str, *, message_id: in
         return
 
 
-async def handle_settings_text(ctx: BotContext, text: str) -> bool:
+async def handle_settings_text(ctx: BotContext, text: str, *, message_id: int | None = None) -> bool:
     """Process FSM text input. Returns True if consumed."""
     from app.services.telegram_bot_handlers.settings_admin_notify import handle_admin_notify_text
     from app.services.telegram_bot_handlers.settings_monitor import handle_monitor_text
@@ -638,41 +802,45 @@ async def handle_settings_text(ctx: BotContext, text: str) -> bool:
     try:
         if pending.field == "token":
             settings_fsm.set_pending_value(ctx.telegram_user_id, raw)
+            if message_id is not None:
+                await delete_message(ctx.bot_token, ctx.chat_id, message_id)
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Подтвердить", callback_data="st:tg:cfrm:token"),
-                        inline_button("❌ Отмена", callback_data="st:tg"),
+                        inline_button(i18n.SETTINGS_TG_BTN_CONFIRM_TOKEN, callback_data="st:tg:cfrm:token"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:tg"),
                     ]
                 ]
             )
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                "⚠️ Заменить токен бота?\nСтарый перестанет работать.",
+                i18n.SETTINGS_TG_CONFIRM_TOKEN,
                 reply_markup=markup,
             )
             return True
 
         if pending.field == "user":
             settings_fsm.clear_pending(ctx.telegram_user_id)
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(bot_username=raw),
                 log_details=f"field=bot_username; value={raw.lstrip('@')}",
             )
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Username сохранён.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_USERNAME_SAVED)
             await handle_settings_telegram(ctx)
             return True
 
         if pending.field == "chat":
             settings_fsm.clear_pending(ctx.telegram_user_id)
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(chat_id=raw),
                 log_details=f"field=chat_id; value={raw}",
             )
-            await send_message(ctx.bot_token, ctx.chat_id, "✅ Chat ID сохранён.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_CHAT_SAVED)
             await handle_settings_telegram(ctx)
             return True
 
@@ -685,12 +853,13 @@ async def handle_settings_text(ctx: BotContext, text: str) -> bool:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.TG_AGE_RANGE)
                 return True
             settings_fsm.clear_pending(ctx.telegram_user_id)
-            _apply_telegram_patch(
+            await run_long_task(
+                _apply_telegram_patch,
                 ctx,
                 TelegramSettingsUpdate(auth_max_age_seconds=age),
                 log_details=f"field=auth_max_age_seconds; value={age}",
             )
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ Max auth age: {age} сек.")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_TG_AGE_SAVED.format(age=age))
             await handle_settings_telegram(ctx)
             return True
 

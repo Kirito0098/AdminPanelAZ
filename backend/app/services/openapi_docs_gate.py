@@ -39,7 +39,11 @@ def _ip_matches_allowlist(client_ip: str, entries: list[str]) -> bool:
 
 def _is_admin_token(token: str, db: Session) -> bool:
     user = get_active_user_from_access_token(db, token)
-    return bool(user and user.role == UserRole.admin)
+    return bool(
+        user
+        and user.role == UserRole.admin
+        and not getattr(user, "must_change_password", False)
+    )
 
 
 def has_admin_bearer(request: Request) -> bool:

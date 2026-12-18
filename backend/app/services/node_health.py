@@ -22,10 +22,13 @@ HEALTH_METADATA_KEYS = (
     "started_at",
     "uptime_sec",
     "listen_tls",
+    # AZ-AWG2 presence changes once in a node's life; the panel reads it from /health
+    # instead of probing /awg2/health on every poll (old agents omit it -> panel probes).
+    "awg2_installed",
 )
 
 # Keep in sync with node agent HTTP API; shared by local adapter and node_agent/main.py.
-NODE_AGENT_VERSION = "1.18.0"
+NODE_AGENT_VERSION = "1.18.2"
 
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
 
@@ -35,6 +38,7 @@ def build_health_payload(
     *,
     agent_version: str = NODE_AGENT_VERSION,
     listen_tls: bool | None = None,
+    awg2_installed: bool | None = None,
 ) -> dict:
     services = service.get_service_status()
     active_count = sum(1 for s in services if s.active)
@@ -53,4 +57,6 @@ def build_health_payload(
     }
     if listen_tls is not None:
         payload["listen_tls"] = bool(listen_tls)
+    if awg2_installed is not None:
+        payload["awg2_installed"] = bool(awg2_installed)
     return payload

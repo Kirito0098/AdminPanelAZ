@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_db
 from app.models import User
+from app.services.action_log import log_action
 from app.services.bulk_user_nodes_notify import clear_portal_banner
 from app.services.client_portal import (
     assert_portal_action_origin,
@@ -22,8 +24,18 @@ from app.services.file_download import attachment_response
 from app.services.ip_restriction import ip_restriction_service
 from app.services.portal_redeem_lockout import portal_redeem_lockout_service
 from app.services.public_download_rate_limit import public_download_rate_limit_service
+from app.services.unlock_codes import public_redeem_warnings
 
 router = APIRouter(prefix="/public/portal", tags=["public-portal"])
+settings = get_settings()
+
+
+def _audit_scope(row) -> str:
+    if getattr(row, "kind", "") == "client" and getattr(row, "client_row", None) is not None:
+        return f"kind=client node_id={row.client_row.node_id} client_name={row.client_row.client_name}"
+    if getattr(row, "kind", "") == "user" and getattr(row, "user_row", None) is not None:
+        return f"kind=user user_id={row.user_row.user_id}"
+    return f"kind={getattr(row, 'kind', '')}"
 
 
 def _require_portal_enabled() -> None:
@@ -69,6 +81,14 @@ def portal_download(
         node_id=node_id,
         client_name=client_name,
     )
+    if settings.audit_log_enabled:
+        log_action(
+            db,
+            action="config_download",
+            username="public",
+            remote_addr=client_ip,
+            details=f"{_audit_scope(row)} file={filename}",
+        )
     return attachment_response(content, filename)
 
 
@@ -79,6 +99,7 @@ def portal_banner_dismiss(
     db: Session = Depends(get_db),
 ):
     """Скрыть баннер портала (уведомление о массовой операции с серверами)."""
+    _require_portal_enabled()
     assert_portal_host(db, request.headers.get("host"))
     assert_portal_action_origin(request)
     client_ip = ip_restriction_service.get_client_ip(request)
@@ -113,12 +134,42 @@ def portal_redeem(
         result = redeem_public_portal_code(db, row, code=payload.code)
     except ValueError as exc:
         portal_redeem_lockout_service.record_failure(token)
+        if settings.audit_log_enabled:
+            log_action(
+                db,
+                action="portal_unlock_redeem",
+                username="public",
+                remote_addr=client_ip,
+                details=f"{_audit_scope(row)} result=error",
+            )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     portal_redeem_lockout_service.record_success(token)
-    return {
+    if settings.audit_log_enabled:
+        log_action(
+            db,
+            action="portal_unlock_redeem",
+            username="public",
+            remote_addr=client_ip,
+            details=f"{_audit_scope(row)} result=ok grant_days={result.get('grant_days')}",
+        )
+    response = {
         "ok": True,
         "grant_days": result["grant_days"],
         "protocols_applied": result["protocols_applied"],
         "access_until_by_protocol": result.get("access_until_by_protocol") or {},
         "access_until": result.get("access_until"),
     }
+    raw_warnings = result.get("warnings") or []
+    warnings = public_redeem_warnings(raw_warnings)
+    if warnings:
+        response["warnings"] = warnings
+        if settings.audit_log_enabled:
+            protocols = ",".join(str(protocol) for protocol in (result.get("protocols_applied") or []))
+            log_action(
+                db,
+                action="portal_unlock_redeem_warning",
+                username="public",
+                remote_addr=client_ip,
+                details=f"{_audit_scope(row)} warnings={len(raw_warnings)} protocols={protocols}",
+            )
+    return response

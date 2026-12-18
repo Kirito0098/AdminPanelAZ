@@ -5,23 +5,23 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import (
-    AmneziaWg2AccessPolicy,
     Node,
     NodeSyncGroup,
     OpenVpnAccessPolicy,
     VpnConfig,
     VpnType,
-    WgAccessPolicy,
 )
 from app.services.access_policy import AccessPolicyService, is_node_default_policy_client, policy_service_for_node
 from app.services.access_until import set_access_until as set_policy_access_until
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import find_sync_group_for_primary, get_replica_nodes, is_auto_sync_enabled
 from app.services.node_sync.replicate import ReplicateOperation, ReplicateResult, finalize_replicate_outcome, get_shadow_configs
+from app.services.node_sync.shadow_link import link_shadow_configs_for_group
 from app.services.policy_import import copy_access_policies_from_node, copy_single_client_policy
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,10 @@ def _apply_policy_op(
 
     if primary_config.vpn_type == VpnType.openvpn:
         if op == "block_temp":
+            block_until = kwargs.get("block_until")
+            if block_until is not None:
+                # Короткий блок (минуты): реплика получает точный срок primary, а не своё окно.
+                return svc.openvpn_temp_block_until(client_name, block_until, actor=actor)
             return svc.openvpn_temp_block(client_name, int(kwargs["days"]), actor=actor)
         if op == "block_permanent":
             return svc.openvpn_permanent_block(client_name, actor=actor)
@@ -154,9 +158,11 @@ def _apply_policy_op(
     raise ValueError(f"Unsupported WireGuard policy op: {op}")
 
 
-def _validate_policy_op(primary_config: VpnConfig, op: PolicyOp) -> None:
+def _validate_policy_op(primary_config: VpnConfig, op: PolicyOp, *, block_until: Any = None) -> None:
     if op == "set_wg_expiry" and primary_config.vpn_type != VpnType.wireguard:
         raise ValueError("set_wg_expiry applies only to WireGuard clients")
+    if block_until is not None and (op != "block_temp" or primary_config.vpn_type != VpnType.openvpn):
+        raise ValueError("block_until applies only to OpenVPN block_temp")
 
 
 def replicate_policy_op(
@@ -172,7 +178,7 @@ def replicate_policy_op(
     if not get_settings().node_sync_auto_replicate_policies:
         return {"applied": [], "errors": [], "skipped": True}
 
-    _validate_policy_op(primary_config, op)
+    _validate_policy_op(primary_config, op, block_until=kwargs.get("block_until"))
 
     primary_node = db.get(Node, group.primary_node_id)
     if primary_node is None:
@@ -245,11 +251,16 @@ def maybe_replicate_policy_op(
     if not group or not is_auto_sync_enabled(group):
         return None
 
+    name_filter = (
+        VpnConfig.client_name == client_name
+        if vpn_type == VpnType.openvpn
+        else func.lower(VpnConfig.client_name) == client_name.strip().lower()
+    )
     primary_config = (
         db.query(VpnConfig)
         .filter(
             VpnConfig.node_id == node_id,
-            VpnConfig.client_name == client_name,
+            name_filter,
             VpnConfig.vpn_type == vpn_type,
         )
         .first()
@@ -260,7 +271,12 @@ def maybe_replicate_policy_op(
     return replicate_policy_op(db, group, primary_config, op, **kwargs)
 
 
-def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
+def heal_policy_drift(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    replica_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """Incremental reconcile heal: copy all access policies from primary to replicas."""
     if not is_auto_sync_enabled(group):
         return {"success": False, "skipped": True, "errors": [], "applied": []}
@@ -276,22 +292,29 @@ def heal_policy_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
             "applied": [],
         }
 
+    # Восстановить потерянные shadow-строки до копирования политик: без них
+    # последующие policy-операции пропускают реплику.
+    link_shadow_configs_for_group(db, group, only_replica_ids=replica_ids)
     result = ReplicateResult(operation=ReplicateOperation.POLICY_COPY_ALL)
-    for replica_node in get_replica_nodes(db, group):
+    replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
+    for replica_node in replica_nodes:
         try:
             copy_access_policies_from_node(db, primary_node, replica_node)
             adapter = get_adapter_for_node(replica_node)
             svc = _policy_service(db, replica_node, adapter)
-            for row in db.query(OpenVpnAccessPolicy).filter_by(node_id=replica_node.id).all():
-                if is_node_default_policy_client(row.client_name):
-                    continue
-                svc.reconcile_openvpn(row.client_name)
-            for row in db.query(WgAccessPolicy).filter_by(node_id=replica_node.id).all():
-                if is_node_default_policy_client(row.client_name):
-                    continue
-                svc.reconcile_wg(row.client_name, apply_runtime=True)
-            for row in db.query(AmneziaWg2AccessPolicy).filter_by(node_id=replica_node.id).all():
-                svc.reconcile_awg2(row.client_name, apply_runtime=True)
+            # Один пересчёт banned_clients и один пакетный re-block на реплику; runtime
+            # применяется только изменившимся клиентам, а не всем строкам подряд.
+            svc.reconcile_openvpn_many(
+                [
+                    row.client_name
+                    for row in db.query(OpenVpnAccessPolicy).filter_by(node_id=replica_node.id).all()
+                    if not is_node_default_policy_client(row.client_name)
+                ]
+            )
+            svc.reconcile_all_wg_policies(apply_runtime=True, node_id=replica_node.id)
+            svc.reconcile_all_awg2_policies(apply_runtime=True, node_id=replica_node.id)
         except Exception as exc:
             logger.warning(
                 "HA policy heal failed on replica %s: %s",

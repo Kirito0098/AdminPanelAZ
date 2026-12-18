@@ -12,14 +12,11 @@ import {
   Shield,
 } from "lucide-react";
 
-export type FieldLayout = "list" | "grid";
-
-export interface ConfigSection {
+interface ConfigSection {
   title: string;
   description?: string;
   keys: string[];
   icon: LucideIcon;
-  fieldLayout?: FieldLayout;
 }
 
 export type GroupedSection = ConfigSection & { fields: AntizapretSettingField[] };
@@ -39,7 +36,7 @@ export const PLACED_SECTIONS = new Set<string>([
   ...LAYOUT_BOTTOM,
 ]);
 
-export const FIELD_DISPLAY: Partial<
+const FIELD_DISPLAY: Partial<
   Record<string, { title: string; description: string }>
 > = {
   openvpn_host: {
@@ -54,7 +51,7 @@ export const FIELD_DISPLAY: Partial<
   },
 };
 
-export const FIELD_SECTIONS: ConfigSection[] = [
+const FIELD_SECTIONS: ConfigSection[] = [
   {
     title: "Маршрутизация трафика",
     description: "Какие сервисы направлять через AntiZapret VPN",
@@ -123,7 +120,6 @@ export const FIELD_SECTIONS: ConfigSection[] = [
     description:
       "Домены OPENVPN_HOST / WIREGUARD_HOST из setup. Список remote и multihome — на странице OpenVPN.",
     icon: Cable,
-    fieldLayout: "grid",
     keys: ["openvpn_host", "wireguard_host"],
   },
   {
@@ -155,7 +151,7 @@ export function isFieldOn(
   return field.type === "flag" && isFlagOn(value);
 }
 
-export function isToggleField(field: AntizapretSettingField): boolean {
+function isToggleField(field: AntizapretSettingField): boolean {
   return field.type === "flag" || field.type === "choice";
 }
 

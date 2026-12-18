@@ -13,6 +13,7 @@ CIDR_TASK_RETENTION = timedelta(hours=2)
 ACTIVE_PIPELINE_TASK_TYPES = (
     "cidr_db_refresh",
     "cidr_db_refresh_dry_run",
+    "cidr_db_snapshot",
     "antifilter_refresh",
     "cidr_generate_from_db",
     "cidr_estimate_from_db",
@@ -43,6 +44,7 @@ CIDR_TASK_STALE_SECONDS: dict[str, int] = {
     "antifilter_refresh": 720,
     "cidr_db_refresh": 3600,
     "cidr_db_refresh_dry_run": 3600,
+    "cidr_db_snapshot": 900,
     "cidr_generate_from_db": 1800,
     "cidr_estimate_from_db": 900,
     "cidr_deploy": 1800,

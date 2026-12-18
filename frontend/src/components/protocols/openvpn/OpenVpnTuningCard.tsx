@@ -18,8 +18,19 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
+import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { createLatestRequest } from '@/lib/latestRequest'
+import {
+  ALL_OPENVPN_FORM_SCOPES,
+  computeMtuChanges,
+  DEFAULT_OPENVPN_TUNING_FORM,
+  mergeOpenVpnTuningForm,
+  syncFieldsForAction,
+  toggleChangeNeeded,
+  type OpenVpnTuningFormScope,
+  type OpenVpnTuningFormState,
+} from '@/lib/openVpnTuningForm'
 import type { OpenVpnToggleState, OpenVpnTuningState } from '@/types'
 
 const PATCH_OPTIONS = [
@@ -51,31 +62,35 @@ type OpenVpnTuningCardProps = {
 
 export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = false }: OpenVpnTuningCardProps) {
   const { success, error: notifyError } = useNotifications()
+  const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const idBase = useId()
   const [state, setState] = useState<OpenVpnTuningState | null>(null)
-  const [duplicate, setDuplicate] = useState(true)
-  const [logs, setLogs] = useState(false)
-  const [mtuOpenvpn, setMtuOpenvpn] = useState('1420')
-  const [mtuWireguard, setMtuWireguard] = useState('1420')
-  const [dco, setDco] = useState(true)
-  const [patchAlgorithm, setPatchAlgorithm] = useState('2')
-  const [protocols, setProtocols] = useState<Record<string, boolean>>({})
+  const [form, setForm] = useState<OpenVpnTuningFormState>(DEFAULT_OPENVPN_TUNING_FORM)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [requests] = useState(() => createLatestRequest<number | null>(null))
 
-  const syncFromState = useCallback((data: OpenVpnTuningState) => {
-    setState(data)
-    setDuplicate(data.duplicate_cn === 'on')
-    setLogs(data.logs === 'on')
-    setDco(data.dco === 'on')
-    setMtuOpenvpn(String(typeof data.mtu_openvpn === 'number' ? data.mtu_openvpn : 1420))
-    setMtuWireguard(String(typeof data.mtu_wireguard === 'number' ? data.mtu_wireguard : 1420))
-    setProtocols(Object.fromEntries(data.protocols.map((item) => [item.unit, item.enabled === true])))
-  }, [])
+  const syncFromState = useCallback(
+    (data: OpenVpnTuningState, scopes: OpenVpnTuningFormScope[] = ALL_OPENVPN_FORM_SCOPES) => {
+      setState(data)
+      setForm((current) => mergeOpenVpnTuningForm(current, data, scopes))
+    },
+    [],
+  )
+
+  const trackHaTask = useCallback(
+    (taskId: string | null | undefined) => {
+      if (!taskId) return
+      trackBackgroundTask(taskId, {
+        onComplete: () => success('HA-синхронизация OpenVPN завершена'),
+        onError: (task, errMessage) => notifyError(task?.error || task?.message || errMessage),
+      })
+    },
+    [notifyError, success, trackBackgroundTask],
+  )
 
   const load = useCallback(async () => {
     requests.reset(activeNodeId)
@@ -100,10 +115,14 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
     void load()
   }, [load])
 
-  const initialDuplicate = state ? state.duplicate_cn === 'on' : true
-  const initialLogs = state ? state.logs === 'on' : false
-  const dirty = state != null && (duplicate !== initialDuplicate || logs !== initialLogs)
-  const controlsDisabled = disabled || loading || saving || state == null
+  const { duplicate, logs, mtuOpenvpn, mtuWireguard, dco, patchAlgorithm, protocols } = form
+  const setFormField = <K extends keyof OpenVpnTuningFormState>(key: K, value: OpenVpnTuningFormState[K]) => {
+    setForm((current) => ({ ...current, [key]: value }))
+  }
+  const dirty =
+    state != null &&
+    (toggleChangeNeeded(duplicate, state.duplicate_cn) || toggleChangeNeeded(logs, state.logs))
+  const controlsDisabled = disabled || loading || saving || busyAction !== null || state == null
 
   function askApply() {
     confirm({
@@ -118,7 +137,8 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
         try {
           const updated = await applyOpenVpnTuning(duplicate, logs)
           success('Настройки OpenVPN применены')
-          if (isCurrent()) syncFromState(updated)
+          if (isCurrent()) syncFromState(updated, ['toggles'])
+          trackHaTask(updated.ha_task_id)
           for (const warning of updated.warnings) notifyError(warning)
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось применить настройки OpenVPN')
@@ -137,7 +157,8 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
       try {
         const updated = await action()
         success(doneMessage)
-        if (isCurrent()) syncFromState(updated)
+        if (isCurrent()) syncFromState(updated, syncFieldsForAction(label))
+        trackHaTask(updated.ha_task_id)
         for (const warning of updated.warnings) notifyError(warning)
       } catch (err) {
         notifyError(err instanceof ApiError ? err.message : `Не удалось выполнить: ${label}`)
@@ -146,21 +167,41 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
         setBusyAction(null)
       }
     },
-    [load, notifyError, requests, success, syncFromState],
+    [load, notifyError, requests, success, syncFromState, trackHaTask],
   )
 
-  const mtuChanges = (() => {
-    if (!state) return {} as { openvpn?: number; wireguard?: number }
-    const changes: { openvpn?: number; wireguard?: number } = {}
-    const ovpn = Number(mtuOpenvpn)
-    const wg = Number(mtuWireguard)
-    if (ovpn !== state.mtu_openvpn) changes.openvpn = ovpn
-    if (wg !== state.mtu_wireguard) changes.wireguard = wg
-    return changes
-  })()
-  const mtuDirty = Object.keys(mtuChanges).length > 0
+  const askRestore = () => {
+    if (!state) return
+    const desiredDuplicate = state.duplicate_cn_desired ?? duplicate
+    const desiredLogs = state.logs_desired ?? logs
+    confirm({
+      title: 'Вернуть выбор панели на узел?',
+      description:
+        'setup.sh или обновление AntiZapret вернули стоковые conf. Панель перепишет их по своему выбору и перезапустит службы OpenVPN — подключённые клиенты переподключатся.',
+      confirmLabel: 'Переписать и перезапустить',
+      destructive: true,
+      onConfirm: () =>
+        runAction(
+          'restore',
+          () => applyOpenVpnTuning(desiredDuplicate, desiredLogs),
+          'Выбор панели возвращён на узел',
+        ),
+    })
+  }
+
+  const mtuResult =
+    state != null
+      ? computeMtuChanges(state, mtuOpenvpn, mtuWireguard)
+      : { changes: {} as { openvpn?: number; wireguard?: number }, dirty: false, invalid: false }
+  const mtuChanges = mtuResult.changes
+  const mtuDirty = mtuResult.dirty
+  const mtuInvalid = mtuResult.invalid
 
   const askMtu = () => {
+    if (mtuInvalid) {
+      notifyError('MTU: допустимо целое число 1280–1420')
+      return
+    }
     if (!mtuDirty) return
     const parts: string[] = []
     if (mtuChanges.openvpn != null) parts.push(`OpenVPN — ${mtuChanges.openvpn}`)
@@ -285,7 +326,7 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                   id={`${idBase}-duplicate`}
                   checked={duplicate}
                   disabled={controlsDisabled}
-                  onCheckedChange={setDuplicate}
+                  onCheckedChange={(checked) => setFormField('duplicate', checked)}
                 />
               </div>
 
@@ -302,25 +343,41 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                     Сейчас: <ToggleStateBadge value={state.logs} /> {TOGGLE_HINT[state.logs]}
                   </p>
                 </div>
-                <Switch id={`${idBase}-logs`} checked={logs} disabled={controlsDisabled} onCheckedChange={setLogs} />
+                <Switch
+                  id={`${idBase}-logs`}
+                  checked={logs}
+                  disabled={controlsDisabled}
+                  onCheckedChange={(checked) => setFormField('logs', checked)}
+                />
               </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" size="sm" disabled={controlsDisabled || !dirty || saving} onClick={askApply}>
+              <Button type="button" size="sm" disabled={controlsDisabled || !dirty} onClick={askApply}>
                 Применить
               </Button>
+              {state.restore_needed && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={controlsDisabled}
+                  onClick={askRestore}
+                >
+                  Вернуть выбор панели
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={controlsDisabled || !dirty || saving}
+                disabled={controlsDisabled || !dirty}
                 onClick={() => {
                   if (state) syncFromState(state)
                 }}
               >
                 Сбросить
               </Button>
-              <Button type="button" variant="outline" size="sm" disabled={loading || saving} onClick={() => void load()}>
+              <Button type="button" variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void load()}>
                 Обновить состояние
               </Button>
             </div>
@@ -418,7 +475,8 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                       step={20}
                       value={mtuOpenvpn}
                       disabled={controlsDisabled}
-                      onChange={(event) => setMtuOpenvpn(event.target.value)}
+                      placeholder={typeof state.mtu_openvpn === 'number' ? undefined : mtuLabel(state.mtu_openvpn)}
+                      onChange={(event) => setFormField('mtuOpenvpn', event.target.value)}
                       className="w-28"
                     />
                   </div>
@@ -434,7 +492,8 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                       step={20}
                       value={mtuWireguard}
                       disabled={controlsDisabled}
-                      onChange={(event) => setMtuWireguard(event.target.value)}
+                      placeholder={typeof state.mtu_wireguard === 'number' ? undefined : mtuLabel(state.mtu_wireguard)}
+                      onChange={(event) => setFormField('mtuWireguard', event.target.value)}
                       className="w-28"
                     />
                   </div>
@@ -442,12 +501,15 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={controlsDisabled || busyAction !== null || !mtuDirty}
+                    disabled={controlsDisabled || !mtuDirty}
                     onClick={askMtu}
                   >
                     {busyAction === 'mtu' ? 'Применяется…' : 'Применить MTU'}
                   </Button>
                 </div>
+                {mtuInvalid && (
+                  <p className="text-xs text-destructive">Укажите целое число от 1280 до 1420</p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   Два независимых значения: OpenVPN — <code>tun-mtu</code> в server conf, WireGuard —{' '}
                   <code>MTU =</code> в живых конфигах и шаблонах (установщик спрашивает один MTU и ставит оба).
@@ -472,12 +534,17 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-2">
-                  <Switch id={`${idBase}-dco`} checked={dco} disabled={controlsDisabled} onCheckedChange={setDco} />
+                  <Switch
+                    id={`${idBase}-dco`}
+                    checked={dco}
+                    disabled={controlsDisabled}
+                    onCheckedChange={(checked) => setFormField('dco', checked)}
+                  />
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={controlsDisabled || busyAction !== null || dco === (state.dco === 'on')}
+                    disabled={controlsDisabled || !toggleChangeNeeded(dco, state.dco)}
                     onClick={askDco}
                   >
                     {busyAction === 'dco' ? 'Применяется…' : 'Применить'}
@@ -488,7 +555,11 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
               <div className="space-y-2 rounded-lg border p-3">
                 <Label>Патч антицензуры OpenVPN</Label>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Select value={patchAlgorithm} onValueChange={setPatchAlgorithm} disabled={controlsDisabled}>
+                  <Select
+                    value={patchAlgorithm}
+                    onValueChange={(value) => setFormField('patchAlgorithm', value)}
+                    disabled={controlsDisabled}
+                  >
                     <SelectTrigger className="w-full sm:w-72">
                       <SelectValue placeholder="Вариант патча" />
                     </SelectTrigger>
@@ -504,7 +575,7 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={controlsDisabled || busyAction !== null}
+                    disabled={controlsDisabled}
                     onClick={askPatch}
                   >
                     {busyAction === 'patch' ? 'Сборка… (до 30 минут)' : 'Запустить'}
@@ -536,7 +607,10 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                         disabled={controlsDisabled}
                         aria-label={protocol.unit}
                         onCheckedChange={(checked) =>
-                          setProtocols((previous) => ({ ...previous, [protocol.unit]: checked }))
+                          setForm((previous) => ({
+                            ...previous,
+                            protocols: { ...previous.protocols, [protocol.unit]: checked },
+                          }))
                         }
                       />
                     </div>
@@ -546,7 +620,7 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={controlsDisabled || busyAction !== null || !protocolsDirty}
+                  disabled={controlsDisabled || !protocolsDirty}
                   onClick={askProtocols}
                 >
                   {busyAction === 'protocols' ? 'Применяется…' : 'Применить протоколы'}

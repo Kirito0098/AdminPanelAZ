@@ -58,12 +58,13 @@ def _transfer_result_to_replicate_result(transfer: dict[str, Any]) -> ReplicateR
                     "transferred_files": entry.get("transferred_files") or [],
                 }
             )
-        elif status == "failed":
+        elif status in {"failed", "skipped"}:
+            # Пропуск (офлайн-цель) тоже ошибка: файл до реплики не дошёл.
             result.errors.append(
                 {
                     "node_id": entry["node_id"],
                     "node_name": entry.get("node_name"),
-                    "error": entry.get("error") or "transfer failed",
+                    "error": entry.get("error") or f"transfer {status}",
                 }
             )
     return result
@@ -77,6 +78,7 @@ def replicate_config_files(
     run_doall: bool = False,
     content_overrides: dict[str, str] | None = None,
     skip_unsupported: bool = False,
+    replica_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     """Replicate config file writes from primary to HA group replicas only."""
     replicable_keys, excluded_keys = _filter_replicable_file_keys(file_keys)
@@ -92,6 +94,8 @@ def replicate_config_files(
         }
 
     replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
     if not replica_nodes:
         result = ReplicateResult(operation=ReplicateOperation.CONFIG_FILES_WRITE)
         finalize_replicate_outcome(
@@ -154,11 +158,23 @@ def replicate_config_files(
     }
 
 
-def heal_config_drift(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
+def heal_config_drift(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    replica_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """Incremental reconcile heal: replicate all editable config files primary → replicas."""
     file_keys = list(EDITABLE_FILES.keys())
     run_doall = get_settings().node_sync_replicate_doall
-    return replicate_config_files(db, group, file_keys, run_doall=run_doall, skip_unsupported=True)
+    return replicate_config_files(
+        db,
+        group,
+        file_keys,
+        run_doall=run_doall,
+        skip_unsupported=True,
+        replica_ids=replica_ids,
+    )
 
 
 def maybe_replicate_config_files(

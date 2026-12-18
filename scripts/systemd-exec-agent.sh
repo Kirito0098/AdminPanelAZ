@@ -3,8 +3,8 @@
 # Подключается systemd-exec-node.sh и systemd-exec-proxy.sh; ROOT_DIR задаёт скрипт-обёртка.
 
 # systemd_exec_agent <компонент> <ASGI-приложение> <префикс env> <host> <порт> <strict|lenient> [VAR=значение…]
-# strict — mTLS=1|true|yes, без cert/key/ca агент не стартует (node); lenient — только true, без файлов
-# агент стартует без mTLS (proxy). Режимы разные намеренно: node без mTLS наружу не пускаем.
+# mTLS=1|true|yes (без учёта регистра) в обоих режимах; strict без cert/key/ca не стартует (node),
+# lenient без файлов стартует без mTLS (proxy). Режимы разные намеренно: node без mTLS наружу не пускаем.
 systemd_exec_agent() {
   local component="$1" app="$2" prefix="$3" host="$4" port="$5" mode="$6"
   shift 6
@@ -20,13 +20,9 @@ systemd_exec_agent() {
   local mtls_var="${prefix}_MTLS_ENABLED"
   local mtls_flag="${!mtls_var:-false}"
   local mtls_on=false
-  if [[ "$mode" == strict ]]; then
-    case "${mtls_flag,,}" in
-      1|true|yes) mtls_on=true ;;
-    esac
-  elif [[ "$mtls_flag" == "true" ]]; then
-    mtls_on=true
-  fi
+  case "${mtls_flag,,}" in
+    1|true|yes) mtls_on=true ;;
+  esac
 
   local -a mtls_args=()
   if [[ "$mtls_on" == "true" ]]; then
@@ -51,7 +47,7 @@ systemd_exec_agent() {
       echo "$log mTLS включён (${mtls_var}=${mtls_flag}), сертификатов нет: ${missing[*]}. Агент не запущен: верните файлы в /etc/adminpanelaz/mtls или выключите mTLS в backend/${component}_agent.env" >&2
       exit 1
     else
-      echo "$log ${mtls_var}=true, но cert/key/ca не найдены — без mTLS" >&2
+      echo "$log ${mtls_var}=${mtls_flag}, но cert/key/ca не найдены — без mTLS" >&2
     fi
   fi
 

@@ -15,8 +15,6 @@ from app.services.env_file import EnvFileService
 logger = logging.getLogger(__name__)
 
 _ENV_ADMIN_PASSWORD_KEY = "DEFAULT_ADMIN_PASSWORD"
-_ENV_ADMIN_USERNAME_KEY = "DEFAULT_ADMIN_USERNAME"
-_ENV_ADMIN_MUST_CHANGE_KEY = "DEFAULT_ADMIN_MUST_CHANGE_PASSWORD"
 
 
 def resolve_backend_env_path() -> Path:
@@ -26,7 +24,6 @@ def resolve_backend_env_path() -> Path:
 def scrub_admin_bootstrap_secret_from_env(
     *,
     env_path: Path | None = None,
-    settings: Settings | None = None,
 ) -> bool:
     """Remove plaintext bootstrap password from .env once it lives in the database."""
     path = env_path or resolve_backend_env_path()

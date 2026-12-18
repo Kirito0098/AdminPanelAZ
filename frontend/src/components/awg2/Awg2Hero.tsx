@@ -16,11 +16,13 @@ interface Awg2HeroProps {
   health: Awg2HealthResponse | null
   loading: boolean
   nodeLabel: string
+  /** HA replica: установка/обновление слоя недоступны. */
+  readonly?: boolean
   onRefresh: () => void
   onUpdated: () => void
 }
 
-export default function Awg2Hero({ health, loading, nodeLabel, onRefresh, onUpdated }: Awg2HeroProps) {
+export default function Awg2Hero({ health, loading, nodeLabel, readonly = false, onRefresh, onUpdated }: Awg2HeroProps) {
   const { activeNode } = useNode()
   const status = awg2StatusMeta(health)
 
@@ -45,21 +47,22 @@ export default function Awg2Hero({ health, loading, nodeLabel, onRefresh, onUpda
       description={
         <>
           {protocolLabel('amneziawg2')} на узле <strong className="font-medium text-foreground">{nodeLabel}</strong>
-          {activeNode?.is_local ? ' (локальный controller)' : activeNode ? ' (удалённый node agent)' : ''}.
-          Управление клиентами — в разделе Клиенты; здесь обфускация и backup слоя.
+          {activeNode?.is_local ? ' (локальный контроллер)' : activeNode ? ' (удалённый агент узла)' : ''}.
+          Здесь обфускация и резервная копия слоя.
         </>
       }
       actions={
         <>
           <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
             <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} />
-            Обновить
+            Обновить данные
           </Button>
           {health?.installed && (
             <Awg2InstallDialog
               mode="update"
               triggerLabel="Обновить слой"
               triggerVariant="outline"
+              disabled={readonly}
               onCompleted={onUpdated}
             />
           )}

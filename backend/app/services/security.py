@@ -3,6 +3,8 @@
 import ipaddress
 import json
 import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -17,6 +19,31 @@ from app.services.public_download_settings import is_public_download_enabled, se
 
 logger = logging.getLogger(__name__)
 
+# The IP gate asks for these settings on every HTTP request. Reading them costs ~14
+# SELECTs on app_settings plus several backend/.env reads, so the snapshot is cached
+# per process and dropped on every write (cache is per uvicorn worker).
+SETTINGS_CACHE_TTL_SECONDS = 5.0
+_settings_cache_lock = threading.Lock()
+_settings_cache: tuple[float, dict] | None = None
+
+
+def clear_settings_cache() -> None:
+    """Drop the cached security snapshot (called on writes and by tests)."""
+    global _settings_cache
+    with _settings_cache_lock:
+        _settings_cache = None
+
+
+def _copy_settings(settings: dict) -> dict:
+    return {**settings, "temp_whitelist": list(settings.get("temp_whitelist") or [])}
+
+EMPTY_ALLOWLIST_DETAIL = (
+    "Список разрешённых адресов пуст: ограничение не действует, панель открыта всем. "
+    "Добавьте хотя бы один IP или подсеть."
+)
+
+_empty_allowlist_warned = False
+
 
 def _get(db: Session, key: str, default: str = "") -> str:
     row = db.query(AppSetting).filter(AppSetting.key == key).first()
@@ -29,6 +56,53 @@ def _set(db: Session, key: str, value: str) -> None:
         row.value = value
     else:
         db.add(AppSetting(key=key, value=value))
+    # A write invalidates the snapshot even before it is committed; the read after
+    # commit re-fills it, so callers still see the new value immediately.
+    clear_settings_cache()
+
+
+def parse_allowed_network(entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    """Single parser for allowlist entries: a bare IP address or a CIDR subnet.
+
+    An IPv6 zone (``fe80::1%eth0``) never matches a client address, so it is rejected.
+    """
+    entry = entry.strip()
+    if "%" in entry:
+        return None
+    try:
+        return ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return None
+
+
+def _split_allowed_ips(raw_entries: list[str]) -> tuple[list[str], list[str]]:
+    valid: list[str] = []
+    invalid: list[str] = []
+    for raw in raw_entries:
+        entry = raw.strip()
+        if not entry:
+            continue
+        if parse_allowed_network(entry) is None:
+            invalid.append(entry)
+        else:
+            valid.append(entry)
+    return valid, invalid
+
+
+def _stored_allowed_ips(db: Session) -> list[str]:
+    raw = _get(db, "security_allowed_ips", "")
+    return [ip.strip() for ip in raw.split(",") if ip.strip()]
+
+
+def _warn_ineffective_restriction_once() -> None:
+    global _empty_allowlist_warned
+    if _empty_allowlist_warned:
+        return
+    _empty_allowlist_warned = True
+    logger.warning(
+        "IP restriction is enabled but the allowlist is empty — every IP is allowed. "
+        "Add allowed_ips or disable the restriction."
+    )
 
 
 class SecurityService:
@@ -60,8 +134,22 @@ class SecurityService:
         return is_whitelist_port_firewall_applicable(get_env_value=env.get_env_value)
 
     def get_settings(self, db: Session) -> dict:
-        allowed_raw = _get(db, "security_allowed_ips", "")
-        allowed = [ip.strip() for ip in allowed_raw.split(",") if ip.strip()]
+        """Security settings snapshot, cached for ``SETTINGS_CACHE_TTL_SECONDS``.
+
+        Callers must treat the returned dict as read-only; the cache is invalidated
+        by every write through this service (``_set``).
+        """
+        global _settings_cache
+        cached = _settings_cache
+        if cached is not None and time.monotonic() - cached[0] < SETTINGS_CACHE_TTL_SECONDS:
+            return _copy_settings(cached[1])
+        result = self._load_settings(db)
+        with _settings_cache_lock:
+            _settings_cache = (time.monotonic(), result)
+        return _copy_settings(result)
+
+    def _load_settings(self, db: Session) -> dict:
+        allowed = _stored_allowed_ips(db)
         temp_raw = _get(db, "security_temp_whitelist", "[]")
         try:
             temp_list = json.loads(temp_raw)
@@ -75,9 +163,13 @@ class SecurityService:
         fw_status = cached_firewall_tools_status()
         applicable = self.is_whitelist_port_firewall_applicable()
         whitelist_firewall = _get(db, "security_whitelist_firewall", "false") == "true"
+        ip_restriction_enabled = _get(db, "security_ip_restriction", "false") == "true"
         result = {
-            "ip_restriction_enabled": _get(db, "security_ip_restriction", "false") == "true",
+            "ip_restriction_enabled": ip_restriction_enabled,
             "allowed_ips": allowed,
+            # Legacy stored state: enabled with an empty list lets everyone in; the UI
+            # must say so instead of claiming the panel is closed.
+            "ip_restriction_ineffective": ip_restriction_enabled and not allowed,
             "block_scanners": _get(db, "security_block_scanners", "false") == "true",
             "scanner_max_attempts": int(_get(db, "security_scanner_max_attempts", "5") or "5"),
             "scanner_ban_seconds": int(_get(db, "security_scanner_ban_seconds", "3600") or "3600"),
@@ -103,20 +195,28 @@ class SecurityService:
         return result
 
     def update_settings(self, db: Session, payload: dict) -> dict:
+        payload = dict(payload)
+        if "allowed_ips" in payload:
+            validated, invalid = _split_allowed_ips(payload["allowed_ips"])
+            if invalid:
+                raise ValueError(
+                    f"Некорректные адреса: {', '.join(invalid)}. "
+                    "Укажите IP или подсеть, например 192.168.1.0/24."
+                )
+            payload["allowed_ips"] = validated
+        if "ip_restriction_enabled" in payload or "allowed_ips" in payload:
+            enabled = payload.get("ip_restriction_enabled")
+            if enabled is None:
+                enabled = _get(db, "security_ip_restriction", "false") == "true"
+            allowed = payload.get("allowed_ips")
+            if allowed is None:
+                allowed = _stored_allowed_ips(db)
+            if enabled and not allowed:
+                raise ValueError(EMPTY_ALLOWLIST_DETAIL)
         if "ip_restriction_enabled" in payload:
             _set(db, "security_ip_restriction", "true" if payload["ip_restriction_enabled"] else "false")
         if "allowed_ips" in payload:
-            validated = []
-            for ip in payload["allowed_ips"]:
-                ip = ip.strip()
-                if not ip:
-                    continue
-                try:
-                    ipaddress.ip_network(ip, strict=False)
-                    validated.append(ip)
-                except ValueError:
-                    continue
-            _set(db, "security_allowed_ips", ",".join(validated))
+            _set(db, "security_allowed_ips", ",".join(payload["allowed_ips"]))
         if "block_scanners" in payload:
             _set(db, "security_block_scanners", "true" if payload["block_scanners"] else "false")
         if "scanner_max_attempts" in payload:
@@ -153,6 +253,7 @@ class SecurityService:
                 requested = False
             _set(db, "security_whitelist_firewall", "true" if requested else "false")
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
     def sync_whitelist_port_firewall(self, db: Session) -> bool:
@@ -166,10 +267,12 @@ class SecurityService:
                 return False
 
             if not self.is_whitelist_port_firewall_active(db):
+                db.commit()
                 panel_port_firewall.disable()
                 return False
 
             entries = self._firewall_whitelist_entries(settings)
+            db.commit()
             return panel_port_firewall.sync(entries)
         except Exception:
             logger.exception("whitelist port firewall sync failed")
@@ -189,6 +292,7 @@ class SecurityService:
         temp_list.append({"ip": ip.strip(), "expires_at": expires.isoformat(), "hours": hours})
         _set(db, "security_temp_whitelist", json.dumps(temp_list))
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
     def remove_temp_whitelist(self, db: Session, ip: str) -> dict:
@@ -201,25 +305,22 @@ class SecurityService:
         temp_list = [e for e in temp_list if e.get("ip") != ip]
         _set(db, "security_temp_whitelist", json.dumps(temp_list))
         db.commit()
+        clear_settings_cache()
         return self.get_settings(db)
 
-    def is_ip_allowed(self, db: Session, client_ip: str) -> bool:
-        settings = self.get_settings(db)
+    def is_ip_allowed(self, db: Session, client_ip: str, *, settings: dict | None = None) -> bool:
+        settings = settings or self.get_settings(db)
         if not settings["ip_restriction_enabled"]:
             return True
         if not settings["allowed_ips"]:
+            _warn_ineffective_restriction_once()
             return True
         try:
             addr = ipaddress.ip_address(client_ip)
         except ValueError:
             return False
         for entry in settings["allowed_ips"] + [e["ip"] for e in settings["temp_whitelist"]]:
-            try:
-                if "/" in entry:
-                    if addr in ipaddress.ip_network(entry, strict=False):
-                        return True
-                elif addr == ipaddress.ip_address(entry):
-                    return True
-            except ValueError:
-                continue
+            network = parse_allowed_network(entry)
+            if network is not None and addr in network:
+                return True
         return False

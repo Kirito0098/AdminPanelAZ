@@ -87,3 +87,21 @@ def test_agent_returns_the_refusal_to_the_panel(node_env, update_steps, monkeypa
     assert response.status_code == 500
     assert "сертификатов нет" in response.json()["detail"]
     assert update_steps == []
+
+
+def test_pip_failure_keeps_the_running_agent(node_env, update_steps, monkeypatch):
+    root = node_env("false")
+
+    def failing_pip(_root):
+        update_steps.append("pip")
+        return {"skipped": False, "success": False, "output": "boom"}
+
+    monkeypatch.setattr(node_update, "_pip_install", failing_pip)
+
+    result = node_update.apply_node_update(agent_version="1.12.0", repo_root=root)
+
+    assert result["success"] is False
+    assert result["restarting"] is False
+    assert update_steps == ["pull", "pip"]
+    assert result["detail"]["pip"]["success"] is False
+    assert any("зависимост" in error for error in result["errors"])

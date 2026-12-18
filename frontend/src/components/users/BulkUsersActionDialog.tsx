@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Users } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { bulkUsers } from '@/api/users'
@@ -8,6 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useNotifications } from '@/context/NotificationContext'
+import { parseTrafficLimitGb } from '@/lib/trafficLimit'
 import type { BulkUsersAction, BulkUsersRequest, BulkUsersResult } from '@/types'
 
 const ACTIONS: { id: BulkUsersAction; label: string; hint: string }[] = [
@@ -38,25 +39,25 @@ export default function BulkUsersActionDialog({
   const [showReason, setShowReason] = useState(true)
   const [notifyTelegram, setNotifyTelegram] = useState(true)
   const [limitGb, setLimitGb] = useState('')
+  const [targetIds, setTargetIds] = useState<number[]>(userIds)
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<BulkUsersResult | null>(null)
 
+  const wasOpen = useRef(false)
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpen.current) {
+      setTargetIds(userIds)
       setResult(null)
       setSubmitting(false)
     }
-  }, [open])
+    wasOpen.current = open
+  }, [open, userIds])
 
-  const gbToBytes = (gb: string): number | null => {
-    const trimmed = gb.trim()
-    if (!trimmed) return null
-    const n = Number.parseFloat(trimmed)
-    return Number.isFinite(n) && n >= 0 ? Math.round(n * 1024 ** 3) : null
-  }
+  const limitParse = parseTrafficLimitGb(limitGb)
+  const limitInvalid = action === 'set_traffic_limit' && limitParse.kind === 'invalid'
 
   const buildRequest = (): BulkUsersRequest => {
-    const base: BulkUsersRequest = { action, user_ids: userIds }
+    const base: BulkUsersRequest = { action, user_ids: targetIds }
     if (action === 'extend') base.days = Number.parseInt(days, 10) || 30
     if (action === 'suspend') {
       base.reason = reason.trim() || null
@@ -64,12 +65,14 @@ export default function BulkUsersActionDialog({
       base.notify_telegram = notifyTelegram
     }
     if (action === 'resume') base.notify_telegram = notifyTelegram
-    if (action === 'set_traffic_limit') base.traffic_limit_bytes = gbToBytes(limitGb)
+    if (action === 'set_traffic_limit') {
+      base.traffic_limit_bytes = limitParse.kind === 'bytes' ? limitParse.bytes : null
+    }
     return base
   }
 
   const handleSubmit = async () => {
-    if (userIds.length === 0) return
+    if (targetIds.length === 0 || limitInvalid) return
     setSubmitting(true)
     try {
       const res = await bulkUsers(buildRequest())
@@ -90,7 +93,7 @@ export default function BulkUsersActionDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Массовые действия"
-      description={`Абонентов в выборке: ${userIds.length}`}
+      description={`Абонентов в выборке: ${targetIds.length}`}
       icon={Users}
       size="lg"
     >
@@ -164,12 +167,17 @@ export default function BulkUsersActionDialog({
               placeholder="100"
               className="h-9 w-32"
             />
+            {limitInvalid && (
+              <p className="text-xs text-destructive">
+                Укажите положительное число ГБ, например 100. Пустое поле снимает лимит.
+              </p>
+            )}
           </div>
         )}
 
         {action === 'delete' && (
           <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-            Удаление необратимо: {userIds.length} абонент(ов) и их конфиги будут удалены.
+            Удаление необратимо: {targetIds.length} абонент(ов) и их конфиги будут удалены.
           </p>
         )}
 
@@ -178,12 +186,24 @@ export default function BulkUsersActionDialog({
             <p>
               Успешно: {result.succeeded} · Ошибок: {result.failed.length}
             </p>
+            {result.notified && result.notify_task_id && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Telegram-уведомления отправляются в фоне
+              </p>
+            )}
             {result.failed.length > 0 && (
               <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto text-xs text-destructive">
                 {result.failed.map((f) => (
                   <li key={f.user_id}>
                     {f.username || `#${f.user_id}`}: {f.error}
                   </li>
+                ))}
+              </ul>
+            )}
+            {result.warnings && result.warnings.length > 0 && (
+              <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto text-xs text-amber-600 dark:text-amber-400">
+                {result.warnings.map((w) => (
+                  <li key={w}>{w}</li>
                 ))}
               </ul>
             )}
@@ -198,12 +218,12 @@ export default function BulkUsersActionDialog({
             type="button"
             variant={action === 'delete' ? 'destructive' : 'default'}
             onClick={() => void handleSubmit()}
-            disabled={submitting || userIds.length === 0}
+            disabled={submitting || targetIds.length === 0 || limitInvalid}
           >
             {submitting ? 'Выполнение…' : 'Применить'}
           </Button>
         </div>
-        {userIds.length === 0 && (
+        {targetIds.length === 0 && (
           <p className="text-xs text-muted-foreground">
             Выберите абонентов или примените фильтр.
           </p>

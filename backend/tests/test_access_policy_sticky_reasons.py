@@ -1,7 +1,7 @@
 """Sticky user-level block reasons in access_policy (user_suspended / user_traffic_limit)."""
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, OpenVpnAccessPolicy
+from app.models import AmneziaWg2AccessPolicy, Node, NodeStatus, OpenVpnAccessPolicy, WgAccessPolicy
 from app.services.access_policy import AccessPolicyService
 
 
@@ -95,3 +95,43 @@ def test_target_reason_keeps_sticky_over_manual_permanent(db, policy_svc, ovpn_r
     policy_svc.reconcile_openvpn(ovpn_row.client_name)
     db.refresh(ovpn_row)
     assert ovpn_row.block_reason == "user_traffic_limit"
+
+
+_MANUAL_BAN_PROTOCOLS = {
+    "openvpn": (OpenVpnAccessPolicy, "openvpn_set_traffic_limit", "openvpn_clear_traffic_limit"),
+    "wireguard": (WgAccessPolicy, "wg_set_traffic_limit", "wg_clear_traffic_limit"),
+    "amneziawg2": (AmneziaWg2AccessPolicy, "awg2_set_traffic_limit", "awg2_clear_traffic_limit"),
+}
+
+
+@pytest.mark.parametrize("action", ["set", "change", "clear"])
+@pytest.mark.parametrize("protocol", list(_MANUAL_BAN_PROTOCOLS))
+def test_traffic_limit_change_keeps_manual_permanent_ban(db, node, policy_svc, monkeypatch, protocol, action):
+    model, set_name, clear_name = _MANUAL_BAN_PROTOCOLS[protocol]
+    row = model(
+        node_id=node.id,
+        client_name="ivan",
+        is_permanent_blocked=True,
+        block_reason="manual_permanent",
+        updated_by="admin",
+    )
+    if action == "change":
+        row.traffic_limit_bytes = 500
+    db.add(row)
+    db.commit()
+    monkeypatch.setattr(policy_svc, "_consumed_bytes", lambda *a, **k: 0)
+
+    with (
+        patch("app.services.access_policy.block_client_runtime", return_value={"success": True}),
+        patch("app.services.access_policy.unblock_client_runtime", return_value={"success": True}),
+        patch("app.services.access_policy.awg2_block_client_runtime", return_value={"success": True}),
+        patch("app.services.access_policy.awg2_unblock_client_runtime", return_value={"success": True}),
+    ):
+        if action == "clear":
+            getattr(policy_svc, clear_name)("ivan", actor="admin")
+        else:
+            getattr(policy_svc, set_name)("ivan", 1000, actor="admin")
+
+    db.refresh(row)
+    assert row.is_permanent_blocked is True
+    assert row.block_reason == "manual_permanent"

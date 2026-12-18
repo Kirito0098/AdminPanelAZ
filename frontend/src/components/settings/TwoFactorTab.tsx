@@ -23,6 +23,7 @@ import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { copyText } from '@/lib/clipboard'
 import { twoFactorBackupCodesConfirm } from '@/lib/twoFactorConfirm'
 import { cn } from '@/lib/utils'
 
@@ -37,6 +38,7 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const [backupRemaining, setBackupRemaining] = useState(0)
   const [setupData, setSetupData] = useState<{ secret: string; qr_data_url: string } | null>(null)
   const [verifyCode, setVerifyCode] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
   const [backupCodes, setBackupCodes] = useState<string[]>([])
   const [regenerateArmed, setRegenerateArmed] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -59,7 +61,7 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleSetup = async () => {
     setLoading(true)
     try {
-      const data = await setup2FA()
+      const data = await setup2FA(currentPassword.trim() || undefined)
       setSetupData({ secret: data.secret, qr_data_url: data.qr_data_url })
       setBackupCodes([])
       success('Отсканируйте QR-код в приложении аутентификатора')
@@ -73,10 +75,11 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleEnable = async () => {
     setLoading(true)
     try {
-      const res = await enable2FA(verifyCode)
+      const res = await enable2FA(verifyCode, currentPassword.trim() || undefined)
       setBackupCodes(res.backup_codes)
       setSetupData(null)
       setVerifyCode('')
+      setCurrentPassword('')
       success('2FA включена')
       await load()
     } catch (err) {
@@ -89,8 +92,9 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleDisable = async () => {
     setLoading(true)
     try {
-      await disable2FA(verifyCode)
+      await disable2FA(verifyCode, currentPassword.trim() || undefined)
       setVerifyCode('')
+      setCurrentPassword('')
       setBackupCodes([])
       success('2FA отключена')
       await load()
@@ -104,9 +108,10 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleRegenerate = async () => {
     setLoading(true)
     try {
-      const res = await regenerate2FABackupCodes(verifyCode)
+      const res = await regenerate2FABackupCodes(verifyCode, currentPassword.trim() || undefined)
       setBackupCodes(res.backup_codes)
       setVerifyCode('')
+      setCurrentPassword('')
       setRegenerateArmed(false)
       success('Резервные коды обновлены')
       await load()
@@ -136,8 +141,9 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const handleCopySecret = async () => {
     if (!setupData) return
     try {
-      await navigator.clipboard.writeText(setupData.secret)
-      success('Секретный ключ скопирован')
+      const ok = await copyText(setupData.secret)
+      if (ok) success('Секретный ключ скопирован')
+      else notifyError('Не удалось скопировать ключ')
     } catch {
       notifyError('Не удалось скопировать ключ')
     }
@@ -171,10 +177,25 @@ export default function TwoFactorTab({ className }: { className?: string }) {
         )}
 
         {!enabled && !setupData && (
-          <Button onClick={handleSetup} disabled={loading} className="w-full sm:w-auto">
-            <KeyRound size={16} />
-            Настроить защиту входа
-          </Button>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <Label htmlFor="2fa-setup-password">Текущий пароль от панели</Label>
+              <Input
+                id="2fa-setup-password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+              <p className="text-xs text-muted-foreground">
+                Если у аккаунта нет пароля — войдите в панель заново и повторите действие.
+              </p>
+            </div>
+            <Button onClick={handleSetup} disabled={loading} className="w-full sm:w-auto">
+              <KeyRound size={16} />
+              Настроить защиту входа
+            </Button>
+          </div>
         )}
 
         {setupData && (
@@ -213,6 +234,16 @@ export default function TwoFactorTab({ className }: { className?: string }) {
 
         {enabled && (
           <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3 sm:p-4">
+            <div className="space-y-2">
+              <Label htmlFor="2fa-password">Текущий пароль от панели</Label>
+              <Input
+                id="2fa-password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
             <div className="space-y-2">
               <Label htmlFor="2fa-code">Код из приложения</Label>
               <Input

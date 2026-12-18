@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, verify_current_password
@@ -58,29 +59,33 @@ def _bot_info(db: Session) -> TelegramBotInfoResponse:
     )
 
 
-@router.post("/webhook/{secret}")
-async def telegram_webhook(
-    secret: str,
-    request: Request,
-    db: Session = Depends(get_db),
-):
+def _webhook_auth_gate(db: Session, secret: str, header_secret: str) -> bool:
+    """Sync settings checks (run off the event loop); False — interactive bot is off."""
     _ensure_telegram_module()
-
     if _get_setting(db, "telegram_bot_interactive_enabled", "false") != "true":
-        return {"ok": True}
-
+        return False
     expected = _get_setting(db, "telegram_webhook_secret")
-    header_secret = (request.headers.get(TELEGRAM_SECRET_TOKEN_HEADER) or "").strip()
     if not expected or not secrets_match(secret, expected):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    # After a successful setWebhook with secret_token, the header is required.
-    # Until then (legacy registrations), the URL secret + Telegram IP allowlist still authenticate.
     require_header = _get_setting(db, "telegram_webhook_secret_required", "false") == "true"
     if require_header:
         if not header_secret or not secrets_match(header_secret, expected):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     elif header_secret and not secrets_match(header_secret, expected):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return True
+
+
+@router.post("/webhook/{secret}")
+async def telegram_webhook(
+    secret: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    header_secret = (request.headers.get(TELEGRAM_SECRET_TOKEN_HEADER) or "").strip()
+    # SQLite-чтения и claim обновления не должны блокировать event loop.
+    if not await run_in_threadpool(_webhook_auth_gate, db, secret, header_secret):
+        return {"ok": True}
 
     client_ip = get_telegram_webhook_client_ip(request)
     if not is_telegram_ip(client_ip):
@@ -100,7 +105,7 @@ async def telegram_webhook(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid update")
 
     update_id = update.get("update_id")
-    if not claim_telegram_update(db, update_id):
+    if not await run_in_threadpool(claim_telegram_update, db, update_id):
         return {"ok": True}
 
     # A non-2xx reply makes Telegram redeliver the update, re-running restore/reboot actions.

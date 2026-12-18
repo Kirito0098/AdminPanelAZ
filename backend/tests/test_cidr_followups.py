@@ -199,3 +199,141 @@ def test_tg_mini_status_reads_summaries_from_service(monkeypatch):
     assert compile_row["artifact_stamp"] == "stamp-1"
     assert deploy_row["pushed_count"] == 1
     assert deploy_row["target_node_id"] == 7
+
+
+def test_generate_deploy_after_propagates_ha_replica_warnings(monkeypatch):
+    node = SimpleNamespace(id=7, name="ha-primary", openvpn_multihome=False)
+
+    class _Query:
+        def filter(self, *args):
+            return self
+
+        def first(self):
+            return node
+
+    class _Session:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def query(self, model):
+            return _Query()
+
+        def close(self) -> None:
+            self.closed = True
+
+    session = _Session()
+    adapter = MagicMock()
+    runner_holder: dict = {}
+
+    monkeypatch.setattr(database_module, "SessionLocal", lambda: session)
+    monkeypatch.setattr(cidr_db, "require_ha_primary_for_config_ops", lambda db: None)
+    monkeypatch.setattr(cidr_db, "start_pipeline_task", lambda task_type, message: ("task-1", None))
+    monkeypatch.setattr(cidr_db, "run_compile", lambda **kwargs: {"success": True, "updated": ["custom-ips.txt"]})
+    monkeypatch.setattr(cidr_db, "is_cancel_requested", lambda task_id: False)
+    monkeypatch.setattr(cidr_db, "get_adapter_for_node", lambda target: adapter)
+    monkeypatch.setattr(
+        cidr_db,
+        "run_deploy",
+        lambda *_a, **_k: {
+            "pushed": ["custom-ips.txt"],
+            "failed": [],
+            "warnings": ["HA-реплика «replica-1»: таймаут синхронизации"],
+        },
+    )
+    monkeypatch.setattr(cidr_db, "start_cidr_task", lambda task_id, runner: runner_holder.update(runner=runner))
+
+    payload = cidr_db.CidrDbGenerateRequest(
+        target_node_id=7,
+        deploy_after=True,
+        sync_after=False,
+    )
+    cidr_db.cidr_db_generate(payload, _=ADMIN, db=MagicMock())
+    result = runner_holder["runner"](None)
+
+    assert result["warnings"] == ["HA-реплика «replica-1»: таймаут синхронизации"]
+
+
+def test_summarize_last_deploy_exposes_ha_replica_warnings_in_per_node(monkeypatch):
+    tasks = {
+        "cidr_deploy": {
+            "finished_at": "2026-11-13T10:05:00Z",
+            "status": "completed",
+            "result": {
+                "deploy": {"pushed": ["a.txt"], "failed": []},
+                "artifact_stamp": "stamp-1",
+                "nodes_deployed": 1,
+                "nodes_failed": 0,
+                "nodes_skipped": 0,
+                "per_node": [
+                    {
+                        "node_id": 1,
+                        "node_name": "primary",
+                        "status": "success",
+                        "pushed_files": ["a.txt"],
+                        "ha_replicas": {
+                            "skipped": False,
+                            "success": False,
+                            "deploy": {
+                                "per_node": [
+                                    {
+                                        "node_id": 2,
+                                        "node_name": "replica-1",
+                                        "status": "failed",
+                                        "error": "таймаут синхронизации",
+                                    }
+                                ]
+                            },
+                        },
+                    }
+                ],
+            },
+            "message": "ok",
+        }
+    }
+    monkeypatch.setattr(task_summary, "find_last_completed_cidr_task", lambda task_type: tasks.get(task_type))
+
+    deploy_row = task_summary.summarize_last_deploy()
+
+    warnings = [entry for entry in deploy_row["per_node"] if entry.get("status") == "warning"]
+    assert warnings == [
+        {
+            "node_id": 2,
+            "node_name": "replica-1",
+            "status": "warning",
+            "error": "таймаут синхронизации",
+        }
+    ]
+
+
+def test_summarize_last_deploy_exposes_total_ha_failure(monkeypatch):
+    tasks = {
+        "cidr_deploy": {
+            "finished_at": "2026-11-13T10:05:00Z",
+            "status": "completed",
+            "result": {
+                "deploy": {"pushed": ["a.txt"], "failed": []},
+                "per_node": [
+                    {
+                        "node_id": 1,
+                        "node_name": "primary",
+                        "status": "success",
+                        "ha_replicas": {
+                            "skipped": False,
+                            "success": False,
+                            "error": "SSH-туннель к replica-1 не поднялся",
+                        },
+                    }
+                ],
+            },
+            "message": "ok",
+        }
+    }
+    monkeypatch.setattr(task_summary, "find_last_completed_cidr_task", lambda task_type: tasks.get(task_type))
+
+    deploy_row = task_summary.summarize_last_deploy()
+
+    warnings = [entry for entry in deploy_row["per_node"] if entry.get("status") == "warning"]
+    assert len(warnings) == 1
+    assert warnings[0]["node_id"] == 1
+    assert warnings[0]["node_name"]
+    assert warnings[0]["error"] == "SSH-туннель к replica-1 не поднялся"

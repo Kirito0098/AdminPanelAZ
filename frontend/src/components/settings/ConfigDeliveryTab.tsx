@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Router } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
@@ -18,6 +18,7 @@ import {
 } from "@/components/settings/SettingsCard";
 import Spinner from "@/components/ui/Spinner";
 import { InlineProgressBar } from "@/components/ui/ProgressBar";
+import { Button } from "@/components/ui/button";
 import ToggleRow from "@/components/settings/ToggleRow";
 import { useNotifications } from "@/context/NotificationContext";
 import { useFeatureModules } from "@/context/FeatureModulesContext";
@@ -29,17 +30,24 @@ export default function ConfigDeliveryTab() {
   const openvpnEnabled = isEnabled("openvpn");
   const [settings, setSettings] = useState<SecuritySettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     setLoading(true);
-    getSecuritySettings()
+    setLoadError(null);
+    return getSecuritySettings()
       .then(setSettings)
-      .catch((err) =>
-        notifyError(err instanceof ApiError ? err.message : "Ошибка загрузки"),
-      )
+      .catch((err) => {
+        setLoadError(err instanceof ApiError ? err.message : "Ошибка загрузки");
+        notifyError(err instanceof ApiError ? err.message : "Ошибка загрузки");
+      })
       .finally(() => setLoading(false));
   }, [notifyError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const savePublicDownload = async (enabled: boolean) => {
     setSaving(true);
@@ -56,17 +64,23 @@ export default function ConfigDeliveryTab() {
     }
   };
 
-  if (loading) {
-    return (
-      <Spinner label="Загрузка настроек выдачи профилей..." className="py-12" />
-    );
-  }
-
   return (
     <div className="space-y-4">
-      {/* Ссылки на приложения не зависят от модуля OpenVPN: WireGuard/AWG настраиваются и без него. */}
-      {openvpnEnabled && settings && (
-        <>
+      {loading ? (
+        <Spinner label="Загрузка настроек выдачи профилей..." className="py-12" />
+      ) : loadError ? (
+        <div className="space-y-3">
+          <SettingsAlert variant="danger" title="Не удалось загрузить настройки выдачи">
+            {loadError}
+          </SettingsAlert>
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+            Повторить
+          </Button>
+        </div>
+      ) : (
+        openvpnEnabled &&
+        settings && (
+          <>
           <InlineProgressBar active={saving} label="Сохранение настроек..." />
 
           <p className="text-sm text-muted-foreground">
@@ -114,7 +128,8 @@ export default function ConfigDeliveryTab() {
               />
             </CardContent>
           </Card>
-        </>
+          </>
+        )
       )}
 
       <PortalAppLinksCard />

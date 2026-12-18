@@ -28,7 +28,7 @@ export type SidebarNavItem = {
   badge?: number
 }
 
-export type SidebarNavGroup = {
+type SidebarNavGroup = {
   /** Стабильный ключ: по нему запоминается свёрнутость группы. */
   id: string
   label: string
@@ -37,7 +37,7 @@ export type SidebarNavGroup = {
   defaultOpen?: boolean
 }
 
-export type SidebarNav = {
+type SidebarNav = {
   pinned: SidebarNavItem[]
   groups: SidebarNavGroup[]
   /** «Настройки» для админа; не-админу Layout подставляет «Мой профиль». */
@@ -117,11 +117,9 @@ const FOOTER: SidebarNavItem = {
   featureKey: null,
 }
 
-/** Полная модель без учёта ролей и флагов — нужна для ключей групп и тестов. */
-export const SIDEBAR_NAV: SidebarNav = {
-  pinned: PINNED,
+/** Группы без учёта ролей и флагов — по ним Layout запоминает свёрнутость. */
+export const SIDEBAR_NAV: Pick<SidebarNav, 'groups'> = {
   groups: GROUPS,
-  footer: FOOTER,
 }
 
 function isSidebarNavItemVisible(

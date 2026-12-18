@@ -11,7 +11,6 @@ interface UserSectionProps {
   actions?: ReactNode
   children: ReactNode
   tone?: SectionTone
-  className?: string
   contentClassName?: string
 }
 
@@ -38,7 +37,6 @@ export default function UserSection({
   actions,
   children,
   tone = 'default',
-  className,
   contentClassName,
 }: UserSectionProps) {
   return (
@@ -46,7 +44,6 @@ export default function UserSection({
       className={cn(
         'overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm',
         toneCard[tone],
-        className,
       )}
     >
       <header className="flex flex-col gap-3 border-b bg-muted/20 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">

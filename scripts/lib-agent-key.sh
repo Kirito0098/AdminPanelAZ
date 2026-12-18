@@ -20,9 +20,14 @@ persist_agent_api_key() {
   if _agent_key_is_placeholder "$value"; then
     return 0
   fi
-  current="$(sed -n "s/^${key}=//p" "$file" | head -1)"
+  current="$(sed -n "s/^${key}=//p" "$file" | tail -1)"
   if ! _agent_key_is_placeholder "$current"; then
-    return 0
+    local count
+    count="$(grep -c "^${key}=" "$file" || true)"
+    if [[ "$count" -le 1 ]]; then
+      return 0
+    fi
+    value="$current"
   fi
   # Префикс .tmp_ есть в .gitignore: остаток после сбоя с ключом внутри не попадёт в git.
   tmp="$(mktemp "$(dirname "$file")/.tmp_$(basename "$file").XXXXXX")"

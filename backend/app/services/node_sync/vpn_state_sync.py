@@ -24,6 +24,7 @@ from app.services.openvpn_pki import validate_all_openvpn_profiles
 logger = logging.getLogger(__name__)
 
 WIREGUARD_INTERFACES = ("antizapret", "vpn")
+MAX_HA_CRYPTO_ARCHIVE_BYTES = 256 * 1024 * 1024
 
 
 class Awg2NotInstalledError(RuntimeError):
@@ -44,9 +45,20 @@ AWG2_PRIMARY_EMPTY_STATE_MSG = (
 )
 
 
-def _archive_has_awg2_state_files(data: bytes) -> bool:
+def _ensure_crypto_archive_size(archive: bytes, *, source: str) -> bytes:
+    if len(archive) > MAX_HA_CRYPTO_ARCHIVE_BYTES:
+        limit_mb = MAX_HA_CRYPTO_ARCHIVE_BYTES // (1024 * 1024)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Архив криптосостояния {source} превышает допустимый размер ({limit_mb} МБ)",
+        )
+    return archive
+
+
+def _archive_awg2_state_status(data: bytes) -> str:
+    """full (clients present) | installed_empty (server config, zero clients) | missing."""
     if not data:
-        return False
+        return "missing"
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             has_amnezia = False
@@ -59,11 +71,13 @@ def _archive_has_awg2_state_files(data: bytes) -> bool:
                     has_amnezia = True
                 elif name.startswith("clients/") and name != "clients/":
                     has_clients = True
-                if has_amnezia and has_clients:
-                    return True
-            return False
+            if has_amnezia and has_clients:
+                return "full"
+            if has_amnezia:
+                return "installed_empty"
+            return "missing"
     except tarfile.TarError:
-        return False
+        return "missing"
 
 
 class ReplicaRuntimeError(RuntimeError):
@@ -117,7 +131,10 @@ def _copy_all_wireguard_profiles_from_primary(
     *,
     client_name: str | None = None,
 ) -> None:
-    archive = primary_adapter.export_wireguard_client_profiles_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_wireguard_client_profiles_archive(),
+        source="WG/AWG 1.5",
+    )
     if _archive_has_wireguard_profile_files(archive):
         replica_adapter.import_wireguard_client_profiles_archive(archive)
         return
@@ -135,6 +152,12 @@ def _copy_all_wireguard_profiles_from_primary(
                 client_name,
             )
             return
+
+    if archive:
+        # Empty target state (last client deleted) must still clear the replica directories;
+        # a modern agent accepts an archive with zero profile files.
+        replica_adapter.import_wireguard_client_profiles_archive(archive)
+        return
 
     raise HTTPException(
         status_code=500,
@@ -236,22 +259,113 @@ def sync_wireguard_state_from_primary(
         raise ReplicaRuntimeError(f"WG/AWG 1.5 на реплике не применён (файлы скопированы): {runtime_error}")
 
 
-def copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter) -> None:
-    """Byte-copy all .ovpn profile files from primary to replica."""
-    archive = primary_adapter.export_openvpn_client_profiles_archive()
-    if not archive:
-        raise RuntimeError(
-            "Пустой архив OpenVPN-профилей с primary — копия на реплику невозможна"
+def _empty_profile_archive() -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz"):
+        pass
+    return buffer.getvalue()
+
+
+def copy_openvpn_profiles_from_primary(
+    primary_adapter,
+    replica_adapter,
+    *,
+    client_name: str | None = None,
+) -> None:
+    """Byte-copy .ovpn profile files from primary to replica.
+
+    ``client_name`` copies only that client's profiles, which is all an incremental
+    create/renew changes. The whole archive stays for a full sync and as the fallback when
+    the primary has no profile files for that client (first push, broken profile generation).
+    """
+    if client_name:
+        copied = _copy_client_openvpn_profiles_from_primary(
+            primary_adapter,
+            replica_adapter,
+            client_name,
         )
+        if copied:
+            return
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_openvpn_client_profiles_archive(),
+        source="OpenVPN",
+    )
+    if not archive:
+        # An empty profile set may come back as zero bytes from an edge agent export.
+        # Clear replica profiles only when primary truly has no OpenVPN clients;
+        # a broken export while clients still exist stays an error.
+        try:
+            primary_clients = list(primary_adapter.list_openvpn_clients())
+        except Exception as exc:
+            raise RuntimeError(
+                "Пустой архив OpenVPN-профилей с primary — копия на реплику невозможна"
+            ) from exc
+        if primary_clients:
+            raise RuntimeError(
+                "Пустой архив OpenVPN-профилей с primary — копия на реплику невозможна"
+            )
+        archive = _empty_profile_archive()
     replica_adapter.import_openvpn_client_profiles_archive(archive)
+
+
+def _copy_client_openvpn_profiles_from_primary(
+    primary_adapter,
+    replica_adapter,
+    client_name: str,
+) -> int:
+    try:
+        files = primary_adapter.get_profile_files(client_name, VpnType.openvpn)
+    except Exception as exc:  # noqa: BLE001 - the full archive copy is the safe fallback
+        logger.warning(
+            "HA crypto sync: profile list for %s failed, copying the whole archive: %s",
+            client_name,
+            exc,
+        )
+        return 0
+    copied = 0
+    for entry in files:
+        path = entry.get("path")
+        if not path:
+            continue
+        replica_adapter.write_profile_file(path, primary_adapter.read_profile_file(path))
+        copied += 1
+    return copied
 
 
 def _replica_pki_state(replica_adapter) -> PkiState | None:
     try:
-        return read_pki_state(replica_adapter.export_easyrsa3_archive())
+        archive = _ensure_crypto_archive_size(
+            replica_adapter.export_easyrsa3_archive(),
+            source="OpenVPN PKI на реплике",
+        )
+        return read_pki_state(archive)
     except Exception as exc:
         logger.warning("HA crypto sync: replica PKI state unavailable, OpenVPN will restart: %s", exc)
         return None
+
+
+def _kill_client_result_error(result) -> str | None:
+    if not isinstance(result, dict):
+        return None
+    if result.get("success") is not False:
+        return None
+    message = str(result.get("message") or "").strip() or "kill failed"
+    lowered = message.lower()
+    if "не найден" in lowered or "not found" in lowered:
+        return None
+    return message
+
+
+def _disconnect_result_error(result) -> str | None:
+    if not isinstance(result, dict):
+        return None
+    if result.get("success") is not False:
+        return None
+    message = str(result.get("message") or "").strip() or "disconnect failed"
+    lowered = message.lower()
+    if "не найден" in lowered or "not found" in lowered:
+        return None
+    return message
 
 
 def _disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
@@ -259,15 +373,22 @@ def _disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
     kill_errors: list[str] = []
     for unit in OPENVPN_SERVER_UNITS:
         try:
-            replica_adapter.kill_openvpn_client(unit, client_name)
+            result = replica_adapter.kill_openvpn_client(unit, client_name)
         except Exception as exc:
             kill_errors.append(f"{unit}: {_error_detail(exc)}")
+            continue
+        error = _kill_client_result_error(result)
+        if error:
+            kill_errors.append(f"{unit}: {error}")
     if not kill_errors:
         return None
     try:
-        replica_adapter.disconnect_openvpn_client(client_name)
+        fallback = replica_adapter.disconnect_openvpn_client(client_name)
     except Exception as exc:
         return f"{client_name}: {'; '.join(kill_errors)}; disconnect: {_error_detail(exc)}"
+    fallback_error = _disconnect_result_error(fallback)
+    if fallback_error:
+        return f"{client_name}: {'; '.join(kill_errors)}; disconnect: {fallback_error}"
     return None
 
 
@@ -316,6 +437,7 @@ def sync_openvpn_pki_from_primary(
     openvpn_multihome: bool = False,
     db: Session | None = None,
     replica_node: Node | None = None,
+    client_name: str | None = None,
 ) -> None:
     """Copy OpenVPN PKI and .ovpn profiles from primary to replica (no cert re-issue).
 
@@ -327,9 +449,16 @@ def sync_openvpn_pki_from_primary(
     After the import the new identity is already on disk, so a retry of a sync that
     failed before the restart sees no change: the owed restart is kept on the replica
     node (``openvpn_restart_pending``) until it succeeds.
+
+    Certificate validation is scoped: an incremental ``client_name`` validates just that
+    client's profiles. A full sync skips it — the archive import itself is the proof, and a
+    whole-group check walks every profile on the node (Push full validates on its own).
     """
     before = _replica_pki_state(replica_adapter)
-    archive = primary_adapter.export_easyrsa3_archive()
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_easyrsa3_archive(),
+        source="OpenVPN PKI",
+    )
     after = read_pki_state(archive)
     restart_needed = server_identity_changed(before, after)
     if restart_needed:
@@ -337,22 +466,27 @@ def sync_openvpn_pki_from_primary(
     else:
         restart_needed = getattr(replica_node, "openvpn_restart_pending", False) is True
     replica_adapter.import_easyrsa3_archive(archive)
-    copy_openvpn_profiles_from_primary(primary_adapter, replica_adapter)
+    copy_openvpn_profiles_from_primary(
+        primary_adapter,
+        replica_adapter,
+        client_name=client_name,
+    )
 
-    replica_validation = validate_all_openvpn_profiles(replica_adapter)
-    if not replica_validation.ready:
-        logger.warning(
-            "HA crypto sync: replica OpenVPN profile cert validation issues after copy: %s",
-            [
-                {
-                    "client": issue.client_name,
-                    "file": issue.filename,
-                    "status": issue.status,
-                    "serial": issue.serial_hex,
-                }
-                for issue in replica_validation.issues
-            ],
-        )
+    if client_name:
+        replica_validation = validate_all_openvpn_profiles(replica_adapter, client_names=[client_name])
+        if not replica_validation.ready:
+            logger.warning(
+                "HA crypto sync: replica OpenVPN profile cert validation issues after copy: %s",
+                [
+                    {
+                        "client": issue.client_name,
+                        "file": issue.filename,
+                        "status": issue.status,
+                        "serial": issue.serial_hex,
+                    }
+                    for issue in replica_validation.issues
+                ],
+            )
 
     if not restart_needed:
         _disconnect_openvpn_clients(replica_adapter, _revoked_clients_to_disconnect(replica_adapter, before, after))
@@ -416,15 +550,18 @@ def _reapply_blocks_after_failure(reapply, db: Session, replica_node: Node, repl
 
 def reapply_blocked_runtime_policies(db: Session, replica_node: Node, replica_adapter, *, awg2: bool) -> None:
     """Re-block runtime-only peers on a replica after its policy rows were replaced."""
-    wg_error: RuntimeError | None = None
+    errors: list[str] = []
     try:
         _reapply_blocked_wireguard_policies(db, replica_node, replica_adapter)
     except RuntimeError as exc:
-        wg_error = exc
+        errors.append(str(exc))
     if awg2:
-        _reapply_blocked_awg2_policies(db, replica_node, replica_adapter)
-    if wg_error is not None:
-        raise wg_error
+        try:
+            _reapply_blocked_awg2_policies(db, replica_node, replica_adapter)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise RuntimeError("; ".join(errors))
 
 
 def sync_amneziawg2_state_from_primary(
@@ -439,8 +576,11 @@ def sync_amneziawg2_state_from_primary(
     if not health.get("installed"):
         raise Awg2NotInstalledError(AWG2_REPLICA_NOT_INSTALLED_MSG)
 
-    archive = primary_adapter.export_awg2_state_archive()
-    if not _archive_has_awg2_state_files(archive):
+    archive = _ensure_crypto_archive_size(
+        primary_adapter.export_awg2_state_archive(),
+        source="AZ-AWG2",
+    )
+    if _archive_awg2_state_status(archive) == "missing":
         raise Awg2EmptyStateError(AWG2_PRIMARY_EMPTY_STATE_MSG)
 
     reblock = db is not None and replica_node is not None
@@ -479,6 +619,7 @@ def sync_vpn_crypto_from_primary(
             openvpn_multihome=openvpn_multihome,
             db=db,
             replica_node=replica_node,
+            client_name=client_name,
         )
         return
     if vpn_type == VpnType.amneziawg2:
@@ -508,6 +649,8 @@ def sync_all_vpn_crypto_from_primary(
 ) -> None:
     """Copy both WireGuard and OpenVPN crypto state from primary to replica."""
     runtime_errors: list[str] = []
+    state_errors: list[str] = []
+    first_state_error: Exception | None = None
     try:
         sync_wireguard_state_from_primary(
             primary_adapter,
@@ -537,12 +680,14 @@ def sync_all_vpn_crypto_from_primary(
                 db=db,
                 replica_node=replica_node,
             )
-        except Awg2NotInstalledError as exc:
-            logger.warning("HA full crypto: AWG2 skipped: %s", exc)
-        except Awg2EmptyStateError as exc:
-            runtime_errors.append(str(exc))
+        except (Awg2NotInstalledError, Awg2EmptyStateError) as exc:
+            if first_state_error is None:
+                first_state_error = exc
+            state_errors.append(str(exc))
         except ReplicaRuntimeError as exc:
             runtime_errors.append(str(exc))
+    if first_state_error is not None:
+        raise type(first_state_error)("; ".join(state_errors + runtime_errors)) from first_state_error
     if runtime_errors:
         raise ReplicaRuntimeError("; ".join(runtime_errors))
 
@@ -559,11 +704,7 @@ def replicate_primary_crypto_to_replicas(db, group, primary_config) -> dict[str,
     successes: list[dict[str, object]] = []
     errors: list[dict[str, object]] = []
     drifts: list[dict[str, object]] = []
-    client_name = (
-        primary_config.client_name
-        if primary_config.vpn_type != VpnType.openvpn
-        else None
-    )
+    client_name = primary_config.client_name
 
     for replica_node in get_replica_nodes(db, group):
         try:
@@ -614,10 +755,11 @@ def replicate_primary_crypto_to_replicas(db, group, primary_config) -> dict[str,
     return {"successes": successes, "errors": errors, "drifts": drifts, "skipped": False}
 
 
-def heal_crypto_drift(db, group) -> dict[str, object]:
+def heal_crypto_drift(db, group, *, replica_ids: set[int] | None = None) -> dict[str, object]:
     """Incremental reconcile heal: copy VPN crypto state from primary to all replicas."""
     from app.models import Node
     from app.services.node_manager import get_adapter_for_node
+    from app.services.node_sync.client_sync import ha_group_lock
     from app.services.node_sync.groups import get_replica_nodes
     from app.services.node_sync.replicate import _primary_adapter
 
@@ -627,31 +769,58 @@ def heal_crypto_drift(db, group) -> dict[str, object]:
             "success": False,
             "applied": [],
             "errors": [{"error": f"Primary node {group.primary_node_id} not found"}],
+            "drifts": [],
         }
 
     primary_adapter = _primary_adapter(db, group)
     applied: list[int] = []
     errors: list[dict[str, object]] = []
+    drifts: list[dict[str, object]] = []
 
-    for replica_node in get_replica_nodes(db, group):
-        try:
-            sync_all_vpn_crypto_from_primary(
-                primary_adapter,
-                get_adapter_for_node(replica_node),
-                db=db,
-                replica_node=replica_node,
-                openvpn_multihome=replica_node.openvpn_multihome,
-            )
-        except Exception as exc:
-            errors.append(
-                {
-                    "node_id": replica_node.id,
-                    "node_name": replica_node.name,
-                    "error": _error_detail(exc),
-                }
-            )
-            continue
-        applied.append(replica_node.id)
+    replica_nodes = get_replica_nodes(db, group)
+    if replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
 
-    return {"success": not errors, "applied": applied, "errors": errors}
+    # Тот же per-group flock, что у синхронизации клиента: хил не должен
+    # перемешиваться с операцией, которая копирует крипто на те же реплики.
+    with ha_group_lock(group.id):
+        for replica_node in replica_nodes:
+            try:
+                sync_all_vpn_crypto_from_primary(
+                    primary_adapter,
+                    get_adapter_for_node(replica_node),
+                    db=db,
+                    replica_node=replica_node,
+                    openvpn_multihome=replica_node.openvpn_multihome,
+                )
+            except ReplicaRuntimeError as exc:
+                logger.warning(
+                    "HA crypto heal: runtime not applied on replica %s: %s", replica_node.name, exc
+                )
+                drifts.append(
+                    {
+                        "node_id": replica_node.id,
+                        "node_name": replica_node.name,
+                        "error": _error_detail(exc),
+                    }
+                )
+                continue
+            except Exception as exc:
+                errors.append(
+                    {
+                        "node_id": replica_node.id,
+                        "node_name": replica_node.name,
+                        "error": _error_detail(exc),
+                    }
+                )
+                continue
+            applied.append(replica_node.id)
+
+    if applied and str(getattr(group, "sync_mode", "")).strip().lower() == "auto":
+        from app.services.node_sync.shadow_link import link_shadow_configs_for_group
+
+        link_shadow_configs_for_group(db, group, only_replica_ids=set(applied))
+        db.commit()
+
+    return {"success": not errors, "applied": applied, "errors": errors, "drifts": drifts}
 

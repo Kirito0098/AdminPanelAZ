@@ -5,6 +5,8 @@ import type { BackgroundTask } from '@/types'
 const DEFAULT_INTERVAL_MS = 1500
 const DEFAULT_TIMEOUT_MS = 900_000
 const MAX_CONSECUTIVE_ERRORS = 3
+const RATE_LIMIT_BACKOFF_MS = 5000
+const TRANSIENT_BACKOFF_MS = 4000
 
 type BackgroundTaskFetcher = (taskId: string) => Promise<BackgroundTask>
 
@@ -36,6 +38,7 @@ export function useBackgroundTaskPoll() {
   const taskRef = useRef<BackgroundTask | null>(null)
   const pollOnceRef = useRef<(taskId: string) => Promise<boolean>>(async () => false)
   const errorNotifiedRef = useRef(false)
+  const nextDelayRef = useRef<number | null>(null)
 
   const stopPoll = useCallback(() => {
     pollActiveRef.current = false
@@ -62,6 +65,7 @@ export function useBackgroundTaskPoll() {
         throw new ApiError('Некорректный ответ сервера о статусе задачи', 500)
       }
       errorCountRef.current = 0
+      nextDelayRef.current = null
       taskRef.current = current
       if (opts.showProgress !== false) {
         setTask(current)
@@ -98,6 +102,7 @@ export function useBackgroundTaskPoll() {
               : prev,
           )
         }
+        nextDelayRef.current = TRANSIENT_BACKOFF_MS
         return true
       }
 
@@ -115,6 +120,7 @@ export function useBackgroundTaskPoll() {
         )
       }
       if (isRateLimit) {
+        nextDelayRef.current = RATE_LIMIT_BACKOFF_MS
         return true
       }
       errorCountRef.current += 1
@@ -134,7 +140,9 @@ export function useBackgroundTaskPoll() {
 
   const scheduleNextPoll = useCallback((taskId: string) => {
     if (!pollActiveRef.current) return
-    const intervalMs = optionsRef.current.intervalMs ?? DEFAULT_INTERVAL_MS
+    const intervalMs =
+      nextDelayRef.current ?? optionsRef.current.intervalMs ?? DEFAULT_INTERVAL_MS
+    nextDelayRef.current = null
     pollTimerRef.current = setTimeout(() => {
       if (!pollActiveRef.current || inFlightRef.current) {
         scheduleNextPoll(taskId)
@@ -161,19 +169,21 @@ export function useBackgroundTaskPoll() {
       startedAtRef.current = Date.now()
       errorCountRef.current = 0
       errorNotifiedRef.current = false
+      nextDelayRef.current = null
       pollActiveRef.current = true
       setPolling(true)
+      const initial =
+        options.initialTask ?? {
+          task_id: taskId,
+          task_type: '',
+          status: 'queued',
+          message: 'Запрос статуса задачи…',
+          progress_percent: 0,
+          progress_stage: 'Подключение к серверу…',
+        }
+      taskRef.current = initial
       if (options.showProgress !== false) {
-        setTask(
-          options.initialTask ?? {
-            task_id: taskId,
-            task_type: '',
-            status: 'queued',
-            message: 'Запрос статуса задачи…',
-            progress_percent: 0,
-            progress_stage: 'Подключение к серверу…',
-          },
-        )
+        setTask(initial)
       } else {
         setTask(null)
       }

@@ -64,11 +64,104 @@ function withTz(opts?: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions {
 
 type DateInput = string | number | Date | null | undefined
 
-/** `<input type="date">` (`YYYY-MM-DD`) → ISO конца этого дня в локальной зоне. */
+interface ZoneParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+const zonePartsFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function zoneParts(instant: Date, timeZone: string): ZoneParts | null {
+  try {
+    let formatter = zonePartsFormatters.get(timeZone)
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+      zonePartsFormatters.set(timeZone, formatter)
+    }
+    const parts = formatter.formatToParts(instant)
+    const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value)
+    const value: ZoneParts = {
+      year: pick('year'),
+      month: pick('month'),
+      day: pick('day'),
+      hour: pick('hour'),
+      minute: pick('minute'),
+      second: pick('second'),
+    }
+    return Object.values(value).every((n) => Number.isFinite(n)) ? value : null
+  } catch {
+    return null
+  }
+}
+
+function endOfDayInZone(year: number, month: number, day: number, timeZone: string): Date | null {
+  const target = Date.UTC(year, month - 1, day, 23, 59, 59)
+  let ts = target
+  for (let i = 0; i < 4; i += 1) {
+    const parts = zoneParts(new Date(ts), timeZone)
+    if (!parts) return null
+    const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+    const diff = target - asUtc
+    if (diff === 0) break
+    ts += diff
+  }
+  return new Date(ts + 999)
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+export interface ActiveZoneDateParts {
+  year: number
+  month: number
+  day: number
+}
+
+export function activeZoneDateParts(instant: Date = new Date()): ActiveZoneDateParts | null {
+  const parts = zoneParts(instant, getActiveTimeZone())
+  if (!parts) return null
+  return { year: parts.year, month: parts.month, day: parts.day }
+}
+
+export function activeZoneIsoDate(instant: Date = new Date()): string {
+  const parts = activeZoneDateParts(instant)
+  if (!parts) {
+    return `${instant.getUTCFullYear()}-${pad2(instant.getUTCMonth() + 1)}-${pad2(instant.getUTCDate())}`
+  }
+  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`
+}
+
+/** `<input type="date">` (`YYYY-MM-DD`) → ISO конца этого дня в активном поясе панели. */
 export function endOfDayIso(value: string): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) return null
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999).toISOString()
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const probe = new Date(Date.UTC(year, month - 1, day))
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null
+  }
+  const end = endOfDayInZone(year, month, day, getActiveTimeZone())
+  return (end ?? endOfDayInZone(year, month, day, 'UTC'))?.toISOString() ?? null
 }
 
 /** Full date + time, e.g. "18.06.2026, 11:45:00" in the active timezone. */

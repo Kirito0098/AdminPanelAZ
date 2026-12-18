@@ -11,8 +11,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
+from app.models import User, UserRole
 from app.services import telegram_bot as bot_module
 from app.services import telegram_bot_i18n as i18n
+from app.services import shared_state
 from app.services.app_setting_store import _set_setting
 from app.services.telegram_bot_handlers import menu, user_renew
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
@@ -113,17 +115,52 @@ def test_guest_admin_button_gets_unlinked_not_admin_only(db, sent):
 def test_guest_never_enters_the_redeem_fsm(db, sent, monkeypatch):
     handled = AsyncMock(return_value=True)
     monkeypatch.setattr(user_renew, "try_handle_code_message", handled)
-    # Состояние, оставшееся от прошлых версий, не должно перехватить сообщение.
-    user_renew._awaiting_code.add("42")
-    try:
-        _run_text(db, i18n.BTN_REDEEM_UNLOCK)
-        _run_text(db, "SECRET-CODE")
+    # Состояние, оставшееся от другого сценария, не должно перехватить сообщение гостя.
+    shared_state.put_state(user_renew.NAMESPACE, "42", {"awaiting": True}, ttl=user_renew.PENDING_TTL)
 
-        assert _texts(sent) == [i18n.UNLINKED, i18n.UNLINKED]
-        handled.assert_not_awaited()
-        assert "42" not in user_renew._awaiting_code
+    _run_text(db, i18n.BTN_REDEEM_UNLOCK)
+    _run_text(db, "SECRET-CODE")
+
+    assert _texts(sent) == [i18n.UNLINKED, i18n.UNLINKED]
+    handled.assert_not_awaited()
+    assert shared_state.get_state(user_renew.NAMESPACE, "42") is None
+
+
+def test_redeem_fsm_survives_a_worker_switch(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'shared_state.db'}")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    shared_state.configure_shared_state(SessionLocal)
+    db = SessionLocal()
+    sent_texts: list[str] = []
+
+    async def fake_send(_token, _chat_id, text, **_kwargs):
+        sent_texts.append(text)
+
+    monkeypatch.setattr(user_renew, "send_message", fake_send)
+    monkeypatch.setattr(user_renew, "redeem_unlock_code_for_user", lambda *_a, **_k: {"grant_days": 30})
+    monkeypatch.setattr(user_renew.unlock_redeem_rate_limit_service, "consume", lambda *_a, **_k: None)
+    try:
+        db.add(User(username="sub", password_hash="x", role=UserRole.user, is_active=True, telegram_id="42"))
+        db.commit()
+
+        asyncio.run(user_renew.start_redeem_prompt("token", "42"))
+        assert shared_state.get_state(user_renew.NAMESPACE, "42") is not None
+
+        # «Другой воркер»: память процесса пуста, состояние читается из общей БД.
+        shared_state._memory.clear()
+        handled = asyncio.run(
+            user_renew.try_handle_code_message(db, "token", telegram_id="42", text="CODE")
+        )
+
+        assert handled is True
+        assert shared_state.get_state(user_renew.NAMESPACE, "42") is None
+        assert i18n.RENEW_ACCEPTED.format(days=30) in sent_texts
     finally:
-        user_renew._awaiting_code.discard("42")
+        shared_state.configure_shared_state(None)
+        shared_state._memory.clear()
+        db.close()
+        engine.dispose()
 
 
 def test_guest_cannot_open_more_menu(db, sent, monkeypatch):

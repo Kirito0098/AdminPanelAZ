@@ -11,10 +11,12 @@ from app.services.ip_restriction import ip_restriction_service
 from app.services.rate_limit.sliding_window import RateLimitExceeded
 
 _EXEMPT_PREFIXES = (
-    "/api/health",
-    "/api/ip-blocked",
-    "/api/routing",
+    "/api/telegram/webhook",
+    # Task progress is polled by the UI and always requires auth.
     "/api/tasks",
+)
+_EXEMPT_EXACT = (
+    "/api/health",
 )
 
 
@@ -24,6 +26,8 @@ def is_api_rate_limit_exempt(path: str) -> bool:
 
     path = strip_access_path(path, get_settings())
     if not path.startswith("/api/"):
+        return True
+    if path in _EXEMPT_EXACT:
         return True
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in _EXEMPT_PREFIXES)
 

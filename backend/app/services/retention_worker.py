@@ -8,6 +8,7 @@ import logging
 from app.config import get_settings
 from app.database import SessionLocal
 from app.services.retention import run_retention_purge
+from app.services.traffic.rollup import rollup_old_samples
 from app.services.background_gate import run_long_background_step
 
 logger = logging.getLogger(__name__)
@@ -36,5 +37,6 @@ def _purge_once() -> None:
         counts = run_retention_purge(db)
         if counts.get("total", 0) > 0:
             logger.info("Retention purge removed rows: %s", counts)
+        rollup_old_samples(db)
     finally:
         db.close()

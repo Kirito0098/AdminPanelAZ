@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useNotifications } from '@/context/NotificationContext'
+import { createLatestRequest } from '@/lib/latestRequest'
 import { publicApiUrl } from '@/lib/panelBase'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { cn } from '@/lib/utils'
@@ -121,6 +122,8 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
   const [previewFilename, setPreviewFilename] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
+  // Предпросмотр относится к конкретному файлу: догоняющий ответ прежнего файла игнорируется.
+  const [latestPreview] = useState(() => createLatestRequest<string | null>(null))
 
   const triggerDownload = (content: string, filename: string) => {
     triggerFileDownload(content, filename)
@@ -161,18 +164,23 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
   }, [load])
 
   const openPreview = async (key: string) => {
+    latestPreview.reset(key)
+    const isCurrent = latestPreview.begin()
     setPreviewKey(key)
     setPreviewLoading(true)
     setPreviewContent('')
     try {
       const result = await getRoutingResultContent(key)
+      if (!isCurrent()) return
       setPreviewContent(result.content)
       setPreviewFilename(result.filename)
     } catch (err) {
+      // Ошибка прежнего файла не должна закрывать диалог текущего.
+      if (!isCurrent()) return
       notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла')
       setPreviewKey(null)
     } finally {
-      setPreviewLoading(false)
+      if (isCurrent()) setPreviewLoading(false)
     }
   }
 

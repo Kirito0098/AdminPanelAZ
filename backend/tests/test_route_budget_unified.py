@@ -33,7 +33,6 @@ FASTLY = "fastly-ips.txt"
 # shared by every module, so a leaked change from another test would silently
 # make the counts path skip a provider that the list path still keeps.
 _CATALOG = dict(IP_FILES)
-_ALLOCATE_ROUTE_BUDGET = route_limits._allocate_route_budget
 _APPLY_TOTAL_ROUTE_LIMIT = route_limits._apply_total_route_limit
 _COMPRESS_CIDRS_TO_LIMIT = route_limits._compress_cidrs_to_limit
 
@@ -53,8 +52,6 @@ def _pinned_budget_state(monkeypatch):
 
     monkeypatch.setattr(db_pipeline, "IP_FILES", catalog)
     monkeypatch.setattr(route_limits, "IP_FILES", catalog)
-    monkeypatch.setattr(db_pipeline, "_allocate_route_budget", _ALLOCATE_ROUTE_BUDGET)
-    monkeypatch.setattr(route_limits, "_allocate_route_budget", _ALLOCATE_ROUTE_BUDGET)
     monkeypatch.setattr(db_pipeline, "_apply_total_route_limit", _APPLY_TOTAL_ROUTE_LIMIT)
     monkeypatch.setattr(route_limits, "_apply_total_route_limit", _APPLY_TOTAL_ROUTE_LIMIT)
     monkeypatch.setattr(route_limits, "_compress_cidrs_to_limit", _COMPRESS_CIDRS_TO_LIMIT)

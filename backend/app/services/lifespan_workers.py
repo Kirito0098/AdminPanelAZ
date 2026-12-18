@@ -10,6 +10,7 @@ from typing import Callable
 
 from app.config import get_settings
 from app.cidr_database import resolve_cidr_db_path
+from app.services.admin_notify import run_resource_monitor_loop
 from app.services.backup_scheduler import run_backup_scheduler_loop, run_runtime_backup_cleanup_loop
 from app.services.cloudflare_ips_scheduler import run_cloudflare_ips_scheduler_loop
 from app.services.access_expiry_worker import run_access_expiry_loop
@@ -61,8 +62,8 @@ from app.services.worker_leader import WorkerLeaderLock
 
 logger = logging.getLogger(__name__)
 
-TaskFactory = Callable[[], asyncio.Task]
 LEADER_RETRY_SECONDS = 15
+SHUTDOWN_BACKGROUND_WAIT_SECONDS = 25.0
 
 
 def get_worker_startup_plan() -> dict[str, bool]:
@@ -106,60 +107,77 @@ def spawn_background_tasks(
     plan = get_worker_startup_plan() if worker_lifecycle else {}
     tasks: dict[str, asyncio.Task | None] = {}
 
+    def _spawn(name: str, coro):
+        try:
+            task = create_task(coro)
+        except BaseException:
+            close = getattr(coro, "close", None)
+            if close is not None:
+                close()
+            for started in tasks.values():
+                if started is not None:
+                    started.cancel()
+            raise
+        tasks[name] = task
+        return task
+
     if plan.get("traffic_collector"):
-        tasks["traffic_collector"] = create_task(run_traffic_collector_loop())
+        _spawn("traffic_collector", run_traffic_collector_loop())
     if plan.get("cert_sync"):
-        tasks["cert_sync"] = create_task(run_cert_sync_loop())
+        _spawn("cert_sync", run_cert_sync_loop())
     if plan.get("node_health"):
-        tasks["node_health"] = create_task(run_node_health_loop())
+        _spawn("node_health", run_node_health_loop())
     if plan.get("resource_metrics"):
-        tasks["resource_metrics"] = create_task(run_resource_metrics_loop())
+        _spawn("resource_metrics", run_resource_metrics_loop())
     if plan.get("connection_history"):
-        tasks["connection_history"] = create_task(run_connection_history_loop())
+        _spawn("connection_history", run_connection_history_loop())
     if plan.get("panel_resource_metrics"):
-        tasks["panel_resource_metrics"] = create_task(run_panel_resource_metrics_loop())
+        _spawn("panel_resource_metrics", run_panel_resource_metrics_loop())
+    if plan.get("resource_monitor"):
+        _spawn("resource_monitor", run_resource_monitor_loop())
     if plan.get("backup_scheduler"):
-        tasks["backup_scheduler"] = create_task(
+        _spawn(
+            "backup_scheduler",
             run_backup_scheduler_loop(
                 app_root=app_root,
                 backup_root=Path(settings.backup_root),
                 db_path=db_path,
                 env_path=env_path,
                 cidr_db_path=resolve_cidr_db_path(),
-            )
+            ),
         )
     if plan.get("runtime_backup_cleanup"):
-        tasks["runtime_backup_cleanup"] = create_task(run_runtime_backup_cleanup_loop(env_path=env_path))
+        _spawn("runtime_backup_cleanup", run_runtime_backup_cleanup_loop(env_path=env_path))
     if plan.get("cidr_scheduler"):
-        tasks["cidr_scheduler"] = create_task(run_cidr_db_scheduler_loop())
+        _spawn("cidr_scheduler", run_cidr_db_scheduler_loop())
     if plan.get("wg_policy_sync"):
-        tasks["wg_policy_sync"] = create_task(run_wg_policy_sync_loop())
+        _spawn("wg_policy_sync", run_wg_policy_sync_loop())
     if plan.get("node_sync_reconcile"):
-        tasks["node_sync_reconcile"] = create_task(run_node_sync_reconcile_loop())
+        _spawn("node_sync_reconcile", run_node_sync_reconcile_loop())
     if plan.get("nightly_idle_restart"):
-        tasks["nightly_idle_restart"] = create_task(run_nightly_idle_restart_loop())
+        _spawn("nightly_idle_restart", run_nightly_idle_restart_loop())
     if plan.get("key_rotation"):
-        tasks["key_rotation"] = create_task(run_node_key_rotation_loop())
+        _spawn("key_rotation", run_node_key_rotation_loop())
     if plan.get("retention"):
-        tasks["retention"] = create_task(run_retention_loop())
+        _spawn("retention", run_retention_loop())
     if plan.get("user_reminders"):
-        tasks["user_reminders"] = create_task(run_user_reminder_loop())
+        _spawn("user_reminders", run_user_reminder_loop())
     if plan.get("noc_report_scheduler"):
-        tasks["noc_report_scheduler"] = create_task(run_noc_report_scheduler_loop())
+        _spawn("noc_report_scheduler", run_noc_report_scheduler_loop())
     if plan.get("alert_rules"):
-        tasks["alert_rules"] = create_task(run_alert_rules_loop())
+        _spawn("alert_rules", run_alert_rules_loop())
     if plan.get("awg2_expire"):
-        tasks["awg2_expire"] = create_task(run_awg2_expire_loop())
+        _spawn("awg2_expire", run_awg2_expire_loop())
     if plan.get("access_expiry"):
-        tasks["access_expiry"] = create_task(run_access_expiry_loop())
+        _spawn("access_expiry", run_access_expiry_loop())
     if plan.get("cloudflare_ips_scheduler"):
-        tasks["cloudflare_ips_scheduler"] = create_task(run_cloudflare_ips_scheduler_loop())
+        _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop())
     if plan.get("openvpn_buffer_guard"):
-        tasks["openvpn_buffer_guard"] = create_task(run_openvpn_buffer_guard_loop())
+        _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop())
 
-    tasks["webhook_delivery"] = create_task(run_webhook_delivery_loop())
-    tasks["panel_update_check"] = create_task(run_panel_update_check_loop())
-    tasks["telegram_polling"] = create_task(run_telegram_polling_loop())
+    _spawn("webhook_delivery", run_webhook_delivery_loop())
+    _spawn("panel_update_check", run_panel_update_check_loop())
+    _spawn("telegram_polling", run_telegram_polling_loop())
 
     return tasks
 
@@ -168,19 +186,45 @@ def leader_lock_path(db_path: Path) -> Path:
     return db_path.with_name(f"{db_path.name}.leader.lock")
 
 
+def _recover_after_takeover() -> None:
+    """Clean up work orphaned by the dead leader: stale tasks and HA groups it left pending."""
+    try:
+        from app.services.background_tasks import background_task_service
+
+        recovered = background_task_service.recover_stale_running_tasks()
+        if recovered:
+            logger.info("Recovered %d stale background task(s) after leader takeover", recovered)
+    except Exception:  # noqa: BLE001 - takeover must still start workers; the failure is logged
+        logger.exception("Failed to recover stale background tasks after leader takeover")
+    try:
+        from app.services.node_sync.group_status import recover_stuck_pending_groups_once
+
+        stuck = recover_stuck_pending_groups_once()
+        if stuck:
+            logger.info("Marked %d HA group(s) left pending by the dead leader as failed", stuck)
+    except Exception:  # noqa: BLE001 - takeover must still start workers; the failure is logged
+        logger.exception("Failed to recover pending HA groups after leader takeover")
+
+
 async def _take_over_leadership(
     lock: WorkerLeaderLock,
     tasks: dict[str, asyncio.Task | None],
     start: Callable[[], dict[str, asyncio.Task | None]],
 ) -> None:
-    while not lock.try_acquire():
-        await asyncio.sleep(LEADER_RETRY_SECONDS)
-    logger.info("Worker pid=%s took over background tasks", os.getpid())
-    try:
-        tasks.update(start())
-    except Exception:
-        logger.exception("Worker pid=%s failed to take over background tasks", os.getpid())
-        lock.release()
+    while True:
+        while not lock.try_acquire():
+            await asyncio.sleep(LEADER_RETRY_SECONDS)
+        logger.info("Worker pid=%s took over background tasks", os.getpid())
+        _recover_after_takeover()
+        try:
+            started = start()
+        except Exception:
+            logger.exception("Worker pid=%s failed to take over background tasks; retrying", os.getpid())
+            lock.release()
+            await asyncio.sleep(LEADER_RETRY_SECONDS)
+            continue
+        tasks.update(started)
+        return
 
 
 def start_leader_workers(
@@ -192,12 +236,24 @@ def start_leader_workers(
     """Run schedulers in one worker; the others wait to take over if it exits.
 
     ``on_startup`` covers one-shot actions of a fresh panel start (recovering
-    interrupted tasks, firewall sync). A worker that takes over later skips them:
-    the remaining workers are still running their tasks.
+    interrupted tasks, firewall sync). A worker that takes over later runs
+    ``_recover_after_takeover`` for the dead leader's orphans instead: the
+    remaining workers never ran those tasks themselves.
     """
     if lock.try_acquire():
-        tasks = start()
-        on_startup()
+        try:
+            tasks = start()
+        except Exception:
+            lock.release()
+            raise
+        try:
+            on_startup()
+        except Exception:
+            for task in tasks.values():
+                if task is not None:
+                    task.cancel()
+            lock.release()
+            raise
         return tasks
     logger.info("Worker pid=%s: background tasks run in another worker", os.getpid())
     tasks: dict[str, asyncio.Task | None] = {}
@@ -216,3 +272,46 @@ async def cancel_background_tasks(tasks: dict[str, asyncio.Task | None]) -> None
             pass
         except Exception:
             logger.exception("Background task %s failed while stopping", name)
+
+
+async def stop_leader_workers(
+    leader_lock: WorkerLeaderLock,
+    tasks: dict[str, asyncio.Task | None],
+    *,
+    db_path: Path | None = None,
+    wait_timeout: float = SHUTDOWN_BACKGROUND_WAIT_SECONDS,
+) -> None:
+    """Stop background tasks and wait for in-flight gated threads before releasing leader."""
+    try:
+        from app.services.telegram_bot_loop import stop_bot_loop
+
+        await asyncio.to_thread(stop_bot_loop)
+    except Exception:  # noqa: BLE001 — остановка bot-loop не должна ломать shutdown панели
+        logger.warning("Failed to stop telegram bot loop", exc_info=True)
+    await cancel_background_tasks(tasks)
+    if not leader_lock.held:
+        return
+    paused = False
+    steps_done = True
+    if db_path is not None:
+        from app.services.background_gate import pause_background_work, resume_background_work
+
+        try:
+            await asyncio.to_thread(pause_background_work, db_path, timeout=wait_timeout)
+            paused = True
+        except TimeoutError:
+            steps_done = False
+            logger.warning(
+                "Worker pid=%s: background steps still running after %.1fs; keeping leader lock",
+                os.getpid(),
+                wait_timeout,
+            )
+        except Exception:  # noqa: BLE001 - shutdown must still release the leader lock
+            logger.exception("Worker pid=%s: failed to wait for background steps", os.getpid())
+    if not steps_done:
+        return
+    try:
+        if paused:
+            resume_background_work()
+    finally:
+        leader_lock.release()

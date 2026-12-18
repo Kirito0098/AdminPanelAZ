@@ -113,7 +113,6 @@ def test_create_amneziawg2_sets_expires_at_and_passes_ttl():
     ):
         result = configs_router.create_config(
             payload,
-            SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
             db,
             current_user,
         )

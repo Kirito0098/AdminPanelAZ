@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session
 
 from app.auth import get_password_hash
 from app.config import get_settings
@@ -40,7 +40,7 @@ from app.services.expected_node import confirmed_node_id, ensure_expected_node, 
 from app.services.antizapret import AntiZapretService
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.node_adapter import LocalNodeAdapter, NodeAdapter, RemoteNodeAdapter
-from app.services.node_http_gate import NodeHttpBusy
+from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout
 from app.services.node_health import HEALTH_METADATA_KEYS
 from app.services.node_transport import TRANSPORT_SSH, get_transport, node_uses_tls, resolve_transport_id
 from app.services.proxy_node_adapter import ProxyNodeAdapter
@@ -50,6 +50,8 @@ settings = get_settings()
 ACTIVE_NODE_KEY = "active_node_id"
 NODE_KIND_VPN = "vpn"
 NODE_KIND_PROXY = "proxy"
+# Old agents have no awg2_installed in /health; probe /awg2/health at most this often.
+AWG2_PROBE_TTL_SECONDS = 300
 
 
 def validate_node_host(host: str) -> str:
@@ -110,7 +112,7 @@ def hash_api_key(api_key: str) -> str:
     return get_password_hash(api_key)
 
 
-def store_api_key(db_key_hash: str, api_key: str) -> tuple[str, str]:
+def store_api_key(api_key: str) -> tuple[str, str]:
     return hash_api_key(api_key), encrypt_secret(api_key, settings.secret_key)
 
 
@@ -176,14 +178,39 @@ def vpn_is_not_proxy_message(node: Node) -> str:
     )
 
 
+def is_ha_replica_node(db: Session, node: Node) -> bool:
+    """Node is a replica in an HA sync group: it may never be the active VPN node."""
+    from app.services.node_sync.groups import find_sync_group_containing_node
+
+    _group, role = find_sync_group_containing_node(db, node.id)
+    return role == "replica"
+
+
+def first_active_remote_node(db: Session) -> Node | None:
+    """First remote VPN node by id that may be active (never an HA replica)."""
+    for remote in (
+        db.query(Node)
+        .filter(Node.is_local.is_(False), Node.node_kind == "vpn")
+        .order_by(Node.id)
+        .all()
+    ):
+        if not is_ha_replica_node(db, remote):
+            return remote
+    return None
+
+
 def set_active_node_id(db: Session, node_id: int) -> None:
-    """Set active VPN node. Rejects ``node_kind=proxy`` for all callers (HTTP, TG, mini)."""
+    """Set active VPN node. Rejects proxy nodes and HA replicas for all callers (HTTP, TG, mini)."""
     node = db.query(Node).filter(Node.id == node_id).first()
-    if node is not None and not is_vpn_node(node):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Прокси-узел нельзя сделать активным для VPN: у него нет OpenVPN/WireGuard.",
-        )
+    if node is not None:
+        if not is_vpn_node(node):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Прокси-узел нельзя сделать активным для VPN: у него нет OpenVPN/WireGuard.",
+            )
+        from app.services.node_sync.groups import require_ha_primary_for_node_activation
+
+        require_ha_primary_for_node_activation(db, node=node)
     _set_setting(db, ACTIVE_NODE_KEY, str(node_id))
     forget_expected_node()
 
@@ -210,6 +237,22 @@ def get_active_node(db: Session) -> Node:
     return node
 
 
+def repair_stale_active_node(db: Session) -> None:
+    """Drop an active-node choice that points at an HA replica (state from an older panel).
+
+    Runs once at startup: the per-request resolution must stay query-free here, and
+    ``set_active_node_id`` already refuses replicas for every new write.
+    """
+    node_id = get_active_node_id(db)
+    if not node_id:
+        return
+    node = db.query(Node).filter(Node.id == node_id).first()
+    if node is not None and is_ha_replica_node(db, node):
+        _set_setting(db, ACTIVE_NODE_KEY, "")
+        db.commit()
+        logger.info("active node %s is an HA replica - cleared at startup", node_id)
+
+
 def _resolve_active_node(db: Session) -> Node:
     node_id = get_active_node_id(db)
     if node_id:
@@ -230,22 +273,16 @@ def _resolve_active_node(db: Session) -> Node:
             .filter(Node.is_local.is_(True), Node.node_kind == "vpn")
             .first()
         )
-        if local:
+        if local and not is_ha_replica_node(db, local):
             _set_setting(db, ACTIVE_NODE_KEY, str(local.id))
             db.commit()
             return local
 
-    remote = (
-        db.query(Node)
-        .filter(Node.is_local.is_(False), Node.node_kind == "vpn")
-        .order_by(Node.id)
-        .first()
-    )
+    remote = first_active_remote_node(db)
     if remote:
         _set_setting(db, ACTIVE_NODE_KEY, str(remote.id))
         db.commit()
         return remote
-
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Нет активного узла. Добавьте удалённый VPN-узел (node agent).",
@@ -258,19 +295,15 @@ def _node_kind(node: Node) -> str:
 
 def _remote_http_endpoint(node: Node) -> tuple[str, int, bool]:
     if resolve_transport_id(node) == TRANSPORT_SSH:
-        from app.services.ssh_tunnel_pool import SshTunnelPool, get_ssh_tunnel_pool
+        from app.services.node_link_errors import raise_link_error
+        from app.services.ssh_tunnel_pool import SshTunnelError, get_ssh_tunnel_pool
 
-        ensured = get_ssh_tunnel_pool().ensure(node)
+        try:
+            ensured = get_ssh_tunnel_pool().ensure(node)
+        except SshTunnelError as exc:
+            code = str(getattr(exc, "code", "") or "node_ssh_tunnel")
+            raise_link_error(code, str(exc))
         local_port = ensured.local_port if hasattr(ensured, "local_port") else int(ensured)
-        discovered_host_key_text = (
-            ensured.discovered_host_key_text if hasattr(ensured, "discovered_host_key_text") else None
-        )
-        if discovered_host_key_text and SshTunnelPool.store_expected_host_key_text(node, discovered_host_key_text):
-            session = object_session(node)
-            if session is not None:
-                session.add(node)
-                session.commit()
-                session.refresh(node)
         return "127.0.0.1", local_port, False
     transport = get_transport(node)
     return node.host, node.port, transport.is_tls
@@ -300,6 +333,7 @@ def get_proxy_adapter(node: Node, api_key_override: str | None = None) -> ProxyN
         port=port,
         api_key=api_key,
         mtls_enabled=mtls_enabled,
+        node_id=node.id,
     )
 
 
@@ -326,6 +360,7 @@ def get_adapter_for_node(node: Node) -> NodeAdapter:
         port=port,
         api_key=api_key,
         mtls_enabled=mtls_enabled,
+        node_id=node.id,
     )
 
 
@@ -372,9 +407,16 @@ def purge_node_related(db: Session, node_id: int) -> None:
     )
     if fallback is not None:
         owner_redemptions.update({UnlockCodeRedemption.node_id: fallback[0]}, synchronize_session=False)
+    else:
+        # No other node to move to: keep owner marks unattached instead of deleting them.
+        owner_redemptions.update({UnlockCodeRedemption.node_id: None}, synchronize_session=False)
+    # Orphan (client-only) redemptions are scoped to this node and go away with it.
+    db.query(UnlockCodeRedemption).filter(
+        UnlockCodeRedemption.node_id == node_id,
+        UnlockCodeRedemption.user_id.is_(None),
+    ).delete(synchronize_session=False)
 
     for model in (
-        UnlockCodeRedemption,
         ClientPortalToken,
         OpenVpnBufferGuardEvent,
         OpenVpnBufferGuardSettings,
@@ -418,18 +460,23 @@ def purge_node_related(db: Session, node_id: int) -> None:
 
 
 def _remove_local_node(db: Session, local: Node) -> None:
+    from app.services.node_sync.groups import find_group_for_node
+
+    group = find_group_for_node(db, local.id)
+    if group is not None:
+        logger.warning(
+            "local node %s is a member of HA group %s - kept; dissolve the group first",
+            local.id,
+            group.name,
+        )
+        return
     active_id = get_active_node_id(db)
     node_id = local.id
     purge_node_related(db, node_id)
     db.delete(local)
     db.commit()
     if active_id == node_id:
-        remote = (
-            db.query(Node)
-            .filter(Node.is_local.is_(False), Node.node_kind == "vpn")
-            .order_by(Node.id)
-            .first()
-        )
+        remote = first_active_remote_node(db)
         if remote:
             set_active_node_id(db, remote.id)
         else:
@@ -464,7 +511,11 @@ def ensure_local_node(db: Session) -> Node:
 
 
 def sync_local_node(db: Session) -> Node | None:
-    """Создать или удалить локальный узел в соответствии с LOCAL_ANTIZAPRET_ENABLED."""
+    """Создать или удалить локальный узел в соответствии с LOCAL_ANTIZAPRET_ENABLED.
+
+    Узел в HA-группе не удаляется: группа осталась бы с висящим участником, поэтому
+    сначала её нужно расформировать (``_remove_local_node`` только логирует отказ).
+    """
     local = db.query(Node).filter(Node.is_local.is_(True)).first()
     if settings.local_antizapret_enabled:
         return local if local else ensure_local_node(db)
@@ -502,6 +553,7 @@ def check_node_health(node: Node, api_key_override: str | None = None) -> dict:
                 port=port,
                 api_key=api_key,
                 mtls_enabled=mtls_enabled,
+                node_id=node.id,
             )
         health = adapter.health_check()
         health["status"] = "online"
@@ -509,6 +561,17 @@ def check_node_health(node: Node, api_key_override: str | None = None) -> dict:
     except NodeHttpBusy:
         # Slot held by create/UI — caller must skip status update (do not mark offline).
         raise
+    except NodeHttpTimeout:
+        return {
+            "status": "busy",
+            "error": "Агент занят другим запросом, повторите позже",
+            "error_code": "node_busy",
+            "link_error": {
+                "code": "node_busy",
+                "message": "Агент занят другим запросом",
+                "hint": "Повторите проверку позже.",
+            },
+        }
     except ValueError as exc:
         from app.services.node_link_errors import classify_ssh_error, link_error_detail
 
@@ -551,9 +614,25 @@ def check_node_health(node: Node, api_key_override: str | None = None) -> dict:
         return {"status": "offline", "error": str(exc)}
 
 
+def _awg2_probe_due(meta: dict, *, now: datetime) -> bool:
+    """Fallback probe for agents whose /health has no ``awg2_installed``: at most once per TTL."""
+    raw = meta.get("awg2_checked_at")
+    if not isinstance(raw, str):
+        return True
+    try:
+        checked = datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if checked.tzinfo is not None:
+        checked = checked.replace(tzinfo=None)
+    return (now - checked).total_seconds() >= AWG2_PROBE_TTL_SECONDS
+
+
 def update_node_from_health(node: Node, health: dict, db: Session) -> None:
     from app.services.node_status_notify import evaluate_node_offline_notify
 
+    if health.get("status") == "busy":
+        return
     prev_status = node.status
     status_str = health.get("status", "offline")
     new_status = NodeStatus.online if status_str == "online" else NodeStatus.offline
@@ -562,39 +641,67 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
     if status_str == "online":
         node.last_seen_at = datetime.utcnow()
         meta = node_metadata_dict(node)
+        updates: dict = {}
+        deletes: list[str] = []
+
+        def set_meta(key: str, value) -> None:
+            meta[key] = value
+            updates[key] = value
+            if key in deletes:
+                deletes.remove(key)
+
+        def del_meta(key: str) -> None:
+            meta.pop(key, None)
+            updates.pop(key, None)
+            if key not in deletes:
+                deletes.append(key)
+
         for key in HEALTH_METADATA_KEYS:
             if key in health and health[key] is not None:
-                meta[key] = health[key]
-        meta["last_health_ok_at"] = now_iso
-        meta.pop("last_link_error", None)
+                set_meta(key, health[key])
+        set_meta("last_health_ok_at", now_iso)
+        del_meta("last_link_error")
         if health.get("error"):
-            meta["last_error"] = health["error"]
-        elif "last_error" in meta:
-            meta.pop("last_error", None)
-        expected_tls = node_uses_tls(node)
-        meta["expected_tls"] = expected_tls
-        if "listen_tls" in health and health["listen_tls"] is not None:
-            meta["tls_mismatch"] = bool(expected_tls) != bool(health["listen_tls"])
+            set_meta("last_error", health["error"])
         else:
-            meta.pop("tls_mismatch", None)
+            del_meta("last_error")
+        expected_tls = node_uses_tls(node)
+        set_meta("expected_tls", expected_tls)
+        if "listen_tls" in health and health["listen_tls"] is not None:
+            set_meta("tls_mismatch", bool(expected_tls) != bool(health["listen_tls"]))
+        else:
+            del_meta("tls_mismatch")
         if _node_kind(node) == NODE_KIND_VPN:
-            from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
+            if health.get("awg2_installed") is not None:
+                # New agents report it in /health; no second round-trip and no stale "not installed".
+                set_meta("awg2_installed", bool(health["awg2_installed"]))
+                set_meta("awg2_checked_at", now_iso)
+            elif _awg2_probe_due(meta, now=datetime.utcnow()):
+                from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
 
-            try:
-                with node_http_gate_nonblocking():
-                    awg2_health = get_adapter_for_node(node).get_awg2_health()
-            except NodeHttpBusy:
-                logger.debug("awg2 probe skipped on node %s: agent slot busy", node.id)
-            except Exception as exc:
-                logger.warning("awg2 probe failed on node %s: %s", node.id, exc)
-                meta["awg2_installed"] = False
-                meta["awg2_checked_at"] = now_iso
-            else:
-                meta["awg2_installed"] = bool(awg2_health.get("installed"))
-                meta["awg2_checked_at"] = now_iso
-        node.node_metadata = json.dumps(meta)
+                try:
+                    with node_http_gate_nonblocking():
+                        awg2_health = get_adapter_for_node(node).get_awg2_health()
+                except NodeHttpBusy:
+                    logger.debug("awg2 probe skipped on node %s: agent slot busy", node.id)
+                except Exception as exc:  # noqa: BLE001 - a probe failure must not flip a known value
+                    logger.warning("awg2 probe failed on node %s: %s", node.id, exc)
+                    # Keep the last known value; only the check time moves, so the probe backs off.
+                    set_meta("awg2_checked_at", now_iso)
+                else:
+                    set_meta("awg2_installed", bool(awg2_health.get("installed")))
+                    set_meta("awg2_checked_at", now_iso)
+        if isinstance(db, Session):
+            from app.services.node_status_notify import _update_meta
+
+            if updates or deletes:
+                _update_meta(db, node, updates=updates, deletes=deletes)
+        else:
+            node.node_metadata = json.dumps(meta)
     elif health.get("error") or health.get("link_error"):
         meta = node_metadata_dict(node)
+        updates = {}
+        deletes = []
         link_error = health.get("link_error")
         if isinstance(link_error, dict) and link_error.get("code"):
             meta["last_link_error"] = {
@@ -613,7 +720,13 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
                 "hint": "",
                 "at": now_iso,
             }
-        node.node_metadata = json.dumps(meta)
+        updates = {key: meta[key] for key in ("last_link_error", "last_error") if key in meta}
+        if isinstance(db, Session):
+            from app.services.node_status_notify import _update_meta
+
+            _update_meta(db, node, updates=updates)
+        else:
+            node.node_metadata = json.dumps(meta)
     node.updated_at = datetime.utcnow()
     db.add(node)
     db.commit()

@@ -82,7 +82,9 @@ def should_start_retention() -> bool:
 
 
 def should_start_resource_monitor() -> bool:
-    return get_feature_service().is_enabled("resource_monitor")
+    # Always spawn — the managed loop re-checks resource_monitor each tick so the
+    # toggle applies without a panel restart and steps stay inside background_gate.
+    return True
 
 
 def should_start_noc_report_scheduler() -> bool:

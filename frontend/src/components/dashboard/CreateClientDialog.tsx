@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Loader2, Plus } from 'lucide-react'
 import {
   ApiError,
@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import DatePickerField from '@/components/ui/DatePickerField'
 import { CLIENT_NAME_HINT, isValidClientName } from '@/lib/clientName'
-import { endOfDayIso } from '@/lib/datetime'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { setProfileTrafficLimits } from '@/lib/profileTrafficLimit'
 import { panelToday } from '@/lib/trafficPeriod'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -104,11 +104,23 @@ export default function CreateClientDialog({
   const [limitPeriodDays, setLimitPeriodDays] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
+  const availableRef = useRef(availableProtocols)
+  availableRef.current = availableProtocols
+
   useEffect(() => {
     if (!open) return
-    setSelectedProtocols(availableProtocols)
+    setSelectedProtocols(availableRef.current)
     setOwnerId(currentUserId ?? null)
-  }, [open, availableProtocols, currentUserId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the dialog opens; protocol availability changes are intersected below
+  }, [open, currentUserId])
+
+  useEffect(() => {
+    if (!open) return
+    setSelectedProtocols((prev) => {
+      const next = prev.filter((protocol) => availableProtocols.includes(protocol))
+      return next.length ? next : availableProtocols
+    })
+  }, [availableProtocols, open])
 
   const resetForm = () => {
     setClientName('')
@@ -137,7 +149,7 @@ export default function CreateClientDialog({
 
   const applyAccessUntil = async (name: string, protocol: VpnType, dateValue: string) => {
     if (!isAdmin || !dateValue) return
-    const iso = endOfDayIso(dateValue)
+    const iso = accessDateToIso(dateValue)
     if (!iso) {
       onWarning(`Клиент «${name}» создан, но дата доступа некорректна — задайте её в карточке`)
       return

@@ -3,6 +3,7 @@ import { Bell } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useAuth } from '@/context/AuthContext'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import NotificationPopover from './NotificationPopover'
 
@@ -10,19 +11,35 @@ function bellBadge(unreadCount: number) {
   if (unreadCount <= 0) return null
   // Число уже входит в aria-label кнопки-колокола: визуальный бейдж не дублируем скринридеру.
   return (
-    <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center" aria-hidden>
-      <Badge variant="destructive" className="px-1.5 text-[10px]">
-        {unreadCount > 9 ? '9+' : unreadCount}
-      </Badge>
-    </span>
+    // Бейдж на углу кнопки (-right-1 -top-1), а не на иконке; min-w-4 + px-1 держат «9+» читаемым.
+    <Badge
+      variant="destructive"
+      className="absolute -right-1 -top-1 h-4 min-w-4 justify-center px-1 py-0 text-[10px] leading-none tabular-nums"
+      aria-hidden
+    >
+      {unreadCount > 9 ? '9+' : unreadCount}
+    </Badge>
   )
 }
 
 export default function NotificationBell() {
-  const { bellItems, counts, unreadCount, markAllRead, setState, bellLoading, bellError, refetchBell } =
-    useNotificationCenter()
+  const { user } = useAuth()
+  const {
+    bellItems,
+    counts,
+    unreadCount,
+    markAllRead,
+    setState,
+    bellLoading,
+    bellError,
+    refetchBell,
+    streamError,
+    retryStream,
+  } = useNotificationCenter()
   const [desktopOpen, setDesktopOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+
+  if (user?.role !== 'admin') return null
 
   const bellLabel = unreadCount > 0 ? `Уведомления, непрочитанных: ${unreadCount}` : 'Уведомления'
   const markRead = (id: number) => void setState(id, { read: true })
@@ -41,6 +58,7 @@ export default function NotificationBell() {
         >
           <DropdownMenuTrigger asChild>
             <Button
+              type="button"
               variant="ghost"
               size="icon"
               className="relative h-8 w-8 shrink-0"
@@ -64,8 +82,10 @@ export default function NotificationBell() {
               counts={counts}
               bellLoading={bellLoading}
               bellError={bellError}
+              streamError={streamError}
+              onRetryStream={retryStream}
               onRetry={() => void refetchBell()}
-              onMarkAllRead={() => void markAllRead()}
+              onMarkAllRead={() => void markAllRead(true)}
               onMarkRead={markRead}
             />
           </DropdownMenuContent>
@@ -75,9 +95,10 @@ export default function NotificationBell() {
       {/* Mobile: drawer/sheet next to compact NodeSelector. */}
       <div className="flex items-center gap-2 sm:hidden">
         <Button
+          type="button"
           variant="ghost"
           size="icon"
-          className="relative h-8 w-8 shrink-0"
+          className="relative h-8 w-8 shrink-0 max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
           aria-label={bellLabel}
           onClick={() => {
             setMobileOpen(true)
@@ -95,8 +116,10 @@ export default function NotificationBell() {
           counts={counts}
           bellLoading={bellLoading}
           bellError={bellError}
+          streamError={streamError}
+          onRetryStream={retryStream}
           onRetry={() => void refetchBell()}
-          onMarkAllRead={() => void markAllRead()}
+          onMarkAllRead={() => void markAllRead(true)}
           onMarkRead={markRead}
         />
       </div>

@@ -7,7 +7,7 @@ export const TELEGRAM_TAB_META: Record<
   bot: {
     label: 'Бот и авторизация',
     shortLabel: 'Бот',
-    description: 'Токен BotFather, Legacy или OIDC для входа — пошаговая инструкция и форма настройки',
+    description: 'Токен BotFather, классический виджет или OIDC для входа — пошаговая инструкция и форма настройки',
   },
   miniapp: {
     label: 'Приложение',

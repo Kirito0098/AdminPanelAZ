@@ -1,11 +1,19 @@
 export function applyThemeClass(theme: 'light' | 'dark') {
   document.documentElement.classList.toggle('dark', theme === 'dark')
-  localStorage.setItem('theme', theme)
+  try {
+    localStorage.setItem('theme', theme)
+  } catch {
+    /* приватный режим и WebView с запрещённым DOM storage: тема всё равно применена */
+  }
 }
 
 export function getStoredTheme(): 'light' | 'dark' {
-  const stored = localStorage.getItem('theme')
-  if (stored === 'light' || stored === 'dark') return stored
+  try {
+    const stored = localStorage.getItem('theme')
+    if (stored === 'light' || stored === 'dark') return stored
+  } catch {
+    /* см. applyThemeClass: старт панели не должен зависеть от хранилища */
+  }
   return 'dark'
 }
 

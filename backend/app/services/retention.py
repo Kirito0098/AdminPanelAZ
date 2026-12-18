@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -23,6 +24,8 @@ from app.models import (
 from app.models import (
     AdminPanelNotification,
     TelegramUserArchive,
+    TelegramWidget,
+    User,
     UserAccessRequest,
     UserMessage,
     UserMessageCard,
@@ -39,9 +42,8 @@ BUFFER_GUARD_EVENT_RETENTION_DAYS = 30
 NOTIFICATION_RETENTION_DAYS = 30
 RECEIPT_CLEAR_DAYS = 30
 ARCHIVE_RETENTION_DAYS = 365
-# Должен совпадать с PENDING_REQUEST_TTL_DAYS в user_access_requests: рабочий путь
-# помечает такие заявки expired до подсчёта cap, retention — добивает остатки.
-PENDING_REQUEST_EXPIRE_DAYS = 7
+TELEGRAM_WIDGET_RESOLVED_RETENTION_DAYS = 30
+TELEGRAM_WIDGET_RETENTION_DAYS = 60
 
 
 def _purge_where(db: Session, model, *criteria, batch_size: int) -> int:
@@ -71,6 +73,50 @@ def _purge_model_before(
     batch_size: int,
 ) -> int:
     return _purge_where(db, model, model.created_at < cutoff, batch_size=batch_size)
+
+
+def _purge_telegram_widgets(db: Session, *, now: datetime, batch_size: int) -> int:
+    """Удалить необслуживаемые карточки: решённые заявки, старые и без владельца."""
+    resolved_cutoff = now - timedelta(days=TELEGRAM_WIDGET_RESOLVED_RETENTION_DAYS)
+    old_cutoff = now - timedelta(days=TELEGRAM_WIDGET_RETENTION_DAYS)
+    resolved_request_ids = select(UserAccessRequest.id).where(
+        UserAccessRequest.status != "pending",
+        func.coalesce(UserAccessRequest.reviewed_at, UserAccessRequest.created_at)
+        < resolved_cutoff,
+    )
+    existing_request_ids = select(UserAccessRequest.id)
+    portal_user_exists = exists().where(
+        User.id == TelegramWidget.ref_id,
+        User.telegram_id == TelegramWidget.telegram_id,
+    )
+    telegram_id_exists = exists().where(User.telegram_id == TelegramWidget.telegram_id)
+    criteria = (
+        (
+            TelegramWidget.kind == "access_request",
+            or_(
+                TelegramWidget.ref_id.is_(None),
+                ~TelegramWidget.ref_id.in_(existing_request_ids),
+                TelegramWidget.ref_id.in_(resolved_request_ids),
+            ),
+        ),
+        (
+            func.coalesce(TelegramWidget.updated_at, TelegramWidget.created_at)
+            < old_cutoff,
+        ),
+        (TelegramWidget.kind == "portal", ~portal_user_exists),
+        (
+            TelegramWidget.kind == "hub",
+            or_(
+                TelegramWidget.last_state.contains('"r":"user"'),
+                TelegramWidget.last_state.contains('"r":"admin"'),
+            ),
+            ~telegram_id_exists,
+        ),
+    )
+    removed = 0
+    for condition in criteria:
+        removed += _purge_where(db, TelegramWidget, *condition, batch_size=batch_size)
+    return removed
 
 
 def run_retention_purge(db: Session) -> dict[str, int]:
@@ -168,17 +214,15 @@ def run_retention_purge(db: Session) -> dict[str, int]:
         batch_size=batch_size,
     )
 
-    # Pending requests older than 14 days expire.
-    expired = (
-        db.query(UserAccessRequest)
-        .filter(
-            UserAccessRequest.status == "pending",
-            UserAccessRequest.created_at < now - timedelta(days=PENDING_REQUEST_EXPIRE_DAYS),
-        )
-        .update({UserAccessRequest.status: "expired"}, synchronize_session=False)
+    # Pending requests older than the TTL expire; applicant cards refresh after commit.
+    from app.services.user_access_requests import (
+        expire_stale_pending_requests,
+        refresh_expired_request_cards,
     )
-    db.commit()
-    counts["user_access_requests_expired"] = int(expired or 0)
+
+    expired_ids = expire_stale_pending_requests(db)
+    counts["user_access_requests_expired"] = len(expired_ids)
+    refresh_expired_request_cards(expired_ids)
 
     # receipt_file_id is cleared on decided requests after 30 days.
     cleared = (
@@ -208,6 +252,9 @@ def run_retention_purge(db: Session) -> dict[str, int]:
     )
     counts["user_message_cards"] = _purge_model_before(
         db, UserMessageCard, now - timedelta(days=messages_days), batch_size=batch_size
+    )
+    counts["telegram_widgets"] = _purge_telegram_widgets(
+        db, now=now, batch_size=batch_size
     )
 
     counts["total"] = sum(counts.values())

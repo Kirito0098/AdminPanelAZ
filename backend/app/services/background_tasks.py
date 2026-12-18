@@ -47,6 +47,7 @@ _PIPELINE_TASK_TYPES = {
     "server_config",
     "cidr_db_refresh",
     "cidr_db_refresh_dry_run",
+    "cidr_db_snapshot",
     "cidr_estimate_from_db",
     "cidr_generate_from_db",
     "cidr_deploy",
@@ -89,13 +90,12 @@ _TASK_START_PROGRESS: dict[str, tuple[str, str, int]] = {
     "rebuild_frontend": ("Пересборка интерфейса…", "npm run build:all…", 10),
     "cidr_db_refresh": ("Обновление CIDR БД…", "Подготовка обновления провайдеров…", 3),
     "cidr_db_refresh_dry_run": ("Пробный прогон CIDR БД…", "Подготовка обновления провайдеров…", 3),
+    "cidr_db_snapshot": ("Загрузка готовой CIDR БД…", "Скачивание снимка с GitHub…", 3),
     "cidr_estimate_from_db": ("Оценка CIDR из БД…", "Подготовка оценки…", 3),
     "cidr_generate_from_db": ("Генерация CIDR из БД…", "Подготовка генерации…", 3),
     "cidr_deploy": ("Развёртывание CIDR на узел…", "Подготовка развёртывания…", 3),
     "antifilter_refresh": ("Обновление Antifilter…", "Подготовка Antifilter…", 3),
     "vpn_network_publish": ("Публикация панели…", "Запуск nginx-setup.sh…", 5),
-    "portal_readiness_check": ("Проверка готовности портала…", "Подготовка проверки…", 5),
-    "portal_readiness_prepare": ("Подготовка портала…", "Подготовка…", 5),
     "config_bulk_op": ("Массовая операция с клиентами…", "Подготовка…", 3),
     "config_csv_import": ("Импорт CSV клиентов…", "Подготовка импорта…", 3),
     "node_sync_push_full": ("Синхронизация HA…", "Подготовка push-full…", 5),
@@ -120,13 +120,12 @@ _TASK_DONE_PROGRESS: dict[str, str] = {
     "rebuild_frontend": "Пересборка завершена",
     "cidr_db_refresh": "CIDR БД обновлена",
     "cidr_db_refresh_dry_run": "Пробный прогон завершён",
+    "cidr_db_snapshot": "Готовая CIDR БД загружена",
     "cidr_estimate_from_db": "Оценка завершена",
     "cidr_generate_from_db": "Генерация завершена",
     "cidr_deploy": "Развёртывание завершено",
     "antifilter_refresh": "Antifilter обновлён",
     "vpn_network_publish": "Публикация панели завершена",
-    "portal_readiness_check": "Проверка готовности завершена",
-    "portal_readiness_prepare": "Подготовка портала завершена",
     "config_bulk_op": "Массовая операция завершена",
     "config_csv_import": "Импорт CSV завершён",
     "node_sync_push_full": "Синхронизация HA завершена",
@@ -175,10 +174,6 @@ class BackgroundTaskService:
             except (TypeError, ValueError, json.JSONDecodeError):
                 return None
             return parsed if isinstance(parsed, dict) else None
-        if task_type in {"portal_readiness_check", "portal_readiness_prepare"} and output:
-            from app.services.portal_readiness import parse_portal_readiness_trailer
-
-            return parse_portal_readiness_trailer(output)
         if task_type not in _PIPELINE_TASK_TYPES or not output:
             return None
         try:
@@ -251,7 +246,30 @@ class BackgroundTaskService:
             )
             if subject_key is not None:
                 q = q.filter(BackgroundTask.subject_key == subject_key)
-            return q.order_by(BackgroundTask.created_at.desc()).first()
+            for task in q.order_by(BackgroundTask.created_at.desc()).all():
+                if is_owner_alive(task.owner):
+                    return task
+            return None
+        finally:
+            db.close()
+
+    def find_active_subject_keys(self, task_type: str, subject_keys: list[str]) -> set[str]:
+        """Active (queued/running) subject keys of one task type — batch form of ``find_active_task``."""
+        keys = {str(key) for key in subject_keys if key}
+        if not keys:
+            return set()
+        db = SessionLocal()
+        try:
+            rows = (
+                db.query(BackgroundTask.subject_key)
+                .filter(
+                    BackgroundTask.task_type == task_type,
+                    BackgroundTask.status.in_(["queued", "running"]),
+                    BackgroundTask.subject_key.in_(keys),
+                )
+                .all()
+            )
+            return {str(row[0]) for row in rows if row[0]}
         finally:
             db.close()
 
@@ -375,6 +393,29 @@ class BackgroundTaskService:
                 return detail["message"]
         return str(exc)
 
+    @staticmethod
+    def _task_failure_text(result: dict[str, Any]) -> str:
+        for key in ("error", "message"):
+            value = result.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        errors = result.get("errors")
+        if isinstance(errors, list):
+            parts: list[str] = []
+            for item in errors:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    text = item.get("error") or item.get("message")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+            if parts:
+                return "; ".join(parts)
+        block_reason = result.get("block_reason")
+        if isinstance(block_reason, str) and block_reason.strip():
+            return block_reason.strip()
+        return "Задача завершилась с ошибкой"
+
     def run_background_task(self, task_id: str, task_callable: BackgroundTaskCallable) -> None:
         db = SessionLocal()
         try:
@@ -415,14 +456,57 @@ class BackgroundTaskService:
                     },
                     ensure_ascii=False,
                 )
+            serialized_output = self.trim_background_task_text(
+                output_value if isinstance(output_value, str) else str(output_value or "")
+            )
+
+            current_task = self.get_task(task_id)
+            already_failed = current_task is not None and current_task.status == "failed"
+            result_failed = result.get("success") is False
+            if already_failed or result_failed:
+                failure_text = self._task_failure_text(result)
+                now = datetime.now(timezone.utc)
+                if already_failed:
+                    existing_message = (current_task.message or "").strip()
+                    existing_error = (current_task.error or "").strip()
+                    existing_stage = (current_task.progress_stage or "").strip()
+                    failed_fields: dict[str, Any] = {
+                        "status": "failed",
+                        "finished_at": current_task.finished_at or now,
+                        "message": (
+                            existing_message
+                            if existing_message and existing_message != running_message
+                            else failure_text
+                        )[:255],
+                        "error": self.trim_background_task_text(existing_error or failure_text),
+                        "progress_percent": 100,
+                        "progress_stage": (
+                            existing_stage
+                            if existing_stage and existing_stage != starting_stage
+                            else "Ошибка выполнения"
+                        )[:255],
+                    }
+                    if not (current_task.output or "").strip():
+                        failed_fields["output"] = serialized_output
+                else:
+                    failed_fields = {
+                        "status": "failed",
+                        "finished_at": now,
+                        "message": str(result.get("message") or failure_text)[:255],
+                        "output": serialized_output,
+                        "error": self.trim_background_task_text(failure_text),
+                        "progress_percent": 100,
+                        "progress_stage": "Ошибка выполнения",
+                    }
+                self.update_background_task(task_id, **failed_fields)
+                return
+
             self.update_background_task(
                 task_id,
                 status="completed",
                 finished_at=datetime.now(timezone.utc),
                 message=str(result.get("message") or running_message)[:255],
-                output=self.trim_background_task_text(
-                    output_value if isinstance(output_value, str) else str(output_value or "")
-                ),
+                output=serialized_output,
                 error=None,
                 progress_percent=100,
                 progress_stage=done_stage,
@@ -625,14 +709,23 @@ class BackgroundTaskService:
 
         return _callable
 
-    def task_update_system(self, progress_updater: Callable[[int, str, str | None], None] | None = None) -> dict[str, str]:
+    def task_update_system(
+        self,
+        progress_updater: Callable[[int, str, str | None], None] | None = None,
+        *,
+        allow_local_build: bool = False,
+    ) -> dict[str, str]:
         from app.services.system_update import apply_controller_update
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_update(repo_root=PROJECT_ROOT, progress=_progress)
+        result = apply_controller_update(
+            repo_root=PROJECT_ROOT,
+            progress=_progress,
+            allow_local_build=allow_local_build,
+        )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Обновление не выполнено"
             raise RuntimeError(error_text)
@@ -641,14 +734,23 @@ class BackgroundTaskService:
             "output": str(result.get("output") or ""),
         }
 
-    def task_rebuild_frontend(self, progress_updater: Callable[[int, str, str | None], None] | None = None) -> dict[str, str]:
+    def task_rebuild_frontend(
+        self,
+        progress_updater: Callable[[int, str, str | None], None] | None = None,
+        *,
+        allow_local_build: bool = False,
+    ) -> dict[str, str]:
         from app.services.system_update import apply_controller_rebuild
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_rebuild(repo_root=PROJECT_ROOT, progress=_progress)
+        result = apply_controller_rebuild(
+            repo_root=PROJECT_ROOT,
+            progress=_progress,
+            allow_local_build=allow_local_build,
+        )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Пересборка не выполнена"
             raise RuntimeError(error_text)
@@ -917,64 +1019,6 @@ class BackgroundTaskService:
             "publish_mode": mode,
         }
 
-    def task_portal_readiness(
-        self,
-        payload: dict[str, object],
-        progress_updater: Callable[[int, str, str | None], None] | None = None,
-        *,
-        mode: str,
-    ) -> dict[str, Any]:
-        """Run nginx portal readiness check/prepare and parse KEY=value trailer."""
-        from app.services.portal_readiness import parse_portal_readiness_trailer
-
-        captured_mode = str(mode or "").strip().lower()
-        if captured_mode not in {"check", "prepare"}:
-            raise RuntimeError(f"Неизвестный режим проверки портала: {mode}")
-
-        portal_domain = str(payload.get("portal_domain") or "").strip()
-        if not portal_domain:
-            raise RuntimeError("portal_domain обязателен")
-
-        script = PROJECT_ROOT / "scripts" / "nginx-portal-readiness.sh"
-        if not script.is_file():
-            raise RuntimeError(f"Скрипт не найден: {script}")
-
-        flag = "--check" if captured_mode == "check" else "--prepare"
-        cmd_env: dict[str, str] = {
-            "NON_INTERACTIVE": "true",
-            "PORTAL_DOMAIN": portal_domain,
-            "DOMAIN": str(payload.get("domain") or "").strip(),
-            "PUBLISH_MODE": str(payload.get("publish_mode") or "").strip(),
-        }
-
-        if progress_updater:
-            progress_updater(
-                30,
-                "Проверка готовности портала…"
-                if captured_mode == "check"
-                else "Подготовка портала…",
-            )
-
-        stdout, stderr = self.run_checked_command(
-            ["bash", str(script), flag],
-            cwd=PROJECT_ROOT,
-            timeout=120,
-            env=cmd_env,
-        )
-
-        log_output = "\n".join(part for part in [stdout, stderr] if part).strip()
-        parsed = parse_portal_readiness_trailer(log_output)
-
-        ready = bool(parsed.get("ready"))
-        message = str(parsed.get("message") or "").strip() or ("Готово" if ready else "Требуется внимание")
-
-        return {
-            "message": message,
-            "log": log_output,
-            "output": log_output,
-            **parsed,
-        }
-
     def start_cidr_runner(self, task_id: str, runner: Callable) -> None:
         progress_lock = threading.Lock()
         progress_state = {"last_at": 0.0, "last_pct": -1, "last_stage": ""}
@@ -1067,13 +1111,16 @@ class BackgroundTaskService:
         _submit_in_current_context(_worker)
 
     def build_accepted_payload(self, task: BackgroundTask, message: str) -> dict[str, Any]:
+        from app.config import get_settings
+        from app.services.panel_paths import api_prefix
+
         payload = self.serialize_background_task(task)
         payload.update(
             {
                 "success": True,
                 "queued": True,
                 "message": message,
-                "status_url": f"/api/tasks/{task.id}",
+                "status_url": f"{api_prefix(get_settings())}/tasks/{task.id}",
             }
         )
         return payload

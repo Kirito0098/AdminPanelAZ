@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 CHAIN_V4 = "AA_PANEL_WHITELIST"
 IPSET_ALLOW_V4 = "aa_panel_allow_v4"
 COMMENT_JUMP_V4 = "aa-panel-port-jump-v4"
-CHAIN_V6_LEGACY = "AA_PANEL_WHITELIST6"
 IPSET_ALLOW_V6_LEGACY = "aa_panel_allow_v6"
 COMMENT_JUMP_V6_LEGACY = "aa-panel-port-jump-v6"
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, RefreshCw, Save } from 'lucide-react'
 import {
   ApiError,
@@ -45,16 +45,24 @@ export default function ProxyNodePanel({
   const [saving, setSaving] = useState(false)
   const [savingLink, setSavingLink] = useState(false)
   const [destination, setDestination] = useState(node.destination_ip ?? '')
+  const destinationTouchedRef = useRef(false)
   const [linkValue, setLinkValue] = useState(() =>
     resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups),
   )
 
-  const applyStatus = useCallback((payload: ProxyStatusResponse) => {
-    setStatus(payload)
-    if (payload.destination_ip != null) {
-      setDestination(payload.destination_ip)
-    }
-  }, [])
+  const applyStatus = useCallback(
+    (payload: ProxyStatusResponse, { forceDestination = false } = {}) => {
+      setStatus(payload)
+      if (
+        payload.destination_ip != null &&
+        (forceDestination || !destinationTouchedRef.current)
+      ) {
+        setDestination(payload.destination_ip)
+        destinationTouchedRef.current = false
+      }
+    },
+    [],
+  )
 
   const loadStatus = useCallback(async () => {
     setLoading(true)
@@ -97,7 +105,7 @@ export default function ProxyNodePanel({
     }
     setSaving(true)
     try {
-      applyStatus(await putProxyDestination(node.id, trimmed))
+      applyStatus(await putProxyDestination(node.id, trimmed), { forceDestination: true })
       await onUpdated?.()
       success('DESTINATION обновлён')
     } catch (err) {
@@ -196,13 +204,23 @@ export default function ProxyNodePanel({
             <p className="text-xs text-muted-foreground">{status.detail}</p>
           )}
 
+          {status?.persisted === false && (
+            <SettingsAlert variant="warning" title="DESTINATION не сохранён после перезагрузки">
+              {status.warn ??
+                'Правила применены, но netfilter-persistent save не подтвердил сохранение: после перезагрузки прокси-сервера DESTINATION может вернуться к прежнему. Сохраните правила вручную.'}
+            </SettingsAlert>
+          )}
+
           <div className="grid gap-2">
             <Label htmlFor={`proxy-dest-${node.id}`}>DESTINATION IP</Label>
             <div className="flex flex-wrap gap-2">
               <Input
                 id={`proxy-dest-${node.id}`}
                 value={destination}
-                onChange={(e) => setDestination(e.target.value)}
+                onChange={(e) => {
+                  destinationTouchedRef.current = true
+                  setDestination(e.target.value)
+                }}
                 placeholder="x.x.x.x"
                 className="font-mono text-xs"
                 disabled={saving}

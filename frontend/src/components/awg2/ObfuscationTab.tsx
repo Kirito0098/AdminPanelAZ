@@ -37,6 +37,8 @@ const FPS = [
 
 interface ObfuscationTabProps {
   health: Awg2HealthResponse | null
+  /** HA replica: профиль обфускации только для просмотра. */
+  readonly?: boolean
 }
 
 function paramPreview(params?: Record<string, string>) {
@@ -46,19 +48,18 @@ function paramPreview(params?: Record<string, string>) {
     .slice(0, 12)
 }
 
-export default function ObfuscationTab({ health }: ObfuscationTabProps) {
+export default function ObfuscationTab({ health, readonly = false }: ObfuscationTabProps) {
   const { activeNode } = useNode()
-  return <ObfuscationPanel key={activeNode?.id ?? 'none'} health={health} />
+  return <ObfuscationPanel key={activeNode?.id ?? 'none'} health={health} readonly={readonly} />
 }
 
-function ObfuscationPanel({ health }: ObfuscationTabProps) {
+function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = !health?.installed
-
   const [profile, setProfile] = useState<Awg2ObfuscationResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [reimportAlert, setReimportAlert] = useState(false)
   const [haErrors, setHaErrors] = useState<Array<{ node_name?: string | null; error?: string | null }>>([])
@@ -69,27 +70,34 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
   const [mtu, setMtu] = useState('')
   const [host, setHost] = useState('')
 
+  const disabled = !health?.installed || readonly || loadError != null
+
   const applyProfileToForm = useCallback((data: Awg2ObfuscationResponse) => {
     if (data.preset) setPreset(data.preset)
     if (data.template) setTemplate(data.template)
     if (data.fp) setFp(data.fp)
-    if (data.mtu != null && data.mtu !== '') setMtu(String(data.mtu))
-    if (typeof data.host === 'string') setHost(data.host)
+    setMtu(data.mtu != null && data.mtu !== '' ? String(data.mtu) : '')
+    setHost(typeof data.host === 'string' ? data.host : '')
   }, [])
 
   const load = useCallback(async () => {
     if (!health?.installed) {
       setProfile(null)
+      setLoadError(null)
       setLoading(false)
       return
     }
     setLoading(true)
+    setLoadError(null)
     try {
       const data = await getAwg2Obfuscation()
       setProfile(data)
+      setLoadError(null)
       applyProfileToForm(data)
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Не удалось загрузить профиль обфускации')
+      const message = err instanceof Error && err.message ? err.message : 'Не удалось загрузить профиль обфускации'
+      setLoadError(message)
+      notifyError(message)
     } finally {
       setLoading(false)
     }
@@ -120,7 +128,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
       const data = await regenerateAwg2Obfuscation()
       handleMutateResult(data, 'Профиль обфускации перегенерирован')
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Ошибка regenerate')
+      notifyError(err instanceof Error ? err.message : 'Ошибка перегенерации')
     } finally {
       setBusy(false)
     }
@@ -138,7 +146,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
       })
       handleMutateResult(data, 'Профиль обфускации применён')
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Ошибка apply')
+      notifyError(err instanceof Error ? err.message : 'Ошибка применения')
     } finally {
       setBusy(false)
     }
@@ -162,7 +170,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
       return
     }
     confirm({
-      title: `Применить preset ${preset}?`,
+      title: `Применить пресет «${preset}»?`,
       description:
         `Параметры обфускации на узле изменятся. Клиенты ${protocolLabel('amneziawg2')} не подключатся, пока не переимпортируют конфиги на устройствах.`,
       confirmLabel: 'Применить',
@@ -178,6 +186,19 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
     )
   }
 
+  if (loadError) {
+    return (
+      <div className="space-y-4">
+        <SettingsAlert variant="danger" title="Не удалось загрузить профиль обфускации">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Повторить
+        </Button>
+      </div>
+    )
+  }
+
   const preview = paramPreview(profile?.params)
   const hasProfile = Boolean(profile?.preset || preview.length > 0)
 
@@ -185,13 +206,13 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
     <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
       {reimportAlert && (
-        <SettingsAlert variant="warning" title="Требуется re-import">
+        <SettingsAlert variant="warning" title="Требуется переимпорт">
           Параметры обфускации изменились. Переимпортируйте клиентские конфиги {protocolLabel('amneziawg2')} на устройствах.
         </SettingsAlert>
       )}
 
       {haErrors.length > 0 && (
-        <SettingsAlert variant="warning" title="HA sync: предупреждения">
+        <SettingsAlert variant="warning" title="HA-синхронизация: предупреждения">
           <ul className="list-disc space-y-1 pl-4">
             {haErrors.map((item, index) => (
               <li key={`${item.node_name ?? 'node'}-${index}`}>
@@ -206,9 +227,9 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <CardTitle className="text-base">Применить preset</CardTitle>
+            <CardTitle className="text-base">Применить пресет</CardTitle>
             <CardDescription>
-              После apply нужен re-import конфигов на устройствах ·{' '}
+              После применения нужен переимпорт конфигов на устройствах ·{' '}
               <code className="text-[11px]">awg-obfuscation --apply</code>
             </CardDescription>
             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -236,7 +257,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1.5">
-              <Label htmlFor="awg2-obf-preset">Preset</Label>
+              <Label htmlFor="awg2-obf-preset">Пресет</Label>
               <Select value={preset} onValueChange={setPreset} disabled={disabled || busy}>
                 <SelectTrigger id="awg2-obf-preset">
                   <SelectValue />
@@ -251,7 +272,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="awg2-obf-template">Template</Label>
+              <Label htmlFor="awg2-obf-template">Шаблон</Label>
               <Select value={template} onValueChange={setTemplate} disabled={disabled || busy}>
                 <SelectTrigger id="awg2-obf-template">
                   <SelectValue />
@@ -266,7 +287,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="awg2-obf-fp">Fingerprint</Label>
+              <Label htmlFor="awg2-obf-fp">Отпечаток</Label>
               <Select value={fp} onValueChange={setFp} disabled={disabled || busy}>
                 <SelectTrigger id="awg2-obf-fp">
                   <SelectValue />
@@ -281,7 +302,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="awg2-obf-mtu">MTU (опционально)</Label>
+              <Label htmlFor="awg2-obf-mtu">MTU (необязательно)</Label>
               <Input
                 id="awg2-obf-mtu"
                 type="number"
@@ -294,7 +315,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
               />
             </div>
             <div className="space-y-1.5 sm:col-span-2 lg:col-span-2">
-              <Label htmlFor="awg2-obf-host">Host (опционально)</Label>
+              <Label htmlFor="awg2-obf-host">Хост (необязательно)</Label>
               <Input
                 id="awg2-obf-host"
                 placeholder="yandex.ru"
@@ -314,7 +335,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
               onClick={askRegenerate}
             >
               <Sparkles className="mr-1.5 h-4 w-4" />
-              Regenerate
+              Перегенерировать
             </Button>
             <Button type="button" size="sm" disabled={disabled || busy} onClick={askApply}>
               Применить
@@ -326,7 +347,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Текущий профиль</CardTitle>
-          <CardDescription>Активные параметры на узле после последнего apply / regenerate</CardDescription>
+          <CardDescription>Активные параметры на узле после последнего применения или перегенерации</CardDescription>
         </CardHeader>
         <CardContent>
           {!hasProfile ? (
@@ -335,7 +356,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
             <div className="space-y-3">
               <dl className="grid gap-x-6 gap-y-2 rounded-xl border bg-muted/15 px-4 py-3 text-sm sm:grid-cols-3">
                 <div className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">Host</dt>
+                  <dt className="text-xs text-muted-foreground">Хост</dt>
                   <dd className="mt-0.5 truncate font-mono text-xs font-medium" title={profile?.host || undefined}>
                     {profile?.host || '—'}
                   </dd>
@@ -345,7 +366,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
                   <dd className="mt-0.5 font-mono text-xs font-medium">{profile?.mtu ?? '—'}</dd>
                 </div>
                 <div className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">Generated</dt>
+                  <dt className="text-xs text-muted-foreground">Создан</dt>
                   <dd
                     className="mt-0.5 truncate font-mono text-xs font-medium"
                     title={profile?.generated || undefined}
@@ -360,7 +381,7 @@ function ObfuscationPanel({ health }: ObfuscationTabProps) {
                   <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
                     <p className="text-xs font-medium text-muted-foreground">
                       Параметры обфускации
-                      <span className="ml-1.5 tabular-nums text-muted-foreground/80">· {preview.length}</span>
+                      <span className="ml-1.5 tabular-nums text-muted-foreground">· {preview.length}</span>
                     </p>
                     <span className="text-[10px] text-muted-foreground">без I-пакетов</span>
                   </div>

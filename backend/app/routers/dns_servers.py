@@ -14,13 +14,9 @@ from app.models import User
 from app.schemas import DnsServersStateOut, DnsServersUpdate
 from app.services.action_log import log_action
 from app.services.kresd_dns_choice import DnsServersUnsupportedError
-from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
-from app.services.node_sync.groups import (
-    find_sync_group_for_primary,
-    get_replica_nodes,
-    is_auto_sync_enabled,
-    require_ha_primary_for_config_ops,
-)
+from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_sync.groups import require_ha_primary_for_config_ops
+from app.services.node_sync.replica_apply import enqueue_replica_apply
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +54,8 @@ def apply_dns_servers(
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
-    result["warnings"] = [*(result.get("warnings") or []), *_replicate_to_replicas(db, node.id, payload)]
+    result["warnings"] = [*(result.get("warnings") or [])]
+    replica_task_id = _replicate_to_replicas(db, node.id, payload)
     log_action(
         db,
         action="dns_servers_choice",
@@ -69,21 +66,14 @@ def apply_dns_servers(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return DnsServersStateOut(**result)
+    return DnsServersStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
-def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate) -> list[str]:
-    """Apply the same choice on HA replicas (kresd.conf is not part of the config-file sync)."""
-    group = find_sync_group_for_primary(db, node_id)
-    if group is None or not is_auto_sync_enabled(group):
-        return []
-    warnings: list[str] = []
-    for replica in get_replica_nodes(db, group):
-        try:
-            get_adapter_for_node(replica).apply_dns_servers(antizapret=payload.antizapret, vpn=payload.vpn)
-        except (DnsServersUnsupportedError, HTTPException) as exc:
-            warnings.append(f"Реплика «{replica.name}»: {getattr(exc, 'detail', exc)}")
-        except Exception as exc:  # best-effort: одна реплика не должна ломать ответ панели
-            logger.warning("dns_servers: реплика %s (%s): %s", replica.id, replica.name, exc)
-            warnings.append(f"Реплика «{replica.name}»: {exc}")
-    return warnings
+def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate) -> str | None:
+    """DNS на репликах — фоновой задачей; kresd.conf не входит в файловую синхронизацию."""
+    return enqueue_replica_apply(
+        db,
+        node_id,
+        lambda adapter: adapter.apply_dns_servers(antizapret=payload.antizapret, vpn=payload.vpn),
+        label="DNS-серверы",
+    )

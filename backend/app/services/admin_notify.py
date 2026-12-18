@@ -2,30 +2,46 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import fcntl
+import hashlib
 import html
 import json
 import logging
+import os
+import re
+import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import psutil
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import User, UserRole
+from app.models import AdminPanelNotification, AdminPanelNotificationState, User, UserRole
 from app.services.admin_panel_notifications import (
     bell_title,
+    category_for_event,
     humanize_bell_message,
+    notify_stream_update,
     write_admin_panel_notification,
 )
 from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.background_gate import run_background_step
 from app.services.admin_notify_settings_text import (
     parse_mini_details_kv,
     user_action_tg_action_line,
 )
 from app.services.feature_guards import get_feature_service
-from app.services.notify_time import format_notify_when, resolve_notify_timezone
+from app.services.notify_time import (
+    effective_user_timezone,
+    format_notify_when,
+    resolve_notify_timezone,
+)
 from app.services.protocols import CANONICAL_PROTOCOLS, normalize_protocol, protocol_label
 from app.services.notify_backends import dispatch_admin_notify, register_notify_backend
 from app.services.telegram import send_tg_message
@@ -152,46 +168,6 @@ PERSONAL_OWNER_NOTIFY_KEY_ORDER = (
     "temp_block_reminder",
 )
 
-CLIENT_BLOCK_NOTIFY_EVENTS = frozenset({
-    "openvpn_client_block_toggle",
-    "openvpn_temp_block",
-    "openvpn_perm_block",
-    "openvpn_unblock",
-    "wg_client_temp_block_set",
-    "wg_client_permanent_block_set",
-    "wg_client_block_clear",
-    "wg_temp_block",
-    "wg_perm_block",
-    "wg_unblock",
-})
-
-SETTINGS_CHANGE_NOTIFY = frozenset({
-    "settings_port_update",
-    "settings_telegram_auth_update",
-    "settings_nightly_update",
-    "settings_backup_update",
-    "settings_backup_create",
-    "settings_backup_restore",
-    "settings_backup_upload",
-    "settings_backup_delete",
-    "settings_restart_service",
-    "settings_user_password_update",
-    "settings_user_role_update",
-    "settings_cidr_update_queued",
-    "settings_cidr_rollback_queued",
-    "settings_cidr_db_refresh_queued",
-    "settings_cidr_db_schedule_update",
-    "settings_cidr_db_clear",
-    "settings_cidr_generate_from_db",
-    "settings_antifilter_refresh",
-    "settings_run_doall",
-    "settings_vpn_network_publish",
-    "settings_reboot_schedule",
-    "settings_reboot_cancel",
-    "settings_reboot_execute",
-    "settings_self_service_limits_update",
-})
-
 SETTINGS_TG_TITLES = {
     "settings_port_update": "Порт панели",
     "settings_telegram_auth_update": "Авторизация Telegram",
@@ -203,6 +179,13 @@ SETTINGS_TG_TITLES = {
     "settings_backup_upload": "Бэкапы",
     "settings_backup_delete": "Бэкапы",
     "settings_backup_auto_failed": "Ошибка авто-бэкапа",
+    "settings_backup_telegram_failed": "Бэкап не отправлен в Telegram",
+    "settings_backup_awg2_skipped": "Бэкап без слоя AWG 2.0",
+    "settings_backup_test_telegram": "Тест бэкапа в Telegram",
+    "settings_monitor_update": "Монитор ресурсов",
+    "settings_retention_update": "Хранение данных",
+    "user_visible_vpn_profiles_default": "Видимость профилей VPN",
+    "inactive_user_grace_period_months": "Срок хранения конфигов",
     "settings_restart_service": "Перезапуск сервиса",
     "settings_user_password_update": "Пароль пользователя",
     "settings_user_role_update": "Роль пользователя",
@@ -245,9 +228,116 @@ _PREF_KEY_MAP = {
     "config_recreate": "config_create",
     "traffic_limit_block": "traffic_limit",
     "traffic_limit_unblock": "traffic_limit",
+    "traffic_limit": "traffic_limit",
     "node_online": "node_offline",
     "openvpn_buffer_guard": "openvpn_buffer_guard_triggered",
 }
+
+TELEGRAM_MESSAGE_MAX = 4096
+_NOTIFY_VALUE_MAX = 256
+_NOTIFY_DETAILS_MAX = 1500
+_RESOURCE_ALERT_STATE_KEY = "resource_alert_cooldowns"
+_UNLINKED_LOCK_NAME = "notify-state"
+_ALLOWED_DETAIL_TAGS = frozenset({"b", "code", "i", "u", "s"})
+_ALLOWED_DETAIL_TAG_RE = re.compile(r"</?(b|code|i|u|s)>")
+
+
+def _clip_text(value: object, limit: int = _NOTIFY_VALUE_MAX) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _escape_notify_details(raw: str | None) -> str:
+    """Escape details while keeping balanced, server-allowed markup tags."""
+    text = str(raw or "")
+    out: list[str] = []
+    stack: list[str] = []
+    pos = 0
+    for match in _ALLOWED_DETAIL_TAG_RE.finditer(text):
+        out.append(html.escape(text[pos : match.start()], quote=False))
+        tag = match.group(1)
+        closing = match.group(0).startswith("</")
+        if closing:
+            if stack and stack[-1] == tag:
+                stack.pop()
+                out.append(match.group(0))
+            else:
+                out.append(html.escape(match.group(0), quote=False))
+        else:
+            if tag in _ALLOWED_DETAIL_TAGS:
+                stack.append(tag)
+                out.append(f"<{tag}>")
+            else:
+                out.append(html.escape(match.group(0), quote=False))
+        pos = match.end()
+    out.append(html.escape(text[pos:], quote=False))
+    while stack:
+        out.append(f"</{stack.pop()}>")
+    return "".join(out)
+
+
+def _short_session_for(db: Session) -> Session:
+    """Independent short session on the same bind; never commits/rolls back the caller's session."""
+    try:
+        bind = db.get_bind()
+    except Exception:  # noqa: BLE001 - a mocked/detached session has no bind; fall back to it
+        return db
+    if bind is None:
+        return db
+    return Session(bind=bind)
+
+
+def _caller_has_uncommitted_writes(db: Session) -> bool:
+    try:
+        if db.new or db.dirty or db.deleted:
+            return True
+        if not db.in_transaction():
+            return False
+        connection = db.connection()
+        dbapi = getattr(connection.connection, "dbapi_connection", None)
+        return bool(getattr(dbapi, "in_transaction", False))
+    except Exception:  # noqa: BLE001 - mock/closed session is treated as clean
+        return False
+
+
+def _write_bell_in_caller_savepoint(
+    db: Session,
+    *,
+    event_type: str,
+    title: str,
+    message: str,
+    level: str,
+    action_payload: dict | None,
+    read_for_username: str | None,
+) -> AdminPanelNotification:
+    with db.begin_nested():
+        row = AdminPanelNotification(
+            category=category_for_event(event_type),
+            level=level,
+            event_type=event_type,
+            title=(title or event_type)[:200],
+            message=message or "",
+            action_payload=json.dumps(action_payload, ensure_ascii=False)
+            if action_payload
+            else None,
+        )
+        db.add(row)
+        db.flush()
+        if read_for_username:
+            author = db.query(User).filter(User.username == read_for_username).first()
+            if author is not None and author.role == UserRole.admin:
+                db.add(
+                    AdminPanelNotificationState(
+                        user_id=author.id,
+                        notification_id=row.id,
+                        read_at=datetime.utcnow(),
+                    )
+                )
+                db.flush()
+    notify_stream_update()
+    return row
 
 
 def _mini_protocol_label(raw_value: str | None) -> str:
@@ -255,7 +345,7 @@ def _mini_protocol_label(raw_value: str | None) -> str:
 
 
 def _fmt_code(value: str | None) -> str:
-    text = str(value or "").strip()
+    text = _clip_text(value)
     return f"<code>{html.escape(text) if text else '—'}</code>"
 
 
@@ -263,7 +353,7 @@ def _fmt_protocol(target_type: str | None) -> str:
     kind = normalize_protocol(target_type)
     if kind not in CANONICAL_PROTOCOLS:
         return ""
-    return protocol_label(kind)
+    return _mini_protocol_label(kind)
 
 
 def _protocol_emoji(target_type: str | None) -> str:
@@ -290,7 +380,13 @@ def _format_notify_card(
     if detail_lines:
         lines.extend(line for line in detail_lines if line)
     lines.append(when)
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    while len(text) > TELEGRAM_MESSAGE_MAX and len(lines) > 2:
+        lines.pop(-2)
+        text = "\n".join(lines)
+    if len(text) > TELEGRAM_MESSAGE_MAX:
+        text = text[: TELEGRAM_MESSAGE_MAX - 1] + "…"
+    return text
 
 
 def _line_code(icon: str, label: str, value: str | None) -> str:
@@ -298,7 +394,7 @@ def _line_code(icon: str, label: str, value: str | None) -> str:
 
 
 def _line_text(icon: str, label: str, text: str) -> str:
-    return _line_html(icon, label, html.escape(text))
+    return _line_html(icon, label, html.escape(_clip_text(text, _NOTIFY_DETAILS_MAX)))
 
 
 def _line_html(icon: str, label: str, markup: str) -> str:
@@ -318,7 +414,7 @@ def _client_detail_lines(target_type: str | None, target_name: str | None) -> li
 def _node_detail_line(node_id: int | None, node_name: str | None) -> str | None:
     if not node_id and not node_name:
         return None
-    label = (node_name or "-").strip()
+    label = _clip_text(node_name or "-") or "-"
     suffix = f" (#{node_id})" if node_id is not None else ""
     return f"📡 Узел : {_fmt_code(label)}{suffix}"
 
@@ -343,9 +439,11 @@ def _fmt_ip_line(remote_addr: str | None) -> str:
 
 
 def _fmt_actor(actor_username: str | None, *, as_admin: bool = False) -> str:
+    if str(actor_username or "").strip().lower() in {"system", "user_traffic_limit"}:
+        return "🤖 Система"
     icon = "👨‍💼" if as_admin else "👤"
     role = "Администратор" if as_admin else "Пользователь"
-    return f"{icon} {role} {_fmt_code(actor_username)}"
+    return f"{icon} {role} {_fmt_code(_clip_text(actor_username, 128))}"
 
 
 def _fmt_device(user_agent: str | None, *, login_via: str | None = None) -> str | None:
@@ -353,7 +451,7 @@ def _fmt_device(user_agent: str | None, *, login_via: str | None = None) -> str 
     if not label:
         return None
     icon = "📱" if is_mobile_user_agent(user_agent) and not login_via else "💻"
-    return f"{icon} Устройство {html.escape(label)}"
+    return f"{icon} Устройство {html.escape(_clip_text(label, 200))}"
 
 
 def _login_context_lines(
@@ -515,6 +613,30 @@ def _open_notify_state_session() -> Session:
     return SessionLocal()
 
 
+def _state_lock_path(state_db: Session) -> Path:
+    try:
+        url = str(state_db.get_bind().url)
+    except Exception:  # noqa: BLE001 - a mocked state session has no URL; share one local lock
+        url = "default"
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"adminpanelaz-{_UNLINKED_LOCK_NAME}-{digest}.lock"
+
+
+@contextlib.contextmanager
+def _notify_state_lock(state_db: Session) -> Iterator[None]:
+    path = _state_lock_path(state_db)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def _parse_state_ts(raw: object) -> datetime | None:
     try:
         value = datetime.fromisoformat(str(raw))
@@ -582,6 +704,45 @@ def _save_unlinked_state(
     )
 
 
+def _load_resource_alert_state(
+    db: Session,
+    *,
+    now: datetime,
+    cooldown: timedelta,
+) -> dict[str, datetime]:
+    try:
+        data = json.loads(_get_setting(db, _RESOURCE_ALERT_STATE_KEY, "{}"))
+    except (TypeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    keep_for = max(cooldown, timedelta(days=1))
+    result: dict[str, datetime] = {}
+    for key, value in data.items():
+        ts = _parse_state_ts(value)
+        if ts is not None and (now - ts) < keep_for:
+            result[str(key)] = ts
+    return result
+
+
+def _save_resource_alert_state(db: Session, state: dict[str, datetime]) -> None:
+    _set_setting(
+        db,
+        _RESOURCE_ALERT_STATE_KEY,
+        json.dumps({key: ts.isoformat() for key, ts in state.items()}),
+        commit=True,
+    )
+
+
+def can_send_admin_telegram(db: Session) -> bool:
+    """Global gate for administrative Telegram notifications: feature + switch + token."""
+    if not get_feature_service().is_enabled("telegram"):
+        return False
+    if (_get_setting(db, "telegram_notify_enabled", "false") or "").strip().lower() != "true":
+        return False
+    return bool((_get_setting(db, "telegram_bot_token", "") or "").strip())
+
+
 class AdminNotifyService:
     # Suppress duplicate unlinked-login alerts from double Mini App /auth calls.
     _UNLINKED_NOTIFY_COOLDOWN = timedelta(seconds=60)
@@ -595,8 +756,8 @@ class AdminNotifyService:
 
     def __init__(self, *, logger_instance: logging.Logger | None = None):
         self.logger = logger_instance or logger
-        self._resource_alert_cooldowns: dict[tuple[str, int | None], datetime] = {}
         self._monitor_lock = threading.Lock()
+        self._monitor_thread: threading.Thread | None = None
 
     def send_tg_login_unlinked(
         self,
@@ -627,27 +788,28 @@ class AdminNotifyService:
         state_db: Session | None = None
         try:
             state_db = _open_notify_state_session()
-            cooldowns, recent = _load_unlinked_state(
-                state_db,
-                now=now,
-                cooldown_ttl=self._UNLINKED_COOLDOWN_TTL,
-                max_ids=self._UNLINKED_COOLDOWN_MAX_IDS,
-                mini_window=self._UNLINKED_MINI_WINDOW,
-            )
+            with _notify_state_lock(state_db):
+                cooldowns, recent = _load_unlinked_state(
+                    state_db,
+                    now=now,
+                    cooldown_ttl=self._UNLINKED_COOLDOWN_TTL,
+                    max_ids=self._UNLINKED_COOLDOWN_MAX_IDS,
+                    mini_window=self._UNLINKED_MINI_WINDOW,
+                )
 
-            last = cooldowns.get(tg_id)
-            if last is not None and (now - last) < self._UNLINKED_NOTIFY_COOLDOWN:
-                allowed = False
-            elif mini and len(recent) >= self._UNLINKED_MINI_LIMIT:
-                allowed = False
-            else:
-                allowed = True
-                cooldowns[tg_id] = now
-                cooldowns = _trim_cooldowns(cooldowns, self._UNLINKED_COOLDOWN_MAX_IDS)
-                if mini:
-                    recent.append(now)
+                last = cooldowns.get(tg_id)
+                if last is not None and (now - last) < self._UNLINKED_NOTIFY_COOLDOWN:
+                    allowed = False
+                elif mini and len(recent) >= self._UNLINKED_MINI_LIMIT:
+                    allowed = False
+                else:
+                    allowed = True
+                    cooldowns[tg_id] = now
+                    cooldowns = _trim_cooldowns(cooldowns, self._UNLINKED_COOLDOWN_MAX_IDS)
+                    if mini:
+                        recent.append(now)
 
-            _save_unlinked_state(state_db, cooldowns, recent)
+                _save_unlinked_state(state_db, cooldowns, recent)
             return allowed
         except Exception as exc:
             # Без персистентного состояния лучше промолчать, чем залить админов
@@ -675,105 +837,122 @@ class AdminNotifyService:
         user_agent: str | None = None,
         login_via: str | None = None,
         read_for_author: bool | None = None,
+        recipient_user_id: int | None = None,
     ) -> None:
         # Своё действие автору не показываем новым. По умолчанию — по списку событий,
         # результат фоновой задачи передаёт флаг сам: успех — да, с ошибками — нет.
         author_action = (
             event_type in SELF_ACTION_EVENTS if read_for_author is None else read_for_author
         )
-        # Bell first — must run even when Telegram is off; never blocks Telegram delivery.
+        notify_db = _short_session_for(db)
         try:
-            context = " · ".join(
-                part
-                for part in (
-                    f"Кто: {actor_username}" if actor_username else "",
-                    f"Объект: {target_name}" if target_name else "",
-                    f"Узел: {node_name}" if node_name else "",
+            # Bell first — must run even when Telegram is off; never blocks Telegram delivery.
+            # Own session: ни коммит, ни rollback колокольчика не трогают транзакцию вызывающего.
+            try:
+                actor_label = actor_username
+                if str(actor_username or "").strip().lower() in {"system", "user_traffic_limit"}:
+                    actor_label = "Система"
+                context = " · ".join(
+                    part
+                    for part in (
+                        f"Кто: {actor_label}" if actor_label else "",
+                        f"Объект: {target_name}" if target_name else "",
+                        f"Узел: {node_name}" if node_name else "",
+                    )
+                    if part
                 )
-                if part
-            )
-            write_admin_panel_notification(
-                db,
-                event_type=event_type,
-                title=bell_title(event_type)[:200],
-                message="\n".join(
-                    part for part in (context, humanize_bell_message(details)) if part
-                )[:2000],
-                level="error" if "fail" in event_type or event_type.endswith("_failed") else "info",
-                action_payload={"node_id": node_id} if node_id is not None else None,
-                read_for_username=actor_username if author_action else None,
-            )
-        except Exception as exc:
-            self.logger.warning("bell notify error: %s", exc)
-
-        try:
-            if not get_feature_service().is_enabled("telegram"):
-                return
-            if _get_setting(db, "telegram_notify_enabled", "false") != "true":
-                return
-            bot_token = _get_setting(db, "telegram_bot_token", "").strip()
-            if not bot_token:
-                return
-
-            pref_key = _PREF_KEY_MAP.get(event_type, event_type)
-            notify_users = [
-                u for u in db.query(User).filter(User.telegram_id.isnot(None)).all()
-                if u.has_tg_notify_event(pref_key)
-            ]
-            # Admin broadcast events must not go to role=user via defaults.
-            # Owner reminders (PERSONAL_OWNER_NOTIFY_KEYS) are delivered via user_reminder_service.
-            if pref_key not in PERSONAL_OWNER_NOTIFY_KEYS:
-                notify_users = [u for u in notify_users if u.role == UserRole.admin]
-            notify_users = filter_notify_recipients(
-                db,
-                notify_users,
-                lambda key, default="": _get_setting(db, key, default),
-            )
-            if author_action and actor_username:
-                # Своё действие не дублируем автору в личку; остальным админам — по-прежнему.
-                notify_users = [u for u in notify_users if u.username != actor_username]
-            if not notify_users:
-                return
-
-            actor_user = None
-            if actor_username:
-                actor_user = (
-                    db.query(User)
-                    .filter(User.username == actor_username)
-                    .first()
+                bell_kwargs = dict(
+                    event_type=event_type,
+                    title=bell_title(event_type)[:200],
+                    message="\n".join(
+                        part for part in (context, humanize_bell_message(details)) if part
+                    )[:2000],
+                    level="error" if "fail" in event_type or event_type.endswith("_failed") else "info",
+                    action_payload={"node_id": node_id} if node_id is not None else None,
+                    read_for_username=actor_username if author_action else None,
                 )
-            resolved_timezone = resolve_notify_timezone(
-                client_timezone,
-                user=actor_user,
-                users=notify_users,
-            )
+                if _caller_has_uncommitted_writes(db):
+                    _write_bell_in_caller_savepoint(db, **bell_kwargs)
+                else:
+                    write_admin_panel_notification(notify_db, **bell_kwargs)
+            except Exception as exc:  # noqa: BLE001 - сбой колокольчика не должен блокировать Telegram
+                self.logger.warning("bell notify error: %s", exc)
 
-            text = self._build_text(
-                event_type,
-                actor_username,
-                target_name,
-                target_type,
-                remote_addr,
-                details,
-                subject_name,
-                client_timezone=resolved_timezone,
-                user_agent=user_agent,
-                login_via=login_via,
-                node_id=node_id,
-                node_name=node_name,
-            )
-            if text is None:
-                return
+            try:
+                if not can_send_admin_telegram(notify_db):
+                    return
+                bot_token = (_get_setting(notify_db, "telegram_bot_token", "") or "").strip()
 
-            dispatch_admin_notify(
-                db,
-                event_type=event_type,
-                text=text,
-                recipients=notify_users,
-                bot_token=bot_token,
-            )
-        except Exception as exc:
-            self.logger.warning("TG admin notify error: %s", exc)
+                pref_key = _PREF_KEY_MAP.get(event_type, event_type)
+                if pref_key in PERSONAL_OWNER_NOTIFY_KEYS:
+                    # Персональное напоминание никогда не становится broadcast: только явный владелец.
+                    if recipient_user_id is None:
+                        return
+                    recipients_query = notify_db.query(User).filter(
+                        User.id == recipient_user_id,
+                        User.is_active.is_(True),
+                    )
+                else:
+                    # Admin broadcast events must not go to role=user or deactivated admins.
+                    recipients_query = notify_db.query(User).filter(
+                        User.role == UserRole.admin,
+                        User.is_active.is_(True),
+                        User.telegram_id.isnot(None),
+                    )
+                notify_users = [
+                    u
+                    for u in recipients_query.all()
+                    if u.is_active
+                    and (u.telegram_id or "").strip()
+                    and u.has_tg_notify_event(pref_key)
+                ]
+                notify_users = filter_notify_recipients(
+                    notify_users,
+                    lambda key, default="": _get_setting(notify_db, key, default),
+                )
+                if author_action and actor_username:
+                    # Своё действие не дублируем автору в личку; остальным админам — по-прежнему.
+                    notify_users = [u for u in notify_users if u.username != actor_username]
+                if not notify_users:
+                    return
+
+                explicit_tz = resolve_notify_timezone(client_timezone)
+                timezone_recipients: dict[str | None, list[User]] = {}
+                for user in notify_users:
+                    tz = effective_user_timezone(user)
+                    if not tz and actor_username and user.username == actor_username:
+                        tz = explicit_tz
+                    timezone_recipients.setdefault(tz, []).append(user)
+
+                for tz, recipients in timezone_recipients.items():
+                    text = self._build_text(
+                        event_type,
+                        actor_username,
+                        target_name,
+                        target_type,
+                        remote_addr,
+                        details,
+                        subject_name,
+                        client_timezone=tz,
+                        user_agent=user_agent,
+                        login_via=login_via,
+                        node_id=node_id,
+                        node_name=node_name,
+                    )
+                    if text is None:
+                        continue
+                    dispatch_admin_notify(
+                        notify_db,
+                        event_type=event_type,
+                        text=text,
+                        recipients=recipients,
+                        bot_token=bot_token,
+                    )
+            except Exception as exc:  # noqa: BLE001 - сбой Telegram-уведомления не ломает вызывающего
+                self.logger.warning("TG admin notify error: %s", exc)
+        finally:
+            if notify_db is not db:
+                notify_db.close()
 
     def send_login_success(
         self,
@@ -1128,31 +1307,66 @@ class AdminNotifyService:
             ),
         )
         with self._monitor_lock:
-            for alert, value, threshold, source, send in metrics:
-                if value is None or value < threshold:
-                    continue
-                sustained_ok, sustained_detail = is_sustained_high(
-                    db,
-                    source=source,
-                    node_id=node_id,
-                    threshold=float(threshold),
-                    current_value=float(value),
-                    sustained_seconds=cfg.monitor_sustained_seconds,
-                    sample_interval_seconds=self._sustained_sample_interval(source),
-                )
-                if not sustained_ok:
-                    continue
-                key = (alert, node_id)
-                last = self._resource_alert_cooldowns.get(key)
-                if last is not None and (now - last) < cooldown:
-                    continue
-                self._resource_alert_cooldowns[key] = now
-                send(
-                    db,
-                    details=format_alert_details(float(value), float(threshold), sustained_detail),
-                    node_id=node_id,
-                    node_name=node_name,
-                )
+            state_db: Session | None = None
+            try:
+                state_db = _open_notify_state_session()
+                with _notify_state_lock(state_db):
+                    try:
+                        state = _load_resource_alert_state(state_db, now=now, cooldown=cooldown)
+                    except Exception as exc:  # noqa: BLE001 - state failure must not silence alerts
+                        self.logger.warning("resource alert state load error: %s", exc)
+                        state = {}
+                    changed = False
+                    for alert, value, threshold, source, send in metrics:
+                        if value is None or value < threshold:
+                            continue
+                        sustained_ok, sustained_detail = is_sustained_high(
+                            db,
+                            source=source,
+                            node_id=node_id,
+                            threshold=float(threshold),
+                            current_value=float(value),
+                            sustained_seconds=cfg.monitor_sustained_seconds,
+                            sample_interval_seconds=self._sustained_sample_interval(source),
+                        )
+                        if not sustained_ok:
+                            continue
+                        source_value = source.value if isinstance(source, SustainedMetricSource) else str(source)
+                        key = f"{alert}:{node_id}:{source_value}"
+                        last = _parse_state_ts(state.get(key))
+                        if last is not None and (now - last) < cooldown:
+                            continue
+                        effective_node_name = node_name
+                        if node_id is None:
+                            if source == SustainedMetricSource.panel_backend_cpu:
+                                effective_node_name = "Процесс панели"
+                            elif source in (
+                                SustainedMetricSource.panel_host_cpu,
+                                SustainedMetricSource.panel_host_ram,
+                            ):
+                                effective_node_name = "Хост панели"
+                        try:
+                            send(
+                                db,
+                                details=format_alert_details(float(value), float(threshold), sustained_detail),
+                                node_id=node_id,
+                                node_name=effective_node_name,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - retry next tick if one source failed
+                            self.logger.warning("resource alert send error: %s", exc)
+                            continue
+                        state[key] = now
+                        changed = True
+                    if changed:
+                        try:
+                            _save_resource_alert_state(state_db, state)
+                        except Exception as exc:  # noqa: BLE001 - next tick re-checks the sample
+                            self.logger.warning("resource alert state save error: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - monitor must keep running
+                self.logger.warning("resource alert gate error: %s", exc)
+            finally:
+                if state_db is not None:
+                    state_db.close()
 
     @staticmethod
     def _sustained_sample_interval(source: SustainedMetricSource) -> int:
@@ -1164,15 +1378,19 @@ class AdminNotifyService:
         return cfg.monitor_check_interval_seconds
 
     def start_monitor(self) -> None:
-        if not self._monitor_enabled():
-            self.logger.info("Resource monitor disabled (MONITOR_ENABLED=false)")
-            return
-        thread = threading.Thread(
-            target=self._monitor_loop,
-            daemon=True,
-            name="resource-monitor",
-        )
-        thread.start()
+        with self._monitor_lock:
+            if self._monitor_thread is not None and self._monitor_thread.is_alive():
+                return
+            if not self._monitor_enabled():
+                self.logger.info("Resource monitor disabled (MONITOR_ENABLED=false)")
+                return
+            thread = threading.Thread(
+                target=self._monitor_loop,
+                daemon=True,
+                name="resource-monitor",
+            )
+            self._monitor_thread = thread
+            thread.start()
 
     def _monitor_enabled(self) -> bool:
         return get_feature_service().is_enabled("resource_monitor")
@@ -1339,6 +1557,47 @@ class AdminNotifyService:
                 detail_lines=detail_lines,
             )
 
+        if event_type == "traffic_limit":
+            detail_lines = [_line_code("👤", "Пользователь", target_name)]
+            if details:
+                detail_lines.append(_line_text("📋", "Детали", details))
+            return _format_notify_card(
+                "🚫 <b>Лимит трафика пользователя исчерпан</b>",
+                when,
+                detail_lines=detail_lines,
+            )
+
+        if event_type == "access_request":
+            detail_lines = []
+            if target_name:
+                detail_lines.append(_line_text("📨", "Заявка", target_name))
+            if details:
+                detail_lines.append(_line_text("📋", "Детали", details))
+            return _format_notify_card(
+                "📨 <b>Заявка на доступ</b>",
+                when,
+                actor_line=_fmt_actor(actor_username, as_admin=False) if actor_username else None,
+                detail_lines=detail_lines,
+            )
+
+        if event_type == "user_message":
+            detail_lines = [_line_text("👤", "Пользователь", actor_username or "—")]
+            if details:
+                detail_lines.append(_line_text("💬", "Сообщение", details))
+            return _format_notify_card(
+                "✉️ <b>Новое сообщение в чат</b>",
+                when,
+                detail_lines=detail_lines,
+            )
+
+        if event_type == "noc_report":
+            detail_lines = [_line_text("📋", "Детали", details or "Ежедневная/еженедельная сводка NOC")]
+            return _format_notify_card(
+                "📊 <b>NOC: сводка</b>",
+                when,
+                detail_lines=detail_lines,
+            )
+
         if event_type == "traffic_limit_block":
             return _build_traffic_limit_message(
                 title="🚫 <b>Блокировка по лимиту трафика</b>",
@@ -1479,7 +1738,13 @@ class AdminNotifyService:
             detail_lines = [_line_code("👤", "Пользователь", subject_name or actor_username)]
             if event_type != "user_access_expiry_reminder":
                 detail_lines.extend(_client_detail_lines(target_type, target_name))
-            detail_lines.append(_line_html("📋", "Детали", details or "-"))
+            detail_lines.append(
+                _line_html(
+                    "📋",
+                    "Детали",
+                    _escape_notify_details(_clip_text(details, _NOTIFY_DETAILS_MAX)) or "-",
+                )
+            )
             _append_node_detail(detail_lines, node_id=node_id, node_name=node_name)
             return _format_notify_card(
                 titles[event_type],
@@ -1490,45 +1755,62 @@ class AdminNotifyService:
         return None
 
     def _monitor_loop(self) -> None:
-        from app.database import SessionLocal
-
         time.sleep(15)
         psutil.cpu_percent(interval=None)
         time.sleep(1)
-        settings = get_settings()
         while True:
             try:
                 if not self._monitor_enabled():
                     time.sleep(60)
                     continue
 
-                cpu = psutil.cpu_percent(interval=1)
-                ram = psutil.virtual_memory().percent
-                interval_sec = settings.monitor_check_interval_seconds
-
-                db = SessionLocal()
-                try:
-                    from app.services.panel_resource_metrics import persist_host_snapshot
-
-                    persist_host_snapshot(db, cpu_percent=cpu, memory_percent=ram)
-                    self.maybe_send_resource_alert(
-                        db,
-                        cpu_percent=cpu,
-                        ram_percent=ram,
-                        node_name="Panel",
-                    )
-                finally:
-                    db.close()
-
+                _collect_host_monitor_sample()
+                interval_sec = get_settings().monitor_check_interval_seconds
                 time.sleep(max(9, interval_sec - 1))
             except Exception as exc:
                 self.logger.warning("Resource monitor error: %s", exc)
                 time.sleep(60)
 
 
-def _preview_owner_reminder_text(event_key: str) -> str | None:
+def _collect_host_monitor_sample() -> None:
+    """Persist one host CPU/RAM snapshot and run sustained resource alerts."""
+    from app.database import SessionLocal
+    from app.services.panel_resource_metrics import persist_host_snapshot
+
+    cpu = psutil.cpu_percent(interval=1)
+    ram = psutil.virtual_memory().percent
+    db = SessionLocal()
+    try:
+        persist_host_snapshot(db, cpu_percent=cpu, memory_percent=ram)
+        admin_notify_service.maybe_send_resource_alert(
+            db,
+            cpu_percent=cpu,
+            ram_percent=ram,
+            node_name="Panel",
+        )
+    finally:
+        db.close()
+
+
+async def run_resource_monitor_loop() -> None:
+    """Leader-managed host monitor: toggles apply per tick and steps hold the restore gate."""
+    while True:
+        try:
+            if not admin_notify_service._monitor_enabled():
+                logger.debug("Resource monitor skipped — resource_monitor disabled")
+            else:
+                await run_background_step(_collect_host_monitor_sample)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - monitor loop must keep running
+            logger.warning("Resource monitor error: %s", exc)
+        interval = max(9, int(get_settings().monitor_check_interval_seconds or 60))
+        await asyncio.sleep(interval)
+
+
+def _preview_owner_reminder_text(event_key: str, *, client_timezone: str | None = None) -> str | None:
     """Sample text for self-service owner reminders (not routed through _build_text)."""
-    when = _fmt_when(format_notify_when(None))
+    when = _fmt_when(format_notify_when(client_timezone))
     samples = {
         "access_expiry_reminder": _format_notify_card(
             "⚠️ <b>Доступ скоро истечёт</b>",
@@ -1720,6 +2002,29 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
             "details": "750 ENOBUFS in vpn-udp",
             **node_ctx,
         },
+        "bulk_user_nodes": {
+            "event_type": "bulk_user_nodes",
+            "actor_username": actor_username,
+            "target_name": "Добавлен RU-2: 12 пользователей, ошибок 0",
+            "details": "успешно 12, ошибок 0, пропущено 1",
+        },
+        "access_request": {
+            "event_type": "access_request",
+            "actor_username": "vpnuser",
+            "target_name": "Заявка на новый конфиг",
+            "details": "Telegram ID: 987654321 · Пользователь: vpnuser",
+        },
+        "user_message": {
+            "event_type": "user_message",
+            "actor_username": "vpnuser",
+            "details": "Здравствуйте, не подключается конфиг после обновления",
+        },
+        "unlock_redeem": {
+            "event_type": "unlock_redeem",
+            "actor_username": "vpnuser",
+            "target_name": "ABCD-EFGH-IJKL",
+            "target_type": "30 дн.",
+        },
     }
     return samples.get(event_key)
 
@@ -1734,7 +2039,22 @@ def _telegram_notify_backend(
     **kwargs,
 ) -> None:
     for user in recipients:
-        send_tg_message(bot_token, user.telegram_id, text)
+        try:
+            result = send_tg_message(bot_token, user.telegram_id, text)
+        except Exception:  # noqa: BLE001 - one recipient failure must not block the rest
+            logger.warning(
+                "Telegram admin notify failed event=%s user_id=%s",
+                event_type,
+                getattr(user, "id", None),
+                exc_info=True,
+            )
+            continue
+        if result is False:
+            logger.warning(
+                "Telegram admin notify not queued event=%s user_id=%s",
+                event_type,
+                getattr(user, "id", None),
+            )
 
 
 register_notify_backend("telegram", _telegram_notify_backend)
@@ -1742,11 +2062,25 @@ register_notify_backend("telegram", _telegram_notify_backend)
 admin_notify_service = AdminNotifyService()
 
 
-def build_notify_event_preview_text(event_key: str, *, actor_username: str = "admin") -> str | None:
+def build_notify_event_preview_text(
+    event_key: str,
+    *,
+    actor_username: str = "admin",
+    client_timezone: str | None = None,
+) -> str | None:
     """Build a sample Telegram message for manual preview of one notify event."""
-    owner_text = _preview_owner_reminder_text(event_key)
+    owner_text = _preview_owner_reminder_text(event_key, client_timezone=client_timezone)
     if owner_text:
         return owner_text
+
+    if event_key == "noc_report":
+        return _format_notify_card(
+            "📊 <b>NOC: сводка</b>",
+            _fmt_when(format_notify_when(client_timezone)),
+            detail_lines=[
+                _line_text("📋", "Детали", "Ежедневная/еженедельная сводка NOC"),
+            ],
+        )
 
     kwargs = _preview_event_build_kwargs(event_key, actor_username=actor_username)
     if not kwargs:
@@ -1763,6 +2097,7 @@ def build_notify_event_preview_text(event_key: str, *, actor_username: str = "ad
         kwargs.get("remote_addr"),
         kwargs.get("details"),
         kwargs.get("subject_name"),
+        client_timezone=client_timezone,
         user_agent=kwargs.get("user_agent"),
         login_via=kwargs.get("login_via"),
         node_id=node_id,
@@ -1774,15 +2109,19 @@ def build_notify_event_preview_text(event_key: str, *, actor_username: str = "ad
 
 
 def send_notify_event_preview(
-    db: Session,
     *,
     event_key: str,
     telegram_id: str,
     bot_token: str,
     actor_username: str,
+    client_timezone: str | None = None,
 ) -> bool:
     """Send one sample notify message to a single Telegram ID."""
-    text = build_notify_event_preview_text(event_key, actor_username=actor_username)
+    text = build_notify_event_preview_text(
+        event_key,
+        actor_username=actor_username,
+        client_timezone=client_timezone,
+    )
     if not text:
         return False
     preview_note = "🧪 <i>Пример уведомления (тест)</i>\n\n"

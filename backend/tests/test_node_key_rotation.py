@@ -44,7 +44,7 @@ def db(monkeypatch):
 
 def _node(name: str, *, created_days_ago: int, rotated_days_ago: int | None = None, **kwargs) -> Node:
     now = datetime.utcnow()
-    key_hash, key_encrypted = store_api_key("", f"key-{name}")
+    key_hash, key_encrypted = store_api_key(f"key-{name}")
     return Node(
         name=name,
         host="10.0.0.2",

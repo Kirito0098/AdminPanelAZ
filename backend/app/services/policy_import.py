@@ -52,6 +52,10 @@ def _copy_policy_row(source, target, fields: tuple[str, ...]) -> None:
         setattr(target, field, getattr(source, field))
 
 
+def _is_node_default(client_name: str | None) -> bool:
+    return (client_name or "").strip().lower() == "__node_default__"
+
+
 def _copy_policies_for_model(
     db: Session,
     model: type[OpenVpnAccessPolicy] | type[WgAccessPolicy] | type[AmneziaWg2AccessPolicy],
@@ -60,19 +64,30 @@ def _copy_policies_for_model(
     target_node_id: int,
     fields: tuple[str, ...],
 ) -> int:
+    # Один SELECT на таблицу: и источник, и цель. Без этого на узле с 2000
+    # клиентами копирование делало 2000 запросов на таблицу в одной транзакции.
+    rows = (
+        db.query(model)
+        .filter(model.node_id.in_([source_node_id, target_node_id]))
+        .all()
+    )
+    source_rows = [row for row in rows if row.node_id == source_node_id]
+    source_names = {row.client_name for row in source_rows}
+    targets = {}
+    for row in rows:
+        if row.node_id != target_node_id:
+            continue
+        if row.client_name not in source_names and not _is_node_default(row.client_name):
+            db.delete(row)
+            continue
+        targets[row.client_name] = row
     copied = 0
-    for source in db.query(model).filter(model.node_id == source_node_id).all():
-        target = (
-            db.query(model)
-            .filter(
-                model.node_id == target_node_id,
-                model.client_name == source.client_name,
-            )
-            .first()
-        )
+    for source in source_rows:
+        target = targets.get(source.client_name)
         if target is None:
             target = model(node_id=target_node_id, client_name=source.client_name)
             db.add(target)
+            targets[source.client_name] = target
             copied += 1
         _copy_policy_row(source, target, fields)
     return copied
@@ -123,13 +138,16 @@ def copy_single_client_policy(
             .filter_by(node_id=source_node.id, client_name=client_name)
             .first()
         )
-        if source is None:
-            return 0
         target = (
             db.query(OpenVpnAccessPolicy)
             .filter_by(node_id=target_node.id, client_name=client_name)
             .first()
         )
+        if source is None:
+            if target is not None:
+                db.delete(target)
+                db.flush()
+            return 0
         if target is None:
             target = OpenVpnAccessPolicy(node_id=target_node.id, client_name=client_name)
             db.add(target)
@@ -145,13 +163,16 @@ def copy_single_client_policy(
             .filter_by(node_id=source_node.id, client_name=normalized)
             .first()
         )
-        if source is None:
-            return 0
         target = (
             db.query(AmneziaWg2AccessPolicy)
             .filter_by(node_id=target_node.id, client_name=normalized)
             .first()
         )
+        if source is None:
+            if target is not None:
+                db.delete(target)
+                db.flush()
+            return 0
         if target is None:
             target = AmneziaWg2AccessPolicy(node_id=target_node.id, client_name=normalized)
             db.add(target)
@@ -166,13 +187,16 @@ def copy_single_client_policy(
         .filter_by(node_id=source_node.id, client_name=normalized)
         .first()
     )
-    if source is None:
-        return 0
     target = (
         db.query(WgAccessPolicy)
         .filter_by(node_id=target_node.id, client_name=normalized)
         .first()
     )
+    if source is None:
+        if target is not None:
+            db.delete(target)
+            db.flush()
+        return 0
     if target is None:
         target = WgAccessPolicy(node_id=target_node.id, client_name=normalized)
         db.add(target)

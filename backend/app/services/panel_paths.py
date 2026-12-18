@@ -15,6 +15,7 @@ _RESERVED_PREFIXES = frozenset(
         "/.well-known",
         "/metrics",
         "/robots.txt",
+        "/p",
     }
 )
 _SEGMENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
@@ -51,6 +52,18 @@ def normalize_access_path(raw: str | None) -> str:
         if normalized == reserved or normalized.startswith(f"{reserved}/"):
             raise AccessPathError(f"ACCESS_PATH '{normalized}' conflicts with reserved path {reserved}")
     return normalized
+
+
+def normalize_access_path_input(raw: str | None) -> str:
+    """Validate admin-supplied ACCESS_PATH without silently collapsing protocol-relative slashes."""
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if not value or value == "/":
+        return ""
+    if value.startswith("//") or "//" in value.rstrip("/"):
+        raise AccessPathError("ACCESS_PATH must not contain '//'")
+    return normalize_access_path(value)
 
 
 def access_path(settings: Settings) -> str:

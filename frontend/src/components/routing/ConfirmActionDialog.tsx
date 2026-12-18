@@ -10,8 +10,8 @@ const confirmMeta: Record<
 > = {
   'apply-doall': {
     title: 'Применить маршрутизацию?',
-    description: `На активном узле будут синхронизированы провайдеры, выполнены doall.sh (правила маршрутизации) и client.sh 7 (перегенерация профилей ${protocolLabel('wireguard')}). Длительная операция.`,
-    confirmLabel: 'Применить doall + client.sh 7',
+    description: `На активном узле будут синхронизированы провайдеры, применены правила маршрутизации и перегенерированы профили ${protocolLabel('wireguard')}. Длительная операция.`,
+    confirmLabel: 'Применить маршрутизацию',
     destructive: true,
     alertTitle: 'Длительная операция',
   },

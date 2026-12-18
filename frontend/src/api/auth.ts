@@ -5,7 +5,7 @@ import type { User, ActiveWebSession } from '../types'
 
 export type LoginResult =
   | { access_token: string; web_session_id?: string; requires_2fa?: false }
-  | { requires_2fa: true; temp_token: string; passkey_available?: boolean }
+  | { requires_2fa: true; temp_token: string; passkey_available?: boolean; totp_available?: boolean }
 
 /** Without the id the tab sends no heartbeat, so revoking its session in the list has no effect. */
 function rememberWebSession<T extends object>(result: T): T {
@@ -46,11 +46,17 @@ export async function login2FA(tempToken: string, code: string) {
   )
 }
 
+const LOGOUT_TIMEOUT_MS = 15_000
+
 export async function logoutApi() {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), LOGOUT_TIMEOUT_MS)
   try {
-    return await apiFetch('/auth/logout', { method: 'POST' })
-  } finally {
+    const result = await apiFetch('/auth/logout', { method: 'POST', signal: controller.signal })
     clearWebSessionId()
+    return result
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -58,30 +64,31 @@ export async function get2FAStatus() {
   return apiFetch<{ enabled: boolean; backup_codes_remaining: number }>('/auth/2fa/status')
 }
 
-export async function setup2FA() {
+export async function setup2FA(currentPassword?: string) {
   return apiFetch<{ secret: string; otpauth_uri: string; qr_data_url: string }>('/auth/2fa/setup', {
     method: 'POST',
+    body: currentPassword ? JSON.stringify({ current_password: currentPassword }) : undefined,
   })
 }
 
-export async function enable2FA(code: string) {
+export async function enable2FA(code: string, currentPassword?: string) {
   return apiFetch<{ backup_codes: string[] }>('/auth/2fa/enable', {
     method: 'POST',
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, ...(currentPassword ? { current_password: currentPassword } : {}) }),
   })
 }
 
-export async function disable2FA(code: string) {
+export async function disable2FA(code: string, currentPassword?: string) {
   return apiFetch('/auth/2fa/disable', {
     method: 'POST',
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, ...(currentPassword ? { current_password: currentPassword } : {}) }),
   })
 }
 
-export async function regenerate2FABackupCodes(code: string) {
+export async function regenerate2FABackupCodes(code: string, currentPassword?: string) {
   return apiFetch<{ backup_codes: string[] }>('/auth/2fa/regenerate-backup-codes', {
     method: 'POST',
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, ...(currentPassword ? { current_password: currentPassword } : {}) }),
   })
 }
 
@@ -96,10 +103,16 @@ export async function getPasskeys() {
   return apiFetch<{ credentials: PasskeyCredential[]; count: number }>('/auth/passkeys')
 }
 
-export async function getPasskeyRegisterOptions() {
+export async function getPasskeyRegisterOptions(currentPassword?: string, totpCode?: string) {
+  const body: Record<string, string> = {}
+  if (currentPassword) body.current_password = currentPassword
+  if (totpCode) body.totp_code = totpCode
   return apiFetch<{ options: Record<string, unknown> & { sessionKey?: string } }>(
     '/auth/passkeys/register/options',
-    { method: 'POST' },
+    {
+      method: 'POST',
+      body: Object.keys(body).length ? JSON.stringify(body) : undefined,
+    },
   )
 }
 
@@ -107,10 +120,18 @@ export async function verifyPasskeyRegister(
   sessionKey: string,
   credential: unknown,
   nickname?: string,
+  currentPassword?: string,
+  totpCode?: string,
 ) {
   return apiFetch<PasskeyCredential>('/auth/passkeys/register/verify', {
     method: 'POST',
-    body: JSON.stringify({ session_key: sessionKey, credential, nickname }),
+    body: JSON.stringify({
+      session_key: sessionKey,
+      credential,
+      nickname,
+      ...(currentPassword ? { current_password: currentPassword } : {}),
+      ...(totpCode ? { totp_code: totpCode } : {}),
+    }),
   })
 }
 

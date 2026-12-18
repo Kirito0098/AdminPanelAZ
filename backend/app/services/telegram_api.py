@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import logging
 import re
 import threading
+import weakref
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -24,20 +28,28 @@ def redact_bot_token(text: str) -> str:
     return _BOT_TOKEN_IN_URL_RE.sub("/bot<redacted>/", text or "")
 ALLOWED_UPDATES = [
     "message",
+    "edited_message",
     "callback_query",
     "inline_query",
     "chosen_inline_result",
     "my_chat_member",
     "widget_query",
-    "shared_widget_query",
 ]
 
 
 def bot_api_url(token: str, method: str) -> str:
     return _API_BASE.format(token=token, method=method)
 
+T = TypeVar("T")
+
+_bot_api_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+_bot_api_clients_lock = threading.Lock()
 _bot_api_client: httpx.AsyncClient | None = None
-_bot_api_client_lock = threading.Lock()
+_local_bot_api_client: contextvars.ContextVar[httpx.AsyncClient | None] = contextvars.ContextVar(
+    "local_bot_api_client", default=None
+)
 _bot_api_sync_client: httpx.Client | None = None
 _bot_api_sync_client_lock = threading.Lock()
 
@@ -53,38 +65,100 @@ def _build_bot_api_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=_TIMEOUT)
 
 
-def reset_bot_api_client_for_tests() -> None:
-    """Drop the process singleton; aclose when possible (typical sync pytest)."""
-    global _bot_api_client
-    with _bot_api_client_lock:
-        client = _bot_api_client
-        _bot_api_client = None
-    if client is None:
-        return
-    # Клиент мог быть создан в уже закрытом event loop (несколько asyncio.run
-    # подряд в синхронном коде) — закрытие не должно ронять вызывающего.
+def _close_async_client_best_effort(
+    client: httpx.AsyncClient, loop: asyncio.AbstractEventLoop | None = None
+) -> None:
     async def _close() -> None:
         try:
             await client.aclose()
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 — закрытие тестового клиента не должно ронять вызывающего
+            logger.debug("Telegram API client close failed", exc_info=True)
 
+    if loop is not None and loop.is_running():
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(_close())
+        else:
+            asyncio.run_coroutine_threadsafe(_close(), loop)
+        return
     try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
         asyncio.run(_close())
+    except Exception:  # noqa: BLE001 — клиент мог остаться в уже закрытом event loop
+        logger.debug("Telegram API client close failed", exc_info=True)
+
+
+def reset_bot_api_client_for_tests() -> None:
+    """Test-only seam: drop loop-bound clients for the current loop or all closed loops."""
+    global _bot_api_client
+    try:
+        loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    with _bot_api_clients_lock:
+        if loop is not None:
+            client = _bot_api_clients.pop(loop, None)
+            if _bot_api_client is client:
+                _bot_api_client = None
+            pairs = [(client, loop)] if client is not None else []
+        else:
+            pairs = [(client, client_loop) for client_loop, client in _bot_api_clients.items()]
+            _bot_api_clients.clear()
+            _bot_api_client = None
+    for client, client_loop in pairs:
+        _close_async_client_best_effort(client, client_loop)
+
+
+@contextlib.asynccontextmanager
+async def local_bot_api_client() -> AsyncIterator[httpx.AsyncClient]:
+    """Short-lived Bot API client for a temporary event loop; closed before the loop ends."""
+    client = _build_bot_api_client()
+    token = _local_bot_api_client.set(client)
+    try:
+        yield client
+    finally:
+        _local_bot_api_client.reset(token)
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001 — ошибка закрытия временного клиента не должна ронять вызывающего
+            logger.debug("Local Telegram API client close failed", exc_info=True)
+
+
+def run_with_local_bot_api_client(coro: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine on a fresh event loop with its own Bot API client."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
     else:
-        loop.create_task(_close())
+        coro.close()
+        raise RuntimeError("Cannot run a new event loop inside a running event loop")
+
+    async def _run() -> T:
+        async with local_bot_api_client():
+            return await coro
+
+    return asyncio.run(_run())
 
 
 def _get_bot_api_client() -> httpx.AsyncClient:
     global _bot_api_client
-    if _bot_api_client is not None:
-        return _bot_api_client
-    with _bot_api_client_lock:
-        if _bot_api_client is None:
-            _bot_api_client = _build_bot_api_client()
-        return _bot_api_client
+    local = _local_bot_api_client.get()
+    if local is not None:
+        return local
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError as exc:
+        raise RuntimeError("Telegram Bot API async client requires a running event loop") from exc
+    with _bot_api_clients_lock:
+        client = _bot_api_clients.get(loop)
+        if client is None:
+            client = _build_bot_api_client()
+            _bot_api_clients[loop] = client
+            _bot_api_client = client
+        return client
 
 
 def _build_bot_api_sync_client() -> httpx.Client:
@@ -103,8 +177,9 @@ def reset_bot_api_sync_client_for_tests() -> None:
 
 def _get_bot_api_sync_client() -> httpx.Client:
     global _bot_api_sync_client
-    if _bot_api_sync_client is not None:
-        return _bot_api_sync_client
+    client = _bot_api_sync_client
+    if client is not None:
+        return client
     with _bot_api_sync_client_lock:
         if _bot_api_sync_client is None:
             _bot_api_sync_client = _build_bot_api_sync_client()
@@ -294,13 +369,41 @@ async def send_widget(
     return await call_bot_api(bot_token, "sendWidget", payload=payload)
 
 
+_PERMANENT_WIDGET_ERRORS = (
+    "message to edit not found",
+    "message not found",
+    "message_id_invalid",
+    "chat not found",
+    "bot was blocked by the user",
+    "bot was kicked",
+    "user is deactivated",
+)
+
+
+@dataclass(frozen=True)
+class WidgetEditResult:
+    """Итог правки chatData: ложь — ошибка, ``permanent`` — карточка мертва."""
+
+    ok: bool
+    permanent: bool = False
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def is_permanent_widget_error(error: str | None) -> bool:
+    """Сообщение/чат удалены или бот заблокирован — повторы бессмысленны."""
+    text = (error or "").lower()
+    return any(marker in text for marker in _PERMANENT_WIDGET_ERRORS)
+
+
 async def edit_widget_data(
     bot_token: str,
     chat_id: str | int,
     message_id: int,
     *,
     chat_data: str,
-) -> bool:
+) -> WidgetEditResult:
     """Обновить состояние виджета; ``message is not modified`` — не ошибка."""
     res = await call_bot_api_result(
         bot_token,
@@ -309,8 +412,11 @@ async def edit_widget_data(
         operation="обновить виджет",
     )
     if res.ok:
-        return True
-    return "not modified" in (res.error or "").lower()
+        return WidgetEditResult(ok=True)
+    error = res.error or ""
+    if "not modified" in error.lower():
+        return WidgetEditResult(ok=True)
+    return WidgetEditResult(ok=False, permanent=is_permanent_widget_error(error))
 
 
 async def edit_message_caption(
@@ -368,8 +474,16 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 
 async def download_file_bytes(bot_token: str, file_path: str) -> bytes:
     """Скачать файл из Telegram по file_path с жёстким лимитом 5 МБ."""
+    from app.services.telegram_transport import download_bot_file_via_relay, relay_node_ids
+
+    node_ids = await asyncio.to_thread(relay_node_ids)
+    if node_ids:
+        return await asyncio.to_thread(
+            download_bot_file_via_relay, node_ids, bot_token, file_path
+        )
     url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    client = _get_bot_api_client()
+    try:
         async with client.stream("GET", url) as response:
             response.raise_for_status()
             total = 0
@@ -379,7 +493,11 @@ async def download_file_bytes(bot_token: str, file_path: str) -> bytes:
                 if total > MAX_FILE_BYTES:
                     raise ValueError("файл превышает лимит 5 МБ")
                 chunks.append(chunk)
-    return b"".join(chunks)
+        return b"".join(chunks)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(redact_bot_token(str(exc))) from None
 
 
 async def edit_message_reply_markup(
@@ -499,20 +617,14 @@ def _webhook_payload(url: str, secret_token: str | None) -> dict[str, Any]:
     return payload
 
 
-async def set_webhook(bot_token: str, url: str, *, secret_token: str | None = None) -> tuple[bool, str]:
-    return await _post_checked(
-        bot_token, "setWebhook", _webhook_payload(url, secret_token), "подключить бота к панели"
-    )
-
-
-async def delete_webhook(bot_token: str) -> tuple[bool, str]:
-    return await _post_checked(
-        bot_token, "deleteWebhook", {"drop_pending_updates": True}, "отключить бота от панели"
-    )
 
 
 async def leave_chat(bot_token: str, chat_id: str | int) -> bool:
     return (await call_bot_api(bot_token, "leaveChat", payload={"chat_id": chat_id})) is not None
+
+
+def get_me_sync(bot_token: str) -> tuple[bool, str]:
+    return _post_checked_sync(bot_token, "getMe", {}, "проверить токен бота")
 
 
 def delete_webhook_sync(bot_token: str) -> tuple[bool, str]:

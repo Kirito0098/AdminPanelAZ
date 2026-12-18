@@ -16,6 +16,7 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { SettingsCollapsible } from '@/components/settings/SettingsChrome'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
@@ -30,6 +31,7 @@ import type {
 } from '@/types'
 import {
   buildPublishConfirmPlan,
+  currentDomainSslStatus,
   domainFromSslSuggestion,
   formatAzVpnHostConflictMessage,
   guessPublishAccessUrl,
@@ -43,7 +45,7 @@ import {
   PUBLISH_START_LOST_CONNECTION_NOTICE,
   resolvePublishTaskErrorMessage,
 } from '@/components/settings/publishWizardUi'
-import { apiBase, apiBaseForAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
+import { apiBase, apiBaseForAccessPath, isValidAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
 
 const MODE_LABELS: Record<string, string> = {
   reverse_proxy: 'Через Nginx с HTTPS',
@@ -182,7 +184,7 @@ export default function VpnNetworkTab() {
       setSslKey(keyVal)
       suppressSslAutofillRef.current = Boolean(certVal && keyVal)
       const accessPathVal = envRowValue(data.env_rows, 'ACCESS_PATH')
-      setAccessPath(accessPathVal)
+      setAccessPath(isValidAccessPath(accessPathVal) ? normalizeAccessPathInput(accessPathVal) : accessPathVal)
       if (data.portal_domain || data.suggested_portal_domain) {
         setPortalDomain((current) => current.trim() || data.portal_domain || data.suggested_portal_domain || '')
       }
@@ -213,6 +215,8 @@ export default function VpnNetworkTab() {
       setDomainSslStatus(null)
       return
     }
+    // Статус прежнего хоста не должен висеть, пока идёт проверка нового.
+    setDomainSslStatus(null)
     const seq = ++domainSslSeqRef.current
     const timer = window.setTimeout(() => {
       void getVpnNetworkDomainSsl(host)
@@ -289,6 +293,9 @@ export default function VpnNetworkTab() {
     settings,
   ])
 
+  // Статус SSL применим, только пока введён тот же хост, для которого его проверяли.
+  const sslStatus = currentDomainSslStatus(domainSslStatus, domain)
+
   const handlePublish = () => {
     if (!selectedModeInfo) {
       notifyError('Режим публикации не выбран или не загружен')
@@ -332,18 +339,18 @@ export default function VpnNetworkTab() {
     const reservedAzHosts = [
       ...new Set([
         ...(settings?.az_vpn_hosts || []),
-        ...(domainSslStatus?.az_vpn_hosts || []),
+        ...(sslStatus?.az_vpn_hosts || []),
       ]),
     ]
     if (
-      domainSslStatus?.az_vpn_host_conflict ||
+      sslStatus?.az_vpn_host_conflict ||
       panelDomainConflictsAzHosts(domain, reservedAzHosts)
     ) {
       notifyError(
         formatAzVpnHostConflictMessage(
           domain,
           reservedAzHosts,
-          domainSslStatus?.az_vpn_conflict_message,
+          sslStatus?.az_vpn_conflict_message,
         ),
       )
       return
@@ -357,7 +364,15 @@ export default function VpnNetworkTab() {
         return
       }
     }
-    if (accessPath.trim() && !selectedMode.startsWith('nginx_')) {
+    const rawAccessPath = accessPath.trim()
+    if (rawAccessPath && !isValidAccessPath(rawAccessPath)) {
+      notifyError(
+        'Некорректный путь доступа (ACCESS_PATH). Допустимы латинские буквы, цифры, «_» и «-» в сегментах через «/».',
+      )
+      return
+    }
+    const normalizedAccessPath = normalizeAccessPathInput(rawAccessPath)
+    if (normalizedAccessPath && !selectedMode.startsWith('nginx_')) {
       notifyError('Путь доступа (ACCESS_PATH) поддерживается только с режимами Nginx')
       return
     }
@@ -370,7 +385,7 @@ export default function VpnNetworkTab() {
       backendPort,
       httpsPublicPort,
       domainLetsEncrypt,
-      accessPath,
+      normalizedAccessPath,
       nginxSubpathIntegrate,
     )
     confirm({
@@ -425,7 +440,7 @@ export default function VpnNetworkTab() {
       onConfirm: async () => {
         userPickedModeRef.current = false
         const expectedAccessUrl = confirmPlan.accessUrl?.trim() || ''
-        const fallbackApiBase = accessPath.trim() ? apiBaseForAccessPath(accessPath) : null
+        const fallbackApiBase = normalizedAccessPath ? apiBaseForAccessPath(normalizedAccessPath) : null
         const publishTaskFetcher = async (taskId: string) => {
           try {
             return await getBackgroundTask(taskId)
@@ -511,7 +526,7 @@ export default function VpnNetworkTab() {
             http_acme_port: httpPort,
             ssl_cert: sslCert.trim() || null,
             ssl_key: sslKey.trim() || null,
-            access_path: accessPath.trim() || null,
+            access_path: normalizedAccessPath || null,
             nginx_subpath_integrate: nginxSubpathIntegrate,
             configure_portal: clientPortalEnabled && configurePortal,
             portal_domain:
@@ -551,9 +566,19 @@ export default function VpnNetworkTab() {
 
   if (loadError && !settings) {
     return (
-      <SettingsAlert variant="danger" title="Не удалось загрузить настройки">
-        {loadError}
-      </SettingsAlert>
+      <div className="space-y-3">
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки">
+          {loadError}
+        </SettingsAlert>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void loadSettings({ syncSelectedMode: true })}
+        >
+          Повторить
+        </Button>
+      </div>
     )
   }
 
@@ -567,7 +592,7 @@ export default function VpnNetworkTab() {
   const showLetsEncryptEmail = selectedMode === 'nginx_le' || selectedMode === 'uvicorn_le'
   const showSslPaths = selectedModeInfo?.requires_ssl_cert === true
   const uvicornWarnings = inlinePublishWarnings(selectedMode, settings, domain)
-  const domainLetsEncrypt = domainSslStatus?.has_letsencrypt ?? null
+  const domainLetsEncrypt = sslStatus?.has_letsencrypt ?? null
   const orderedPublishModes = orderPublishModes(settings.publish_modes || [])
   const previewAccessUrl = guessPublishAccessUrl(
     selectedMode,
@@ -575,15 +600,15 @@ export default function VpnNetworkTab() {
     backendPort,
     httpsPublicPort,
     settings,
-    accessPath,
+    isValidAccessPath(accessPath) ? normalizeAccessPathInput(accessPath) : '',
   )
   const showAccessPathField = selectedMode.startsWith('nginx_')
   const domainHostForShared = domain.trim().split(':')[0]
   const sharedDomainForeignVhost = domainHostForShared
-    ? Boolean(domainSslStatus?.shared_domain_foreign_vhost)
+    ? Boolean(sslStatus?.shared_domain_foreign_vhost)
     : Boolean(settings.shared_domain_foreign_vhost)
   const sharedDomainStatusOpenVpn = domainHostForShared
-    ? Boolean(domainSslStatus?.shared_domain_status_openvpn)
+    ? Boolean(sslStatus?.shared_domain_status_openvpn)
     : Boolean(settings.shared_domain_status_openvpn)
   const showGenericSubpathIntegrate =
     showAccessPathField &&
@@ -717,11 +742,13 @@ export default function VpnNetworkTab() {
             }}
             accessPath={accessPath}
             onAccessPathChange={setAccessPath}
-            onAccessPathBlur={() => setAccessPath((value) => normalizeAccessPathInput(value))}
+            onAccessPathBlur={() =>
+              setAccessPath((value) => (isValidAccessPath(value) ? normalizeAccessPathInput(value) : value))
+            }
             nginxSubpathIntegrate={nginxSubpathIntegrate}
             onIntegrateChange={setNginxSubpathIntegrate}
             portStatuses={portStatuses}
-            domainSslStatus={domainSslStatus}
+            domainSslStatus={sslStatus}
             previewAccessUrl={previewAccessUrl}
             uvicornWarnings={uvicornWarnings}
             publishing={backgroundTaskPolling}

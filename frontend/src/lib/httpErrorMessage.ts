@@ -55,6 +55,38 @@ function normalizeHttpErrorDetail(
   return trimmed
 }
 
+function formatErrorList(items: unknown): string | null {
+  if (!Array.isArray(items)) return null
+  const messages = items
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item === 'object' && 'message' in item) {
+        const message = (item as { message?: unknown }).message
+        return typeof message === 'string' ? message.trim() : ''
+      }
+      return ''
+    })
+    .filter(Boolean)
+  return messages.length ? messages.join('; ') : null
+}
+
+function formatValidationIssues(items: unknown[]): string {
+  const fields = items
+    .map((item) => {
+      const loc = (item as { loc?: unknown })?.loc
+      if (!Array.isArray(loc)) return ''
+      return loc
+        .slice(1)
+        .filter((part) => typeof part === 'string' || typeof part === 'number')
+        .join('.')
+    })
+    .filter(Boolean)
+  const unique = [...new Set(fields)]
+  return unique.length
+    ? `Проверьте введённые данные: ${unique.join(', ')}`
+    : 'Проверьте введённые данные.'
+}
+
 export function parseHttpErrorBody(
   body: string | null | undefined,
   status: number,
@@ -64,19 +96,24 @@ export function parseHttpErrorBody(
 
   try {
     const data = JSON.parse(body) as { detail?: unknown; message?: unknown }
+    if (Array.isArray(data.detail)) {
+      return formatValidationIssues(data.detail)
+    }
     if (data.detail != null) {
       let detailText: string
       if (typeof data.detail === 'string') {
         detailText = data.detail
-      } else if (
-        typeof data.detail === 'object' &&
-        data.detail &&
-        'message' in data.detail &&
-        typeof (data.detail as { message: unknown }).message === 'string'
-      ) {
-        detailText = (data.detail as { message: string }).message
+      } else if (typeof data.detail === 'object' && data.detail) {
+        const detail = data.detail as { message?: unknown; errors?: unknown }
+        if (typeof detail.message === 'string') {
+          detailText = detail.message
+        } else {
+          const errorsText = formatErrorList(detail.errors)
+          if (errorsText) return normalizeHttpErrorDetail(errorsText, status, fallback)
+          return defaultStatusMessage(status, fallback)
+        }
       } else {
-        detailText = JSON.stringify(data.detail)
+        return defaultStatusMessage(status, fallback)
       }
       return normalizeHttpErrorDetail(detailText, status, fallback)
     }

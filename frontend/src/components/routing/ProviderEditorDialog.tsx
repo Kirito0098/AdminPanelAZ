@@ -6,20 +6,21 @@ import {
   saveRoutingProviderContent,
 } from '@/api/client'
 import AppDialog from '@/components/shared/AppDialog'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useNotifications } from '@/context/NotificationContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { createLatestRequest } from '@/lib/latestRequest'
 
-const READONLY_HINT = 'HA replica: файл провайдера можно изменить только на primary.'
+const READONLY_HINT = 'HA-реплика: файл провайдера можно изменить только на главном узле.'
 
 interface ProviderEditorDialogProps {
   filename: string | null
   providerName?: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSaved?: () => void
 }
 
 export default function ProviderEditorDialog({
@@ -27,37 +28,53 @@ export default function ProviderEditorDialog({
   providerName,
   open,
   onOpenChange,
-  onSaved,
 }: ProviderEditorDialogProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const readonly = useHaReplicaReadonly()
   const [content, setContent] = useState('')
   const [cidrCount, setCidrCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Файл, чьё содержимое сейчас в редакторе: сохранять можно только его.
+  const [loadedFilename, setLoadedFilename] = useState<string | null>(null)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [latestLoad] = useState(() => createLatestRequest<string | null>(null))
 
   useEffect(() => {
     if (!open || !filename) return
+    // Новый запрос — старое содержимое чужого файла недопустимо даже на долю секунды.
+    setContent('')
+    setCidrCount(null)
+    setLoadedFilename(null)
+    latestLoad.reset(filename)
+    const isCurrent = latestLoad.begin()
     setLoading(true)
     getRoutingProviderContent(filename)
       .then((data) => {
+        if (!isCurrent()) return
         setContent(data.content)
         setCidrCount(data.cidr_count)
+        setLoadedFilename(filename)
       })
-      .catch((err) =>
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера'),
-      )
-      .finally(() => setLoading(false))
-  }, [open, filename, notifyError])
+      .catch((err) => {
+        if (!isCurrent()) return
+        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера')
+      })
+      .finally(() => {
+        if (isCurrent()) setLoading(false)
+      })
+  }, [open, filename, notifyError, latestLoad])
 
   const handleSave = async () => {
-    if (!filename) return
+    if (!filename || loadedFilename !== filename) return
     setSaving(true)
     try {
       const result = await saveRoutingProviderContent(filename, content)
       setCidrCount(result.cidr_count)
       success(`Файл ${providerName || filename} сохранён`)
-      onSaved?.()
+      if (result.warnings?.length) {
+        notifyWarning(result.warnings.join('; '))
+      }
       onOpenChange(false)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
@@ -66,48 +83,82 @@ export default function ProviderEditorDialog({
     }
   }
 
+  const requestSave = () => {
+    if (!filename || loadedFilename !== filename) return
+    if (!content.trim()) {
+      setConfirmEmpty(true)
+      return
+    }
+    void handleSave()
+  }
+
   return (
-    <AppDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={
-        <span className="flex items-center gap-2">
-          <FileText size={18} />
-          {providerName || filename || 'Провайдер'}
-        </span>
-      }
-      description={
-        filename
-          ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
-          : undefined
-      }
-      footer={
-        <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-            Отмена
-          </Button>
-          <Button onClick={() => void handleSave()} disabled={readonly || loading || saving || !filename} title={readonly ? READONLY_HINT : undefined}>
-            <Save size={14} className="mr-1" />
-            {saving ? 'Сохранение...' : 'Сохранить'}
-          </Button>
-        </>
-      }
-    >
-      {readonly && (
-        <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-          {READONLY_HINT}
-        </p>
-      )}
-      {loading ? (
-        <Spinner label="Загрузка содержимого..." className="py-12" />
-      ) : (
-        <Textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          className="min-h-[24rem] font-mono text-xs"
-          spellCheck={false}
-        />
-      )}
-    </AppDialog>
+    <>
+      <AppDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        title={
+          <span className="flex items-center gap-2">
+            <FileText size={18} />
+            {providerName || filename || 'Провайдер'}
+          </span>
+        }
+        description={
+          filename
+            ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+              Отмена
+            </Button>
+            <Button
+              onClick={() => requestSave()}
+              disabled={readonly || loading || saving || !filename || loadedFilename !== filename}
+              title={readonly ? READONLY_HINT : undefined}
+            >
+              <Save size={14} className="mr-1" />
+              {saving ? 'Сохранение...' : 'Сохранить'}
+            </Button>
+          </>
+        }
+      >
+        {readonly && (
+          <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            {READONLY_HINT}
+          </p>
+        )}
+        {loading ? (
+          <Spinner label="Загрузка содержимого..." className="py-12" />
+        ) : (
+          <>
+            {content.trim().length === 0 && (
+              <p className="mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                Файл пуст — сохранение очистит список провайдера на узле.
+              </p>
+            )}
+            <Textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              className="min-h-[24rem] font-mono text-xs"
+              spellCheck={false}
+            />
+          </>
+        )}
+      </AppDialog>
+      <ConfirmDialog
+        open={confirmEmpty}
+        onOpenChange={setConfirmEmpty}
+        title="Очистить файл провайдера?"
+        description={`Содержимое ${filename ?? ''} будет сохранено пустым. Маршруты провайдера исчезнут после следующего применения маршрутизации, а для custom-ips.txt пустой список выгрузится в CIDR-БД.`}
+        destructive
+        confirmLabel="Сохранить пустым"
+        onConfirm={async () => {
+          setConfirmEmpty(false)
+          await handleSave()
+        }}
+      />
+    </>
   )
 }

@@ -347,6 +347,7 @@ def cidr_db_refresh(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Обновление CIDR БД уже выполняется",
         }
@@ -367,12 +368,74 @@ def cidr_db_refresh(
             inner_db.close()
 
     start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_db_refresh_queued",
+        user_id=user.id,
+        username=user.username,
+        details=f"dry_run={payload.dry_run} selected={len(selected_files or [])}",
+    )
     return {
         "success": True,
         "queued": True,
         "task_id": task_id,
-        "message": message,
-    }
+            "message": message,
+        }
+
+
+@router.post("/snapshot/download", status_code=status.HTTP_202_ACCEPTED)
+def cidr_db_snapshot_download(
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    require_ha_primary_for_config_ops(db)
+    triggered_by = f"snapshot:{user.username}"
+    message = "Загрузка готовой CIDR БД с GitHub запущена в фоне"
+
+    task_id, active = start_pipeline_task("cidr_db_snapshot", message)
+    if active:
+        return {
+            "success": True,
+            "queued": True,
+            "already_running": True,
+            "task_id": active["task_id"],
+            "message": "Обновление CIDR БД уже выполняется",
+        }
+
+    def _runner(progress_callback):
+        from app.database import SessionLocal
+        from app.services.cidr.snapshot import (
+            SnapshotError,
+            download_snapshot,
+            import_snapshot,
+            snapshot_workdir,
+        )
+
+        progress_callback(5, "Скачивание снимка с GitHub…")
+        inner_db = SessionLocal()
+        try:
+            with snapshot_workdir() as tmp_dir:
+                try:
+                    archive = download_snapshot(Path(tmp_dir))
+                    return import_snapshot(
+                        inner_db,
+                        archive,
+                        triggered_by=triggered_by,
+                        progress_callback=progress_callback,
+                    )
+                except SnapshotError as exc:
+                    return {"success": False, "message": str(exc)}
+        finally:
+            inner_db.close()
+
+    start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_db_snapshot_queued",
+        user_id=user.id,
+        username=user.username,
+    )
+    return {"success": True, "queued": True, "task_id": task_id, "message": message}
 
 
 @router.post("/generate", status_code=status.HTTP_202_ACCEPTED)
@@ -407,6 +470,7 @@ def cidr_db_generate(
             return {
                 "success": True,
                 "queued": True,
+                "already_running": True,
                 "task_id": active["task_id"],
                 "message": "Оценка CIDR из БД уже выполняется",
             }
@@ -415,8 +479,14 @@ def cidr_db_generate(
             return estimate_cidr_matches_from_db(progress_callback=progress_callback, **common_kwargs)
 
         start_cidr_task(task_id, _estimate_runner)
+        log_action(
+            db,
+            action="settings_cidr_db_generate_queued",
+            user_id=_.id,
+            username=_.username,
+            details=f"action=estimate dry_run={dry_run}",
+        )
         return {"success": True, "queued": True, "task_id": task_id, "message": "Dry-run генерации из БД запущен"}
-
     # The compile is long and its apply step would fail on a busy node: reject
     # before the task exists instead of failing after a 10-minute compile.
     if payload.apply_after:
@@ -427,6 +497,7 @@ def cidr_db_generate(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Генерация CIDR-файлов из БД уже выполняется",
         }
@@ -468,6 +539,13 @@ def cidr_db_generate(
                 }
                 if deploy_result.get("sync") is not None:
                     result["sync"] = deploy_result["sync"]
+                deploy_warnings = list(deploy_result.get("warnings") or [])
+                if deploy_warnings:
+                    existing_warnings = list(result.get("warnings") or [])
+                    result["warnings"] = [
+                        *existing_warnings,
+                        *[w for w in deploy_warnings if w not in existing_warnings],
+                    ]
 
             if payload.sync_after and not is_cancel_requested(task_id):
                 apply_result = run_apply(
@@ -482,6 +560,16 @@ def cidr_db_generate(
         return result
 
     start_cidr_task(task_id, _generate_runner)
+    log_action(
+        db,
+        action="settings_cidr_db_generate_queued",
+        user_id=_.id,
+        username=_.username,
+        details=(
+            f"action={action} deploy_after={payload.deploy_after} "
+            f"target_node_id={payload.target_node_id}"
+        ),
+    )
     return {"success": True, "queued": True, "task_id": task_id, "message": "Генерация CIDR-файлов из БД запущена"}
 
 
@@ -514,6 +602,7 @@ def cidr_db_rollback(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Откат CIDR уже выполняется",
         }
@@ -597,6 +686,7 @@ def cidr_db_deploy(
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Развёртывание CIDR уже выполняется",
         }
@@ -657,6 +747,13 @@ def cidr_db_clear(
     )
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "Ошибка очистки"))
+    log_action(
+        db,
+        action="settings_cidr_db_clear",
+        user_id=user.id,
+        username=user.username,
+        details=f"selected={len(payload.selected_files or [])}",
+    )
     return result
 
 
@@ -677,6 +774,7 @@ def antifilter_refresh(user: User = Depends(require_admin), db: Session = Depend
         return {
             "success": True,
             "queued": True,
+            "already_running": True,
             "task_id": active["task_id"],
             "message": "Обновление антифильтра уже выполняется (~3–5 минут)",
         }
@@ -698,6 +796,13 @@ def antifilter_refresh(user: User = Depends(require_admin), db: Session = Depend
             inner_db.close()
 
     start_cidr_task(task_id, _runner)
+    log_action(
+        db,
+        action="settings_cidr_antifilter_refresh_queued",
+        user_id=user.id,
+        username=user.username,
+        details=f"task_id={task_id}",
+    )
     return {
         "success": True,
         "queued": True,

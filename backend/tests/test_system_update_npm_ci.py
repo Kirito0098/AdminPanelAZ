@@ -48,7 +48,9 @@ def test_apply_controller_update_reports_npm_ci_failure(tmp_path: Path, monkeypa
     stages: list[str] = []
 
     result = system_update.apply_controller_update(
-        repo_root=tmp_path, progress=lambda _percent, stage: stages.append(stage)
+        repo_root=tmp_path,
+        progress=lambda _percent, stage: stages.append(stage),
+        allow_local_build=True,
     )
 
     assert commands == [["npm", "ci"]]

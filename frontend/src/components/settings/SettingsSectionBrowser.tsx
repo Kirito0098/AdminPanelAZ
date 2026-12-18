@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
 import { NavLink } from 'react-router-dom'
-import type { LucideIcon } from 'lucide-react'
-import { ChevronRight, Puzzle, Router, Search, Server, Settings, Shield, User, X } from 'lucide-react'
+import { ChevronRight, Search, X } from 'lucide-react'
 import {
   filterNavGroupsByQuery,
   type SettingsNavGroup,
@@ -15,29 +14,20 @@ type SettingsSectionBrowserProps = {
   groups: SettingsNavGroup[]
   variant: 'hub' | 'nav'
   activeSection?: SettingsSection
-  className?: string
 }
 
-const GROUP_ICONS: Record<string, LucideIcon> = {
-  Личное: User,
-  Доступ: Shield,
-  VPN: Router,
-  Сервер: Server,
-  Панель: Puzzle,
-}
 
 export default function SettingsSectionBrowser({
   groups,
   variant,
   activeSection,
-  className,
 }: SettingsSectionBrowserProps) {
   const [query, setQuery] = useState('')
   const filtered = useMemo(() => filterNavGroupsByQuery(groups, query), [groups, query])
   const isHub = variant === 'hub'
 
   return (
-    <div className={cn('flex flex-col gap-3', className)}>
+    <div className="flex flex-col gap-3">
       <div className="relative">
         <Search
           size={16}
@@ -75,7 +65,7 @@ export default function SettingsSectionBrowser({
       ) : (
         <div className={cn(isHub ? 'flex flex-col gap-5' : 'flex flex-col gap-3')}>
           {filtered.map((group) => {
-            const GroupIcon = GROUP_ICONS[group.label] ?? Settings
+            const GroupIcon = group.icon
             return (
               <div key={group.label}>
                 {isHub ? (
@@ -89,14 +79,14 @@ export default function SettingsSectionBrowser({
                       {group.label}
                     </p>
                     {group.description ? (
-                      <p className="text-[11px] text-muted-foreground/70">{group.description}</p>
+                      <p className="text-[11px] text-muted-foreground">{group.description}</p>
                     ) : null}
-                    <span className="ml-auto rounded-full border border-border/60 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground/70">
+                    <span className="ml-auto rounded-full border border-border/60 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
                       {group.items.length}
                     </span>
                   </div>
                 ) : filtered.length > 1 ? (
-                  <p className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+                  <p className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                     {group.label}
                   </p>
                 ) : null}
@@ -144,11 +134,15 @@ export default function SettingsSectionBrowser({
                                 'block truncate',
                                 isHub ? 'text-[13px] font-medium' : '',
                               )}
+                              title={item.label}
                             >
                               {item.label}
                             </span>
                             {isHub ? (
-                              <span className="mt-0.5 line-clamp-1 text-[11px] leading-snug text-muted-foreground">
+                              <span
+                                className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground sm:line-clamp-1"
+                                title={item.description}
+                              >
                                 {item.description}
                               </span>
                             ) : null}

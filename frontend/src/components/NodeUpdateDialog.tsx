@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, GitBranch, Loader2, RefreshCw } from 'lucide-react'
 import { ApiError, applyNodeUpdate, checkNodeUpdates } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -80,25 +80,34 @@ function GitBlock({ title, info }: { title: string; info: GitStatus | null }) {
 }
 
 export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete }: Props) {
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning } = useNotifications()
   const [agentInfo, setAgentInfo] = useState<GitStatus | null>(null)
+  const [checkError, setCheckError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [updating, setUpdating] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
+  const loadRequestRef = useRef(0)
 
   const meta = node?.metadata ?? {}
   const agentVersion = typeof meta.agent_version === 'string' ? meta.agent_version : '—'
 
   const load = async () => {
     if (!node) return
+    const requestId = ++loadRequestRef.current
     setLoading(true)
+    setCheckError(null)
     try {
       const res = await checkNodeUpdates(node.id)
+      if (requestId !== loadRequestRef.current) return
       setAgentInfo(res.agent as GitStatus)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки обновлений')
+      if (requestId !== loadRequestRef.current) return
+      const message = err instanceof ApiError ? err.message : 'Ошибка проверки обновлений'
+      setAgentInfo(null)
+      setCheckError(message)
+      notifyError(message)
     } finally {
-      setLoading(false)
+      if (requestId === loadRequestRef.current) setLoading(false)
     }
   }
 
@@ -106,6 +115,7 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
     if (open && node) {
       setShowConfirm(false)
       setAgentInfo(null)
+      setCheckError(null)
       load()
     }
   }, [open, node?.id])
@@ -119,7 +129,7 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
       const res = await applyNodeUpdate(node.id)
       success(res.message || 'Обновление выполнено')
       if (res.restarting) {
-        notifyError('Node agent перезапускается — подождите и выполните проверку здоровья')
+        warning('Node agent перезапускается — подождите и выполните проверку здоровья')
       }
       setShowConfirm(false)
       handleOpenChange(false)
@@ -161,7 +171,11 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
 
             <GitBlock title="Node agent (AdminPanelAZ)" info={agentInfo} />
 
-            {!hasUpdates && !loading && agentInfo && (
+            {checkError && !loading && (
+              <SettingsAlert variant="danger">{checkError}</SettingsAlert>
+            )}
+
+            {!hasUpdates && !loading && !checkError && agentInfo && (
               <SettingsAlert variant="info">Обновления не найдены — репозиторий актуален</SettingsAlert>
             )}
 

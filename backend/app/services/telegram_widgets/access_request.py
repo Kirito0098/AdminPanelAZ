@@ -18,10 +18,9 @@ from app.services import telegram_bot_i18n as i18n
 from app.services.app_setting_store import _get_setting
 from app.services.telegram_api import (
     answer_widget_query,
-    edit_message_caption,
-    edit_widget_data,
     send_widget,
 )
+from app.services.telegram_widgets.common import apply_state, push_state, state_text
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +30,12 @@ _STATUS_CAPTION = {
     "pending": i18n.WIDGET_ACCESS_PENDING,
     "approved": i18n.WIDGET_ACCESS_APPROVED,
     "rejected": i18n.WIDGET_ACCESS_REJECTED,
+    "expired": "⌛ Заявка истекла — подайте новую",
 }
+
+# Версия HTML/JS карточки: v2 знает статус expired. Уже отправленные карточки
+# без маркера версии не понимают expired, поэтому для них отдаём rejected.
+_CARD_VERSION = 2
 
 # HTML неизменен после отправки: тексты статусов статичны, данные — из chatData.
 # Без внешних ресурсов и клавиатуры; кнопка «Обновить» — единственный тап.
@@ -66,6 +70,7 @@ p{margin:0}
     pending: ["⏳", "Заявка ожидает решения"],
     approved: ["✅", "Доступ выдан"],
     rejected: ["❌", "Заявка отклонена"],
+    expired: ["⌛", "Заявка истекла"],
     unknown: ["❔", "Заявка не найдена"]
   };
   var ic = document.getElementById("ic");
@@ -140,11 +145,31 @@ def _status_of(request: UserAccessRequest | None) -> str:
     return status if status in _STATUS_CAPTION else "unknown"
 
 
-def _state_text(request: UserAccessRequest | None) -> str:
+def _card_version(last_state: str | None) -> int:
+    try:
+        data = json.loads(last_state or "{}")
+    except ValueError:
+        return 1
+    if isinstance(data, dict) and data.get("ver") == _CARD_VERSION:
+        return _CARD_VERSION
+    return 1
+
+
+def _state_text(
+    request: UserAccessRequest | None, *, card_version: int = _CARD_VERSION
+) -> str:
     status = _status_of(request)
+    if card_version < _CARD_VERSION and status == "expired":
+        status = "rejected"
     created = getattr(request, "created_at", None) if request is not None else None
     stamp = created.strftime("%d.%m.%Y %H:%M UTC") if isinstance(created, datetime) else ""
-    return json.dumps({"s": status, "t": stamp}, ensure_ascii=False, separators=(",", ":"))
+    return state_text({"s": status, "t": stamp, "ver": card_version})
+
+
+def _state_text_for_row(
+    request: UserAccessRequest | None, last_state: str | None
+) -> str:
+    return _state_text(request, card_version=_card_version(last_state))
 
 
 def _caption_for(status: str) -> str:
@@ -161,13 +186,13 @@ async def send_access_request_card(
     """Отправить карточку заявки; False — вызывающий шлёт обычный текст."""
     if not bot_token or not widgets_enabled():
         return False
-    state_text = _state_text(request)
+    chat_data = _state_text(request)
     message = await send_widget(
         bot_token,
         chat_id,
         html=ACCESS_REQUEST_HTML,
         caption=_caption_for(_status_of(request)),
-        chat_data=state_text,
+        chat_data=chat_data,
     )
     message_id = message.get("message_id") if isinstance(message, dict) else None
     if not message_id:
@@ -180,7 +205,7 @@ async def send_access_request_card(
             telegram_id=str(request.telegram_id),
             kind=KIND_ACCESS_REQUEST,
             ref_id=request.id,
-            last_state=state_text,
+            last_state=chat_data,
         )
     )
     try:
@@ -189,6 +214,38 @@ async def send_access_request_card(
         logger.exception("telegram widgets: card row save failed")
         db.rollback()
     return True
+
+
+async def _refresh_applicant_hub(telegram_id: str, bot_token: str) -> None:
+    """Перерисовать hub-виджет заявителя: после решения меняется его роль/меню (HW-09)."""
+    from app.database import SessionLocal
+    from app.services.telegram_widgets import hub as hub_module
+
+    if not telegram_id:
+        return
+    with SessionLocal() as db:
+        rows = [
+            (row.id, hub_module._current_view(row))
+            for row in db.query(TelegramWidget)
+            .filter(
+                TelegramWidget.kind == hub_module.KIND_HUB,
+                TelegramWidget.telegram_id == telegram_id,
+            )
+            .all()
+        ]
+    for row_id, view in rows:
+        try:
+            with SessionLocal() as db:
+                row = db.get(TelegramWidget, row_id)
+                if row is None:
+                    continue
+                await hub_module._set_view(db, row, view=view, bot_token=bot_token)
+        except Exception:  # noqa: BLE001 — карточка заявителя не должна ломать решение
+            logger.warning(
+                "telegram widgets: applicant hub refresh failed for %s",
+                telegram_id,
+                exc_info=True,
+            )
 
 
 async def refresh_access_request_cards(request_id: int) -> None:
@@ -202,36 +259,60 @@ async def refresh_access_request_cards(request_id: int) -> None:
         bot_token = _bot_token(db)
         if not bot_token:
             return
-        rows = (
-            db.query(TelegramWidget)
+        targets = [
+            (row.id, row.chat_id, row.message_id, row.last_state or "")
+            for row in db.query(TelegramWidget)
             .filter(
                 TelegramWidget.kind == KIND_ACCESS_REQUEST,
                 TelegramWidget.ref_id == request_id,
             )
             .all()
-        )
-        if not rows:
-            return
-        state_text = _state_text(request)
+        ]
+        applicant_telegram_id = str(request.telegram_id or "")
         caption = _caption_for(_status_of(request))
-        changed = False
-        for row in rows:
-            if (row.last_state or "") == state_text:
-                continue
-            if not await edit_widget_data(
-                bot_token, row.chat_id, row.message_id, chat_data=state_text
-            ):
-                continue
-            await edit_message_caption(bot_token, row.chat_id, row.message_id, caption=caption)
-            row.last_state = state_text
-            row.updated_at = datetime.utcnow()
-            changed = True
-        if changed:
+        row_states = [
+            (
+                row_id,
+                chat_id,
+                message_id,
+                last_state,
+                _state_text_for_row(request, last_state),
+            )
+            for row_id, chat_id, message_id, last_state in targets
+        ]
+
+    changed_states: list[tuple[int, str]] = []
+    gone_ids: list[int] = []
+    for row_id, chat_id, message_id, last_state, new_state in row_states:
+        if last_state == new_state:
+            continue
+        result = await push_state(
+            bot_token, chat_id, message_id, new_state=new_state, caption=caption
+        )
+        if result:
+            changed_states.append((row_id, new_state))
+        elif result.permanent:
+            gone_ids.append(row_id)
+    if changed_states or gone_ids:
+        with SessionLocal() as db:
+            for row_id, new_state in changed_states:
+                db.query(TelegramWidget).filter(TelegramWidget.id == row_id).update(
+                    {
+                        TelegramWidget.last_state: new_state,
+                        TelegramWidget.updated_at: datetime.utcnow(),
+                    },
+                    synchronize_session=False,
+                )
+            if gone_ids:
+                db.query(TelegramWidget).filter(TelegramWidget.id.in_(gone_ids)).delete(
+                    synchronize_session=False
+                )
             try:
                 db.commit()
             except Exception:  # noqa: BLE001 — повторная правка не критична
                 logger.exception("telegram widgets: state save failed")
                 db.rollback()
+    await _refresh_applicant_hub(applicant_telegram_id, bot_token)
 
 
 def refresh_access_request_cards_sync(request_id: int) -> None:
@@ -260,21 +341,13 @@ async def handle_query(
     data = str(query.get("data") or "").strip()
     request = db.get(UserAccessRequest, row.ref_id) if row.ref_id else None
     status = _status_of(request)
-    state_text = _state_text(request)
-    reply = state_text if data == "r" else json.dumps({"e": "unknown"}, separators=(",", ":"))
+    new_state = _state_text_for_row(request, row.last_state)
+    reply = new_state if data == "r" else json.dumps({"e": "unknown"}, separators=(",", ":"))
     if bot_token:
+        db.commit()  # ответ в Telegram не ждёт закрытия SQLite-транзакции
         await answer_widget_query(bot_token, query_id, data=reply)
     if data != "r" or not bot_token:
         return
-    if (row.last_state or "") == state_text:
-        return
-    if not await edit_widget_data(bot_token, row.chat_id, row.message_id, chat_data=state_text):
-        return
-    await edit_message_caption(bot_token, row.chat_id, row.message_id, caption=_caption_for(status))
-    row.last_state = state_text
-    row.updated_at = datetime.utcnow()
-    try:
-        db.commit()
-    except Exception:  # noqa: BLE001 — ответ уже ушёл, состояние дошлётся следующим тапом
-        logger.exception("telegram widgets: state save failed")
-        db.rollback()
+    await apply_state(
+        db, row, bot_token=bot_token, new_state=new_state, caption=_caption_for(status)
+    )

@@ -1,5 +1,6 @@
+import { buildApproveRequestPayload } from '@/lib/approveRequestPayload'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom'
 import {
   Activity,
   AlertTriangle,
@@ -19,7 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { ApiError, updateUser } from '@/api/client'
+import { ApiError, getBackgroundTask, updateUser } from '@/api/client'
 import {
   approveRequest,
   createProvisionedUser,
@@ -35,6 +36,7 @@ import {
 } from '@/api/users'
 import { useAuth } from '@/context/AuthContext'
 import AppDialog from '@/components/shared/AppDialog'
+import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import ToolbarButton from '@/components/shared/ToolbarButton'
 import MetricCard from '@/components/noc/MetricCard'
@@ -57,10 +59,13 @@ import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { useUsersList } from '@/hooks/useUsersList'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { usePageTab } from '@/hooks/usePageTab'
 import { DOCS } from '@/lib/docsUrls'
 import { gridColsClass } from '@/lib/configCardViewPrefs'
 import { nodeLabelMap, userNodeLabels } from '@/lib/nodeLabels'
+import { pluralRu } from '@/lib/plural'
+import { provisionTaskOutcome } from '@/lib/provisionTaskOutcome'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { cn } from '@/lib/utils'
 import {
@@ -118,20 +123,33 @@ type DeletableUser = {
   username: string
 }
 
+function isUserDeleteNodesOffline(payload: unknown): boolean {
+  return (
+    Boolean(payload) &&
+    typeof payload === 'object' &&
+    (payload as { code?: unknown }).code === 'user_delete_nodes_offline'
+  )
+}
+
 export default function UsersPage() {
   const { userId } = useParams<{ userId: string }>()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { user: authUser } = useAuth()
+  const isAdmin = authUser?.role === 'admin'
   const { isEnabled } = useFeatureModules()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   const { backgroundTask, trackBackgroundTask } = useProgress()
+  // Деструктив списка подтверждаем модальным диалогом с последствием.
+  const { confirm, dialogProps: confirmProps } = useConfirmDialog()
   const { nodes } = useNode()
   const nodeLabelById = nodeLabelMap(nodes)
   const {
     users,
     setUsers,
     loading,
+    loadError,
+    reloading,
     reloadUsers,
     filter,
     setFilter,
@@ -157,7 +175,7 @@ export default function UsersPage() {
     allPageSelected,
     somePageSelected,
     listMetrics,
-  } = useUsersList()
+  } = useUsersList({ enabled: isAdmin })
   const [createOpen, setCreateOpen] = useState(false)
   const [requestsOpen, setRequestsOpen] = useState(false)
   /** Заявка, которую одобряем через диалог «Создание пользователя». */
@@ -185,6 +203,10 @@ export default function UsersPage() {
   const [unlockDialogUser, setUnlockDialogUser] = useState<User | null>(null)
   // Быстрая приостановка из карточки списка: причина и уведомление спрашиваем в диалоге.
   const [suspendTarget, setSuspendTarget] = useState<User | null>(null)
+  // Отказ удалить конфиги из-за offline-серверов: предлагаем передать их администратору.
+  const [transferOffer, setTransferOffer] = useState<{ user: DeletableUser; message: string } | null>(
+    null,
+  )
 
   const provisioningOn = isEnabled('user_provisioning')
 
@@ -230,22 +252,7 @@ export default function UsersPage() {
 
   const handleApproveRequestViaDialog = async (id: number, data: CreateUserPayload) => {
     try {
-      if (data.mode === 'from_existing') {
-        await approveRequest(id, {
-          config_ids: data.config_ids,
-          username: data.username,
-          access_until: data.access_until ?? null,
-        })
-      } else {
-        await approveRequest(id, {
-          preset_id: data.preset_id ?? undefined,
-          node_ids: data.node_ids,
-          protocols: data.protocols,
-          config_count: data.config_count,
-          username: data.username,
-          access_until: data.access_until ?? null,
-        })
-      }
+      await approveRequest(id, buildApproveRequestPayload(data))
       success('Заявка одобрена — абонент создан')
       setApproveReq(null)
       await reloadUsers()
@@ -369,11 +376,16 @@ export default function UsersPage() {
       await reloadUsers()
       if (created.task_id) {
         trackBackgroundTask(created.task_id, {
-          onComplete: () => {
+          onComplete: (task) => {
             void reloadUsers()
-            success(`План для «${data.username}» применён`)
+            const outcome = provisionTaskOutcome(task, `План для «${data.username}» применён`)
+            if (outcome.ok) success(outcome.message)
+            else notifyError(outcome.message)
           },
-          onError: (_task, message) => notifyError(message),
+          onError: (_task, message) => {
+            void reloadUsers()
+            notifyError(message)
+          },
         })
       }
       void navigate(`/users/${created.user.id}`, { replace: false })
@@ -399,24 +411,59 @@ export default function UsersPage() {
     return Number.isFinite(id) && id > 0 ? id : null
   }, [userId])
 
-  const handleDeleteUser = async (user: DeletableUser, opts?: { skipConfirm?: boolean }) => {
-    if (!opts?.skipConfirm && !window.confirm(`Удалить пользователя «${user.username}»?`)) return
+  const performDeleteUser = async (user: DeletableUser, deleteConfigs: boolean) => {
     try {
-      await deleteProvisionedUser(user.id)
-      success(`Пользователь «${user.username}» удалён`)
+      const result = await deleteProvisionedUser(user.id, deleteConfigs)
+      success(
+        deleteConfigs
+          ? `Пользователь «${user.username}» удалён`
+          : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
+      )
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
+      if (result.task_id) {
+        await waitForDeleteTask(result.task_id)
+        await reloadUsers()
+      }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && isUserDeleteNodesOffline(err.payload)) {
+        setTransferOffer({ user, message: err.message })
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
     }
+  }
+
+  const handleDeleteUser = (
+    user: DeletableUser,
+    opts?: { skipConfirm?: boolean; deleteConfigs?: boolean },
+  ) => {
+    const deleteConfigs = opts?.deleteConfigs ?? true
+    if (opts?.skipConfirm) {
+      void performDeleteUser(user, deleteConfigs)
+      return
+    }
+    confirm({
+      title: `Удалить пользователя «${user.username}»?`,
+      description: (
+        <>
+          Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
+          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.
+        </>
+      ),
+      confirmLabel: 'Удалить',
+      destructive: true,
+      onConfirm: () => performDeleteUser(user, deleteConfigs),
+    })
   }
 
   const handleRetryDelete = async (user: User) => {
     setCardBusyId(user.id)
     try {
-      await deleteProvisionedUser(user.id)
+      const result = await deleteProvisionedUser(user.id)
       success(`Удаление «${user.username}» запущено заново`)
-      window.setTimeout(() => void reloadUsers(), 2500)
+      if (result.task_id) await waitForDeleteTask(result.task_id)
+      await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось повторить удаление')
     } finally {
@@ -427,8 +474,9 @@ export default function UsersPage() {
   const handleSuspend = async (user: User, data: SuspendUserPayload) => {
     setCardBusyId(user.id)
     try {
-      await suspendUser(user.id, data)
-      success(`Доступ «${user.username}» приостановлен`)
+      const updated = await suspendUser(user.id, data)
+      if (updated.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» приостановлен`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось приостановить доступ')
@@ -440,8 +488,9 @@ export default function UsersPage() {
   const handleResume = async (user: User) => {
     setCardBusyId(user.id)
     try {
-      await resumeUser(user.id, { notify_telegram: true })
-      success(`Доступ «${user.username}» возобновлён`)
+      const updated = await resumeUser(user.id, { notify_telegram: true })
+      if (updated.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» возобновлён`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось возобновить доступ')
@@ -450,12 +499,12 @@ export default function UsersPage() {
     }
   }
 
-  const handleExtend = async (user: User, days: number) => {
-    if (!window.confirm(`Продлить доступ «${user.username}» на ${days} дн.?`)) return
+  const performExtend = async (user: User, days: number) => {
     setCardBusyId(user.id)
     try {
-      await extendUserAccess(user.id, days)
-      success(`Доступ «${user.username}» продлён на ${days} дн.`)
+      const updated = await extendUserAccess(user.id, days)
+      if (updated?.access_cascade_warning) warning(updated.access_cascade_warning)
+      else success(`Доступ «${user.username}» продлён на ${days} дн.`)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось продлить доступ')
@@ -464,8 +513,16 @@ export default function UsersPage() {
     }
   }
 
-  const handleResetTraffic = async (user: User) => {
-    if (!window.confirm(`Сбросить счётчик трафика «${user.username}»?`)) return
+  const handleExtend = (user: User, days: number) => {
+    confirm({
+      title: `Продлить доступ «${user.username}» на ${days} дн.?`,
+      description: `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
+      confirmLabel: 'Продлить',
+      onConfirm: () => performExtend(user, days),
+    })
+  }
+
+  const performResetTraffic = async (user: User) => {
     setCardBusyId(user.id)
     try {
       await resetUserTrafficCounter(user.id)
@@ -476,6 +533,16 @@ export default function UsersPage() {
     } finally {
       setCardBusyId(null)
     }
+  }
+
+  const handleResetTraffic = (user: User) => {
+    confirm({
+      title: `Сбросить счётчик трафика «${user.username}»?`,
+      description:
+        'Счётчик обнулится и блок по лимиту трафика снимется — доступ вернётся, если он был закрыт из-за лимита.',
+      confirmLabel: 'Сбросить',
+      onConfirm: () => performResetTraffic(user),
+    })
   }
 
   const handleChangeViewPrefs = (next: UsersCardViewPrefs) => {
@@ -524,9 +591,8 @@ export default function UsersPage() {
       'created_at',
     ]
     const esc = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
-    const protocolsOf = (user: User) =>
-      (user.plan_protocols?.length ? user.plan_protocols : (user.desired_protocols ?? [])).join('|')
-    const rows = users.map((user) =>
+    const protocolsOf = (user: User) => (user.plan_protocols ?? []).join('|')
+    const rows = filteredUsers.map((user) =>
       [
         user.id,
         user.username,
@@ -534,7 +600,7 @@ export default function UsersPage() {
         user.is_active,
         user.provision_state ?? '',
         user.client_base_name ?? '',
-        user.plan_config_count ?? user.plan_config_indexes?.length ?? '',
+        user.plan_config_count ?? '',
         protocolsOf(user),
         userNodeLabels(user, nodeLabelById).join('|'),
         user.access_until ?? '',
@@ -556,27 +622,35 @@ export default function UsersPage() {
     )
     const csv = [header.map((h) => `"${h}"`).join(','), ...rows].join('\n')
     triggerFileDownload(csv, `users-${new Date().toISOString().slice(0, 10)}.csv`)
-    success('CSV экспортирован')
+    success(`CSV экспортирован: ${filteredUsers.length} ${pluralRu(filteredUsers.length, ['абонент', 'абонента', 'абонентов'])}` )
   }
 
   const handleSaveUser = async (
     userId: number,
     data: UserUpdatePayload,
     message?: string,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const updated = await updateUser(userId, data)
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u)))
+      // PATCH возвращает UserResponse без вычисляемых полей списка — перечитываем список.
+      await reloadUsers()
       success(message ?? `Данные «${updated.username}» сохранены`)
+      return true
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения пользователя')
+      return false
     }
   }
 
+  if (!isAdmin) return <Navigate to="/" replace />
+
   if (loading) return <Spinner label="Загрузка пользователей…" />
 
-  const requestsWord =
-    requestsCount === 1 ? 'заявка' : requestsCount < 5 ? 'заявки' : 'заявок'
+  const requestsWord = pluralRu(requestsCount, ['заявка', 'заявки', 'заявок'])
+  const requestsVerb =
+    requestsCount % 10 === 1 && requestsCount % 100 !== 11 ? 'ждёт' : 'ждут'
+  // Ошибка загрузки при пустом списке: это не «абонентов нет», а «данные не пришли».
+  const loadFailed = loadError != null && users.length === 0
 
   return (
     <div className="space-y-4">
@@ -590,7 +664,7 @@ export default function UsersPage() {
             <Ticket size={16} />
           </span>
           <span className="min-w-0 flex-1 text-sm">
-            <b>{requestsCount}</b> {requestsWord} {requestsCount === 1 ? 'ждёт' : 'ждут'} решения
+            <b>{requestsCount}</b> {requestsWord} {requestsVerb} решения
             <span className="ml-2 font-medium text-primary">Открыть →</span>
           </span>
         </button>
@@ -645,7 +719,7 @@ export default function UsersPage() {
                 variant="outline"
                 className="bg-card/80"
                 icon={<Download size={16} />}
-                label="Экспорт CSV"
+                label={`Экспорт CSV (${filteredUsers.length})`}
                 shortLabel="CSV"
                 onClick={handleExportCsv}
               />
@@ -678,335 +752,357 @@ export default function UsersPage() {
         )}
 
         <TabsContent value="users" className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <MetricCard
-              label="Всего"
-              value={String(listMetrics.total)}
-              sub={`${filteredUsers.length} на экране`}
-              icon={Users}
-              accent="cyan"
-            />
-            <MetricCard
-              label="Активны"
-              value={String(listMetrics.active24h)}
-              sub="заходили за 24 часа"
-              icon={Activity}
-              accent="green"
-            />
-            <MetricCard
-              label="С тарифом"
-              value={String(listMetrics.withPlan)}
-              sub="план конфигов на узлах"
-              icon={Ticket}
-              accent="green"
-            />
-            <MetricCard
-              label="Срок / истекли"
-              value={String(listMetrics.expiringOrExpired)}
-              sub="истекают в 7 дней или уже истекли"
-              icon={listMetrics.expiringOrExpired > 0 ? AlertTriangle : CalendarClock}
-              accent={listMetrics.expiringOrExpired > 0 ? 'amber' : 'default'}
-            />
-            <MetricCard
-              label="На паузе"
-              value={String(listMetrics.suspended)}
-              sub="приостановленный доступ"
-              icon={PauseCircle}
-              accent={listMetrics.suspended > 0 ? 'red' : 'default'}
-            />
-          </div>
+          {!loadFailed && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+              <MetricCard
+                label="Всего"
+                value={String(listMetrics.total)}
+                sub={`${filteredUsers.length} на экране`}
+                icon={Users}
+                accent="cyan"
+              />
+              <MetricCard
+                label="Активны"
+                value={String(listMetrics.active24h)}
+                sub="заходили за 24 часа"
+                icon={Activity}
+                accent="green"
+              />
+              <MetricCard
+                label="С тарифом"
+                value={String(listMetrics.withPlan)}
+                sub="план конфигов на узлах"
+                icon={Ticket}
+                accent="green"
+              />
+              <MetricCard
+                label="Срок / истекли"
+                value={String(listMetrics.expiringOrExpired)}
+                sub="истекают в 7 дней или уже истекли"
+                icon={listMetrics.expiringOrExpired > 0 ? AlertTriangle : CalendarClock}
+                accent={listMetrics.expiringOrExpired > 0 ? 'amber' : 'default'}
+              />
+              <MetricCard
+                label="На паузе"
+                value={String(listMetrics.suspended)}
+                sub="приостановленный доступ"
+                icon={PauseCircle}
+                accent={listMetrics.suspended > 0 ? 'red' : 'default'}
+              />
+            </div>
+          )}
 
-          {authUser?.role === 'admin' ? <SubscriberRulesPanel /> : null}
-
-          <div className="overflow-hidden rounded-2xl border border-border/80 bg-card shadow-sm">
-            <div className="h-1 bg-gradient-to-r from-primary/80 via-primary/40 to-transparent" />
-            <CardHeader className="border-b border-border/60 bg-muted/15 pb-4">
-              <div className="flex flex-col gap-3">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Users size={18} />
-                    Список абонентов
-                  </CardTitle>
-                  <CardDescription className="mt-1">
-                    {filteredUsers.length > 0
-                      ? `${users.length} пользовател${users.length === 1 ? 'ь' : users.length < 5 ? 'я' : 'ей'} · ${filteredUsers.length} на экране`
-                      : 'Абоненты не найдены'}
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative min-w-[12rem] flex-1 basis-[18rem]">
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <Input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Поиск по логину, TG, заметке…"
-                      className="h-9 bg-background pl-9 pr-9"
-                      aria-label="Поиск абонентов"
-                    />
-                    {search.trim() !== '' ? (
-                      <button
-                        type="button"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                        onClick={() => setSearch('')}
-                        title="Очистить поиск"
-                      >
-                        <X size={14} />
-                      </button>
-                    ) : null}
+          {loadFailed ? (
+            <EmptyState
+              icon={AlertTriangle}
+              title="Не удалось загрузить абонентов"
+              description={loadError ?? 'Сервер не вернул список.'}
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void reloadUsers()}
+                  disabled={reloading}
+                >
+                  {reloading ? 'Загружаем…' : 'Повторить'}
+                </Button>
+              }
+              className="rounded-2xl border border-border/80 bg-card py-10 shadow-sm"
+            />
+          ) : (
+            <div className="rounded-2xl border border-border/80 bg-card shadow-sm">
+              <div className="h-1 rounded-t-2xl bg-gradient-to-r from-primary/80 via-primary/40 to-transparent" />
+              <CardHeader className="border-b border-border/60 bg-muted/15 pb-4">
+                <div className="flex flex-col gap-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <Users size={18} />
+                      Список абонентов
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      {filteredUsers.length > 0
+                        ? `${users.length} ${pluralRu(users.length, ['пользователь', 'пользователя', 'пользователей'])} · ${filteredUsers.length} на экране`
+                        : 'Абоненты не найдены'}
+                    </CardDescription>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <Select value={sortKey} onValueChange={(next) => setSortKey(next as SortKey)}>
-                      <SelectTrigger
-                        className="h-9 w-[10.5rem] shrink-0"
-                        aria-label="Сортировка"
-                        title="Сортировка"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {SORT_OPTIONS.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      className="size-9 shrink-0"
-                      onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                      aria-label={
-                        sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
-                      }
-                      title={
-                        sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
-                      }
-                    >
-                      {sortDir === 'asc' ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
-                    </Button>
-                  </div>
-                  <div className="ml-auto flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant={viewMode === 'cards' ? 'secondary' : 'ghost'}
-                      size="icon"
-                      className="size-9"
-                      aria-pressed={viewMode === 'cards'}
-                      aria-label="Вид карточками"
-                      onClick={() => setViewMode('cards')}
-                    >
-                      <LayoutGrid size={16} />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant={viewMode === 'table' ? 'secondary' : 'ghost'}
-                      size="icon"
-                      className="size-9"
-                      aria-pressed={viewMode === 'table'}
-                      aria-label="Вид таблицей"
-                      onClick={() => setViewMode('table')}
-                    >
-                      <Table2 size={16} />
-                    </Button>
-                    {viewMode === 'cards' ? (
-                      <UsersCardViewSettings prefs={viewPrefs} onChange={handleChangeViewPrefs} />
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4 p-4 sm:p-5">
-              <div className="space-y-3 rounded-xl border border-dashed bg-muted/15 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                      <Filter size={13} />
-                      Статус
-                    </span>
-                    <UsersFilters
-                      filter={filter}
-                      onFilterChange={setFilter}
-                      stale={stale}
-                      onStaleChange={setStale}
-                    />
-                  </div>
-                  {provisioningOn && filter !== 'deleting' && pagedUserIds.length > 0 ? (
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                      <Checkbox
-                        checked={allPageSelected ? true : somePageSelected ? 'indeterminate' : false}
-                        onCheckedChange={(checked) => {
-                          const ids = new Set(pagedUserIds)
-                          if (checked === true) {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev)
-                              for (const id of ids) next.add(id)
-                              return [...next]
-                            })
-                          } else {
-                            setSelectedIds((prev) => prev.filter((id) => !ids.has(id)))
-                          }
-                        }}
-                        aria-label="Выбрать всех на странице"
+                    <div className="relative min-w-[12rem] flex-1 basis-[18rem]">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden
                       />
-                      Выбрать всех на странице ({pagedUserIds.length})
-                    </label>
-                  ) : null}
-                </div>
-              </div>
-
-              {provisioningOn && filter !== 'deleting' && (
-                <UsersBulkBar
-                  selectedCount={selectedIds.length}
-                  busy={
-                    backgroundTask?.task_type === 'bulk_user_nodes' &&
-                    ['queued', 'running'].includes(backgroundTask.status)
-                  }
-                  task={backgroundTask?.task_type === 'bulk_user_nodes' ? backgroundTask : null}
-                  onAction={(action) => setBulkDialog({ open: true, action })}
-                  onDownloadReport={(taskId) => void handleDownloadReport(taskId)}
-                  onBulkAction={() => setBulkActionOpen(true)}
-                  onNotify={() => setNotifyOpen(true)}
-                  notifyTaskId={notifyTaskId}
-                  onDownloadNotifyReport={(id) => void handleDownloadNotifyReport(id)}
-                />
-              )}
-
-              {filteredUsers.length === 0 ? (
-                <EmptyState
-                  icon={Users}
-                  title={
-                    filter === 'deleting' || (!search && filter === 'all' && stale == null)
-                      ? 'Пока нет абонентов'
-                      : 'Ничего не найдено'
-                  }
-                  description={
-                    filter === 'deleting'
-                      ? 'Нет абонентов, ожидающих удаления.'
-                      : search || filter !== 'all' || stale != null
-                        ? 'Измените фильтр или поисковый запрос'
-                        : provisioningOn
-                          ? 'Создайте первого абонента — панель сама выпустит конфиги на выбранных серверах.'
-                          : 'Включите модуль «Абоненты» в настройках разделов, чтобы управлять абонентами VPN.'
-                  }
-                  className="py-10"
-                  action={
-                    provisioningOn && !search && filter === 'all' && stale == null ? (
+                      <Input
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Поиск по логину, TG, заметке…"
+                        className="h-9 bg-background pl-9 pr-9"
+                        aria-label="Поиск абонентов"
+                      />
+                      {search.trim() !== '' ? (
+                        <button
+                          type="button"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          onClick={() => setSearch('')}
+                          title="Очистить поиск"
+                        >
+                          <X size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Select value={sortKey} onValueChange={(next) => setSortKey(next as SortKey)}>
+                        <SelectTrigger
+                          className="h-9 w-[10.5rem] shrink-0 max-md:min-h-[44px]"
+                          aria-label="Сортировка"
+                          title="Сортировка"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {SORT_OPTIONS.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                       <Button
                         type="button"
-                        onClick={() => setCreateOpen(true)}
-                        aria-label="Создать первого пользователя"
+                        variant="outline"
+                        size="icon"
+                        className="size-9 shrink-0"
+                        onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                        aria-label={
+                          sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
+                        }
+                        title={
+                          sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
+                        }
                       >
-                        <UserPlus size={15} />
-                        Создать пользователя
+                        {sortDir === 'asc' ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
                       </Button>
-                    ) : null
-                  }
-                />
-              ) : viewMode === 'table' ? (
-                <UsersTable
-                  users={pagedUsers}
-                  selectedIds={selectedIds}
-                  onSelectChange={handleSelectOne}
-                  onOpen={(user) => openDetail(user.id)}
-                  onExtend={handleExtend}
-                  onResetTraffic={(user) => void handleResetTraffic(user)}
-                  onSuspend={(user) => setSuspendTarget(user)}
-                  onResume={(user) => void handleResume(user)}
-                  onDelete={(user) => void handleDeleteUser(user)}
-                  onRetryDelete={(user) => void handleRetryDelete(user)}
-                  onCreateKey={isEnabled('unlock_codes') ? (user) => setUnlockDialogUser(user) : undefined}
-                  sortKey={sortKey}
-                  sortDir={sortDir}
-                  onSortChange={handleSortChange}
-                  actionBusyId={cardBusyId}
-                />
-              ) : (
-                <div className={cn('grid gap-3', gridColsClass(viewPrefs.gridCols))}>
-                  {pagedUsers.map((u) => (
-                    <SubscriberCard
-                      key={u.id}
-                      user={u}
-                      selected={selectedIds.includes(u.id)}
-                      showSelect={provisioningOn}
-                      viewPrefs={viewPrefs}
-                      actionBusy={cardBusyId === u.id}
-                      onSuspend={() => setSuspendTarget(u)}
-                      onResume={() => void handleResume(u)}
-                      onDelete={() => void handleDeleteUser(u)}
-                      onSelectChange={(checked) =>
-                        setSelectedIds((prev) =>
-                          checked ? [...prev, u.id] : prev.filter((id) => id !== u.id),
-                        )
-                      }
-                      onOpen={() => openDetail(u.id)}
-                      onResetTraffic={
-                        u.traffic_limit_bytes && u.traffic_limit_bytes > 0
-                          ? () => void handleResetTraffic(u)
-                          : undefined
-                      }
-                      onCreateKey={
-                        isEnabled('unlock_codes') ? () => setUnlockDialogUser(u) : undefined
-                      }
-                      onRetryDelete={
-                        u.provision_state === 'pending_deletion'
-                          ? () => void handleRetryDelete(u)
-                          : undefined
-                      }
-                    />
-                  ))}
-                </div>
-              )}
-              {filteredUsers.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <div className="flex items-center gap-2">
-                    <span>На странице</span>
-                    <select
-                      value={pageSize}
-                      onChange={(e) => setPageSize(Number.parseInt(e.target.value, 10))}
-                      className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-                      aria-label="Размер страницы"
-                    >
-                      {PAGE_SIZE_OPTIONS.map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-8"
-                      onClick={() => setPage((p) => Math.max(0, p - 1))}
-                      disabled={safePage <= 0}
-                    >
-                      ‹
-                    </Button>
-                    <span>
-                      {safePage + 1} / {totalPages}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-8"
-                      onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                      disabled={safePage >= totalPages - 1}
-                    >
-                      ›
-                    </Button>
+                    </div>
+                    <div className="ml-auto flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant={viewMode === 'cards' ? 'secondary' : 'ghost'}
+                        size="icon"
+                        className="size-9"
+                        aria-pressed={viewMode === 'cards'}
+                        aria-label="Вид карточками"
+                        onClick={() => setViewMode('cards')}
+                      >
+                        <LayoutGrid size={16} />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={viewMode === 'table' ? 'secondary' : 'ghost'}
+                        size="icon"
+                        className="size-9"
+                        aria-pressed={viewMode === 'table'}
+                        aria-label="Вид таблицей"
+                        onClick={() => setViewMode('table')}
+                      >
+                        <Table2 size={16} />
+                      </Button>
+                      {viewMode === 'cards' ? (
+                        <UsersCardViewSettings prefs={viewPrefs} onChange={handleChangeViewPrefs} />
+                      ) : null}
+                    </div>
                   </div>
                 </div>
-              )}
-            </CardContent>
-          </div>
+              </CardHeader>
+              <CardContent className="space-y-4 p-4 sm:p-5">
+                <div className="space-y-3 rounded-xl border border-dashed bg-muted/15 p-3 sm:sticky sm:top-14 sm:z-20 sm:bg-card/95 sm:backdrop-blur">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <Filter size={13} />
+                        Статус
+                      </span>
+                      <UsersFilters
+                        filter={filter}
+                        onFilterChange={setFilter}
+                        stale={stale}
+                        onStaleChange={setStale}
+                      />
+                    </div>
+                    {provisioningOn && filter !== 'deleting' && pagedUserIds.length > 0 ? (
+                      <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                        <Checkbox
+                          checked={allPageSelected ? true : somePageSelected ? 'indeterminate' : false}
+                          onCheckedChange={(checked) => {
+                            const ids = new Set(pagedUserIds)
+                            if (checked === true) {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev)
+                                for (const id of ids) next.add(id)
+                                return [...next]
+                              })
+                            } else {
+                              setSelectedIds((prev) => prev.filter((id) => !ids.has(id)))
+                            }
+                          }}
+                          aria-label="Выбрать всех на странице"
+                        />
+                        Выбрать всех на странице ({pagedUserIds.length})
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
+
+                {provisioningOn && filter !== 'deleting' && (
+                  <UsersBulkBar
+                    selectedCount={selectedIds.length}
+                    filteredCount={filteredUsers.length}
+                    busy={
+                      backgroundTask?.task_type === 'bulk_user_nodes' &&
+                      ['queued', 'running'].includes(backgroundTask.status)
+                    }
+                    task={backgroundTask?.task_type === 'bulk_user_nodes' ? backgroundTask : null}
+                    onAction={(action) => setBulkDialog({ open: true, action })}
+                    onDownloadReport={(taskId) => void handleDownloadReport(taskId)}
+                    onBulkAction={() => setBulkActionOpen(true)}
+                    onNotify={() => setNotifyOpen(true)}
+                    notifyTaskId={notifyTaskId}
+                    onDownloadNotifyReport={(id) => void handleDownloadNotifyReport(id)}
+                  />
+                )}
+
+                {filteredUsers.length === 0 ? (
+                  <EmptyState
+                    icon={Users}
+                    title={
+                      filter === 'deleting' || (!search && filter === 'all' && stale == null)
+                        ? 'Пока нет абонентов'
+                        : 'Ничего не найдено'
+                    }
+                    description={
+                      filter === 'deleting'
+                        ? 'Нет абонентов, ожидающих удаления.'
+                        : search || filter !== 'all' || stale != null
+                          ? 'Измените фильтр или поисковый запрос'
+                          : provisioningOn
+                            ? 'Создайте первого абонента — панель сама выпустит конфиги на выбранных серверах.'
+                            : 'Включите модуль «Абоненты» в настройках разделов, чтобы управлять абонентами VPN.'
+                    }
+                    className="py-10"
+                    action={
+                      provisioningOn && !search && filter === 'all' && stale == null ? (
+                        <Button
+                          type="button"
+                          onClick={() => setCreateOpen(true)}
+                          aria-label="Создать первого пользователя"
+                        >
+                          <UserPlus size={15} />
+                          Создать пользователя
+                        </Button>
+                      ) : null
+                    }
+                  />
+                ) : viewMode === 'table' ? (
+                  <UsersTable
+                    users={pagedUsers}
+                    selectedIds={selectedIds}
+                    onSelectChange={handleSelectOne}
+                    onOpen={(user) => openDetail(user.id)}
+                    onExtend={handleExtend}
+                    onResetTraffic={(user) => void handleResetTraffic(user)}
+                    onSuspend={(user) => setSuspendTarget(user)}
+                    onResume={(user) => void handleResume(user)}
+                    onDelete={(user) => void handleDeleteUser(user)}
+                    onRetryDelete={(user) => void handleRetryDelete(user)}
+                    onCreateKey={isEnabled('unlock_codes') ? (user) => setUnlockDialogUser(user) : undefined}
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onSortChange={handleSortChange}
+                    actionBusyId={cardBusyId}
+                  />
+                ) : (
+                  <div className={cn('grid gap-3', gridColsClass(viewPrefs.gridCols))}>
+                    {pagedUsers.map((u) => (
+                      <SubscriberCard
+                        key={u.id}
+                        user={u}
+                        selected={selectedIds.includes(u.id)}
+                        showSelect={provisioningOn}
+                        viewPrefs={viewPrefs}
+                        actionBusy={cardBusyId === u.id}
+                        onSuspend={() => setSuspendTarget(u)}
+                        onResume={() => void handleResume(u)}
+                        onDelete={() => void handleDeleteUser(u)}
+                        onSelectChange={(checked) =>
+                          setSelectedIds((prev) =>
+                            checked ? [...prev, u.id] : prev.filter((id) => id !== u.id),
+                          )
+                        }
+                        onOpen={() => openDetail(u.id)}
+                        onResetTraffic={
+                          u.traffic_limit_bytes && u.traffic_limit_bytes > 0
+                            ? () => void handleResetTraffic(u)
+                            : undefined
+                        }
+                        onCreateKey={
+                          isEnabled('unlock_codes') ? () => setUnlockDialogUser(u) : undefined
+                        }
+                        onRetryDelete={
+                          u.provision_state === 'pending_deletion'
+                            ? () => void handleRetryDelete(u)
+                            : undefined
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+                {filteredUsers.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2">
+                      <span>На странице</span>
+                      <select
+                        value={pageSize}
+                        onChange={(e) => setPageSize(Number.parseInt(e.target.value, 10))}
+                        className="h-8 max-md:min-h-[44px] rounded-md border border-input bg-background px-2 text-sm"
+                        aria-label="Размер страницы"
+                      >
+                        {PAGE_SIZE_OPTIONS.map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 max-md:min-w-[44px]"
+                        onClick={() => setPage((p) => Math.max(0, p - 1))}
+                        disabled={safePage <= 0}
+                      >
+                        ‹
+                      </Button>
+                      <span>
+                        {safePage + 1} / {totalPages}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 max-md:min-w-[44px]"
+                        onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                        disabled={safePage >= totalPages - 1}
+                      >
+                        ›
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </div>
+          )}
+
+          {!loadFailed && authUser?.role === 'admin' ? <SubscriberRulesPanel /> : null}
         </TabsContent>
 
         {portalTabAvailable && (
@@ -1034,11 +1130,30 @@ export default function UsersPage() {
             key={detailId}
             userId={detailId}
             onBack={closeDetail}
-            onSave={(id, data, message) => void handleSaveUser(id, data, message)}
-            onDelete={(user) => void handleDeleteUser(user, { skipConfirm: true })}
+            onSave={(id, data, message) => handleSaveUser(id, data, message)}
+            onDelete={(user, options) =>
+              void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
+            }
           />
         ) : null}
       </AppDialog>
+
+      <ConfirmDialogHost dialogProps={confirmProps} />
+
+      <ConfirmDialog
+        open={transferOffer !== null}
+        onOpenChange={(open) => {
+          if (!open) setTransferOffer(null)
+        }}
+        title="Серверы недоступны"
+        description={transferOffer?.message}
+        confirmLabel="Передать конфиги мне"
+        onConfirm={() => {
+          const target = transferOffer?.user
+          setTransferOffer(null)
+          if (target) void handleDeleteUser(target, { skipConfirm: true, deleteConfigs: false })
+        }}
+      />
 
       {createOpen || approveReq !== null ? (
         <CreateUserDialog
@@ -1061,7 +1176,12 @@ export default function UsersPage() {
           presetNodeId={bulkDialog.presetNodeId}
           presetAction={bulkDialog.action}
           selectedUserIds={selectedIds}
-          listFilter={{ state: filter, q: search }}
+          listFilter={{
+            state: filter,
+            q: search,
+            active: filter !== 'all' || search.trim() !== '' || stale != null,
+            userIds: filteredUsers.map((u) => u.id),
+          }}
           onStarted={handleBulkStarted}
         />
       )}
@@ -1142,6 +1262,29 @@ export default function UsersPage() {
 }
 
 /** Карточка абонента внутри диалога (маршрут /users/:id). */
+export const PROVISION_POLL_BASE_MS = 1500
+export const PROVISION_POLL_MAX_MS = 60_000
+export const PROVISION_POLL_MAX_ATTEMPTS = 40
+
+export function nextPollDelayMs(attempt: number): number {
+  return Math.min(PROVISION_POLL_BASE_MS * 2 ** attempt, PROVISION_POLL_MAX_MS)
+}
+
+/** Ждёт завершения фоновой очистки удаления: фиксированная пауза 2.5 с гонялась с перезапуском. */
+async function waitForDeleteTask(taskId: string): Promise<void> {
+  for (let attempt = 0; attempt < PROVISION_POLL_MAX_ATTEMPTS; attempt += 1) {
+    await new Promise((resolve) => {
+      window.setTimeout(resolve, nextPollDelayMs(attempt))
+    })
+    try {
+      const task = await getBackgroundTask(taskId)
+      if (task.status === 'completed' || task.status === 'failed') return
+    } catch {
+      // Панель могла перезапуститься в процессе очистки — следующий шаг повторит опрос.
+    }
+  }
+}
+
 function UserCardView({
   userId,
   onBack,
@@ -1150,64 +1293,101 @@ function UserCardView({
 }: {
   userId: number
   onBack: () => void
-  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
-  onDelete: (user: UserProvisionSummary) => void
+  onSave: (
+    id: number,
+    data: Partial<UserUpdatePayload>,
+    message?: string,
+  ) => boolean | void | Promise<boolean | void>
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
   const [loading, setLoading] = useState(true)
+  const [pollError, setPollError] = useState<string | null>(null)
   const { error: notifyError } = useNotifications()
-
-  const load = useCallback(async () => {
-    try {
-      const data = await getProvisioning(userId)
-      setCard(data)
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить карточку')
-    }
-  }, [userId, notifyError])
+  const requestSeqRef = useRef(0)
+  const cardRef = useRef<UserProvisioningCard | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setCard(null)
-    void (async () => {
+    cardRef.current = card
+  }, [card])
+
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const seq = ++requestSeqRef.current
+      if (!opts?.silent) {
+        setLoading(true)
+        setCard(null)
+      }
       try {
         const data = await getProvisioning(userId)
-        if (!cancelled) setCard(data)
+        if (seq !== requestSeqRef.current) return
+        setCard(data)
+        setPollError(null)
       } catch (err) {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить карточку')
+        if (seq !== requestSeqRef.current) return
+        const message = err instanceof ApiError ? err.message : 'Не удалось загрузить карточку'
+        setPollError(message)
+        if (!opts?.silent) {
+          notifyError(message)
           onBack()
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!opts?.silent && seq === requestSeqRef.current) setLoading(false)
       }
-    })()
+    },
+    [userId, notifyError, onBack],
+  )
+
+  useEffect(() => {
+    void load()
     return () => {
-      cancelled = true
+      requestSeqRef.current += 1
     }
-  }, [userId, notifyError, onBack])
+  }, [load])
 
   const provisionState = card?.user.provision_state
+  const lastTaskStatus = card?.last_task?.status ?? null
 
   useEffect(() => {
     if (provisionState !== 'pending') return
-
-    const timer = window.setInterval(() => {
-      void load()
-    }, 1500)
-    return () => window.clearInterval(timer)
-  }, [provisionState, load])
+    // Опрашиваем только пока реально идёт задача: pending без задачи не «применяется».
+    if (lastTaskStatus !== 'queued' && lastTaskStatus !== 'running') return
+    let cancelled = false
+    let timer: number | undefined
+    const run = async () => {
+      for (let attempt = 0; attempt < PROVISION_POLL_MAX_ATTEMPTS; attempt += 1) {
+        await new Promise((resolve) => {
+          timer = window.setTimeout(resolve, nextPollDelayMs(attempt))
+        })
+        if (cancelled) return
+        await load({ silent: true })
+        if (cancelled) return
+        if (cardRef.current?.user.provision_state !== 'pending') return
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [provisionState, lastTaskStatus, load])
 
   if (loading) return <Spinner label="Загрузка карточки…" className="py-16" />
   if (!card) return null
 
   return (
-    <UserCard
-      card={card}
-      onSave={onSave}
-      onDelete={onDelete}
-      onRefresh={() => void load()}
-    />
+    <div className="space-y-3">
+      {pollError && <p className="text-xs text-destructive">{pollError}</p>}
+      <UserCard
+        card={card}
+        onSave={async (id, data, message) => {
+          const ok = await onSave(id, data, message)
+          if (ok !== false) await load({ silent: true })
+          return ok
+        }}
+        onDelete={onDelete}
+        onRefresh={() => void load()}
+      />
+    </div>
   )
 }

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import Connection, create_engine, event, inspect, text
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import SingletonThreadPool, StaticPool
 
 from app.config import get_settings
@@ -159,6 +159,7 @@ def _migrate_vpn_configs_node_scope() -> None:
                     port=node.port,
                     api_key=api_key,
                     mtls_enabled=node_uses_tls(node),
+                    node_id=node.id,
                 )
                 node_clients[node.id] = (
                     set(adapter.list_openvpn_clients()),
@@ -232,8 +233,53 @@ def _migrate_vpn_configs_node_scope() -> None:
         db.close()
 
 
+def _scan_node_clients(db) -> dict[int, tuple[set[str], set[str]]]:
+    """OpenVPN/WireGuard client names per node for the legacy policy layout (best effort)."""
+    from app.models import Node
+    from app.services.node_adapter import LocalNodeAdapter, RemoteNodeAdapter
+    from app.services.node_manager import get_api_key_plain
+    from app.services.node_transport import node_uses_tls
+
+    clients: dict[int, tuple[set[str], set[str]]] = {}
+    local = db.query(Node).filter(Node.is_local.is_(True)).first()
+    if local is not None:
+        try:
+            local_adapter = LocalNodeAdapter()
+            clients[local.id] = (
+                set(local_adapter.list_openvpn_clients()),
+                set(local_adapter.list_wireguard_clients()),
+            )
+        except Exception:
+            logger.debug("DB migration: local node client scan failed", exc_info=True)
+    for node in db.query(Node).filter(Node.is_local.is_(False)).all():
+        api_key = get_api_key_plain(node)
+        if not api_key:
+            continue
+        try:
+            adapter = RemoteNodeAdapter(
+                host=node.host,
+                port=node.port,
+                api_key=api_key,
+                mtls_enabled=node_uses_tls(node),
+                node_id=node.id,
+            )
+            clients[node.id] = (
+                set(adapter.list_openvpn_clients()),
+                set(adapter.list_wireguard_clients()),
+            )
+        except Exception:
+            logger.debug("DB migration: skip node %s client scan", node.id, exc_info=True)
+    return clients
+
+
 def _migrate_access_policy_node_scope() -> None:
-    """Add node_id to openvpn/wg access policy tables (per-node client policies)."""
+    """Add node_id to openvpn/wg access policy tables (per-node client policies).
+
+    Legacy rows were one per client for the whole panel. They are placed on every node
+    that actually lists the client (the policy is read per node, so the local-only
+    default lost the blocks of remote-node clients); a client found nowhere stays on
+    the local node.
+    """
     inspector = inspect(engine)
     tables = ("openvpn_access_policy", "wg_access_policy")
     if not all(t in inspector.get_table_names() for t in tables):
@@ -252,8 +298,28 @@ def _migrate_access_policy_node_scope() -> None:
             logger.warning("DB migration: skip access policy node scope — no nodes")
             return
         default_node_id = local.id
+        node_clients = _scan_node_clients(db)
+
+        def _policy_node_ids(
+            table: str, client_name: str, names_by_node: dict[int, set[str]]
+        ) -> tuple[list[int], bool]:
+            lookup = (client_name or "").strip().lower() if table == "wg_access_policy" else (client_name or "")
+            found = [node_id for node_id, names in names_by_node.items() if lookup in names]
+            return (found, False) if found else ([default_node_id], True)
 
         def _recreate_policy_table(table: str, columns: str) -> None:
+            columns_sql = (
+                "node_id, client_name, is_temp_blocked, is_permanent_blocked,"
+                " block_reason, block_started_at, block_days, block_until,"
+                " traffic_limit_bytes, traffic_limit_period_days, updated_by, updated_at"
+                + (", expires_at" if table == "wg_access_policy" else "")
+            )
+            params_sql = (
+                ":node_id, :client_name, :is_temp_blocked, :is_permanent_blocked,"
+                " :block_reason, :block_started_at, :block_days, :block_until,"
+                " :traffic_limit_bytes, :traffic_limit_period_days, :updated_by, :updated_at"
+                + (", :expires_at" if table == "wg_access_policy" else "")
+            )
             with _migration_transaction() as conn:
                 if "node_id" in _table_columns(conn, table):
                     return
@@ -303,25 +369,24 @@ def _migrate_access_policy_node_scope() -> None:
                         """
                     )
                 )
-                for row in old_rows:
-                    conn.execute(
-                        text(
-                            f"""
-                            INSERT INTO {table}_new (
-                                id, node_id, client_name, is_temp_blocked, is_permanent_blocked,
-                                block_reason, block_started_at, block_days, block_until,
-                                traffic_limit_bytes, traffic_limit_period_days, updated_by, updated_at
-                                {", expires_at" if table == "wg_access_policy" else ""}
-                            ) VALUES (
-                                :id, :node_id, :client_name, :is_temp_blocked, :is_permanent_blocked,
-                                :block_reason, :block_started_at, :block_days, :block_until,
-                                :traffic_limit_bytes, :traffic_limit_period_days, :updated_by, :updated_at
-                                {", :expires_at" if table == "wg_access_policy" else ""}
-                            )
-                            """
-                        ),
-                        {**dict(row), "node_id": default_node_id},
+                first_insert = f"INSERT INTO {table}_new (id, {columns_sql}) VALUES (:id, {params_sql})"
+                extra_insert = f"INSERT INTO {table}_new ({columns_sql}) VALUES ({params_sql})"
+                wireguard = table == "wg_access_policy"
+                names_by_node = {
+                    node_id: (
+                        {(name or "").strip().lower() for name in wireguard_names}
+                        if wireguard
+                        else set(openvpn_names)
                     )
+                    for node_id, (openvpn_names, wireguard_names) in node_clients.items()
+                }
+                not_found = 0
+                for row in old_rows:
+                    target_ids, missing = _policy_node_ids(table, row["client_name"], names_by_node)
+                    not_found += 1 if missing else 0
+                    conn.execute(text(first_insert), {**dict(row), "node_id": target_ids[0]})
+                    for extra_node_id in target_ids[1:]:
+                        conn.execute(text(extra_insert), {**dict(row), "node_id": extra_node_id})
                 conn.execute(text(f"DROP TABLE {table}"))
                 conn.execute(text(f"ALTER TABLE {table}_new RENAME TO {table}"))
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_node_id ON {table} (node_id)"))
@@ -329,6 +394,12 @@ def _migrate_access_policy_node_scope() -> None:
                     text(f"CREATE INDEX IF NOT EXISTS ix_{table}_client_name ON {table} (client_name)")
                 )
             logger.info("DB migration: %s scoped by node_id (%d rows)", table, len(old_rows))
+            if not_found:
+                logger.info(
+                    "DB migration: %s — %d policy rows kept on the local node (client not found on any node)",
+                    table,
+                    not_found,
+                )
 
         _recreate_policy_table(
             "openvpn_access_policy",
@@ -485,7 +556,7 @@ def _migrate_unlock_codes_tables() -> None:
                         code_id INTEGER NOT NULL,
                         user_id INTEGER,
                         client_name VARCHAR(64) NOT NULL,
-                        node_id INTEGER NOT NULL,
+                        node_id INTEGER,
                         redeemed_at DATETIME,
                         FOREIGN KEY(code_id) REFERENCES unlock_codes (id) ON DELETE CASCADE,
                         FOREIGN KEY(user_id) REFERENCES users (id),
@@ -713,6 +784,96 @@ def _migrate_unlock_redemptions_user_scope() -> None:
     logger.info("DB migration: unlock_code_redemptions user-scoped uniqueness enabled")
 
 
+def _unlock_redemptions_node_nullable(inspector) -> bool:
+    cols = {col["name"]: col for col in inspector.get_columns("unlock_code_redemptions")}
+    node_col = cols.get("node_id")
+    return node_col is not None and bool(node_col.get("nullable", True))
+
+
+def _migrate_unlock_redemptions_nullable_node() -> None:
+    """Let owner redemptions outlive the last node (node_id NULL)."""
+    inspector = inspect(engine)
+    if "unlock_code_redemptions" not in inspector.get_table_names():
+        return
+    if _unlock_redemptions_node_nullable(inspector):
+        return
+
+    with _migration_transaction() as conn:
+        if _unlock_redemptions_node_nullable(inspect(conn)):
+            return
+        conn.execute(text("DROP TABLE IF EXISTS unlock_code_redemptions_new"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE unlock_code_redemptions_new (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    code_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    client_name VARCHAR(64) NOT NULL,
+                    node_id INTEGER,
+                    redeemed_at DATETIME,
+                    FOREIGN KEY(code_id) REFERENCES unlock_codes (id) ON DELETE CASCADE,
+                    FOREIGN KEY(user_id) REFERENCES users (id),
+                    FOREIGN KEY(node_id) REFERENCES nodes (id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO unlock_code_redemptions_new (
+                    id, code_id, user_id, client_name, node_id, redeemed_at
+                )
+                SELECT id, code_id, user_id, client_name, node_id, redeemed_at
+                FROM unlock_code_redemptions
+                """
+            )
+        )
+        conn.execute(text("DROP TABLE unlock_code_redemptions"))
+        conn.execute(text("ALTER TABLE unlock_code_redemptions_new RENAME TO unlock_code_redemptions"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_code_id "
+                "ON unlock_code_redemptions (code_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_user_id "
+                "ON unlock_code_redemptions (user_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_client_name "
+                "ON unlock_code_redemptions (client_name)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_unlock_code_redemptions_node_id "
+                "ON unlock_code_redemptions (node_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_unlock_code_redemptions_code_user "
+                "ON unlock_code_redemptions (code_id, user_id) "
+                "WHERE user_id IS NOT NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_unlock_code_redemptions_code_client_node_orphan "
+                "ON unlock_code_redemptions (code_id, client_name, node_id) "
+                "WHERE user_id IS NULL"
+            )
+        )
+    logger.info("DB migration: unlock_code_redemptions.node_id nullable for owner-scoped redemptions")
+
+
 def _migrate_node_resource_sample_table() -> None:
     inspector = inspect(engine)
     if "node_resource_sample" in inspector.get_table_names():
@@ -808,6 +969,27 @@ def _migrate_connection_count_samples_awg2_column() -> None:
     logger.info("DB migration: added connection_count_samples.amneziawg2_count")
 
 
+def _migrate_connection_count_samples_deduped_columns() -> None:
+    inspector = inspect(engine)
+    if "connection_count_samples" not in inspector.get_table_names():
+        return
+    existing = {c["name"] for c in inspector.get_columns("connection_count_samples")}
+    additions = (
+        ("openvpn_deduped_count", "INTEGER"),
+        ("wireguard_deduped_count", "INTEGER"),
+        ("amneziawg2_deduped_count", "INTEGER"),
+    )
+    missing = [(name, col_type) for name, col_type in additions if name not in existing]
+    if not missing:
+        return
+    with _migration_transaction() as conn:
+        for name, col_type in missing:
+            conn.execute(
+                text(f"ALTER TABLE connection_count_samples ADD COLUMN {name} {col_type}")
+            )
+    logger.info("DB migration: added connection_count_samples deduped columns")
+
+
 def _migrate_active_web_session_table() -> None:
     inspector = inspect(engine)
     if "active_web_session" in inspector.get_table_names():
@@ -839,6 +1021,33 @@ def _migrate_active_web_session_table() -> None:
             text("CREATE INDEX IF NOT EXISTS ix_active_web_session_last_seen_at ON active_web_session (last_seen_at)")
         )
     logger.info("DB migration: created active_web_session table")
+
+
+def _migrate_panel_resource_sample_source() -> None:
+    """Tag panel resource rows by writer so host snapshots never mix with backend CPU."""
+    inspector = inspect(engine)
+    if "panel_resource_sample" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        columns = _table_columns(conn, "panel_resource_sample")
+        if "source" in columns:
+            return
+        conn.execute(
+            text(
+                "ALTER TABLE panel_resource_sample ADD COLUMN source VARCHAR(32) "
+                "NOT NULL DEFAULT 'panel_full'"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE panel_resource_sample SET source = 'host_snapshot' "
+                "WHERE COALESCE(backend_memory_mb, 0) = 0 "
+                "AND COALESCE(backend_workers, 0) = 0 "
+                "AND COALESCE(total_panel_memory_mb, 0) = 0 "
+                "AND (COALESCE(host_cpu_percent, 0) <> 0 OR COALESCE(host_memory_percent, 0) <> 0)"
+            )
+        )
+        logger.info("DB migration: added panel_resource_sample.source")
 
 
 def _migrate_panel_resource_sample_table() -> None:
@@ -1102,6 +1311,30 @@ def _migrate_node_sync_groups_wireguard_domain() -> None:
         logger.info("DB migration: added node_sync_groups.shared_domain_wireguard")
 
 
+def _migrate_node_sync_groups_sync_mode() -> None:
+    """Keep only the two real sync modes: `auto`; everything else falls back to `manual_full`."""
+    inspector = inspect(engine)
+    if "node_sync_groups" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        result = conn.execute(
+            text(
+                """
+                UPDATE node_sync_groups
+                SET sync_mode = CASE
+                    WHEN lower(trim(COALESCE(sync_mode, ''))) = 'auto' THEN 'auto'
+                    ELSE 'manual_full'
+                END
+                WHERE sync_mode IS NULL OR sync_mode NOT IN ('auto', 'manual_full')
+                """
+            )
+        )
+        if result.rowcount:
+            logger.info(
+                "DB migration: normalized node_sync_groups.sync_mode (%s rows)", result.rowcount
+            )
+
+
 def _migrate_vpn_configs_ha_links() -> None:
     inspector = inspect(engine)
     if "vpn_configs" not in inspector.get_table_names():
@@ -1305,6 +1538,38 @@ def _migrate_openvpn_buffer_guard_tables() -> None:
             created.append("openvpn_buffer_guard_events")
     if created:
         logger.info("DB migration: created %s", ", ".join(created))
+
+
+_PERF_INDEXES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("wg_access_policy", "ix_wg_access_policy_expires_at", ("expires_at",)),
+    ("openvpn_access_policy", "ix_openvpn_access_policy_access_until", ("access_until",)),
+    ("amneziawg2_access_policies", "ix_amneziawg2_access_policies_access_until", ("access_until",)),
+    ("openvpn_buffer_guard_events", "ix_openvpn_buffer_guard_events_ban_expires_at", ("ban_expires_at",)),
+    ("vpn_configs", "ix_vpn_configs_owner_active", ("owner_id", "ha_primary_config_id")),
+)
+
+
+def _migrate_perf_indexes() -> None:
+    """Индексы под горячие фильтры: сроки доступа, сроки банов, конфиги владельца.
+
+    `create_all` не добавляет индексы к уже существующим таблицам, поэтому старые
+    БД доводим здесь. Без них воркеры сроков и банов каждую минуту сканируют
+    таблицы целиком, а квота конфигов — всю `vpn_configs`. Вызывать после
+    пересозданий таблиц и добавления колонок: индекс не создаётся на отсутствующей
+    колонке и теряется при пересборке таблицы.
+    """
+    tables = set(inspect(engine).get_table_names())
+    with _migration_transaction() as conn:
+        for table, index, columns in _PERF_INDEXES:
+            if table not in tables:
+                continue
+            existing = {row[1] for row in conn.exec_driver_sql(f'PRAGMA index_list("{table}")')}
+            if index in existing:
+                continue
+            if set(columns) - _table_columns(conn, table):
+                continue
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({', '.join(columns)})"))
+            logger.info("DB migration: created %s index", index)
 
 
 def migrate_factory_buffer_guard_thresholds(conn) -> int:
@@ -1647,16 +1912,19 @@ def _run_db_migrations() -> None:
     _migrate_openvpn_buffer_guard_factory_thresholds()
     _migrate_node_sync_groups_table()
     _migrate_node_sync_groups_wireguard_domain()
+    _migrate_node_sync_groups_sync_mode()
     _migrate_vpn_configs_ha_links()
     _migrate_vpn_configs_node_scope()
     _migrate_access_policy_node_scope()
     _migrate_awg2_access_policy_table()
     _migrate_unlock_codes_tables()
+    _migrate_unlock_redemptions_nullable_node()
     _migrate_client_portal_tokens_active_unique()
     _migrate_user_portal_tokens_table()
     _migrate_node_resource_sample_table()
     _migrate_connection_count_samples_table()
     _migrate_connection_count_samples_awg2_column()
+    _migrate_connection_count_samples_deduped_columns()
     _migrate_panel_resource_sample_table()
     _migrate_active_web_session_table()
     _migrate_stage2_admin_productivity()
@@ -1683,6 +1951,7 @@ def _run_db_migrations() -> None:
         ],
         "openvpn_access_policy": [
             ("access_until", "DATETIME"),
+            ("cooldown_until", "DATETIME"),
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
         ],
@@ -1748,17 +2017,26 @@ def _run_db_migrations() -> None:
                 logger.info("DB migration: added %s.%s", table, name)
     if "refresh_tokens" in inspector.get_table_names():
         _migrate_refresh_tokens_family_index()
+    _migrate_panel_resource_sample_source()
+    # After the rebuilds and column adds above: this step indexes columns they create.
+    _migrate_perf_indexes()
 
     _migrate_user_config_access_table()
     _migrate_viewer_role_to_user()
     _migrate_user_telegram_backfill()
+    _migrate_revoke_ambiguous_client_portal_links()
+    _migrate_user_totp_last_used_step()
     _migrate_user_access_until_backfill()
     _migrate_users_provisioning()
     _migrate_user_provisioning_stage2()
+    _migrate_admin_panel_notification_state_updated_at()
+    _migrate_admin_panel_notifications_autoincrement()
+    _migrate_admin_panel_notification_event_mappings()
     _migrate_users_stage3()
     _migrate_users_commercial()
     _migrate_user_action_logs_user_id_index()
     _migrate_user_traffic_sample_name_norm_index()
+    _migrate_user_traffic_sample_drop_node_id_index()
     _migrate_config_quota_floor()
     _migrate_user_messages()
     _migrate_user_messages_read_by_user()
@@ -2066,6 +2344,266 @@ def _migrate_user_provisioning_stage2() -> None:
                 logger.info("DB migration: refreshed %s notification titles", fixed)
 
 
+def _migrate_admin_panel_notification_state_updated_at() -> None:
+    """Add updated_at to per-admin notification state rows (SSE fingerprint)."""
+    with _migration_transaction() as conn:
+        exists = conn.execute(
+            text(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admin_panel_notification_states'"
+            )
+        ).fetchone()
+        if not exists:
+            return
+        if "updated_at" in _table_columns(conn, "admin_panel_notification_states"):
+            return
+        conn.execute(
+            text("ALTER TABLE admin_panel_notification_states ADD COLUMN updated_at DATETIME")
+        )
+        logger.info("DB migration: added admin_panel_notification_states.updated_at")
+
+
+def _migrate_admin_panel_notifications_autoincrement() -> None:
+    """Make notification ids monotonic after a full purge and keep watermarks valid."""
+    inspector = inspect(engine)
+    if "admin_panel_notifications" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        ddl = str(
+            conn.execute(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type='table' "
+                    "AND name='admin_panel_notifications'"
+                )
+            ).scalar()
+            or ""
+        )
+        if "AUTOINCREMENT" not in ddl.upper():
+            notification_index_sql = [
+                str(row[0])
+                for row in conn.execute(
+                    text(
+                        "SELECT sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name='admin_panel_notifications' AND sql IS NOT NULL"
+                    )
+                ).all()
+            ]
+            states: tuple[set[str], list[str]] | None = None
+            states_exists = conn.execute(
+                text(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admin_panel_notification_states'"
+                )
+            ).fetchone()
+            if states_exists:
+                state_columns = _table_columns(conn, "admin_panel_notification_states")
+                state_index_sql = [
+                    str(row[0])
+                    for row in conn.execute(
+                        text(
+                            "SELECT sql FROM sqlite_master WHERE type='index' "
+                            "AND tbl_name='admin_panel_notification_states' AND sql IS NOT NULL"
+                        )
+                    ).all()
+                ]
+                states = (state_columns, state_index_sql)
+                conn.execute(
+                    text("DROP TABLE IF EXISTS admin_panel_notification_states_backup")
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE admin_panel_notification_states_backup "
+                        "AS SELECT * FROM admin_panel_notification_states"
+                    )
+                )
+                conn.execute(text("DROP TABLE admin_panel_notification_states"))
+
+            conn.execute(text("DROP TABLE IF EXISTS admin_panel_notifications_new"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE admin_panel_notifications_new (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        category VARCHAR(16) NOT NULL,
+                        level VARCHAR(16) NOT NULL DEFAULT 'info',
+                        event_type VARCHAR(64) NOT NULL,
+                        title VARCHAR(200) NOT NULL,
+                        message TEXT NOT NULL DEFAULT '',
+                        action_payload TEXT,
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO admin_panel_notifications_new (
+                        id, category, level, event_type, title, message, action_payload, created_at
+                    )
+                    SELECT id, category, level, event_type, title, message, action_payload, created_at
+                    FROM admin_panel_notifications
+                    """
+                )
+            )
+            conn.execute(text("DROP TABLE admin_panel_notifications"))
+            conn.execute(
+                text("ALTER TABLE admin_panel_notifications_new RENAME TO admin_panel_notifications")
+            )
+            for sql in notification_index_sql:
+                conn.execute(text(sql))
+            for index_name, columns in (
+                ("ix_admin_panel_notifications_category", "category"),
+                ("ix_admin_panel_notifications_event_type", "event_type"),
+                ("ix_admin_panel_notifications_created_at", "created_at"),
+                ("ix_admin_panel_notifications_category_id", "category, id"),
+            ):
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} "
+                        f"ON admin_panel_notifications ({columns})"
+                    )
+                )
+
+            if states is not None:
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE admin_panel_notification_states (
+                            id INTEGER NOT NULL PRIMARY KEY,
+                            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                            notification_id INTEGER NOT NULL
+                                REFERENCES admin_panel_notifications(id) ON DELETE CASCADE,
+                            read_at DATETIME,
+                            hidden_at DATETIME,
+                            snoozed_until DATETIME,
+                            updated_at DATETIME,
+                            CONSTRAINT uq_apns_user_notification UNIQUE (user_id, notification_id)
+                        )
+                        """
+                    )
+                )
+                updated_expr = "s.updated_at" if "updated_at" in states[0] else "NULL"
+                conn.execute(
+                    text(
+                        f"""
+                        INSERT INTO admin_panel_notification_states (
+                            id, user_id, notification_id, read_at, hidden_at, snoozed_until, updated_at
+                        )
+                        SELECT s.id, s.user_id, s.notification_id, s.read_at, s.hidden_at,
+                               s.snoozed_until, {updated_expr}
+                        FROM admin_panel_notification_states_backup s
+                        WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)
+                          AND EXISTS (
+                              SELECT 1 FROM admin_panel_notifications n WHERE n.id = s.notification_id
+                          )
+                        """
+                    )
+                )
+                conn.execute(text("DROP TABLE admin_panel_notification_states_backup"))
+                for sql in states[1]:
+                    conn.execute(text(sql))
+                for index_name, columns in (
+                    ("ix_apns_user_hidden", "user_id, hidden_at"),
+                    ("ix_apns_user_snooze", "user_id, snoozed_until"),
+                ):
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS {index_name} "
+                            f"ON admin_panel_notification_states ({columns})"
+                        )
+                    )
+            logger.info("DB migration: admin_panel_notifications rebuilt with AUTOINCREMENT")
+
+        max_id = int(
+            conn.execute(
+                text("SELECT COALESCE(MAX(id), 0) FROM admin_panel_notifications")
+            ).scalar()
+            or 0
+        )
+        if max_id == 0:
+            reset = conn.execute(
+                text(
+                    "UPDATE users SET last_read_notification_id = 0 "
+                    "WHERE last_read_notification_id IS NOT NULL AND last_read_notification_id > 0"
+                )
+            ).rowcount or 0
+            if reset:
+                logger.info("DB migration: reset %s stale notification watermarks", reset)
+        else:
+            seq_row = conn.execute(
+                text("SELECT seq FROM sqlite_sequence WHERE name = 'admin_panel_notifications'")
+            ).fetchone()
+            if seq_row is None:
+                conn.execute(
+                    text(
+                        "INSERT INTO sqlite_sequence (name, seq) "
+                        "VALUES ('admin_panel_notifications', :seq)"
+                    ),
+                    {"seq": max_id},
+                )
+            elif int(seq_row[0] or 0) < max_id:
+                conn.execute(
+                    text(
+                        "UPDATE sqlite_sequence SET seq = :seq "
+                        "WHERE name = 'admin_panel_notifications'"
+                    ),
+                    {"seq": max_id},
+                )
+            clamped = conn.execute(
+                text(
+                    "UPDATE users SET last_read_notification_id = :max_id "
+                    "WHERE last_read_notification_id IS NOT NULL AND last_read_notification_id > :max_id"
+                ),
+                {"max_id": max_id},
+            ).rowcount or 0
+            if clamped:
+                logger.info("DB migration: clamped %s notification watermarks", clamped)
+
+
+def _migrate_admin_panel_notification_event_mappings() -> None:
+    """Align titles and categories of older bell rows with the current event registry."""
+    fixes: dict[str, tuple[str | None, str]] = {
+        "traffic_limit_block": ("Лимит трафика: блокировка", "services"),
+        "traffic_limit_unblock": ("Лимит трафика: разблокировка", "services"),
+        "bulk_user_nodes": ("Массовая операция с серверами", "tasks"),
+        "config_recreate": ("Пересоздан конфиг", "tasks"),
+        "user_grace_cleanup": ("Истёк доступ: удалить конфиги?", "tasks"),
+        "user_cert_expiry_reminder": ("Напоминание: сертификат пользователя", "services"),
+        "user_access_expiry_reminder": ("Напоминание: доступ пользователя", "services"),
+        "user_traffic_limit_reminder": ("Напоминание: лимит трафика пользователя", "services"),
+        "user_temp_block_reminder": ("Напоминание: временная блокировка пользователя", "services"),
+        "portal_ambiguous_client_names": ("Одноимённые клиенты у разных владельцев", "security"),
+        "tg_login_unlinked": ("Вход с непривязанным Telegram", "security"),
+        "tg_mini_login_unlinked": ("Mini App: вход с непривязанным Telegram", "security"),
+        "tg_unlinked": ("Вход с непривязанным Telegram", "security"),
+        "client_ban": ("Блокировка / разблокировка клиента", "tasks"),
+        "user_message": (None, "requests"),
+    }
+    inspector = inspect(engine)
+    if "admin_panel_notifications" not in inspector.get_table_names():
+        return
+    with _migration_transaction() as conn:
+        for event_type, (title, category) in fixes.items():
+            if title is None:
+                conn.execute(
+                    text(
+                        "UPDATE admin_panel_notifications SET category = :category "
+                        "WHERE event_type = :event_type AND category <> :category"
+                    ),
+                    {"category": category, "event_type": event_type},
+                )
+            else:
+                conn.execute(
+                    text(
+                        "UPDATE admin_panel_notifications SET title = :title, category = :category "
+                        "WHERE event_type = :event_type "
+                        "AND (title <> :title OR category <> :category)"
+                    ),
+                    {"title": title, "category": category, "event_type": event_type},
+                )
+
+
 def _migrate_users_bell_notify_categories() -> None:
     """Личная подписка админа на категории уведомлений в панели (колокольчик и лента)."""
     with _migration_transaction() as conn:
@@ -2237,6 +2775,24 @@ def _migrate_user_action_logs_user_id_index() -> None:
     logger.info("DB migration: added user_action_logs.user_id index")
 
 
+def _migrate_user_traffic_sample_drop_node_id_index() -> None:
+    """ix_user_traffic_sample_node_id is a strict prefix of ix_user_traffic_sample_node_created."""
+    with _migration_transaction() as conn:
+        index_names = {
+            row[0]
+            for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'user_traffic_sample'"
+            )
+        }
+        if (
+            "ix_user_traffic_sample_node_id" not in index_names
+            or "ix_user_traffic_sample_node_created" not in index_names
+        ):
+            return
+        conn.execute(text("DROP INDEX IF EXISTS ix_user_traffic_sample_node_id"))
+    logger.info("DB migration: dropped redundant ix_user_traffic_sample_node_id index")
+
+
 def _migrate_user_traffic_sample_name_norm_index() -> None:
     """Индекс по lower(trim(common_name)): очистка статистики при переиспользовании
     имени (purge_traffic_history_for_reused_name) иначе сканирует всю таблицу
@@ -2275,17 +2831,30 @@ def _plan_index_count(raw: str | None) -> int:
     return count
 
 
+_CONFIG_QUOTA_FLOOR_MARKER = "migration_config_quota_floor_done"
+
+
 def _migrate_config_quota_floor() -> None:
-    """Stage 6: «лимит имён» не ниже числа имён плана.
+    """One-shot: «лимит имён» не ниже числа имён плана.
 
     Одобрение «ещё один конфиг» расширяло план, но не квоту — у абонента
     получалось ``3 / 2`` и самосервис блокировался. Явную квоту (>0) поднимаем
     до размера плана; ``None``/0 — «общий лимит панели», их не трогаем.
+
+    Строго один прогон за маркером: квоту, выставленную админом, повторный
+    старт возвращать не должен.
     """
     inspector = inspect(engine)
-    if "users" not in set(inspector.get_table_names()):
+    tables = set(inspector.get_table_names())
+    if "users" not in tables or "app_settings" not in tables:
         return
     with _migration_transaction() as conn:
+        already_done = conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _CONFIG_QUOTA_FLOOR_MARKER},
+        ).scalar()
+        if already_done:
+            return
         rows = conn.execute(
             text(
                 "SELECT id, plan_config_indexes FROM users "
@@ -2305,6 +2874,10 @@ def _migrate_config_quota_floor() -> None:
                 {"names": names, "user_id": user_id},
             )
             raised += result.rowcount or 0
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _CONFIG_QUOTA_FLOOR_MARKER},
+        )
         if raised:
             logger.info("DB migration: raised config_quota to plan size for %s user(s)", raised)
 
@@ -2843,18 +3416,37 @@ def _migrate_user_access_until_backfill() -> None:
         )
 
 
+_USER_TELEGRAM_BACKFILL_MARKER = "migration_user_telegram_backfill_done"
+_PORTAL_AMBIGUOUS_NAMES_MARKER = "migration_portal_ambiguous_client_names_done"
+
+
 def _migrate_user_telegram_backfill() -> None:
-    """Backfill telegram_id from tg_* usernames for existing Telegram-login users."""
+    """One-shot: backfill telegram_id from tg_* usernames for legacy Telegram-login users.
+
+    The marker keeps an admin's later unlink from being undone on the next start; ids already
+    held by another account are skipped instead of tripping the unique index.
+    """
     inspector = inspect(engine)
-    if "users" not in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "users" not in tables or "app_settings" not in tables:
         return
     cols = {col["name"] for col in inspector.get_columns("users")}
     if "telegram_id" not in cols:
         return
     with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _USER_TELEGRAM_BACKFILL_MARKER},
+        ).scalar():
+            return
         rows = conn.execute(
             text("SELECT id, username, telegram_id FROM users WHERE username LIKE 'tg_%'")
         ).mappings().all()
+        taken = {
+            str(value)
+            for value in conn.execute(text("SELECT telegram_id FROM users WHERE telegram_id IS NOT NULL")).scalars()
+            if value
+        }
         for row in rows:
             if row["telegram_id"]:
                 continue
@@ -2862,13 +3454,93 @@ def _migrate_user_telegram_backfill() -> None:
             if not username.startswith("tg_"):
                 continue
             tg_id = username[3:].strip()
-            if not tg_id:
+            if not tg_id or tg_id in taken:
                 continue
+            taken.add(tg_id)
             conn.execute(
                 text("UPDATE users SET telegram_id = :tg_id WHERE id = :id"),
                 {"tg_id": tg_id, "id": row["id"]},
             )
             logger.info("DB migration: backfilled telegram_id for user id=%s", row["id"])
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _USER_TELEGRAM_BACKFILL_MARKER},
+        )
+
+
+def _migrate_user_totp_last_used_step() -> None:
+    inspector = inspect(engine)
+    if "users" not in inspector.get_table_names():
+        return
+    if "totp_last_used_step" in {col["name"] for col in inspector.get_columns("users")}:
+        return
+    with _migration_transaction() as conn:
+        if "totp_last_used_step" not in _table_columns(conn, "users"):
+            conn.execute(text("ALTER TABLE users ADD COLUMN totp_last_used_step INTEGER"))
+            logger.info("DB migration: added users.totp_last_used_step")
+
+
+def _migrate_revoke_ambiguous_client_portal_links() -> None:
+    """One-shot: revoke client portal links whose name is held by several owners on one node.
+
+    Such a link resolves by node + client_name and would expose every owner's profiles.
+    The admin gets a bell notification and must rename one of the clients.
+    """
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not {"client_portal_tokens", "vpn_configs", "app_settings"} <= tables:
+        return
+    with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _PORTAL_AMBIGUOUS_NAMES_MARKER},
+        ).scalar():
+            return
+        groups = conn.execute(
+            text(
+                """
+                SELECT node_id, lower(client_name) AS lowered
+                FROM vpn_configs
+                WHERE ha_primary_config_id IS NULL
+                GROUP BY node_id, lower(client_name)
+                HAVING COUNT(DISTINCT COALESCE(owner_id, -1)) > 1
+                """
+            )
+        ).all()
+        revoked = 0
+        for node_id, lowered in groups:
+            revoked += conn.execute(
+                text(
+                    """
+                    UPDATE client_portal_tokens
+                    SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE revoked_at IS NULL AND node_id = :node_id AND lower(client_name) = :lowered
+                    """
+                ),
+                {"node_id": node_id, "lowered": lowered},
+            ).rowcount
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _PORTAL_AMBIGUOUS_NAMES_MARKER},
+        )
+    if not groups:
+        return
+    logger.warning("DB migration: ambiguous client names=%s, revoked portal links=%s", len(groups), revoked)
+    if "admin_panel_notifications" not in tables:
+        return
+    from app.services.admin_panel_notifications import write_admin_panel_notification
+
+    with Session(bind=engine) as session:
+        write_admin_panel_notification(
+            session,
+            event_type="portal_ambiguous_client_names",
+            title="Одноимённые клиенты у разных владельцев",
+            message=(
+                f"Найдено имён: {len(groups)}. Ссылки портала этих клиентов отозваны ({revoked}): "
+                "переименуйте одного из клиентов и выпустите ссылку заново."
+            ),
+            level="warning",
+        )
 
 
 def get_db():

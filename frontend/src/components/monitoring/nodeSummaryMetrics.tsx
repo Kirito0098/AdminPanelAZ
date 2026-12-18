@@ -55,11 +55,9 @@ export function ResourceMetricInline({
 export function HealthScoreBadge({
   score,
   level,
-  className,
 }: {
   score?: number | null
   level?: string
-  className?: string
 }) {
   if (score == null) {
     return <span className="text-xs text-muted-foreground">—</span>
@@ -67,7 +65,7 @@ export function HealthScoreBadge({
   return (
     <Badge
       variant={healthBadgeVariant(level)}
-      className={cn('h-5 min-w-[2.25rem] justify-center px-1.5 font-mono text-[11px] tabular-nums', className)}
+      className="h-5 min-w-[2.25rem] justify-center px-1.5 font-mono text-[11px] tabular-nums"
       title={level ? `Health: ${score} (${level})` : `Health: ${score}`}
     >
       {score}

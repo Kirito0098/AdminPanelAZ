@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Download, Loader2, RotateCcw, Smartphone } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getPortalAppLinks, updatePortalAppLinks } from '@/api/portal'
@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import { useNotifications } from '@/context/NotificationContext'
 
 /** Короткая подпись по умолчанию — полный адрес уходит в title. */
@@ -27,24 +28,33 @@ function shortUrl(url: string): string {
 export default function PortalAppLinksCard() {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const [links, setLinks] = useState<PortalAppLinks>({})
-  const [saved, setSaved] = useState<PortalAppLinks>({})
+  const [saved, setSaved] = useState<PortalAppLinks | null>(null)
   const [defaults, setDefaults] = useState<PortalAppLinks>({})
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     setLoading(true)
-    getPortalAppLinks()
+    setLoadError(null)
+    return getPortalAppLinks()
       .then((data) => {
         setLinks(data.links ?? {})
         setSaved(data.links ?? {})
         setDefaults(data.defaults ?? {})
       })
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки ссылок'))
+      .catch((err) => setLoadError(err instanceof ApiError ? err.message : 'Ошибка загрузки ссылок'))
       .finally(() => setLoading(false))
-  }, [notifyError])
+  }, [])
 
-  const dirty = useMemo(() => JSON.stringify(links) !== JSON.stringify(saved), [links, saved])
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const dirty = useMemo(
+    () => saved != null && JSON.stringify(links) !== JSON.stringify(saved),
+    [links, saved],
+  )
 
   const setCell = (protocol: string, platform: string, value: string) => {
     setLinks((prev) => {
@@ -103,6 +113,15 @@ export default function PortalAppLinksCard() {
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 size={16} className="animate-spin" /> Загрузка…
           </p>
+        ) : loadError ? (
+          <div className="space-y-3">
+            <SettingsAlert variant="danger" title="Не удалось загрузить ссылки">
+              {loadError}
+            </SettingsAlert>
+            <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+              Повторить
+            </Button>
+          </div>
         ) : (
           <>
             {PORTAL_APP_PROTOCOLS.map((protocol) => {
@@ -166,7 +185,7 @@ export default function PortalAppLinksCard() {
                   variant="outline"
                   size="sm"
                   disabled={!dirty || saving}
-                  onClick={() => setLinks(saved)}
+                  onClick={() => setLinks(saved ?? {})}
                 >
                   Отменить
                 </Button>

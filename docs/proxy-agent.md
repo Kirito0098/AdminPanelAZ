@@ -61,6 +61,8 @@ DESTINATION меняется через iptables (nat), без повторно�
 
 После правок env: `sudo systemctl restart adminpanelaz-proxy`.
 
+При старте агент принудительно выставляет права `600` на `backend/proxy_agent.env`, `/etc/adminpanelaz/proxy_agent.env` и приватный ключ mTLS, если они были доступны группе или другим.
+
 ## mTLS (опционально)
 
 В `proxy_agent.env`:
@@ -72,7 +74,7 @@ PROXY_AGENT_MTLS_SERVER_KEY=/etc/adminpanelaz/mtls/agent.key
 PROXY_AGENT_MTLS_CA_CERT=/etc/adminpanelaz/mtls/ca.crt
 ```
 
-Сертификаты — как для VPN node agent (`scripts/generate-mtls-certs.sh`). Затем: `sudo systemctl restart adminpanelaz-proxy`.
+Сертификаты — как для VPN node agent (mTLS включается per-node из панели). Затем: `sudo systemctl restart adminpanelaz-proxy`.
 
 ## Смена API-ключа
 
@@ -96,6 +98,8 @@ sudo systemctl restart adminpanelaz-proxy
 ```
 
 При старте агент переписывает устаревший unit `adminpanelaz-proxy` из шаблона репозитория и переносит ключ из unit'а в `proxy_agent.env`, если там его ещё нет. Сделать это вручную можно командой `sudo ./scripts/refresh-systemd-units.sh`. После обновления до 2.26.0 [смените ключ](#смена-api-ключа).
+
+При старте панели и агентов права `600` также принудительно выставляются на `node_agent.env`, `proxy_agent.env`, `/etc/adminpanelaz/ddns.env` и приватные ключи mTLS.
 
 ## Полезные команды
 

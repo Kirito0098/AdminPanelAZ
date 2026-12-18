@@ -1,0 +1,304 @@
+"""Режим переписки абонент ↔ админ из бота (telegram-01-F6).
+
+Вход/выход из режима, ответ реплаем на карточку админа и дедупликация повторной
+доставки апдейта Telegram: регресс здесь дублирует сообщения админам или теряет
+ответ абонента, поэтому тексты и записи в ``user_messages`` пинятся.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models import User, UserMessage, UserMessageCard, UserRole
+from app.services import user_messages as chat_service
+from app.services.telegram_bot_handlers import chat
+from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
+
+_SNAP = TelegramBotSettingsSnapshot(
+    bot_token="bot-token",
+    interactive_enabled=True,
+    bot_username="bot",
+    webhook_set_at="",
+    webhook_secret_set=True,
+    token_set=True,
+)
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.fixture()
+def bot(monkeypatch):
+    calls: dict[str, list] = {"sent": [], "edited": [], "notified": []}
+
+    async def fake_send(_token, _chat_id, text, **kwargs):
+        calls["sent"].append((str(text), kwargs))
+        return True
+
+    async def fake_send_result(_token, _chat_id, text, **kwargs):
+        calls["sent"].append((str(text), kwargs))
+        return {"message_id": 55}
+
+    async def fake_edit(_token, _chat_id, message_id, **kwargs):
+        calls["edited"].append((message_id, kwargs))
+        return True
+
+    async def fake_notify(_db, **kwargs):
+        calls["notified"].append(kwargs)
+
+    monkeypatch.setattr(chat, "send_message", fake_send)
+    monkeypatch.setattr(chat, "send_message_result", fake_send_result)
+    monkeypatch.setattr(chat, "edit_message_reply_markup", fake_edit)
+    monkeypatch.setattr(chat, "notify_admins_new_message", fake_notify)
+    return calls
+
+
+@pytest.fixture()
+def messaging_enabled(monkeypatch):
+    state = {"enabled": True}
+    monkeypatch.setattr(
+        chat,
+        "get_feature_service",
+        lambda: SimpleNamespace(is_enabled=lambda name: state["enabled"] if name == "user_messaging" else True),
+    )
+    return state
+
+
+def _user(user_id: int, username: str, role: UserRole = UserRole.user, telegram_id: str | None = None) -> User:
+    return User(id=user_id, username=username, password_hash="x", role=role, telegram_id=telegram_id)
+
+
+def _ctx(db, user: User | None, *, telegram_user_id: str = "1") -> BotContext:
+    return BotContext(
+        db=db,
+        bot_token="bot-token",
+        chat_id=int(telegram_user_id),
+        telegram_user_id=telegram_user_id,
+        user=user,
+        settings=_SNAP,
+    )
+
+
+def _texts(calls: dict) -> list[str]:
+    return [text for text, _kwargs in calls["sent"]]
+
+
+def test_enter_marks_the_user_and_offers_a_stop_button(db, bot, messaging_enabled):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+
+    asyncio.run(chat.handle_admin_chat(_ctx(db, user, telegram_user_id="2")))
+
+    db.refresh(user)
+    assert user.chat_mode_since is not None
+    assert len(_texts(bot)) == 1
+    assert bot["sent"][0][1]["reply_markup"]["keyboard"]
+    assert bot["edited"][0][0] == 55
+    markup = bot["edited"][0][1]["reply_markup"]["inline_keyboard"]
+    assert "nav:chat_stop" in [button["callback_data"] for row in markup for button in row]
+
+
+def test_admin_gets_a_pointer_to_the_panel_instead_of_chat_mode(db, bot, messaging_enabled):
+    admin = _user(1, "root", UserRole.admin, "1")
+    db.add(admin)
+    db.commit()
+
+    asyncio.run(chat.handle_admin_chat(_ctx(db, admin)))
+
+    db.refresh(admin)
+    assert admin.chat_mode_since is None
+    assert len(_texts(bot)) == 1
+
+
+def test_unlinked_guest_cannot_enter_chat_mode(db, bot, messaging_enabled):
+    asyncio.run(chat.handle_admin_chat(_ctx(db, None, telegram_user_id="42")))
+
+    assert len(_texts(bot)) == 1
+    assert db.query(UserMessage).count() == 0
+
+
+def test_disabled_messaging_module_blocks_the_mode(db, bot, messaging_enabled):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    messaging_enabled["enabled"] = False
+
+    asyncio.run(chat.handle_admin_chat(_ctx(db, user, telegram_user_id="2")))
+
+    db.refresh(user)
+    assert user.chat_mode_since is None
+    assert len(_texts(bot)) == 1
+
+
+def test_stop_closes_the_mode(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    chat_service.enter_chat_mode(db, user)
+
+    asyncio.run(chat.handle_chat_stop(_ctx(db, user, telegram_user_id="2")))
+
+    db.refresh(user)
+    assert user.chat_mode_since is None
+    assert len(_texts(bot)) == 1
+
+
+def test_text_in_chat_mode_lands_in_the_admin_thread(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    chat_service.enter_chat_mode(db, user)
+
+    handled = asyncio.run(
+        chat.handle_chat_text(_ctx(db, user, telegram_user_id="2"), {"message_id": 101, "text": "  помогите  "})
+    )
+
+    assert handled is True
+    stored = db.query(UserMessage).filter(UserMessage.user_id == user.id).one()
+    assert (stored.direction, stored.text, stored.telegram_message_id) == ("in", "помогите", 101)
+    assert len(bot["notified"]) == 1
+    assert bot["notified"][0]["first_in_thread"] is True
+    assert bot["notified"][0]["message"].id == stored.id
+    assert len(_texts(bot)) == 1
+
+
+def test_redelivered_update_is_stored_once_and_not_answered_twice(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    chat_service.enter_chat_mode(db, user)
+    db.add(UserMessage(user_id=user.id, direction="in", text="старое", telegram_message_id=202))
+    db.commit()
+
+    handled = asyncio.run(
+        chat.handle_chat_text(_ctx(db, user, telegram_user_id="2"), {"message_id": 202, "text": "дубль"})
+    )
+
+    assert handled is True
+    assert db.query(UserMessage).filter(UserMessage.user_id == user.id).count() == 1
+    assert bot["notified"] == []
+    assert bot["sent"] == []
+
+
+def test_text_outside_chat_mode_falls_through_to_the_regular_router(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+
+    handled = asyncio.run(
+        chat.handle_chat_text(_ctx(db, user, telegram_user_id="2"), {"message_id": 7, "text": "привет"})
+    )
+
+    assert handled is False
+    assert bot["sent"] == []
+    assert db.query(UserMessage).count() == 0
+
+
+def test_oversized_message_is_rejected_before_storage(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    chat_service.enter_chat_mode(db, user)
+
+    handled = asyncio.run(
+        chat.handle_chat_text(
+            _ctx(db, user, telegram_user_id="2"),
+            {"message_id": 8, "text": "x" * (chat_service.MESSAGE_MAX_LEN + 1)},
+        )
+    )
+
+    assert handled is True
+    assert len(_texts(bot)) == 1
+    assert bot["notified"] == []
+    assert db.query(UserMessage).count() == 0
+
+
+def test_attachment_in_chat_mode_gets_the_text_only_hint(db, bot):
+    user = _user(2, "ivan", telegram_id="2")
+    db.add(user)
+    db.commit()
+    chat_service.enter_chat_mode(db, user)
+
+    handled = asyncio.run(
+        chat.handle_chat_text(_ctx(db, user, telegram_user_id="2"), {"message_id": 9, "photo": [{"file_id": "p"}]})
+    )
+
+    assert handled is True
+    assert len(_texts(bot)) == 1
+    assert db.query(UserMessage).count() == 0
+
+
+def test_admin_reply_to_a_card_is_stored_and_reports_undelivered(db, bot, messaging_enabled):
+    admin = _user(1, "root", UserRole.admin, "1")
+    target = _user(2, "ivan", telegram_id="2")
+    db.add_all([admin, target])
+    db.commit()
+    db.add(UserMessageCard(admin_chat_id="1", message_id=5, user_id=target.id))
+    db.commit()
+
+    handled = asyncio.run(
+        chat.handle_admin_card_reply(
+            _ctx(db, admin),
+            {"reply_to_message": {"message_id": 5}, "text": "  ответ абоненту  "},
+        )
+    )
+
+    assert handled is True
+    stored = db.query(UserMessage).filter(UserMessage.user_id == target.id).one()
+    assert (stored.direction, stored.text, stored.admin_id) == ("out", "ответ абоненту", admin.id)
+    assert len(_texts(bot)) == 1
+
+
+def test_admin_reply_over_the_server_limit_is_rejected(db, bot, messaging_enabled):
+    admin = _user(1, "root", UserRole.admin, "1")
+    target = _user(2, "ivan", telegram_id="2")
+    db.add_all([admin, target])
+    db.commit()
+    db.add(UserMessageCard(admin_chat_id="1", message_id=5, user_id=target.id))
+    db.commit()
+    limit = chat_service.MESSAGE_MAX_LEN - len(chat_service.REPLY_PREFIX) - 1
+
+    handled = asyncio.run(
+        chat.handle_admin_card_reply(
+            _ctx(db, admin),
+            {"reply_to_message": {"message_id": 5}, "text": "x" * (limit + 1)},
+        )
+    )
+
+    assert handled is True
+    assert len(_texts(bot)) == 1
+    assert db.query(UserMessage).count() == 0
+
+
+def test_admin_reply_to_a_non_card_is_ignored(db, bot, messaging_enabled):
+    admin = _user(1, "root", UserRole.admin, "1")
+    db.add(admin)
+    db.commit()
+
+    handled = asyncio.run(
+        chat.handle_admin_card_reply(
+            _ctx(db, admin),
+            {"reply_to_message": {"message_id": 404}, "text": "ответ"},
+        )
+    )
+
+    assert handled is False
+    assert bot["sent"] == []
+    assert db.query(UserMessage).count() == 0

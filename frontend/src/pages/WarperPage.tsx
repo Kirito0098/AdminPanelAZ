@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
 import { Activity, Globe, Library, Network, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
+import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import CatalogTab from '@/components/warper/CatalogTab'
 import DomainsTab from '@/components/warper/DomainsTab'
 import IpRangesTab from '@/components/warper/IpRangesTab'
@@ -11,14 +14,20 @@ import WarperAlerts from '@/components/warper/WarperAlerts'
 import WarperHero from '@/components/warper/WarperHero'
 import WarperInstallPrompt from '@/components/warper/WarperInstallPrompt'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
+import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
 import type { WarperDomainsResponse, WarperHealthResponse, WarperStatusResponse } from '@/types'
-import { formatNodeLabel, type WarperTab } from '@/components/warper/utils'
+import { countWarperUserDomains, formatNodeLabel, type WarperTab } from '@/components/warper/utils'
 
 export default function WarperPage() {
   const { activeNode, loading: nodeLoading } = useNode()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
+  const haReplicaReadonly = useHaReplicaReadonly()
   const [tab, setTab] = useState<WarperTab>('domains')
   const [health, setHealth] = useState<WarperHealthResponse | null>(null)
   const [status, setStatus] = useState<WarperStatusResponse | null>(null)
@@ -27,34 +36,67 @@ export default function WarperPage() {
   const [trafficToday, setTrafficToday] = useState<Record<string, unknown> | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [partialLoadError, setPartialLoadError] = useState<string | null>(null)
 
   const activeNodeId = activeNode?.id ?? null
   const [loadedNodeId, setLoadedNodeId] = useState<number | null | undefined>(undefined)
   const requests = useLatestRequest(activeNodeId)
 
   const load = useCallback(async () => {
+    if (!isAdmin) return
     setLoading(true)
     setLoadError(null)
+    setPartialLoadError(null)
     await runLatest(
       requests,
       async () => {
         const healthData = await getWarperHealth()
-        if (!healthData.installed) return { healthData, statusData: null, domainsData: null, trafficData: null }
-        const [statusData, domainsData, trafficData] = await Promise.all([
-          getWarperStatus().catch(() => null),
-          getWarperDomains().catch(() => null),
-          getWarperTraffic('today').catch(() => null),
+        if (!healthData.installed) {
+          return {
+            healthData,
+            statusData: null,
+            domainsData: null,
+            trafficData: null,
+            partialError: null,
+          }
+        }
+        const [statusResult, domainsResult, trafficResult] = await Promise.allSettled([
+          getWarperStatus(),
+          getWarperDomains(),
+          getWarperTraffic('today'),
         ])
-        return { healthData, statusData, domainsData, trafficData }
+        const errors: string[] = []
+        const collectError = (label: string, result: PromiseSettledResult<unknown>) => {
+          if (result.status !== 'rejected') return
+          const reason = result.reason
+          const message =
+            reason instanceof Error
+              ? reason.message
+              : typeof reason === 'string'
+                ? reason
+                : 'неизвестная ошибка'
+          errors.push(`${label}: ${message}`)
+        }
+        collectError('Статус', statusResult)
+        collectError('Домены', domainsResult)
+        collectError('Трафик', trafficResult)
+        return {
+          healthData,
+          statusData: statusResult.status === 'fulfilled' ? statusResult.value : null,
+          domainsData: domainsResult.status === 'fulfilled' ? domainsResult.value : null,
+          trafficData: trafficResult.status === 'fulfilled' ? trafficResult.value : null,
+          partialError: errors.length > 0 ? errors.join('; ') : null,
+        }
       },
       {
-        apply: ({ healthData, statusData, domainsData, trafficData }) => {
+        apply: ({ healthData, statusData, domainsData, trafficData, partialError }) => {
           setLoadedNodeId(activeNodeId)
           setHealth(healthData)
           setStatus(statusData)
           setDomainsPayload(domainsData)
-          setDomainCount(domainsData?.domains?.length ?? null)
+          setDomainCount(domainsData ? countWarperUserDomains(domainsData) : null)
           setTrafficToday(trafficData?.data ?? null)
+          setPartialLoadError(partialError)
         },
         fail: (err) => {
           setLoadedNodeId(activeNodeId)
@@ -63,32 +105,54 @@ export default function WarperPage() {
           setDomainsPayload(null)
           setDomainCount(null)
           setTrafficToday(null)
+          setPartialLoadError(null)
           setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить AZ-WARP')
         },
         settle: () => setLoading(false),
       },
     )
-  }, [activeNodeId, requests])
+  }, [activeNodeId, isAdmin, requests])
 
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !isAdmin) return
     void load()
-  }, [load, nodeLoading])
+  }, [load, nodeLoading, isAdmin])
+
+  if (!isAdmin) return <Navigate to="/" replace />
 
   const nodeLabel = formatNodeLabel(health, activeNode)
   const warperReady = Boolean(health?.installed)
 
   return (
     <div className="space-y-5">
+      <HaReplicaBanner />
       <WarperHero
         health={health}
         loading={loading}
         nodeLabel={nodeLabel}
+        readonly={haReplicaReadonly}
         onRefresh={() => void load()}
         onToggled={() => void load()}
       />
 
-      <WarperAlerts health={health} activeNode={activeNode} loadError={loadError} onToggled={() => void load()} />
+      <WarperAlerts
+        health={health}
+        activeNode={activeNode}
+        loadError={loadError}
+        readonly={haReplicaReadonly}
+        onToggled={() => void load()}
+      />
+
+      {partialLoadError && (
+        <SettingsAlert variant="warning" title="Не удалось загрузить часть данных AZ-WARP">
+          <p>{partialLoadError}</p>
+          <div className="mt-3">
+            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+              Повторить
+            </Button>
+          </div>
+        </SettingsAlert>
+      )}
 
       {warperReady && (
         <OverviewCards
@@ -103,7 +167,7 @@ export default function WarperPage() {
 
       {warperReady ? (
       <Tabs value={tab} onValueChange={(v) => setTab(v as WarperTab)} className="space-y-4">
-        <TabsList className="flex h-auto w-full snap-x snap-mandatory gap-1 overflow-x-auto bg-muted/50 p-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:inline-flex sm:w-auto sm:overflow-visible sm:snap-none [&::-webkit-scrollbar]:hidden">
+        <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
           <TabsTrigger value="domains" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
             <Globe className="h-4 w-4" />
             <span>Домены</span>
@@ -132,17 +196,19 @@ export default function WarperPage() {
         <TabsContent value="domains" className="mt-0 focus-visible:outline-none">
           <DomainsTab
             health={health}
-            initialDomains={loading || loadedNodeId !== activeNodeId ? undefined : domainsPayload}
+            initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
+            readonly={haReplicaReadonly}
             onDomainsChange={setDomainCount}
+            onDomainsPayload={setDomainsPayload}
           />
         </TabsContent>
 
         <TabsContent value="catalog" className="mt-0 focus-visible:outline-none">
-          <CatalogTab health={health} onDomainsChange={() => void load()} />
+          <CatalogTab health={health} readonly={haReplicaReadonly} onDomainsChange={() => void load()} />
         </TabsContent>
 
         <TabsContent value="ip-ranges" className="mt-0 focus-visible:outline-none">
-          <IpRangesTab health={health} />
+          <IpRangesTab health={health} readonly={haReplicaReadonly} />
         </TabsContent>
 
         <TabsContent value="monitoring" className="mt-0 focus-visible:outline-none">
@@ -155,11 +221,17 @@ export default function WarperPage() {
         </TabsContent>
 
         <TabsContent value="settings" className="mt-0 focus-visible:outline-none">
-          <SettingsTab health={health} />
+          <SettingsTab health={health} readonly={haReplicaReadonly} />
         </TabsContent>
       </Tabs>
       ) : !loading ? (
-        <WarperInstallPrompt health={health} activeNode={activeNode} />
+        health ? (
+          <WarperInstallPrompt health={health} activeNode={activeNode} />
+        ) : (
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+            Повторить
+          </Button>
+        )
       ) : null}
     </div>
   )

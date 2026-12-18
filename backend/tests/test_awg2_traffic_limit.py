@@ -1,5 +1,6 @@
 from pathlib import Path
-from unittest.mock import patch
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -168,3 +169,92 @@ def test_reconcile_all_traffic_limits_walks_awg2(db, monkeypatch):
     assert "ivan" in calls
     assert result["traffic_limit_reconcile"] == "ok"
     assert result["clients_total"] >= 1
+
+
+def test_reconcile_all_awg2_policies_sync_all_runtime_reblocks(db):
+    node = _make_node(db)
+    db.add_all(
+        [
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="blocked-temp",
+                is_temp_blocked=True,
+                block_reason="manual_temp",
+                block_started_at=datetime.utcnow(),
+                block_days=2,
+                block_until=datetime.utcnow() + timedelta(days=2),
+            ),
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="blocked-perm",
+                is_permanent_blocked=True,
+                block_reason="manual_permanent",
+                block_started_at=datetime.utcnow(),
+            ),
+            AmneziaWg2AccessPolicy(
+                node_id=node.id,
+                client_name="open",
+            ),
+        ]
+    )
+    db.commit()
+    adapter = MagicMock()
+    adapter.unblock_awg2_client_runtime.return_value = {"success": True}
+    adapter.block_awg2_clients_runtime.return_value = {
+        "blocked-temp": {"success": True},
+        "blocked-perm": {"success": True},
+    }
+    service = AccessPolicyService(
+        db,
+        antizapret_path=Path("/tmp"),
+        node_id=node.id,
+        node_name="node-1",
+        adapter=adapter,
+    )
+
+    result = service.reconcile_all_awg2_policies(node_id=node.id, sync_all_runtime=True)
+
+    assert result["awg2_policy_reconcile"] == "ok"
+    assert sorted(result["blocked_clients"]) == ["blocked-perm", "blocked-temp"]
+    assert result["unblocked_clients"] == ["open"]
+    assert adapter.unblock_awg2_client_runtime.call_args_list == [call("open")]
+    assert sorted(adapter.block_awg2_clients_runtime.call_args.args[0]) == [
+        "blocked-perm",
+        "blocked-temp",
+    ]
+    assert adapter.block_awg2_client_runtime.call_count == 0
+    assert [item["client_name"] for item in result["runtime"]["unblocked"]] == ["open"]
+    assert sorted(item["client_name"] for item in result["runtime"]["blocked"]) == [
+        "blocked-perm",
+        "blocked-temp",
+    ]
+
+
+@pytest.mark.parametrize("sticky_reason", ["user_suspended", "user_traffic_limit"])
+def test_reconcile_all_awg2_policies_preserves_sticky_reason(db, monkeypatch, sticky_reason):
+    node = _make_node(db)
+    service = _make_service(db, node.id)
+    db.add(
+        AmneziaWg2AccessPolicy(
+            node_id=node.id,
+            client_name="sticky-client",
+            is_permanent_blocked=True,
+            block_reason=sticky_reason,
+            block_started_at=datetime.utcnow(),
+        )
+    )
+    db.commit()
+
+    monkeypatch.setattr(service, "_apply_awg2_client_runtime", lambda name, *, is_blocked: {"success": True})
+    monkeypatch.setattr(service, "_reapply_all_blocked_awg2_runtime", lambda: [])
+
+    result = service.reconcile_all_awg2_policies(node_id=node.id, sync_all_runtime=True)
+
+    row = (
+        db.query(AmneziaWg2AccessPolicy)
+        .filter_by(node_id=node.id, client_name="sticky-client")
+        .first()
+    )
+    assert row.block_reason == sticky_reason
+    assert result["blocked_clients"] == ["sticky-client"]
+

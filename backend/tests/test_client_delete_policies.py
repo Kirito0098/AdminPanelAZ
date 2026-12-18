@@ -139,7 +139,12 @@ def test_delete_route_drops_the_policy(db):
         patch("app.services.config_provisioning.admin_notify_service"),
         patch("app.services.config_provisioning.get_client_timezone_from_request", return_value="UTC"),
     ):
-        configs_router.delete_config(config.id, SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")), db, user)
+        configs_router.delete_config(
+            config.id,
+            SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}),
+            db,
+            user,
+        )
 
     assert db.query(VpnConfig).count() == 0
     assert db.query(AmneziaWg2AccessPolicy).count() == 0
@@ -153,9 +158,7 @@ def test_bulk_delete_drops_the_policy(db, session_factory, tmp_path):
 
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
-        patch.object(bulk_config_ops, "get_active_adapter", return_value=MagicMock()),
-        patch.object(bulk_config_ops, "get_node_antizapret_path", return_value=tmp_path),
-        patch.object(bulk_config_ops, "get_active_node", return_value=SimpleNamespace(id=node.id, name=node.name)),
+        patch.object(bulk_config_ops, "get_adapter_for_node", return_value=MagicMock()),
         patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
         patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
     ):

@@ -73,7 +73,11 @@ function presetMeta(preset: PresetResponse, nodes: Node[]): string {
     `${preset.config_count} конф.`,
     preset.access_days != null ? `${preset.access_days} дн.` : 'без срока',
     preset.traffic_limit_bytes ? `лимит ${formatBytes(preset.traffic_limit_bytes)}` : null,
-    preset.config_quota != null ? `квота ${preset.config_quota}` : null,
+    preset.config_quota != null
+      ? preset.config_quota === 0
+        ? 'без лимита'
+        : `квота ${preset.config_quota}`
+      : null,
   ].filter(Boolean)
   return parts.join(' · ')
 }
@@ -85,6 +89,10 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
   const [nodes, setNodes] = useState<Node[]>([])
   const [replicaIds, setReplicaIds] = useState<Set<number>>(new Set())
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [nodesError, setNodesError] = useState<string | null>(null)
+  const [syncGroupsError, setSyncGroupsError] = useState(false)
+  const [nodesReloadKey, setNodesReloadKey] = useState(0)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<PresetForm | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -101,10 +109,11 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
 
   const reload = async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       setPresets(await listPresets())
-    } catch {
-      /* список пуст — покажем заглушку */
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить шаблоны')
     } finally {
       setLoading(false)
     }
@@ -113,8 +122,20 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
   useEffect(() => {
     if (!open) return
     void reload()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
     let cancelled = false
-    void Promise.all([getNodes(), getNodeSyncGroups().catch(() => [])])
+    setNodesError(null)
+    setSyncGroupsError(false)
+    void Promise.all([
+      getNodes(),
+      getNodeSyncGroups().catch(() => {
+        if (!cancelled) setSyncGroupsError(true)
+        return []
+      }),
+    ])
       .then(([list, groups]) => {
         if (cancelled) return
         const replicas = new Set<number>()
@@ -124,13 +145,15 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
         setNodes(list)
         setReplicaIds(replicas)
       })
-      .catch(() => {
-        if (!cancelled) setNodes([])
+      .catch((err) => {
+        if (cancelled) return
+        setNodes([])
+        setNodesError(err instanceof Error ? err.message : 'Не удалось загрузить узлы')
       })
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, nodesReloadKey])
 
   const startCreate = () => {
     setEditingId(null)
@@ -249,7 +272,34 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
 
       <div className="space-y-1.5">
         <Label>Узлы</Label>
-        {assignableNodes.length === 0 ? (
+        {syncGroupsError && (
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Не удалось получить HA-группы — реплики могут попасть в список узлов.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setNodesReloadKey((key) => key + 1)}
+            >
+              Повторить
+            </Button>
+          </div>
+        )}
+        {nodesError ? (
+          <div className="space-y-2">
+            <p className="text-xs text-destructive">Не удалось загрузить узлы: {nodesError}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setNodesReloadKey((key) => key + 1)}
+            >
+              Повторить
+            </Button>
+          </div>
+        ) : assignableNodes.length === 0 ? (
           <p className="text-xs text-muted-foreground">Нет доступных узлов.</p>
         ) : (
           <div className="max-h-40 space-y-0.5 overflow-y-auto rounded-lg border p-1">
@@ -353,11 +403,14 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
             min={0}
             value={form.config_quota}
             onChange={(e) => setForm({ ...form, config_quota: e.target.value })}
-            placeholder="общий"
+            placeholder="общий лимит"
             className="h-9"
           />
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Квота имён: пусто — общий лимит панели, 0 — без лимита.
+      </p>
 
       <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 p-3">
         <div className="space-y-0.5">
@@ -375,6 +428,14 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
     </div>
   ) : loading ? (
     <Spinner label="Загрузка шаблонов…" className="py-10" />
+  ) : loadError ? (
+    <div className="space-y-3 py-6 text-center">
+      <p className="text-sm font-medium">Не удалось загрузить шаблоны</p>
+      <p className="mx-auto max-w-sm text-xs text-muted-foreground">{loadError}</p>
+      <Button type="button" size="sm" variant="outline" onClick={() => void reload()}>
+        Повторить
+      </Button>
+    </div>
   ) : presets.length === 0 ? (
     <div className="space-y-3 py-6 text-center">
       <p className="text-sm font-medium">Ни одного шаблона</p>

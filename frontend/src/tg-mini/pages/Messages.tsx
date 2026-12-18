@@ -7,9 +7,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import {
   getTgMeMessages,
+  getTgMessageLimits,
   getTgMessageThread,
   getTgMessageThreads,
   markTgMeMessagesRead,
@@ -17,10 +19,11 @@ import {
   sendTgMessageThread,
 } from '@/tg-mini/api'
 import { formatRelative, formatTime } from '@/lib/datetime'
+import { feedMaxLength, type MessageLimits } from '@/tg-mini/lib/messageLimits'
+import { threadsSubtitle } from '@/tg-mini/lib/subtitles'
 import { cn } from '@/lib/utils'
 import type { MessageThread, UserMessageItem } from '@/types'
 
-const MESSAGE_LIMIT = 4096
 const FEED_LIMIT = 50
 const POLL_MS = 7_000
 
@@ -34,6 +37,24 @@ function sameFeed(prev: UserMessageItem[], next: UserMessageItem[]): boolean {
     prev.length === next.length &&
     prev[prev.length - 1]?.id === next[next.length - 1]?.id
   )
+}
+
+function useMessageLimits(): MessageLimits | undefined {
+  const [limits, setLimits] = useState<MessageLimits>()
+  useEffect(() => {
+    let active = true
+    getTgMessageLimits()
+      .then((data) => {
+        if (active) setLimits(data)
+      })
+      .catch(() => {
+        // Старый бэкенд без этого эндпоинта — остаёмся на запасных лимитах.
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+  return limits
 }
 
 interface ChatFeedProps {
@@ -67,6 +88,7 @@ function ChatFeed({
   warning,
 }: ChatFeedProps) {
   const bottomRef = useRef<HTMLDivElement>(null)
+  const limits = useMessageLimits()
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
@@ -77,7 +99,7 @@ function ChatFeed({
       <div className="tg-mini-chat-feed" aria-live="polite">
         {loading && messages.length === 0 ? (
           <p className="tg-mini-chat-note">Загрузка…</p>
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && !error ? (
           <div className="tg-mini-chat-empty">
             <MessagesSquare size={22} className="text-muted-foreground" aria-hidden />
             <p className="text-sm font-medium">{emptyTitle}</p>
@@ -118,7 +140,7 @@ function ChatFeed({
               onSubmit()
             }
           }}
-          maxLength={MESSAGE_LIMIT}
+          maxLength={feedMaxLength(ownDirection, limits)}
           rows={2}
           placeholder={placeholder}
           aria-label={placeholder}
@@ -140,6 +162,7 @@ function SubscriberChat() {
   const [sending, setSending] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const feedKeyRef = useRef<string | null>(null)
 
   const markRead = useCallback(() => {
     void markTgMeMessagesRead().catch(() => {
@@ -152,9 +175,13 @@ function SubscriberChat() {
       if (!silent) setLoading(true)
       try {
         const next = await getTgMeMessages({ limit: FEED_LIMIT })
+        const key = next.length ? `${next.length}:${next[next.length - 1].id}` : '0'
+        const changed = key !== feedKeyRef.current
+        feedKeyRef.current = key
         setMessages((prev) => (sameFeed(prev, next) ? prev : next))
         setError(null)
-        markRead()
+        // Тихий опрос раз в 7 с не должен писать «прочитано», если ничего не пришло.
+        if (changed) markRead()
       } catch (err) {
         if (!silent) setError(errorText(err, 'Не удалось загрузить переписку'))
       } finally {
@@ -246,7 +273,10 @@ function AdminThreadFeed({ thread, onActivity }: AdminThreadFeedProps) {
     async (silent = false) => {
       if (!silent) setLoading(true)
       try {
-        const next = await getTgMessageThread(thread.user_id, { limit: FEED_LIMIT })
+        const next = await getTgMessageThread(thread.user_id, {
+          limit: FEED_LIMIT,
+          markRead: !silent,
+        })
         setMessages((prev) => (sameFeed(prev, next) ? prev : next))
         setError(null)
         // Открытие диалога помечает входящие прочитанными на сервере — обновляем список.
@@ -390,7 +420,7 @@ function AdminChat() {
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Чат"
-        subtitle={`${threads.length} диалог${threads.length === 1 ? '' : 'ов'}`}
+        subtitle={threadsSubtitle(threads.length)}
         onRefresh={() => void refresh()}
         refreshing={refreshing}
       />
@@ -406,11 +436,11 @@ function AdminChat() {
         />
       </div>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void loadThreads()} retrying={loading} />}
 
       {loading && threads.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : threads.length === 0 ? (
+      ) : !error && threads.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <MessagesSquare size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">{query ? 'Ничего не найдено' : 'Нет диалогов'}</p>

@@ -9,7 +9,7 @@ from app.database import SessionLocal
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.admin_notify import admin_notify_service
 from app.services.backup_manager import BackupManager
-from app.services.backup_telegram_privacy import telegram_backup_payload
+from app.services.backup_telegram_privacy import TelegramBackupTooLarge, telegram_backup_payload
 from app.services.cidr.pipeline.file_pipeline import _prune_runtime_backups
 from app.services.feature_guards import get_feature_service
 from app.services.feature_toggles import FeatureToggleService
@@ -34,7 +34,11 @@ _LAST_ERROR_KEY = "backup_auto_last_error"
 def _record_auto_backup_failure(db, exc: Exception) -> None:
     """Keep the schedule due (retry next tick) and tell the admin once per failure streak."""
     logger.warning("Auto-backup failed: %s", exc, exc_info=True)
-    error = f"{type(exc).__name__}: {exc}"[:300]
+    _record_auto_backup_error(db, f"{type(exc).__name__}: {exc}")
+
+
+def _record_auto_backup_error(db, error: str, *, settings_key: str = "settings_backup_auto_failed") -> None:
+    error = error[:300]
     first_failure = not _get_setting(db, _LAST_ERROR_KEY, "")
     _set_setting(db, _LAST_ERROR_KEY, error)
     db.commit()
@@ -44,11 +48,43 @@ def _record_auto_backup_failure(db, exc: Exception) -> None:
         admin_notify_service.send_settings_change(
             db,
             actor_username="system",
-            settings_key="settings_backup_auto_failed",
+            settings_key=settings_key,
             details=error,
         )
     except Exception as notify_exc:
         logger.warning("Auto-backup failure notify failed: %s", notify_exc)
+
+
+def _send_archive_to_telegram(
+    db,
+    token: str,
+    chat_ids: list[str],
+    archive_path: Path,
+    *,
+    display_name: str,
+    caption: str,
+) -> str | None:
+    """Send the archive to every allowed chat; return a Russian error text when it did not arrive."""
+    try:
+        with telegram_backup_payload(db, chat_ids, archive_path, original_filename=display_name) as (
+            recipients,
+            send_path,
+            send_name,
+        ):
+            failed = [
+                chat_id
+                for chat_id in recipients
+                if not send_tg_document(
+                    token, chat_id, str(send_path), caption=caption, run_async=False, filename=send_name
+                )
+            ]
+    except TelegramBackupTooLarge as exc:
+        logger.warning("Auto-backup not sent to Telegram: %s", exc)
+        return str(exc)
+    if failed:
+        logger.warning("Auto-backup Telegram send failed: chat_ids=%s file=%s", failed, display_name)
+        return f"Бэкап {display_name} не отправлен в Telegram: чатов с ошибкой отправки — {len(failed)}"
+    return None
 
 
 def _should_run(last_run_key: str, interval_days: int, db) -> bool:
@@ -75,17 +111,24 @@ def collect_backup_config_contents(db) -> dict[str, str] | None:
         return None
 
 
-def collect_awg2_backup_archive(db) -> bytes | None:
+def collect_awg2_backup_archive(db, failures: list[str] | None = None) -> bytes | None:
+    """Export the AZ-AWG2 overlay; an export error is appended to ``failures`` so the caller can report it."""
     if not get_feature_service().is_enabled("awg2"):
         return None
     try:
         adapter = get_active_adapter(db)
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001 - closing read transaction before the node call is best-effort
+            db.rollback()
         health = adapter.get_awg2_health()
         if not isinstance(health, dict) or not health.get("installed"):
             return None
         return adapter.export_awg2_backup()
     except Exception as exc:
         logger.warning("Could not export AZ-AWG2 overlay for backup: %s", exc)
+        if failures is not None:
+            failures.append(f"{type(exc).__name__}: {exc}")
         return None
 
 
@@ -117,8 +160,9 @@ def _run_auto_backup_once(
         retention = int(_get_setting(db, "backup_retention", "5") or "5")
         config_contents = collect_backup_config_contents(db)
         awg2_archive = None
+        awg2_failures: list[str] = []
         if _get_setting(db, "backup_awg2_enabled", "true") == "true":
-            awg2_archive = collect_awg2_backup_archive(db)
+            awg2_archive = collect_awg2_backup_archive(db, awg2_failures)
         try:
             result = manager.create_backup(
                 include_configs=bool(config_contents),
@@ -132,6 +176,7 @@ def _run_auto_backup_once(
         now_str = datetime.now(timezone.utc).isoformat()
         _set_setting(db, "backup_auto_last_run", now_str)
         _set_setting(db, _LAST_ERROR_KEY, "")
+        telegram_errors: list[str] = []
         if _get_setting(db, "backup_telegram_enabled", "false") == "true":
             from app.services.feature_guards import get_feature_service
 
@@ -139,25 +184,16 @@ def _run_auto_backup_once(
                 token = _get_setting(db, "telegram_bot_token")
                 chat_ids = get_setting_chat_ids(lambda key, default="": _get_setting(db, key, default))
                 if token and chat_ids:
-                    archive_path = manager.get_backup_path(result["file_name"])
-                    with telegram_backup_payload(
-                        db, chat_ids, archive_path, original_filename=result["file_name"]
-                    ) as (recipients, send_path, send_name):
-                        for chat_id in recipients:
-                            sent = send_tg_document(
-                                token,
-                                chat_id,
-                                str(send_path),
-                                caption=f"Авто-бэкап: {result['file_name']}",
-                                run_async=False,
-                                filename=send_name,
-                            )
-                            if not sent:
-                                logger.warning(
-                                    "Auto-backup Telegram send failed: chat_id=%s file=%s",
-                                    chat_id,
-                                    send_path,
-                                )
+                    error = _send_archive_to_telegram(
+                        db,
+                        token,
+                        chat_ids,
+                        manager.get_backup_path(result["file_name"]),
+                        display_name=result["file_name"],
+                        caption=f"Авто-бэкап: {result['file_name']}",
+                    )
+                    if error:
+                        telegram_errors.append(error)
         if _get_setting(db, "backup_az_enabled", "true") == "true":
             try:
                 adapter = get_active_adapter(db)
@@ -173,29 +209,26 @@ def _run_auto_backup_once(
                         if token and chat_ids and az_result.get("archive_path"):
                             archive_name = az_result.get("archive_name") or Path(az_result["archive_path"]).name
                             with adapter.antizapret_backup_file(az_result) as local_archive:
-                                with telegram_backup_payload(
+                                error = _send_archive_to_telegram(
                                     db,
+                                    token,
                                     chat_ids,
                                     Path(local_archive),
-                                    original_filename=archive_name,
-                                ) as (recipients, send_path, send_name):
-                                    for chat_id in recipients:
-                                        sent = send_tg_document(
-                                            token,
-                                            chat_id,
-                                            str(send_path),
-                                            caption=f"Авто-бэкап AntiZapret: {archive_name}",
-                                            run_async=False,
-                                            filename=send_name,
-                                        )
-                                        if not sent:
-                                            logger.warning(
-                                                "Auto AntiZapret backup Telegram send failed: chat_id=%s file=%s",
-                                                chat_id,
-                                                archive_name,
-                                            )
+                                    display_name=archive_name,
+                                    caption=f"Авто-бэкап AntiZapret: {archive_name}",
+                                )
+                            if error:
+                                telegram_errors.append(error)
             except Exception as exc:
                 logger.warning("Auto AntiZapret backup (client.sh 8) failed: %s", exc)
+        if awg2_failures:
+            _record_auto_backup_error(
+                db,
+                "; ".join(awg2_failures + telegram_errors),
+                settings_key="settings_backup_awg2_skipped",
+            )
+        elif telegram_errors:
+            _record_auto_backup_error(db, "; ".join(telegram_errors), settings_key="settings_backup_telegram_failed")
         db.commit()
         logger.info("Auto-backup created: %s", result["file_name"])
     finally:

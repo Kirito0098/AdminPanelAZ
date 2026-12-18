@@ -22,11 +22,27 @@ import {
 import { useNotifications } from '@/context/NotificationContext'
 import { AWG2_PRESETS, AWG2_TEMPLATES } from './utils'
 
+export const AWG2_MAX_LOG_LINES = 2000
+export const AWG2_STALL_TIMEOUT_MS = 90_000
+
+export function appendLogLine(lines: string[], line: string, max = AWG2_MAX_LOG_LINES): string[] {
+  if (lines.length < max) return [...lines, line]
+  return [...lines.slice(lines.length - max + 1), line]
+}
+
+export function isStreamStalled(
+  lastEventAt: number,
+  now: number,
+  timeoutMs = AWG2_STALL_TIMEOUT_MS,
+): boolean {
+  return now - lastEventAt >= timeoutMs
+}
+
 interface Awg2InstallDialogProps {
   mode: 'install' | 'update'
   triggerLabel: string
   triggerVariant?: ButtonProps['variant']
-  triggerSize?: ButtonProps['size']
+  /** HA replica: установка/обновление слоя недоступны. */
   disabled?: boolean
   onCompleted?: () => void
 }
@@ -35,7 +51,6 @@ export default function Awg2InstallDialog({
   mode,
   triggerLabel,
   triggerVariant = 'default',
-  triggerSize = 'sm',
   disabled = false,
   onCompleted,
 }: Awg2InstallDialogProps) {
@@ -48,6 +63,8 @@ export default function Awg2InstallDialog({
   const [logLines, setLogLines] = useState<string[]>([])
   const [lastError, setLastError] = useState<string | null>(null)
   const [finished, setFinished] = useState<{ success: boolean; returnCode?: number | null } | null>(null)
+  const [stalled, setStalled] = useState(false)
+  const lastEventAtRef = useRef(Date.now())
 
   const closeStream = useCallback(() => {
     streamRef.current?.close()
@@ -57,20 +74,35 @@ export default function Awg2InstallDialog({
   useEffect(() => () => closeStream(), [closeStream])
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (running) return
+    if (running && !stalled) return
     setOpen(nextOpen)
     if (!nextOpen) {
+      if (running) {
+        closeStream()
+        setRunning(false)
+      }
+      setStalled(false)
       setLastError(null)
       setFinished(null)
       setLogLines([])
     }
   }
 
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => {
+      if (isStreamStalled(lastEventAtRef.current, Date.now())) setStalled(true)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [running])
+
   const handleStart = () => {
     closeStream()
     setLastError(null)
     setFinished(null)
     setLogLines([])
+    setStalled(false)
+    lastEventAtRef.current = Date.now()
     setRunning(true)
 
     streamRef.current = openAwg2InstallStream(
@@ -82,17 +114,18 @@ export default function Awg2InstallDialog({
           }
         : { mode },
       (event) => {
+        lastEventAtRef.current = Date.now()
         if (event.event === 'start') {
           const argv = event.argv
           if (argv?.length) {
-            setLogLines((prev) => [...prev, `$ ${argv.join(' ')}`])
+            setLogLines((prev) => appendLogLine(prev, `$ ${argv.join(' ')}`))
           }
           return
         }
         if (event.event === 'log') {
           const line = event.line
           if (line) {
-            setLogLines((prev) => [...prev, line])
+            setLogLines((prev) => appendLogLine(prev, line))
           }
           return
         }
@@ -126,7 +159,7 @@ export default function Awg2InstallDialog({
 
   return (
     <>
-      <Button variant={triggerVariant} size={triggerSize} disabled={disabled} onClick={() => setOpen(true)}>
+      <Button variant={triggerVariant} size="sm" onClick={() => setOpen(true)} disabled={disabled}>
         {running ? <Loader2 className="animate-spin" /> : <TerminalSquare className="h-4 w-4" />}
         {triggerLabel}
       </Button>
@@ -144,14 +177,14 @@ export default function Awg2InstallDialog({
 
           <div className="space-y-4">
             <SettingsAlert variant="warning" title="Только через SSH">
-              Перезагрузка узла и базовая установка AntiZapret (`install-base`) остаются только в SSH.
-              Панель не показывает и не запускает `--install-base`.
+              Перезагрузка узла и базовая установка AntiZapret остаются только в SSH.
+              Панель не запускает базовую установку.
             </SettingsAlert>
 
             {mode === 'install' && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="awg2-install-preset">Preset</Label>
+                  <Label htmlFor="awg2-install-preset">Пресет</Label>
                   <Select value={preset} onValueChange={setPreset} disabled={running}>
                     <SelectTrigger id="awg2-install-preset">
                       <SelectValue />
@@ -166,7 +199,7 @@ export default function Awg2InstallDialog({
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="awg2-install-template">Template</Label>
+                  <Label htmlFor="awg2-install-template">Шаблон</Label>
                   <Select value={template} onValueChange={setTemplate} disabled={running}>
                     <SelectTrigger id="awg2-install-template">
                       <SelectValue />
@@ -181,6 +214,13 @@ export default function Awg2InstallDialog({
                   </Select>
                 </div>
               </div>
+            )}
+
+            {stalled && (
+              <SettingsAlert variant="warning" title="Поток молчит">
+                Последние 90 с событий нет — вероятно, агент завис. Операция на узле
+                продолжается. Прервите просмотр и проверьте узел вручную.
+              </SettingsAlert>
             )}
 
             {lastError && (
@@ -213,7 +253,21 @@ export default function Awg2InstallDialog({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={running} onClick={() => setOpen(false)}>
+            {stalled && (
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+                Прервать просмотр
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={running && !stalled}
+              onClick={() => {
+                if (running) closeStream()
+                setRunning(false)
+                setOpen(false)
+              }}
+            >
               Закрыть
             </Button>
             <Button type="button" disabled={running} onClick={handleStart}>

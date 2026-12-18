@@ -45,10 +45,12 @@ assert_file_matches() {
 PRIVACY_SRC="$ROOT_DIR/deploy/nginx/adminpanelaz-privacy-log.conf"
 
 echo "[test] privacy-log template masks portal and public tokens"
-assert_file_contains "$PRIVACY_SRC" 'map $request_uri $adminpanelaz_log_uri' "map declaration"
+assert_file_contains "$PRIVACY_SRC" 'map $request_uri $adminpanelaz_log_uri_path' "map declaration"
 assert_file_contains "$PRIVACY_SRC" '/p(?:/u)?/' "masks /p/ and /p/u/ tokens"
 assert_file_contains "$PRIVACY_SRC" 'api/public/' "masks /api/public/ tokens"
 assert_file_contains "$PRIVACY_SRC" 'api/telegram/webhook/' "masks webhook path secret"
+assert_file_contains "$PRIVACY_SRC" 'map $adminpanelaz_log_uri_path $adminpanelaz_log_uri' "query-masking map"
+assert_file_contains "$PRIVACY_SRC" '~^([^?#]*)\?.*$ $1?***;' "drops query string with secrets"
 assert_file_contains "$PRIVACY_SRC" 'log_format adminpanelaz_privacy' "privacy log_format"
 assert_file_contains "$PRIVACY_SRC" '$adminpanelaz_log_uri' "log_format uses masked URI"
 
@@ -62,7 +64,7 @@ echo "[test] nginx_ensure_privacy_log copies snippet into conf.d"
 export NGINX_CONF_D_DIR="$TMP/conf.d"
 nginx_ensure_privacy_log
 assert_file_contains "$TMP/conf.d/adminpanelaz-privacy-log.conf" \
-  'map $request_uri $adminpanelaz_log_uri' "copied privacy map"
+  'map $request_uri $adminpanelaz_log_uri_path' "copied privacy map"
 assert_file_matches "$TMP/conf.d/adminpanelaz-privacy-log.conf" \
   'api/public/' "copied mask covers /api/public/"
 

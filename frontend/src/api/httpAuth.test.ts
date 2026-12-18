@@ -1,32 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  REFRESH_TIMEOUT_MS,
-  apiFetchAtBase,
-  apiFetchResponse,
-  isNodeAgentAuthFailureDetail,
-  refreshAccessToken,
-} from './http'
+import { apiFetchAtBase, apiFetchResponse, refreshAccessToken } from './http'
 import * as accessToken from '@/lib/accessToken'
 import { onSessionLost } from '@/lib/sessionLost'
 import * as webSession from '@/lib/webSession'
-
-describe('isNodeAgentAuthFailureDetail', () => {
-  it('detects Russian key message and X-Node-Key', () => {
-    expect(isNodeAgentAuthFailureDetail('Неверный API-ключ узла (заголовок X-Node-Key)')).toBe(true)
-    expect(isNodeAgentAuthFailureDetail('X-Node-Key rejected')).toBe(true)
-  })
-
-  it('detects structured node_auth code', () => {
-    expect(isNodeAgentAuthFailureDetail({ code: 'node_auth', message: 'bad key' })).toBe(true)
-  })
-
-  it('ignores ordinary session messages', () => {
-    expect(isNodeAgentAuthFailureDetail('Not authenticated')).toBe(false)
-    expect(isNodeAgentAuthFailureDetail('Неверный токен авторизации')).toBe(false)
-    expect(isNodeAgentAuthFailureDetail(undefined)).toBe(false)
-  })
-})
 
 describe('refreshAccessToken mutex', () => {
   afterEach(() => {
@@ -55,6 +32,31 @@ describe('refreshAccessToken mutex', () => {
       }),
     )
     await expect(Promise.all([p1, p2])).resolves.toEqual(['t1', 't1'])
+  })
+})
+
+describe('refreshAccessToken keeps the web session id', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('stores web_session_id returned by /auth/refresh', async () => {
+    vi.spyOn(accessToken, 'setAccessToken').mockImplementation(() => {})
+    const storeSpy = vi.spyOn(webSession, 'storeWebSessionId').mockImplementation(() => {})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ access_token: 't1', web_session_id: 'sess-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+
+    await expect(refreshAccessToken()).resolves.toBe('t1')
+
+    expect(storeSpy).toHaveBeenCalledWith('sess-1')
   })
 })
 
@@ -187,7 +189,7 @@ describe('refreshAccessToken keeps the session when the server is unavailable', 
 
     const first = refreshAccessToken()
     const assertion = expect(first).rejects.toMatchObject({ status: 0 })
-    await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS)
+    await vi.runAllTimersAsync()
     await assertion
 
     fetchMock.mockImplementation(async () =>
@@ -313,6 +315,28 @@ describe('apiFetch renews the session on /auth paths except the sign-in flow', (
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('apiFetchAtBase rejects unsafe bases', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it.each(['//evil/api', 'https://evil.example/api', 'javascript:alert(1)', '/\\evil/api', 'api']) (
+    'refuses to send a request or bearer token to %s',
+    async (base) => {
+      vi.spyOn(accessToken, 'getAccessToken').mockReturnValue('secret-jwt')
+      vi.spyOn(webSession, 'getWebSessionId').mockReturnValue(null)
+      const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(apiFetchAtBase(base, '/tasks/1', {}, true)).rejects.toMatchObject({
+        status: 0,
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('apiFetchResponse', () => {

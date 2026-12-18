@@ -7,16 +7,18 @@ from html import escape
 
 from fastapi import HTTPException
 
-from app.schemas import BackupCreateRequest, BackupRestoreRequest, BackupSettingsUpdate
+from app.schemas import BackupCreateRequest, BackupRestoreRequest, BackupSettingsUpdate, BackupTestTelegramRequest
+from app.services import backup_operations
+from app.services.admin_action_context import actor_from_telegram_bot
 from app.services.feature_guards import get_feature_service
+from app.services.long_task_executor import run_long_task
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_bot_handlers.settings import (
-    _log_bot_action,
-    _make_bot_request,
     _on_off,
+    _parse_int,
     _require_admin_ctx,
     _send_or_edit,
 )
@@ -25,8 +27,8 @@ _LIST_PAGE_SIZE = 5
 _BACKUP_TOKEN_LEN = 16
 
 _FIELD_LABELS = {
-    "bk_days": ("интервал авто-бэкапа, дней", 1, 90),
-    "bk_ret": ("число хранимых копий", 1, 30),
+    "bk_days": (i18n.BK_FIELD_DAYS, 1, 90),
+    "bk_ret": (i18n.BK_FIELD_RETENTION, 1, 30),
 }
 
 _DAY_PRESETS = (1, 3, 7, 14)
@@ -47,24 +49,20 @@ def _format_size(size_bytes: int) -> str:
 
 
 def _get_backup_settings(ctx: BotContext):
-    from app.routers.backups import get_backup_settings
-
-    return get_backup_settings(ctx.db)
+    return backup_operations.get_backup_settings(ctx.db)
 
 
 def _list_backups():
-    from app.routers.backups import list_backups
+    return backup_operations.list_backups()
 
-    return list_backups()
+
+def _actor(ctx: BotContext):
+    return actor_from_telegram_bot(ctx.user, ctx.telegram_user_id)
 
 
 def _apply_backup_settings_patch(ctx: BotContext, payload: BackupSettingsUpdate, *, log_details: str):
-    from app.routers.backups import update_backup_settings
-
     try:
-        result = update_backup_settings(payload, ctx.db)
-        _log_bot_action(ctx, "settings_backup_update", log_details)
-        return result
+        return backup_operations.update_backup_settings(ctx.db, payload, _actor(ctx))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         raise ValueError(detail) from exc
@@ -87,26 +85,27 @@ def _backup_by_token(token: str):
 
 def _format_backup_menu(settings, backups) -> str:
     lines = [
-        "💾 <b>Бэкапы</b>\n",
-        f"Авто-бэкап: <b>{_on_off(settings.auto_backup_enabled)}</b> "
-        f"(каждые <code>{settings.auto_backup_days}</code> дн.)",
-        f"TG при бэкапе: <b>{_on_off(settings.telegram_on_backup)}</b>",
-        f"AZ-бэкап: <b>{_on_off(settings.backup_az_enabled)}</b>",
+        i18n.BK_TITLE,
+        i18n.BK_AUTO_LINE.format(
+            state=_on_off(settings.auto_backup_enabled), days=settings.auto_backup_days
+        ),
+        i18n.BK_TG_LINE.format(state=_on_off(settings.telegram_on_backup)),
+        i18n.BK_AZ_LINE.format(state=_on_off(settings.backup_az_enabled)),
     ]
     if get_feature_service().is_enabled("awg2"):
-        lines.append(f"Слой AWG 2.0: <b>{_on_off(settings.backup_awg2_enabled)}</b>")
+        lines.append(i18n.BK_AWG2_LINE.format(state=_on_off(settings.backup_awg2_enabled)))
     lines.extend(
         [
-            f"Хранить копий: <code>{settings.retention_count}</code>",
+            i18n.BK_RETENTION_LINE.format(count=settings.retention_count),
             "",
-            f"Архивов на сервере: <b>{len(backups)}</b>",
+            i18n.BK_ARCHIVE_COUNT_LINE.format(count=len(backups)),
         ]
     )
     if backups:
-        lines.append("\nПоследние:")
+        lines.append(f"\n{i18n.BK_LAST_TITLE}")
         for entry in backups[:3]:
             lines.append(
-                f"• <code>{entry.file_name}</code> ({_format_size(entry.size_bytes)})"
+                i18n.BK_ENTRY_LINE.format(file_name=entry.file_name, size=_format_size(entry.size_bytes))
             )
     return "\n".join(lines)
 
@@ -118,17 +117,17 @@ def _backup_main_keyboard(settings) -> dict:
     rows = [
         [
             inline_button(
-                f"⏰ Авто: {_on_off(auto)}",
+                i18n.BTN_BK_AUTO.format(state=_on_off(auto)),
                 callback_data=f"st:bk:auto:{0 if auto else 1}",
             )
         ],
         [
             inline_button(
-                f"📦 TG при бэкапе: {_on_off(tg)}",
+                i18n.BTN_BK_TG.format(state=_on_off(tg)),
                 callback_data=f"st:bk:tg:{0 if tg else 1}",
             ),
             inline_button(
-                f"🛡 AZ: {_on_off(az)}",
+                i18n.BTN_BK_AZ.format(state=_on_off(az)),
                 callback_data=f"st:bk:az:{0 if az else 1}",
             ),
         ],
@@ -138,7 +137,7 @@ def _backup_main_keyboard(settings) -> dict:
         rows.append(
             [
                 inline_button(
-                    f"🧩 AWG 2.0: {_on_off(awg2)}",
+                    i18n.BTN_BK_AWG2.format(state=_on_off(awg2)),
                     callback_data=f"st:bk:awg2:{0 if awg2 else 1}",
                 )
             ]
@@ -170,14 +169,14 @@ def _backup_main_keyboard(settings) -> dict:
             inline_button(i18n.BK_CUSTOM_RETENTION_BUTTON, callback_data="st:bk:ask:ret"),
         ],
         [
-            inline_button("➕ Создать", callback_data="st:bk:cfrm:create"),
-            inline_button("📤 Тест TG", callback_data="st:bk:test"),
+            inline_button(i18n.BTN_BK_CREATE, callback_data="st:bk:cfrm:create"),
+            inline_button(i18n.BTN_BK_TEST_TG, callback_data="st:bk:test"),
         ],
         [
-            inline_button("📋 Список", callback_data="st:bk:p:0"),
-            inline_button("🔄 Обновить", callback_data="st:bk"),
+            inline_button(i18n.BTN_BK_LIST, callback_data="st:bk:p:0"),
+            inline_button(i18n.BTN_REFRESH, callback_data="st:bk"),
         ],
-        [inline_button("◀️ Настройки", callback_data="st:root")],
+        [inline_button(i18n.BTN_BACK_TO_SETTINGS, callback_data="st:root")],
         ]
     )
     return inline_keyboard(rows)
@@ -188,14 +187,18 @@ def _format_backup_list(backups, *, page: int) -> str:
     page = max(0, min(page, total_pages - 1))
     start = page * _LIST_PAGE_SIZE
     chunk = backups[start : start + _LIST_PAGE_SIZE]
-    lines = [f"📋 <b>Архивы</b> (стр. {page + 1}/{total_pages})\n"]
+    lines = [i18n.BK_LIST_TITLE.format(page=page + 1, total_pages=total_pages)]
     if not chunk:
-        lines.append("Архивов нет.")
+        lines.append(i18n.BK_LIST_EMPTY)
     else:
         for idx, entry in enumerate(chunk, start=start):
             lines.append(
-                f"{idx + 1}. <code>{entry.file_name}</code>\n"
-                f"   {_format_size(entry.size_bytes)} · {entry.created_at[:16]}"
+                i18n.BK_ENTRY_INDEXED_LINE.format(
+                    index=idx + 1,
+                    file_name=entry.file_name,
+                    size=_format_size(entry.size_bytes),
+                    created_at=entry.created_at[:16],
+                )
             )
     return "\n".join(lines)
 
@@ -212,8 +215,8 @@ def _backup_list_keyboard(backups, *, page: int) -> dict:
         token = _backup_token(entry.file_name)
         rows.append(
             [
-                inline_button(f"♻️ {short}", callback_data=f"st:bk:cfrm:rst:{token}"),
-                inline_button("🗑", callback_data=f"st:bk:cfrm:del:{token}"),
+                inline_button(i18n.BTN_BK_RESTORE.format(name=short), callback_data=f"st:bk:cfrm:rst:{token}"),
+                inline_button(i18n.BTN_BK_DELETE, callback_data=f"st:bk:cfrm:del:{token}"),
             ]
         )
 
@@ -224,12 +227,12 @@ def _backup_list_keyboard(backups, *, page: int) -> dict:
         nav.append(inline_button("▶️", callback_data=f"st:bk:p:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([inline_button("◀️ Бэкапы", callback_data="st:bk")])
+    rows.append([inline_button(i18n.BTN_BK_BACK, callback_data="st:bk")])
     return inline_keyboard(rows)
 
 
 async def handle_settings_backups(ctx: BotContext, *, message_id: int | None = None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         return
     settings = _get_backup_settings(ctx)
     backups = _list_backups()
@@ -252,7 +255,7 @@ async def _show_backup_list(ctx: BotContext, *, page: int, message_id: int | Non
 
 
 async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         return
 
     rest = data[len("st:bk") :].lstrip(":")
@@ -311,7 +314,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             raw = rest.split(":", 1)[1]
             value = int(raw) if raw.isdigit() else -1
             if value not in _DAY_PRESETS:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестный параметр.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_UNKNOWN_PARAM)
                 return
             _apply_backup_settings_patch(
                 ctx,
@@ -325,7 +328,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             raw = rest.split(":", 1)[1]
             value = int(raw) if raw.isdigit() else -1
             if value not in _RETENTION_PRESETS:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестный параметр.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_UNKNOWN_PARAM)
                 return
             _apply_backup_settings_patch(
                 ctx,
@@ -339,14 +342,14 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             key = rest.split(":", 1)[1]
             field = _ASK_CALLBACKS.get(key)
             if not field:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Неизвестный параметр.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_UNKNOWN_PARAM)
                 return
             label, lo, hi = _FIELD_LABELS[field]
             settings_fsm.set_pending(ctx.telegram_user_id, field)
             await send_message(
                 ctx.bot_token,
                 ctx.chat_id,
-                f"Введите {label} ({lo}–{hi}):",
+                i18n.SETTINGS_ASK_INT.format(label=label, lo=lo, hi=hi),
                 reply_markup={"force_reply": True, "selective": True},
             )
             return
@@ -355,48 +358,47 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Создать", callback_data="st:bk:do:create"),
-                        inline_button("❌ Отмена", callback_data="st:bk"),
+                        inline_button(i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
+                        inline_button(i18n.BTN_CANCEL, callback_data="st:bk"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "Создать бэкап панели сейчас?\n(без конфигов VPN и AZ)",
+                i18n.BK_CREATE_PROMPT,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest == "do:create":
-            from app.routers.backups import create_backup
-
-            entry = create_backup(
-                BackupCreateRequest(include_configs=False, include_antizapret_backup=False),
-                _make_bot_request(ctx),
+            backup_settings = _get_backup_settings(ctx)
+            entry = await run_long_task(
+                backup_operations.create_backup,
                 ctx.db,
-                ctx.user,
+                BackupCreateRequest(
+                    include_configs=True,
+                    include_antizapret_backup=backup_settings.backup_az_enabled,
+                    include_awg2_backup=backup_settings.backup_awg2_enabled,
+                ),
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_create", f"file={entry.file_name}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ Бэкап создан: {entry.file_name}")
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_CREATED.format(file_name=entry.file_name))
             await handle_settings_backups(ctx)
             return
 
         if rest == "test":
-            from app.routers.backups import test_backup_telegram
-            from app.schemas import BackupTestTelegramRequest
-
             backup_settings = _get_backup_settings(ctx)
-            result = test_backup_telegram(
+            result = await run_long_task(
+                backup_operations.test_backup_telegram,
+                ctx.db,
                 BackupTestTelegramRequest(
                     include_antizapret_backup=backup_settings.backup_az_enabled,
                     include_awg2_backup=backup_settings.backup_awg2_enabled,
                 ),
-                db=ctx.db,
-                admin=ctx.user,
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_test_telegram", "action=test")
-            message = result.get("message") if isinstance(result, dict) else "Задача поставлена в очередь"
+            message = result.get("message") if isinstance(result, dict) else i18n.BK_TEST_QUEUED
             await send_message(ctx.bot_token, ctx.chat_id, f"✅ {message}")
             return
 
@@ -404,19 +406,19 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             token = rest.split(":", 2)[2]
             entry, idx = _backup_by_token(token)
             if entry is None:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Архив не найден.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Удалить", callback_data=f"st:bk:do:del:{token}"),
-                        inline_button("❌ Отмена", callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
+                        inline_button(i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
+                        inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                f"⚠️ Удалить архив?\n<code>{entry.file_name}</code>",
+                i18n.BK_DELETE_PROMPT.format(file_name=entry.file_name),
                 markup=markup,
                 message_id=message_id,
             )
@@ -425,13 +427,15 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
         if rest.startswith("do:del:"):
             entry, idx = _backup_by_token(rest.split(":", 2)[2])
             if entry is None:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Архив не найден.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
-            from app.routers.backups import delete_backup
-
-            delete_backup(entry.file_name)
-            _log_bot_action(ctx, "settings_backup_delete", f"file={entry.file_name}")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ Удалён: {entry.file_name}")
+            await run_long_task(
+                backup_operations.delete_backup,
+                entry.file_name,
+                _actor(ctx),
+                db=ctx.db,
+            )
+            await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_DELETED.format(file_name=entry.file_name))
             await _show_backup_list(ctx, page=idx // _LIST_PAGE_SIZE, message_id=message_id)
             return
 
@@ -439,21 +443,19 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             token = rest.split(":", 2)[2]
             entry, idx = _backup_by_token(token)
             if entry is None:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Архив не найден.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
             markup = inline_keyboard(
                 [
                     [
-                        inline_button("✅ Восстановить", callback_data=f"st:bk:do:rst:{token}"),
-                        inline_button("❌ Отмена", callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
+                        inline_button(i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}"),
+                        inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                "⚠️ <b>Восстановить из бэкапа?</b>\n"
-                f"<code>{entry.file_name}</code>\n\n"
-                f"{i18n.BK_RESTORE_WARN}",
+                i18n.BK_RESTORE_PROMPT.format(file_name=entry.file_name, restore_warn=i18n.BK_RESTORE_WARN),
                 markup=markup,
                 message_id=message_id,
             )
@@ -462,22 +464,40 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
         if rest.startswith("do:rst:"):
             entry, _ = _backup_by_token(rest.split(":", 2)[2])
             if entry is None:
-                await send_message(ctx.bot_token, ctx.chat_id, "❌ Архив не найден.")
+                await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
-            from app.routers.backups import RESTORE_RESTART_MESSAGE, restore_backup
-
-            restore_backup(
-                BackupRestoreRequest(file_name=entry.file_name),
-                _make_bot_request(ctx),
+            response = await run_long_task(
+                backup_operations.restore_backup,
                 ctx.db,
-                ctx.user,
+                BackupRestoreRequest(file_name=entry.file_name),
+                _actor(ctx),
             )
-            _log_bot_action(ctx, "settings_backup_restore", f"file={entry.file_name}")
-            await send_message(
-                ctx.bot_token,
-                ctx.chat_id,
-                f"✅ Восстановлено: {entry.file_name}\n{RESTORE_RESTART_MESSAGE}",
+            detail = getattr(response, "detail", None)
+            raw_warnings = detail.get("warnings") if isinstance(detail, dict) else None
+            warnings = (
+                [str(item).strip() for item in raw_warnings if str(item).strip()]
+                if isinstance(raw_warnings, list)
+                else []
             )
+            if warnings:
+                await send_message(
+                    ctx.bot_token,
+                    ctx.chat_id,
+                    i18n.BK_RESTORED_WARNINGS.format(
+                        file_name=entry.file_name,
+                        restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
+                        warnings=escape("\n".join(f"• {warning}" for warning in warnings)),
+                    ),
+                )
+            else:
+                await send_message(
+                    ctx.bot_token,
+                    ctx.chat_id,
+                    i18n.BK_RESTORED.format(
+                        file_name=entry.file_name,
+                        restart_message=backup_operations.RESTORE_RESTART_MESSAGE,
+                    ),
+                )
             return
 
     except ValueError as exc:
@@ -489,33 +509,24 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
         return
 
 
-def _parse_int(raw: str, *, lo: int, hi: int) -> int | None:
-    if not raw.isdigit():
-        return None
-    value = int(raw)
-    if value < lo or value > hi:
-        return None
-    return value
-
-
 async def handle_backups_text(ctx: BotContext, text: str) -> bool:
     pending = settings_fsm.get_pending(ctx.telegram_user_id)
     if pending is None or not pending.field.startswith("bk_"):
         return False
 
-    if not await _require_admin_ctx(ctx):
+    if not await _require_admin_ctx(ctx, feature="backups"):
         settings_fsm.clear_pending(ctx.telegram_user_id)
         return True
 
     field = pending.field
-    label, lo, hi = _FIELD_LABELS.get(field, ("значение", 1, 30))
+    label, lo, hi = _FIELD_LABELS.get(field, (i18n.BK_DEFAULT_FIELD, 1, 30))
     raw = (text or "").strip()
     value = _parse_int(raw, lo=lo, hi=hi)
     if value is None:
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
-            f"Введите целое число от {lo} до {hi} ({label}).",
+            i18n.SETTINGS_INT_RANGE.format(lo=lo, hi=hi, label=label),
         )
         return True
 
@@ -532,7 +543,7 @@ async def handle_backups_text(ctx: BotContext, text: str) -> bool:
             BackupSettingsUpdate(**payload_kwargs),
             log_details=f"field={field}; value={value}",
         )
-        await send_message(ctx.bot_token, ctx.chat_id, f"✅ {label}: {value}")
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.SETTINGS_VALUE_SAVED.format(label=label, value=value))
         await handle_settings_backups(ctx)
     except ValueError as exc:
         await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(str(exc))}")

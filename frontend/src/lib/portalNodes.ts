@@ -18,10 +18,20 @@ export function normalizePortalNodes(data: PortalMetaResponse): PortalNodeEntry[
           protocols: data.protocols,
           files: data.files,
           status: data.status,
+          status_by_protocol: data.status_by_protocol,
         },
       ],
     },
   ]
+}
+
+export function portalStatusForProtocol(
+  client: PortalClientEntry | null | undefined,
+  protocol: string,
+): PortalClientEntry['status'] {
+  if (!client?.status) return undefined
+  const key = protocol === 'amneziawg' ? 'wireguard' : protocol
+  return client.status_by_protocol?.[protocol] ?? client.status_by_protocol?.[key] ?? client.status
 }
 
 export function portalClientKey(client: PortalClientEntry): string {

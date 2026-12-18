@@ -80,16 +80,15 @@ def _node(secret_key: str, **overrides):
     )
 
 
-def test_ensure_returns_discovered_host_key_and_reuses_tunnel(monkeypatch):
+def test_ensure_uses_confirmed_host_key_and_reuses_tunnel(monkeypatch):
     secret_key = "test-secret-key"
     imported_keys: list[tuple[str, str | None]] = []
     connections: list[_FakeConnection] = []
-    discovered: list[tuple[str, int]] = []
-    discovered_key = _FakeHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstKey")
+    stored_key_text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstKey"
+    stored_key = _FakeHostKey(stored_key_text)
 
-    async def _fake_get_server_host_key(host, *, port):
-        discovered.append((host, port))
-        return discovered_key
+    async def _unexpected_get_server_host_key(*_args, **_kwargs):
+        raise AssertionError("get_server_host_key must not run for a confirmed host key")
 
     async def _fake_connect(
         host, *, port, username, client_keys, client_factory, server_host_key_algs, known_hosts, **_options
@@ -100,7 +99,7 @@ def test_ensure_returns_discovered_host_key_and_reuses_tunnel(monkeypatch):
         assert client_keys == ["parsed-key"]
         assert server_host_key_algs == "default"
         assert known_hosts == ([], [], [])
-        assert client_factory().validate_host_public_key(host, host, port, discovered_key) is True
+        assert client_factory().validate_host_public_key(host, host, port, stored_key) is True
         conn = _FakeConnection(45123)
         connections.append(conn)
         return conn
@@ -113,24 +112,26 @@ def test_ensure_returns_discovered_host_key_and_reuses_tunnel(monkeypatch):
         "app.services.ssh_tunnel_pool.asyncssh.import_private_key",
         lambda key, passphrase=None: imported_keys.append((key, passphrase)) or "parsed-key",
     )
-    monkeypatch.setattr("app.services.ssh_tunnel_pool.asyncssh.get_server_host_key", _fake_get_server_host_key)
+    monkeypatch.setattr(
+        "app.services.ssh_tunnel_pool.asyncssh.import_public_key",
+        lambda data: _FakeHostKey(data),
+    )
+    monkeypatch.setattr(
+        "app.services.ssh_tunnel_pool.asyncssh.get_server_host_key", _unexpected_get_server_host_key
+    )
     monkeypatch.setattr("app.services.ssh_tunnel_pool.asyncssh.connect", _fake_connect)
 
     pool = SshTunnelPool(start_cleaner=False)
-    node = _node(secret_key)
+    node = _node(secret_key, ssh_host_key=stored_key_text)
     try:
         first = pool.ensure(node)
         second = pool.ensure(node)
     finally:
         pool.shutdown()
 
-    assert first == EnsureResult(
-        local_port=45123,
-        discovered_host_key_text="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstKey",
-    )
+    assert first == EnsureResult(local_port=45123)
     assert second == EnsureResult(local_port=45123)
     assert imported_keys == [("PRIVATE KEY", None)]
-    assert discovered == [("203.0.113.10", 22)]
     assert len(connections) == 1
     assert connections[0].forward_calls == [("127.0.0.1", 0, "127.0.0.1", 9100)]
     assert json.loads(node.node_metadata) == {}
@@ -139,12 +140,13 @@ def test_ensure_returns_discovered_host_key_and_reuses_tunnel(monkeypatch):
 def test_drop_closes_session(monkeypatch):
     secret_key = "test-secret-key"
     connection = _FakeConnection(45124)
-    discovered_key = _FakeHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStoredKey")
+    stored_key_text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStoredKey"
+    stored_key = _FakeHostKey(stored_key_text)
 
     async def _fake_connect(*args, client_factory, server_host_key_algs, known_hosts, **kwargs):
         assert server_host_key_algs == "default"
         assert known_hosts == ([], [], [])
-        assert client_factory().validate_host_public_key("203.0.113.10", "203.0.113.10", 22, discovered_key) is True
+        assert client_factory().validate_host_public_key("203.0.113.10", "203.0.113.10", 22, stored_key) is True
         return connection
 
     monkeypatch.setattr(
@@ -155,15 +157,21 @@ def test_drop_closes_session(monkeypatch):
         "app.services.ssh_tunnel_pool.asyncssh.import_private_key",
         lambda key, passphrase=None: "parsed-key",
     )
+    monkeypatch.setattr(
+        "app.services.ssh_tunnel_pool.asyncssh.import_public_key",
+        lambda data: _FakeHostKey(data),
+    )
 
-    async def _fake_get_server_host_key(*args, **kwargs):
-        return discovered_key
+    async def _unexpected_get_server_host_key(*args, **kwargs):
+        raise AssertionError("get_server_host_key must not run for a confirmed host key")
 
-    monkeypatch.setattr("app.services.ssh_tunnel_pool.asyncssh.get_server_host_key", _fake_get_server_host_key)
+    monkeypatch.setattr(
+        "app.services.ssh_tunnel_pool.asyncssh.get_server_host_key", _unexpected_get_server_host_key
+    )
     monkeypatch.setattr("app.services.ssh_tunnel_pool.asyncssh.connect", _fake_connect)
 
     pool = SshTunnelPool(start_cleaner=False)
-    node = _node(secret_key, id=8)
+    node = _node(secret_key, id=8, ssh_host_key=stored_key_text)
     try:
         assert pool.ensure(node).local_port == 45124
         pool.drop(node.id)

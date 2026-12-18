@@ -1,7 +1,7 @@
 import { providerCategoryLabel, providerSlug } from './utils'
 
 /** Минимальный набор полей провайдера, нужный фильтру. */
-export interface FilterableProvider {
+interface FilterableProvider {
   filename: string
   name: string
   category: string
@@ -17,7 +17,7 @@ export type ProviderQuickFilter =
   | 'needs_deploy'
   | 'needs_compile'
 
-export interface ProviderFilterOptions<P extends FilterableProvider> {
+interface ProviderFilterOptions<P extends FilterableProvider> {
   /** Поиск без учёта регистра: имя, файл, slug, описание, теги, категория. */
   query?: string
   /** Категория провайдера или `all`. */

@@ -174,6 +174,7 @@ fu_step_code() {
 full_update_reexec() {
   ui_info "Код обновлён — дальше работает обновлённый install.sh"
   exec env LC_ALL="$MENU_USER_LC_ALL" LANG="$MENU_USER_LANG" \
+    PANEL_FRONTEND_LOCAL_BUILD_CONSENT="${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" \
     "${BASH:-bash}" "$INSTALL_DIR/install.sh" --update -y --update-resume="$FU_STATE"
 }
 
@@ -603,9 +604,34 @@ fu_select_steps() {
   fi
 }
 
+# Проверка до изменений: готовая сборка интерфейса для целевого коммита и запас RAM/swap.
+# Отказ — обновление не начиналось (ни бэкапа, ни git pull). 0 — продолжать можно.
+fu_preflight_frontend() {
+  local ref rev
+  [[ " ${FU_STEPS[*]} " == *" frontend "* ]] || return 0
+  [[ -f "$INSTALL_DIR/frontend/package.json" && -d "$INSTALL_DIR/frontend/dist" ]] || return 0
+  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" || "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" ]]; then
+    return 0
+  fi
+  # Без связи с origin код всё равно не обновится — это покажет шаг «Код»; здесь не блокируем.
+  git -C "$INSTALL_DIR" fetch origin --quiet 2>/dev/null || return 0
+  ref="$(panel_update_ref 2>/dev/null)" || return 0
+  rev="$(git -C "$INSTALL_DIR" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null)" || return 0
+  frontend_build_for_commit "$rev" && return 0
+  panel_frontend_preflight "$rev" || return 1
+  export PANEL_FRONTEND_LOCAL_BUILD_CONSENT="${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}"
+  export PANEL_FRONTEND_PREFLIGHTED="${PANEL_FRONTEND_PREFLIGHTED:-0}"
+}
+
 full_update_run() {
   local before
   before="$(fu_head)"
+  if ! fu_preflight_frontend; then
+    fu_row frontend ошибка "проверка сборки не пройдена — обновление не начиналось"
+    ui_warn "Обновление отменено, ничего не изменено"
+    FU_STOPPED=true
+    return 0
+  fi
   fu_run backup fu_step_backup
   fu_run code fu_step_code
   if [[ "$FU_STOPPED" != true && "$(fu_head)" != "$before" ]]; then

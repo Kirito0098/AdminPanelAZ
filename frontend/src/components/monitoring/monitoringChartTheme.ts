@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { PROTOCOL_CHART_COLORS, protocolKey } from '@/lib/vpnTypes'
 
 export const MONITORING_CHART_HEIGHT = 220
@@ -20,6 +21,11 @@ const MONITORING_SLICE_COLORS = [
 
 /** Recharts tooltip styling lives in index.css (.recharts-default-tooltip). */
 export const monitoringChartTooltipProps = {}
+
+/** Текст легенды читаемый (AA): Recharts по умолчанию красит его цветом серии; маркер остаётся индикатором. */
+export const MONITORING_LEGEND_LABEL_STYLE: CSSProperties = {
+  color: 'hsl(var(--foreground))',
+}
 
 export function getMonitoringSliceColor(index: number) {
   return MONITORING_SLICE_COLORS[index % MONITORING_SLICE_COLORS.length]

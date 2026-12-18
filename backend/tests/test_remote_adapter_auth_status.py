@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -20,17 +21,11 @@ def _adapter_proxy() -> ProxyNodeAdapter:
 
 
 def _mock_client(status_code: int, payload: dict | None = None, text: str = ""):
-    response = MagicMock()
-    response.status_code = status_code
-    response.text = text or ("" if payload is None else str(payload))
-    response.content = b"x" if status_code != 204 else b""
-    if payload is None:
-        response.json.side_effect = ValueError("no json")
+    if payload is not None:
+        response = httpx.Response(status_code, json=payload)
     else:
-        response.json.return_value = payload
-    client = MagicMock()
-    client.request.return_value = response
-    return client
+        response = httpx.Response(status_code, text=text)
+    return httpx.Client(transport=httpx.MockTransport(lambda _request: response))
 
 
 def _auth_failure_payload(status_code: int) -> dict:

@@ -26,10 +26,18 @@ export function formatHaSharedDomains(group: {
   return `${ovpn} / ${wg}`
 }
 
-export function formatHaBadgeLabel(ha: { shared_domain: string; node_count: number }): string {
-  return `HA: ${ha.shared_domain} · ${formatHaNodeCount(ha.node_count)}`
+export function formatHaBadgeLabel(ha: {
+  shared_domain: string
+  shared_domain_wireguard?: string | null
+  node_count: number
+}): string {
+  return `HA: ${formatHaSharedDomains(ha)} · ${formatHaNodeCount(ha.node_count)}`
 }
 
-export function haBadgeTitle(ha: { node_count: number }): string {
+export function haBadgeTitle(ha: {
+  shared_domain?: string
+  shared_domain_wireguard?: string | null
+  node_count: number
+}): string {
   return `Клиент синхронизирован в HA-группе и доступен на ${formatHaNodeCount(ha.node_count)} (primary и replica)`
 }

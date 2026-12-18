@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
@@ -66,6 +66,7 @@ import { LABEL_LAST_SEEN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import { webSessionRevokeConfirm } from '@/lib/webSessionConfirm'
 import type { ActiveWebSession, AuditStreamSettings, EventWebhookSettings, ScannerBan, SecuritySettings } from '@/types'
+import { allowlistSaveError, parseAllowlistInput } from './ipAllowlistUi'
 
 function ListRow({
   children,
@@ -153,6 +154,31 @@ function PanelEmpty({
   )
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback
+}
+
+function BlockLoadError({
+  title,
+  message,
+  onRetry,
+}: {
+  title: string
+  message: string
+  onRetry: () => void
+}) {
+  return (
+    <div className="space-y-3">
+      <SettingsAlert variant="danger" title={title}>
+        {message}
+      </SettingsAlert>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        Повторить
+      </Button>
+    </div>
+  )
+}
+
 function formatRemainingSeconds(seconds: number): string {
   if (seconds < 60) return `${seconds} сек`
   const minutes = Math.floor(seconds / 60)
@@ -171,6 +197,7 @@ export default function SecurityTab() {
   const [allowedIps, setAllowedIps] = useState('')
   const [bans, setBans] = useState<ScannerBan[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [clientIp, setClientIp] = useState<string | null>(null)
   const [tempHours, setTempHours] = useState<1 | 12 | 24>(1)
@@ -179,12 +206,18 @@ export default function SecurityTab() {
   const [removingTempIp, setRemovingTempIp] = useState<string | null>(null)
   const [clearingBans, setClearingBans] = useState(false)
   const [sessions, setSessions] = useState<ActiveWebSession[]>([])
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
+  const [bansError, setBansError] = useState<string | null>(null)
+  const [bansLoadedAtMs, setBansLoadedAtMs] = useState(() => Date.now())
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [revokingSession, setRevokingSession] = useState<string | null>(null)
   const [webhookSettings, setWebhookSettings] = useState<EventWebhookSettings | null>(null)
+  const [webhookError, setWebhookError] = useState<string | null>(null)
   const [webhookUrl, setWebhookUrl] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
   const [savingWebhooks, setSavingWebhooks] = useState(false)
   const [auditStream, setAuditStream] = useState<AuditStreamSettings | null>(null)
+  const [auditStreamError, setAuditStreamError] = useState<string | null>(null)
   const [auditHttpUrl, setAuditHttpUrl] = useState('')
   const [auditSecret, setAuditSecret] = useState('')
   const [auditSyslogHost, setAuditSyslogHost] = useState('')
@@ -192,59 +225,167 @@ export default function SecurityTab() {
   const [testingAuditStream, setTestingAuditStream] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
 
-  const load = async () => {
+  const applyBans = useCallback((list: ScannerBan[]) => {
+    const loadedAt = Date.now()
+    setBans(list)
+    setBansLoadedAtMs(loadedAt)
+    setNowMs(loadedAt)
+  }, [])
+
+  useEffect(() => {
+    if (bans.length === 0) return
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [bans])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
     try {
       const s = await getSecuritySettings()
       setSettings(s)
       setAllowedIps(s.allowed_ips.join(', '))
-      const [b, ipInfo, activeSessions, hooks, audit] = await Promise.all([
+      const [b, ipInfo, activeSessions, hooks, audit] = await Promise.allSettled([
         getScannerBans(),
         getClientIp(),
-        getActiveWebSessions().catch(() => [] as ActiveWebSession[]),
-        getEventWebhookSettings().catch(() => null),
-        getAuditStreamSettings().catch(() => null),
+        getActiveWebSessions(),
+        getEventWebhookSettings(),
+        getAuditStreamSettings(),
       ])
-      setBans(b.active_bans || [])
-      setClientIp(ipInfo.client_ip)
-      setSessions(activeSessions)
+      if (b.status === 'fulfilled') {
+        applyBans(b.value.active_bans || [])
+        setBansError(null)
+      } else {
+        setBansError(errorMessage(b.reason, 'Не удалось загрузить активные блокировки'))
+      }
+      if (ipInfo.status === 'fulfilled') {
+        setClientIp(ipInfo.value.client_ip)
+      } else {
+        notifyError(errorMessage(ipInfo.reason, 'Не удалось определить IP-адрес'))
+      }
+      if (activeSessions.status === 'fulfilled') {
+        setSessions(activeSessions.value)
+        setSessionsError(null)
+      } else {
+        setSessionsError(errorMessage(activeSessions.reason, 'Не удалось загрузить активные сессии'))
+      }
+      if (hooks.status === 'fulfilled') {
+        const hookSettings = hooks.value
+        if (hookSettings) {
+          setWebhookSettings(hookSettings)
+          setWebhookUrl(hookSettings.url)
+        }
+        setWebhookError(null)
+      } else {
+        setWebhookError(errorMessage(hooks.reason, 'Не удалось загрузить настройки уведомлений'))
+      }
+      if (audit.status === 'fulfilled') {
+        const auditSettings = audit.value
+        if (auditSettings) {
+          setAuditStream(auditSettings)
+          setAuditHttpUrl(auditSettings.http_url)
+          setAuditSyslogHost(auditSettings.syslog_host)
+        }
+        setAuditStreamError(null)
+      } else {
+        setAuditStreamError(errorMessage(audit.reason, 'Не удалось загрузить настройки журнала'))
+      }
+    } catch (err) {
+      const message = errorMessage(err, 'Ошибка загрузки')
+      setLoadError(message)
+      notifyError(message)
+    } finally {
+      setLoading(false)
+    }
+  }, [applyBans, notifyError])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
+  const allowlistParse = parseAllowlistInput(allowedIps)
+  const allowlistError = allowlistSaveError(allowlistParse, ipRestrictionActive)
+
+  const loadBans = async () => {
+    try {
+      const b = await getScannerBans()
+      applyBans(b.active_bans || [])
+      setBansError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить активные блокировки')
+      setBansError(message)
+      notifyError(message)
+    }
+  }
+
+  const loadSessions = async () => {
+    try {
+      setSessions(await getActiveWebSessions())
+      setSessionsError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить активные сессии')
+      setSessionsError(message)
+      notifyError(message)
+    }
+  }
+
+  const loadWebhooks = async () => {
+    try {
+      const hooks = await getEventWebhookSettings()
       if (hooks) {
         setWebhookSettings(hooks)
         setWebhookUrl(hooks.url)
       }
+      setWebhookError(null)
+    } catch (err) {
+      const message = errorMessage(err, 'Не удалось загрузить настройки уведомлений')
+      setWebhookError(message)
+      notifyError(message)
+    }
+  }
+
+  const loadAuditStream = async () => {
+    try {
+      const audit = await getAuditStreamSettings()
       if (audit) {
         setAuditStream(audit)
         setAuditHttpUrl(audit.http_url)
         setAuditSyslogHost(audit.syslog_host)
       }
+      setAuditStreamError(null)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
+      const message = errorMessage(err, 'Не удалось загрузить настройки журнала')
+      setAuditStreamError(message)
+      notifyError(message)
     }
   }
 
-  useEffect(() => {
-    setLoading(true)
-    load().finally(() => setLoading(false))
-  }, [])
-
-  const persistSettings = async (snapshot: { settings: SecuritySettings; allowedIps: string }) => {
+  const persistSettings = async (
+    snapshot: { settings: SecuritySettings; allowedIps: string },
+    patch?: Partial<SecuritySettings>,
+    previousSettings?: SecuritySettings,
+  ) => {
     setSaving(true)
     try {
-      const updated = await updateSecuritySettings({
-        ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
-        allowed_ips: snapshot.allowedIps.split(',').map((s) => s.trim()).filter(Boolean),
-        whitelist_firewall: snapshot.settings.whitelist_firewall,
-        block_scanners: snapshot.settings.block_scanners,
-        scanner_max_attempts: snapshot.settings.scanner_max_attempts,
-        scanner_ban_seconds: snapshot.settings.scanner_ban_seconds,
-        scanner_window_seconds: snapshot.settings.scanner_window_seconds,
-        block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
-        ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
-      })
+      const updated = await updateSecuritySettings(
+        patch ?? {
+          ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
+          allowed_ips: parseAllowlistInput(snapshot.allowedIps).entries,
+          whitelist_firewall: snapshot.settings.whitelist_firewall,
+          block_scanners: snapshot.settings.block_scanners,
+          scanner_max_attempts: snapshot.settings.scanner_max_attempts,
+          scanner_ban_seconds: snapshot.settings.scanner_ban_seconds,
+          scanner_window_seconds: snapshot.settings.scanner_window_seconds,
+          block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
+          ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
+        },
+      )
       setSettings(updated)
-      setAllowedIps(updated.allowed_ips.join(', '))
+      if (!patch) setAllowedIps(updated.allowed_ips.join(', '))
       success('Настройки безопасности сохранены')
-      await load()
     } catch (err) {
+      if (previousSettings) setSettings(previousSettings)
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
     } finally {
       setSaving(false)
@@ -253,21 +394,52 @@ export default function SecurityTab() {
 
   const save = () => {
     if (!settings) return
+    if (allowlistError) {
+      notifyError(allowlistError)
+      return
+    }
     void persistSettings({ settings, allowedIps })
   }
 
   const saveWithSettingsPatch = (patch: Partial<SecuritySettings>) => {
     if (!settings) return
+    const previous = settings
     const next = { ...settings, ...patch }
+    // Выключение ограничения не отправляет список и не меняет периметр, поэтому его пропускаем.
+    // В остальных случаях список проверяем на каждом сохранении: иначе опечатка в поле
+    // молча отбрасывалась бы при смене другой настройки.
+    if (patch.ip_restriction_enabled !== false) {
+      const issue = allowlistSaveError(parseAllowlistInput(allowedIps), next.ip_restriction_enabled)
+      if (issue) {
+        notifyError(issue)
+        return
+      }
+    }
     setSettings(next)
-    void persistSettings({ settings: next, allowedIps })
+    void persistSettings({ settings: next, allowedIps }, patch, previous)
+  }
+
+  const toggleIpRestriction = (checked: boolean) => {
+    if (!settings) return
+    if (!checked) {
+      saveWithSettingsPatch({ ip_restriction_enabled: false })
+      return
+    }
+    const parsed = parseAllowlistInput(allowedIps)
+    const issue = allowlistSaveError(parsed, true)
+    if (issue) {
+      notifyError(issue)
+      return
+    }
+    // Включение сохраняет и набранный список: с пустым списком сервер откажет.
+    saveWithSettingsPatch({ ip_restriction_enabled: true, allowed_ips: parsed.entries })
   }
 
   const handleUnban = async (ip: string) => {
     try {
       await unbanScannerIp(ip)
       success(`IP ${ip} разблокирован`)
-      await load()
+      await loadBans()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка разблокировки')
     }
@@ -278,7 +450,7 @@ export default function SecurityTab() {
     try {
       const result = await clearScannerBans()
       success(result.message || 'Все баны сканеров сняты')
-      await load()
+      await loadBans()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка снятия банов')
     } finally {
@@ -291,11 +463,53 @@ export default function SecurityTab() {
     try {
       await revokeActiveWebSession(sessionId)
       success('Сессия отозвана')
-      await load()
+      await loadSessions()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка отзыва сессии')
     } finally {
       setRevokingSession(null)
+    }
+  }
+
+  const saveAuditStream = async (): Promise<boolean> => {
+    if (!auditStream) return false
+    setSavingAuditStream(true)
+    try {
+      const updated = await updateAuditStreamSettings({
+        enabled: auditStream.enabled,
+        mode: auditStream.mode,
+        format: auditStream.format,
+        http_url: auditHttpUrl,
+        secret: auditSecret || undefined,
+        syslog_host: auditSyslogHost,
+        syslog_port: auditStream.syslog_port,
+        syslog_protocol: auditStream.syslog_protocol,
+      })
+      setAuditStream(updated)
+      setAuditHttpUrl(updated.http_url)
+      setAuditSyslogHost(updated.syslog_host)
+      setAuditSecret('')
+      success('Настройки audit stream сохранены')
+      return true
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
+      return false
+    } finally {
+      setSavingAuditStream(false)
+    }
+  }
+
+  const runAuditStreamTest = async () => {
+    setTestingAuditStream(true)
+    try {
+      if (!(await saveAuditStream())) return
+      const res = await testAuditStream()
+      const lines = Object.entries(res.results ?? {}).map(([channel, status]) => `${channel}: ${status}`)
+      success(lines.length ? `Тест audit stream: ${lines.join('; ')}` : 'Тестовое событие отправлено')
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Тест audit stream не удался')
+    } finally {
+      setTestingAuditStream(false)
     }
   }
 
@@ -339,15 +553,25 @@ export default function SecurityTab() {
     }
   }
 
-  const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
-  const allowedIpsList = allowedIps.split(',').map((s) => s.trim()).filter(Boolean)
-  const ipListEmpty = ipRestrictionActive && allowedIpsList.length === 0
   const scannerDetailsVisible =
     settings?.block_scanners ||
     Boolean(settings?.ip_restriction_enabled && settings?.block_ip_blocked_dwell)
 
   if (loading) {
     return <Spinner label="Загрузка настроек безопасности..." className="py-12" />
+  }
+
+  if (loadError && !settings) {
+    return (
+      <div className="space-y-3">
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки безопасности">
+          {loadError}
+        </SettingsAlert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Повторить
+        </Button>
+      </div>
+    )
   }
 
   if (!settings) return null
@@ -357,8 +581,16 @@ export default function SecurityTab() {
       <InlineProgressBar active={saving} label="Сохранение настроек..." />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <SettingsStatCard label="Web-сессии" value={sessions.length} icon={Monitor} />
-        <SettingsStatCard label="Активные блокировки" value={bans.length} icon={Ban} />
+        <SettingsStatCard
+          label="Web-сессии"
+          value={sessionsError ? '—' : sessions.length}
+          icon={Monitor}
+        />
+        <SettingsStatCard
+          label="Активные блокировки"
+          value={bansError ? '—' : bans.length}
+          icon={Ban}
+        />
         <SettingsStatCard
           label="IP-ограничение"
           value={ipRestrictionActive ? 'Вкл' : 'Выкл'}
@@ -371,10 +603,10 @@ export default function SecurityTab() {
         />
       </div>
 
-      {ipListEmpty && (
-        <SettingsAlert variant="warning" title="Список разрешённых адресов пуст">
-          При включённом ограничении без адресов в списке вход в панель будет недоступен. Добавьте свой IP или
-          временный доступ ниже.
+      {settings.ip_restriction_ineffective && (
+        <SettingsAlert variant="warning" title="Ограничение по IP не действует">
+          Переключатель включён, но список разрешённых адресов пуст — сейчас панель открыта всем. Добавьте хотя
+          бы один адрес и нажмите «Сохранить» или выключите ограничение.
         </SettingsAlert>
       )}
 
@@ -384,8 +616,8 @@ export default function SecurityTab() {
         description="Постоянный и временный список адресов, с которых открывается панель"
       />
 
-      <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full flex-col">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Network}
             title="Кто может открыть панель"
@@ -397,26 +629,35 @@ export default function SecurityTab() {
               label="Разрешать вход только с указанных IP-адресов"
               description="Все остальные подключения увидят страницу «Доступ запрещён»"
               checked={settings.ip_restriction_enabled}
-              onCheckedChange={(checked) => saveWithSettingsPatch({ ip_restriction_enabled: checked })}
+              onCheckedChange={toggleIpRestriction}
             />
+
+            <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
+              <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
+              <Input
+                id="allowed-ips"
+                value={allowedIps}
+                onChange={(e) => setAllowedIps(e.target.value)}
+                placeholder="192.168.1.0/24, 10.0.0.1"
+                className="w-full font-mono text-sm"
+              />
+              <p className="text-xs text-muted-foreground">
+                Несколько адресов через запятую, пробел или с новой строки. Подсеть:{' '}
+                <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
+              </p>
+              {allowlistError ? (
+                <p className="text-xs text-destructive">{allowlistError}</p>
+              ) : (
+                !ipRestrictionActive && (
+                  <p className="text-xs text-muted-foreground">
+                    Адреса начнут действовать после включения ограничения.
+                  </p>
+                )
+              )}
+            </div>
 
             {ipRestrictionActive && (
               <>
-                <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
-                  <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
-                  <Input
-                    id="allowed-ips"
-                    value={allowedIps}
-                    onChange={(e) => setAllowedIps(e.target.value)}
-                    placeholder="192.168.1.0/24, 10.0.0.1"
-                    className="w-full font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Несколько адресов через запятую. Подсеть:{' '}
-                    <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
-                  </p>
-                </div>
-
                 <ToggleRow
                   id="whitelist-firewall"
                   label="Дополнительная блокировка на уровне сервера"
@@ -437,7 +678,7 @@ export default function SecurityTab() {
                 />
 
                 <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-                  <Button onClick={save} disabled={saving} className="w-full sm:w-auto">
+                  <Button onClick={save} disabled={saving || Boolean(allowlistError)} className="w-full sm:w-auto">
                     <Save size={16} />
                     {saving ? 'Сохранение...' : 'Сохранить'}
                   </Button>
@@ -447,7 +688,7 @@ export default function SecurityTab() {
           </CardContent>
         </Card>
 
-        <Card className="flex h-full flex-col">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Clock}
             title="Временный доступ по IP"
@@ -563,7 +804,7 @@ export default function SecurityTab() {
           description="Автоматически блокируйте подозрительные подключения и злоумышленников, застрявших на странице отказа"
         />
         <CardContent className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ToggleRow
               id="block-scanners"
               label="Автоматически блокировать подозрительные подключения"
@@ -666,14 +907,14 @@ export default function SecurityTab() {
         description="Открытые вкладки панели и адреса, которым сейчас закрыт вход"
       />
 
-      <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full flex-col">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Monitor}
             title="Активные web-сессии"
             description="Открытые вкладки. «Отозвать» сразу завершает сессию на сервере."
             aside={
-              sessions.length > 0 ? (
+              !sessionsError && sessions.length > 0 ? (
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {sessions.length}
                 </Badge>
@@ -681,7 +922,13 @@ export default function SecurityTab() {
             }
           />
           <CardContent className="flex flex-1 flex-col">
-            {sessions.length === 0 ? (
+            {sessionsError ? (
+              <BlockLoadError
+                title="Не удалось загрузить активные сессии"
+                message={sessionsError}
+                onRetry={() => void loadSessions()}
+              />
+            ) : sessions.length === 0 ? (
               <PanelEmpty
                 icon={Shield}
                 title="Нет активных сессий"
@@ -723,13 +970,13 @@ export default function SecurityTab() {
           </CardContent>
         </Card>
 
-        <Card className="flex h-full flex-col">
+        <Card className="flex h-full min-w-0 flex-col">
           <CardHead
             icon={Ban}
             title="Активные блокировки"
             description="Адреса, которые сейчас не могут подключиться к панели"
             aside={
-              bans.length > 0 ? (
+              !bansError && bans.length > 0 ? (
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {bans.length}
                 </Badge>
@@ -737,7 +984,13 @@ export default function SecurityTab() {
             }
           />
           <CardContent className="flex flex-1 flex-col space-y-3">
-            {bans.length === 0 ? (
+            {bansError ? (
+              <BlockLoadError
+                title="Не удалось загрузить активные блокировки"
+                message={bansError}
+                onRetry={() => void loadBans()}
+              />
+            ) : bans.length === 0 ? (
               <PanelEmpty
                 icon={ShieldOff}
                 title="Активных банов нет"
@@ -764,7 +1017,9 @@ export default function SecurityTab() {
                       <p className="truncate font-mono text-sm font-medium">{b.ip}</p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                         <span className="text-xs text-muted-foreground">
-                          {formatRemainingSeconds(b.remaining_seconds)}
+                          {formatRemainingSeconds(
+                            Math.max(0, b.remaining_seconds - Math.floor((nowMs - bansLoadedAtMs) / 1000)),
+                          )}
                         </span>
                         <Badge variant={b.long_term ? 'destructive' : 'secondary'} className="text-[10px]">
                           {b.strikes} попыток{b.long_term ? ' · долгий' : ''}
@@ -799,16 +1054,24 @@ export default function SecurityTab() {
         description="Уведомления и пересылка журнала во внешние системы"
         icon={<Webhook size={16} />}
       >
-        <div className="grid gap-3 md:grid-cols-2 md:items-stretch">
-          <Card className="flex h-full flex-col">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
+          <Card className="flex h-full min-w-0 flex-col">
             <CardHead
               icon={Webhook}
               title="Уведомления"
               description="События из журнала действий на внешний URL"
             />
             <CardContent className="flex flex-1 flex-col space-y-3">
-              <ToggleRow
-                id="webhook-enabled"
+              {webhookError ? (
+                <BlockLoadError
+                  title="Не удалось загрузить настройки уведомлений"
+                  message={webhookError}
+                  onRetry={() => void loadWebhooks()}
+                />
+              ) : (
+                <>
+                  <ToggleRow
+                    id="webhook-enabled"
                 label="Отправлять события на внешний URL"
                 description="Интеграция с системами мониторинга и автоматизации"
                 checked={webhookSettings?.enabled ?? false}
@@ -896,21 +1159,31 @@ export default function SecurityTab() {
                   }
                 }}
               >
-                <Save size={16} />
-                {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
-              </Button>
+                    <Save size={16} />
+                    {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
 
-          <Card className="flex h-full flex-col">
+          <Card className="flex h-full min-w-0 flex-col">
             <CardHead
               icon={Shield}
               title="Журнал во внешнюю систему"
               description="SIEM, syslog или HTTP для продвинутых сценариев"
             />
             <CardContent className="flex flex-1 flex-col space-y-3">
-              <ToggleRow
-                id="audit-stream-enabled"
+              {auditStreamError ? (
+                <BlockLoadError
+                  title="Не удалось загрузить настройки журнала"
+                  message={auditStreamError}
+                  onRetry={() => void loadAuditStream()}
+                />
+              ) : (
+                <>
+                  <ToggleRow
+                    id="audit-stream-enabled"
                 label="Пересылать журнал действий"
                 description="HTTP-эндпоинт или syslog для мониторинга безопасности"
                 checked={auditStream?.enabled ?? false}
@@ -1014,18 +1287,8 @@ export default function SecurityTab() {
                   <Button
                     variant="outline"
                     className="w-full"
-                    disabled={testingAuditStream}
-                    onClick={async () => {
-                      setTestingAuditStream(true)
-                      try {
-                        const res = await testAuditStream()
-                        success(JSON.stringify(res.results))
-                      } catch (err) {
-                        notifyError(err instanceof ApiError ? err.message : 'Тест audit stream не удался')
-                      } finally {
-                        setTestingAuditStream(false)
-                      }
-                    }}
+                    disabled={testingAuditStream || savingAuditStream}
+                    onClick={() => void runAuditStreamTest()}
                   >
                     {testingAuditStream ? 'Тест…' : 'Тестовое событие'}
                   </Button>
@@ -1034,35 +1297,14 @@ export default function SecurityTab() {
               <Button
                 className="mt-auto w-full"
                 variant={auditStream?.enabled ? 'default' : 'outline'}
-                disabled={savingAuditStream}
-                onClick={async () => {
-                  setSavingAuditStream(true)
-                  try {
-                    const updated = await updateAuditStreamSettings({
-                      enabled: auditStream?.enabled,
-                      mode: auditStream?.mode,
-                      format: auditStream?.format,
-                      http_url: auditHttpUrl,
-                      secret: auditSecret || undefined,
-                      syslog_host: auditSyslogHost,
-                      syslog_port: auditStream?.syslog_port,
-                      syslog_protocol: auditStream?.syslog_protocol,
-                    })
-                    setAuditStream(updated)
-                    setAuditHttpUrl(updated.http_url)
-                    setAuditSyslogHost(updated.syslog_host)
-                    setAuditSecret('')
-                    success('Настройки audit stream сохранены')
-                  } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
-                  } finally {
-                    setSavingAuditStream(false)
-                  }
-                }}
+                disabled={savingAuditStream || testingAuditStream}
+                onClick={() => void saveAuditStream()}
               >
-                <Save size={16} />
-                {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
-              </Button>
+                    <Save size={16} />
+                    {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
         </div>

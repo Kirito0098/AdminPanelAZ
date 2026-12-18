@@ -1,0 +1,113 @@
+"""Node adapter request boundaries: timeout budgets, streamed downloads, SSE, local restart."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from app.services import antizapret, awg2, node_adapter, node_link_errors, node_update
+from app.services.node_adapter import LocalNodeAdapter, RemoteNodeAdapter, node_agent_request
+
+
+def test_node_adapter_uses_panel_timeout_budgets(monkeypatch):
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+    timeouts: dict[str, float] = {}
+
+    def fake_request(method, path, **kwargs):
+        timeouts[path] = kwargs.get("timeout", 0.0)
+        return {}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+    monkeypatch.setattr(adapter, "_request_bytes", lambda method, path, **kw: timeouts.setdefault(path, kw.get("timeout", 0.0)) or b"")
+
+    adapter.recreate_profiles()
+    adapter.apply_dns_servers(antizapret=1, vpn=1)
+    adapter.apply_client_subnets(alternative_client_ip=False, alternative_fake_ip=False)
+    adapter.apply_openvpn_tuning(duplicate=True, logs=True)
+    adapter.apply_protocols({"openvpn-server@antizapret-udp": True})
+    adapter.apply_openvpn_patch(2)
+    adapter.ensure_openvpn_multihome(True)
+    adapter.check_updates()
+    adapter.apply_update()
+    adapter.awg2_add_client("ivan")
+    adapter.awg2_obfuscation_regenerate()
+    adapter.apply_awg2_runtime()
+
+    assert timeouts["/configs/recreate-profiles"] == antizapret.recreate_profiles_agent_timeout_seconds()
+    assert timeouts["/configs/dns-servers"] == antizapret.dns_servers_agent_timeout_seconds()
+    assert timeouts["/configs/client-subnets"] == antizapret.client_subnets_agent_timeout_seconds()
+    assert timeouts["/openvpn/tuning"] == antizapret.openvpn_conf_patch_agent_timeout_seconds(units=4)
+    assert timeouts["/openvpn/protocols"] == antizapret.openvpn_protocols_agent_timeout_seconds()
+    assert timeouts["/openvpn/patch"] == antizapret.openvpn_patch_build_agent_timeout_seconds()
+    assert timeouts["/openvpn/multihome"] == antizapret.openvpn_multihome_agent_timeout_seconds()
+    assert timeouts["/system/updates"] == node_update.check_updates_agent_timeout_seconds()
+    assert timeouts["/system/update"] == node_update.node_update_agent_timeout_seconds()
+    assert timeouts["/clients/amneziawg2"] == awg2.awg2_client_agent_timeout_seconds()
+    assert timeouts["/awg2/obfuscation/regenerate"] == awg2.awg2_obfuscation_agent_timeout_seconds()
+    assert timeouts["/awg2/runtime/apply"] == awg2.awg2_runtime_agent_timeout_seconds()
+
+
+def test_stream_to_rejects_oversized_chunked_body_and_removes_file(tmp_path):
+    payload = b"x" * 200
+
+    class _Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield payload[:100]
+            yield payload[100:]
+
+    response = httpx.Response(200, stream=_Stream())
+    client = httpx.Client(transport=httpx.MockTransport(lambda _request: response))
+    target = tmp_path / "archive.tar.gz"
+    with pytest.raises(HTTPException) as exc:
+        node_agent_request(
+            "GET",
+            "http://10.0.0.5:9100/backups/antizapret/download",
+            client=client,
+            headers={"X-Node-Key": "k"},
+            timeout=5.0,
+            mtls_enabled=False,
+            stream_to=target,
+            max_response_bytes=64,
+        )
+    assert exc.value.status_code == 502
+    assert exc.value.detail["code"] == node_link_errors.CODE_ERROR
+    assert not target.exists()
+
+
+def test_sse_stream_has_overall_deadline(monkeypatch):
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+    clock = {"now": 0.0}
+
+    class _Response:
+        status_code = 200
+
+        def iter_lines(self):
+            while True:
+                clock["now"] += 6.0
+                yield 'data: {"event": "log", "line": "x"}'
+
+    class _StreamCtx:
+        def __enter__(self):
+            return _Response()
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(node_adapter.httpx, "stream", lambda *_a, **_k: _StreamCtx())
+    monkeypatch.setattr(node_adapter.time, "monotonic", lambda: clock["now"])
+
+    events = list(adapter._iter_agent_sse("/awg2/install/stream", timeout=10.0))
+
+    assert events[-1]["event"] == "error"
+    assert events[-1]["code"] == node_link_errors.CODE_TIMEOUT
+    assert len(events) <= 3
+
+
+def test_local_adapter_restart_is_honest_when_unit_missing(monkeypatch):
+    monkeypatch.setattr(node_update, "systemd_unit_installed", lambda _unit: False)
+    result = LocalNodeAdapter(MagicMock()).restart_agent()
+    assert result["success"] is False
+    assert result["restarting"] is False

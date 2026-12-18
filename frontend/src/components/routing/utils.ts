@@ -8,7 +8,7 @@ export function formatDt(value?: string | null) {
 
 export type StatusBadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'
 
-export interface StatusMeta {
+interface StatusMeta {
   label: string
   badge: StatusBadgeVariant
 }
@@ -18,10 +18,11 @@ export interface StatusMeta {
  * Значения совпадают с ответами бэкенда: ok/partial/error/never для refresh,
  * queued/running/completed/failed/cancelled для задач, success/skipped для узлов.
  */
-export const TASK_STATUS_META: Record<string, StatusMeta> = {
+const TASK_STATUS_META: Record<string, StatusMeta> = {
   ok: { label: 'OK', badge: 'default' },
   success: { label: 'Успех', badge: 'success' },
   partial: { label: 'Частично', badge: 'warning' },
+  warning: { label: 'Предупреждение', badge: 'warning' },
   queued: { label: 'В очереди', badge: 'secondary' },
   running: { label: 'Выполняется', badge: 'secondary' },
   completed: { label: 'Завершено', badge: 'success' },
@@ -34,7 +35,7 @@ export const TASK_STATUS_META: Record<string, StatusMeta> = {
 
 const UNKNOWN_STATUS_META: StatusMeta = { label: 'Неизвестно', badge: 'outline' }
 
-export function statusMeta(status?: string | null): StatusMeta {
+function statusMeta(status?: string | null): StatusMeta {
   const key = String(status ?? '').trim()
   if (!key) return { label: '—', badge: 'outline' }
   return TASK_STATUS_META[key] ?? UNKNOWN_STATUS_META
@@ -62,13 +63,13 @@ export type PipelinePendingAction = {
 }
 
 const STAGE_TASK_TYPES: Record<PipelineStage, readonly string[]> = {
-  1: ['cidr_db_refresh', 'cidr_db_refresh_dry_run', 'antifilter_refresh'],
+  1: ['cidr_db_refresh', 'cidr_db_refresh_dry_run', 'cidr_db_snapshot', 'antifilter_refresh'],
   2: ['cidr_generate_from_db', 'cidr_estimate_from_db', 'cidr_rollback'],
   3: ['cidr_deploy'],
 }
 
 const INGEST_TASK_TYPES: Record<IngestKind, readonly string[]> = {
-  providers: ['cidr_db_refresh', 'cidr_db_refresh_dry_run'],
+  providers: ['cidr_db_refresh', 'cidr_db_refresh_dry_run', 'cidr_db_snapshot'],
   antifilter: ['antifilter_refresh'],
 }
 
@@ -131,7 +132,10 @@ export function providerCategoryLabel(category: string): string {
 
 export function formatCompactCount(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-  if (value >= 10_000) return `${Math.round(value / 1000)}k`
+  if (value >= 10_000) {
+    const rounded = Math.round(value / 1000)
+    return rounded >= 1000 ? '1M' : `${rounded}k`
+  }
   if (value >= 1_000) return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`
   return value.toLocaleString('ru-RU')
 }
@@ -181,4 +185,30 @@ export function providerStatusTone(status?: string | null): 'ok' | 'warn' | 'err
   if (status === 'partial') return 'warn'
   if (status === 'error') return 'error'
   return 'muted'
+}
+
+export function taskWarnings(task: { result?: unknown } | null | undefined): string[] {
+  if (!task || typeof task.result !== 'object' || task.result === null) return []
+  const raw = (task.result as { warnings?: unknown }).warnings
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.map((item) => String(item ?? '').trim()).filter(Boolean))]
+}
+
+export function isReplicaTaskTerminal(status?: string | null): boolean {
+  return status === 'completed' || status === 'failed'
+}
+
+export function replicaTaskWarning(task: {
+  task_id?: string
+  node_name?: string | null
+  status?: string | null
+  error?: string | null
+  message?: string | null
+}): string | null {
+  if (task.status !== 'failed') return null
+  const name = (task.node_name || '').trim() || task.task_id || '—'
+  const reason = (task.error || task.message || '').trim()
+  return reason
+    ? `HA-реплика «${name}»: не удалось применить маршрутизацию — ${reason}`
+    : `HA-реплика «${name}»: не удалось применить маршрутизацию`
 }

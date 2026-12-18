@@ -7,7 +7,6 @@ import logging
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-
 from app.models import Node, VpnConfig, VpnType
 from app.services.client_portal import cleanup_deleted_client_records
 from app.services.node_manager import get_adapter_for_node
@@ -17,6 +16,7 @@ from app.services.openvpn_cert import (
     resolve_openvpn_cert_not_after,
     to_naive_utc,
 )
+from app.services.openvpn_pki import load_cert_expiry_map
 from app.services.protocols import protocol_badge
 
 logger = logging.getLogger(__name__)
@@ -49,10 +49,12 @@ def _remove_stale_configs(
     ovpn_on_disk: set[str],
     wg_on_disk: set[str],
     awg2_on_disk: set[str] | None,
+    configs: list[VpnConfig] | None = None,
 ) -> int:
     """Remove VpnConfig rows for this node that no longer exist on disk; ``None`` leaves AWG2 rows alone."""
     removed = 0
-    configs = db.query(VpnConfig).filter(VpnConfig.node_id == node_id).all()
+    if configs is None:
+        configs = db.query(VpnConfig).filter(VpnConfig.node_id == node_id).all()
     for config in configs:
         if awg2_on_disk is None and config.vpn_type == VpnType.amneziawg2:
             continue
@@ -64,6 +66,15 @@ def _remove_stale_configs(
         cleanup_deleted_client_records(db, config)
         removed += 1
     return removed
+
+
+def _load_openvpn_expiry_map(adapter, node_id: int) -> dict[str, object]:
+    """One node round-trip for every client's certificate expiry; empty map falls back per client."""
+    try:
+        return load_cert_expiry_map(adapter)
+    except Exception as exc:  # noqa: BLE001 — the per-client profile fallback below still fills the dates
+        logger.warning("Cert expiry map for node %s failed: %s", node_id, exc)
+        return {}
 
 
 def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDiskSyncResult:
@@ -81,17 +92,17 @@ def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDi
         logger.warning("Skipping AWG2 import probe for node %s: %s", node_id, exc)
         awg2_on_disk = None
 
+    existing = {
+        (config.client_name, config.vpn_type): config
+        for config in db.query(VpnConfig).filter(VpnConfig.node_id == node_id).all()
+    }
+    expiry_by_cn = _load_openvpn_expiry_map(adapter, node_id) if ovpn_on_disk else {}
+
     for client_name in ovpn_on_disk:
-        exists = (
-            db.query(VpnConfig)
-            .filter(
-                VpnConfig.node_id == node_id,
-                VpnConfig.client_name == client_name,
-                VpnConfig.vpn_type == VpnType.openvpn,
-            )
-            .first()
-        )
-        not_after = resolve_openvpn_cert_not_after(adapter, client_name)
+        exists = existing.get((client_name, VpnType.openvpn))
+        not_after = expiry_by_cn.get(client_name)
+        if not_after is None:
+            not_after = resolve_openvpn_cert_not_after(adapter, client_name)
         cert_days = days_remaining_until(not_after)
         if not exists:
             db.add(
@@ -112,48 +123,39 @@ def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDi
                 exists.cert_expires_at = to_naive_utc(not_after)
 
     for client_name in wg_on_disk:
-        exists = (
-            db.query(VpnConfig)
-            .filter(
-                VpnConfig.node_id == node_id,
-                VpnConfig.client_name == client_name,
-                VpnConfig.vpn_type == VpnType.wireguard,
+        if existing.get((client_name, VpnType.wireguard)) is not None:
+            continue
+        db.add(
+            VpnConfig(
+                node_id=node_id,
+                client_name=client_name,
+                vpn_type=VpnType.wireguard,
+                owner_id=owner_id,
             )
-            .first()
         )
-        if not exists:
-            db.add(
-                VpnConfig(
-                    node_id=node_id,
-                    client_name=client_name,
-                    vpn_type=VpnType.wireguard,
-                    owner_id=owner_id,
-                )
-            )
-            imported += 1
+        imported += 1
 
     for client_name in awg2_on_disk or ():
-        exists = (
-            db.query(VpnConfig)
-            .filter(
-                VpnConfig.node_id == node_id,
-                VpnConfig.client_name == client_name,
-                VpnConfig.vpn_type == VpnType.amneziawg2,
+        if existing.get((client_name, VpnType.amneziawg2)) is not None:
+            continue
+        db.add(
+            VpnConfig(
+                node_id=node_id,
+                client_name=client_name,
+                vpn_type=VpnType.amneziawg2,
+                owner_id=owner_id,
             )
-            .first()
         )
-        if not exists:
-            db.add(
-                VpnConfig(
-                    node_id=node_id,
-                    client_name=client_name,
-                    vpn_type=VpnType.amneziawg2,
-                    owner_id=owner_id,
-                )
-            )
-            imported += 1
+        imported += 1
 
-    removed = _remove_stale_configs(db, node_id, ovpn_on_disk, wg_on_disk, awg2_on_disk)
+    removed = _remove_stale_configs(
+        db,
+        node_id,
+        ovpn_on_disk,
+        wg_on_disk,
+        awg2_on_disk,
+        configs=list(existing.values()),
+    )
 
     db.commit()
     return ConfigDiskSyncResult(imported=imported, removed=removed, awg2_skipped=awg2_on_disk is None)

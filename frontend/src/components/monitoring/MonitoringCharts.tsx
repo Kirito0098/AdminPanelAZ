@@ -19,6 +19,7 @@ import { isWireGuardOnline } from '@/lib/wireguardStatus'
 import MonitoringChartCard, { MonitoringChartEmpty } from '@/components/monitoring/MonitoringChartCard'
 import {
   MONITORING_CHART_HEIGHT,
+  MONITORING_LEGEND_LABEL_STYLE,
   MONITORING_PROTOCOL_COLORS,
   monitoringChartTooltipProps,
   getProtocolBarColor,
@@ -47,6 +48,7 @@ interface MonitoringChartsProps {
   historyPeriod?: '1h' | '6h' | '24h'
   onHistoryPeriodChange?: (period: '1h' | '6h' | '24h') => void
   historyLoading?: boolean
+  historyError?: string | null
 }
 
 export default function MonitoringCharts({
@@ -55,6 +57,7 @@ export default function MonitoringCharts({
   historyPeriod = '1h',
   onHistoryPeriodChange,
   historyLoading = false,
+  historyError,
 }: MonitoringChartsProps) {
   const { isEnabled } = useFeatureModules()
   const showAwg2 = isEnabled('awg2')
@@ -105,7 +108,7 @@ export default function MonitoringCharts({
   }, [data, showAwg2])
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
       <MonitoringChartCard
         title="Подключения во времени"
         description={
@@ -134,6 +137,8 @@ export default function MonitoringCharts({
       >
         {historyLoading && serverPoints.length < 2 ? (
           <MonitoringChartEmpty>Загрузка истории...</MonitoringChartEmpty>
+        ) : historyError && serverPoints.length < 2 ? (
+          <MonitoringChartEmpty>{historyError}</MonitoringChartEmpty>
         ) : history.length < 2 ? (
           <MonitoringChartEmpty>Ожидание данных... (минимум 2 точки)</MonitoringChartEmpty>
         ) : (
@@ -144,7 +149,7 @@ export default function MonitoringCharts({
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip {...monitoringChartTooltipProps} />
-                <Legend />
+                <Legend labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
                 <Line
                   type="monotone"
                   dataKey="ovpn"

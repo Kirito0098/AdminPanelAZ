@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Cloud,
   FileKey,
@@ -39,6 +39,7 @@ import {
   setWarperSubnet,
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -98,6 +99,17 @@ function keySourceLabel(source: string): string {
   return WARP_KEY_SOURCES.find((item) => item.value === source)?.label ?? source
 }
 
+/** Узел отдаёт путь к файлу ключа (`warp_keys_source`), панель — идентификатор источника. */
+export function resolveWarpKeySource(raw: unknown): WarperWarpKeySource | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const value = raw.trim()
+  if (value === 'local') return 'auto'
+  if (value.endsWith('/warp.conf') || value === 'warp.conf') return 'system'
+  if (value === '/root/wgcf-profile.conf') return 'root'
+  if (value.endsWith('wgcf-profile.conf')) return 'wgcf'
+  return null
+}
+
 function readOutbound(mode: Record<string, unknown>): Record<string, unknown> | null {
   const raw = mode.outbound
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
@@ -136,13 +148,15 @@ function FieldError({ message }: { message: string | null }) {
 
 interface SettingsTabProps {
   health: WarperHealthResponse | null
+  /** HA replica: настройки только для просмотра. */
+  readonly?: boolean
 }
 
-export default function SettingsTab({ health }: SettingsTabProps) {
+export default function SettingsTab({ health, readonly = false }: SettingsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
 
   const [mode, setMode] = useState<Record<string, unknown>>({})
   const [warpKeys, setWarpKeys] = useState<WarperWarpKeyItem[]>([])
@@ -150,8 +164,8 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   const [ovpnConfigs, setOvpnConfigs] = useState<WarperOvpnConfig[]>([])
   const [singbox, setSingbox] = useState<WarperSingboxStatusResponse | null>(null)
   const [subnets, setSubnets] = useState<Record<string, string>>({})
-  const [mtu, setMtu] = useState('1420')
-  const [logLevel, setLogLevel] = useState<string>('info')
+  const [mtu, setMtu] = useState('')
+  const [logLevel, setLogLevel] = useState<string>('')
   const [subnet, setSubnet] = useState('')
   const [fullVpn, setFullVpn] = useState(false)
   const [autopatch, setAutopatch] = useState<boolean | null>(null)
@@ -168,7 +182,9 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   const [ovpnUser, setOvpnUser] = useState('')
   const [ovpnPassword, setOvpnPassword] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const draftsNodeRef = useRef<number | null | undefined>(undefined)
   const modeRequests = useLatestRequest(activeNode?.id ?? null)
   const extrasRequests = useLatestRequest(activeNode?.id ?? null)
 
@@ -191,16 +207,33 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   const vlessError = linkError(vlessLink, ['vless'])
   const hy2Error = linkError(hy2Link, ['hy2', 'hysteria2'])
   const ovpnPasswordMissing = Boolean(ovpnUser.trim()) && !ovpnPassword
+  const ovpnPasswordWithoutUser = Boolean(ovpnPassword) && !ovpnUser.trim()
 
   const slaveManualReady = Boolean(slaveHost.trim() && slaveKey.trim()) && isValidPort(slavePort)
   const slaveReady = (Boolean(slaveLink.trim()) && !slaveLinkError) || slaveManualReady
   const wgReady = Boolean(wgConfigPath.trim())
   const vlessReady = Boolean(vlessLink.trim()) && !vlessError
   const hy2Ready = Boolean(hy2Link.trim()) && !hy2Error
-  const ovpnReady = Boolean(ovpnPath.trim()) && !ovpnPasswordMissing
+  const ovpnReady = Boolean(ovpnPath.trim()) && !ovpnPasswordMissing && !ovpnPasswordWithoutUser
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
-  const logLevelDirty = logLevel !== savedLogLevel
+  const logLevelDirty = Boolean(logLevel) && logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
+
+  const resetServerFields = useCallback(() => {
+    setMode({})
+    setWarpKeys([])
+    setWgConfigs([])
+    setOvpnConfigs([])
+    setSingbox(null)
+    setSubnets({})
+    setMtu('')
+    setLogLevel('')
+    setSubnet('')
+    setFullVpn(false)
+    setAutopatch(null)
+    setWarpKeySource('auto')
+    setModeDraft('warp')
+  }, [])
 
   const loadExtras = useCallback(async () => {
     await runLatest(
@@ -217,9 +250,10 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   }, [extrasRequests])
 
   const load = useCallback(async () => {
+    resetServerFields()
+    setLoadError(null)
     if (!health?.installed) {
       modeRequests.begin()
-      setMode({})
       setLoading(false)
       return
     }
@@ -237,25 +271,53 @@ export default function SettingsTab({ health }: SettingsTabProps) {
         setWgConfigs(configs)
         const ovpn = optionsResponse.ovpn_configs ?? []
         setOvpnConfigs(ovpn)
-        if (typeof modeData.mtu === 'number') setMtu(String(modeData.mtu))
-        if (typeof modeData.log_level === 'string') setLogLevel(modeData.log_level)
-        if (typeof modeData.subnet === 'string') setSubnet(modeData.subnet)
-        if (typeof modeData.fullvpn === 'boolean') setFullVpn(modeData.fullvpn)
+        setMtu(typeof modeData.mtu === 'number' ? String(modeData.mtu) : '')
+        setLogLevel(typeof modeData.log_level === 'string' ? modeData.log_level : '')
+        setSubnet(typeof modeData.subnet === 'string' ? modeData.subnet : '')
+        setFullVpn(typeof modeData.fullvpn === 'boolean' ? modeData.fullvpn : false)
         setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
         const active = normalizeOutboundMode(modeData.outbound_mode ?? modeData.mode)
-        if (active) setModeDraft(active)
-        if (configs.length > 0) {
-          setWgConfigPath((current) => (current && configs.includes(current) ? current : configs[0]))
-        }
-        if (ovpn.length > 0) {
-          setOvpnPath((current) => (current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path))
-        }
+        setModeDraft(active ?? 'warp')
+        setWarpKeySource(resolveWarpKeySource(modeData.warp_keys_source) ?? 'auto')
+        setWgConfigPath((current) => {
+          if (configs.length === 0) return ''
+          return current && configs.includes(current) ? current : configs[0]
+        })
+        setOvpnPath((current) => {
+          if (ovpn.length === 0) return ''
+          return current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path
+        })
       },
-      fail: (err) => notifyError(err instanceof Error ? err.message : 'Не удалось загрузить настройки'),
+      fail: (err) => {
+        const message = err instanceof Error ? err.message : 'Не удалось загрузить настройки'
+        setLoadError(message)
+        notifyError(message)
+      },
       settle: () => setLoading(false),
     })
     void loadExtras()
-  }, [health?.installed, loadExtras, modeRequests, notifyError])
+  }, [health?.installed, loadExtras, modeRequests, notifyError, resetServerFields])
+
+  useEffect(() => {
+    // Drafts belong to the node they were typed for: switching the node must not send
+    // a donor link, password or config path of node A to node B.
+    const previous = draftsNodeRef.current
+    const current = activeNode?.id ?? null
+    draftsNodeRef.current = current
+    if (previous === undefined || previous === current) return
+    setSlaveLink('')
+    setSlaveHost('')
+    setSlavePort('8444')
+    setSlaveKey('')
+    setWgConfigPath('')
+    setVlessLink('')
+    setHy2Link('')
+    setOvpnPath('')
+    setOvpnUser('')
+    setOvpnPassword('')
+    setModeDraft('warp')
+    setWarpKeySource('auto')
+  }, [activeNode?.id])
 
   useEffect(() => {
     void load()
@@ -365,12 +427,12 @@ export default function SettingsTab({ health }: SettingsTabProps) {
 
   async function applyOpenVpnMode() {
     if (!ovpnPath.trim()) return
-    await runAction(
+    const ok = await runAction(
       () => setWarperModeOpenVpn(ovpnPath.trim(), ovpnUser.trim() || null, ovpnUser.trim() ? ovpnPassword : null),
       'Режим OpenVPN применён',
       'Не удалось переключить OpenVPN',
     )
-    setOvpnPassword('')
+    if (ok) setOvpnPassword('')
   }
 
   function forgetOvpn() {
@@ -434,11 +496,22 @@ export default function SettingsTab({ health }: SettingsTabProps) {
   }
 
   const modeIcons = { warp: Cloud, slave: Server, wg: Shield, vless: Zap, hy2: Zap, openvpn: FileKey } as const
-  const controlsDisabled = disabled || busy
+  const controlsDisabled = disabled || busy || loadError != null
 
   return (
     <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      {loadError && (
+        <SettingsAlert variant="danger" title="Не удалось загрузить настройки AZ-WARP">
+          <p>{loadError}</p>
+          <div className="mt-3">
+            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+              <RefreshCw className="mr-1.5 h-4 w-4" />
+              Повторить
+            </Button>
+          </div>
+        </SettingsAlert>
+      )}
       <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -467,7 +540,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
           value={formatOutboundMode(currentMode ?? (typeof mode.outbound_mode === 'string' ? mode.outbound_mode : null))}
           hint={outboundLabel ?? 'Активная конфигурация выхода'}
         />
-        <WarperStatTile label="MTU sing-box" value={mtu} hint="1280–1500" />
+        <WarperStatTile label="MTU sing-box" value={mtu || '—'} hint="1280–1500" />
         <WarperStatTile
           label="sing-box"
           value={singbox ? singboxStateLabel(singbox) : '—'}
@@ -811,10 +884,18 @@ export default function SettingsTab({ health }: SettingsTabProps) {
                       autoComplete="new-password"
                       value={ovpnPassword}
                       disabled={controlsDisabled || !ovpnUser.trim()}
-                      aria-invalid={ovpnPasswordMissing}
+                      aria-invalid={ovpnPasswordMissing || ovpnPasswordWithoutUser}
                       onChange={(e) => setOvpnPassword(e.target.value)}
                     />
-                    <FieldError message={ovpnPasswordMissing ? 'Введите пароль для этого логина' : null} />
+                    <FieldError
+                      message={
+                        ovpnPasswordWithoutUser
+                          ? 'Введите логин вместе с паролем'
+                          : ovpnPasswordMissing
+                            ? 'Введите пароль для этого логина'
+                            : null
+                      }
+                    />
                   </div>
                   <p className="text-xs text-muted-foreground sm:col-span-2">
                     Логин и пароль запоминаются для каждого .ovpn отдельно. Оставьте поля пустыми, чтобы
@@ -855,6 +936,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
               <Switch
                 checked={fullVpn}
                 disabled={controlsDisabled}
+                aria-label={`FullVPN: ${fullVpn ? 'включён' : 'выключен'}`}
                 onCheckedChange={(checked) => void saveFullVpn(checked)}
               />
             </div>
@@ -866,6 +948,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
               <Switch
                 checked={Boolean(autopatch)}
                 disabled={controlsDisabled || autopatch === null}
+                aria-label={`Автопатч DNS: ${autopatch ? 'включён' : 'выключен'}`}
                 onCheckedChange={(checked) => void saveAutopatch(checked)}
               />
             </div>
@@ -903,6 +986,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
                   type="number"
                   min={MTU_MIN}
                   max={MTU_MAX}
+                  placeholder="1420"
                   value={mtu}
                   disabled={controlsDisabled}
                   aria-invalid={Boolean(mtuError)}
@@ -923,9 +1007,9 @@ export default function SettingsTab({ health }: SettingsTabProps) {
             <div className="space-y-2">
               <Label>Уровень логов</Label>
               <div className="flex gap-2">
-                <Select value={logLevel} onValueChange={setLogLevel} disabled={controlsDisabled}>
+                <Select value={logLevel || undefined} onValueChange={setLogLevel} disabled={controlsDisabled}>
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue placeholder="Неизвестно" />
                   </SelectTrigger>
                   <SelectContent>
                     {LOG_LEVELS.map((level) => (
@@ -1062,7 +1146,7 @@ export default function SettingsTab({ health }: SettingsTabProps) {
         </div>
       </WarperSection>
 
-      <WarperUpdatesSection health={health} />
+      <WarperUpdatesSection health={health} readonly={readonly} />
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { Globe, KeyRound, Loader2, Settings2, Ticket, Trash2, Users } from 'lucide-react'
 import {
   ApiError,
@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { formatDateTime } from '@/lib/datetime'
@@ -40,6 +41,8 @@ type SubscriptionPageProps = {
 
 export default function SubscriptionPage({ embedded = false }: SubscriptionPageProps) {
   const { success, error: notifyError } = useNotifications()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const { confirm, dialogProps } = useConfirmDialog()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
@@ -55,43 +58,84 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   const [unlockCodesBusyId, setUnlockCodesBusyId] = useState<number | null>(null)
   const [unlockCreateOpen, setUnlockCreateOpen] = useState(false)
   const [linkTtlDays, setLinkTtlDays] = useState(30)
+  const [linkTtlLoaded, setLinkTtlLoaded] = useState(false)
+  const [linkTtlError, setLinkTtlError] = useState<string | null>(null)
   const [linkTtlSaving, setLinkTtlSaving] = useState(false)
 
   useEffect(() => {
-    if (!clientPortalEnabled) {
+    if (!isAdmin || !clientPortalEnabled) {
       setPortalStatus(null)
       setLoading(false)
       return
     }
+    let cancelled = false
     setLoading(true)
     void getPortalPublishStatus()
-      .then(setPortalStatus)
+      .then((status) => {
+        if (!cancelled) setPortalStatus(status)
+      })
       .catch((err) => {
+        if (cancelled) return
         setPortalStatus(null)
         notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
       })
-      .finally(() => setLoading(false))
-  }, [clientPortalEnabled, notifyError])
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
-    if (!clientPortalEnabled) return
+    if (!isAdmin || !clientPortalEnabled) {
+      setLinkTtlLoaded(false)
+      setLinkTtlError(null)
+      return
+    }
+    let cancelled = false
+    setLinkTtlLoaded(false)
+    setLinkTtlError(null)
     void getSecuritySettings()
-      .then((settings) => setLinkTtlDays(settings.portal_link_ttl_days))
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки настроек портала'))
-  }, [clientPortalEnabled, notifyError])
+      .then((settings) => {
+        if (cancelled) return
+        setLinkTtlDays(settings.portal_link_ttl_days)
+        setLinkTtlLoaded(true)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        const message = err instanceof ApiError ? err.message : 'Ошибка загрузки настроек портала'
+        setLinkTtlError(message)
+        notifyError(message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [clientPortalEnabled, isAdmin, notifyError])
 
   useEffect(() => {
-    if (!unlockCodesEnabled) {
+    if (!isAdmin || !unlockCodesEnabled) {
       setUnlockCodes([])
       setUnlockCodesLoading(false)
       return
     }
+    let cancelled = false
     setUnlockCodesLoading(true)
     void getUnlockCodes()
-      .then(setUnlockCodes)
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей'))
-      .finally(() => setUnlockCodesLoading(false))
-  }, [notifyError, unlockCodesEnabled])
+      .then((codes) => {
+        if (!cancelled) setUnlockCodes(codes)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей')
+      })
+      .finally(() => {
+        if (!cancelled) setUnlockCodesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin, notifyError, unlockCodesEnabled])
 
   const availableUnlockProtocols: UnlockCodeProtocol[] = []
   if (openvpnEnabled) availableUnlockProtocols.push('openvpn')
@@ -132,6 +176,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   }
 
   const saveLinkTtl = async () => {
+    if (!linkTtlLoaded) return
     setLinkTtlSaving(true)
     try {
       const updated = await updateSecuritySettings({ portal_link_ttl_days: linkTtlDays })
@@ -146,6 +191,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
 
   const portalModeBlocked = portalStatus?.portal_mode_supported === false
   const portalAccessUrl = portalStatus?.portal_access_url ?? ''
+  if (!isAdmin && !embedded) return <Navigate to="/" replace />
   if (loading && clientPortalEnabled) {
     return <Spinner label="Загрузка…" className={embedded ? 'py-8' : 'py-12'} />
   }
@@ -235,6 +281,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                       min={0}
                       max={3650}
                       value={linkTtlDays}
+                      disabled={!linkTtlLoaded || linkTtlSaving}
                       onChange={(e) => setLinkTtlDays(Number(e.target.value))}
                     />
                   </div>
@@ -242,11 +289,17 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                     type="button"
                     size="sm"
                     onClick={() => void saveLinkTtl()}
-                    disabled={linkTtlSaving}
+                    disabled={!linkTtlLoaded || linkTtlSaving}
                   >
                     {linkTtlSaving ? 'Сохранение…' : 'Сохранить'}
                   </Button>
                 </div>
+
+                {linkTtlError ? (
+                  <SettingsAlert variant="danger" title="Не удалось загрузить срок жизни ссылки">
+                    {linkTtlError}
+                  </SettingsAlert>
+                ) : null}
 
                 {portalStatus.warnings.length > 0 ? (
                   <div className="space-y-1">
@@ -439,7 +492,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
           <CardHeader>
             <CardTitle className="text-base">Модули отключены</CardTitle>
             <CardDescription>
-              Включите «Клиентский портал» и/или «Unlock-коды» в Настройки → Разделы панели.
+              Включите «Клиентский портал» и/или «Unlock-ключи» в Настройки → Разделы панели.
             </CardDescription>
           </CardHeader>
         </Card>

@@ -1,12 +1,7 @@
 import { useEffect, useState } from 'react'
 import { formatTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
 
-interface LiveClockProps {
-  className?: string
-}
-
-export default function LiveClock({ className }: LiveClockProps) {
+export default function LiveClock() {
   const [time, setTime] = useState('')
 
   useEffect(() => {
@@ -16,5 +11,5 @@ export default function LiveClock({ className }: LiveClockProps) {
     return () => clearInterval(id)
   }, [])
 
-  return <span className={cn('mono text-xs text-muted-foreground', className)}>{time}</span>
+  return <span className="mono text-xs text-muted-foreground">{time}</span>
 }

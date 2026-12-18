@@ -3,13 +3,12 @@ import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
 import { Progress } from './progress'
 
-function IndeterminateBar({ className, size = 'md' }: { className?: string; size?: 'sm' | 'md' }) {
+function IndeterminateBar({ size = 'md' }: { size?: 'sm' | 'md' }) {
   return (
     <div
       className={cn(
         'relative w-full overflow-hidden rounded-full bg-secondary',
         size === 'sm' ? 'h-1' : 'h-2',
-        className,
       )}
     >
       <div className="absolute inset-y-0 w-1/3 animate-progress-indeterminate rounded-full bg-primary" />
@@ -21,18 +20,14 @@ interface AppProgressProps {
   /** null or undefined = indeterminate */
   value?: number | null
   label?: string
-  showPercent?: boolean
   className?: string
-  size?: 'sm' | 'md'
   icon?: boolean
 }
 
 export function AppProgress({
   value,
   label,
-  showPercent = true,
   className,
-  size = 'md',
   icon = false,
 }: AppProgressProps) {
   const isDeterminate = value != null && value >= 0
@@ -54,22 +49,22 @@ export function AppProgress({
         <div className="mb-2 flex items-center gap-2 text-sm">
           {icon && <Loader2 size={14} className="animate-spin text-primary" />}
           {label && <span className="font-medium text-foreground">{label}</span>}
-          {isDeterminate && showPercent && (
+          {isDeterminate && (
             <span className="ml-auto tabular-nums text-muted-foreground">{clampedValue}%</span>
           )}
         </div>
       )}
       {isDeterminate ? (
         <div className="flex items-center gap-3">
-          <Progress value={clampedValue ?? 0} className={cn('flex-1', size === 'sm' && 'h-1.5')} />
-          {!label && showPercent && (
+          <Progress value={clampedValue ?? 0} className="flex-1" />
+          {!label && (
             <span className="shrink-0 text-sm font-medium tabular-nums text-muted-foreground">
               {clampedValue}%
             </span>
           )}
         </div>
       ) : (
-        <IndeterminateBar size={size} />
+        <IndeterminateBar />
       )}
     </div>
   )

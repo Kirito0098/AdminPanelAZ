@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronRight, FileKey, KeyRound, Plus, Search } from 'lucide-react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { ChevronRight, FileKey, KeyRound, Plus, Search, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import ConfigActionDialog, { type ConfigFeedback } from '@/tg-mini/components/ConfigActionDialog'
-import CreateConfigDialog from '@/tg-mini/components/CreateConfigDialog'
 import { splitProfileFilesByRoute } from '@/tg-mini/lib/profileFiles'
 import MiniListToolbar, {
   matchesProtocolFilter,
   matchesSearchQuery,
   type ProtocolFilter,
 } from '@/tg-mini/components/MiniListToolbar'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import PortalLinkCard from '@/tg-mini/components/PortalLinkCard'
 import { guessInstallPlatform } from '@/tg-mini/lib/platformMeta'
@@ -26,6 +26,7 @@ import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getConfigQuota } from '@/api/configs'
 import {
   createTgMePlanConfig,
+  deleteTgMePlanConfig,
   getTgConfigFiles,
   getTgMeConfigs,
   redeemTgMeCode,
@@ -34,20 +35,24 @@ import {
 import { closedAccessCopy } from '@/lib/closedAccess'
 import { formatDate } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
+import { configsSubtitle } from '@/tg-mini/lib/subtitles'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
-import AdminConfigs from '@/tg-mini/pages/AdminConfigs'
+import { lazyWithRetry } from '@/lib/lazyWithRetry'
 import type {
   ClosedAccessView,
   InstallPlatform,
   SelfServiceQuota,
   TgMeConfig,
   TgMeConfigNode,
+  TgMePlanName,
   TgMeStatus,
   TgMiniConfigFile,
 } from '@/types'
-import { Badge } from '@/components/ui/badge'
+
+// Admin screen names the protocols: its own chunk, requested only after sign-in (FE-46).
+const AdminConfigs = lazyWithRetry(() => import('@/tg-mini/pages/AdminConfigs'))
 
 function ConfigsSkeleton() {
   return (
@@ -63,16 +68,24 @@ function ConfigsSkeleton() {
 
 export default function Configs() {
   const { isAdmin } = useTgAuth()
-  return isAdmin ? <AdminConfigs /> : <UserConfigs />
+  if (!isAdmin) return <UserConfigs />
+  return (
+    <Suspense fallback={<ConfigsSkeleton />}>
+      <AdminConfigs />
+    </Suspense>
+  )
 }
 
 function UserConfigs() {
   const { isAdmin, settings, features } = useTgAuth()
   const [configs, setConfigs] = useState<TgMeConfig[]>([])
   const [closedAccess, setClosedAccess] = useState<ClosedAccessView | null>(null)
+  const [planNames, setPlanNames] = useState<TgMePlanName[]>([])
+  const [planDelete, setPlanDelete] = useState<TgMePlanName | null>(null)
+  const [planDeleting, setPlanDeleting] = useState(false)
+  const [planFeedback, setPlanFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
   const [status, setStatus] = useState<TgMeStatus | null>(null)
-  const [showCreate, setShowCreate] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -102,6 +115,7 @@ function UserConfigs() {
       setConfigs(data.configs)
       setClosedAccess(data.closed_access ?? null)
       setStatus(data.status ?? null)
+      setPlanNames(data.plan_names ?? [])
       setQuota(quotaData)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
@@ -252,7 +266,7 @@ function UserConfigs() {
         destination,
         platform,
       })
-      setFeedback({ tone: 'success', text: result.message })
+      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
     } catch (err) {
       setFeedback({
         tone: 'error',
@@ -272,6 +286,25 @@ function UserConfigs() {
       setError(err instanceof ApiError ? err.message : 'Ошибка добавления конфига')
     } finally {
       setPlanAdding(false)
+    }
+  }
+
+  const handlePlanDelete = async () => {
+    if (!planDelete || planDeleting) return
+    setPlanDeleting(true)
+    setPlanFeedback(null)
+    try {
+      await deleteTgMePlanConfig(planDelete.index, true)
+      setPlanFeedback({ tone: 'success', text: `Имя «${planDelete.name}» удалено` })
+      setPlanDelete(null)
+      void load({ silent: true })
+    } catch (err) {
+      setPlanFeedback({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Не удалось удалить имя',
+      })
+    } finally {
+      setPlanDeleting(false)
     }
   }
 
@@ -358,11 +391,7 @@ function UserConfigs() {
       <MiniPageHeader
         title="Конфиги"
         subtitle={
-          nodeCount > 0
-            ? `${nodeCount} конфиг${nodeCount === 1 ? '' : 'а'} на ${groupCount} имени${
-                groupCount !== 1 ? 'ах' : ''
-              }`
-            : 'Создайте или получите конфиг'
+          nodeCount > 0 ? configsSubtitle(nodeCount, groupCount) : 'Создайте или получите конфиг'
         }
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
@@ -459,12 +488,73 @@ function UserConfigs() {
         </div>
       )}
 
-      {/* Админ создаёт конфиги напрямую, без плана и тарифа; абонент — именем из своего плана. */}
-      {isAdmin && anyProtocolEnabled && (
-        <Button type="button" className="w-full gap-2" onClick={() => setShowCreate(true)}>
-          <Plus size={18} aria-hidden />
-          Создать конфиг
-        </Button>
+      {planNames.length > 0 && (
+        <Card>
+          <CardContent className="space-y-2 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Имена в плане</p>
+            <div className="flex flex-wrap gap-2">
+              {planNames.map((item) => (
+                <span
+                  key={item.index}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
+                >
+                  {item.name}
+                  {quota?.can_manage !== false && (
+                    <button
+                      type="button"
+                      aria-label={`Удалить имя ${item.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                      disabled={planDeleting}
+                      onClick={() => {
+                        setPlanDelete(item)
+                        setPlanFeedback(null)
+                      }}
+                    >
+                      <Trash2 size={14} aria-hidden />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+            {planDelete && (
+              <div className="space-y-2 rounded-md border border-destructive/40 p-2">
+                <p className="text-xs">Удалить имя «{planDelete.name}» и его конфиги на узлах?</p>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={planDeleting}
+                    onClick={() => void handlePlanDelete()}
+                  >
+                    {planDeleting ? 'Удаление…' : 'Удалить'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={planDeleting}
+                    onClick={() => setPlanDelete(null)}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            )}
+            {planFeedback && (
+              <p
+                role="status"
+                className={
+                  planFeedback.tone === 'error'
+                    ? 'text-xs text-destructive'
+                    : 'text-xs text-emerald-600 dark:text-emerald-400'
+                }
+              >
+                {planFeedback.text}
+              </p>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {!isAdmin && canCreate && (
@@ -490,14 +580,14 @@ function UserConfigs() {
         </p>
       )}
 
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       {allNodes.length > 0 && (
         <>
           <MiniListToolbar
             search={search}
             onSearchChange={setSearch}
-            searchPlaceholder={isAdmin ? 'Поиск по имени…' : 'Поиск по имени…'}
+            searchPlaceholder="Поиск по имени…"
             protocol={protocol}
             onProtocolChange={setProtocol}
             protocolCounts={protocolCounts}
@@ -513,7 +603,7 @@ function UserConfigs() {
         </>
       )}
 
-      {visibleGroups.length === 0 ? (
+      {!error && visibleGroups.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <FileKey size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет конфигов</p>
@@ -521,7 +611,7 @@ function UserConfigs() {
             {canCreate ? 'Добавьте первый конфиг кнопкой выше' : 'Конфиги появятся после создания в панели'}
           </p>
         </div>
-      ) : filteredNodes.length === 0 ? (
+      ) : !error && filteredNodes.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <Search size={20} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Ничего не найдено</p>
@@ -549,31 +639,25 @@ function UserConfigs() {
                     </div>
                   </div>
                   <div className="divide-y divide-border/80">
-                    {visibleNodes.map((entry) => {
-                      const created = entry.config_id != null
-                      return (
-                        <button
-                          key={`${group.name}-${entry.config_id ?? entry.node_id}`}
-                          type="button"
-                          className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
-                          onClick={() => void openActions({ ...entry, clientName: group.name })}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium">{entry.node_label}</span>
-                              <ProtocolBadge protocol={entry.vpn_type} />
-                              <Badge variant={created ? 'success' : 'secondary'} className="text-[10px]">
-                                {created ? 'создан' : 'не создан'}
-                              </Badge>
-                            </div>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              узел ID {entry.node_id}{created ? ` · конфиг #${entry.config_id}` : ''}
-                            </p>
+                    {visibleNodes.map((entry) => (
+                      <button
+                        key={`${group.name}-${entry.config_id}`}
+                        type="button"
+                        className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
+                        onClick={() => void openActions({ ...entry, clientName: group.name })}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium">{entry.node_label}</span>
+                            <ProtocolBadge protocol={entry.vpn_type} />
                           </div>
-                          <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
-                        </button>
-                      )
-                    })}
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            узел ID {entry.node_id} · конфиг #{entry.config_id}
+                          </p>
+                        </div>
+                        <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+                      </button>
+                    ))}
                   </div>
                 </CardContent>
               </Card>
@@ -603,24 +687,13 @@ function UserConfigs() {
         feedback={feedback}
         isForeignConfig={false}
         ownerLabel={null}
-        canManage={Boolean(isAdmin || settings?.can_manage_configs)}
+        canManage={Boolean(settings?.can_manage_configs)}
         isAdmin={isAdmin}
+        users={[]}
         onClose={closeSheet}
         onSend={(destination) => void handleSend(destination)}
         onConfigDeleted={handleConfigDeleted}
         onConfigUpdated={handleConfigUpdated}
-      />
-
-      <CreateConfigDialog
-        open={showCreate}
-        onOpenChange={setShowCreate}
-        isAdmin={isAdmin}
-        currentUserId={settings?.user_id}
-        openvpnEnabled={openvpnEnabled}
-        wireguardEnabled={wireguardEnabled}
-        awg2Enabled={awg2Enabled}
-        quota={quota}
-        onCreated={() => void load({ silent: true })}
       />
     </div>
   )

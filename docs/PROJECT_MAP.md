@@ -41,7 +41,7 @@
 
 | Слой | Стек | Точка входа |
 |------|------|-------------|
-| Backend | Python 3.12 (Ubuntu 24.04) / 3.13 (Debian 13), FastAPI, SQLAlchemy, Pydantic | `backend/app/main.py` |
+| Backend | Python 3.12 (Ubuntu 24.04) / 3.13 (Debian 13) / 3.14 (Ubuntu 26.04), FastAPI, SQLAlchemy, Pydantic | `backend/app/main.py` |
 | Frontend | React 18, TypeScript, Vite, Tailwind, shadcn/ui; Node.js ≥ 22 (`engines` в `frontend/package.json`) | `frontend/src/main.tsx` |
 | TG Mini App | Отдельная сборка Vite (`mode=tg-mini`) | `frontend/src/tg-mini/main.tsx` |
 | БД | SQLite (основная + отдельная CIDR) | `backend/app/database.py`, `cidr_database.py` |
@@ -98,6 +98,7 @@
 │   ├── nastrojki/               # инструкции по подразделам Настроек
 │   │   ├── README.md
 │   │   ├── profil.md … diagnostika.md
+│   ├── vozmozhnosti.md          # обзор всех возможностей, эксплуатация, версии node agent
 │   ├── Telegram.md              # Telegram (пользователь + setup)
 │   ├── GeoIP.md                 # локальная GeoIP (MaxMind)
 │   ├── NodeSync.md              # HA / sync groups (разработчик)
@@ -115,7 +116,7 @@
 |-----------|-------------|------------|
 | **Пользователь / админ VPN** | [`docs/README.md`](README.md) | Простые инструкции по каждому разделу меню и настройкам |
 | **Разработчик** | этот файл | Архитектура, роутеры, сервисы, модели |
-| **Контрибьюторы** | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | MCP, skills, границы, что не коммитить |
+| **Контрибьюторы** | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Договорённости по коду, команды проверок |
 | **Безопасность (ops)** | [`SECURITY.md`](../SECURITY.md) | HTTPS, 2FA, rate limit, Redis |
 | **Установка** | [`README.md`](../README.md) | install.sh, первый запуск |
 
@@ -160,8 +161,9 @@
 | `updates` | `UpdatesTab` | [`nastrojki/obnovleniya.md`](nastrojki/obnovleniya.md) |
 | `panel_ops` | `PanelOpsTab` | [`nastrojki/perezapusk-i-peresborka.md`](nastrojki/perezapusk-i-peresborka.md) |
 | `tests` | `RunbookTab` | [`nastrojki/diagnostika.md`](nastrojki/diagnostika.md) |
+| `support` — «Поддержка проекта» | `SupportTab` | — (только ссылки на GitHub и обратную связь) |
 
-Разделы сгруппированы: **Личное** (`personal`), **Доступ** (`users`, `security`), **VPN** (`config_delivery`, `maintenance`), **Сервер** (`vpn_network`, `backup`, `monitoring`), **Панель** (`panel_notify`, `modules`, `updates`, `panel_ops`, `tests`); список — `components/settings/SettingsNav.tsx`. Раздела `notifications` больше нет: получатели и события Telegram — вкладка «Уведомления» на `/telegram`, матрица колокольчика — `panel_notify`; `/settings/notifications` редиректит на `/settings/panel_notify`.
+Разделы сгруппированы: **Личное** (`personal`), **Доступ** (`users`, `security`), **VPN** (`config_delivery`, `maintenance`), **Сервер** (`vpn_network`, `backup`, `monitoring`), **Панель** (`panel_notify`, `modules`, `updates`, `panel_ops`, `tests`, `support`); список — `components/settings/SettingsNav.tsx`. Раздела `notifications` больше нет: получатели и события Telegram — вкладка «Уведомления» на `/telegram`, матрица колокольчика — `panel_notify`; `/settings/notifications` редиректит на `/settings/panel_notify`.
 
 ---
 
@@ -197,6 +199,8 @@
 
 **API-клиент:** `frontend/src/api/` (barrel `client.ts`) → базовый URL `/api`, Bearer token + refresh cookie.
 
+**Общие хелперы `lib/`:** `clipboard.ts` — `copyText` с фолбэком `execCommand` для HTTP; `profileDownloadName.ts` — `openvpnTransportFromName` (единый детектор транспорта OpenVPN для имени файла, карточек и портала); `userPlanHelpers.ts` — `nodesMissingAwg2` только по явному `false` и `nodesAwg2Unknown` для неизвестного статуса AWG 2.0.
+
 ---
 
 ## Backend: роутеры (`/api/...`)
@@ -206,7 +210,7 @@
 | `auth`, `session`, `users` | Аутентификация, 2FA, пользователи, роли |
 | `configs`, `configs_bulk`, `config_tags`, `client_templates`, `client_access` | VPN-клиенты, массовые операции, теги, шаблоны, блокировки, лимиты, сроки (`access_until`) |
 | `client_portal`, `public_portal`, `unlock_codes` | Подписка: admin API ссылок портала (`/portal`, `c_…` / `u_…`), публичный портал без входа (`/public/portal/{token}`, redeem), unlock-ключи |
-| `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle — `/api/nodes` в ALWAYS_ALLOWED) |
+| `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); **admin** `POST /nodes/ssh-host-key/discover` (отпечаток SSH host key для подтверждения) и поле `ssh_host_key_fingerprint` в `NodeResponse`; при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle, `/api/nodes` в ALWAYS_ALLOWED) |
 | `node_sync` | HA / sync groups (`/nodes/sync-groups`) |
 | `monitoring`, `alert_rules` | NOC: подключения, гео, службы; правила алертов |
 | `openvpn_buffer_guard` | OpenVPN Buffer Guard (`/openvpn-buffer-guard`) |
@@ -225,6 +229,7 @@
 | `feature_toggles` | Включение/выключение модулей (`/feature-toggles`, `/feature-modules`) |
 | `tg_mini`, `telegram_webhook` | Telegram Mini App + бот |
 | `public_download` | Публичная выдача маршрутных файлов (Keenetic / MikroTik / TP-Link) |
+| `legacy_gone` | 410 с подсказкой «обновите страницу» на удалённые в 2.27.0 маршруты старого UI: `GET /configs/{id}/download`, `GET /configs/{id}/qr`, `GET/POST /public/qr-download/{token}` |
 | `tasks` | Фоновые задачи (CIDR pipeline и др.) |
 | `site_diagnostics` | Диагностика «Проверка работы» (`/site-diagnostics`) |
 | `ip_blocked` | Страница блокировки IP (без `/api`) |
@@ -237,8 +242,10 @@
 
 ### VPN и узлы
 - `node_manager.py` — активный узел, CRUD узлов; activate / `get_active_node` только `node_kind=vpn`
-- `node_adapter.py` — абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100)
+- `node_adapter.py`: абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100); потоковое чтение ответов с лимитами (JSON 16 МБ, monitoring overview 8 МБ, бинарные/архивы 256 МБ)
 - `proxy_node_adapter.py` — HTTP к **proxy_agent** `:9101` (health, `/proxy/status`, `/proxy/destination`, `/proxy/mappings`)
+- `proxy_node_endpoint.py` — один `proxy_agent` (host:port) = одна карточка прокси: 409 на дубль при create/update, флаг `duplicate_proxy_endpoint` для старых дублей
+- `node_transport.py`: единственный реестр способов связи узла (`http` / `mtls` / `ssh`) и TLS-флага; `node_transport_preflight.py`: пробы перед переключением и общий `resolve_ssh_connection_fields` (preflight и `PATCH /nodes/{id}/transport` проверяют SSH-поля одинаково); `ssh_tunnel_pool.py`: SSH-туннель, проверка подтверждённого host key (`discover_ssh_host_key_text`, `ssh_host_key_fingerprint`), без молчаливого TOFU
 - `backend/proxy_agent/` — отдельный FastAPI-агент на RU; systemd `adminpanelaz-proxy`, install: `scripts/install-proxy-systemd.sh`; user: [`proxy-agent.md`](proxy-agent.md)
 - Feature toggle `proxy_nodes` (`FEATURE_PROXY_NODES_ENABLED`, default off) — `feature_toggles.py` / `is_proxy_nodes_enabled`
 - sync groups / HA — UI: `NodeSyncGroupSection.tsx`, API: `nodes` router; см. [`NodeSync.md`](NodeSync.md), user: [`uzly.md`](uzly.md)
@@ -252,24 +259,33 @@
 ### Мониторинг и трафик
 - `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py` — NOC-сводка, GeoIP ([`GeoIP.md`](GeoIP.md))
 - `noc_schedule.py`, `noc_report.py`, `noc_report_scheduler.py` — персональное расписание и доставка NOC-сводок в Telegram
-- `traffic/` — collector, sessions, chart, worker
+- `admin_panel_notifications.py`, `admin_notify.py`, `admin_notify_settings_text.py`, `notify_backends.py`, `notify_time.py` — колокольчик панели (лента, состояние и SSE-снимок), доставка уведомлений администраторам в Telegram, тексты изменений настроек, часовые пояса получателей
+- `traffic/` — collector, sessions, chart, worker, `rollup.py` (свёртка поминутных сэмплов старше `TRAFFIC_SAMPLE_RAW_DAYS` (7) в 15-минутные; вызывается из `retention_worker`)
 - `traffic_limit.py`, `traffic_limit_reconcile.py` — лимиты
 - `resource_metrics*.py`, `panel_resource_metrics*.py` — CPU/RAM узлов и панели
 
 ### CIDR / маршрутизация
 - `services/cidr/` — pipeline, scheduler, deploy, `route_budget.py` (бюджет маршрутов: оценка → артефакты)
 - `services/cidr/pipeline/` — orchestrator, db_pipeline, file_pipeline (в т.ч. `runtime_backups`), csv import, `provider_sources.py`
-- `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR
+- `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR; `cidr_db_snapshot` входит в `ACTIVE_PIPELINE_TASK_TYPES` (взаимный 409 с остальными задачами), его таймаут зависания `CIDR_TASK_STALE_SECONDS["cidr_db_snapshot"] = 900`
+- `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`, версионированное имя `adminpanelaz-cidr-snapshot-v{SCHEMA_VERSION}.zip`, `require_all` + `verify_snapshot` до публикации) и потоковая загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`); проверка публичных IPv4-диапазонов, лимитов роста/падения покрытия пула (по адресам, не по строкам) и доли строк с геоданными, `require_all` отклоняет и `partial`-провайдеров, отказ снимка старше 7 суток, пропуск локально более свежего пула, временный каталог `snapshot_workdir()` под `backup_root` (0700)
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
+- `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
+- `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
 
 ### Telegram
 - `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
 - `telegram_webhook.py`, `telegram_config_send.py`
+- `telegram_widgets/` — интерактивные карточки: `common.py` (`push_state`/`apply_state` — единая правка chatData и caption, `last_state` пишется только после успеха, удаление строки при постоянной ошибке Telegram; `edit_widget_data` возвращает `WidgetEditResult` с признаком `permanent`), `hub.py`, `access_request.py`, `portal.py`
 - `tg_mini/` (router package) — API для Mini App
 - Документация: `docs/Telegram.md`
 
 ### Безопасность
 - `security.py`, `totp_service.py`, `ip_restriction.py`
+- `auth_rate_limit.py`, `active_web_session.py`, `stream_ticket.py`: лимит входа по IP и логину, отзыв web-сессий и stream-ticket
+- `outbound_target_validation.py`: SSRF-валидация webhook и audit stream (HTTP/syslog, opt-in `ALLOW_INTERNAL_NODES`)
+- `portal_redeem_lockout.py`: lockout погашения портала по SHA-256 токена
+- `openapi_docs_gate.py`: доступ к `/openapi*` с учётом `must_change_password`
 - `feature_guards.py`, `feature_toggles.py`
 - `middleware/` — rate limit, CSP, active sessions
 
@@ -277,17 +293,18 @@
 - `user_subscription.py` — срок `access_until` пользователя, каскад на owned-профили, продление по unlock-ключу
 - `access_until.py`, `access_expiry_worker.py` — сроки на политиках клиентов и их истечение
 - `unlock_codes.py` — создание, отзыв и погашение unlock-ключей
-- `client_portal.py`, `portal_host_gate.py`, `portal_readiness.py` — ссылки `c_…` / `u_…`, выдача файлов, ограничение путей на хосте портала, проверка/подготовка nginx
+- `client_portal.py`, `portal_host_gate.py` — ссылки `c_…` / `u_…`, выдача файлов, ограничение путей на хосте портала
 - Пользовательская инструкция: [`podpiska.md`](podpiska.md)
 
 ### Прочее
 - `openvpn_buffer_guard.py`, `openvpn_buffer_guard_worker.py` — OpenVPN Buffer Guard
 - `kresd_aaaa.py` — переключатель AAAA-ответов Knot Resolver (блок NODATA в `custom.lua` / `custom2.lua`)
-- `backup_manager.py`, `backup_scheduler.py`
+- `backup_manager.py`, `backup_scheduler.py` — архив без `cidr.db` (старые архивы с ним восстанавливаются), копия `user_traffic_sample` только за 31 день; `backup_telegram_privacy.py` — лимит файла Telegram 50 МБ
 - `warper.py` — AZ-WARP
 - `awg2.py` — AZ-AWG2 detect/health/status, клиенты `awg-client`, obfuscation, monitoring (`awg_stats` / dump)
-- `background_tasks.py` — long-running задачи с polling
-- `admin_notify.py` — уведомления админам в Telegram
+- `background_tasks.py` — long-running задачи с polling; `find_active_task` игнорирует активные строки без живого владельца (`process_identity.is_owner_alive`)
+- `task_conflicts.py` — единый реестр взаимно исключающих фоновых задач (`update_system`, `rebuild_frontend` — «Пересборка интерфейса», `server_config`, `vpn_network_publish`, `portal_publish`, `site_diagnostics_close_ip`) → 409 с `active_task_id` и единым текстом «… уже выполняется. Дождитесь окончания.»; `panel_ops_lock(db)` — `flock` на `<sqlite-db>.panel-ops.lock` вокруг проверки конфликта и постановки задачи
+- `admin_notify.py` — уведомления администраторам в Telegram и в колокольчик панели
 
 ---
 
@@ -295,14 +312,15 @@
 
 | Модель | Назначение |
 |--------|------------|
-| `User`, `RefreshToken`, `ActiveWebSession` | Пользователи, сессии; у `User` личные NOC-поля: `noc_daily_time`, `noc_weekly_dow`, `noc_weekly_time` (+ `timezone` / `last_client_timezone`) |
+| `User`, `RefreshToken`, `ActiveWebSession` | Пользователи, сессии; у `User` личные NOC-поля: `noc_daily_time`, `noc_weekly_dow`, `noc_weekly_time` (+ `timezone` / `last_client_timezone`) и `totp_last_used_step` для одноразового TOTP |
 | `VpnConfig` | Привязка клиента к узлу и владельцу |
-| `Node` | Узел: `node_kind` ∈ {`vpn`,`proxy`} (default `vpn`); local/remote, API key, mTLS; `openvpn_remote_hosts` — JSON remote OpenVPN (VPN); `openvpn_multihome` — bool, multi-IP OpenVPN reply (VPN, node-local); у proxy — `destination_ip` (кэш DESTINATION); `linked_vpn_node_id` (опц. FK на VPN-узел; UI «Привязан к» HA-группа/сервер) |
+| `Node` | Узел: `node_kind` ∈ {`vpn`,`proxy`} (default `vpn`); local/remote, API key, mTLS; `ssh_host_key` (подтверждённый SSH host key); `openvpn_remote_hosts`: JSON remote OpenVPN (VPN); `openvpn_multihome`: bool, multi-IP OpenVPN reply (VPN, node-local); у proxy `destination_ip` (кэш DESTINATION); `linked_vpn_node_id` (опц. FK на VPN-узел; UI «Привязан к» HA-группа/сервер) |
 | `WgAccessPolicy`, `OpenVpnAccessPolicy`, `AmneziaWg2AccessPolicy` | Блокировки, лимиты трафика, сроки доступа по протоколам |
 | `UnlockCode`, `UnlockCodeRedemption` | Unlock-ключи и их погашения (на клиента + узел или на пользователя) |
 | `ClientPortalToken`, `UserPortalToken` | Ссылки портала клиента (`c_…`) и пользователя (`u_…`) |
 | `TrafficSessionState`, `UserTrafficStatProtocol`, `UserTrafficSample` | Трафик |
-| `NodeResourceSample`, `PanelResourceSample` | Метрики ресурсов |
+| `NodeResourceSample`, `PanelResourceSample` | Метрики ресурсов; у `PanelResourceSample` поле `source` различает снимки хоста (`host_snapshot`) и процесса панели (`panel_full`) |
+| `AdminPanelNotification`, `AdminPanelNotificationState` | Записи колокольчика и личное состояние администратора (прочитано, скрыто, отложено до, `updated_at` для SSE) |
 | `OpenVpnBufferGuardSettings`, `OpenVpnBufferGuardEvent` | OpenVPN Buffer Guard: настройки по узлу и события |
 | `ServerRebootRecord` | Запланированные перезагрузки ОС узла (общие для всех uvicorn-воркеров) |
 | `TelegramProcessedUpdate` | Уже обработанные update Telegram (защита от повторной обработки) |
@@ -346,9 +364,9 @@
 ## Telegram Mini App
 
 - Сборка: `vite build --mode tg-mini` → `backend/app/static/tg_mini/`
-- Роуты (`frontend/src/tg-mini/App.tsx`): Dashboard, Configs, Nodes, Settings
+- Роуты (`frontend/src/tg-mini/App.tsx`): Configs (`/configs`), Messages (`/messages`), AccessRequests (`/requests`), Clients (`/clients`), UnlockCodes (`/unlock-codes`), Settings (`/settings`); AdminConfigs подгружается лениво для админа
 - Auth: `TgAuthContext` + initData Telegram
-- API: `frontend/src/tg-mini/api.ts` → `/api/tg-mini/...`
+- API: `frontend/src/tg-mini/api.ts` → `/api/tg-mini/...` и допущенные панельные маршруты (`/api/me/plan-configs`, `/api/configs/...` и др.)
 
 ---
 

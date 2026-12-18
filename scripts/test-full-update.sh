@@ -430,7 +430,7 @@ install_main() {
   set +e
   bash -c '
     set -euo pipefail
-    WITH_DAEMON=false WITH_SYSTEMD=false WITH_NODE_AGENT=false NODE_ONLY=false PROXY_ONLY=false FORCE=false
+    WITH_SYSTEMD=false WITH_NODE_AGENT=false NODE_ONLY=false PROXY_ONLY=false FORCE=false
     NON_INTERACTIVE=false ACCEPT_DEFAULTS=false ACTION=install PURGE_REPO=false
     UPDATE_REQUESTED=false UPDATE_RESUME_STATE=""
     eval "$1"
@@ -631,14 +631,14 @@ echo "[test] экран: у устаревшего nginx — какие стро
 printf '    listen 443 ssl;\n\n    add_header X-Frame-Options "SAMEORIGIN" always;\n' >"$TMP/vhost"
 DETAIL_STUBS='fu_nginx_published() { :; }
   fu_nginx_targets() { printf "portal\tportal.example.com\t%s\n" "$TMPDIR/vhost"; }
-  fu_nginx_render() { printf "  listen 443 ssl;\n  client_max_body_size 32m;\n"; }
+  fu_nginx_render() { printf "  listen 443 ssl;\n  client_max_body_size 210m;\n"; }
   fu_firewall_configured() { :; }
   fu_firewall_args() { FU_FW_ARGS=(8000 9100 443 80 false true "" false 9101); }
 '
 run '' "$PREVIEW_STUBS$DETAIL_STUBS"'up_render 1a2b3c4'
 for line in \
   '      уберётся: add_header X-Frame-Options "SAMEORIGIN" always;' \
-  '      добавится: client_max_body_size 32m;' \
+  '      добавится: client_max_body_size 210m;' \
   '      Открыты для всех: 443, 80 — сайт панели через nginx' \
   '      Закрыт снаружи: 8000 — сама панель, доступ к ней только через nginx'; do
   grep -qxF "$line" "$TMP/out" && ok "строка: $line" || bad "нет строки «$line»: $(cat "$TMP/out")"

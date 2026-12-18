@@ -13,6 +13,7 @@ from app.services.background_gate import run_background_step
 from app.services.telegram_api import ALLOWED_UPDATES
 from app.services.telegram_bot_loop import run_on_bot_loop
 from app.services.telegram_transport import RELAY_NODES_SETTING, bot_api_post, last_relay_node_name
+from app.services.telegram_settings_service import resolve_telegram_mini_app_url
 from app.services.telegram_update_dedup import claim_telegram_update
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ def _polling_config() -> tuple[str, str] | None:
             return None
         if _get_setting(db, "telegram_bot_interactive_enabled", "false") != "true":
             return None
-        return token, _get_setting(db, "telegram_mini_app_url")
+        return token, resolve_telegram_mini_app_url(db)
 
 
 def _record(**values: str) -> None:
@@ -70,7 +71,7 @@ async def poll_once(offset: int) -> int:
                 continue
         try:
             await run_on_bot_loop(_handle_update(update, mini_app_url=mini_app_url))
-        except Exception:
+        except Exception:  # noqa: BLE001 - one broken update must not stop the polling loop
             logger.exception("Telegram update %s handling failed", update_id)
     await run_background_step(
         _record,
@@ -88,7 +89,7 @@ async def run_telegram_polling_loop() -> None:
             offset = await poll_once(offset)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a relay/Bot API failure pauses and retries the loop
             logger.warning("Telegram polling through relay node failed: %s", exc)
             await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
             await asyncio.sleep(ERROR_PAUSE_SECONDS)

@@ -11,6 +11,19 @@ interface ServiceMatrixProps {
   restartingName?: string | null
 }
 
+const SERVICE_STATUS_LABELS: Record<string, string> = {
+  active: 'работает',
+  inactive: 'остановлена',
+  failed: 'ошибка',
+  activating: 'запускается',
+  deactivating: 'останавливается',
+  reloading: 'перезагружается',
+}
+
+function serviceStatusLabel(status: string) {
+  return SERVICE_STATUS_LABELS[status] ?? status
+}
+
 export default function ServiceMatrix({
   services,
   allowRestart = false,
@@ -31,9 +44,14 @@ export default function ServiceMatrix({
             {s.active ? <Wifi size={14} /> : <WifiOff size={14} />}
           </div>
           <div className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium">{s.name}</span>
+            <span
+              className="block break-all text-sm font-medium leading-snug sm:truncate sm:break-normal"
+              title={s.name}
+            >
+              {s.name}
+            </span>
             <Badge variant={s.active ? 'success' : 'destructive'} className="mt-1">
-              {s.status}
+              {serviceStatusLabel(s.status)}
             </Badge>
           </div>
           {allowRestart && onRestart && (
@@ -41,12 +59,14 @@ export default function ServiceMatrix({
               type="button"
               variant="outline"
               size="sm"
-              className="shrink-0 gap-1"
+              className="shrink-0 gap-1 max-md:min-h-[44px]"
               disabled={restartingName === s.name}
               onClick={() => onRestart(s.name)}
+              aria-label={`Перезапустить службу ${s.name}`}
               title={s.active ? 'Перезапустить службу' : 'Перезапустить неактивную службу'}
             >
               <RefreshCw size={12} className={cn(restartingName === s.name && 'animate-spin')} />
+              <span className="md:hidden">Перезапустить</span>
             </Button>
           )}
         </div>

@@ -181,6 +181,15 @@ function setDiffDetails(mismatch: NodeSyncMismatch): string[] {
   return details
 }
 
+function certIssueClients(issues: OpenVpnProfileCertIssue[] | undefined): string[] {
+  return [...new Set((issues ?? []).map((issue) => issue.client_name).filter(Boolean))]
+}
+
+function certWarningText(count: number): string | null {
+  if (!count) return null
+  return `Предупреждение: сертификаты в .ovpn — затронуто клиентов: ${count}`
+}
+
 function formatVerifyMismatch(mismatch: NodeSyncMismatch): HaVerifyMismatchView {
   if (mismatch.kind === 'node_status') {
     return {
@@ -224,16 +233,22 @@ function formatVerifyMismatch(mismatch: NodeSyncMismatch): HaVerifyMismatchView 
 
   if (mismatch.kind === 'openvpn_profile_certs') {
     const issues = mismatch.issues ?? []
-    const details = issues.map(
-      (issue) =>
-        `${issue.client_name}: ${issue.filename} — сертификат ${PROFILE_CERT_STATUS_LABELS[issue.status] || issue.status}${
-          issue.serial_hex ? ` (${issue.serial_hex})` : ''
-        }`,
-    )
+    const clients = certIssueClients(issues)
+    const details = [
+      ...(clients.length ? [`Затронуто клиентов: ${clients.length}`] : []),
+      ...issues.map(
+        (issue) =>
+          `${issue.client_name}: ${issue.filename} — сертификат ${PROFILE_CERT_STATUS_LABELS[issue.status] || issue.status}${
+            issue.serial_hex ? ` (${issue.serial_hex})` : ''
+          }`,
+      ),
+    ]
     return {
       title: 'Недействительный сертификат в .ovpn',
-      details: details.length ? details : ['В профиле OpenVPN встроен отозванный или просроченный сертификат.'],
-      hint: 'Нажмите «Синхронизировать» — PKI и .ovpn будут скопированы с primary на replica без перевыпуска сертификатов.',
+      details: details.length
+        ? details
+        : ['В профиле OpenVPN встроен отозванный или просроченный сертификат.'],
+      hint: 'Это предупреждение: готовность к DNS-переключению и авто-лечение не меняются. Перевыпустите сертификат клиента или обновите .ovpn на узле.',
     }
   }
 
@@ -345,21 +360,33 @@ export function parseHaVerifyResult(
   groupName?: string,
   syncMode?: string,
 ): HaVerifyResultView {
+  const certs = result.openvpn_profile_certs
+  const replicaCertClients = (nodeId: number) =>
+    certIssueClients(certs?.replica_issues?.[String(nodeId)])
+
   const replicas = (result.replicas ?? []).map((replica) => {
     const nodeName = replica.node_name || String(replica.node_id)
     const ok = replica.mismatches.length === 0
+    const certWarning = certWarningText(replicaCertClients(replica.node_id).length)
+    const summary = ok
+      ? 'Реплика совпадает с основным узлом по всем проверкам.'
+      : `Найдено отличий: ${replica.mismatches.length}.`
 
     return {
       nodeName,
       online: replica.online,
       ok,
-      summary: ok
-        ? 'Реплика совпадает с основным узлом по всем проверкам.'
-        : `Найдено отличий: ${replica.mismatches.length}.`,
+      summary: ok && certWarning ? `${summary} ${certWarning}.` : summary,
       checkedItems: ok ? [...VERIFY_CHECKS] : undefined,
       mismatches: replica.mismatches.map(formatVerifyMismatch),
     }
   })
+
+  const certWarningCount = new Set([
+    ...certIssueClients(certs?.primary_issues),
+    ...Object.values(certs?.replica_issues ?? {}).flatMap(certIssueClients),
+  ]).size
+  const certWarning = certWarningText(certWarningCount)
 
   const mismatchCount = replicas.reduce((sum, replica) => sum + replica.mismatches.length, 0)
   const offlineReplicas = replicas.filter((replica) => !replica.online).map((replica) => replica.nodeName)
@@ -378,11 +405,13 @@ export function parseHaVerifyResult(
 
   const groupLabel = groupName ? `«${groupName}»` : `домен ${result.shared_domain}`
 
+  const description = result.ready
+    ? `Группа ${groupLabel}: основной узел и реплика совпадают. Failover по DNS можно включать.`
+    : `Группа ${groupLabel}: между основным узлом и репликой есть ${mismatchCount} отличий. До переключения DNS это нужно устранить.`
+
   return {
     title: result.ready ? 'Готово к DNS-переключению' : 'Есть расхождения',
-    description: result.ready
-      ? `Группа ${groupLabel}: основной узел и реплика совпадают. Failover по DNS можно включать.`
-      : `Группа ${groupLabel}: между основным узлом и репликой есть ${mismatchCount} отличий. До переключения DNS это нужно устранить.`,
+    description: certWarning ? `${description} ${certWarning}.` : description,
     variant: result.ready ? 'success' : 'warning',
     groupName,
     domain: result.shared_domain,

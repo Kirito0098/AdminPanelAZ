@@ -18,6 +18,7 @@ import {
   Bell,
 } from 'lucide-react'
 import {
+  ACTION_LOG_LIMIT,
   ApiError,
   downloadActionLogsExport,
   getActionLogs,
@@ -27,6 +28,7 @@ import {
 import { NodeBadge } from '@/components/NodeSelector'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
 import SettingsAlert from '@/components/settings/SettingsAlert'
+import { copyText } from '@/lib/clipboard'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import EmptyState from '@/components/ui/EmptyState'
@@ -55,12 +57,13 @@ import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import NotificationsFeed from '@/components/notifications/NotificationsFeed'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { usePageTab } from '@/hooks/usePageTab'
 import { formatDateTime } from '@/lib/datetime'
 import { actionLogDetailsLabel } from '@/lib/actionLogDetails'
 import { actionLogLabel } from '@/lib/actionLogLabels'
-import { groupConsecutiveActionLogs, type ActionLogGroup } from '@/lib/groupActionLogs'
+import { eventLineCountLabel } from '@/lib/eventLineCount'
+import { actionSearchScopeHint, groupConsecutiveActionLogs, type ActionLogGroup } from '@/lib/groupActionLogs'
 import { cn } from '@/lib/utils'
 import type {
   ActionLogEntry,
@@ -90,10 +93,6 @@ const levelLineStyles: Record<'error' | 'warn' | 'info', string> = {
 
 function downloadText(filename: string, text: string) {
   triggerFileDownload(text, filename)
-}
-
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text)
 }
 
 type LogViewerProps = {
@@ -146,8 +145,9 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
   const handleCopy = async () => {
     if (filteredLines.length === 0) return
     try {
-      await copyText(filteredLines.join('\n'))
-      success('Логи скопированы в буфер обмена')
+      const ok = await copyText(filteredLines.join('\n'))
+      if (ok) success('Логи скопированы в буфер обмена')
+      else notifyError('Не удалось скопировать логи')
     } catch {
       notifyError('Не удалось скопировать логи')
     }
@@ -295,7 +295,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
                 className="flex gap-3 hover:bg-zinc-900/60"
               >
                 {showLineNumbers && (
-                  <span className="w-8 shrink-0 select-none text-right text-zinc-600 tabular-nums">
+                  <span className="w-8 shrink-0 select-none text-right text-zinc-400 tabular-nums">
                     {lineNum}
                   </span>
                 )}
@@ -513,11 +513,12 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const [events, setEvents] = useState<OpenVpnEventProfile[]>([])
   const [openVpnSockets, setOpenVpnSockets] = useState<OpenVpnSocketStatus[]>([])
   const [socketsTimestamp, setSocketsTimestamp] = useState<string | null>(null)
+  const [eventsTimestamp, setEventsTimestamp] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
+  const [refreshSeq, setRefreshSeq] = useState(0)
   const [selectedProfile, setSelectedProfile] = useState<string>('all')
   const [actionSearch, setActionSearch] = useState('')
   const [expandedActionGroups, setExpandedActionGroups] = useState<Set<string>>(() => new Set())
@@ -547,8 +548,14 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   const activeTabRef = useRef<LogTab>(activeTab)
   activeTabRef.current = activeTab
 
+  const activeNodeId = activeNode?.id ?? null
+  // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
+  const requests = useLatestRequest(activeNodeId)
+  const prevNodeIdRef = useRef<number | null | undefined>(undefined)
+
   const load = useCallback(
     async (manual = false, initial = false, tabOverride?: string) => {
+      const isCurrent = requests.begin()
       if (initial) {
         setLoading(true)
         startGlobal()
@@ -567,7 +574,11 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
         const evtPromise = fetchEvents ? getOpenVpnEvents() : Promise.resolve(undefined)
         const socketsPromise = fetchSockets ? getOpenVpnSockets() : Promise.resolve(undefined)
         const [evt, sockets] = await Promise.all([evtPromise, socketsPromise])
-        if (evt !== undefined) setEvents(evt.profiles)
+        if (!isCurrent()) return
+        if (evt !== undefined) {
+          setEvents(evt.profiles)
+          setEventsTimestamp(evt.timestamp)
+        }
         if (sockets !== undefined) {
           setOpenVpnSockets(sockets.sockets)
           setSocketsTimestamp(sockets.timestamp)
@@ -578,52 +589,52 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
           actionLogsEnabled &&
           (manual || tab === 'actions' || (!actionsLoadedRef.current && (initial || !logsDashboardEnabled)))
         ) {
-          setActions(await getActionLogs())
+          const actionData = await getActionLogs()
+          if (!isCurrent()) return
+          setActions(actionData)
           actionsLoadedRef.current = true
         }
-        setCountdown(REFRESH_INTERVAL)
+        setRefreshSeq((n) => n + 1)
         if (manual) success('Логи обновлены')
       } catch (err) {
+        if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки логов'
         setLoadError(message)
         notifyError(message)
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
+        if (isCurrent()) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+        // Счётчик прогресса парный к startGlobal выше: снимать его нужно всегда.
         if (initial) doneGlobal()
       }
     },
-    [user?.role, notifyError, success, startGlobal, doneGlobal, logsDashboardEnabled, actionLogsEnabled],
+    [user?.role, notifyError, success, startGlobal, doneGlobal, logsDashboardEnabled, actionLogsEnabled, requests],
   )
 
   useEffect(() => {
-    // Node switch: reload for the tab the user is viewing. Tab deep-links are handled
-    // by the activeTab effect below, which soft-loads the newly opened tab.
+    // Node switch: clear the previous node's rows so they are never shown as the new node's
+    // logs, then reload for the tab the user is viewing. Tab deep-links are handled by the
+    // activeTab effect below, which soft-loads the newly opened tab.
     if (nodeLoading) return
+    const nextNodeId = activeNode?.id ?? null
+    if (prevNodeIdRef.current !== undefined && prevNodeIdRef.current !== nextNodeId) {
+      setEvents([])
+      setActions([])
+      setOpenVpnSockets([])
+      setSocketsTimestamp(null)
+      setEventsTimestamp(null)
+      setSelectedProfile('all')
+      setExpandedActionGroups(new Set())
+      setLoadError(null)
+      actionsLoadedRef.current = false
+    }
+    prevNodeIdRef.current = nextNodeId
     load(false, true, activeTabRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remount on node switch only
   }, [nodeLoading, activeNode?.id])
-
-  useIntervalWhenVisible(
-    () => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          void load(false, false)
-          return REFRESH_INTERVAL
-        }
-        return c - 1
-      })
-    },
-    1000,
-    {
-      // На вкладке «Уведомления» плашки автообновления нет — логи там не нужны.
-      enabled: autoRefresh && activeTab !== 'notifications',
-      onBecomeVisible: () => {
-        setCountdown(REFRESH_INTERVAL)
-        void load(false, false)
-      },
-    },
-  )
 
   const skipTabFetchRef = useRef(true)
   useEffect(() => {
@@ -688,6 +699,19 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
 
   const handleRefresh = () => load(true)
 
+  const autoRefreshControl = (
+    <AutoRefreshControl
+      enabled={autoRefresh}
+      onToggle={() => setAutoRefresh((v) => !v)}
+      intervalSec={REFRESH_INTERVAL}
+      refreshing={refreshing}
+      onManualRefresh={handleRefresh}
+      onAutoRefresh={() => void load(false, false)}
+      onBecomeVisible={() => void load(false, false)}
+      resetKey={refreshSeq}
+    />
+  )
+
   const handleExportActions = async () => {
     setExportingActions(true)
     try {
@@ -746,16 +770,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
               docsHref={DOCS.logs}
               titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
               description="События OpenVPN и действия администраторов"
-              actions={
-                <AutoRefreshControl
-                  enabled={autoRefresh}
-                  onToggle={() => setAutoRefresh((v) => !v)}
-                  countdown={countdown}
-                  intervalSec={REFRESH_INTERVAL}
-                  refreshing={refreshing}
-                  onManualRefresh={handleRefresh}
-                />
-              }
+              actions={autoRefreshControl}
             />
 
             <SettingsAlert variant="info" title="Данные активного узла">
@@ -797,6 +812,8 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
               Связь с узлом не подтверждена. Запустите проверку здоровья на странице «Узлы».
             </SettingsAlert>
           )}
+
+          {embedded && <div className="flex flex-wrap items-center justify-end gap-2">{autoRefreshControl}</div>}
 
           <InlineProgressBar active={refreshing} label="Обновление логов..." />
         </>
@@ -867,6 +884,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                 <CardTitle className="text-base">События management interface</CardTitle>
                 <CardDescription>
                   Хвост логов из Unix-сокетов OpenVPN на активном узле
+                  {eventsTimestamp && <> · обновлено {formatDateTime(eventsTimestamp)}</>}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -900,9 +918,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                       {selectedEventProfile && (
                         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <Badge variant="default">
-                            {selectedEventProfile.line_count > 0
-                              ? `${selectedEventProfile.line_count} строк`
-                              : 'Нет событий'}
+                            {eventLineCountLabel(selectedEventProfile.line_count, selectedEventProfile.recent_lines.length)}
                           </Badge>
                           <span>{selectedEventProfile.source_name}</span>
                         </div>
@@ -916,7 +932,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                             <div className="mb-3 flex flex-wrap items-center gap-2">
                               <span className="font-medium">{profile.profile}</span>
                               <Badge variant="default">
-                                {profile.line_count > 0 ? `${profile.line_count} строк` : 'Нет событий'}
+                                {eventLineCountLabel(profile.line_count, profile.recent_lines.length)}
                               </Badge>
                               <span className="text-xs text-muted-foreground">{profile.source_name}</span>
                             </div>
@@ -978,6 +994,12 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
                       className="pl-9"
                     />
                   </div>
+
+                  {actionSearch.trim() && actionSearchScopeHint(actions.length, ACTION_LOG_LIMIT) && (
+                    <p className="text-xs text-muted-foreground">
+                      {actionSearchScopeHint(actions.length, ACTION_LOG_LIMIT)}
+                    </p>
+                  )}
 
                   {actions.length === 0 ? (
                     <EmptyState

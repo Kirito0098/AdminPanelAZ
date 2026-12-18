@@ -34,10 +34,31 @@ const MessagesPage = lazyWithRetry(() => import('./pages/MessagesPage'))
 /**
  * «Портал и коды» теперь вкладка «Абонентов». Если модуль абонентов выключен,
  * а портал включён, старый /subscription остаётся самостоятельной страницей.
+ * Раздел админский: обычного пользователя возвращаем на главную, иначе
+ * SubscriptionEntry увёл бы его в админские «Абоненты».
  */
 function SubscriptionEntry() {
+  const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
+  if (user?.role !== 'admin') return <Navigate to="/" replace />
   return isEnabled('user_provisioning') ? <Navigate to="/users?tab=portal" replace /> : <SubscriptionPage />
+}
+
+/**
+ * Главная: «Клиенты» выключены, а «Абоненты» включены → вход ведёт на /users.
+ * Решение живёт в маршруте, а не в LoginPage: после входа контекст уже применил токен
+ * и обновил профиль, и гонка двух /auth/me уводила админа на пустую «Клиенты».
+ */
+export function IndexEntry() {
+  const { isEnabled } = useFeatureModules()
+  if (!isEnabled('clients_page') && isEnabled('user_provisioning')) {
+    return <Navigate to="/users" replace />
+  }
+  return (
+    <LazyPage>
+      <DashboardPage />
+    </LazyPage>
+  )
 }
 
 function AntizapretRedirect() {
@@ -65,7 +86,7 @@ export default function AppShell() {
                 <RouteProgress />
                 <Routes>
                   <Route path="/" element={<Layout />}>
-                    <Route index element={<LazyPage><DashboardPage /></LazyPage>} />
+                    <Route index element={<IndexEntry />} />
                     <Route
                       path="monitoring"
                       element={

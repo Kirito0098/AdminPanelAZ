@@ -17,6 +17,7 @@ import NodeTransportSelect from './NodeTransportSelect'
 type NodeActionsProps = {
   node: Node
   isActive: boolean
+  isReplica: boolean
   isProxy: boolean
   healthLoading: boolean
   activateLoading: boolean
@@ -26,6 +27,7 @@ type NodeActionsProps = {
   onRestart: () => void
   onRotateKey: () => void
   onTransportChange: (transport: NodeTransportId) => void
+  onConfigureSsh?: () => void
   onEdit: () => void
   onDelete: () => void
   /** Stage 4: выдать сервер пользователям (показывается только для доступных серверов). */
@@ -36,6 +38,7 @@ type NodeActionsProps = {
 export default function NodeActions({
   node,
   isActive,
+  isReplica,
   isProxy,
   healthLoading,
   activateLoading,
@@ -45,6 +48,7 @@ export default function NodeActions({
   onRestart,
   onRotateKey,
   onTransportChange,
+  onConfigureSsh,
   onEdit,
   onDelete,
   onAssignToUsers,
@@ -55,7 +59,7 @@ export default function NodeActions({
 
   return (
     <div className={cn('flex flex-wrap items-center', compact ? 'justify-end gap-0.5' : 'gap-2')}>
-      {!isProxy && !isActive && (
+      {!isProxy && !isReplica && !isActive && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
@@ -74,7 +78,8 @@ export default function NodeActions({
       <Button
         variant={compact ? 'ghost' : 'outline'}
         size={btnSize}
-        title="Проверить связь"
+        title="Здоровье"
+        aria-label="Здоровье"
         disabled={healthLoading}
         onClick={onHealth}
       >
@@ -85,7 +90,7 @@ export default function NodeActions({
         )}
         {!compact && 'Здоровье'}
       </Button>
-      {!isProxy && (
+      {!isProxy && !node.is_local && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
@@ -96,7 +101,7 @@ export default function NodeActions({
           {!compact && 'Обновить'}
         </Button>
       )}
-      {!isProxy && (
+      {!isProxy && !node.is_local && (
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
@@ -113,6 +118,7 @@ export default function NodeActions({
             node={node}
             compact={compact}
             onChange={onTransportChange}
+            onConfigureSsh={onConfigureSsh}
           />
           {!isProxy && (
             <Button

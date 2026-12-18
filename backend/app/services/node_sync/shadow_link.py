@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import NodeSyncGroup, VpnConfig
 from app.services.node_sync.groups import get_replica_nodes, is_auto_sync_enabled
-from app.services.node_sync.replicate import upsert_shadow_config
+from app.services.node_sync.replicate import copy_primary_config_fields, upsert_shadow_config
 
 
 def _empty_result() -> dict[str, list[dict[str, Any]]]:
@@ -56,13 +56,20 @@ def format_shadow_link_warning(result: dict[str, Any]) -> str | None:
     return "HA shadow linking: " + "; ".join(parts)
 
 
-def link_shadow_configs_for_group(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
+def link_shadow_configs_for_group(
+    db: Session,
+    group: NodeSyncGroup,
+    *,
+    only_replica_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """Link existing primary/replica VpnConfig rows for auto-sync event handlers."""
     if not is_auto_sync_enabled(group):
         return _empty_result()
 
     result = _empty_result()
     replica_nodes = get_replica_nodes(db, group)
+    if only_replica_ids is not None:
+        replica_nodes = [node for node in replica_nodes if node.id in only_replica_ids]
     if not replica_nodes:
         return result
 
@@ -91,8 +98,7 @@ def link_shadow_configs_for_group(db: Session, group: NodeSyncGroup) -> dict[str
 
             if existing is not None and existing.ha_primary_config_id == primary_config.id:
                 existing.sync_group_id = group.id
-                existing.cert_expire_days = primary_config.cert_expire_days
-                existing.cert_expires_at = primary_config.cert_expires_at
+                copy_primary_config_fields(existing, primary_config)
                 result["already_linked"].append(
                     _shadow_entry(
                         primary_config=primary_config,

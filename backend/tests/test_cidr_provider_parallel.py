@@ -88,29 +88,27 @@ def test_six_providers_fetched_in_parallel_keep_order(service, monkeypatch):
     names = _providers(6)
     _patch_providers(monkeypatch, names)
 
+    barrier = threading.Barrier(3)
+    parallel_phase = False
+
     def fake_download(url, timeout=45):
-        time.sleep(FETCH_SLEEP)
+        if parallel_phase:
+            barrier.wait(timeout=10)
         return "10.10.0.0/24\n10.11.0.0/24\n"
 
     monkeypatch.setattr(db_service, "_download_text", fake_download)
 
     monkeypatch.setenv("CIDR_DB_PROVIDER_FETCH_WORKERS", "1")
-    started = time.monotonic()
     serial_result = svc.refresh_all_providers(selected_files=names, triggered_by="test")
-    serial_elapsed = time.monotonic() - started
     assert serial_result["providers_updated"] == len(names)
 
     CidrDbUpdaterService._source_cache.clear()
     monkeypatch.setenv("CIDR_DB_PROVIDER_FETCH_WORKERS", "3")
-    started = time.monotonic()
+    parallel_phase = True
     result = svc.refresh_all_providers(selected_files=names, triggered_by="test")
-    parallel_elapsed = time.monotonic() - started
 
     assert result["providers_updated"] == len(names)
     assert list(result["per_provider"]) == names
-    # Two waves of three workers stay well below the serial run.
-    assert parallel_elapsed < serial_elapsed * 0.6, (serial_elapsed, parallel_elapsed)
-    assert parallel_elapsed < 2 * FETCH_SLEEP * 2.5, parallel_elapsed
 
 
 def test_one_provider_failure_does_not_break_others(service, monkeypatch):

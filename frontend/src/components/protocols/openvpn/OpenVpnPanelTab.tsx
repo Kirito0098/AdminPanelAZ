@@ -55,11 +55,19 @@ function OpenVpnMultihomeToggle({
     [notifyWarning],
   )
 
+  const nodeIdRef = useRef(nodeId)
+  nodeIdRef.current = nodeId
+  const savingRef = useRef(saving)
+  savingRef.current = saving
+  const restoringRef = useRef(restoring)
+  restoringRef.current = restoring
+
   const restoreToDisk = useCallback(async () => {
-    if (nodeId == null || saving || disabled || restoring) return
+    const id = nodeIdRef.current
+    if (id == null || savingRef.current || restoringRef.current) return
     setRestoring(true)
     try {
-      const data = await putNodeOpenVpnMultihome(nodeId, true)
+      const data = await putNodeOpenVpnMultihome(id, true)
       applyState(data)
       if (!data.warnings?.length) {
         success('OpenVPN multihome восстановлен на диске после setup.sh')
@@ -69,7 +77,7 @@ function OpenVpnMultihomeToggle({
     } finally {
       setRestoring(false)
     }
-  }, [applyState, disabled, nodeId, notifyError, restoring, saving, success])
+  }, [applyState, notifyError, success])
 
   const load = useCallback(async () => {
     if (nodeId == null) {

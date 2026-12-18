@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.node_manager import (
     check_node_health,
     get_active_node_id,
+    is_vpn_node,
     node_metadata_dict,
     set_active_node_id,
     sync_local_node,
@@ -25,6 +28,7 @@ from app.services.telegram_bot_handlers.base import (
     is_admin,
     unlinked_message,
 )
+from app.services.telegram_bot_handlers.ui import format_bot_timestamp
 from app.services import telegram_bot_i18n as i18n
 
 _PAGE_SIZE = 6
@@ -44,7 +48,7 @@ def _list_nodes(db: Session) -> list[Node]:
 def _format_last_seen(value: datetime | None) -> str:
     if not value:
         return i18n.NODES_NONE
-    return value.strftime("%Y-%m-%d %H:%M UTC")
+    return format_bot_timestamp(value.isoformat())
 
 
 def _node_meta_lines(node: Node) -> list[str]:
@@ -88,7 +92,7 @@ def _format_node_card(node: Node, *, active_id: int | None) -> str:
             host=escape(node.host or ""),
             port=node.port,
             status_icon=icon,
-            status=status.value,
+            status=i18n.NODES_STATUS_LABELS.get(status.value, status.value),
             transport=transport,
             last_seen=_format_last_seen(node.last_seen_at),
         ),
@@ -118,11 +122,11 @@ def _list_keyboard(nodes: list[Node], page: int, *, active_id: int | None) -> di
     return inline_keyboard(rows)
 
 
-def _detail_keyboard(node: Node, *, active_id: int | None) -> dict:
+def _detail_keyboard(node: Node, *, active_id: int | None, is_replica: bool = False) -> dict:
     rows: list[list[dict]] = [
         [inline_button(i18n.BTN_NODES_HEALTH, callback_data=f"ndh:{node.id}")],
     ]
-    if active_id != node.id:
+    if is_vpn_node(node) and not is_replica and active_id != node.id:
         rows.append([inline_button(i18n.BTN_NODES_ACTIVATE, callback_data=f"nda:{node.id}")])
     rows.append([inline_button(i18n.BTN_NODES_BACK, callback_data="nodes:0")])
     return inline_keyboard(rows)
@@ -132,12 +136,29 @@ def _get_node(db: Session, node_id: int) -> Node | None:
     return db.query(Node).filter(Node.id == node_id).first()
 
 
-async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int | None = None) -> None:
+def _detach_node_for_network(db: Session, node: Node) -> None:
+    """Detach the node with loaded fields: a node HTTP call must not run on an open SQLite transaction."""
+    if node in db:
+        db.refresh(node)
+        db.expunge(node)
+    db.commit()
+
+
+async def _require_nodes_admin_ctx(ctx: BotContext) -> bool:
     if ctx.user is None:
         await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
+        return False
     if not is_admin(ctx.user):
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return False
+    if not get_feature_service().is_enabled("nodes"):
+        await send_message(ctx.bot_token, ctx.chat_id, module_disabled_message("nodes"))
+        return False
+    return True
+
+
+async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int | None = None) -> None:
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     nodes = _list_nodes(ctx.db)
@@ -162,11 +183,7 @@ async def handle_nodes_root(ctx: BotContext, *, page: int = 0, message_id: int |
 
 
 async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)
@@ -175,8 +192,11 @@ async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int |
         return
 
     active_id = get_active_node_id(ctx.db)
+    from app.services.node_sync.groups import find_sync_group_containing_node
+
+    _group, ha_role = find_sync_group_containing_node(ctx.db, node.id)
     text = _format_node_card(node, active_id=active_id)
-    markup = _detail_keyboard(node, active_id=active_id)
+    markup = _detail_keyboard(node, active_id=active_id, is_replica=ha_role == "replica")
     if message_id is not None:
         await edit_message_text(ctx.bot_token, ctx.chat_id, message_id, text, reply_markup=markup)
     else:
@@ -184,11 +204,7 @@ async def handle_node_detail(ctx: BotContext, node_id: int, *, message_id: int |
 
 
 async def handle_node_health(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)
@@ -196,19 +212,16 @@ async def handle_node_health(ctx: BotContext, node_id: int, *, message_id: int |
         await send_message(ctx.bot_token, ctx.chat_id, i18n.NODES_NOT_FOUND)
         return
 
+    _detach_node_for_network(ctx.db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, ctx.db)
-    ctx.db.commit()
-    ctx.db.refresh(node)
+    if node in ctx.db:
+        ctx.db.refresh(node)
     await handle_node_detail(ctx, node_id, message_id=message_id)
 
 
 async def handle_node_activate(ctx: BotContext, node_id: int, *, message_id: int | None = None) -> None:
-    if ctx.user is None:
-        await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
-        return
-    if not is_admin(ctx.user):
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+    if not await _require_nodes_admin_ctx(ctx):
         return
 
     node = _get_node(ctx.db, node_id)
@@ -216,12 +229,19 @@ async def handle_node_activate(ctx: BotContext, node_id: int, *, message_id: int
         await send_message(ctx.bot_token, ctx.chat_id, i18n.NODES_NOT_FOUND)
         return
 
-    set_active_node_id(ctx.db, node.id)
+    try:
+        set_active_node_id(ctx.db, node.id)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        await send_message(ctx.bot_token, ctx.chat_id, detail)
+        return
     ctx.db.commit()
+    _detach_node_for_network(ctx.db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, ctx.db)
     ctx.db.commit()
-    ctx.db.refresh(node)
+    if node in ctx.db:
+        ctx.db.refresh(node)
 
     from app.config import get_settings
     from app.services.action_log import log_action

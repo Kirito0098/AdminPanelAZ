@@ -199,6 +199,8 @@ def test_sync_error_skips_doall(profiles_ok, adapter):
 
 
 def test_helper_reports_every_step_key(monkeypatch, profiles_ok, adapter):
+    # AZ-AWG2 may be installed on the host running the suite: keep the step set host-independent.
+    monkeypatch.setattr("app.services.awg2.is_awg2_installed", lambda: False)
     adapter.sync_cidr_providers.return_value = {"restored": []}
     adapter.apply_config_changes.return_value = "doall ok"
     adapter.ensure_openvpn_multihome.return_value = {"changed": False}

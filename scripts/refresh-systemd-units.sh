@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Переустановка установленных systemd unit’ов из шаблонов репо (после git pull / UI «Обновить»).
-# Нужен для старых unit’ов с ExecStart=…/start.sh: без refresh restart падает.
 # Не перезапускает сервисы — caller делает systemctl restart.
 set -euo pipefail
 
@@ -41,16 +40,29 @@ _env_file_value() {
   env_file_get "$1" "$2"
 }
 
+_export_args() {
+  local pair
+  for pair in "$@"; do
+    export "${pair%%=*}=${pair#*=}"
+  done
+}
+
 # _install <установленный unit> <установщик> [ПЕРЕМЕННАЯ=значение…]. REFRESH_PREVIEW=1 — не ставить, а напечатать
 # имя службы, если собранный заново unit отличается от установленного.
 _install() {
   local unit="$1" script="$2" rendered
   shift 2
   if [[ "$PREVIEW" != 1 ]]; then
-    env "$@" "$script"
+    (
+      _export_args "$@"
+      "$script"
+    )
     return
   fi
-  rendered="$(env "$@" UNIT_RENDER_ONLY=1 "$script")"
+  rendered="$(
+    _export_args "$@"
+    UNIT_RENDER_ONLY=1 "$script"
+  )"
   if [[ "$rendered" != "$(cat "$unit")" ]]; then
     basename "$unit" .service
   fi

@@ -4,6 +4,7 @@ import {
 } from './http'
 import type {
   BackupEntry,
+  BackupRestoreResponse,
   BackupSettings,
   PreRestoreSnapshot,
   VpnNetworkSettings,
@@ -18,9 +19,10 @@ import type {
   DdnsActionResponse,
   CloudflareProxySettings,
   CloudflareProxySettingsUpdatePayload,
+  GeoIpStatus,
   CloudflareProxyRefreshResponse,
   TelegramSettings,
-  TelegramLinkCode,
+  TelegramLinkCodeResponse,
   TelegramBotInfo,
   AdminNotifySettings,
   DpiAnalysisResult,
@@ -57,7 +59,7 @@ export async function createBackup(
 }
 
 export async function restoreBackup(fileName: string, password?: string) {
-  return apiFetch<{ message: string; detail?: Record<string, unknown> }>('/backups/restore', {
+  return apiFetch<BackupRestoreResponse>('/backups/restore', {
     method: 'POST',
     body: JSON.stringify({
       file_name: fileName,
@@ -86,7 +88,7 @@ export async function getPreRestoreSnapshots() {
 }
 
 export async function rollbackToPreRestoreSnapshot(snapshotId: string) {
-  return apiFetch<{ message: string; detail?: Record<string, unknown> }>(
+  return apiFetch<BackupRestoreResponse>(
     `/backups/pre-restore/${encodeURIComponent(snapshotId)}/restore`,
     { method: 'POST' },
   )
@@ -184,7 +186,7 @@ export async function updateTelegramSettings(data: {
   notify_enabled?: boolean
   notify_on_backup?: boolean
   interactive_enabled?: boolean
-  auth_method?: 'oidc' | 'legacy'
+  auth_method?: 'oidc' | 'legacy' | 'none'
   oidc_enabled?: boolean
   oidc_client_id?: string
   oidc_client_secret?: string
@@ -220,7 +222,7 @@ export async function deleteTelegramWebhook() {
 }
 
 export async function getTelegramLinkCode(currentPassword: string) {
-  return apiFetch<TelegramLinkCode>('/telegram/link-code', {
+  return apiFetch<TelegramLinkCodeResponse>('/telegram/link-code', {
     method: 'POST',
     body: JSON.stringify({ current_password: currentPassword }),
   })
@@ -241,6 +243,7 @@ export async function getAdminNotifySettings() {
 export async function updateAdminNotifySettings(data: {
   telegram_id?: string
   recipient_user_ids?: number[]
+  recipient_user_ids_all?: boolean
   events?: Record<string, boolean>
   node_offline_grace_seconds?: number
 }) {
@@ -251,7 +254,7 @@ export async function updateAdminNotifySettings(data: {
 }
 
 export async function testAdminNotify() {
-  return apiFetch('/settings/admin-notify/test', { method: 'POST' })
+  return apiFetch<{ message: string }>('/settings/admin-notify/test', { method: 'POST' })
 }
 
 export async function testAdminNotifyEvent(event: string) {
@@ -326,8 +329,11 @@ export async function applyServerConfig(steps: string[]) {
   })
 }
 
-export async function applySystemUpdate() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/system/update', { method: 'POST' })
+export async function applySystemUpdate(allowLocalBuild = false) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/system/update', {
+    method: 'POST',
+    body: JSON.stringify({ allow_local_build: allowLocalBuild }),
+  })
 }
 
 export async function restartPanel() {
@@ -352,8 +358,19 @@ export async function getPendingServerReboots() {
   return apiFetch<ServerRebootPendingResponse>('/settings/reboot/pending')
 }
 
-export async function rebuildPanel() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/system/rebuild', { method: 'POST' })
+export async function rebuildPanel(allowLocalBuild = false) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/system/rebuild', {
+    method: 'POST',
+    body: JSON.stringify({ allow_local_build: allowLocalBuild }),
+  })
+}
+
+export async function getRebuildPreflight() {
+  return apiFetch<{
+    local_build_risky: boolean
+    mem_total_kb: number | null
+    swap_total_kb: number | null
+  }>('/system/rebuild/preflight')
 }
 
 export async function getScannerBans() {
@@ -371,8 +388,16 @@ export async function clearScannerBans() {
   return apiFetch<{ message: string }>('/security/scanner-bans/clear', { method: 'POST' })
 }
 
-export async function checkSystemUpdates() {
-  return apiFetch<{ updates_available: boolean; commits_behind: number; local_hash?: string }>('/system/updates')
+export async function checkSystemUpdates(force = false) {
+  return apiFetch<{
+    updates_available: boolean
+    commits_behind: number
+    local_hash?: string
+    frontend_artifact_ready?: boolean
+    frontend_artifact_status?: string
+    frontend_artifact_reason?: string
+    local_build_risky?: boolean
+  }>(force ? '/system/updates?force=true' : '/system/updates')
 }
 
 export function downloadBackup(fileName: string) {
@@ -382,4 +407,8 @@ export function downloadBackup(fileName: string) {
 /** POST /maintenance/chat-attachments/purge — убрать фото из переписок и очистить кэш превью. */
 export async function purgeChatAttachments() {
   return apiFetch<{ message: string }>('/maintenance/chat-attachments/purge', { method: 'POST' })
+}
+
+export async function getGeoIpStatus() {
+  return apiFetch<GeoIpStatus>('/maintenance/geoip-status')
 }

@@ -1,6 +1,11 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
+
 from app.models import SyncStatus
+from app.services.node_http_gate import NodeHttpBusy
+from app.services.node_link_errors import CODE_BUSY, link_error_detail
 from app.services.node_sync import push_full
 from app.services.node_sync.vpn_state_sync import Awg2NotInstalledError
 from app.services.openvpn_pki import ProfileValidationResult
@@ -118,7 +123,8 @@ def test_push_full_continue_on_error_processes_all_replicas():
     assert result["failed"][0]["node_id"] == 3
     assert "restore failed" in result["failed"][0]["error"]
     assert result["success"] is False
-    link_shadow.assert_not_called()
+    # Успешно восстановленные реплики линкуются даже при падении другой.
+    link_shadow.assert_called_once_with(db, group, only_replica_ids={2, 4})
     assert copy_profiles.call_count == 2
     assert prune_mock.call_count == 2
     for adapter in (adapter_ok_1, adapter_ok_2):
@@ -423,6 +429,31 @@ def test_push_full_skips_awg2_when_layer_missing():
     sync.assert_not_called()
 
 
+def test_push_full_failed_later_replica_is_not_also_in_restored():
+    primary_adapter = MagicMock()
+    primary_adapter.create_antizapret_backup.return_value = {
+        "archive_name": "backup.tar.gz",
+        "archive_path": "/tmp/backup.tar.gz",
+    }
+    primary_adapter.download_antizapret_backup.return_value = b"archive-bytes"
+    primary_adapter.get_awg2_health.return_value = {"installed": False}
+    replica_adapter = _successful_replica_adapter()
+    reapply = MagicMock(side_effect=RuntimeError("reblock boom"))
+
+    result = _run_single_replica_push(
+        primary_adapter=primary_adapter,
+        replica_adapter=replica_adapter,
+        reapply=reapply,
+    )
+
+    assert result["success"] is False
+    assert result["restored"] == []
+    assert len(result["failed"]) == 1
+    assert result["failed"][0]["node_id"] == 2
+    assert result["failed"][0]["failed_step"] == "reblock"
+    assert "reblock boom" in result["failed"][0]["error"]
+
+
 def test_push_full_fails_when_profile_copy_raises():
     group = _make_group(replica_ids=[2])
     primary = _make_node(1, "primary-1")
@@ -512,3 +543,114 @@ def test_push_full_fails_when_replica_profile_certs_invalid():
     assert result["success"] is False
     assert "client-a:revoked" in result["failed"][0]["error"]
     assert "После копии .ovpn" in result["failed"][0]["error"]
+
+
+def test_local_primary_archive_reaches_replica_as_a_path(tmp_path):
+    from app.services.antizapret import AntiZapretService
+    from app.services.node_adapter import LocalNodeAdapter
+
+    archive = tmp_path / "backup-1.2.3.4.tar.gz"
+    archive.write_bytes(b"archive-payload")
+    primary_adapter = LocalNodeAdapter(AntiZapretService(base_path=tmp_path))
+    download = MagicMock(side_effect=AssertionError("локальный архив не копируется"))
+    replica_adapter = _successful_replica_adapter()
+
+    with patch.object(
+        primary_adapter,
+        "create_antizapret_backup",
+        return_value={"archive_name": archive.name, "archive_path": str(archive)},
+    ), patch.object(primary_adapter, "download_antizapret_backup", download):
+        result = _run_single_replica_push(primary_adapter=primary_adapter, replica_adapter=replica_adapter)
+
+    assert result["success"] is True
+    download.assert_not_called()
+    args = replica_adapter.restore_antizapret_backup.call_args.args
+    assert args == (str(archive), archive.name)
+    assert replica_adapter.restore_antizapret_backup.call_args.kwargs == {"ha_replica": True}
+
+
+def test_remote_primary_archive_is_streamed_and_cleaned_up():
+    from pathlib import Path
+
+    primary_adapter = MagicMock()
+    primary_adapter.create_antizapret_backup.return_value = {
+        "archive_name": "backup.tar.gz",
+        "archive_path": "/root/backup.tar.gz",
+    }
+    streamed: dict[str, object] = {}
+
+    def fake_download_to(path, archive_name):
+        streamed["path"] = Path(path)
+        streamed["archive_name"] = archive_name
+        Path(path).write_bytes(b"archive-payload")
+        return Path(path)
+
+    primary_adapter.download_antizapret_backup_to.side_effect = fake_download_to
+    replica_adapter = _successful_replica_adapter()
+
+    result = _run_single_replica_push(primary_adapter=primary_adapter, replica_adapter=replica_adapter)
+
+    assert result["success"] is True
+    assert streamed["archive_name"] == "backup.tar.gz"
+    assert replica_adapter.restore_antizapret_backup.call_args.args[0] == str(streamed["path"])
+    primary_adapter.download_antizapret_backup.assert_not_called()
+    assert not streamed["path"].exists()
+
+
+# --- preflight: busy is retryable, offline still blocks (nodes-02-F12) -------
+
+
+def _preflight_env(monkeypatch, health):
+    node = _make_node(1, "primary")
+    db = MagicMock()
+    db.get.return_value = node
+    group = _make_group(primary_id=1)
+    group.replica_node_ids = "[]"
+
+    def fake_health(_node):
+        if isinstance(health, Exception):
+            raise health
+        return health
+
+    monkeypatch.setattr("app.services.node_manager.check_node_health", fake_health)
+    return db, group
+
+
+@pytest.mark.parametrize(
+    "health_exc",
+    [
+        pytest.param(NodeHttpBusy("127.0.0.1:9100"), id="node_http_busy"),
+        pytest.param(
+            HTTPException(status_code=503, detail=link_error_detail(CODE_BUSY, "Агент узла занят другой операцией")),
+            id="agent_503_busy",
+        ),
+    ],
+)
+def test_preflight_busy_agent_returns_retryable_blocker(monkeypatch, health_exc):
+    db, group = _preflight_env(monkeypatch, health_exc)
+
+    blockers = push_full.preflight_push_full_links(db, group)
+
+    assert [item["code"] for item in blockers] == [CODE_BUSY]
+    assert blockers[0]["node_name"] == "primary"
+    assert blockers[0]["hint"]
+
+
+def test_preflight_offline_node_still_blocks_push_full(monkeypatch):
+    health = {
+        "status": "offline",
+        "link_error": {"code": "node_timeout", "message": "Таймаут", "hint": "Проверьте сеть"},
+    }
+    db, group = _preflight_env(monkeypatch, health)
+
+    blockers = push_full.preflight_push_full_links(db, group)
+
+    assert [item["code"] for item in blockers] == ["node_timeout"]
+
+
+def test_preflight_unexpected_http_error_still_aborts(monkeypatch):
+    db, group = _preflight_env(monkeypatch, HTTPException(status_code=502, detail="agent exploded"))
+
+    with pytest.raises(HTTPException):
+        push_full.preflight_push_full_links(db, group)
+

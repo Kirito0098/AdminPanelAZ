@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import subprocess
 import sys
@@ -18,6 +19,10 @@ from fastapi import HTTPException  # noqa: E402
 
 from app.services.backup_manager import BackupManager  # noqa: E402
 from app.services.backup_overlays import apply_backup_overlays  # noqa: E402
+from app.services.backup_telegram_privacy import (  # noqa: E402
+    archive_is_encrypted,
+    decrypted_backup_archive,
+)
 
 
 def _default_install_dir() -> str:
@@ -27,6 +32,7 @@ def _default_install_dir() -> str:
 def _env_value(env_path: Path, key: str, default: str) -> str:
     if not env_path.is_file():
         return default
+    found: str | None = None
     for line in env_path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
@@ -34,8 +40,8 @@ def _env_value(env_path: Path, key: str, default: str) -> str:
         name, value = stripped.split("=", 1)
         if name.strip() != key:
             continue
-        return value.strip().strip('"').strip("'")
-    return default
+        found = value.strip().strip('"').strip("'")
+    return default if found is None else found
 
 
 def _sqlite_path_from_env(env_path: Path, key: str, default: Path, backend_root: Path) -> Path:
@@ -161,6 +167,13 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _archive_password(archive: Path) -> str | None:
+    """BACKUP_PASSWORD for cron, interactive prompt otherwise — never on the command line."""
+    if not archive_is_encrypted(archive):
+        return None
+    return os.environ.get("BACKUP_PASSWORD", "").strip() or getpass.getpass("Пароль бэкапа: ").strip() or None
+
+
 def cmd_restore(args: argparse.Namespace) -> int:
     install_dir = os.path.abspath(args.install_dir)
     manager = _build_manager(install_dir)
@@ -169,14 +182,22 @@ def cmd_restore(args: argparse.Namespace) -> int:
     try:
         from app.services.client_portal import sync_portal_domain_after_restore
 
-        payload = manager.load_restore_payload(args.backup_name, allow_absolute_path=True)
+        archive_path = manager.get_backup_path(args.backup_name, allow_absolute_path=True)
+        with decrypted_backup_archive(archive_path, _archive_password(archive_path)) as source:
+            payload = (
+                manager.load_restore_payload(str(source), allow_absolute_path=True)
+                if source != archive_path
+                else manager.load_restore_payload(args.backup_name, allow_absolute_path=True)
+            )
         result = manager.apply_restore_payload(payload)
-        apply_backup_overlays(payload, mode="local", config_root=config_root)
+        overlay_warnings = apply_backup_overlays(payload, mode="local", config_root=config_root) or []
         portal = sync_portal_domain_after_restore(
             db_path=manager.db_path,
             env_path=manager.env_path,
         )
         print(result.get("file_name", ""))
+        for warning in overlay_warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
         if payload.get("configs"):
             print("Для списков AntiZapret выполните Применение, иначе маршрутизация останется устаревшей.")
         if payload.get("configs") or (payload.get("_files") or {}).get("awg2"):
@@ -232,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     restore_parser = subparsers.add_parser("restore", help="Восстановить из бэкапа")
     restore_parser.add_argument(
         "backup_name",
-        help="Имя файла или абсолютный путь к архиву .tar.gz",
+        help="Имя файла или абсолютный путь к архиву .tar.gz или .tar.gz.enc",
     )
     restore_parser.set_defaults(func=cmd_restore)
 

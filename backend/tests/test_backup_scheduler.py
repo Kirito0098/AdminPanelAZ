@@ -153,9 +153,77 @@ def test_cli_include_awg2_exports_overlay(tmp_path: Path, monkeypatch):
 
 
 def test_backup_telegram_sends_synchronously():
-    create_src = inspect.getsource(backup_scheduler._run_auto_backup_once)
+    create_src = inspect.getsource(backup_scheduler._send_archive_to_telegram)
     from app.routers import backups as backups_mod
 
     router_src = inspect.getsource(backups_mod._create_backup_with_optional_telegram)
     assert "run_async=False" in create_src
     assert "run_async=False" in router_src
+
+
+def test_collect_awg2_backup_archive_reports_export_failure(monkeypatch):
+    adapter = MagicMock()
+    adapter.get_awg2_health.return_value = {"installed": True}
+    adapter.export_awg2_backup.side_effect = RuntimeError("node down")
+    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(
+        backup_scheduler,
+        "get_feature_service",
+        lambda: MagicMock(is_enabled=lambda key: key == "awg2"),
+    )
+    failures: list[str] = []
+
+    assert backup_scheduler.collect_awg2_backup_archive(MagicMock(), failures) is None
+    assert len(failures) == 1
+    assert "node down" in failures[0]
+
+
+def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.database import Base
+    from app.models import AppSetting
+    from app.services.admin_notify import admin_notify_service
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    db = factory()
+    for key, value in {
+        "backup_auto_enabled": "true",
+        "backup_awg2_enabled": "true",
+        "backup_az_enabled": "false",
+    }.items():
+        db.add(AppSetting(key=key, value=value))
+    db.commit()
+    db.close()
+
+    archive = tmp_path / "panel.tar.gz"
+    archive.write_bytes(b"panel")
+    manager = MagicMock()
+    manager.create_backup.return_value = {"file_name": archive.name}
+    notices: list[dict] = []
+
+    def _collect(_db, failures=None):
+        failures.append("RuntimeError: node down")
+
+    monkeypatch.setattr(backup_scheduler, "SessionLocal", factory)
+    monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: manager)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db: None)
+    monkeypatch.setattr(backup_scheduler, "collect_awg2_backup_archive", _collect)
+    monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
+    monkeypatch.setattr(admin_notify_service, "send_settings_change", lambda _db, **kw: notices.append(kw))
+
+    backup_scheduler._run_auto_backup_once(
+        app_root=tmp_path,
+        backup_root=tmp_path / "backups",
+        db_path=tmp_path / "panel.db",
+        env_path=tmp_path / ".env",
+        cidr_db_path=None,
+    )
+
+    assert [n["settings_key"] for n in notices] == ["settings_backup_awg2_skipped"]
+    assert "node down" in notices[0]["details"]
+    engine.dispose()

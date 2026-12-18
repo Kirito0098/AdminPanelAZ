@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy.orm import Session
 
 from app.models import User, UserRole
+from app.services import telegram_bot_i18n as i18n
+from app.services.shared_state import delete_state, pop_state, put_state
 from app.services.telegram_api import send_message
 from app.services.unlock_codes import redeem_unlock_code_for_user
 from app.services.unlock_redeem_rate_limit import unlock_redeem_rate_limit_service
 
-# In-memory FSM: telegram_id -> awaiting code
-_awaiting_code: set[str] = set()
+NAMESPACE = "tg_redeem_code"
+PENDING_TTL = timedelta(minutes=15)
 
 
 async def start_redeem_prompt(bot_token: str, chat_id: str) -> None:
-    _awaiting_code.add(str(chat_id))
-    await send_message(
-        bot_token,
-        chat_id,
-        "Пришлите ключ продления одним сообщением. Ключ выдаёт администратор; передумали — /start.",
-    )
+    put_state(NAMESPACE, str(chat_id), {"awaiting": True}, ttl=PENDING_TTL)
+    await send_message(bot_token, chat_id, i18n.RENEW_PROMPT)
 
 
 def cancel_redeem_prompt(telegram_id: str) -> None:
     """Сбросить ожидание ключа (гость, /start, выход из сценария)."""
-    _awaiting_code.discard(str(telegram_id))
+    delete_state(NAMESPACE, str(telegram_id))
 
 
 async def try_handle_code_message(
@@ -32,9 +32,8 @@ async def try_handle_code_message(
 ) -> bool:
     """If user is in redeem FSM, consume message. Returns True if handled."""
     tid = str(telegram_id)
-    if tid not in _awaiting_code:
+    if pop_state(NAMESPACE, tid) is None:
         return False
-    _awaiting_code.discard(tid)
     limited = unlock_redeem_rate_limit_service.consume(tid)
     if limited:
         await send_message(bot_token, tid, limited)
@@ -45,20 +44,12 @@ async def try_handle_code_message(
         .first()
     )
     if user is None:
-        await send_message(
-            bot_token,
-            tid,
-            "Аккаунт не найден. Нажмите «Запросить доступ» или напишите администратору.",
-        )
+        await send_message(bot_token, tid, i18n.RENEW_NO_ACCOUNT)
         return True
     try:
         result = redeem_unlock_code_for_user(db, code=text.strip(), user=user)
         days = result.get("grant_days") or 0
-        await send_message(
-            bot_token,
-            tid,
-            f"✅ Ключ принят. Доступ продлён на {days} дн. Срок и конфиги — в Mini App: бот → «Конфиги».",
-        )
+        await send_message(bot_token, tid, i18n.RENEW_ACCEPTED.format(days=days))
     except ValueError as exc:
         await send_message(bot_token, tid, str(exc))
     return True

@@ -113,11 +113,6 @@ def cached_firewall_tools_status() -> FirewallToolsStatus:
     return status
 
 
-def clear_firewall_tools_status_cache() -> None:
-    global _status_cache
-    with _status_lock:
-        _status_cache = None
-
 
 def apt_install_hint(missing_packages: tuple[str, ...] | list[str]) -> str:
     pkgs = " ".join(missing_packages) if missing_packages else "iptables ipset"

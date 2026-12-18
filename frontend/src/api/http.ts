@@ -8,7 +8,7 @@ import {
   notifyActiveNodeChanged,
 } from '@/lib/expectedNode'
 import { notifySessionLost } from '@/lib/sessionLost'
-import { getWebSessionId } from '@/lib/webSession'
+import { getWebSessionId, storeWebSessionId } from '@/lib/webSession'
 
 export class ApiError extends Error {
   status: number
@@ -25,19 +25,14 @@ export class ApiError extends Error {
  * JSONResponse с полями на верхнем уровне. Приводим payload к одной форме (объект
  * деталей), чтобы потребители читали `err.payload.code` одинаково в обоих случаях.
  */
-export function unwrapErrorPayload(payload: unknown): unknown {
+function unwrapErrorPayload(payload: unknown): unknown {
   if (payload && typeof payload === 'object' && payload !== null && 'detail' in payload) {
     return (payload as { detail: unknown }).detail
   }
   return payload
 }
 
-/** @deprecated Prefer getAccessToken — kept as alias for existing API modules. */
-export function getToken(): string | null {
-  return getAccessToken()
-}
-
-export function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
+function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
   if (typeof detail === 'object' && detail && 'code' in detail) {
     const code = (detail as { code?: unknown }).code
     if (code === 'node_auth') return true
@@ -58,7 +53,8 @@ export function isNodeAgentAuthFailureDetail(detail: unknown): boolean {
 
 const SERVER_UNREACHABLE_MESSAGE =
   'Не удалось связаться с сервером. Возможен перезапуск панели — подождите и откройте новый адрес.'
-export const REFRESH_TIMEOUT_MS = 20_000
+export { SERVER_UNREACHABLE_MESSAGE }
+const REFRESH_TIMEOUT_MS = 20_000
 const REFRESH_LOCK_NAME = 'az-auth-refresh'
 
 let refreshPromise: Promise<string | null> | null = null
@@ -116,6 +112,8 @@ function requestRefresh(): Promise<string | null> {
       const data = await response.json()
       const token = data.access_token as string
       setAccessToken(token)
+      const sessionId = data.web_session_id
+      if (typeof sessionId === 'string' && sessionId) storeWebSessionId(sessionId)
       return token
     })
     .finally(() => clearTimeout(timer))
@@ -132,14 +130,14 @@ export async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise
 }
 
-export interface ApiRequestContext {
+interface ApiRequestContext {
   /** Base URL, no trailing slash. */
   base: string
   path: string
   options: RequestInit
 }
 
-export interface UnauthorizedContext extends ApiRequestContext {
+interface UnauthorizedContext extends ApiRequestContext {
   /** The token the rejected request carried; a caller may spot a renewal made by another request. */
   sentToken: string | null
   body: string
@@ -150,7 +148,7 @@ export interface UnauthorizedContext extends ApiRequestContext {
  * Everything the panel and the Mini App do differently for one outgoing request.
  * The request itself — headers, timeouts, error parsing, retry-once — is shared below.
  */
-export interface ApiTransport {
+interface ApiTransport {
   /** Bearer token; null leaves the Authorization header out. */
   token: () => string | null
   /** Client-specific headers, applied before every fetch. */
@@ -220,13 +218,26 @@ function parseBody(body: string): unknown {
   }
 }
 
+function resolveSafeApiBase(base: string): string {
+  const resolvedBase = base.endsWith('/') ? base.slice(0, -1) : base
+  const unsafe =
+    !resolvedBase.startsWith('/') ||
+    resolvedBase.startsWith('//') ||
+    resolvedBase.includes('\\') ||
+    /[\s?#]/.test(resolvedBase) ||
+    Array.from(resolvedBase).some((ch) => ch.charCodeAt(0) < 0x20) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(resolvedBase)
+  if (unsafe) throw new ApiError('Некорректный базовый адрес API', 0)
+  return resolvedBase
+}
+
 async function requestAtBase(
   base: string,
   path: string,
   options: RequestInit,
   retry: boolean,
 ): Promise<Response> {
-  const resolvedBase = base.endsWith('/') ? base.slice(0, -1) : base
+  const resolvedBase = resolveSafeApiBase(base)
   const headers = new Headers(options.headers)
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')

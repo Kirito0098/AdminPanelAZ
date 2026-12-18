@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { WarperHealthResponse, WarperStatusResponse } from '@/types'
-import { formatBytes, formatOutboundMode, type WarperTab } from './utils'
+import { formatBytes, formatOutboundMode, readWarperTraffic, type WarperTab } from './utils'
 
 interface OverviewCardsProps {
   health: WarperHealthResponse | null
@@ -12,15 +12,6 @@ interface OverviewCardsProps {
   trafficToday: Record<string, unknown> | null
   loading?: boolean
   onNavigate?: (tab: WarperTab) => void
-}
-
-function readNumber(obj: Record<string, unknown> | null | undefined, ...keys: string[]): number | null {
-  if (!obj) return null
-  for (const key of keys) {
-    const value = obj[key]
-    if (typeof value === 'number') return value
-  }
-  return null
 }
 
 export default function OverviewCards({
@@ -44,8 +35,9 @@ export default function OverviewCards({
       : typeof statusData.fake_subnet === 'string'
         ? statusData.fake_subnet
         : null
-  const tx = readNumber(trafficToday, 'period_tx', 'tx', 'upload')
-  const rx = readNumber(trafficToday, 'period_rx', 'rx', 'download')
+  const traffic = readWarperTraffic(trafficToday)
+  const tx = traffic.tx
+  const rx = traffic.rx
 
   const cards: Array<{
     key: WarperTab

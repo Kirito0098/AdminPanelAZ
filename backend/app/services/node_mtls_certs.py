@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from app.config import get_settings
+from app.services.atomic_file import atomic_write_bytes
 
 _CA_CN = "AdminPanelAZ-CA"
 _PANEL_CN = "adminpanelaz-panel"
@@ -20,6 +22,8 @@ _CERT_DAYS = 3650
 _DIR_MODE = 0o700
 _KEY_MODE = 0o600
 _CERT_MODE = 0o644
+# Node clocks may lag behind the panel; a certificate issued "now" would be not-yet-valid there.
+_CLOCK_SKEW_BACKDATE = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -77,18 +81,19 @@ def _ensure_dir(path: Path) -> None:
 
 
 def _write_private_key(path: Path, key: rsa.RSAPrivateKey) -> None:
-    path.write_bytes(
+    atomic_write_bytes(
+        path,
         key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption(),
-        )
+        ),
     )
     os.chmod(path, _KEY_MODE)
 
 
 def _write_certificate(path: Path, cert: x509.Certificate) -> None:
-    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    atomic_write_bytes(path, cert.public_bytes(serialization.Encoding.PEM))
     os.chmod(path, _CERT_MODE)
 
 
@@ -125,8 +130,27 @@ def _sign_certificate(
         .issuer_name(issuer_name)
         .public_key(public_key)
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now)
+        .not_valid_before(now - _CLOCK_SKEW_BACKDATE)
         .not_valid_after(now + timedelta(days=_CERT_DAYS))
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
     )
     if extended_key_usage is not None:
         builder = builder.add_extension(
@@ -142,17 +166,36 @@ def _create_ca(root: Path) -> PanelMtlsPaths:
 
     ca_key = _generate_ca_key()
     ca_name = _build_name(_CA_CN)
+    ca_now = datetime.now(timezone.utc)
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
         .issuer_name(ca_name)
         .public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.now(timezone.utc))
-        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=_CERT_DAYS))
+        .not_valid_before(ca_now - _CLOCK_SKEW_BACKDATE)
+        .not_valid_after(ca_now + timedelta(days=_CERT_DAYS))
         .add_extension(
             x509.BasicConstraints(ca=True, path_length=0),
             critical=True,
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
@@ -183,10 +226,10 @@ def _load_ca_material(root: Path) -> tuple[x509.Certificate, rsa.RSAPrivateKey, 
     return ca_cert, ca_key, ca_cert.subject
 
 
-def panel_mtls_ready() -> bool:
-    """True when CA and panel client certificate files exist."""
-    paths = _panel_paths(_mtls_root())
-    return all(p.is_file() for p in (paths.ca_cert, paths.panel_cert, paths.panel_key))
+def panel_mtls_ready(root: Path | None = None) -> bool:
+    """True only when the complete CA + panel client material set exists."""
+    paths = _panel_paths(root if root is not None else _mtls_root())
+    return all(p.is_file() for p in (paths.ca_cert, paths.ca_key, paths.panel_cert, paths.panel_key))
 
 
 def panel_mtls_dir_writable() -> bool:
@@ -229,15 +272,32 @@ def get_panel_mtls_status() -> dict[str, str | int | bool]:
 
 
 def ensure_panel_mtls_materials(*, force: bool = False) -> PanelMtlsPaths:
-    """Create CA and panel client certificate once under ``node_agent_mtls_dir``."""
+    """Create or repair CA and panel client certificate under ``node_agent_mtls_dir``."""
     root = _mtls_root()
     paths = _panel_paths(root)
 
-    if panel_mtls_ready() and not force:
+    if panel_mtls_ready(root) and not force:
         return paths
 
-    if any(p.exists() for p in (paths.ca_cert, paths.ca_key, paths.panel_cert, paths.panel_key)):
-        if not force:
+    # A complete CA pair can issue a fresh panel client certificate without invalidating agent certs.
+    if not force and paths.ca_cert.is_file() and paths.ca_key.is_file():
+        try:
+            ca_cert, ca_key, ca_name = _load_ca_material(root)
+        except (OSError, ValueError):
+            return _create_ca(root)
+        if not (paths.panel_cert.is_file() and paths.panel_key.is_file()):
+            _ensure_dir(root)
+            panel_key = _generate_client_key()
+            panel_cert = _sign_certificate(
+                subject_cn=_PANEL_CN,
+                issuer_name=ca_name,
+                public_key=panel_key.public_key(),
+                issuer_key=ca_key,
+                extended_key_usage=ExtendedKeyUsageOID.CLIENT_AUTH,
+            )
+            _write_private_key(paths.panel_key, panel_key)
+            _write_certificate(paths.panel_cert, panel_cert)
+            _ = ca_cert
             return paths
 
     return _create_ca(root)
@@ -265,10 +325,7 @@ def generate_agent_cert_for_node(
     if paths.agent_cert.is_file() and paths.agent_key.is_file() and not force:
         return paths
 
-    if paths.agent_cert.exists() or paths.agent_key.exists():
-        if not force:
-            return paths
-
+    # A half-written pair is not usable: issue both files (atomic replace) instead of returning it.
     _ensure_dir(_agent_dir(node_id, root))
     _, ca_key, ca_name = _load_ca_material(root)
 
@@ -283,6 +340,19 @@ def generate_agent_cert_for_node(
     _write_private_key(paths.agent_key, agent_key)
     _write_certificate(paths.agent_cert, agent_cert)
     return paths
+
+
+def agent_cert_path_for_node(node_id: int, root: Path | None = None) -> Path:
+    return _agent_paths(node_id, root).agent_cert
+
+
+def agent_cert_sha256_for_node(node_id: int, root: Path | None = None) -> str | None:
+    """SHA-256 of the node agent certificate (DER) used to pin the agent identity."""
+    path = agent_cert_path_for_node(node_id, root)
+    if not path.is_file():
+        return None
+    cert = x509.load_pem_x509_certificate(path.read_bytes())
+    return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
 def read_agent_bundle_for_node(node_id: int) -> MtlsProvisionBundle:

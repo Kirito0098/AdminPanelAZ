@@ -1,14 +1,16 @@
 """Tests for refresh-token cookie Secure flag on HTTP vs HTTPS."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from app.config import Settings
 from app.services.auth_cookies import refresh_token_cookie_secure
 
 
-def _request(*, scheme: str, forwarded: str | None = None) -> MagicMock:
+def _request(*, scheme: str, forwarded: str | None = None, peer: str = "203.0.113.5") -> MagicMock:
     req = MagicMock()
     req.url.scheme = scheme
+    req.client = SimpleNamespace(host=peer)
     headers = {}
     if forwarded is not None:
         headers["x-forwarded-proto"] = forwarded
@@ -36,9 +38,20 @@ def test_forwarded_proto_https_sets_secure():
     assert (
         refresh_token_cookie_secure(
             settings,
-            _request(scheme="http", forwarded="https"),
+            _request(scheme="http", forwarded="https", peer="127.0.0.1"),
         )
         is True
+    )
+
+
+def test_forwarded_proto_from_untrusted_peer_is_ignored():
+    settings = Settings(app_env="development", refresh_token_cookie_secure=False)
+    assert (
+        refresh_token_cookie_secure(
+            settings,
+            _request(scheme="http", forwarded="https", peer="203.0.113.5"),
+        )
+        is False
     )
 
 

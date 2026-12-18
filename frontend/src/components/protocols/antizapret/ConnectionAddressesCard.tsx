@@ -16,6 +16,7 @@ type ConnectionAddressesCardProps = {
   disabled: boolean;
   onDraftChange: (key: string, value: string) => void;
   savedRemoteHosts: string[];
+  remoteHostsLoaded: boolean;
   applyFirstRemoteToWireguard: boolean;
 };
 
@@ -27,12 +28,13 @@ export default function ConnectionAddressesCard({
   disabled,
   onDraftChange,
   savedRemoteHosts,
+  remoteHostsLoaded,
   applyFirstRemoteToWireguard,
 }: ConnectionAddressesCardProps) {
   const openvpnField = section.fields.find((field) => field.key === "openvpn_host");
   const wireguardField = section.fields.find((field) => field.key === "wireguard_host");
   const syncedOpenvpnHost = firstNonEmptyRemoteHost(savedRemoteHosts);
-  const listSynced = Boolean(syncedOpenvpnHost);
+  const listSynced = remoteHostsLoaded && Boolean(syncedOpenvpnHost);
   const wireguardSynced = listSynced && applyFirstRemoteToWireguard;
 
   return (
@@ -72,12 +74,11 @@ export default function ConnectionAddressesCard({
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {listSynced
-                    ? "Первый адрес списка remote при сохранении записывается в OPENVPN_HOST. Поле setup здесь только для просмотра."
-                    : fieldDisplay(openvpnField).description}
-                </p>
-                <p className="font-mono text-[10px] text-muted-foreground/70">
-                  {openvpnField.param_label || openvpnField.env}
+                  {!remoteHostsLoaded
+                    ? "Список remote не прочитан — поле заблокировано до обновления."
+                    : listSynced
+                      ? "Первый адрес списка remote при сохранении записывается в OPENVPN_HOST. Поле setup здесь только для просмотра."
+                      : fieldDisplay(openvpnField).description}
                 </p>
               </div>
               <Input
@@ -85,9 +86,9 @@ export default function ConnectionAddressesCard({
                 value={
                   listSynced ? (syncedOpenvpnHost ?? "") : (draft.openvpn_host ?? "")
                 }
-                disabled={disabled || listSynced}
-                readOnly={listSynced}
-                placeholder={openvpnField.env}
+                disabled={disabled || !remoteHostsLoaded || listSynced}
+                readOnly={!remoteHostsLoaded || listSynced}
+                placeholder="Укажите адрес подключения"
                 onChange={(e) => onDraftChange("openvpn_host", e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
@@ -128,12 +129,11 @@ export default function ConnectionAddressesCard({
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {wireguardSynced
-                    ? `Первый адрес списка remote при сохранении записывается в WIREGUARD_HOST (прокси для ${protocolLabel("wireguard")}). Поле setup здесь только для просмотра.`
-                    : fieldDisplay(wireguardField).description}
-                </p>
-                <p className="font-mono text-[10px] text-muted-foreground/70">
-                  {wireguardField.param_label || wireguardField.env}
+                  {!remoteHostsLoaded
+                    ? "Список remote не прочитан — поле заблокировано до обновления."
+                    : wireguardSynced
+                      ? `Первый адрес списка remote при сохранении записывается в WIREGUARD_HOST (прокси для ${protocolLabel("wireguard")}). Поле setup здесь только для просмотра.`
+                      : fieldDisplay(wireguardField).description}
                 </p>
               </div>
               <Input
@@ -143,9 +143,9 @@ export default function ConnectionAddressesCard({
                     ? (syncedOpenvpnHost ?? "")
                     : (draft.wireguard_host ?? "")
                 }
-                disabled={disabled || wireguardSynced}
-                readOnly={wireguardSynced}
-                placeholder={wireguardField.env}
+                disabled={disabled || !remoteHostsLoaded || wireguardSynced}
+                readOnly={!remoteHostsLoaded || wireguardSynced}
+                placeholder="Укажите адрес подключения"
                 onChange={(e) => onDraftChange("wireguard_host", e.target.value)}
               />
               <p className="text-xs text-muted-foreground">

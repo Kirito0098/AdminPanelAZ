@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
@@ -33,6 +34,32 @@ def _to_db_datetime(dt: datetime | None) -> datetime | None:
 def normalize_access_until(value: datetime | None) -> datetime | None:
     """UTC-normalized deadline so equal moments compare equal regardless of tzinfo."""
     return _as_utc(value)
+
+
+_END_OF_DAY = time(23, 59, 59, 999999)
+
+
+def resolve_access_until_input(
+    value: datetime | date | None, tz_name: str | None
+) -> datetime | None:
+    """Turn a request value into the naive-UTC access deadline.
+
+    A bare calendar date (old panel builds, CLI, bot) means the end of that day in the
+    panel timezone: the panel maps the stored moment back to the same day, so loading
+    and saving a date without edits does not move the deadline. Explicit datetimes are
+    already unambiguous and only get normalized to UTC.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        deadline = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    else:
+        try:
+            tz = ZoneInfo(tz_name) if tz_name else timezone.utc
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = timezone.utc
+        deadline = datetime.combine(value, _END_OF_DAY, tzinfo=tz)
+    return deadline.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def get_user_access_until(user: User) -> datetime | None:

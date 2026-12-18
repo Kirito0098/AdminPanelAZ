@@ -70,7 +70,7 @@ run_update() {
     PATH="$TEST_PATH"
     eval "$FN"
     echo "changed=$PANEL_UPDATE_CHANGED"
-  ' bash "$ROOT_DIR"
+  ' bash "$ROOT_DIR" </dev/null
 }
 
 fail() {
@@ -324,6 +324,69 @@ channel_stub 0
 PANEL_FRONTEND_LOCAL_BUILD=1 run_update >"$TMP/out" 2>&1 || fail "обновление завершилось ошибкой: $(cat "$TMP/out")"
 [[ ! -s "$TMP/deploy.log" ]] || fail "канал запрошен при PANEL_FRONTEND_LOCAL_BUILD=1: $(cat "$TMP/deploy.log")"
 [[ -s "$NPM_LOG" ]] || fail "при PANEL_FRONTEND_LOCAL_BUILD=1 нет сборки на сервере"
+echo "  OK"
+
+# fake_memory <MemTotal kB> <swap kB> — файлы /proc для проверки запаса RAM в тестах.
+fake_memory() {
+  printf 'MemTotal: %s kB\n' "$1" >"$TMP/meminfo"
+  {
+    printf 'Filename Type Size Used Priority\n'
+    [[ "$2" == 0 ]] || printf '/swapfile file %s 0 -2\n' "$2"
+  } >"$TMP/swaps"
+}
+
+echo "[test] нет сборки на GitHub и мало RAM: обновление не начинается, код не тронут"
+setup_repos
+build_dist
+new_upstream_commit
+fake_memory 900000 100000
+before="$(cat "$TMP/install/version")"
+: >"$NPM_LOG"
+set +e
+PANEL_FRONTEND_ARTIFACT_STATUS=missing PANEL_FRONTEND_MEMINFO="$TMP/meminfo" PANEL_FRONTEND_SWAPS="$TMP/swaps" \
+  run_update >"$TMP/out" 2>&1
+rc=$?
+set -e
+[[ "$rc" != 0 ]] || fail "обновление прошло без готовой сборки на малом RAM"
+[[ "$(cat "$TMP/install/version")" == "$before" ]] || fail "код обновлён до проверки сборки"
+[[ ! -s "$NPM_LOG" ]] || fail "npm вызван без согласия: $(cat "$NPM_LOG")"
+grep -q "Обновление не начато" "$TMP/out" || fail "нет причины отказа: $(cat "$TMP/out")"
+echo "  OK"
+
+echo "[test] та же проверка + PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1: собираем на сервере"
+setup_repos
+build_dist
+new_upstream_commit
+fake_memory 900000 100000
+: >"$NPM_LOG"
+PANEL_FRONTEND_ARTIFACT_STATUS=missing PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 \
+  PANEL_FRONTEND_MEMINFO="$TMP/meminfo" PANEL_FRONTEND_SWAPS="$TMP/swaps" \
+  run_update >"$TMP/out" 2>&1 || fail "обновление с разрешённой сборкой завершилось ошибкой: $(cat "$TMP/out")"
+[[ -s "$NPM_LOG" ]] || fail "при разрешённой сборке npm не вызван"
+cmp -s "$TMP/install/version" "$TMP/dev/version" || fail "код не обновлён"
+echo "  OK"
+
+echo "[test] сборки нет, но RAM хватает и нет TTY: собираем без вопроса"
+setup_repos
+build_dist
+new_upstream_commit
+fake_memory 8388608 0
+: >"$NPM_LOG"
+PANEL_FRONTEND_ARTIFACT_STATUS=missing PANEL_FRONTEND_MEMINFO="$TMP/meminfo" PANEL_FRONTEND_SWAPS="$TMP/swaps" \
+  run_update >"$TMP/out" 2>&1 || fail "обновление завершилось ошибкой: $(cat "$TMP/out")"
+[[ -s "$NPM_LOG" ]] || fail "npm не вызван при достаточном RAM"
+cmp -s "$TMP/install/version" "$TMP/dev/version" || fail "код не обновлён"
+echo "  OK"
+
+echo "[test] origin не на GitHub (зеркало) и мало RAM: как раньше, собираем на сервере"
+setup_repos
+build_dist
+new_upstream_commit
+fake_memory 900000 100000
+: >"$NPM_LOG"
+PANEL_FRONTEND_MEMINFO="$TMP/meminfo" PANEL_FRONTEND_SWAPS="$TMP/swaps" \
+  run_update >"$TMP/out" 2>&1 || fail "обновление из зеркала завершилось ошибкой: $(cat "$TMP/out")"
+[[ -s "$NPM_LOG" ]] || fail "npm не вызван для зеркала"
 echo "  OK"
 
 echo "All menu update checks passed."

@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.models import User
 
+ALL_RECIPIENTS_SETTING = "telegram_notify_recipient_user_ids_all"
+
 
 def parse_chat_ids(raw: str) -> list[str]:
     value = (raw or "").strip()
@@ -17,7 +19,11 @@ def parse_chat_ids(raw: str) -> list[str]:
         try:
             data = json.loads(value)
             if isinstance(data, list):
-                return _unique_str_list(str(item).strip() for item in data if str(item).strip())
+                return _unique_str_list(
+                    str(item).strip()
+                    for item in data
+                    if isinstance(item, (str, int)) and not isinstance(item, bool)
+                )
         except json.JSONDecodeError:
             pass
     return _unique_str_list(part.strip() for part in value.split(",") if part.strip())
@@ -70,14 +76,20 @@ def get_setting_chat_ids(get_setting) -> list[str]:
 
 
 def get_notify_recipient_user_ids(get_setting) -> list[int] | None:
-    raw = get_setting("telegram_notify_recipient_user_ids", "")
-    if not raw.strip():
+    """None — «всем администраторам» (явно или legacy-пусто), [] — никому/повреждённый список."""
+    raw = (get_setting("telegram_notify_recipient_user_ids", "") or "").strip()
+    explicit_all = (get_setting(ALL_RECIPIENTS_SETTING, "") or "").strip().lower()
+    if not raw:
+        if explicit_all == "false":
+            return []
         return None
-    ids = parse_user_ids(raw)
-    return ids or None
+    if explicit_all == "true":
+        return None
+    # Непустое значение, не разобравшееся в ID, — fail-closed: никому, а не «всем».
+    return parse_user_ids(raw)
 
 
-def filter_notify_recipients(db: Session, users: list[User], get_setting) -> list[User]:
+def filter_notify_recipients(users: list[User], get_setting) -> list[User]:
     allowed_ids = get_notify_recipient_user_ids(get_setting)
     if allowed_ids is None:
         return users
@@ -91,8 +103,12 @@ def resolve_notify_recipient_users(db: Session, get_setting) -> list[User]:
 
     users = (
         db.query(UserModel)
-        .filter(UserModel.telegram_id.isnot(None), UserModel.role == UserRole.admin)
+        .filter(
+            UserModel.is_active.is_(True),
+            UserModel.telegram_id.isnot(None),
+            UserModel.role == UserRole.admin,
+        )
         .all()
     )
     users = [user for user in users if (user.telegram_id or "").strip()]
-    return filter_notify_recipients(db, users, get_setting)
+    return filter_notify_recipients(users, get_setting)

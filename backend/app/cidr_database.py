@@ -63,13 +63,57 @@ def ensure_cidr_data_dirs() -> None:
     resolve_backend_path(cfg.cidr_db_staging_dir).mkdir(parents=True, exist_ok=True)
 
 
+def _normalize_empty_provider_geo(engine) -> None:
+    """Backfill legacy ``''`` geo fields to NULL in ``provider_cidr``.
+
+    Older staging imports stored an empty string for absent geo data, and the
+    compile path reads a non-NULL value as "has geo", so region-scoped builds
+    dropped every such provider. Idempotent: the UPDATEs match nothing once the
+    database is normalized.
+    """
+    inspector = inspect(engine)
+    if "provider_cidr" not in inspector.get_table_names():
+        return
+
+    with engine.begin() as conn:
+        regions = conn.execute(
+            text("UPDATE provider_cidr SET region_scope = NULL WHERE region_scope = ''")
+        ).rowcount
+        countries = conn.execute(
+            text("UPDATE provider_cidr SET country_codes = NULL WHERE country_codes = ''")
+        ).rowcount
+
+    if regions or countries:
+        logger.info(
+            "CIDR DB migration: normalized empty geo fields (%d region, %d country rows)",
+            regions,
+            countries,
+        )
+
+
+def _count_provider_rows_missing_in_cidr(cidr_path: Path, main_path: Path) -> int:
+    """Rows of ``main.provider_cidr`` (by key) that are not in ``cidr.provider_cidr`` yet."""
+    conn = sqlite3.connect(str(cidr_path), timeout=30)
+    try:
+        apply_sqlite_connection_pragmas(conn.cursor())
+        conn.execute("ATTACH DATABASE ? AS maindb", (str(main_path),))
+        return conn.execute(
+            "SELECT COUNT(*) FROM ("
+            "SELECT provider_key, cidr FROM maindb.provider_cidr "
+            "EXCEPT SELECT provider_key, cidr FROM provider_cidr)"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
 def run_cidr_db_migrations() -> None:
-    """Create cidr.db schema and one-time copy provider_cidr from adminpanel.db."""
+    """Create cidr.db schema, normalize legacy geo fields and migrate provider_cidr."""
     from app.cidr_models import ProviderCidr  # noqa: F401
     from app.database import engine as main_engine
 
     ensure_cidr_data_dirs()
     CidrBase.metadata.create_all(bind=cidr_engine)
+    _normalize_empty_provider_geo(cidr_engine)
 
     main_inspector = inspect(main_engine)
     if "provider_cidr" not in main_inspector.get_table_names():
@@ -90,18 +134,30 @@ def run_cidr_db_migrations() -> None:
         logger.info("CIDR DB migration: dropped empty provider_cidr from main DB")
         return
 
-    if cidr_count > 0:
-        logger.warning(
-            "CIDR DB migration skipped: main has %d provider_cidr rows but cidr.db already has %d",
-            main_count,
-            cidr_count,
-        )
-        return
-
     from app.database import resolve_main_db_path
 
     main_path = resolve_main_db_path()
     cidr_path = resolve_cidr_db_path()
+
+    if cidr_count > 0:
+        missing = _count_provider_rows_missing_in_cidr(cidr_path=cidr_path, main_path=main_path)
+        if missing == 0:
+            with main_engine.begin() as conn:
+                conn.execute(text("DROP TABLE IF EXISTS provider_cidr"))
+            logger.info(
+                "CIDR DB migration: all %d provider_cidr rows already in cidr.db — dropped the leftover main table",
+                main_count,
+            )
+            return
+        logger.warning(
+            "CIDR DB migration skipped: main has %d provider_cidr rows, %d of them missing in cidr.db (%d there); "
+            "main table kept",
+            main_count,
+            missing,
+            cidr_count,
+        )
+        return
+
     cidr_path.parent.mkdir(parents=True, exist_ok=True)
 
     logger.info(
@@ -116,25 +172,30 @@ def run_cidr_db_migrations() -> None:
         apply_sqlite_connection_pragmas(conn.cursor())
         conn.execute("ATTACH DATABASE ? AS maindb", (str(main_path),))
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """
-            INSERT INTO provider_cidr (id, provider_key, cidr, region_scope, country_codes, refreshed_at)
-            SELECT id, provider_key, cidr, region_scope, country_codes,
-                   COALESCE(refreshed_at, datetime('now'))
-            FROM maindb.provider_cidr
-            """
-        )
-        conn.commit()
-        migrated = conn.execute("SELECT COUNT(*) FROM provider_cidr").fetchone()[0]
+        try:
+            conn.execute(
+                """
+                INSERT INTO provider_cidr (id, provider_key, cidr, region_scope, country_codes, refreshed_at)
+                SELECT id, provider_key, cidr, region_scope, country_codes,
+                       COALESCE(refreshed_at, datetime('now'))
+                FROM maindb.provider_cidr
+                """
+            )
+            # Сверка до commit: иначе расхождение оставляет часть строк в cidr.db,
+            # а со следующего старта копия считается готовой (main-таблица — зомби).
+            migrated = conn.execute("SELECT COUNT(*) FROM provider_cidr").fetchone()[0]
+            if migrated != main_count:
+                raise RuntimeError(
+                    f"CIDR DB migration count mismatch: expected {main_count}, got {migrated}"
+                )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
     finally:
         conn.close()
-
-    if migrated != main_count:
-        raise RuntimeError(
-            f"CIDR DB migration count mismatch: expected {main_count}, got {migrated}"
-        )
 
     with main_engine.begin() as conn:
         conn.execute(text("DROP TABLE provider_cidr"))
 
-    logger.info("CIDR DB migration: migrated %d rows and dropped provider_cidr from main DB", migrated)
+    logger.info("CIDR DB migration: migrated %d rows and dropped provider_cidr from main DB", main_count)

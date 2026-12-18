@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import fcntl
 import ipaddress
 import json
+import logging
+import os
+import queue
 import re
+import signal
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections.abc import Iterator
@@ -28,6 +35,10 @@ WARPER_DOMAINS_FILE = WARPER_DIR / "domains.txt"
 WARPER_TRAFFIC_FILE = WARPER_DIR / "traffic.json"
 WARPER_VERSION_FILE = WARPER_DIR / "version"
 WARPER_UPDATE_MARKER = WARPER_DIR / ".update-complete"
+WARPER_UPDATE_LOCK = Path(os.environ.get("WARPER_UPDATE_LOCK", "/run/az-warp-update.lock"))
+WARPER_UPDATE_STREAM_TIMEOUT_SECONDS = 600.0
+WARPER_UPDATE_WAIT_TIMEOUT_SECONDS = 600
+WARPER_CONFIG_ROOTS: tuple[Path, ...] = (Path("/root"), Path("/root/warper"))
 WARP_KEY_SOURCES = ("system", "wgcf", "root", "generate")
 SINGBOX_ACTIONS = ("start", "stop", "restart", "enable", "disable", "upgrade")
 _BUILTIN_LIST_MARKERS = {
@@ -39,11 +50,39 @@ _DOMAIN_RE = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$",
     re.IGNORECASE,
 )
-_PROXY_LINK_RE = re.compile(r"(?:ss|vless|hy2|hysteria2)://[^\s\"']+")
+_PROXY_LINK_RE = re.compile(r"(?:ss|vless|hy2|hysteria2)://[^\s\"']+", re.IGNORECASE)
+
+logger = logging.getLogger(__name__)
 
 
 class WarperNotInstalledError(Exception):
     """WARPER is not installed on this node."""
+
+
+def _validate_warper_config_path(config_path: str, *, suffix: str, empty_detail: str) -> str:
+    raw = (config_path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=empty_detail)
+    suffix_detail = f"Укажите путь к файлу {suffix}"
+    if not raw.endswith(suffix):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=suffix_detail)
+    candidate = Path(raw)
+    allowed_parents = {root.resolve(strict=False) for root in WARPER_CONFIG_ROOTS}
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Некорректный путь к файлу конфигурации",
+        ) from exc
+    if not candidate.is_absolute() or resolved.parent not in allowed_parents:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Допустимы только файлы конфигурации в /root или /root/warper",
+        )
+    if not resolved.name.endswith(suffix):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=suffix_detail)
+    return str(resolved)
 
 
 def detect_warper_installation() -> dict[str, Any]:
@@ -153,11 +192,19 @@ def _normalize_domain(domain: str) -> str:
     return value
 
 
+def _normalize_proxy_link_scheme(link: str) -> str:
+    scheme, sep, rest = link.partition("://")
+    if sep and scheme.lower() in {"ss", "vless", "hy2", "hysteria2"}:
+        return f"{scheme.lower()}://{rest}"
+    return link
+
+
 def extract_proxy_link(text: str | None) -> str:
     """Pull the donor link out of pasted `warperslave link` output or a `warper mode … '<link>'` line."""
     value = (text or "").strip()
     match = _PROXY_LINK_RE.search(value)
-    return match.group(0) if match else value
+    link = match.group(0) if match else value
+    return _normalize_proxy_link_scheme(link)
 
 
 _API_MODULE_STAMP: tuple[float, float] | None = None
@@ -605,40 +652,33 @@ def _synthetic_traffic_chart(payload: dict[str, Any], period: str) -> list[dict[
     return [{"label": labels.get(period, period), "rx": rx, "tx": tx}]
 
 
-def _build_traffic_chart(period: str, tz_name: str | None = None) -> list[dict[str, Any]]:
-    return _build_traffic_chart_from_hourly_points(
-        [{"ts": ts, "rx": value["rx"], "tx": value["tx"]} for ts, value in _read_traffic_hourly_map().items()],
-        period,
-        tz_name=tz_name,
-    )
-
-
 def enrich_warper_traffic_payload(
     payload: dict[str, Any],
     period: str,
     tz_name: str | None = None,
 ) -> dict[str, Any]:
-    """Ensure chart data is present even when an older node agent omits it."""
     hourly_points = payload.get("hourly_points")
-    if isinstance(hourly_points, list) and hourly_points:
-        usable_hourly_points = _normalize_hourly_points(hourly_points)
-        if usable_hourly_points:
-            payload["hourly_points"] = usable_hourly_points
-            payload["chart"] = _build_traffic_chart_from_hourly_points(usable_hourly_points, period, tz_name=tz_name)
+    usable_hourly_points = (
+        _normalize_hourly_points(hourly_points) if isinstance(hourly_points, list) else []
+    )
+    if usable_hourly_points:
+        hourly_map = _hourly_map_from_points(usable_hourly_points)
+    else:
+        chart = payload.get("chart")
+        if isinstance(chart, list) and chart:
+            return payload
+        hourly_map = _read_traffic_hourly_map()
+        if not hourly_map:
+            synthetic = _synthetic_traffic_chart(payload, period)
+            if synthetic:
+                payload["chart"] = synthetic
             return payload
 
-    chart = payload.get("chart")
-    if isinstance(chart, list) and chart:
-        return payload
-
-    rebuilt = _build_traffic_chart(period, tz_name=tz_name)
-    if rebuilt:
-        payload["chart"] = rebuilt
-        return payload
-
-    synthetic = _synthetic_traffic_chart(payload, period)
-    if synthetic:
-        payload["chart"] = synthetic
+    filtered = _filter_traffic_hourly(hourly_map, period, tz_name=tz_name)
+    payload["period_rx"] = sum(int(point["rx"]) for point in filtered)
+    payload["period_tx"] = sum(int(point["tx"]) for point in filtered)
+    payload["hourly_points"] = filtered
+    payload["chart"] = _chart_points_from_hourly(filtered, period, tz_name=tz_name)
     return payload
 
 
@@ -904,9 +944,9 @@ class WarperService:
         payload = _result_or_raise(api.get_traffic(period), default={})
         if not isinstance(payload, dict):
             payload = {}
-        hourly_points = _filter_traffic_hourly(_read_traffic_hourly_map(), period)
+        hourly_points = _filter_traffic_hourly(_read_traffic_hourly_map(), "all")
         payload["hourly_points"] = hourly_points
-        payload["chart"] = _chart_points_from_hourly(hourly_points, period)
+        payload["chart"] = _build_traffic_chart_from_hourly_points(hourly_points, period)
         if not payload["chart"]:
             payload["chart"] = _synthetic_traffic_chart(payload, period)
         return payload
@@ -1088,6 +1128,7 @@ class WarperService:
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Ссылка ss:// поддерживается с AZ-WARP 1.5.0 — обновите AZ-WARP на узле",
                 )
+            logger.info("Warper slave mode requested from proxy link")
             return _result_or_raise(setter(link_value), default={"message": "OK"})
         host_value = (host or "").strip()
         key_value = (key or "").strip()
@@ -1095,6 +1136,7 @@ class WarperService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите ссылку ss:// или host, port и key")
         if not 1 <= int(port) <= 65535:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Порт должен быть 1–65535")
+        logger.info("Warper slave mode requested host=%s port=%s", host_value, int(port))
         return _result_or_raise(setter(host_value, int(port), key_value), default={"message": "OK"})
 
     def set_mode_vless(self, link: str) -> dict[str, Any]:
@@ -1115,9 +1157,9 @@ class WarperService:
         username: str | None = None,
         password: str | None = None,
     ) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value.endswith(".ovpn"):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к файлу .ovpn")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".ovpn", empty_detail="Укажите путь к файлу .ovpn"
+        )
         user_value = (username or "").strip() or None
         if user_value and not password:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите пароль OpenVPN")
@@ -1128,15 +1170,15 @@ class WarperService:
         )
 
     def forget_ovpn_credentials(self, config_path: str) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к файлу .ovpn")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".ovpn", empty_detail="Укажите путь к файлу .ovpn"
+        )
         return _result_or_raise(self._api_method("forget_ovpn_credentials")(path_value), default={"message": "OK"})
 
     def set_mode_wg(self, config_path: str) -> dict[str, Any]:
-        path_value = (config_path or "").strip()
-        if not path_value:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите путь к .conf")
+        path_value = _validate_warper_config_path(
+            config_path, suffix=".conf", empty_detail="Укажите путь к .conf"
+        )
         api = self._api_client()
         setter = getattr(api, "set_mode_wg", None)
         if not callable(setter):
@@ -1367,34 +1409,100 @@ class WarperService:
         finally:
             self._after_update()
 
-    def iter_update_stream_events(self) -> Iterator[dict[str, Any]]:
-        stream_fn = self._updates_method("update_stream")
-        proc, err = stream_fn()
-        if err:
-            yield {"event": "error", "detail": err}
-            return
-        if proc is None:
-            yield {"event": "error", "detail": "Не удалось запустить обновление"}
-            return
+    def _acquire_update_lock(self):
+        WARPER_UPDATE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        handle = WARPER_UPDATE_LOCK.open("a+", encoding="utf-8")
         try:
-            stdout = proc.stdout
-            if stdout is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return None
+        return handle
+
+    @staticmethod
+    def _kill_update_process_group(proc) -> None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _iter_update_stdout(proc, deadline: float) -> Iterator[str]:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                for raw in iter(stdout.readline, ""):
+                    lines.put(raw)
+            finally:
+                lines.put(None)
+
+        thread = threading.Thread(target=_reader, name="warper-update-reader", daemon=True)
+        thread.start()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя")
+            try:
+                item = lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя") from exc
+            if item is None:
+                return
+            yield item
+
+    def iter_update_stream_events(self) -> Iterator[dict[str, Any]]:
+        lock_handle = self._acquire_update_lock()
+        if lock_handle is None:
+            yield {"event": "error", "detail": "Обновление AZ-WARP уже выполняется: lock занят"}
+            return
+        proc = None
+        try:
+            stream_fn = self._updates_method("update_stream")
+            proc, err = stream_fn()
+            if err:
+                yield {"event": "error", "detail": err}
+                return
+            if proc is None:
+                yield {"event": "error", "detail": "Не удалось запустить обновление"}
+                return
+            if proc.stdout is None:
                 yield {"event": "error", "detail": "stdout обновления недоступен"}
                 return
-            for line in iter(stdout.readline, ""):
+            deadline = time.monotonic() + WARPER_UPDATE_STREAM_TIMEOUT_SECONDS
+            for line in self._iter_update_stdout(proc, deadline):
                 if line:
                     yield {"event": "log", "line": line.rstrip("\n")}
-            rc = proc.wait(timeout=600)
+            remaining = max(0.0, deadline - time.monotonic())
+            if proc.poll() is None:
+                if remaining <= 0:
+                    raise TimeoutError("Таймаут обновления AZ-WARP: процесс не завершился вовремя")
+                rc = proc.wait(timeout=min(float(WARPER_UPDATE_WAIT_TIMEOUT_SECONDS), remaining))
+            else:
+                rc = proc.returncode
             self._after_update()
             done: dict[str, Any] = {"event": "done", "return_code": rc, "success": rc == 0}
             if rc == 0 and is_update_pending():
                 done["update_pending"] = True
             yield done
+        except TimeoutError as exc:
+            yield {"event": "error", "detail": str(exc) or "Таймаут обновления AZ-WARP"}
+        except subprocess.TimeoutExpired:
+            yield {"event": "error", "detail": "Таймаут обновления AZ-WARP"}
         except Exception as exc:
             yield {"event": "error", "detail": str(exc)}
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            try:
+                if proc is not None and proc.poll() is None:
+                    self._kill_update_process_group(proc)
+            finally:
+                lock_handle.close()
 
 
 def _singbox_systemctl(action: str) -> dict[str, Any]:

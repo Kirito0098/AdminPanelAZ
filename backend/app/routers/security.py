@@ -20,9 +20,10 @@ from app.schemas import (
     SecretRotationPreviewResponse,
 )
 from app.services.active_web_session import active_web_session_service
-from app.services.secrets_rotation import SecretsRotationService
+from app.services.secrets_rotation import SecretsRotationEnvWriteError, SecretsRotationService
 from app.services.event_webhooks import event_webhook_service
 from app.services.audit_stream import audit_stream_service
+from app.services.outbound_target_validation import build_syslog_destination
 from app.services.security import SecurityService
 
 router = APIRouter(prefix="/security", tags=["security"])
@@ -51,33 +52,12 @@ def _active_publish_mode_from_env(env, panel_domain: str) -> str | None:
     )
 
 
-def _portal_task_conflict_response(*, portal_publish_detail: str):
-    """Return 409 JSONResponse if a conflicting background task is active, else None."""
-    from fastapi.responses import JSONResponse
+from app.services.task_conflicts import conflict_response, panel_ops_lock
 
-    from app.services.background_tasks import background_task_service
 
-    for task_type, detail in (
-        ("portal_publish", portal_publish_detail),
-        ("portal_readiness_check", "Проверка готовности портала уже выполняется"),
-        ("portal_readiness_prepare", "Подготовка портала уже выполняется"),
-    ):
-        active_task = background_task_service.find_active_task(task_type)
-        if active_task:
-            return JSONResponse(
-                status_code=409,
-                content={"detail": detail, "active_task_id": active_task.id},
-            )
-    vpn_task = background_task_service.find_active_task("vpn_network_publish")
-    if vpn_task:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "Сначала дождитесь завершения публикации панели",
-                "active_task_id": vpn_task.id,
-            },
-        )
-    return None
+def _portal_task_conflict_response():
+    """409, если идёт публикация портала/панели или другая операция, перезапускающая панель."""
+    return conflict_response()
 
 
 def _maybe_save_portal_domain(db: Session, portal_host: str, panel_domain: str, *, save: bool) -> None:
@@ -133,7 +113,9 @@ class TempWhitelistRequest(BaseModel):
 
 @router.get("")
 def get_security(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return SecurityService().get_settings(db)
+    from app.services import security_operations
+
+    return security_operations.get_security_settings(db)
 
 
 @router.get("/portal-publish-status", response_model=PortalPublishStatusResponse)
@@ -176,7 +158,6 @@ def get_portal_publish_status(
         panel_domain=panel_domain,
         publish_mode=active,
         ssl_cert=ssl_cert,
-        backend_port=env.get_env_value("BACKEND_PORT", "8000") or "8000",
         https_public_port=int(env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443"),
     )
     return PortalPublishStatusResponse(**status_payload)
@@ -213,35 +194,34 @@ def post_portal_publish(
     active = _active_publish_mode_from_env(env, panel_domain)
     require_portal_publish_mode_supported(active)
 
-    conflict = _portal_task_conflict_response(
-        portal_publish_detail="Настройка портала уже выполняется",
-    )
-    if conflict is not None:
-        return conflict
+    with panel_ops_lock(db):
+        conflict = _portal_task_conflict_response()
+        if conflict is not None:
+            return conflict
 
-    _maybe_save_portal_domain(db, portal_host, panel_domain, save=payload.save_domain)
+        _maybe_save_portal_domain(db, portal_host, panel_domain, save=payload.save_domain)
 
-    task_payload = {
-        "portal_domain": portal_host,
-        "email": payload.email,
-        "domain": panel_domain,
-        "publish_mode": active or "http_direct",
-        "backend_port": env.get_env_value("BACKEND_PORT", "8000") or "8000",
-        "https_public_port": env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443",
-        "http_acme_port": env.get_env_value("HTTP_ACME_PORT", "80") or "80",
-        "ssl_cert": env.get_env_value("SSL_CERT", ""),
-        "ssl_key": env.get_env_value("SSL_KEY", ""),
-    }
+        task_payload = {
+            "portal_domain": portal_host,
+            "email": payload.email,
+            "domain": panel_domain,
+            "publish_mode": active or "http_direct",
+            "backend_port": env.get_env_value("BACKEND_PORT", "8000") or "8000",
+            "https_public_port": env.get_env_value("HTTPS_PUBLIC_PORT", "443") or "443",
+            "http_acme_port": env.get_env_value("HTTP_ACME_PORT", "80") or "80",
+            "ssl_cert": env.get_env_value("SSL_CERT", ""),
+            "ssl_key": env.get_env_value("SSL_KEY", ""),
+        }
 
-    def _callable(progress_updater=None):
-        return background_task_service.task_portal_publish(task_payload, progress_updater)
+        def _callable(progress_updater=None):
+            return background_task_service.task_portal_publish(task_payload, progress_updater)
 
-    task = background_task_service.enqueue_background_task(
-        "portal_publish",
-        _callable,
-        created_by_username=admin.username,
-        queued_message="Настройка клиентского портала поставлена в очередь",
-    )
+        task = background_task_service.enqueue_background_task(
+            "portal_publish",
+            _callable,
+            created_by_username=admin.username,
+            queued_message="Настройка клиентского портала поставлена в очередь",
+        )
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -257,126 +237,6 @@ def post_portal_publish(
     )
 
 
-def _post_portal_readiness(
-    *,
-    payload: PortalPublishRequest,
-    request: Request,
-    db: Session,
-    admin: User,
-    mode: str,
-    default_save_domain: bool,
-    task_type: str,
-    queued_message: str,
-    accepted_message: str,
-    audit_action: str,
-):
-    from pathlib import Path
-
-    from app.services.background_tasks import background_task_service
-    from app.services.client_portal import normalize_portal_domain
-    from app.services.env_file import EnvFileService
-    from app.services.feature_guards import get_feature_service, module_disabled_message
-    from app.services.panel_publish_info import require_portal_publish_mode_supported
-
-    if not get_feature_service().is_enabled("client_portal"):
-        raise HTTPException(status_code=403, detail=module_disabled_message("client_portal"))
-
-    try:
-        portal_host = normalize_portal_domain(payload.portal_domain)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not portal_host:
-        raise HTTPException(status_code=400, detail="Укажите хост портала")
-
-    env_path = Path(__file__).resolve().parents[2] / ".env"
-    env = EnvFileService(env_path)
-    panel_domain = env.get_env_value("DOMAIN", "") or (settings.domain or "")
-    active = _active_publish_mode_from_env(env, panel_domain)
-    require_portal_publish_mode_supported(active)
-
-    conflict = _portal_task_conflict_response(
-        portal_publish_detail="Сейчас выполняется настройка портала",
-    )
-    if conflict is not None:
-        return conflict
-
-    save_domain = (
-        payload.save_domain
-        if "save_domain" in payload.model_fields_set
-        else default_save_domain
-    )
-    _maybe_save_portal_domain(db, portal_host, panel_domain, save=save_domain)
-
-    task_payload = {
-        "portal_domain": portal_host,
-        "domain": panel_domain,
-        "publish_mode": active or "http_direct",
-    }
-
-    def _callable(progress_updater=None):
-        return background_task_service.task_portal_readiness(
-            task_payload, progress_updater, mode=mode
-        )
-
-    task = background_task_service.enqueue_background_task(
-        task_type,
-        _callable,
-        created_by_username=admin.username,
-        queued_message=queued_message,
-    )
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action=audit_action,
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=portal_host,
-        )
-    return background_task_service.build_accepted_payload(task, accepted_message)
-
-
-@router.post("/portal-readiness-check", status_code=202, response_model=BackgroundTaskResponse)
-def post_portal_readiness_check(
-    payload: PortalPublishRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
-):
-    return _post_portal_readiness(
-        payload=payload,
-        request=request,
-        db=db,
-        admin=admin,
-        mode="check",
-        default_save_domain=False,
-        task_type="portal_readiness_check",
-        queued_message="Проверка готовности портала поставлена в очередь",
-        accepted_message="Проверка готовности портала запущена в фоне.",
-        audit_action="portal_readiness_check",
-    )
-
-
-@router.post("/portal-readiness-prepare", status_code=202, response_model=BackgroundTaskResponse)
-def post_portal_readiness_prepare(
-    payload: PortalPublishRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
-):
-    return _post_portal_readiness(
-        payload=payload,
-        request=request,
-        db=db,
-        admin=admin,
-        mode="prepare",
-        default_save_domain=True,
-        task_type="portal_readiness_prepare",
-        queued_message="Подготовка портала поставлена в очередь",
-        accepted_message="Подготовка портала запущена в фоне.",
-        audit_action="portal_readiness_prepare",
-    )
-
 @router.patch("")
 def update_security(
     payload: SecuritySettingsUpdate,
@@ -384,23 +244,15 @@ def update_security(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    service = SecurityService()
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
     try:
-        result = service.update_settings(db, payload.model_dump(exclude_none=True))
+        return security_operations.update_security_settings(
+            db, payload.model_dump(exclude_none=True), actor_from_request(admin, request)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    service.sync_whitelist_port_firewall(db)
-    if settings.audit_log_enabled:
-        changed = ", ".join(payload.model_dump(exclude_none=True).keys())
-        log_action(
-            db,
-            action="security_settings_update",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=changed or "no-op",
-        )
-    return result
 
 
 @router.post("/temp-whitelist")
@@ -410,20 +262,13 @@ def add_temp_whitelist(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
     try:
-        service = SecurityService()
-        result = service.add_temp_whitelist(db, payload.ip, payload.hours)
-        service.sync_whitelist_port_firewall(db)
-        if settings.audit_log_enabled:
-            log_action(
-                db,
-                action="security_temp_whitelist",
-                user_id=admin.id,
-                username=admin.username,
-                remote_addr=ip_restriction_service.get_client_ip(request),
-                details=f"ip={payload.ip}, hours={payload.hours}",
-            )
-        return result
+        return security_operations.add_temp_whitelist_entry(
+            db, payload.ip, payload.hours, actor_from_request(admin, request)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -435,19 +280,12 @@ def remove_temp_whitelist(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    service = SecurityService()
-    result = service.remove_temp_whitelist(db, ip)
-    service.sync_whitelist_port_firewall(db)
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="security_temp_whitelist_remove",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"ip={ip.strip()}",
-        )
-    return result
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
+
+    return security_operations.remove_temp_whitelist_entry(
+        db, ip, actor_from_request(admin, request)
+    )
 
 
 @router.get("/event-webhooks")
@@ -462,7 +300,10 @@ def update_event_webhooks(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    result = event_webhook_service.update_settings(db, payload.model_dump(exclude_none=True))
+    try:
+        result = event_webhook_service.update_settings(db, payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -532,7 +373,7 @@ def test_audit_stream(
         if not host:
             results["syslog"] = "skipped: host не задан"
         else:
-            dest = f"{cfg['syslog_protocol']}://{host}:{cfg['syslog_port']}"
+            dest = build_syslog_destination(cfg["syslog_protocol"], host, cfg["syslog_port"])
             ok, err = audit_stream_service.send_syslog(dest, message)
             results["syslog"] = "ok" if ok else f"failed: {err}"
     if settings.audit_log_enabled:
@@ -559,31 +400,45 @@ class UnbanRequest(BaseModel):
 
 @router.get("/scanner-bans")
 def get_scanner_bans(_: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+    from app.services import security_operations
 
-    return {"active_bans": ip_restriction_service.get_active_bans()}
+    return {"active_bans": security_operations.get_scanner_bans()}
 
 
 @router.post("/scanner-bans/unban")
-def unban_scanner_ip(payload: UnbanRequest, _: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+def unban_scanner_ip(
+    payload: UnbanRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
 
-    if not ip_restriction_service.unban_ip(payload.ip.strip()):
-        raise HTTPException(status_code=400, detail="Некорректный IP")
-    return {"message": f"IP {payload.ip} разблокирован"}
+    try:
+        message = security_operations.unban_scanner_ip_action(
+            db, payload.ip, actor_from_request(admin, request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"message": message}
 
 
 @router.post("/scanner-bans/clear")
-def clear_scanner_bans(_: User = Depends(require_admin)):
-    from app.services.ip_restriction import ip_restriction_service
+def clear_scanner_bans(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    from app.services import security_operations
+    from app.services.admin_action_context import actor_from_request
 
-    ip_restriction_service.clear_all_bans()
-    return {"message": "Все баны сканеров сняты"}
+    message = security_operations.clear_scanner_bans_action(db, actor_from_request(admin, request))
+    return {"message": message}
 
 
 @router.get("/active-sessions", response_model=list[ActiveWebSessionResponse])
 def list_active_sessions(
-    request: Request,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
     token: str = Depends(oauth2_scheme),
@@ -641,6 +496,17 @@ def apply_secrets_rotation(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    def _audit() -> None:
+        if settings.audit_log_enabled:
+            log_action(
+                db,
+                action="secrets_rotation_apply",
+                user_id=admin.id,
+                username=admin.username,
+                remote_addr=ip_restriction_service.get_client_ip(request),
+                details=f"secret_id={payload.secret_id}",
+            )
+
     try:
         result = SecretsRotationService().apply(
             db,
@@ -649,16 +515,13 @@ def apply_secrets_rotation(
             preview_token=payload.preview_token,
             confirm=payload.confirm,
         )
+    except SecretsRotationEnvWriteError as exc:
+        # The DB already holds the new key, so the rotation is logged even though the admin still
+        # has to finish it by hand in .env.
+        _audit()
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if settings.audit_log_enabled:
-        log_action(
-            db,
-            action="secrets_rotation_apply",
-            user_id=admin.id,
-            username=admin.username,
-            remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"secret_id={payload.secret_id}",
-        )
+    _audit()
     return result

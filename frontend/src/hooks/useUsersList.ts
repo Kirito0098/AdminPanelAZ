@@ -21,14 +21,19 @@ interface UsersListMetrics {
   active24h: number
 }
 
+const LOAD_ERROR_FALLBACK = 'Не удалось загрузить пользователей'
+
 /**
  * Загрузка, поиск, фильтр, сортировка, пагинация и выбор абонентов списка.
  * Клиентская обработка: список уже загружен целиком (десятки/сотни строк).
  */
-export function useUsersList() {
+export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
   const { error: notifyError } = useNotifications()
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
+  /** Ошибка загрузки списка: страница обязана показать её вместо пустого состояния. */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloading, setReloading] = useState(false)
   const [initialListPrefs] = useState(() => loadUsersListPrefs(USERS_FILTER_IDS))
   const [filter, setFilter] = useState<string>(initialListPrefs.filter)
   const [search, setSearch] = useState('')
@@ -42,24 +47,40 @@ export function useUsersList() {
   const [stale, setStale] = useState<StaleFilter>(null)
 
   const reloadUsers = useCallback(async () => {
+    setReloading(true)
     try {
       const list = await getUsers({ includeDeleting: true })
       setUsers(list)
+      setLoadError(null)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить пользователей')
+      const message = err instanceof ApiError ? err.message : LOAD_ERROR_FALLBACK
+      setLoadError(message)
+      notifyError(message)
+    } finally {
+      setReloading(false)
     }
   }, [notifyError])
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      setLoadError(null)
+      return
+    }
     let cancelled = false
     const load = async () => {
       setLoading(true)
       try {
         const list = await getUsers({ includeDeleting: true })
-        if (!cancelled) setUsers(list)
+        if (!cancelled) {
+          setUsers(list)
+          setLoadError(null)
+        }
       } catch (err) {
         if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить пользователей')
+          const message = err instanceof ApiError ? err.message : LOAD_ERROR_FALLBACK
+          setLoadError(message)
+          notifyError(message)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -69,7 +90,7 @@ export function useUsersList() {
     return () => {
       cancelled = true
     }
-  }, [notifyError])
+  }, [enabled, notifyError])
 
   // Смена фильтра сбрасывает выбор и страницу — иначе в область попадут скрытые пользователи.
   useEffect(() => {
@@ -103,10 +124,8 @@ export function useUsersList() {
         .toLowerCase()
       return hay.includes(q)
     })
-    const now = new Date()
-    now.setHours(0, 0, 0, 0)
-    const weekLater = new Date(now)
-    weekLater.setDate(weekLater.getDate() + 7)
+    const now = Date.now()
+    const weekLater = now + 7 * 86_400_000
     // «Удаляется» — отдельный список: обычные фильтры удаляемых не показывают.
     const deleting = filter === 'deleting'
     list = list.filter((u) => (u.provision_state === 'pending_deletion') === deleting)
@@ -129,14 +148,15 @@ export function useUsersList() {
       case 'expiring':
         list = list.filter((u) => {
           if (!u.access_until) return false
-          const d = new Date(u.access_until)
-          return d >= now && d <= weekLater
+          const d = parseTimestamp(u.access_until)?.getTime()
+          return d != null && d >= now && d <= weekLater
         })
         break
       case 'expired':
         list = list.filter((u) => {
           if (!u.access_until) return false
-          return new Date(u.access_until) < now
+          const d = parseTimestamp(u.access_until)?.getTime()
+          return d != null && d < now
         })
         break
       case 'suspended':
@@ -190,8 +210,8 @@ export function useUsersList() {
       const seenAt = u.last_seen_at ? parseTimestamp(u.last_seen_at)?.getTime() : null
       if (seenAt != null && seenAt >= dayAgo) active24h += 1
       if (u.access_until) {
-        const t = new Date(u.access_until).getTime()
-        if (t < now || t <= week) expiringOrExpired += 1
+        const t = parseTimestamp(u.access_until)?.getTime()
+        if (t != null && (t < now || t <= week)) expiringOrExpired += 1
       }
     }
     return { total: users.length, withPlan, expiringOrExpired, suspended, active24h }
@@ -201,6 +221,8 @@ export function useUsersList() {
     users,
     setUsers,
     loading,
+    loadError,
+    reloading,
     reloadUsers,
     filter,
     setFilter,

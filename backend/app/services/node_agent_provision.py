@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
-from app.services.atomic_file import atomic_write_text
-from app.services.node_agent_env import node_agent_env_targets
+from app.services.atomic_file import atomic_write_bytes, atomic_write_text
+from app.services.node_agent_env import node_agent_env_lock, node_agent_env_targets
 from app.services.node_update import resolve_repo_root, schedule_agent_restart
 
 _DIR_MODE = 0o700
@@ -63,7 +63,7 @@ def validate_mtls_bundle(ca_pem: str, agent_cert_pem: str, agent_key_pem: str) -
 def _write_pem(path: Path, content: str, *, mode: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, _DIR_MODE)
-    path.write_text(content.strip() + "\n", encoding="utf-8")
+    atomic_write_bytes(path, (content.strip() + "\n").encode("utf-8"))
     os.chmod(path, mode)
 
 
@@ -82,28 +82,29 @@ def _env_set_line(key: str, value: str) -> str:
 
 
 def _write_env_updates(env_file: Path, updates: dict[str, str]) -> None:
-    lines: list[str] = []
-    if env_file.is_file():
-        lines = env_file.read_text(encoding="utf-8").splitlines()
+    with node_agent_env_lock(env_file):
+        lines: list[str] = []
+        if env_file.is_file():
+            lines = env_file.read_text(encoding="utf-8").splitlines()
 
-    result: list[str] = []
-    seen: set[str] = set()
-    key_pattern = re.compile(r"^([A-Z0-9_]+)=")
+        result: list[str] = []
+        seen: set[str] = set()
+        key_pattern = re.compile(r"^([A-Z0-9_]+)=")
 
-    for line in lines:
-        match = key_pattern.match(line)
-        if match and match.group(1) in updates:
-            key = match.group(1)
-            result.append(_env_set_line(key, updates[key]))
-            seen.add(key)
-        else:
-            result.append(line)
+        for line in lines:
+            match = key_pattern.match(line)
+            if match and match.group(1) in updates:
+                key = match.group(1)
+                result.append(_env_set_line(key, updates[key]))
+                seen.add(key)
+            else:
+                result.append(line)
 
-    for key, value in updates.items():
-        if key not in seen:
-            result.append(_env_set_line(key, value))
+        for key, value in updates.items():
+            if key not in seen:
+                result.append(_env_set_line(key, value))
 
-    atomic_write_text(env_file, "\n".join(result) + "\n")
+        atomic_write_text(env_file, "\n".join(result) + "\n")
 
 
 def persist_node_agent_env_mtls(paths: dict[str, str]) -> None:
@@ -117,6 +118,52 @@ def persist_node_agent_env_mtls(paths: dict[str, str]) -> None:
 
     for env_file in node_agent_env_targets():
         _write_env_updates(env_file, updates)
+
+
+def persist_node_agent_env_mtls_disabled() -> None:
+    """Disable mTLS in node_agent.env and keep the certificate path values for a later re-enable."""
+    updates = {"NODE_AGENT_MTLS_ENABLED": "false"}
+    for env_file in node_agent_env_targets():
+        _write_env_updates(env_file, updates)
+
+
+def disable_mtls_provision(
+    *,
+    restart: bool = True,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Switch the node agent back to plain HTTP and optionally schedule its restart."""
+    persist_node_agent_env_mtls_disabled()
+    restart_result: dict[str, Any] | None = None
+    if restart:
+        root = repo_root or resolve_repo_root()
+        if root is None:
+            restart_result = {
+                "method": "none",
+                "success": False,
+                "output": "",
+                "error": "Репозиторий node agent не найден для перезапуска",
+            }
+        else:
+            schedule_agent_restart(root)
+            restart_result = {
+                "method": "scheduled",
+                "success": True,
+                "output": "",
+                "error": None,
+            }
+    success = restart_result is None or restart_result.get("success", False)
+    message = "mTLS отключён в node_agent.env"
+    if restart_result is not None and not restart_result.get("success"):
+        message += f", перезапуск не выполнен: {restart_result.get('error', 'ошибка')}"
+    elif restart_result is not None:
+        message += ", перезапуск запланирован"
+    return {
+        "success": success,
+        "message": message,
+        "mtls_enabled": False,
+        "restart": restart_result,
+    }
 
 
 def provision_mtls(

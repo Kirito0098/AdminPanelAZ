@@ -1,5 +1,8 @@
 import { nodeNameWithHost } from '@/lib/nodeLabels'
-import type { Node, WarperHealthResponse } from '@/types'
+import { resolveWarperDomainsSeedText } from '@/lib/warperDomainsSeed'
+import type { Node, WarperDomainsResponse, WarperHealthResponse } from '@/types'
+
+export { buildUserDomainsTextFromItems } from '@/lib/warperDomainsSeed'
 
 export const INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/Liafanx/AZ-WARP/main/install.sh | bash'
@@ -45,20 +48,8 @@ export function countActiveTextLines(text: string): number {
     .filter((line) => line && !line.startsWith('#')).length
 }
 
-export function buildUserDomainsTextFromItems(
-  domains: Array<{ domain?: string | null; name?: string | null; type?: string | null } | string>,
-): string {
-  const lines = ['# Пользовательские домены:']
-  for (const item of domains) {
-    if (typeof item === 'string') {
-      lines.push(item)
-      continue
-    }
-    if (item.type && item.type !== 'user') continue
-    const label = item.domain ?? item.name
-    if (label) lines.push(label)
-  }
-  return `${lines.join('\n')}\n`
+export function countWarperUserDomains(payload: WarperDomainsResponse | null | undefined): number {
+  return countActiveTextLines(resolveWarperDomainsSeedText(payload))
 }
 
 export function buildIpRangesTextFromItems(ranges: Array<string | Record<string, unknown>>): string {
@@ -74,6 +65,37 @@ function cidrLabel(item: string | Record<string, unknown>): string {
   if (typeof item === 'string') return item
   const cidr = item.cidr ?? item.range ?? item.network
   return typeof cidr === 'string' ? cidr : ''
+}
+
+export function readWarperTrafficNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+/**
+ * Один разбор `GET /warper/traffic` для карточки обзора и вкладки «Трафик».
+ * Узел отдаёт `period_*` (или `today_*` на коротком окне), старые aliases `rx`/`tx`
+ * остаются совместимостью для нестандартных сборок AZ-WARP.
+ */
+export function readWarperTraffic(data: Record<string, unknown> | null | undefined): {
+  rx: number | null
+  tx: number | null
+} {
+  if (!data) return { rx: null, tx: null }
+  return {
+    rx:
+      readWarperTrafficNumber(data.period_rx) ??
+      readWarperTrafficNumber(data.today_rx) ??
+      readWarperTrafficNumber(data.rx),
+    tx:
+      readWarperTrafficNumber(data.period_tx) ??
+      readWarperTrafficNumber(data.today_tx) ??
+      readWarperTrafficNumber(data.tx),
+  }
 }
 
 export function formatOutboundMode(mode: string | null | undefined): string {
@@ -101,12 +123,19 @@ export type WarperOutboundMode = 'warp' | 'slave' | 'wg' | 'vless' | 'hy2' | 'op
 
 export const DEFAULT_FAKE_SUBNET = '10.224.0.0/16'
 
-const PROXY_LINK_RE = /(?:ss|vless|hy2|hysteria2):\/\/[^\s"']+/
+const PROXY_LINK_RE = /(?:ss|vless|hy2|hysteria2):\/\/[^\s"']+/i
+const PROXY_SCHEMES = new Set(['ss', 'vless', 'hy2', 'hysteria2'])
+
+function normalizeProxyLinkScheme(link: string): string {
+  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(link)
+  if (!match || !PROXY_SCHEMES.has(match[1].toLowerCase())) return link
+  return `${match[1].toLowerCase()}${link.slice(match[1].length)}`
+}
 
 /** Pulls the donor link out of pasted `warperslave link` output or a `warper mode … '<link>'` line. */
 export function extractProxyLink(text: string): string {
   const value = text.trim()
-  return PROXY_LINK_RE.exec(value)?.[0] ?? value
+  return normalizeProxyLinkScheme(PROXY_LINK_RE.exec(value)?.[0] ?? value)
 }
 
 export const WARP_KEY_SOURCES = [

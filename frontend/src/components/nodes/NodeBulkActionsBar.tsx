@@ -15,8 +15,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { Node } from '@/types'
-import { getSelectedNodes, nodeTransportId } from './nodeHelpers'
-import { isProxyNode } from './nodeKind'
+import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
+import { getSelectedNodes, mtlsSwitchCandidates, rollingUpdateCandidates } from './nodeHelpers'
 
 type NodeBulkActionsBarProps = {
   nodes: Node[]
@@ -45,12 +45,15 @@ export default function NodeBulkActionsBar({
   onBulkEnableMtls,
   onBulkDelete,
 }: NodeBulkActionsBarProps) {
-  const selected = getSelectedNodes(nodes, selectedNodeIds)
-  const remoteSelected = selected.filter((node) => !node.is_local)
-  const mtlsCandidates = remoteSelected.filter(
-    (node) => !isProxyNode(node) && nodeTransportId(node) !== 'mtls',
+  const selection = scopeBulkSelection(
+    nodes.map((node) => node.id),
+    selectedNodeIds,
   )
-  const allSelected = nodes.length > 0 && selectedNodeIds.length === nodes.length
+  const selected = getSelectedNodes(nodes, selection.selectedIds)
+  const remoteSelected = selected.filter((node) => !node.is_local)
+  const mtlsCandidates = mtlsSwitchCandidates(selected)
+  const rollingCandidates = rollingUpdateCandidates(selected)
+  const { allSelected, selectedCount } = selection
   const busy = bulkBusy || rollingUpdating || rollPolling
 
   if (nodes.length === 0) return null
@@ -59,13 +62,13 @@ export default function NodeBulkActionsBar({
     <div className="mb-4 rounded-md border bg-muted/30 p-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">
-          Выбрано: {selectedNodeIds.length} из {nodes.length}
+          Выбрано: {selectedCount} из {selection.visibleCount}
         </span>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7 text-xs max-md:min-h-[44px]"
           disabled={busy || allSelected}
           onClick={onSelectAll}
         >
@@ -75,8 +78,8 @@ export default function NodeBulkActionsBar({
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
-          disabled={busy || selectedNodeIds.length === 0}
+          className="h-7 text-xs max-md:min-h-[44px]"
+          disabled={busy || selectedCount === 0}
           onClick={onClearSelection}
         >
           Сброс
@@ -87,8 +90,8 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
-            disabled={busy || selectedNodeIds.length === 0}
+            className="h-7 text-xs max-md:min-h-[44px]"
+            disabled={busy || selectedCount === 0}
             onClick={onBulkHealth}
           >
             <HeartPulse size={12} />
@@ -98,9 +101,14 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
-            disabled={busy || selectedNodeIds.length === 0}
+            className="h-7 text-xs max-md:min-h-[44px]"
+            disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}
             onClick={onBulkRollingUpdate}
+            title={
+              selectedCount > 0 && rollingCandidates.length === 0
+                ? 'Rolling update доступен только удалённым VPN-узлам'
+                : undefined
+            }
           >
             {rollingUpdating || rollPolling ? (
               <Loader2 size={12} className="animate-spin" />
@@ -113,7 +121,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || mtlsCandidates.length === 0}
             onClick={onBulkEnableMtls}
             title={
@@ -129,7 +137,7 @@ export default function NodeBulkActionsBar({
             type="button"
             size="sm"
             variant="destructive"
-            className="h-7 text-xs"
+            className="h-7 text-xs max-md:min-h-[44px]"
             disabled={busy || remoteSelected.length === 0}
             onClick={onBulkDelete}
           >
@@ -144,19 +152,22 @@ export default function NodeBulkActionsBar({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs"
-                disabled={busy || selectedNodeIds.length === 0}
+                className="h-7 text-xs max-md:min-h-[44px]"
+                disabled={busy || selectedCount === 0}
               >
                 <MoreHorizontal size={12} />
                 Действия с выбранными
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem disabled={busy || selectedNodeIds.length === 0} onClick={onBulkHealth}>
+              <DropdownMenuItem disabled={busy || selectedCount === 0} onClick={onBulkHealth}>
                 <HeartPulse size={14} />
                 Проверить здоровье
               </DropdownMenuItem>
-              <DropdownMenuItem disabled={busy || selectedNodeIds.length === 0} onClick={onBulkRollingUpdate}>
+              <DropdownMenuItem
+                disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}
+                onClick={onBulkRollingUpdate}
+              >
                 <Download size={14} />
                 Rolling update
               </DropdownMenuItem>

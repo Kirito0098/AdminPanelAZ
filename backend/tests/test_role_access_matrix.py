@@ -281,11 +281,13 @@ def test_user_reply_layout_without_unlock_codes(monkeypatch):
     ]
 
 
-def test_panel_status_is_admin_only(db, sent):
+def test_panel_status_shows_user_summary(db, sent):
     from app.services.telegram_bot_handlers.status import handle_status
 
     asyncio.run(handle_status(_context(db, UserRole.user)))
-    assert sent == [i18n.ADMIN_ONLY]
+    assert len(sent) == 1
+    assert i18n.STATUS_USER_TITLE in sent[0]
+    assert i18n.STATUS_USER_UNTIL_FOREVER in sent[0]
 
 
 def test_user_more_menu_holds_rare_actions(db, monkeypatch):
@@ -318,6 +320,12 @@ def test_more_menu_hides_disabled_modules(db, monkeypatch):
     assert i18n.BTN_MENU_CIDR not in labels
     assert i18n.BTN_MENU_WARPER not in labels
     assert i18n.BTN_MENU_UNLOCK_CODES in labels
+
+
+def test_more_menu_labels_come_from_the_i18n_catalog():
+    assert menu._menu_button_label("pay_request") == i18n.BTN_PAY
+    assert menu._menu_button_label("portal") == i18n.BTN_MENU_PORTAL
+    assert menu._menu_button_label("admin_chat") == i18n.BTN_MENU_ADMIN
 
 
 def test_mini_settings_hides_bot_state_from_a_regular_user(db, monkeypatch):

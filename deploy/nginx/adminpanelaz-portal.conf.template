@@ -34,7 +34,7 @@ server {
     ssl_session_cache shared:AdminPanelAZPortalSSL:10m;
     ssl_session_tickets off;
 
-    client_max_body_size 32m;
+    client_max_body_size 1m;
     access_log /var/log/nginx/adminpanelaz-portal.access.log adminpanelaz_privacy;
 
 __PANEL_LOCATION_BLOCKS__

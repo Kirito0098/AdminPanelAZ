@@ -11,14 +11,17 @@ import MiniListToolbar, {
   type ProtocolFilter,
 } from '@/tg-mini/components/MiniListToolbar'
 import MiniNodeSelector from '@/tg-mini/components/MiniNodeSelector'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getTgConfigs, getTgAdminConfigFiles, sendTgAdminConfig } from '@/tg-mini/api'
+import { getUsers } from '@/api/users'
 import { guessInstallPlatform } from '@/tg-mini/lib/platformMeta'
 import { splitProfileFilesByRoute } from '@/tg-mini/lib/profileFiles'
 import { featureEnabledProtocols, protocolFilterForVpnType } from '@/tg-mini/lib/vpnVisibility'
+import { adminConfigsSubtitle } from '@/tg-mini/lib/subtitles'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
-import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile } from '@/types'
+import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile, User } from '@/types'
 
 /** Admin «Конфиги»: все конфиги на активном узле, полное управление (без CSV). */
 export default function AdminConfigs() {
@@ -37,6 +40,7 @@ export default function AdminConfigs() {
   const [actionLoading, setActionLoading] = useState(false)
   const [feedback, setFeedback] = useState<ConfigFeedback | null>(null)
   const [platform, setPlatform] = useState<InstallPlatform>(() => guessInstallPlatform())
+  const [users, setUsers] = useState<User[]>([])
 
   const load = useCallback(async (options?: { silent?: boolean }) => {
     if (options?.silent) setRefreshing(true)
@@ -56,6 +60,12 @@ export default function AdminConfigs() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void getUsers()
+      .then(setUsers)
+      .catch(() => setUsers([]))
+  }, [])
 
   const availableProtocols = useMemo(() => featureEnabledProtocols(features), [features])
   const openvpnEnabled = availableProtocols.includes('openvpn')
@@ -137,7 +147,7 @@ export default function AdminConfigs() {
         destination,
         platform,
       })
-      setFeedback({ tone: 'success', text: result.message })
+      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
     } catch (err) {
       setFeedback({
         tone: 'error',
@@ -152,7 +162,7 @@ export default function AdminConfigs() {
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Конфиги"
-        subtitle={`${configs.length} конфиг${configs.length === 1 ? '' : 'ов'} на активном сервере`}
+        subtitle={adminConfigsSubtitle(configs.length)}
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
       />
@@ -164,7 +174,7 @@ export default function AdminConfigs() {
         Создать конфиг
       </Button>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading || refreshing} />}
 
       <MiniListToolbar
         search={search}
@@ -178,7 +188,7 @@ export default function AdminConfigs() {
 
       {loading && configs.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : filtered.length === 0 ? (
+      ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           {configs.length === 0 ? <FileKey size={22} className="text-muted-foreground" aria-hidden /> : <Search size={20} className="text-muted-foreground" aria-hidden />}
           <p className="text-sm font-medium">
@@ -232,6 +242,7 @@ export default function AdminConfigs() {
         ownerLabel={activeConfig?.owner_username ?? null}
         canManage
         isAdmin
+        users={users}
         onClose={closeSheet}
         onSend={(destination) => void handleSend(destination)}
         onConfigDeleted={() => {
@@ -250,6 +261,7 @@ export default function AdminConfigs() {
         wireguardEnabled={wireguardEnabled}
         awg2Enabled={awg2Enabled}
         quota={null}
+        users={users}
         onCreated={() => void load({ silent: true })}
       />
     </div>

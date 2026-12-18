@@ -905,23 +905,16 @@ wizard_ask_paths() {
 
 wizard_apply_run_mode_flags() {
   local cli_with_systemd="${WITH_SYSTEMD:-false}"
-  local cli_with_daemon="${WITH_DAEMON:-false}"
 
-  WITH_DAEMON=false
   WITH_SYSTEMD=false
   WITH_NODE_AGENT=false
 
-  case "$WIZ_RUN_MODE" in
-    daemon) WITH_DAEMON=true ;;
-    systemd) WITH_SYSTEMD=true ;;
-  esac
+  if [[ "$WIZ_RUN_MODE" == "systemd" ]]; then
+    WITH_SYSTEMD=true
+  fi
 
   if [[ "$cli_with_systemd" == true ]]; then
     WITH_SYSTEMD=true
-    WITH_DAEMON=false
-  elif [[ "$cli_with_daemon" == true ]]; then
-    WITH_DAEMON=true
-    WITH_SYSTEMD=false
   fi
 
   # shellcheck disable=SC2034 # WITH_NODE_AGENT читает install.sh (install_node_selected)

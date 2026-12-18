@@ -102,7 +102,13 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="minimal",
         default=True,
         group="app_module",
-        api_prefixes=("/api/client-access/openvpn",),
+        api_prefixes=(
+            "/api/client-access/openvpn",
+            "/api/openvpn-tuning",
+            "/api/dns-servers",
+            "/api/dns-aaaa",
+            "/api/openvpn-buffer-guard",
+        ),
         frontend_paths=("/protocols/openvpn",),
     ),
     FeatureToggleDefinition(
@@ -144,7 +150,11 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
             "/api/logs/openvpn-events",
             "/api/logs/openvpn-sockets",
             "/api/monitoring/overview",
+            "/api/monitoring/resource-history",
         ),
+        # Весь роутер мониторинга: частичный список путей оставлял stream/incidents/историю
+        # доступными при выключенном модуле «Наблюдение».
+        api_prefixes=("/api/monitoring",),
         frontend_paths=("/monitoring",),
     ),
     FeatureToggleDefinition(
@@ -157,6 +167,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="medium",
         default=True,
         group="app_module",
+        api_paths=("/api/monitoring/resource-history",),
         api_prefixes=("/api/server-monitor",),
         frontend_paths=("/monitoring",),
     ),
@@ -248,7 +259,6 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         api_prefixes=("/api/tg-mini", "/api/telegram"),
         api_paths=(
             "/api/auth/telegram",
-            "/api/auth/telegram/config",
             "/api/settings/telegram",
             "/api/settings/admin-notify",
         ),
@@ -447,6 +457,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         resource_impact_level="low",
         default=True,
         group="app_module",
+        settings_tabs=("config_delivery",),
     ),
     FeatureToggleDefinition(
         key="unlock_codes",
@@ -715,7 +726,6 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
 )
 
 FEATURE_TOGGLE_BY_KEY = {item.key: item for item in FEATURE_TOGGLES}
-FEATURE_TOGGLE_BY_ENV = {item.env_key: item for item in FEATURE_TOGGLES}
 
 # Stage 5 (§8.2): resource profiles (Minimal/Standard/Full) are replaced by
 # scenario presets. `SCENARIO_PRESETS` is the single source of truth for
@@ -1354,19 +1364,6 @@ class FeatureToggleService:
             }
         }
 
-    def diff_scenario_preset(self, preset: str, db: Session | None = None) -> dict:
-        """Raw diff (toggle keys + settings) between the current .env and a preset."""
-        normalized = (preset or "").strip().lower()
-        if normalized not in SCENARIO_PRESETS:
-            raise ValueError(f"Неизвестный сценарий: {preset}")
-        will_enable_keys, will_disable_keys = self._toggle_diff_against_preset(normalized)
-        return {
-            "preset": normalized,
-            "will_enable": will_enable_keys,
-            "will_disable": will_disable_keys,
-            "settings_changes": self._settings_diff_against_preset(normalized, db),
-        }
-
     def preview_scenario_preset(self, preset: str, db: Session | None = None) -> dict:
         """Diff + labels for the UI confirm dialog (nothing is written)."""
         normalized = (preset or "").strip().lower()
@@ -1601,6 +1598,14 @@ def is_nodes_enabled(db=None) -> bool:
 
     _ = db
     return get_feature_service().is_enabled("nodes")
+
+
+def is_openvpn_enabled(db=None) -> bool:
+    """OpenVPN page/mutations gate; handlers under ALWAYS_ALLOWED /api/nodes check it themselves."""
+    from app.services.feature_guards import get_feature_service
+
+    _ = db
+    return get_feature_service().is_enabled("openvpn")
 
 
 def is_node_ssh_transport_enabled(db=None) -> bool:

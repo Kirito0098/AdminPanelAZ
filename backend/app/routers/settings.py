@@ -70,29 +70,16 @@ def _read_config_files_parallel(adapter, filenames: tuple[str, ...]) -> dict[str
     return dict(zip(filenames, contents, strict=True))
 
 
-@router.get("", response_model=AppSettingsResponse)
-def get_settings(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-    apply_task_id: str | None = None,
-):
-    adapter = get_active_adapter(db)
-    node = get_active_node(db)
-    file_contents = _read_config_files_parallel(adapter, _CONFIG_FILE_NAMES)
-    include_hosts = file_contents["include-hosts.txt"]
-    exclude_hosts = file_contents["exclude-hosts.txt"]
-    include_ips = file_contents["include-ips.txt"]
-    exclude_ips = file_contents["exclude-ips.txt"]
-    allow_ips = file_contents["allow-ips.txt"]
-
-    is_admin = current_user.role.value == "admin"
-    if not is_admin:
-        include_hosts = ""
-        exclude_hosts = ""
-        include_ips = ""
-        exclude_ips = ""
-        allow_ips = ""
-
+def _settings_response(
+    current_user: User,
+    *,
+    db: Session,
+    is_admin: bool,
+    node,
+    file_contents: dict[str, str],
+    apply_task_id: str | None,
+) -> AppSettingsResponse:
+    """Build the payload from values already known to the caller (no node reads)."""
     return AppSettingsResponse(
         theme=current_user.theme,
         timezone=current_user.timezone,
@@ -100,13 +87,35 @@ def get_settings(
         noc_weekly_dow=current_user.noc_weekly_dow,
         noc_weekly_time=current_user.noc_weekly_time,
         antizapret_path=str(get_node_antizapret_path(db)) if is_admin else "",
-        include_hosts=include_hosts,
-        exclude_hosts=exclude_hosts,
-        include_ips=include_ips,
-        exclude_ips=exclude_ips,
-        allow_ips=allow_ips,
+        include_hosts=file_contents.get("include-hosts.txt", ""),
+        exclude_hosts=file_contents.get("exclude-hosts.txt", ""),
+        include_ips=file_contents.get("include-ips.txt", ""),
+        exclude_ips=file_contents.get("exclude-ips.txt", ""),
+        allow_ips=file_contents.get("allow-ips.txt", ""),
         node_id=node.id,
         node_name=node.name,
+        apply_task_id=apply_task_id,
+    )
+
+
+@router.get("", response_model=AppSettingsResponse)
+def get_settings(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    apply_task_id: str | None = None,
+):
+    is_admin = current_user.role.value == "admin"
+    node = get_active_node(db)
+    file_contents: dict[str, str] = {}
+    if is_admin:
+        file_contents = _read_config_files_parallel(get_active_adapter(db), _CONFIG_FILE_NAMES)
+
+    return _settings_response(
+        current_user,
+        db=db,
+        is_admin=is_admin,
+        node=node,
+        file_contents=file_contents,
         apply_task_id=apply_task_id,
     )
 
@@ -120,6 +129,7 @@ def update_settings(
 ):
     config_changed = False
     apply_task_id: str | None = None
+    node = get_active_node(db)
 
     if payload.theme is not None:
         current_user.theme = payload.theme
@@ -198,7 +208,6 @@ def update_settings(
             config_changed = True
 
         if config_changed:
-            node = get_active_node(db)
             task = enqueue_doall_and_replicate(
                 node_id=node.id,
                 file_keys=changed_file_keys,
@@ -218,51 +227,46 @@ def update_settings(
                 node_name=node.name,
                 client_timezone=get_client_timezone_from_request(request),
             )
-    elif any(
-        v is not None
-        for v in [payload.include_hosts, payload.exclude_hosts, payload.include_ips, payload.exclude_ips, payload.allow_ips]
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Только администратор может менять списки AntiZapret")
+        # Ответ собирается из записанного здесь: второй поход на узел за теми же
+        # пятью файлами не нужен (core-04-F13). Не переданные списки — пустые.
+        file_contents = {EDITABLE_FILES[key]: content for key, content in content_overrides.items()}
+    else:
+        file_contents = {}
+        if any(
+            v is not None
+            for v in [payload.include_hosts, payload.exclude_hosts, payload.include_ips, payload.exclude_ips, payload.allow_ips]
+        ):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Только администратор может менять списки AntiZapret")
 
     db.commit()
     db.refresh(current_user)
-    return get_settings(current_user=current_user, db=db, apply_task_id=apply_task_id)
+    return _settings_response(
+        current_user,
+        db=db,
+        is_admin=current_user.role.value == "admin",
+        node=node,
+        file_contents=file_contents,
+        apply_task_id=apply_task_id,
+    )
 
 
 @router.post("/recreate-profiles", status_code=status.HTTP_202_ACCEPTED)
 def recreate_profiles(
-    request: Request,
+    request: Request = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
-    assert_heavy_apply_idle(db)
-    node = get_active_node(db)
-    task = enqueue_recreate_profiles(node_id=node.id, created_by_username=admin.username)
-    admin_notify_service.send_settings_change(
-        db,
-        actor_username=admin.username,
-        settings_key="settings_run_doall",
-        details=f"recreate_profiles queued:{task.id}",
-        node_id=node.id,
-        node_name=node.name,
-        client_timezone=get_client_timezone_from_request(request),
-    )
-    return background_task_service.build_accepted_payload(
-        task, "Пересоздание профилей запущено в фоне."
-    )
+    from app.services import admin_maintenance_operations
+    from app.services.admin_action_context import actor_from_request
+
+    return admin_maintenance_operations.recreate_profiles(db, actor_from_request(admin, request))
 
 
 @router.get("/monitor", response_model=MonitorSettingsResponse)
 def get_monitor_settings(_: User = Depends(require_admin)):
-    cfg = load_app_config()
-    return MonitorSettingsResponse(
-        cpu_threshold=cfg.monitor_cpu_threshold,
-        ram_threshold=cfg.monitor_ram_threshold,
-        interval_seconds=cfg.monitor_check_interval_seconds,
-        cooldown_minutes=cfg.monitor_cooldown_minutes,
-        sustained_seconds=cfg.monitor_sustained_seconds,
-    )
+    from app.services import admin_maintenance_operations
+
+    return admin_maintenance_operations.get_monitor_settings()
 
 
 @router.patch("/monitor", response_model=MonitorSettingsResponse)
@@ -272,44 +276,11 @@ def update_monitor_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    env_service = EnvFileService(ENV_FILE)
-    cfg = load_app_config()
-    cpu = payload.cpu_threshold if payload.cpu_threshold is not None else cfg.monitor_cpu_threshold
-    ram = payload.ram_threshold if payload.ram_threshold is not None else cfg.monitor_ram_threshold
-    interval = payload.interval_seconds if payload.interval_seconds is not None else cfg.monitor_check_interval_seconds
-    cooldown = payload.cooldown_minutes if payload.cooldown_minutes is not None else cfg.monitor_cooldown_minutes
-    sustained = (
-        payload.sustained_seconds
-        if payload.sustained_seconds is not None
-        else cfg.monitor_sustained_seconds
-    )
+    from app.services import admin_maintenance_operations
+    from app.services.admin_action_context import actor_from_request
 
-    env_values = {
-        "MONITOR_CPU_THRESHOLD": str(cpu),
-        "MONITOR_RAM_THRESHOLD": str(ram),
-        "MONITOR_CHECK_INTERVAL_SECONDS": str(interval),
-        "MONITOR_COOLDOWN_MINUTES": str(cooldown),
-        "MONITOR_SUSTAINED_SECONDS": str(sustained),
-    }
-    for key, value in env_values.items():
-        env_service.set_env_value(key, value)
-    os.environ.update(env_values)
-    load_app_config.cache_clear()
-
-    admin_notify_service.send_settings_change(
-        db,
-        actor_username=admin.username,
-        settings_key="settings_monitor_update",
-        details=f"cpu={cpu}% ram={ram}% interval={interval}s cooldown={cooldown}min sustained={sustained}s",
-        client_timezone=get_client_timezone_from_request(request),
-    )
-    updated = load_app_config()
-    return MonitorSettingsResponse(
-        cpu_threshold=updated.monitor_cpu_threshold,
-        ram_threshold=updated.monitor_ram_threshold,
-        interval_seconds=updated.monitor_check_interval_seconds,
-        cooldown_minutes=updated.monitor_cooldown_minutes,
-        sustained_seconds=updated.monitor_sustained_seconds,
+    return admin_maintenance_operations.update_monitor_settings(
+        db, payload, actor_from_request(admin, request)
     )
 
 

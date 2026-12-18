@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Network, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import {
   getWarperIpRanges,
+  getWarperSubnets,
   saveWarperIpRangesText,
   setWarperIpExport,
   setWarperIpRouteMode,
@@ -33,21 +34,30 @@ const ROUTE_MODES = [
   { value: 'all', label: 'Весь трафик узла' },
 ] as const
 
-interface IpRangesTabProps {
-  health: WarperHealthResponse | null
+type RouteMode = (typeof ROUTE_MODES)[number]['value']
+
+function isKnownRouteMode(value: string | undefined): value is RouteMode {
+  return ROUTE_MODES.some((mode) => mode.value === value)
 }
 
-export default function IpRangesTab({ health }: IpRangesTabProps) {
+interface IpRangesTabProps {
+  health: WarperHealthResponse | null
+  /** HA replica: подсети только для просмотра. */
+  readonly?: boolean
+}
+
+export default function IpRangesTab({ health, readonly = false }: IpRangesTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
 
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [routeMode, setRouteMode] = useState('antizapret')
+  const [routeMode, setRouteMode] = useState<RouteMode | null>(null)
+  const [modeError, setModeError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const requests = useLatestRequest(activeNode?.id ?? null)
   const saveRequests = useLatestRequest(activeNode?.id ?? null)
@@ -60,30 +70,64 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
       requests.begin()
       setSavedText('')
       setDraftText('')
+      setRouteMode(null)
+      setModeError(null)
       setLoading(false)
       setLoadError(null)
       return
     }
     setLoading(true)
     setLoadError(null)
-    await runLatest(requests, getWarperIpRanges, {
-      apply: (data) => {
-        const content = data.content?.trim() || buildIpRangesTextFromItems(data.ranges ?? [])
-        setSavedText(content)
-        setDraftText(content)
+    setRouteMode(null)
+    setModeError(null)
+    await runLatest(
+      requests,
+      async () => {
+        const [rangesResult, subnetsResult] = await Promise.allSettled([
+          getWarperIpRanges(),
+          getWarperSubnets(),
+        ])
+        if (rangesResult.status === 'rejected') throw rangesResult.reason
+        const mode =
+          subnetsResult.status === 'fulfilled' ? subnetsResult.value.subnets?.route_mode : undefined
+        const knownMode = isKnownRouteMode(mode) ? mode : null
+        let modeLoadError: string | null = null
+        if (subnetsResult.status === 'rejected') {
+          const reason = subnetsResult.reason
+          modeLoadError =
+            reason instanceof Error
+              ? reason.message
+              : typeof reason === 'string'
+                ? reason
+                : 'Не удалось загрузить режим маршрутизации'
+        } else if (knownMode == null) {
+          modeLoadError = 'Узел не сообщил режим маршрутизации'
+        }
+        return { ranges: rangesResult.value, routeMode: knownMode, modeError: modeLoadError }
       },
-      fail: (err) => {
-        const message = err instanceof Error ? err.message : 'Не удалось загрузить подсети'
-        setLoadError(message)
-        notifyError(message)
+      {
+        apply: ({ ranges, routeMode: loadedRouteMode, modeError: loadedModeError }) => {
+          const content = ranges.content?.trim() || buildIpRangesTextFromItems(ranges.ranges ?? [])
+          setSavedText(content)
+          setDraftText(content)
+          setRouteMode(loadedRouteMode)
+          setModeError(loadedModeError)
+        },
+        fail: (err) => {
+          const message = err instanceof Error ? err.message : 'Не удалось загрузить подсети'
+          setLoadError(message)
+          notifyError(message)
+        },
+        settle: () => setLoading(false),
       },
-      settle: () => setLoading(false),
-    })
+    )
   }, [health?.installed, notifyError, requests])
 
   useEffect(() => {
     setSavedText('')
     setDraftText('')
+    setRouteMode(null)
+    setModeError(null)
   }, [activeNode?.id])
 
   useEffect(() => {
@@ -107,6 +151,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
   }
 
   async function handleModeApply() {
+    if (routeMode == null) return
     setBusy(true)
     try {
       await setWarperIpRouteMode(routeMode)
@@ -151,9 +196,15 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
         <div className="mb-4 flex flex-wrap items-end gap-2">
           <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
             <label className="mb-1 block text-xs text-muted-foreground">Режим маршрутизации</label>
-            <Select value={routeMode} onValueChange={setRouteMode} disabled={disabled || busy || saving}>
+            <Select
+              value={routeMode ?? undefined}
+              onValueChange={(value) => {
+                if (isKnownRouteMode(value)) setRouteMode(value)
+              }}
+              disabled={disabled || busy || saving || loading || routeMode == null}
+            >
               <SelectTrigger className="w-full">
-                <SelectValue />
+                <SelectValue placeholder={loading ? 'Загрузка…' : 'Неизвестно'} />
               </SelectTrigger>
               <SelectContent>
                 {ROUTE_MODES.map((mode) => (
@@ -163,8 +214,18 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
                 ))}
               </SelectContent>
             </Select>
+            {modeError && (
+              <p className="mt-1 text-xs text-destructive" role="status">
+                {modeError}
+              </p>
+            )}
           </div>
-          <Button variant="secondary" size="sm" disabled={disabled || busy || saving} onClick={() => void handleModeApply()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled || busy || saving || loading || routeMode == null}
+            onClick={() => void handleModeApply()}
+          >
             Применить режим
           </Button>
           <Button variant="outline" size="sm" disabled={disabled || busy || saving} onClick={() => void handleExport(true)}>
@@ -210,7 +271,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
         </div>
       </StatusPanel>
 
-      <AutoResolveSection health={health} onRangesChanged={() => void load()} />
+      <AutoResolveSection health={health} readonly={readonly} onRangesChanged={() => void load()} />
     </div>
   )
 }

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy.orm import Session
 
 from app.models import User
+from app.services.feature_guards import get_feature_service
 from app.services.telegram import send_tg_message_result
 
 if TYPE_CHECKING:  # pragma: no cover — только типы, без циклического импорта
@@ -96,7 +97,7 @@ class TelegramBulkThrottle:
         return sender()
 
 
-def set_portal_banner(db: Session, user: User, text: str) -> None:
+def set_portal_banner(db: Session, user: User, text: str, *, commit: bool = True) -> User:
     """Показать пользователю текст уведомления баннером в портале.
 
     Запасной канал для пользователей без привязанного Telegram (спека §10).
@@ -104,17 +105,39 @@ def set_portal_banner(db: Session, user: User, text: str) -> None:
     user.portal_banner_text = (text or "").strip() or None
     user.portal_banner_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.add(user)
-    db.commit()
+    if commit:
+        db.commit()
+    return user
 
 
-def clear_portal_banner(db: Session, user: User) -> None:
+def clear_portal_banner(db: Session, user: User, *, commit: bool = True) -> User:
     """Убрать баннер портала (пользователь его закрыл)."""
     if not user.portal_banner_text and user.portal_banner_at is None:
-        return
+        return user
     user.portal_banner_text = None
     user.portal_banner_at = None
     db.add(user)
-    db.commit()
+    if commit:
+        db.commit()
+    return user
+
+
+def _apply_portal_banner_fallback(db: Session | None, user: User, text: str) -> None:
+    if db is None or getattr(user, "id", None) is None:
+        return
+    try:
+        bind = db.get_bind()
+    except Exception:  # noqa: BLE001 - mocked caller session cannot persist the fallback
+        return
+    if bind is None:
+        return
+    banner_db = Session(bind=bind)
+    try:
+        fresh = banner_db.get(User, user.id)
+        if fresh is not None:
+            set_portal_banner(banner_db, fresh, text, commit=True)
+    finally:
+        banner_db.close()
 
 
 def send_bulk_user_notify(
@@ -170,7 +193,12 @@ def maybe_notify_after_user(
     # для «добавить» создан хотя бы один конфиг на новом сервере.
     if action == "add" and result.created < 1:
         return "skipped_no_create"
-    if action == "replace" and not result.replaced and result.created < 1:
+    if action == "replace" and result.created < 1 and (
+        not result.replaced or result.expired_no_create
+    ):
+        return "skipped_no_create"
+    # «Убрать» без единого удалённого конфига: текст «сервер отключён» был бы ложью.
+    if action == "remove" and result.deleted < 1:
         return "skipped_no_create"
 
     text = render_bulk_notify_text(
@@ -183,14 +211,15 @@ def maybe_notify_after_user(
     telegram_id = (user.telegram_id or "").strip()
     if not telegram_id:
         # Telegram не привязан — тот же текст показываем баннером в портале.
-        if db is not None:
-            set_portal_banner(db, user, text)
+        _apply_portal_banner_fallback(db, user, text)
         return "no_telegram"
-    if not bot_token:
-        return "error"
+    if not bot_token or not get_feature_service().is_enabled("telegram"):
+        # Канал Telegram выключен — баннер портала остаётся запасным путём.
+        _apply_portal_banner_fallback(db, user, text)
+        return "telegram_disabled"
 
     throttle = throttle or TelegramBulkThrottle()
-    return throttle.send(
+    status = throttle.send(
         lambda: send_bulk_user_notify(
             bot_token=bot_token,
             telegram_id=telegram_id,
@@ -198,3 +227,6 @@ def maybe_notify_after_user(
             portal_url=portal_url,
         )
     )
+    if status in {"error", "undelivered"}:
+        _apply_portal_banner_fallback(db, user, text)
+    return status

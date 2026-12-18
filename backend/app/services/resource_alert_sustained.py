@@ -7,8 +7,13 @@ from enum import Enum
 
 from sqlalchemy.orm import Session
 
-from app.models import NodeResourceSample, PanelResourceSample
-from app.services.shared_helpers import utcnow_naive as _utcnow
+from app.models import (
+    PANEL_SAMPLE_SOURCE_FULL,
+    PANEL_SAMPLE_SOURCE_HOST,
+    NodeResourceSample,
+    PanelResourceSample,
+)
+from app.services.shared_helpers import as_utc, utcnow_naive as _utcnow
 
 
 class SustainedMetricSource(str, Enum):
@@ -19,10 +24,17 @@ class SustainedMetricSource(str, Enum):
     panel_backend_cpu = "panel_backend_cpu"
 
 
-def _min_samples(sustained_seconds: int, sample_interval_seconds: int) -> int:
-    interval = max(1, sample_interval_seconds)
-    window = max(0, sustained_seconds)
-    return max(2, (window + interval - 1) // interval)
+def _panel_sample_source(source: SustainedMetricSource) -> str:
+    if source == SustainedMetricSource.panel_backend_cpu:
+        return PANEL_SAMPLE_SOURCE_FULL
+    return PANEL_SAMPLE_SOURCE_HOST
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    normalized = as_utc(value)
+    return normalized.replace(tzinfo=None) if normalized is not None else None
 
 
 def _sample_value(sample: NodeResourceSample | PanelResourceSample, source: SustainedMetricSource) -> float:
@@ -47,21 +59,28 @@ def _load_samples(
     if source in (SustainedMetricSource.node_cpu, SustainedMetricSource.node_ram):
         if node_id is None:
             return []
-        return (
-            db.query(NodeResourceSample)
-            .filter(
-                NodeResourceSample.node_id == node_id,
-                NodeResourceSample.created_at >= cutoff,
-            )
-            .order_by(NodeResourceSample.created_at.asc())
-            .all()
-        )
-    return (
-        db.query(PanelResourceSample)
-        .filter(PanelResourceSample.created_at >= cutoff)
-        .order_by(PanelResourceSample.created_at.asc())
+        model = NodeResourceSample
+        base_filters = [NodeResourceSample.node_id == node_id]
+    else:
+        model = PanelResourceSample
+        base_filters = [PanelResourceSample.source == _panel_sample_source(source)]
+    rows = (
+        db.query(model)
+        .filter(*base_filters, model.created_at >= cutoff)
+        .order_by(model.created_at.asc())
         .all()
     )
+    # One sample before the window proves the metric was already high when the
+    # window started, even if the real polling interval drifted past the configured one.
+    previous = (
+        db.query(model)
+        .filter(*base_filters, model.created_at < cutoff)
+        .order_by(model.created_at.desc())
+        .first()
+    )
+    if previous is not None:
+        rows.insert(0, previous)
+    return rows
 
 
 def is_sustained_high(
@@ -80,22 +99,25 @@ def is_sustained_high(
     if sustained_seconds <= 0:
         return True, None
 
-    cutoff = _utcnow() - timedelta(seconds=sustained_seconds)
+    effective_seconds = max(int(sustained_seconds), max(0, int(sample_interval_seconds or 0)))
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=effective_seconds)
     samples = _load_samples(db, source=source, node_id=node_id, cutoff=cutoff)
-    values = [_sample_value(sample, source) for sample in samples]
-    required = _min_samples(sustained_seconds, sample_interval_seconds)
-
-    if len(values) < required:
+    if len(samples) < 2:
         return False, None
+    earliest = _naive_utc(samples[0].created_at)
+    if earliest is None or earliest > cutoff:
+        return False, None
+    values = [_sample_value(sample, source) for sample in samples]
     if any(value < threshold for value in values):
         return False, None
 
     avg = sum(values) / len(values)
-    minutes = sustained_seconds / 60
+    minutes = effective_seconds / 60
     if minutes >= 1:
         window_label = f"{minutes:.0f} мин" if minutes == int(minutes) else f"{minutes:.1f} мин"
     else:
-        window_label = f"{sustained_seconds} сек"
+        window_label = f"{effective_seconds} сек"
     return True, f"средн. {avg:.1f}% за {window_label} ({len(values)} замеров)"
 
 

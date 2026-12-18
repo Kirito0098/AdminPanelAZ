@@ -1,4 +1,4 @@
-import { UNOWNED_USER_KEY, userGroupLabel } from './userGrouping'
+import { userGroupKey, userGroupLabel } from './userGrouping'
 
 /** Minimal shape the NOC connection list needs for per-user grouping. */
 interface OwnerGroupableConnection {
@@ -11,6 +11,15 @@ interface OwnerGroupableConnection {
   nodeName?: string | null
   activeNodeName?: string | null
   sortTime: number
+  rxBps?: number | null
+  txBps?: number | null
+  durationSec?: number | null
+}
+
+/** Те же ключи, что у сортировки списка подключений (NocSortKey). */
+interface OwnerGroupSort {
+  key: 'client' | 'traffic' | 'time' | 'rate' | 'duration'
+  dir: 'asc' | 'desc'
 }
 
 interface ConnectionOwnerGroup<T extends OwnerGroupableConnection> {
@@ -27,21 +36,27 @@ interface ConnectionOwnerGroup<T extends OwnerGroupableConnection> {
   lastActivity: number
 }
 
-function connectionOwnerGroupKey(ownerId?: number | null): string {
-  return ownerId == null ? UNOWNED_USER_KEY : `user:${ownerId}`
+function groupSortValue<T extends OwnerGroupableConnection>(
+  group: ConnectionOwnerGroup<T>,
+  key: OwnerGroupSort['key'],
+): number {
+  if (key === 'traffic') return group.rx + group.tx
+  if (key === 'time') return group.lastActivity
+  if (key === 'rate') {
+    return group.rows.reduce((sum, row) => sum + (row.rxBps ?? 0) + (row.txBps ?? 0), 0)
+  }
+  return group.rows.reduce((max, row) => Math.max(max, row.durationSec ?? -1), -1)
 }
 
-/**
- * Group live connections by owning user. Rows keep their incoming order (the
- * connection list already sorts them), groups go online-first and by traffic.
- */
+/** Без `sort` — онлайн, затем трафик, затем имя; с `sort` — по выбранному полю списка. */
 export function groupConnectionsByOwner<T extends OwnerGroupableConnection>(
   rows: T[],
+  sort?: OwnerGroupSort,
 ): ConnectionOwnerGroup<T>[] {
   const groups = new Map<string, ConnectionOwnerGroup<T>>()
 
   for (const row of rows) {
-    const key = connectionOwnerGroupKey(row.ownerId)
+    const key = userGroupKey(row.ownerId)
     let group = groups.get(key)
     if (!group) {
       group = {
@@ -68,6 +83,17 @@ export function groupConnectionsByOwner<T extends OwnerGroupableConnection>(
     const node = row.activeNodeName || row.nodeName
     if (node && !group.nodes.includes(node)) group.nodes.push(node)
     group.lastActivity = Math.max(group.lastActivity, row.sortTime)
+  }
+
+  if (sort) {
+    const factor = sort.dir === 'asc' ? 1 : -1
+    return [...groups.values()].sort((a, b) => {
+      const cmp =
+        sort.key === 'client'
+          ? a.ownerName.localeCompare(b.ownerName, 'ru')
+          : groupSortValue(a, sort.key) - groupSortValue(b, sort.key)
+      return cmp * factor || a.ownerName.localeCompare(b.ownerName, 'ru')
+    })
   }
 
   return [...groups.values()].sort(

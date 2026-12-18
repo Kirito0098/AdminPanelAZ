@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 
 from fastapi import Request
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import ActiveWebSession
+from app.models import ActiveWebSession, RefreshToken
 from app.services.ip_restriction import ip_restriction_service
 from app.services.refresh_token import revoke_token_family
 
@@ -36,17 +36,45 @@ class ActiveWebSessionService:
     @staticmethod
     def _stale(cutoff: datetime, now: datetime):
         """A revoked row is what rejects the session's access tokens, so it must outlive them."""
-        tokens_expired = now - timedelta(minutes=get_settings().access_token_expire_minutes)
-        return and_(
-            ActiveWebSession.last_seen_at < cutoff,
-            or_(ActiveWebSession.revoked_at.is_(None), ActiveWebSession.revoked_at < tokens_expired),
+        access_ttl = get_settings().access_token_expire_minutes
+        tokens_expired = now - timedelta(minutes=access_ttl)
+        unrevoked_cutoff = min(cutoff, tokens_expired)
+        live_refresh = (
+            select(RefreshToken.id)
+            .where(
+                RefreshToken.family_id == ActiveWebSession.session_id,
+                RefreshToken.revoked.is_(False),
+                RefreshToken.expires_at > now,
+            )
+            .exists()
+        )
+        return or_(
+            and_(
+                ActiveWebSession.revoked_at.is_(None),
+                ActiveWebSession.last_seen_at < unrevoked_cutoff,
+                ~live_refresh,
+            ),
+            and_(
+                ActiveWebSession.revoked_at.isnot(None),
+                ActiveWebSession.revoked_at < tokens_expired,
+                ActiveWebSession.last_seen_at < cutoff,
+            ),
         )
 
-    def cleanup_stale_active_web_sessions(self, db: Session, now: datetime | None = None) -> None:
+    def cleanup_stale_active_web_sessions(
+        self,
+        db: Session,
+        now: datetime | None = None,
+        *,
+        exclude_session_id: str | None = None,
+    ) -> None:
         now = now or datetime.now(timezone.utc).replace(tzinfo=None)
         ttl_seconds, _ = self.get_ttl_and_touch_interval()
         cutoff = now - timedelta(seconds=max(int(ttl_seconds) * 2, 300))
-        db.query(ActiveWebSession).filter(self._stale(cutoff, now)).delete(synchronize_session=False)
+        query = db.query(ActiveWebSession).filter(self._stale(cutoff, now))
+        if exclude_session_id:
+            query = query.filter(ActiveWebSession.session_id != exclude_session_id)
+        query.delete(synchronize_session=False)
 
     def touch_active_web_session(
         self,
@@ -99,7 +127,8 @@ class ActiveWebSessionService:
             row.user_agent = user_agent
             row.last_seen_at = now
 
-        self.cleanup_stale_active_web_sessions(db, now=now)
+        db.flush()
+        self.cleanup_stale_active_web_sessions(db, now=now, exclude_session_id=session_id)
         db.commit()
 
         with _touch_cache_lock:
@@ -127,15 +156,33 @@ class ActiveWebSessionService:
             .all()
         )
 
-    def revoke_session(self, db: Session, session_id: str) -> bool:
+    def revoke_session(
+        self,
+        db: Session,
+        session_id: str,
+        *,
+        create_if_missing: bool = False,
+        username: str = "",
+    ) -> bool:
         """Also revokes the session's refresh tokens: the web session id is their family id."""
         session_id = (session_id or "").strip()
         if not session_id:
             return False
+        now = datetime.utcnow()
         row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()
         if row is None:
-            return False
-        row.revoked_at = datetime.utcnow()
+            if not create_if_missing:
+                return False
+            row = ActiveWebSession(
+                session_id=session_id,
+                username=username or "",
+                created_at=now,
+                last_seen_at=now,
+                revoked_at=now,
+            )
+            db.add(row)
+        else:
+            row.revoked_at = now
         revoke_token_family(db, session_id, reason="session", commit=False)
         db.commit()
         with _touch_cache_lock:

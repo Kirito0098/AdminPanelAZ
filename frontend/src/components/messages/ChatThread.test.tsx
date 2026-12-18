@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ChatThread from './ChatThread'
+import type { UserMessageItem } from '@/types'
+
+const api = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+}))
+
+const messagesApi = vi.hoisted(() => ({
+  getMessageThreads: vi.fn(),
+  getMessageUnreadCount: vi.fn(),
+  getUserMessages: vi.fn(),
+  markMessagesRead: vi.fn(async () => ({ marked: 0 })),
+  sendUserMessage: vi.fn(),
+  getMessageAttachment: vi.fn(),
+}))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/api/messages', () => messagesApi)
+
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = []
+  callback: IntersectionObserverCallback
+
+  constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback
+    FakeIntersectionObserver.instances.push(this)
+  }
+
+  observe() {}
+
+  disconnect() {}
+
+  trigger(isIntersecting = true) {
+    this.callback(
+      [{ isIntersecting } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    )
+  }
+}
+
+function message(id: number, attachment: boolean): UserMessageItem {
+  return {
+    id,
+    direction: 'in',
+    admin_id: null,
+    text: `сообщение ${id}`,
+    created_at: '2026-12-12T00:00:00',
+    read_by_admin_at: null,
+    attachment_url: attachment ? `/messages/1/${id}/attachment` : null,
+  } as UserMessageItem
+}
+
+const createdUrls: string[] = []
+const revokedUrls: string[] = []
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = () => {}
+  FakeIntersectionObserver.instances = []
+  createdUrls.length = 0
+  revokedUrls.length = 0
+  messagesApi.getUserMessages.mockResolvedValue([message(1, true), message(2, true), message(3, false)])
+  messagesApi.getMessageAttachment.mockReset()
+  messagesApi.getMessageAttachment.mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+  // jsdom не реализует object URL — подменяем счётчиками.
+  ;(URL as unknown as { createObjectURL: unknown }).createObjectURL = () => {
+    const url = `blob:${createdUrls.length + 1}`
+    createdUrls.push(url)
+    return url
+  }
+  ;(URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = (url: string) => {
+    revokedUrls.push(url)
+  }
+  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+async function flush() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+describe('ChatThread вложения', () => {
+  it('не качает фото до появления во вьюпорте или клика', async () => {
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    expect(await screen.findByText('сообщение 1')).toBeTruthy()
+    expect(messagesApi.getMessageAttachment).not.toHaveBeenCalled()
+
+    FakeIntersectionObserver.instances[0].trigger()
+    await flush()
+    expect(messagesApi.getMessageAttachment).toHaveBeenCalledTimes(1)
+    expect(messagesApi.getMessageAttachment).toHaveBeenCalledWith(1, 1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать фото' }))
+    await flush()
+    expect(messagesApi.getMessageAttachment).toHaveBeenCalledTimes(2)
+    expect(messagesApi.getMessageAttachment).toHaveBeenLastCalledWith(1, 2)
+  })
+
+  it('освобождает object URL при размонтировании', async () => {
+    const view = render(<ChatThread userId={1} />)
+    await flush()
+    expect(await screen.findByText('сообщение 1')).toBeTruthy()
+
+    FakeIntersectionObserver.instances[0].trigger()
+    await flush()
+    expect(createdUrls).toHaveLength(1)
+
+    view.unmount()
+    expect(revokedUrls).toContain(createdUrls[0])
+  })
+
+  it('позволяет повторить загрузку фото после ошибки', async () => {
+    messagesApi.getMessageAttachment.mockReset()
+    messagesApi.getMessageAttachment.mockRejectedValueOnce(new Error('fail'))
+    messagesApi.getMessageAttachment.mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    FakeIntersectionObserver.instances[0].trigger()
+    await flush()
+
+    const retry = await screen.findByRole('button', { name: /Не удалось загрузить фото/ })
+    fireEvent.click(retry)
+    await flush()
+
+    expect(await screen.findByRole('button', { name: 'Открыть фото' })).toBeTruthy()
+  })
+})
+
+describe('ChatThread смена диалога', () => {
+  it('очищает ленту при смене userId, не показывая сообщения предыдущего абонента', async () => {
+    const second = deferred<UserMessageItem[]>()
+    messagesApi.getUserMessages.mockReset()
+    messagesApi.getUserMessages.mockResolvedValueOnce([message(1, false)])
+    messagesApi.getUserMessages.mockReturnValueOnce(second.promise)
+
+    const view = render(<ChatThread userId={1} />)
+    await flush()
+    expect(await screen.findByText('сообщение 1')).toBeTruthy()
+
+    view.rerender(<ChatThread userId={2} />)
+    await flush()
+
+    expect(screen.queryByText('сообщение 1')).toBeNull()
+    expect(screen.getByText('Загрузка…')).toBeTruthy()
+
+    await act(async () => {
+      second.resolve([message(5, false)])
+    })
+    expect(await screen.findByText('сообщение 5')).toBeTruthy()
+  })
+})
+
+describe('ChatThread отметка прочитанного', () => {
+  it('помечает прочитанными только загруженные сообщения', async () => {
+    messagesApi.getUserMessages.mockResolvedValue([message(101, false), message(102, false)])
+    messagesApi.markMessagesRead.mockClear()
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    expect(await screen.findByText('сообщение 101')).toBeTruthy()
+    expect(messagesApi.markMessagesRead).toHaveBeenCalledWith(1, [101, 102])
+  })
+})
+
+describe('ChatThread поле ответа', () => {
+  it('многострочное: Shift+Enter не отправляет, Enter отправляет', async () => {
+    messagesApi.sendUserMessage.mockReset()
+    messagesApi.sendUserMessage.mockResolvedValue({
+      message: message(9, false),
+      delivered: true,
+      warning: null,
+    })
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    const field = screen.getByLabelText('Ответ абоненту')
+    expect(field.tagName).toBe('TEXTAREA')
+
+    fireEvent.change(field, { target: { value: 'первая\nвторая' } })
+    fireEvent.keyDown(field, { key: 'Enter', shiftKey: true })
+    expect(messagesApi.sendUserMessage).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await flush()
+    expect(messagesApi.sendUserMessage).toHaveBeenCalledWith(1, 'первая\nвторая')
+  })
+})
+
+describe('ChatThread защита от устаревших ответов', () => {
+  it('сохраняет отправленное сообщение, если первичная загрузка ответила позже', async () => {
+    const initial = deferred<UserMessageItem[]>()
+    messagesApi.getUserMessages.mockReset()
+    messagesApi.getUserMessages.mockReturnValueOnce(initial.promise)
+    messagesApi.sendUserMessage.mockReset()
+    messagesApi.sendUserMessage.mockResolvedValue({
+      message: message(10, false),
+      delivered: true,
+      warning: null,
+    })
+
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    fireEvent.change(screen.getByLabelText('Ответ абоненту'), { target: { value: 'новое' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+    await flush()
+    expect(screen.getByText('сообщение 10')).toBeTruthy()
+
+    await act(async () => {
+      initial.resolve([message(1, false)])
+    })
+    await flush()
+
+    expect(screen.getByText('сообщение 1')).toBeTruthy()
+    expect(screen.getByText('сообщение 10')).toBeTruthy()
+  })
+
+  it('сохраняет отправленное сообщение, если обновление ленты ответило позже', async () => {
+    vi.useFakeTimers()
+    try {
+      const refresh = deferred<UserMessageItem[]>()
+      messagesApi.getUserMessages.mockReset()
+      messagesApi.getUserMessages.mockResolvedValueOnce([message(1, false)])
+      messagesApi.getUserMessages.mockReturnValueOnce(refresh.promise)
+      messagesApi.sendUserMessage.mockReset()
+      messagesApi.sendUserMessage.mockResolvedValue({
+        message: message(10, false),
+        delivered: true,
+        warning: null,
+      })
+
+      render(<ChatThread userId={1} />)
+      await flush()
+      expect(screen.getByText('сообщение 1')).toBeTruthy()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      await flush()
+
+      fireEvent.change(screen.getByLabelText('Ответ абоненту'), { target: { value: 'новое' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+      await flush()
+      expect(screen.getByText('сообщение 10')).toBeTruthy()
+
+      await act(async () => {
+        refresh.resolve([message(1, false)])
+      })
+      await flush()
+
+      expect(screen.getByText('сообщение 1')).toBeTruthy()
+      expect(screen.getByText('сообщение 10')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('ChatThread поле ответа', () => {
+  it('лимит поля учитывает префикс Telegram, как бэкенд', async () => {
+    render(<ChatThread userId={1} />)
+    await flush()
+
+    const field = screen.getByLabelText('Ответ абоненту') as HTMLTextAreaElement
+    expect(field.maxLength).toBe(4096 - 'Сообщение от администратора:'.length - 1)
+  })
+})

@@ -12,6 +12,7 @@ import { formatDateTime } from '@/lib/datetime'
 import { passkeyDeleteConfirm } from '@/lib/passkeyConfirm'
 import { registerPasskey } from '@/lib/passkeys'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import AppDialog from '@/components/shared/AppDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -44,6 +45,10 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const [credentials, setCredentials] = useState<PasskeyCredential[]>([])
   const [loading, setLoading] = useState(false)
   const [nickname, setNickname] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [renameTarget, setRenameTarget] = useState<PasskeyCredential | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renaming, setRenaming] = useState(false)
 
   const load = async () => {
     try {
@@ -61,10 +66,12 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const handleRegister = async () => {
     setLoading(true)
     try {
-      const { options } = await getPasskeyRegisterOptions()
+      const password = currentPassword.trim() || undefined
+      const { options } = await getPasskeyRegisterOptions(password)
       const { sessionKey, credential } = await registerPasskey(options)
-      await verifyPasskeyRegister(sessionKey, credential, nickname.trim() || undefined)
+      await verifyPasskeyRegister(sessionKey, credential, nickname.trim() || undefined, password)
       setNickname('')
+      setCurrentPassword('')
       success('Passkey добавлен')
       await load()
     } catch (err) {
@@ -96,18 +103,32 @@ export default function PasskeysTab({ className }: { className?: string }) {
     })
   }
 
-  const handleRename = async (id: number, current: string) => {
-    const next = window.prompt('Название passkey', current)
-    if (!next || next.trim() === current) return
-    setLoading(true)
+  const openRename = (item: PasskeyCredential) => {
+    setRenameTarget(item)
+    setRenameValue(item.nickname)
+  }
+
+  const handleRename = async () => {
+    if (!renameTarget) return
+    const next = renameValue.trim()
+    if (!next) {
+      notifyError('Укажите название passkey')
+      return
+    }
+    if (next === renameTarget.nickname) {
+      setRenameTarget(null)
+      return
+    }
+    setRenaming(true)
     try {
-      await renamePasskey(id, next.trim())
+      await renamePasskey(renameTarget.id, next)
       success('Passkey переименован')
+      setRenameTarget(null)
       await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка переименования')
     } finally {
-      setLoading(false)
+      setRenaming(false)
     }
   }
 
@@ -136,7 +157,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
         <InlineProgressBar active={loading} label="Обработка..." />
 
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3 sm:p-4">
-          <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
             <div className="space-y-2">
               <Label htmlFor="passkey-nickname">Название (необязательно)</Label>
               <Input
@@ -147,11 +168,24 @@ export default function PasskeysTab({ className }: { className?: string }) {
                 maxLength={128}
               />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="passkey-password">Текущий пароль от панели</Label>
+              <Input
+                id="passkey-password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
             <Button type="button" onClick={() => void handleRegister()} disabled={loading} className="gap-1.5">
               <Plus size={16} />
               Добавить
             </Button>
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Если у аккаунта нет пароля — войдите в панель заново и повторите добавление.
+          </p>
         </div>
 
         {credentials.length > 0 ? (
@@ -166,7 +200,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
                       variant="outline"
                       size="icon"
                       className="h-8 w-8"
-                      onClick={() => void handleRename(item.id, item.nickname)}
+                      onClick={() => openRename(item)}
                       disabled={loading}
                       title="Переименовать"
                     >
@@ -207,6 +241,42 @@ export default function PasskeysTab({ className }: { className?: string }) {
           </p>
         )}
       </CardContent>
+      <AppDialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !renaming) setRenameTarget(null)
+        }}
+        title="Название passkey"
+        description="Так ключ будет называться в списке устройств."
+        size="sm"
+        hideClose={renaming}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setRenameTarget(null)}
+              disabled={renaming}
+            >
+              Отмена
+            </Button>
+            <Button type="button" onClick={() => void handleRename()} disabled={renaming}>
+              {renaming ? 'Сохранение…' : 'Сохранить'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <Label htmlFor="passkey-rename">Название</Label>
+          <Input
+            id="passkey-rename"
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            maxLength={128}
+            autoFocus
+          />
+        </div>
+      </AppDialog>
       <ConfirmDialogHost dialogProps={dialogProps} />
     </Card>
   )

@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BellOff, BellRing, Plus, Trash2 } from 'lucide-react'
+import { BellOff, BellRing, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import {
   ApiError,
   createAlertRule,
@@ -39,12 +39,14 @@ import { LABEL_COOLDOWN_MIN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import type { AlertMetricInfo, AlertRule, Node } from '@/types'
 
+const MAX_THRESHOLD = 1_000_000_000
+
 const OPERATORS = [
-  { id: 'gt', label: '>' },
-  { id: 'gte', label: '≥' },
-  { id: 'lt', label: '<' },
-  { id: 'lte', label: '≤' },
-  { id: 'eq', label: '=' },
+  { id: 'gt', label: '>', name: 'больше' },
+  { id: 'gte', label: '≥', name: 'больше или равно' },
+  { id: 'lt', label: '<', name: 'меньше' },
+  { id: 'lte', label: '≤', name: 'меньше или равно' },
+  { id: 'eq', label: '=', name: 'равно' },
 ] as const
 
 const COOLDOWN_PRESETS = [15, 30, 60, 120] as const
@@ -61,15 +63,13 @@ function FormField({
   label,
   htmlFor,
   children,
-  className,
 }: {
   label: string
   htmlFor?: string
   children: ReactNode
-  className?: string
 }) {
   return (
-    <div className={cn('space-y-2', className)}>
+    <div className="space-y-2">
       <Label htmlFor={htmlFor} className="text-sm">
         {label}
       </Label>
@@ -108,6 +108,7 @@ export default function AlertRulesCard() {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [rules, setRules] = useState<AlertRule[]>([])
   const [metrics, setMetrics] = useState<AlertMetricInfo[]>([])
@@ -115,7 +116,7 @@ export default function AlertRulesCard() {
   const [name, setName] = useState('')
   const [metric, setMetric] = useState('ovpn_online_total')
   const [operator, setOperator] = useState('gt')
-  const [threshold, setThreshold] = useState(50)
+  const [threshold, setThreshold] = useState('50')
   const [nodeId, setNodeId] = useState<string>('')
   const [cooldownMinutes, setCooldownMinutes] = useState(30)
 
@@ -128,6 +129,7 @@ export default function AlertRulesCard() {
 
   const loadData = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       const [rulesData, metricsData, nodesData] = await Promise.all([
         getAlertRules(),
@@ -137,15 +139,19 @@ export default function AlertRulesCard() {
       setRules(rulesData)
       setMetrics(metricsData)
       setNodes(nodesData)
-      if (metricsData.length > 0 && !metricsData.some((item) => item.id === metric)) {
-        setMetric(metricsData[0].id)
-      }
+      setMetric((current) =>
+        metricsData.length > 0 && !metricsData.some((item) => item.id === current)
+          ? metricsData[0].id
+          : current,
+      )
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить правила уведомлений')
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить правила уведомлений'
+      setLoadError(message)
+      notifyError(message)
     } finally {
       setLoading(false)
     }
-  }, [metric, notifyError])
+  }, [notifyError])
 
   useEffect(() => {
     void loadData()
@@ -158,6 +164,13 @@ export default function AlertRulesCard() {
     return nodes.find((n) => n.id === id)?.name || `узел #${id}`
   }
 
+  const handleMetricChange = (value: string) => {
+    setMetric(value)
+    if (!metrics.find((item) => item.id === value)?.requires_node) {
+      setNodeId('')
+    }
+  }
+
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) {
@@ -168,15 +181,20 @@ export default function AlertRulesCard() {
       notifyError('Выберите узел для этой метрики')
       return
     }
+    const thresholdValue = threshold.trim() === '' ? Number.NaN : Number(threshold)
+    if (!(thresholdValue >= 0 && thresholdValue <= MAX_THRESHOLD)) {
+      notifyError('Порог: число от 0 до 1 000 000 000')
+      return
+    }
     setSaving(true)
     try {
       const created = await createAlertRule({
         name: name.trim(),
         metric,
         operator,
-        threshold,
+        threshold: thresholdValue,
         cooldown_minutes: cooldownMinutes,
-        node_id: nodeId ? Number(nodeId) : null,
+        node_id: selectedMetric?.requires_node && nodeId ? Number(nodeId) : null,
       })
       setRules((prev) => [...prev, created])
       setName('')
@@ -217,6 +235,27 @@ export default function AlertRulesCard() {
 
   if (loading) {
     return <Spinner label="Загрузка правил уведомлений..." className="py-12" />
+  }
+
+  if (loadError) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Правила уведомлений</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <SettingsAlert variant="danger" title="Не удалось загрузить правила уведомлений">
+            <div className="space-y-3">
+              <p>{loadError}</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadData()}>
+                <RefreshCw size={14} aria-hidden />
+                Повторить
+              </Button>
+            </div>
+          </SettingsAlert>
+        </CardContent>
+      </Card>
+    )
   }
 
   return (
@@ -264,7 +303,7 @@ export default function AlertRulesCard() {
               )}
             >
               <FormField label="Что отслеживать">
-                <Select value={metric} onValueChange={setMetric}>
+                <Select value={metric} onValueChange={handleMetricChange}>
                   <SelectTrigger className="h-10">
                     <SelectValue placeholder="Выберите метрику" />
                   </SelectTrigger>
@@ -298,29 +337,33 @@ export default function AlertRulesCard() {
 
             <FormField label="Условие срабатывания">
               <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-background/60 p-3">
-                <div className="flex flex-wrap gap-2">
+                <fieldset
+                  className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0"
+                  aria-label="Оператор сравнения"
+                >
                   {OPERATORS.map((item) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setOperator(item.id)}
                       className={controlBtnClass(operator === item.id)}
-                      aria-label={`Сравнение: ${item.label}`}
+                      aria-pressed={operator === item.id}
+                      aria-label={item.name}
                     >
                       {item.label}
                     </button>
                   ))}
-                </div>
+                </fieldset>
                 <div className="flex items-center gap-2 border-border sm:border-l sm:pl-3">
-                  <Label htmlFor="alert-threshold" className="shrink-0 text-xs text-muted-foreground">
-                    порог
+                  <Label htmlFor="alert-threshold" className="shrink-0 text-sm">
+                    Порог
                   </Label>
                   <Input
                     id="alert-threshold"
                     type="number"
                     className="h-10 w-24"
                     value={threshold}
-                    onChange={(e) => setThreshold(Number(e.target.value))}
+                    onChange={(e) => setThreshold(e.target.value)}
                   />
                 </div>
               </div>
@@ -329,7 +372,7 @@ export default function AlertRulesCard() {
               </p>
             </FormField>
 
-            <FormField label={LABEL_COOLDOWN_MIN}>
+            <FormField label={LABEL_COOLDOWN_MIN} htmlFor="alert-cooldown">
               <div className="flex flex-wrap items-center gap-2">
                 {COOLDOWN_PRESETS.map((value) => (
                   <button
@@ -337,6 +380,7 @@ export default function AlertRulesCard() {
                     type="button"
                     onClick={() => setCooldownMinutes(value)}
                     className={controlBtnClass(cooldownMinutes === value)}
+                    aria-pressed={cooldownMinutes === value}
                   >
                     {value} мин
                   </button>

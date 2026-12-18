@@ -1,14 +1,12 @@
 import { Layers, Server } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { resolveProxyLinkTarget } from '@/lib/proxyLinkTarget'
-import { cn } from '@/lib/utils'
 import type { Node, NodeSyncGroup } from '@/types'
 
 type ProxyLinkBadgeProps = {
   linkedVpnNodeId?: number | null
   nodes: Node[]
   syncGroups: NodeSyncGroup[]
-  className?: string
   /** When true, show muted «не привязан» instead of hiding */
   showUnlinked?: boolean
 }
@@ -17,7 +15,6 @@ export default function ProxyLinkBadge({
   linkedVpnNodeId,
   nodes,
   syncGroups,
-  className,
   showUnlinked = false,
 }: ProxyLinkBadgeProps) {
   const target = resolveProxyLinkTarget(linkedVpnNodeId, nodes, syncGroups)
@@ -25,7 +22,7 @@ export default function ProxyLinkBadge({
   if (!target) {
     if (!showUnlinked) return null
     return (
-      <Badge variant="outline" className={cn('text-[10px] font-normal text-muted-foreground', className)}>
+      <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
         не привязан
       </Badge>
     )
@@ -37,7 +34,7 @@ export default function ProxyLinkBadge({
   return (
     <Badge
       variant={variant}
-      className={cn('gap-1 text-[10px] font-normal', className)}
+      className="gap-1 text-[10px] font-normal"
       title={
         target.kind === 'ha' && target.vpnNodeName
           ? `Прокси для HA-группы «${target.haGroupName}» (узел ${target.vpnNodeName})`

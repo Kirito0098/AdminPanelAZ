@@ -1,9 +1,7 @@
 import { apiFetch } from './http'
 import type {
   AppSettings,
-  User,
-  UserRole,
-  UserUpdatePayload,
+  TelegramLinkedUser,
   EventWebhookSettings,
   AuditStreamSettings,
   BackgroundTaskAcceptedResponse,
@@ -17,9 +15,11 @@ import type {
   ScenarioPresetsResponse,
   ScenarioPresetImpact,
   ScenarioPresetPreview,
+  SelfServiceLimits,
+  UserGraceSettings,
+  VisibleVpnProfilesDefaultResponse,
+  VisibleVpnProfilesPolicy,
   RetentionSettings,
-  GeoIpStatus,
-  RouteBudgetInfo,
   SecuritySettings,
   SecretRotationItem,
   SecretRotationPreview,
@@ -38,38 +38,9 @@ export async function updateSettings(data: Partial<AppSettings>) {
   })
 }
 
-export async function getUsers(options?: { includeDeleting?: boolean }) {
-  const qs = options?.includeDeleting ? '?include_deleting=true' : ''
-  return apiFetch<User[]>(`/users${qs}`)
-}
-
-export async function createUser(data: {
-  username: string
-  password: string
-  role: UserRole
-}) {
-  return apiFetch<User>('/users', {
-    method: 'POST',
-    body: JSON.stringify({ ...data, theme: 'dark', is_active: true }),
-  })
-}
-
-export async function getUserConfigAccess(userId: number) {
-  return apiFetch<{ user_id: number; config_groups: string[] }>(`/users/${userId}/config-access`)
-}
-
-export async function setUserConfigAccess(userId: number, configGroups: string[]) {
-  return apiFetch<{ message: string }>(`/users/${userId}/config-access`, {
-    method: 'PUT',
-    body: JSON.stringify({ config_groups: configGroups }),
-  })
-}
-
-export async function updateUser(id: number, data: UserUpdatePayload) {
-  return apiFetch<User>(`/users/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(data),
-  })
+/** GET /users/telegram-linked — только привязанные к Telegram (id/username/role/telegram_id). */
+export async function getTelegramLinkedUsers() {
+  return apiFetch<TelegramLinkedUser[]>('/users/telegram-linked')
 }
 
 export async function getEventWebhookSettings() {
@@ -230,19 +201,11 @@ export async function getRetentionSettings() {
   return apiFetch<RetentionSettings>('/settings/retention')
 }
 
-export async function getGeoIpStatus() {
-  return apiFetch<GeoIpStatus>('/maintenance/geoip-status')
-}
-
 export async function updateRetentionSettings(data: Partial<RetentionSettings>) {
   return apiFetch<RetentionSettings>('/settings/retention', {
     method: 'PATCH',
     body: JSON.stringify(data),
   })
-}
-
-export async function getRouteBudget() {
-  return apiFetch<RouteBudgetInfo>('/routing/cidr-db/route-budget')
 }
 
 export async function getSecuritySettings() {
@@ -299,4 +262,43 @@ export async function removeTempWhitelist(ip: string) {
 
 export async function getClientIp() {
   return apiFetch<{ client_ip: string; allowed: boolean }>('/security/check-ip')
+}
+
+export async function getUserVpnVisibilityDefault() {
+  return apiFetch<VisibleVpnProfilesDefaultResponse>(
+    '/settings/user-vpn-visibility-default',
+  )
+}
+
+export async function setUserVpnVisibilityDefault(policy: VisibleVpnProfilesPolicy) {
+  return apiFetch<VisibleVpnProfilesDefaultResponse>(
+    '/settings/user-vpn-visibility-default',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ policy }),
+    },
+  )
+}
+
+export async function getSelfServiceLimits() {
+  return apiFetch<SelfServiceLimits>('/settings/self-service')
+}
+
+export async function updateSelfServiceLimits(data: Partial<SelfServiceLimits>) {
+  return apiFetch<SelfServiceLimits>('/settings/self-service', {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+}
+
+/** Срок удержания конфигов после истечения доступа (месяцы; 0 — выключено). */
+export async function getUserGraceSettings() {
+  return apiFetch<UserGraceSettings>('/settings/user-grace')
+}
+
+export async function updateUserGraceSettings(graceMonths: number) {
+  return apiFetch<UserGraceSettings>('/settings/user-grace', {
+    method: 'PATCH',
+    body: JSON.stringify({ grace_months: graceMonths }),
+  })
 }

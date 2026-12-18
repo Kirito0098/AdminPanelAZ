@@ -9,13 +9,22 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
-from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
+from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnConfig
 from app.services.node_adapter import NodeAdapter
+from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout, node_http_gate_nonblocking
 from app.services.node_manager import check_node_health, get_adapter_for_node, update_node_from_health
 from app.services.node_sync.fingerprints import CONFIG_FP_PREFIX
 from app.services.node_sync.group_status import group_is_pending
-from app.services.node_sync.groups import optional_wireguard_domain, parse_replica_node_ids
-from app.services.node_sync.vpn_state_sync import WIREGUARD_INTERFACES, _error_detail
+from app.services.node_sync.groups import (
+    is_auto_sync_enabled,
+    optional_wireguard_domain,
+    parse_replica_node_ids,
+)
+from app.services.node_sync.vpn_state_sync import (
+    AWG2_REPLICA_NOT_INSTALLED_MSG,
+    WIREGUARD_INTERFACES,
+    _error_detail,
+)
 from app.services.openvpn_pki import profile_issues_payload, validate_all_openvpn_profiles
 
 logger = logging.getLogger(__name__)
@@ -25,10 +34,36 @@ def _refresh_node_online(db: Session, node: Node | None) -> bool:
     """Live health check before parity verify — avoids stale offline status in DB."""
     if not node:
         return False
-    health = check_node_health(node)
+    # Take a detached snapshot and close the read transaction before the network
+    # probe: an expired node would otherwise lazily SELECT while health is checked.
+    if node in db:
+        db.refresh(node)
+        db.expunge(node)
+    db.commit()
+    with node_http_gate_nonblocking():
+        health = check_node_health(node)
     update_node_from_health(node, health, db)
-    db.refresh(node)
+    if node in db:
+        db.refresh(node)
     return node.status == NodeStatus.online
+
+
+def _health_probe_detail(exc: Exception) -> str:
+    """Russian reason for a failed health probe: the gate exceptions carry only host:port."""
+    if isinstance(exc, NodeHttpBusy):
+        return "агент занят другим запросом — повторите проверку позже"
+    if isinstance(exc, NodeHttpTimeout):
+        return "агент не освободился за отведённое время — повторите проверку позже"
+    return _error_detail(exc)
+
+
+def _safe_refresh_node_online(db: Session, node: Node | None) -> tuple[bool, str | None]:
+    """Health check that never raises: a busy or slow node is a reason, not a failed verify."""
+    try:
+        return _refresh_node_online(db, node), None
+    except Exception as exc:  # noqa: BLE001 - one node's probe must not fail the whole verify
+        logger.warning("Verify: health check failed for node %s: %s", getattr(node, "name", node), exc)
+        return False, _health_probe_detail(exc)
 
 
 def _client_set_diff(primary: set[str], replica: set[str]) -> dict[str, list[str]]:
@@ -59,12 +94,75 @@ def _live_peer_diff(
     return {"only_primary": only_primary, "only_replica": only_replica}
 
 
-def _awg2_clients(adapter: NodeAdapter) -> set[str] | None:
-    """None when AZ-AWG2 is not installed on the node."""
-    health = adapter.get_awg2_health()
-    if not isinstance(health, dict) or health.get("installed") is not True:
+def _probe_awg2_clients(adapter: NodeAdapter) -> tuple[str, set[str] | None, str | None]:
+    """Tri-state AWG2 probe: (installed|not_installed|unknown, clients, error detail)."""
+    try:
+        health = adapter.get_awg2_health()
+    except Exception as exc:  # noqa: BLE001 - a failed probe must become a verify mismatch, not offline
+        status_code = getattr(exc, "status_code", None)
+        if status_code in (404, 405):
+            return (
+                "unknown",
+                None,
+                "AWG 2.0: агент не поддерживает проверку установки — обновите node agent",
+            )
+        return "unknown", None, f"AWG 2.0: не удалось проверить установку: {_error_detail(exc)}"
+    if not isinstance(health, dict):
+        return "unknown", None, "AWG 2.0: некорректный ответ проверки установки"
+    if health.get("installed") is not True:
+        return "not_installed", None, None
+    try:
+        return "installed", set(adapter.list_amneziawg2_clients()), None
+    except Exception as exc:  # noqa: BLE001 - same tri-state: list failure is unknown, not offline
+        status_code = getattr(exc, "status_code", None)
+        if status_code in (404, 405):
+            return (
+                "unknown",
+                None,
+                "AWG 2.0: агент не поддерживает список клиентов — обновите node agent",
+            )
+        return "unknown", None, f"AWG 2.0: список клиентов недоступен: {_error_detail(exc)}"
+
+
+_HOST_SETTING_KEYS = ("openvpn_host", "wireguard_host")
+
+
+def _host_settings_view(adapter: NodeAdapter) -> dict[str, str] | None:
+    try:
+        settings = adapter.get_antizapret_settings()
+    except Exception:  # noqa: BLE001 - optional parity check, older agents may not expose settings
+        logger.debug("Verify: host settings unavailable", exc_info=True)
         return None
-    return set(adapter.list_amneziawg2_clients())
+    if not isinstance(settings, dict):
+        return None
+    return {key: str(settings.get(key, "") or "").strip() for key in _HOST_SETTING_KEYS}
+
+
+def _shadow_config_mismatch(db: Session, group: NodeSyncGroup, replica_id: int) -> dict[str, Any] | None:
+    if not is_auto_sync_enabled(group):
+        return None
+    primary_configs = (
+        db.query(VpnConfig)
+        .filter(
+            VpnConfig.node_id == group.primary_node_id,
+            VpnConfig.ha_primary_config_id.is_(None),
+        )
+        .all()
+    )
+    if not primary_configs:
+        return None
+    linked_ids = {
+        row.ha_primary_config_id
+        for row in db.query(VpnConfig).filter(VpnConfig.node_id == replica_id).all()
+        if row.ha_primary_config_id is not None
+    }
+    missing = [config for config in primary_configs if config.id not in linked_ids]
+    if not missing:
+        return None
+    return {
+        "kind": "shadow_configs",
+        "only_primary": sorted(str(config.client_name) for config in missing),
+    }
 
 
 def _carry_auto_heal_failures(group: NodeSyncGroup, result: dict[str, Any]) -> None:
@@ -109,6 +207,17 @@ def _enrich_config_fingerprints(fingerprints: dict[str, str], adapter: NodeAdapt
     return enriched
 
 
+def _config_file_detail_note(primary_fp: dict[str, str], replica_fp: dict[str, str]) -> str | None:
+    """Explain a missing per-file capability; it is not a content difference."""
+    has_primary_detail = bool(_config_file_maps(primary_fp))
+    has_replica_detail = bool(_config_file_maps(replica_fp))
+    if has_primary_detail == has_replica_detail:
+        return None
+    if has_primary_detail:
+        return "Детализация по файлам недоступна на реплике — обновите node agent и повторите проверку."
+    return "Детализация по файлам недоступна на основном узле — обновите node agent и повторите проверку."
+
+
 def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -> dict[str, Any] | None:
     primary_agg = primary_fp.get(CONFIG_FP_PREFIX)
     replica_agg = replica_fp.get(CONFIG_FP_PREFIX)
@@ -133,23 +242,11 @@ def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -
             elif primary_hash != replica_hash:
                 changed_files.append(name)
     elif has_primary_detail != has_replica_detail:
-        if has_primary_detail:
-            detail = (
-                "Детализация по файлам недоступна на реплике — обновите node agent и повторите проверку."
-            )
-        else:
-            detail = (
-                "Детализация по файлам недоступна на основном узле — "
-                "обновите node agent и повторите проверку."
-            )
+        detail = _config_file_detail_note(primary_fp, replica_fp)
 
-    if (
-        primary_agg == replica_agg
-        and not changed_files
-        and not only_primary
-        and not only_replica
-        and not detail
-    ):
+    # Равные агрегаты и никаких различий — это паритет: отсутствие пофайловой
+    # детализации на одной стороне (старый агент) не делает группу неготовой.
+    if primary_agg == replica_agg and not changed_files and not only_primary and not only_replica:
         return None
 
     result: dict[str, Any] = {
@@ -160,6 +257,20 @@ def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -
     if detail:
         result["detail"] = detail
     return result
+
+
+def _profile_cert_warning(
+    primary_issues: list[dict[str, str | None]],
+    replica_issues: dict[int, list[dict[str, str | None]]],
+) -> str | None:
+    """Warning line for .ovpn certificate findings: they never block DNS failover."""
+    names = {str(issue.get("client_name") or "").strip() for issue in primary_issues}
+    for issues in replica_issues.values():
+        names.update(str(issue.get("client_name") or "").strip() for issue in issues)
+    names.discard("")
+    if not names:
+        return None
+    return f"Предупреждение: сертификаты в .ovpn — затронуто клиентов: {len(names)}"
 
 
 def _fingerprint_mismatches(primary_fp: dict[str, str], replica_fp: dict[str, str]) -> list[dict[str, Any]]:
@@ -207,59 +318,87 @@ def verify_sync_group(
         if progress_callback:
             progress_callback(percent, stage, message)
 
+    def persist(result: dict[str, Any], *, sync_status_allowed: bool = False) -> dict[str, Any]:
+        _carry_auto_heal_failures(group, result)
+        group.last_verify_at = datetime.utcnow()
+        group.last_verify_result = json.dumps(result, ensure_ascii=False)
+        if sync_status_allowed and not group_is_pending(db, group):
+            group.sync_status = SyncStatus.synced
+            group.last_sync_error = None
+        db.commit()
+        return result
+
     progress(5, "Проверка паритета…", "Primary")
     primary_node = db.get(Node, group.primary_node_id)
-    primary_online = _refresh_node_online(db, primary_node)
+    primary_online, primary_health_error = _safe_refresh_node_online(db, primary_node)
+    # Коммит после health-пробы: дальше идут сетевые вызовы, которые не должны
+    # держать read-снимок SQLite (verify на 200+ клиентов идёт минутами).
+    db.commit()
     if not primary_node or not primary_online:
+        summary = "Основной узел offline или не найден"
+        if primary_health_error:
+            summary = f"Основной узел не ответил: {primary_health_error}"
         result = {
             "ready": False,
             "shared_domain": group.shared_domain,
             "shared_domain_wireguard": optional_wireguard_domain(group),
             "primary_node_id": group.primary_node_id,
             "replicas": [],
-            "summary": "Основной узел offline или не найден",
+            "summary": summary,
         }
-        _carry_auto_heal_failures(group, result)
-        group.last_verify_at = datetime.utcnow()
-        group.last_verify_result = json.dumps(result, ensure_ascii=False)
-        db.commit()
-        return result
+        return persist(result)
 
-    primary_adapter = get_adapter_for_node(primary_node)
-    primary_ovpn = set(primary_adapter.list_openvpn_clients())
-    primary_wg = set(primary_adapter.list_wireguard_clients())
-    primary_peers = _live_wireguard_peers(primary_adapter)
     try:
-        primary_awg2 = _awg2_clients(primary_adapter)
-    except Exception as exc:
-        logger.warning("Verify: AWG2 state on primary unavailable: %s", exc)
-        primary_awg2 = None
-    primary_fp = _enrich_config_fingerprints(
-        primary_adapter.get_antizapret_fingerprints(),
-        primary_adapter,
-    )
-    primary_profile_validation = validate_all_openvpn_profiles(primary_adapter)
+        primary_adapter = get_adapter_for_node(primary_node)
+        db.commit()
+        primary_ovpn = set(primary_adapter.list_openvpn_clients())
+        primary_wg = set(primary_adapter.list_wireguard_clients())
+        primary_peers = _live_wireguard_peers(primary_adapter)
+        primary_awg2_status, primary_awg2, primary_awg2_error = _probe_awg2_clients(primary_adapter)
+        primary_hosts = _host_settings_view(primary_adapter)
+        primary_fp = _enrich_config_fingerprints(
+            primary_adapter.get_antizapret_fingerprints(),
+            primary_adapter,
+        )
+        # Клиенты уже перечислены выше: передаём список, чтобы не запрашивать узел дважды.
+        primary_profile_validation = validate_all_openvpn_profiles(
+            primary_adapter, sorted(primary_ovpn)
+        )
+    except Exception as exc:  # noqa: BLE001 - primary endpoint failures are a verify result
+        logger.warning("Verify: primary node data unavailable: %s", exc)
+        result = {
+            "ready": False,
+            "shared_domain": group.shared_domain,
+            "shared_domain_wireguard": optional_wireguard_domain(group),
+            "primary_node_id": group.primary_node_id,
+            "replicas": [],
+            "summary": f"Основной узел не ответил: {_error_detail(exc)}",
+        }
+        return persist(result)
+
     profile_cert_ready = primary_profile_validation.ready
 
     replica_results: list[dict[str, Any]] = []
     replica_ids = parse_replica_node_ids(group.replica_node_ids)
-    ready = True
-    if not profile_cert_ready:
-        ready = False
+    ready = primary_awg2_status != "unknown"
 
     replica_profile_issues: dict[int, list[dict[str, str | None]]] = {}
+    file_detail_notes: list[dict[str, Any]] = []
 
     for index, replica_id in enumerate(replica_ids):
         percent = 10 + int((index / max(len(replica_ids), 1)) * 80)
         node = db.get(Node, replica_id)
         node_name = node.name if node else str(replica_id)
+        db.commit()
         progress(percent, f"Verify: {node_name}")
 
         mismatches: list[dict[str, Any]] = []
-        online = _refresh_node_online(db, node)
+        online, health_error = _safe_refresh_node_online(db, node)
+        db.commit()
         if not online:
             ready = False
-            mismatches.append({"kind": "node_status", "detail": "узел offline или не найден"})
+            detail = health_error or "узел offline или не найден"
+            mismatches.append({"kind": "node_status", "detail": detail})
             replica_results.append(
                 {
                     "node_id": replica_id,
@@ -272,15 +411,18 @@ def verify_sync_group(
 
         try:
             adapter = get_adapter_for_node(node)
+            restart_pending = node.openvpn_restart_pending is True
+            db.commit()
             replica_ovpn = set(adapter.list_openvpn_clients())
             replica_wg = set(adapter.list_wireguard_clients())
             replica_peers = _live_wireguard_peers(adapter)
-            replica_awg2 = (_awg2_clients(adapter) or set()) if primary_awg2 is not None else set()
+            replica_awg2_status, replica_awg2, replica_awg2_error = _probe_awg2_clients(adapter)
+            replica_hosts = _host_settings_view(adapter)
             replica_fp = _enrich_config_fingerprints(
                 adapter.get_antizapret_fingerprints(),
                 adapter,
             )
-            replica_profile_validation = validate_all_openvpn_profiles(adapter)
+            replica_profile_validation = validate_all_openvpn_profiles(adapter, sorted(replica_ovpn))
         except Exception as exc:
             logger.warning("Verify: replica %s unreachable: %s", node_name, exc)
             ready = False
@@ -310,29 +452,59 @@ def verify_sync_group(
             ready = False
             mismatches.append({"kind": "wireguard_peers", **peer_diff})
 
-        if primary_awg2 is not None:
-            awg2_diff = _client_set_diff(primary_awg2, replica_awg2)
+        if primary_awg2_status == "installed" and replica_awg2_status == "unknown":
+            ready = False
+            mismatches.append(
+                {"kind": "awg2_probe", "detail": replica_awg2_error or "AWG 2.0: проверка недоступна"}
+            )
+        elif primary_awg2_status == "installed" and replica_awg2_status == "not_installed":
+            ready = False
+            mismatches.append({"kind": "awg2_probe", "detail": AWG2_REPLICA_NOT_INSTALLED_MSG})
+        elif primary_awg2_status == "installed" and primary_awg2 is not None:
+            awg2_diff = _client_set_diff(primary_awg2, replica_awg2 or set())
             if awg2_diff:
                 ready = False
                 mismatches.append({"kind": "awg2_clients", **awg2_diff})
+
+        if primary_hosts is not None and replica_hosts is not None and primary_hosts != replica_hosts:
+            ready = False
+            changed_hosts = sorted(
+                key for key in _HOST_SETTING_KEYS if primary_hosts.get(key) != replica_hosts.get(key)
+            )
+            mismatches.append(
+                {
+                    "kind": "host_settings",
+                    "path": ",".join(changed_hosts),
+                    "detail": (
+                        f"OPENVPN_HOST/WIREGUARD_HOST: primary={primary_hosts}, "
+                        f"replica={replica_hosts}"
+                    ),
+                }
+            )
+
+        shadow_mismatch = _shadow_config_mismatch(db, group, replica_id)
+        if shadow_mismatch:
+            ready = False
+            mismatches.append(shadow_mismatch)
 
         fp_mismatches = _fingerprint_mismatches(primary_fp, replica_fp)
         if fp_mismatches:
             ready = False
             mismatches.extend(fp_mismatches)
+        else:
+            detail_note = _config_file_detail_note(primary_fp, replica_fp)
+            if detail_note:
+                file_detail_notes.append(
+                    {"node_id": replica_id, "node_name": node_name, "detail": detail_note}
+                )
 
         if not replica_profile_validation.ready:
-            ready = False
+            # Предупреждение, а не расхождение: .ovpn с отозванным/истёкшим сертификатом
+            # не мешает узлу принять DNS-трафик и не запускает авто-лечение.
             profile_cert_ready = False
             replica_profile_issues[replica_id] = profile_issues_payload(replica_profile_validation)
-            mismatches.append(
-                {
-                    "kind": "openvpn_profile_certs",
-                    "issues": profile_issues_payload(replica_profile_validation),
-                }
-            )
 
-        if node.openvpn_restart_pending is True:
+        if restart_pending:
             ready = False
             mismatches.append(
                 {
@@ -353,7 +525,13 @@ def verify_sync_group(
             }
         )
 
+    primary_profile_issues = profile_issues_payload(primary_profile_validation)
     summary = "Готово к DNS-переключению" if ready else "Расхождения между основным узлом и репликой"
+    if primary_awg2_status == "unknown" and primary_awg2_error:
+        summary = f"{summary}. {primary_awg2_error}"
+    cert_warning = _profile_cert_warning(primary_profile_issues, replica_profile_issues)
+    if cert_warning:
+        summary = f"{summary}. {cert_warning}"
     result = {
         "ready": ready,
         "shared_domain": group.shared_domain,
@@ -363,21 +541,16 @@ def verify_sync_group(
         "summary": summary,
         "openvpn_profile_certs": {
             "ready": profile_cert_ready,
-            "primary_issues": profile_issues_payload(primary_profile_validation),
+            "primary_issues": primary_profile_issues,
             "replica_issues": {
                 str(node_id): issues for node_id, issues in replica_profile_issues.items()
             },
         },
     }
+    if file_detail_notes:
+        result["file_detail_unavailable"] = file_detail_notes
 
-    _carry_auto_heal_failures(group, result)
-
-    group.last_verify_at = datetime.utcnow()
-    group.last_verify_result = json.dumps(result, ensure_ascii=False)
-    if ready and group.sync_status == SyncStatus.drift and not group_is_pending(db, group):
-        group.sync_status = SyncStatus.synced
-        group.last_sync_error = None
-    db.commit()
+    persist(result, sync_status_allowed=ready)
 
     progress(100, "Verify завершён")
     return result

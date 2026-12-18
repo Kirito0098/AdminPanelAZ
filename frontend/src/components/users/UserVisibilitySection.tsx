@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { EyeOff, Save } from 'lucide-react'
 import { ApiError, getUserVpnVisibilityDefault, updateUser } from '@/api/client'
 import VpnVisibilityPolicyEditor, {
@@ -7,6 +7,7 @@ import VpnVisibilityPolicyEditor, {
 } from '@/components/settings/VpnVisibilityPolicyEditor'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { useNotifications } from '@/context/NotificationContext'
 import { cn } from '@/lib/utils'
@@ -23,6 +24,7 @@ export default function UserVisibilitySection({ user, onRefresh }: UserVisibilit
   const { success, error: notifyError } = useNotifications()
   const [defaultPolicy, setDefaultPolicy] = useState<VisibleVpnProfilesPolicy>(FULL_VISIBLE_VPN_POLICY)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [useCustom, setUseCustom] = useState(user.visible_vpn_profiles != null)
   const [draft, setDraft] = useState<VisibleVpnProfilesPolicy>(() =>
@@ -31,27 +33,29 @@ export default function UserVisibilitySection({ user, onRefresh }: UserVisibilit
 
   const hadOverride = user.visible_vpn_profiles != null
 
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const data = await getUserVpnVisibilityDefault()
-        if (cancelled) return
-        const loaded = copyVisibleVpnPolicy(data.policy)
-        setDefaultPolicy(loaded)
-        if (!hadOverride) setDraft(loaded)
-      } catch (err) {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить умолчание видимости профилей')
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => {
-      cancelled = true
+  const loadDefault = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const data = await getUserVpnVisibilityDefault()
+      const loaded = copyVisibleVpnPolicy(data.policy)
+      setDefaultPolicy(loaded)
+      if (!hadOverride) setDraft(loaded)
+    } catch (err) {
+      setLoadError(
+        err instanceof ApiError ? err.message : 'Не удалось загрузить умолчание видимости профилей',
+      )
+      notifyError(
+        err instanceof ApiError ? err.message : 'Не удалось загрузить умолчание видимости профилей',
+      )
+    } finally {
+      setLoading(false)
     }
   }, [hadOverride, notifyError])
+
+  useEffect(() => {
+    void loadDefault()
+  }, [loadDefault])
 
   const handleSave = async () => {
     setSaving(true)
@@ -73,7 +77,7 @@ export default function UserVisibilitySection({ user, onRefresh }: UserVisibilit
         setUseCustom(custom)
         if (custom && !useCustom) setDraft(copyVisibleVpnPolicy(defaultPolicy))
       }}
-      disabled={saving}
+      disabled={saving || (custom && Boolean(loadError))}
       className={cn(
         'rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors',
         useCustom === custom ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted/50',
@@ -98,6 +102,16 @@ export default function UserVisibilitySection({ user, onRefresh }: UserVisibilit
         <Spinner label="Загрузка политики…" className="py-4" />
       ) : (
         <div className="space-y-3">
+          {loadError && (
+            <div className="space-y-2">
+              <SettingsAlert variant="danger" title="Не удалось загрузить умолчание видимости">
+                {loadError}
+              </SettingsAlert>
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadDefault()}>
+                Повторить
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {modeButton(false, 'Как умолчание')}
             {modeButton(true, 'Своя политика')}

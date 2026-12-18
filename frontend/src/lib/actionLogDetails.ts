@@ -43,7 +43,19 @@ const DETAIL_KEY_LABELS: Record<string, string> = {
   secret_id: 'Секрет',
   successful_replicas: 'Успешные реплики',
   failed_replicas: 'Неудачные реплики',
-  cooldown: 'Пауза, сек',
+  domain: 'Домен',
+  cidr: 'CIDR',
+  subnet: 'Подсеть',
+  list: 'Список',
+  enabled: 'Включено',
+  key_source: 'Источник ключа',
+  config_path: 'Файл',
+  username: 'Логин',
+  level: 'Уровень',
+  mtu: 'MTU',
+  lines: 'Строк',
+  link: 'Ссылка',
+  force: 'Принудительно',
 }
 
 const DETAIL_VALUE_LABELS: Record<string, string> = {
@@ -394,8 +406,6 @@ export function actionLogDetailsLabel(action: string, details?: string | null): 
       return formatEditFilesTransfer(raw)
     case 'ha_replicate_partial_failure':
       return formatHaReplicateFailure(raw)
-    case 'config_download':
-      return formatGeneric(raw)
     case 'backup_restore':
       return raw.startsWith('file=') ? `Архив: ${raw.slice('file='.length)}` : `Архив: ${raw}`
     case 'secrets_rotation_apply':

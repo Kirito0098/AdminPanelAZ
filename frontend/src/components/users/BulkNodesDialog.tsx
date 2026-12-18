@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Server } from 'lucide-react'
 import { ApiError } from '@/api/http'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
@@ -10,6 +10,12 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  buildBulkNodesScopeRequest,
+  defaultBulkNodesScope,
+  isBulkNodesFilterSupported,
+  type BulkNodesScopeMode,
+} from '@/lib/bulkNodesScope'
 import type {
   BulkNodesAction,
   BulkNodesPreviewResponse,
@@ -30,6 +36,7 @@ const SKIP_LABELS: Record<string, string> = {
   busy_provision: 'заняты другой задачей',
   already_assigned: 'сервер уже назначен',
   not_assigned: 'сервер не назначен',
+  conflict: 'имя конфига занято чужим',
 }
 
 const SKIP_HINTS: Record<string, string> = {
@@ -45,7 +52,7 @@ interface BulkNodesDialogProps {
   /** Выбранные в списке пользователи. */
   selectedUserIds: number[]
   /** Текущий фильтр списка — для области «Текущий фильтр». */
-  listFilter: { state?: string; q?: string }
+  listFilter: { state?: string; q?: string; active?: boolean; userIds?: number[] }
   onStarted: (taskId: string) => void
 }
 
@@ -63,13 +70,22 @@ export default function BulkNodesDialog({
   const [action, setAction] = useState<BulkNodesAction>(presetAction ?? 'add')
   const [nodeId, setNodeId] = useState<number | null>(presetNodeId ?? null)
   const [toNodeId, setToNodeId] = useState<number | null>(null)
-  const [scopeMode, setScopeMode] = useState<'all' | 'user_ids' | 'filter'>('all')
+  const [scopeMode, setScopeMode] = useState<BulkNodesScopeMode>('all')
   const [notify, setNotify] = useState(false)
   const [note, setNote] = useState('')
   const [preview, setPreview] = useState<BulkNodesPreviewResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Поколение предпросмотра: ответ устаревшего запроса не должен появляться в форме.
+  const previewGenRef = useRef(0)
+
+  const invalidatePreview = useCallback(() => {
+    previewGenRef.current += 1
+    setPreview(null)
+    // Кнопка должна вернуться в «Предпросмотр» сразу, не дожидаясь устаревшего ответа.
+    setBusy(false)
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -94,6 +110,15 @@ export default function BulkNodesDialog({
     }
   }, [open])
 
+  const filterState = (listFilter.state ?? 'all').trim()
+  const filterQuery = listFilter.q?.trim() || null
+  const filterActive = listFilter.active ?? (filterState !== 'all' || Boolean(filterQuery))
+  const filterSupported = isBulkNodesFilterSupported({
+    filterActive,
+    filterState,
+    filterUserIds: listFilter.userIds,
+  })
+
   const wasOpen = useRef(false)
   useEffect(() => {
     // Сброс — только в момент открытия: пресет из меню/карточки сервера.
@@ -101,15 +126,21 @@ export default function BulkNodesDialog({
       setAction(presetAction ?? 'add')
       setNodeId(presetNodeId ?? null)
       setToNodeId(null)
-      setScopeMode('all')
+      setScopeMode(
+        defaultBulkNodesScope({
+          hasPreset: presetNodeId != null,
+          selectedCount: selectedUserIds.length,
+          filterActive: filterSupported,
+        }),
+      )
       setNotify(false)
       setNote('')
-      setPreview(null)
+      invalidatePreview()
       setError(null)
       setConfirmOpen(false)
     }
     wasOpen.current = open
-  }, [open, presetAction, presetNodeId])
+  }, [open, presetAction, presetNodeId, selectedUserIds.length, filterSupported, invalidatePreview])
 
   /** Прокси и реплики HA выдавать пользователям нельзя (сервер проверит ещё раз). */
   const assignableNodes = useMemo(
@@ -127,10 +158,8 @@ export default function BulkNodesDialog({
   const nodeName = selectedNode ? selectedNode.portal_label || selectedNode.name : ''
 
   // Фильтр «все» — это область «Все с набором», у бэкенда нет состояния «all».
-  const filterState = (listFilter.state ?? 'all').trim()
-  const filterSupported = filterState !== 'all' && filterState !== 'inactive'
   const scopeOptions = useMemo(() => {
-    const options: { id: 'all' | 'user_ids' | 'filter'; label: string; disabled?: boolean }[] = [
+    const options: { id: BulkNodesScopeMode; label: string; disabled?: boolean }[] = [
       { id: 'all', label: 'Все с набором' },
       {
         id: 'user_ids',
@@ -144,15 +173,14 @@ export default function BulkNodesDialog({
     return options
   }, [filterSupported, selectedUserIds.length])
 
-  const buildScope = (): BulkNodesScope => {
-    if (scopeMode === 'user_ids') {
-      return { mode: 'user_ids', user_ids: selectedUserIds }
-    }
-    if (scopeMode === 'filter') {
-      return { mode: 'filter', state: filterState, q: listFilter.q?.trim() || null }
-    }
-    return { mode: 'all' }
-  }
+  const buildScope = (): BulkNodesScope =>
+    buildBulkNodesScopeRequest({
+      mode: scopeMode,
+      selectedUserIds,
+      filterUserIds: listFilter.userIds,
+      filterState,
+      filterQuery,
+    })
 
   const buildBody = (): BulkNodesRequest => ({
     action,
@@ -166,24 +194,32 @@ export default function BulkNodesDialog({
   // Пустая или неподдерживаемая область — операцию не запускаем: молча менять
   // область опасно (иначе «выбранные» превратились бы в «все с набором»).
   const emptySelection = scopeMode === 'user_ids' && selectedUserIds.length === 0
+  const emptyFilter =
+    scopeMode === 'filter' &&
+    listFilter.userIds !== undefined &&
+    listFilter.userIds.length === 0
   const unsupportedFilter = scopeMode === 'filter' && !filterSupported
   const canPreview =
     nodeId != null &&
     (action !== 'replace' || toNodeId != null) &&
     !emptySelection &&
+    !emptyFilter &&
     !unsupportedFilter
 
   const handlePreview = async () => {
     if (!canPreview) return
+    const gen = ++previewGenRef.current
     setBusy(true)
     setError(null)
     try {
-      setPreview(await previewBulkNodes(buildBody()))
+      const result = await previewBulkNodes(buildBody())
+      if (previewGenRef.current === gen) setPreview(result)
     } catch (err) {
+      if (previewGenRef.current !== gen) return
       setPreview(null)
       setError(err instanceof ApiError ? err.message : 'Не удалось получить предпросмотр')
     } finally {
-      setBusy(false)
+      if (previewGenRef.current === gen) setBusy(false)
     }
   }
 
@@ -266,7 +302,7 @@ export default function BulkNodesDialog({
                     checked={action === item.id}
                     onChange={() => {
                       setAction(item.id)
-                      setPreview(null)
+                      invalidatePreview()
                     }}
                   />
                   <span>{item.label}</span>
@@ -282,7 +318,7 @@ export default function BulkNodesDialog({
               value={nodeId ?? ''}
               onChange={(e) => {
                 setNodeId(e.target.value ? Number(e.target.value) : null)
-                setPreview(null)
+                invalidatePreview()
               }}
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
             >
@@ -309,7 +345,7 @@ export default function BulkNodesDialog({
                 value={toNodeId ?? ''}
                 onChange={(e) => {
                   setToNodeId(e.target.value ? Number(e.target.value) : null)
-                  setPreview(null)
+                  invalidatePreview()
                 }}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
               >
@@ -339,7 +375,7 @@ export default function BulkNodesDialog({
                     checked={scopeMode === option.id}
                     onChange={() => {
                       setScopeMode(option.id)
-                      setPreview(null)
+                      invalidatePreview()
                     }}
                   />
                   <span>{option.label}</span>
@@ -349,6 +385,11 @@ export default function BulkNodesDialog({
             {emptySelection && (
               <p className="text-xs text-muted-foreground">
                 Выбранных пользователей нет — выберите область заново.
+              </p>
+            )}
+            {emptyFilter && (
+              <p className="text-xs text-muted-foreground">
+                В текущем фильтре нет пользователей — выберите другую область.
               </p>
             )}
             {unsupportedFilter && (
@@ -364,7 +405,7 @@ export default function BulkNodesDialog({
                 checked={notify}
                 onCheckedChange={(next) => {
                   setNotify(next)
-                  setPreview(null)
+                  invalidatePreview()
                 }}
                 aria-label="Оповестить пользователей в Telegram"
               />
@@ -379,7 +420,7 @@ export default function BulkNodesDialog({
                   maxLength={500}
                   onChange={(e) => {
                     setNote(e.target.value)
-                    setPreview(null)
+                    invalidatePreview()
                   }}
                   placeholder="Например: обновите приложение"
                   className="h-9"

@@ -6,9 +6,11 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from fastapi import Request
 
@@ -58,6 +60,49 @@ def require_portal_publish_mode_supported(mode: str | None) -> None:
 
 
 SELF_SIGNED_CERT_PATH = Path("/etc/ssl/certs/adminpanelaz.crt")
+
+# Статус готовности портала для страницы настроек считается подпроцессами
+# (nginx -t, hostname -I, openssl). На горячем пути публичного портала
+# ``resolve_portal_base_url`` передаёт ``live_check=False``: только файлы на диске.
+# Кэш на 60 с + mtime sites-enabled: публикация переписывает vhost, ключ меняется сам.
+_PORTAL_STATUS_TTL_SECONDS = 60.0
+_portal_status_cache: dict[str, tuple[float, dict]] = {}
+_portal_status_lock = threading.Lock()
+_SERVER_IP_TTL_SECONDS = 300.0
+_server_ip_cache: dict[str, tuple[float, str | None]] = {}
+_server_ip_lock = threading.Lock()
+
+
+def invalidate_portal_publish_status_cache() -> None:
+    with _portal_status_lock:
+        _portal_status_cache.clear()
+
+
+def invalidate_server_primary_ip_cache() -> None:
+    with _server_ip_lock:
+        _server_ip_cache.clear()
+
+
+def _sites_enabled_mtime() -> float:
+    try:
+        return os.path.getmtime("/etc/nginx/sites-enabled")
+    except OSError:
+        return 0.0
+
+
+def _portal_status_cache_key(
+    *,
+    portal_domain: str,
+    panel_domain: str,
+    publish_mode: str | None,
+    ssl_cert: str,
+    https_public_port: int,
+    live_check: bool,
+) -> str:
+    return (
+        f"{portal_domain}|{panel_domain}|{publish_mode}|{ssl_cert}|{https_public_port}"
+        f"|{int(live_check)}|{_sites_enabled_mtime()}"
+    )
 SELF_SIGNED_KEY_PATH = Path("/etc/ssl/private/adminpanelaz.key")
 LETSENCRYPT_LIVE_DIR = Path("/etc/letsencrypt/live")
 PANEL_SYSTEMD_UNIT = "adminpanelaz"
@@ -104,6 +149,19 @@ def is_whitelist_port_firewall_applicable(*, get_env_value: GetEnvValue | None =
     return mode in WHITELIST_PORT_FIREWALL_MODES
 
 
+def _url_hostname(host: str) -> str:
+    value = (host or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(f"//{value}")
+    except ValueError:
+        return ""
+    if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
 def _host_has_explicit_port(host: str) -> bool:
     if host.startswith("["):
         return "]:" in host
@@ -143,47 +201,55 @@ def resolve_request_url_root(
     behind_nginx: bool,
     https_public_port: int | None = None,
     access_path_value: str | None = None,
+    domain_value: str | None = None,
 ) -> str:
-    """Current browser URL root, honoring reverse-proxy forwarded headers."""
+    """Current browser URL root; client-supplied forwarded host headers are ignored."""
     from app.config import get_settings
     from app.services.panel_paths import append_access_path_to_url_root
 
-    if https_public_port is None or access_path_value is None:
-        cfg = get_settings()
-        if https_public_port is None:
-            https_public_port = cfg.https_public_port
-        if access_path_value is None:
-            access_path_value = cfg.access_path
+    cfg = get_settings()
+    if https_public_port is None:
+        https_public_port = cfg.https_public_port
+    if access_path_value is None:
+        access_path_value = cfg.access_path
+    if domain_value is None:
+        domain_value = cfg.domain
+    allowed_host = _url_hostname(domain_value)
 
     class _PathSettings:
         access_path = access_path_value or ""
 
     if behind_nginx:
-        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+        from app.services.ip_restriction import request_scheme
+
+        proto = request_scheme(request) or "http"
         host = (
-            request.headers.get("x-forwarded-host")
-            or request.headers.get("host")
+            request.headers.get("host")
             or request.url.netloc
             or ""
         ).split(",")[0].strip()
+        if allowed_host and _url_hostname(host) != allowed_host:
+            host = allowed_host
         if proto and host:
             if proto == "https":
                 host = _append_public_https_port(host, proto=proto, https_public_port=https_public_port)
             return append_access_path_to_url_root(f"{proto}://{host}/", _PathSettings())
     base = str(request.base_url)
+    if allowed_host:
+        try:
+            parsed = urlsplit(base)
+            hostname = _url_hostname(parsed.netloc)
+        except ValueError:
+            parsed = None
+            hostname = ""
+        if hostname != allowed_host:
+            from app.services.ip_restriction import request_scheme
+
+            proto = request_scheme(request) or (parsed.scheme if parsed else "") or "http"
+            path = parsed.path if parsed and parsed.path else "/"
+            base = urlunsplit((proto, allowed_host, path, "", ""))
     return append_access_path_to_url_root(base, _PathSettings())
 
-
-def resolve_public_base_url(request: Request) -> str:
-    """Public panel origin without trailing slash (for one-time download links, webhooks, etc.)."""
-    from app.config import get_settings
-
-    settings = get_settings()
-    return resolve_request_url_root(
-        request,
-        behind_nginx=settings.behind_nginx,
-        https_public_port=settings.https_public_port,
-    ).rstrip("/")
 
 
 def resolve_vpn_network_request_url(
@@ -207,11 +273,18 @@ def resolve_vpn_network_request_url(
         env_key_defined=env_key_defined,
         settings_fallback=settings.access_path,
     )
+    domain_value = _resolve_env_string(
+        "DOMAIN",
+        gv=env_get,
+        env_key_defined=env_key_defined,
+        settings_fallback=settings.domain,
+    )
     return resolve_request_url_root(
         request,
         behind_nginx=behind_nginx,
         https_public_port=https_public_port,
         access_path_value=access_path_value,
+        domain_value=domain_value,
     )
 
 
@@ -709,7 +782,6 @@ def build_uvicorn_publish_warnings(
     *,
     domain: str,
     backend_port: str | int,
-    ssl_cert_suggestions: list[dict[str, str]] | None = None,
     https_public_port: str | int = 443,
 ) -> list[str]:
     """Warnings when publishing via uvicorn HTTPS on a server that already uses nginx HTTPS."""
@@ -782,6 +854,36 @@ def build_publish_access_url(
     return None
 
 
+def resolve_published_url_root() -> str | None:
+    """Public panel root from current .env/settings without an HTTP request (background workers)."""
+    from app.config import get_settings
+    from app.services.env_file import EnvFileService
+
+    cfg = get_settings()
+    env = EnvFileService(Path(__file__).resolve().parents[2] / ".env")
+    domain = (env.get_env_value("DOMAIN", "") or cfg.domain or "").strip()
+    if not domain:
+        return None
+    behind = cfg.behind_nginx
+    mode = (env.get_env_value("PUBLISH_MODE", "") or "").strip() or (
+        "nginx_le" if behind else "http_direct"
+    )
+    access_path_value = env.get_env_value("ACCESS_PATH", "") or cfg.access_path or ""
+    backend_port = env.get_env_value("BACKEND_PORT", "") or "8000"
+    https_public_port = env.get_env_value("HTTPS_PUBLIC_PORT", "") or str(cfg.https_public_port)
+    try:
+        return build_publish_access_url(
+            publish_mode=mode,
+            domain=domain,
+            backend_port=backend_port,
+            https_public_port=https_public_port,
+            behind_nginx=behind,
+            access_path_value=access_path_value,
+        )
+    except ValueError:
+        return None
+
+
 def panel_restart_command() -> str:
     return f"sudo systemctl restart {PANEL_SYSTEMD_UNIT}"
 
@@ -806,6 +908,36 @@ def _listener_process_hint(listener: str) -> str:
     return "другой процесс"
 
 
+# Один снимок `ss -tlnp` обслуживает все проверки портов одного тика дебаунса
+# (форма публикации спрашивает до трёх портов сразу).
+_LISTEN_SNAPSHOT_TTL_SECONDS = 1.5
+_listen_snapshot_lock = threading.Lock()
+_listen_snapshot: tuple[float, subprocess.CompletedProcess] | None = None
+
+
+def _reset_listen_cache() -> None:
+    global _listen_snapshot
+    with _listen_snapshot_lock:
+        _listen_snapshot = None
+
+
+def _run_ss_tlnp() -> subprocess.CompletedProcess:
+    global _listen_snapshot
+    with _listen_snapshot_lock:
+        cached = _listen_snapshot
+        if cached is not None and time.monotonic() - cached[0] < _LISTEN_SNAPSHOT_TTL_SECONDS:
+            return cached[1]
+        result = subprocess.run(
+            ["ss", "-tlnp"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        _listen_snapshot = (time.monotonic(), result)
+        return result
+
+
 def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, str | bool | int | None]:
     """Check whether a TCP port is listening and who owns it."""
     if port < 1 or port > 65535:
@@ -818,13 +950,7 @@ def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, s
         }
 
     try:
-        ss = subprocess.run(
-            ["ss", "-tlnp"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        ss = _run_ss_tlnp()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
             "port": port,
@@ -896,6 +1022,18 @@ def inspect_tcp_port(port: int, *, role: str = PORT_ROLE_BACKEND) -> dict[str, s
 
 
 def server_primary_ip() -> str | None:
+    now = time.monotonic()
+    with _server_ip_lock:
+        cached = _server_ip_cache.get("ip")
+        if cached is not None and now < cached[0]:
+            return cached[1]
+    value = _server_primary_ip_uncached()
+    with _server_ip_lock:
+        _server_ip_cache["ip"] = (now + _SERVER_IP_TTL_SECONDS, value)
+    return value
+
+
+def _server_primary_ip_uncached() -> str | None:
     """First IPv4 of the server (for HTTP direct access hints)."""
     try:
         result = subprocess.run(
@@ -980,8 +1118,48 @@ def build_portal_publish_status(
     panel_domain: str,
     publish_mode: str | None,
     ssl_cert: str = "",
-    backend_port: str = "8000",
     https_public_port: int = 443,
+    live_check: bool = True,
+) -> dict:
+    """Кэшированная обёртка: тяжёлая проверка готовности не на каждом просмотре.
+
+    ``live_check=False`` — для публичного резолва адреса портала: без ``nginx -t``,
+    ``openssl`` и ``hostname``/``ip``; готовность по vhost и файлу сертификата.
+    """
+    key = _portal_status_cache_key(
+        portal_domain=portal_domain,
+        panel_domain=panel_domain,
+        publish_mode=publish_mode,
+        ssl_cert=ssl_cert,
+        https_public_port=https_public_port,
+        live_check=live_check,
+    )
+    now = time.monotonic()
+    with _portal_status_lock:
+        cached = _portal_status_cache.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
+    status = _build_portal_publish_status(
+        portal_domain=portal_domain,
+        panel_domain=panel_domain,
+        publish_mode=publish_mode,
+        ssl_cert=ssl_cert,
+        https_public_port=https_public_port,
+        live_check=live_check,
+    )
+    with _portal_status_lock:
+        _portal_status_cache[key] = (now + _PORTAL_STATUS_TTL_SECONDS, status)
+    return status
+
+
+def _build_portal_publish_status(
+    *,
+    portal_domain: str,
+    panel_domain: str,
+    publish_mode: str | None,
+    ssl_cert: str = "",
+    https_public_port: int = 443,
+    live_check: bool = True,
 ) -> dict:
     """Status for Subscription / publish wizard portal provisioning."""
     from app.services.client_portal import suggest_portal_domain
@@ -996,7 +1174,7 @@ def build_portal_publish_status(
     cert_ok = False
     warnings: list[str] = []
     dns_hint = ""
-    primary_ip = server_primary_ip()
+    primary_ip = server_primary_ip() if live_check else None
     if portal and primary_ip:
         dns_hint = f"Создайте DNS A-запись {portal} → {primary_ip} (или CNAME на домен панели)."
     elif portal:
@@ -1013,8 +1191,10 @@ def build_portal_publish_status(
                 cert_path = le_cert if Path(le_cert).is_file() else ""
             if mode == "nginx_selfsigned" and SELF_SIGNED_CERT_PATH.is_file():
                 cert_path = cert_path or str(SELF_SIGNED_CERT_PATH)
-            cert_ok = bool(cert_path) and cert_covers_hostname(cert_path, portal)
-            nginx_ok = nginx_config_test_ok()
+            cert_ok = bool(cert_path) and (
+                cert_covers_hostname(cert_path, portal) if live_check else Path(cert_path).is_file()
+            )
+            nginx_ok = nginx_config_test_ok() if live_check else True
             if not vhost_ok:
                 warnings.append(
                     "Nginx vhost для портала ещё не настроен — нажмите «Настроить под текущую публикацию»."

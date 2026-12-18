@@ -246,6 +246,88 @@ def test_deploy_on_primary_replicates_to_replicas(ha_env):
     assert result["ha_replicas"]["success"] is True
 
 
+def test_deploy_on_primary_reports_ha_replica_warnings(ha_env):
+    ha_env.replicate.return_value = {
+        "skipped": False,
+        "success": False,
+        "deploy": {
+            "per_node": [
+                {
+                    "node_id": ha_env.replica.id,
+                    "node_name": ha_env.replica.name,
+                    "status": "failed",
+                    "error": "таймаут синхронизации",
+                }
+            ]
+        },
+        "filenames": ["AP-1-include-ips.txt"],
+    }
+
+    result = orchestrator.run_deploy(
+        ha_env.adapter,
+        files=["AP-1-include-ips.txt"],
+        db=MagicMock(),
+        node=ha_env.primary,
+    )
+
+    assert len(result["warnings"]) == 1
+    assert "replica-1" in result["warnings"][0]
+
+
+def test_deploy_on_primary_reports_ha_errors_list_as_warning(ha_env):
+    ha_env.replicate.return_value = {
+        "skipped": False,
+        "success": False,
+        "deploy": None,
+        "filenames": [],
+        "errors": [{"error": "Не удалось прочитать списки с основного узла: google-ips.txt"}],
+    }
+
+    result = orchestrator.run_deploy(
+        ha_env.adapter,
+        files=["AP-1-include-ips.txt"],
+        db=MagicMock(),
+        node=ha_env.primary,
+    )
+
+    assert len(result["warnings"]) == 1
+    assert "google-ips.txt" in result["warnings"][0]
+
+
+def test_run_rollback_propagates_ha_replica_warnings(monkeypatch):
+    monkeypatch.setattr(
+        orchestrator,
+        "rollback_from_runtime_backup",
+        lambda *_a, **_k: {
+            "success": True,
+            "restored": ["AP-1-include-ips.txt"],
+            "message": "Файлы восстановлены",
+        },
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "run_multi_deploy",
+        lambda *_a, **_k: {
+            "success": True,
+            "message": "Развёрнуто на 1 узел(ов)",
+            "per_node": [{"node_id": 1, "node_name": "primary", "status": "success"}],
+            "nodes_deployed": 1,
+            "nodes_failed": 0,
+            "nodes_skipped": 0,
+            "warnings": ["HA-реплика «replica-1»: таймаут синхронизации"],
+        },
+    )
+    monkeypatch.setattr(orchestrator, "maybe_notify_rollback_failed", lambda *_a, **_k: None)
+
+    result = orchestrator.run_rollback(
+        MagicMock(),
+        "20260101T000000Z",
+        redeploy_after=True,
+    )
+
+    assert result["warnings"] == ["HA-реплика «replica-1»: таймаут синхронизации"]
+
+
 def test_deploy_on_replica_does_not_replicate(ha_env):
     result = orchestrator.run_deploy(ha_env.adapter, db=MagicMock(), node=ha_env.replica)
 

@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import EmptyState from '@/components/ui/EmptyState'
 import { formatBytes } from './utils'
 
@@ -78,7 +79,7 @@ export default function WarperTrafficChart({ points }: WarperTrafficChartProps) 
               width={64}
             />
             <Tooltip formatter={chartTooltip} labelFormatter={(label) => `Период: ${label}`} />
-            <Legend formatter={chartLegend} />
+            <Legend formatter={chartLegend} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
             <Bar dataKey="rx" fill={CHART_RX} name="rx" radius={[4, 4, 0, 0]} maxBarSize={48} />
             <Bar dataKey="tx" fill={CHART_TX} name="tx" radius={[4, 4, 0, 0]} maxBarSize={48} />
           </BarChart>
@@ -115,7 +116,7 @@ export default function WarperTrafficChart({ points }: WarperTrafficChartProps) 
               width={64}
             />
             <Tooltip formatter={chartTooltip} labelFormatter={(label) => `Период: ${label}`} />
-            <Legend formatter={chartLegend} />
+            <Legend formatter={chartLegend} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
             <Area
               type="monotone"
               dataKey="rx"

@@ -53,11 +53,13 @@ chmod +x "$TMP/bin/nginx" "$TMP/bin/systemctl"
 export PATH="$TMP/bin:$PATH"
 
 eval "$(sed -n '/^repair_nginx_for_panel() {/,/^}/p' "$ROOT_DIR/scripts/nginx-repair.sh")"
-for f in nginx_finalize_nginx_site repair_nginx_for_panel; do
+eval "$(sed -n '/^nginx_repair_apply_publish_mode() {/,/^}/p' "$ROOT_DIR/scripts/nginx-repair.sh")"
+for f in nginx_finalize_nginx_site repair_nginx_for_panel nginx_repair_apply_publish_mode; do
   declare -F "$f" >/dev/null || bad "$f не найдена"
 done
 # Предохранитель: функции с путём /etc/nginx в теле писали бы в настоящий nginx хоста.
-if declare -f nginx_finalize_nginx_site repair_nginx_for_panel nginx_cleanup_subpath_snippets_for_domain \
+if declare -f nginx_finalize_nginx_site repair_nginx_for_panel nginx_repair_apply_publish_mode \
+  nginx_cleanup_subpath_snippets_for_domain \
   nginx_install_subpath_snippet _nginx_integrate_subpath_into_vhost_file \
   nginx_integrate_subpath_snippet_status_openvpn nginx_list_vhosts_for_domain \
   nginx_list_status_openvpn_vhosts_for_domain nginx_remove_our_dedicated_sites_for_domain \
@@ -73,6 +75,8 @@ BACKEND_PORT=8000
 HTTPS_PUBLIC_PORT=443
 HTTP_ACME_PORT=80
 PUBLISH_MODE=nginx_le
+# shellcheck disable=SC2034 # читает repair_nginx_for_panel (из nginx-repair.sh через eval)
+DROP_FOREIGN_VHOSTS=false
 
 reset_tree() {
   rm -rf "$TMP/nginx" "$NGINX_FAIL_FLAG" "$SYSTEMCTL_LOG"

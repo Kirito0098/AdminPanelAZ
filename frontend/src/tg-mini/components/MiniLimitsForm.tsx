@@ -9,10 +9,11 @@ import SelfServiceLimitsForm, {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { parseBoundedInt } from '@/lib/boundedInt'
+import { limitsSaveFeedback, type LimitsFeedback, type LimitsSaveOutcome } from '@/tg-mini/lib/limitsFeedback'
 import { getTgSelfServiceLimits, updateTgSelfServiceLimits, updateTgTelegramSettings } from '@/tg-mini/api'
 import type { SelfServiceLimits, TelegramSettings } from '@/types'
 
-type Feedback = { tone: 'success' | 'error' | 'info'; text: string }
+type Feedback = LimitsFeedback
 
 interface MiniLimitsFormProps {
   telegram: TelegramSettings
@@ -118,23 +119,27 @@ export default function MiniLimitsForm({ telegram, onTelegramSaved, onFeedback }
       selfServicePayload.create_rate_window_seconds = parsed.windowMinutes * 60
     }
     setSaving(true)
+    const outcome: LimitsSaveOutcome = {}
     try {
-      const [updatedLimits, updatedTelegram] = await Promise.all([
-        updateTgSelfServiceLimits(selfServicePayload),
-        updateTgTelegramSettings({
+      applyLimits(await updateTgSelfServiceLimits(selfServicePayload))
+    } catch (err) {
+      outcome.limitsError = err instanceof ApiError ? err.message : 'неизвестная ошибка'
+    }
+    try {
+      onTelegramSaved(
+        await updateTgTelegramSettings({
           bot_command_rate_max: botMaxValue,
           bot_command_rate_window_seconds: botWindowValue,
         }),
-      ])
-      applyLimits(updatedLimits)
-      onTelegramSaved(updatedTelegram)
-      window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
-      onFeedback({ tone: 'success', text: 'Лимиты сохранены' })
+      )
     } catch (err) {
-      onFeedback({ tone: 'error', text: err instanceof ApiError ? err.message : 'Ошибка сохранения лимитов' })
-    } finally {
-      setSaving(false)
+      outcome.telegramError = err instanceof ApiError ? err.message : 'неизвестная ошибка'
     }
+    if (!outcome.limitsError && !outcome.telegramError) {
+      window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
+    }
+    onFeedback(limitsSaveFeedback(outcome))
+    setSaving(false)
   }
 
   if (!limits) {

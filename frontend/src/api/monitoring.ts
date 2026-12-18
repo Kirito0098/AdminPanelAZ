@@ -13,8 +13,10 @@ import type {
 export async function getMonitoring(
   scope: 'node' | 'all' = 'node',
   haMode: 'dedupe' | 'raw' = 'dedupe',
+  options: { bypassCache?: boolean } = {},
 ) {
   const params = new URLSearchParams({ scope, ha_mode: haMode })
+  if (options.bypassCache) params.set('bypass_cache', 'true')
   return apiFetch<MonitoringOverview>(`/monitoring/overview?${params}`)
 }
 
@@ -25,8 +27,9 @@ export async function getNocIncidents(limit = 20) {
 export async function getConnectionHistory(
   period: '1h' | '6h' | '24h' = '1h',
   scope: 'node' | 'all' = 'node',
+  haMode: 'dedupe' | 'raw' = 'dedupe',
 ) {
-  const params = new URLSearchParams({ period, scope })
+  const params = new URLSearchParams({ period, scope, ha_mode: haMode })
   return apiFetch<ConnectionHistoryResponse>(
     `/monitoring/connection-history?${params}`,
   )

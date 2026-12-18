@@ -71,7 +71,6 @@ export function closedAccessCopy(view: ClosedAccessView | null | undefined): Clo
         canPay: false,
       }
     case 'expiring':
-    default:
       return {
         tone: 'warning',
         title: day ? `Доступ до ${day}` : 'Доступ скоро истечёт',

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
@@ -38,6 +38,7 @@ import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import type {
   SiteDiagnosticsCheck,
@@ -291,12 +292,10 @@ function CardHead({
   icon: Icon,
   title,
   description,
-  aside,
 }: {
   icon: LucideIcon
   title: string
   description?: string
-  aside?: ReactNode
 }) {
   return (
     <CardHeader>
@@ -307,7 +306,6 @@ function CardHead({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <CardTitle>{title}</CardTitle>
-            {aside}
           </div>
           {description ? <CardDescription className="mt-1">{description}</CardDescription> : null}
         </div>
@@ -385,8 +383,9 @@ export default function RunbookTab() {
   const copyJson = async () => {
     if (!report) return
     try {
-      await navigator.clipboard.writeText(JSON.stringify(report, null, 2))
-      success('JSON скопирован в буфер обмена')
+      const ok = await copyText(JSON.stringify(report, null, 2))
+      if (ok) success('JSON скопирован в буфер обмена')
+      else notifyError('Не удалось скопировать JSON')
     } catch {
       notifyError('Не удалось скопировать JSON')
     }
@@ -394,8 +393,9 @@ export default function RunbookTab() {
 
   const copyCommand = async (cmd: string) => {
     try {
-      await navigator.clipboard.writeText(cmd)
-      success('Команда скопирована')
+      const ok = await copyText(cmd)
+      if (ok) success('Команда скопирована')
+      else notifyError('Не удалось скопировать команду')
     } catch {
       notifyError('Не удалось скопировать команду')
     }

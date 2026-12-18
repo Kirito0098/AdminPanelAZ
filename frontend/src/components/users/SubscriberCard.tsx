@@ -113,12 +113,10 @@ export default function SubscriberCard({
   const status = resolveCardState(user)
   const StatusIcon = status.icon
   const access = accessParts(user)
-  const protocols = user.plan_protocols?.length
-    ? user.plan_protocols
-    : (user.desired_protocols ?? [])
+  const protocols = user.plan_protocols ?? []
   const { nodes } = useNode()
   const nodeLabels = userNodeLabels(user, nodeLabelMap(nodes))
-  const nameCount = user.plan_config_count ?? user.plan_config_indexes?.length ?? 0
+  const nameCount = user.plan_config_count ?? 0
   const activityTone: MetaTone =
     user.last_seen_at && isStaleActivity(user.last_seen_at) ? 'warning' : 'default'
   const fields = viewPrefs.fields
@@ -223,19 +221,27 @@ export default function SubscriberCard({
             />
           ) : null}
           <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-2">
+            {/* На телефоне бейджи уходят на вторую строку: логин — единственное,
+                чем карточки различаются, и он не должен усекаться. С md+ строка
+                возвращается к прежнему виду в одну линию с усечением логина. */}
+            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 md:flex-nowrap md:gap-y-0">
               <CardTitle className="flex min-w-0 items-center gap-1.5 text-sm font-semibold leading-tight">
-                <span className="truncate">{user.username}</span>
+                <span
+                  title={user.username}
+                  className="break-words [overflow-wrap:anywhere] md:truncate md:[overflow-wrap:normal]"
+                >
+                  {user.username}
+                </span>
                 <button
                   type="button"
                   title="Копировать логин"
                   onClick={(e) => void copyName(e)}
-                  className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-primary"
+                  className="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
                 >
                   <Copy size={13} />
                 </button>
               </CardTitle>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
                 {user.online ? (
                   <Badge
                     variant="success"

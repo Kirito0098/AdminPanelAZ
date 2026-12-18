@@ -2,7 +2,7 @@ import { ApiError } from '@/api/http'
 import type { User } from '@/types'
 
 const SESSION_BOOT_TIMEOUT_MS = 15_000
-export const SERVER_UNAVAILABLE_MESSAGE =
+const SERVER_UNAVAILABLE_MESSAGE =
   'Сервер не отвечает. Проверьте подключение или подождите, если панель перезапускается.'
 
 type SessionBootResult =

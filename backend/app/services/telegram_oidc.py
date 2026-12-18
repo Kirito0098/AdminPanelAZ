@@ -32,7 +32,7 @@ class _TelegramJwksClient(PyJWKClient):
 
         try:
             jwk_set = oidc_jwks_sync()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - PyJWKClient contract: wrap any fetch failure for the verifier
             raise PyJWKClientConnectionError(f"Не удалось получить ключи Telegram OIDC: {exc}") from exc
         if self.jwk_set_cache is not None:
             self.jwk_set_cache.put(jwk_set)

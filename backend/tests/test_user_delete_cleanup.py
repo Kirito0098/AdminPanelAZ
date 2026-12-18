@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, User, UserActionLog, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeStatus, NodeSyncGroup, User, UserActionLog, UserRole, VpnConfig, VpnType
 from app.routers import users as users_router
 from app.services import user_provisioning as provisioning
 
@@ -43,7 +44,12 @@ def factory(monkeypatch):
         engine.dispose()
 
 
-def _seed(make, *, telegram_id: str | None = "777") -> int:
+def _seed(
+    make,
+    *,
+    telegram_id: str | None = "777",
+    node_status: NodeStatus = NodeStatus.online,
+) -> int:
     with make() as db:
         admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
         user = User(
@@ -55,7 +61,7 @@ def _seed(make, *, telegram_id: str | None = "777") -> int:
             provision_state="pending_deletion",
         )
         db.add_all([admin, user])
-        node = Node(name="nl-1", host="10.0.0.1", node_kind="vpn")
+        node = Node(name="nl-1", host="10.0.0.1", node_kind="vpn", status=node_status)
         db.add(node)
         db.commit()
         db.add(
@@ -179,9 +185,11 @@ def test_delete_user_without_plan_logs_history_without_dangling_target(factory, 
         )
         db.commit()
 
-        name, pending = users_router._delete_user_core(db, user, admin, MagicMock())
+        name, pending, removed = users_router._delete_user_core(
+            db, user, admin, MagicMock(), delete_configs=False
+        )
 
-    assert (name, pending) == ("test", False)
+    assert (name, pending, removed) == ("test", False, 0)
     with factory() as db:
         assert db.get(User, user_id) is None
         delete_log = db.query(UserActionLog).filter(UserActionLog.action == "user_delete").one()
@@ -189,3 +197,129 @@ def test_delete_user_without_plan_logs_history_without_dangling_target(factory, 
         assert delete_log.details == "deleted=test"
         suspend_log = db.query(UserActionLog).filter(UserActionLog.action == "user_suspend").one()
         assert suspend_log.target_user_id is None
+
+
+def _wireguard_adapter(calls: list[str]) -> SimpleNamespace:
+    return SimpleNamespace(delete_wireguard_client=lambda name: calls.append(name))
+
+
+def _stub_delete_side_effects(monkeypatch) -> None:
+    monkeypatch.setattr(users_router, "revoke_creator_portal_links", lambda *_a, **_k: None)
+    monkeypatch.setattr(users_router, "delete_user_write_archive", lambda *_a, **_k: None)
+    monkeypatch.setattr(users_router.admin_notify_service, "send_user_delete", lambda *_a, **_k: None)
+
+
+@pytest.mark.parametrize(
+    ("node_status", "is_local"),
+    [(NodeStatus.online, False), (NodeStatus.unknown, True)],
+    ids=["online_node", "local_node_without_status"],
+)
+def test_delete_user_without_plan_deprovisions_configs_on_their_nodes(factory, monkeypatch, node_status, is_local):
+    """core-05-F2: удаление абонента без плана отзывает доступ, а не передаёт конфиги админу.
+
+    Локальный узел — сам хост панели: stale status=unknown не должен блокировать удаление.
+    """
+    user_id = _seed(factory, node_status=node_status)
+    if is_local:
+        with factory() as db:
+            db.query(Node).filter(Node.name == "nl-1").one().is_local = True
+            db.commit()
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.services.config_provisioning.get_adapter_for_node",
+        lambda _node: _wireguard_adapter(calls),
+    )
+    _stub_delete_side_effects(monkeypatch)
+
+    with factory() as db:
+        admin = db.query(User).filter(User.role == UserRole.admin).one()
+        user = db.get(User, user_id)
+        name, pending, removed = users_router._delete_user_core(db, user, admin, MagicMock())
+
+    assert (name, pending, removed) == ("test", False, 1)
+    assert calls == ["test-wg"]
+    with factory() as db:
+        assert db.get(User, user_id) is None
+        assert db.query(VpnConfig).count() == 0
+
+
+def test_delete_user_without_plan_refuses_when_a_node_is_offline(factory, monkeypatch):
+    """Офлайн-узел: отказ до любых изменений, ни пользователь, ни конфиг не тронуты."""
+    user_id = _seed(factory, node_status=NodeStatus.offline)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.services.config_provisioning.get_adapter_for_node",
+        lambda _node: _wireguard_adapter(calls),
+    )
+    _stub_delete_side_effects(monkeypatch)
+
+    with factory() as db:
+        admin = db.query(User).filter(User.role == UserRole.admin).one()
+        user = db.get(User, user_id)
+        with pytest.raises(HTTPException) as exc:
+            users_router._delete_user_core(db, user, admin, MagicMock())
+
+    assert exc.value.status_code == 409
+    detail = exc.value.detail
+    assert detail["code"] == "user_delete_nodes_offline"
+    assert calls == []
+    with factory() as db:
+        assert db.get(User, user_id) is not None
+        config = db.query(VpnConfig).one()
+        assert config.owner_id == user_id
+
+
+def test_delete_user_without_plan_transfers_configs_when_asked(factory, monkeypatch):
+    """delete_configs=false: прежнее поведение — конфиги переходят удаляющему админу."""
+    user_id = _seed(factory)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.services.config_provisioning.get_adapter_for_node",
+        lambda _node: _wireguard_adapter(calls),
+    )
+    _stub_delete_side_effects(monkeypatch)
+
+    with factory() as db:
+        admin = db.query(User).filter(User.role == UserRole.admin).one()
+        admin_id = admin.id
+        user = db.get(User, user_id)
+        name, pending, removed = users_router._delete_user_core(
+            db, user, admin, MagicMock(), delete_configs=False
+        )
+
+    assert (name, pending, removed) == ("test", False, 0)
+    assert calls == []
+    with factory() as db:
+        assert db.get(User, user_id) is None
+        assert db.query(VpnConfig).one().owner_id == admin_id
+
+
+def test_delete_user_refuses_configs_on_ha_replica(factory, monkeypatch):
+    """Реплика HA-группы не удаляет клиентов: отказ до изменений (как config_delete)."""
+    user_id = _seed(factory)
+    with factory() as db:
+        primary = Node(name="primary", host="10.0.0.2", node_kind="vpn", status=NodeStatus.online)
+        db.add(primary)
+        db.commit()
+        replica = db.query(Node).filter(Node.name == "nl-1").one()
+        db.add(
+            NodeSyncGroup(
+                name="ha",
+                shared_domain="example.org",
+                primary_node_id=primary.id,
+                replica_node_ids=f"[{replica.id}]",
+            )
+        )
+        db.commit()
+    _stub_delete_side_effects(monkeypatch)
+
+    with factory() as db:
+        admin = db.query(User).filter(User.role == UserRole.admin).one()
+        user = db.get(User, user_id)
+        with pytest.raises(HTTPException) as exc:
+            users_router._delete_user_core(db, user, admin, MagicMock())
+
+    assert exc.value.status_code == 403
+    with factory() as db:
+        assert db.get(User, user_id) is not None
+        assert db.query(VpnConfig).one().owner_id == user_id

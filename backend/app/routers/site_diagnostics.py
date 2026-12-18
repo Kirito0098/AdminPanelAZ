@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -25,8 +28,11 @@ from app.services.site_diagnostics import (
     resolve_diagnostics_context,
     run_site_diagnostics,
 )
+from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 router = APIRouter(prefix="/site-diagnostics", tags=["site-diagnostics"])
+logger = logging.getLogger(__name__)
+_CLOSE_IP_TASK_TYPE = "site_diagnostics_close_ip"
 
 _REFUSE_NOT_APPLICABLE = (
     "Закрывать нечего: на портах панели по IP сервера отвечает другой сайт "
@@ -40,11 +46,6 @@ _REFUSE_DISABLED = (
     "Уберите флаг, если перед сервером нет своего reverse proxy или он передаёт домен панели."
 )
 # Фоновые задачи, которые переписывают конфигурацию nginx и перезагружают его.
-_NGINX_TASK_CONFLICTS = (
-    ("vpn_network_publish", "Сначала дождитесь завершения публикации панели"),
-    ("portal_publish", "Сейчас выполняется настройка портала"),
-    ("portal_readiness_prepare", "Подготовка портала уже выполняется"),
-)
 
 
 # Запрос с сервера по SSH-туннелю приходит мимо nginx — default-deny его не задевает.
@@ -111,14 +112,27 @@ def _front_proxy_detail(request: Request, env: dict[str, str], script: str) -> s
 
 
 def _nginx_task_conflict_response() -> JSONResponse | None:
-    for task_type, detail in _NGINX_TASK_CONFLICTS:
-        active_task = background_task_service.find_active_task(task_type)
-        if active_task:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"detail": detail, "active_task_id": active_task.id},
-            )
-    return None
+    return conflict_response()
+
+
+def _finish_close_ip_task(task_id: str, *, ok: bool, message: str) -> None:
+    fields: dict[str, object] = {
+        "status": "completed" if ok else "failed",
+        "finished_at": datetime.now(timezone.utc),
+        "progress_percent": 100,
+    }
+    if ok:
+        fields.update(progress_stage="Готово", message="Закрытие доступа по IP завершено")
+    else:
+        fields.update(
+            progress_stage="Ошибка выполнения",
+            message="Закрытие доступа по IP не выполнено",
+            error=message,
+        )
+    try:
+        background_task_service.update_background_task(task_id, **fields)
+    except Exception:  # noqa: BLE001 - task row is history; do not mask the nginx result
+        logger.exception("Failed to finalize close-ip task %s", task_id)
 
 
 def _close_ip_access_message(result: DefaultDenyResult) -> str:
@@ -164,53 +178,78 @@ def close_ip_access_api(
     refusal = _opened_not_by_domain_detail(request, env) or _front_proxy_detail(request, env, str(script))
     if refusal is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refusal)
-    conflict = _nginx_task_conflict_response()
-    if conflict is not None:
-        return conflict
-
-    current = run_default_deny_script(script, "--check")
-    if current.status is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Не удалось проверить nginx: {current.message}",
+    with panel_ops_lock(db):
+        conflict = _nginx_task_conflict_response()
+        if conflict is not None:
+            return conflict
+        task_id = background_task_service.create_queued_task(
+            _CLOSE_IP_TASK_TYPE,
+            "Закрытие доступа по IP выполняется",
+            created_by_username=admin.username,
         )
-    if current.status == "not_applicable":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_NOT_APPLICABLE)
-    if current.status == "own_default":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_OWN_DEFAULT)
-    if current.status == "disabled":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_DISABLED)
-
-    result = run_default_deny_script(script, "--apply")
-
-    from app.services.ip_restriction import ip_restriction_service
-
-    if result.ok:
-        details = f"status={result.status} changed={'true' if result.changed else 'false'}"
-    else:
-        details = f"status=failed error={result.error or 'unknown'} message={result.message}"
-    log_action(
-        db,
-        action="site_diagnostics_close_ip_access",
-        user_id=admin.id,
-        username=admin.username,
-        remote_addr=ip_restriction_service.get_client_ip(request),
-        details=details,
+    background_task_service.update_background_task(
+        task_id,
+        status="running",
+        started_at=datetime.now(timezone.utc),
+        message="Закрытие доступа по IP…",
+        progress_percent=10,
+        progress_stage="Проверка nginx…",
     )
-    if not result.ok:
-        reason = result.message or "nginx не принял изменения"
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Не удалось закрыть доступ по IP: {reason}",
-        )
 
-    message = _close_ip_access_message(result)
-    check = ip_access_check_result(result, ctx)
-    check.category = "nginx"
-    return {
-        "success": True,
-        "status": result.status,
-        "changed": result.changed,
-        "message": message,
-        "check": check_result_to_dict(check),
-    }
+    try:
+        current = run_default_deny_script(script, "--check")
+        if current.status is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Не удалось проверить nginx: {current.message}",
+            )
+        if current.status == "not_applicable":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_NOT_APPLICABLE)
+        if current.status == "own_default":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_OWN_DEFAULT)
+        if current.status == "disabled":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_REFUSE_DISABLED)
+
+        result = run_default_deny_script(script, "--apply")
+
+        from app.services.ip_restriction import ip_restriction_service
+
+        if result.ok:
+            details = f"status={result.status} changed={'true' if result.changed else 'false'}"
+        else:
+            details = f"status=failed error={result.error or 'unknown'} message={result.message}"
+        log_action(
+            db,
+            action="site_diagnostics_close_ip_access",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=ip_restriction_service.get_client_ip(request),
+            details=details,
+        )
+        if not result.ok:
+            reason = result.message or "nginx не принял изменения"
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Не удалось закрыть доступ по IP: {reason}",
+            )
+
+        message = _close_ip_access_message(result)
+        check = ip_access_check_result(result, ctx)
+        check.category = "nginx"
+        response = {
+            "success": True,
+            "status": result.status,
+            "changed": result.changed,
+            "message": message,
+            "check": check_result_to_dict(check),
+        }
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        _finish_close_ip_task(task_id, ok=False, message=detail)
+        raise
+    except Exception as exc:  # noqa: BLE001 - the task row must not stay running if the sync step raises
+        _finish_close_ip_task(task_id, ok=False, message=str(exc))
+        raise
+
+    _finish_close_ip_task(task_id, ok=True, message=message)
+    return response

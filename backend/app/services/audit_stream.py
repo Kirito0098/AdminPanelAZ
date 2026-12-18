@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 from datetime import datetime, timezone
 from typing import Any
@@ -11,8 +12,13 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models import UserActionLog, WebhookDelivery
+from app.models import AppSetting, UserActionLog, WebhookDelivery
 from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.outbound_target_validation import (
+    build_syslog_destination,
+    validate_http_url,
+    validate_syslog_host,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,17 +39,26 @@ def _truthy(value: str) -> bool:
 
 
 class AuditStreamService:
-    def get_settings(self, db: Session) -> dict[str, Any]:
+    def _settings_from_rows(self, rows: list[AppSetting]) -> dict[str, Any]:
+        values = {row.key: row.value for row in rows}
         return {
-            "enabled": _truthy(_get_setting(db, AUDIT_STREAM_KEYS["enabled"], "false")),
-            "mode": _get_setting(db, AUDIT_STREAM_KEYS["mode"], "http") or "http",
-            "http_url": _get_setting(db, AUDIT_STREAM_KEYS["http_url"]),
-            "secret_configured": bool(_get_setting(db, AUDIT_STREAM_KEYS["secret"])),
-            "syslog_host": _get_setting(db, AUDIT_STREAM_KEYS["syslog_host"]),
-            "syslog_port": int(_get_setting(db, AUDIT_STREAM_KEYS["syslog_port"], "514") or "514"),
-            "syslog_protocol": _get_setting(db, AUDIT_STREAM_KEYS["syslog_protocol"], "udp") or "udp",
-            "format": _get_setting(db, AUDIT_STREAM_KEYS["format"], "json") or "json",
+            "enabled": _truthy(values.get(AUDIT_STREAM_KEYS["enabled"], "false")),
+            "mode": values.get(AUDIT_STREAM_KEYS["mode"], "http") or "http",
+            "http_url": values.get(AUDIT_STREAM_KEYS["http_url"], ""),
+            "secret_configured": bool(values.get(AUDIT_STREAM_KEYS["secret"], "")),
+            "syslog_host": values.get(AUDIT_STREAM_KEYS["syslog_host"], ""),
+            "syslog_port": int(values.get(AUDIT_STREAM_KEYS["syslog_port"], "514") or "514"),
+            "syslog_protocol": values.get(AUDIT_STREAM_KEYS["syslog_protocol"], "udp") or "udp",
+            "format": values.get(AUDIT_STREAM_KEYS["format"], "json") or "json",
         }
+
+    def get_settings(self, db: Session) -> dict[str, Any]:
+        rows = (
+            db.query(AppSetting)
+            .filter(AppSetting.key.in_(list(AUDIT_STREAM_KEYS.values())))
+            .all()
+        )
+        return self._settings_from_rows(rows)
 
     def update_settings(self, db: Session, payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("enabled") is not None:
@@ -54,11 +69,17 @@ class AuditStreamService:
                 raise ValueError("mode must be http, syslog, or both")
             _set_setting(db, AUDIT_STREAM_KEYS["mode"], mode)
         if payload.get("http_url") is not None:
-            _set_setting(db, AUDIT_STREAM_KEYS["http_url"], str(payload["http_url"]).strip())
+            raw_url = str(payload["http_url"]).strip()
+            if raw_url:
+                validate_http_url(raw_url, label="HTTP URL audit stream")
+            _set_setting(db, AUDIT_STREAM_KEYS["http_url"], raw_url)
         if payload.get("secret") is not None:
             _set_setting(db, AUDIT_STREAM_KEYS["secret"], str(payload["secret"]))
         if payload.get("syslog_host") is not None:
-            _set_setting(db, AUDIT_STREAM_KEYS["syslog_host"], str(payload["syslog_host"]).strip())
+            raw_host = str(payload["syslog_host"]).strip()
+            if raw_host:
+                validate_syslog_host(raw_host)
+            _set_setting(db, AUDIT_STREAM_KEYS["syslog_host"], raw_host)
         if payload.get("syslog_port") is not None:
             _set_setting(db, AUDIT_STREAM_KEYS["syslog_port"], str(int(payload["syslog_port"])))
         if payload.get("syslog_protocol") is not None:
@@ -93,13 +114,18 @@ class AuditStreamService:
 
     def format_message(self, payload: dict[str, Any], fmt: str) -> str:
         if fmt == "cef":
-            action = str(payload.get("event.action") or payload.get("event") or "audit")
-            src = payload.get("source.ip") or "unknown"
-            user = payload.get("user.name") or "unknown"
-            msg = str(payload.get("message") or action).replace("|", "\\|")
+            action = _cef_header_value(payload.get("event.action") or payload.get("event") or "audit")
+            src = _cef_extension_value(payload.get("source.ip") or "unknown")
+            user = _cef_extension_value(payload.get("user.name") or "unknown")
+            raw_msg = str(
+                payload.get("message")
+                or payload.get("event.action")
+                or payload.get("event")
+                or "audit"
+            )
             return (
-                f"CEF:0|AdminPanelAZ|AdminPanel|1.0|{action}|{msg}|5|"
-                f"src={src} suser={user} msg={msg}"
+                f"CEF:0|AdminPanelAZ|AdminPanel|1.0|{action}|{_cef_header_value(raw_msg)}|5|"
+                f"src={src} suser={user} msg={_cef_extension_value(raw_msg)}"
             )
         return json.dumps(payload, ensure_ascii=False)
 
@@ -133,6 +159,9 @@ class AuditStreamService:
             db = SessionLocal()
             own_session = True
         try:
+            # Поток по умолчанию выключен: сначала одна проверка флага, а не 8 чтений.
+            if not _truthy(_get_setting(db, AUDIT_STREAM_KEYS["enabled"], "false")):
+                return
             settings = self.get_settings(db)
             if not settings["enabled"]:
                 return
@@ -155,7 +184,7 @@ class AuditStreamService:
                 if host:
                     port = int(settings["syslog_port"] or 514)
                     protocol = settings["syslog_protocol"] or "udp"
-                    destination = f"{protocol}://{host}:{port}"
+                    destination = build_syslog_destination(protocol, host, port)
                     self._enqueue(
                         db,
                         action=log_row.action,
@@ -173,16 +202,24 @@ class AuditStreamService:
     def send_syslog(self, destination: str, message: str) -> tuple[bool, str | None]:
         try:
             protocol, rest = destination.split("://", 1)
+            protocol = protocol.strip().lower()
+            if protocol not in {"tcp", "udp"}:
+                return False, "Недопустимый протокол syslog (ожидается udp или tcp)"
             host, port_raw = rest.rsplit(":", 1)
             port = int(port_raw)
+            if not 1 <= port <= 65535:
+                return False, "Некорректный порт syslog"
+            host = host.strip()
+            validate_syslog_host(host)
+            connect_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
             data = message.encode("utf-8")
             if protocol == "tcp":
-                with socket.create_connection((host, port), timeout=5) as sock:
+                with socket.create_connection((connect_host, port), timeout=5) as sock:
                     sock.sendall(data + b"\n")
             else:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                     sock.settimeout(5)
-                    sock.sendto(data, (host, port))
+                    sock.sendto(data, (connect_host, port))
             return True, None
         except Exception as exc:
             return False, str(exc)
@@ -203,6 +240,27 @@ class AuditStreamService:
             "log_id": 0,
             "message": "audit_stream_test: test event",
         }
+
+
+_CEF_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _cef_escape(value: Any, *, extension: bool) -> str:
+    text = str(value)
+    text = text.replace("\\", "\\\\")
+    text = text.replace("|", "\\|")
+    if extension:
+        text = text.replace("=", "\\=")
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    return _CEF_CONTROL_RE.sub(" ", text)
+
+
+def _cef_header_value(value: Any) -> str:
+    return _cef_escape(value, extension=False)
+
+
+def _cef_extension_value(value: Any) -> str:
+    return _cef_escape(value, extension=True)
 
 
 audit_stream_service = AuditStreamService()

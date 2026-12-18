@@ -58,9 +58,11 @@ def _cap_notifications(db) -> int:
     )
 
 
-def test_old_pending_requests_do_not_hold_the_cap(db):
+def test_old_pending_requests_do_not_hold_the_cap(db, monkeypatch):
     _enable(db)
     _pending(db, 50, age=timedelta(days=uar.PENDING_REQUEST_TTL_DAYS + 1))
+    refreshed: list[int] = []
+    monkeypatch.setattr(uar, "refresh_expired_request_cards", refreshed.extend)
 
     row = uar.submit_access_request(db, request_type=uar.REQUEST_TYPE_NEW_USER, telegram_id="999")
 
@@ -71,6 +73,7 @@ def test_old_pending_requests_do_not_hold_the_cap(db):
         .count()
     )
     assert expired == 50
+    assert len(refreshed) == 50
 
 
 def test_fresh_pending_requests_still_block_new_ones(db):

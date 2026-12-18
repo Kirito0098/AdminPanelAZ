@@ -6,6 +6,7 @@ import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { formatBytes } from '@/lib/trafficFormat'
 import {
   CHART_COLORS,
   CHART_GRID,
@@ -19,19 +20,28 @@ import {
 } from '@/components/monitoring/resourceChartShared'
 import type { ResourceHistory, ResourceHistoryPoint } from '@/types'
 
+const NODE_RESOURCE_COLORS = {
+  cpu: '#2563EB',
+  ram: '#16A34A',
+  disk: '#9333EA',
+} as const
+
+// Имена серий — подписи легенды: Recharts сортирует легенду по value,
+// поэтому порядок «CPU → RAM → Диск» задан самими именами.
 const PERCENT_SERIES: PercentAreaSeries[] = [
-  { key: 'cpu', color: CHART_COLORS.cpu, name: 'cpu', gradientId: 'resCpu' },
-  { key: 'memory', color: CHART_COLORS.ram, name: 'memory', gradientId: 'resRam' },
-  { key: 'disk', color: CHART_COLORS.disk, name: 'disk', gradientId: 'resDisk' },
+  { key: 'cpu', color: NODE_RESOURCE_COLORS.cpu, name: 'CPU', gradientId: 'resCpu' },
+  { key: 'memory', color: NODE_RESOURCE_COLORS.ram, name: 'RAM', gradientId: 'resRam' },
+  { key: 'disk', color: NODE_RESOURCE_COLORS.disk, name: 'Диск', gradientId: 'resDisk' },
 ]
 
-const PERCENT_LEGEND_LABELS: Record<string, string> = { cpu: 'CPU', memory: 'RAM', disk: 'Диск' }
+const PERCENT_LEGEND_LABELS: Record<string, string> = { CPU: 'CPU', RAM: 'RAM', Диск: 'Диск' }
 
 type ResourceHistoryChartsProps = {
   data: ResourceHistory | null
   loading: boolean
   period: ResourceChartPeriod
   onPeriodChange: (period: ResourceChartPeriod) => void
+  error?: string | null
   showLatestSummary?: boolean
   title?: string
   description?: string
@@ -44,8 +54,6 @@ function buildChartRows(points: ResourceHistoryPoint[], period: ResourceChartPer
     memory: p.memory_percent,
     disk: p.disk_percent,
     load_1: p.load_1 ?? null,
-    memoryUsedGb: p.memory_used_mb / 1024,
-    memoryTotalGb: p.memory_total_mb / 1024,
   }))
 }
 
@@ -59,6 +67,7 @@ export default function ResourceHistoryCharts({
   loading,
   period,
   onPeriodChange,
+  error,
   showLatestSummary = true,
   title = 'Ресурсы VPN-сервера',
   description,
@@ -98,6 +107,13 @@ export default function ResourceHistoryCharts({
         <CardContent>
           {loading ? (
             <Spinner label="Загрузка истории ресурсов..." className="py-12" />
+          ) : error ? (
+            <EmptyState
+              icon={Cpu}
+              title="Ошибка загрузки истории ресурсов"
+              description={error}
+              className="py-8"
+            />
           ) : !data || chartData.length === 0 ? (
             <EmptyState
               icon={Cpu}
@@ -124,7 +140,8 @@ export default function ResourceHistoryCharts({
                     <p className="mono mt-1 text-xl font-bold tabular-nums">
                       {Math.round(latest.memory_percent)}%
                       <span className="ml-1 text-sm font-normal text-muted-foreground">
-                        ({(latest.memory_used_mb / 1024).toFixed(1)} / {(latest.memory_total_mb / 1024).toFixed(1)} GB)
+                        ({formatBytes(latest.memory_used_mb * 1024 * 1024)} /{' '}
+                        {formatBytes(latest.memory_total_mb * 1024 * 1024)})
                       </span>
                     </p>
                   </div>
@@ -140,20 +157,22 @@ export default function ResourceHistoryCharts({
 
               <div>
                 <p className="mb-2 text-sm font-medium">Загрузка CPU / RAM / Диск (%)</p>
-                <PercentAreaChart
-                  data={chartData}
-                  height={280}
-                  series={PERCENT_SERIES}
-                  unit="%"
-                  domain={[0, 100]}
-                  legendLabels={PERCENT_LEGEND_LABELS}
-                  hoverHighlight
-                />
+                <div className="[&_.recharts-legend-item-text]:text-[13px]">
+                  <PercentAreaChart
+                    data={chartData}
+                    height={280}
+                    series={PERCENT_SERIES}
+                    unit="%"
+                    domain={[0, 100]}
+                    legendLabels={PERCENT_LEGEND_LABELS}
+                    hoverHighlight
+                  />
+                </div>
               </div>
 
               {chartData.some((p) => p.load_1 != null) && (
                 <div>
-                  <p className="mb-2 text-sm font-medium">Load average (1 мин)</p>
+                  <p className="mb-2 text-sm font-medium">Средняя загрузка за 1 минуту</p>
                   <ChartResponsive height={180}>
                     {({ width, height }) => (
                   <LineChart width={width} height={height} data={chartData} margin={CHART_MARGIN}>
@@ -162,7 +181,7 @@ export default function ResourceHistoryCharts({
                       <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} width={44} />
                       <Tooltip
                         cursor={{ stroke: 'hsl(var(--muted-foreground))', strokeWidth: 1, strokeDasharray: '4 4' }}
-                        formatter={(value) => [Number(value ?? 0).toFixed(2), 'Load 1m']}
+                        formatter={(value) => [Number(value ?? 0).toFixed(2), 'Средняя загрузка']}
                         labelFormatter={(label) => `Время: ${label}`}
                       />
                       <Line

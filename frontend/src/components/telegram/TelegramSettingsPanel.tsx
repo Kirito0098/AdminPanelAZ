@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ChevronDown, Copy, LogIn, Send, Smartphone, Bot, Bell, BarChart3, ImageIcon, Users, BellRing, Settings2, Cpu, Network, Database, Route } from 'lucide-react'
+import { useState, type KeyboardEvent } from 'react'
+import { Check, ChevronDown, Copy, LogIn, Send, Smartphone, Bot, Bell, BarChart3, ImageIcon, Users, BellRing, Settings2, Cpu, Network, Database, Route } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import TelegramBotAuthGuide from '@/components/telegram/TelegramBotAuthGuide'
@@ -17,44 +17,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
+import ToggleRow from '@/components/settings/ToggleRow'
 import { Switch } from '@/components/ui/switch'
+import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
-import { applyGroupToggle, enabledCount, isIndeterminate } from './notifyGroups'
+import { applyGroupToggle, enabledCount, isIndeterminate, notifyGroupTitle } from './notifyGroups'
 import type { AdminNotifyEventItem } from '@/types'
-import type { TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
+import type { TelegramAuthMethod, TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
 
 interface TelegramSettingsPanelProps {
   tg: TelegramSettingsHook
   activeTab: TelegramSection
   onNavigate?: (tab: TelegramSection) => void
-}
-
-function ToggleRow({
-  id,
-  label,
-  description,
-  checked,
-  disabled,
-  onCheckedChange,
-}: {
-  id: string
-  label: string
-  description?: string
-  checked: boolean
-  disabled?: boolean
-  onCheckedChange: (checked: boolean) => void
-}) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 space-y-1">
-        <Label htmlFor={id} className="cursor-pointer font-medium">
-          {label}
-        </Label>
-        {description && <p className="text-xs text-muted-foreground">{description}</p>}
-      </div>
-      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
-    </div>
-  )
 }
 
 function CopyReadonlyField({
@@ -68,6 +43,7 @@ function CopyReadonlyField({
   hint: string
   value: string
 }) {
+  const { success, error: notifyError } = useNotifications()
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
@@ -79,7 +55,11 @@ function CopyReadonlyField({
           className="w-full shrink-0 sm:w-auto"
           disabled={!value}
           onClick={() => {
-            if (value) void navigator.clipboard.writeText(value)
+            if (!value) return
+            void copyText(value).then((ok) => {
+              if (ok) success('Скопировано в буфер обмена')
+              else notifyError('Не удалось скопировать — выделите текст вручную')
+            })
           }}
         >
           <Copy size={16} />
@@ -92,27 +72,49 @@ function CopyReadonlyField({
 }
 
 function AuthMethodOption({
+  method,
   active,
   title,
   description,
   onClick,
+  onKeyDown,
+  tabIndex,
 }: {
+  method: TelegramAuthMethod
   active: boolean
   title: string
   description: string
   onClick: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+  tabIndex: number
 }) {
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={active}
+      tabIndex={tabIndex}
+      data-auth-method={method}
       onClick={onClick}
+      onKeyDown={onKeyDown}
       className={cn(
         'rounded-lg border p-4 text-left transition-colors',
         active ? 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'bg-muted/20 hover:bg-muted/40',
       )}
     >
-      <p className="font-medium">{title}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+      <span className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
+            active ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/50',
+          )}
+        >
+          {active && <Check size={12} />}
+        </span>
+        <span className="font-medium">{title}</span>
+      </span>
+      <span className="mt-1 block text-xs text-muted-foreground">{description}</span>
     </button>
   )
 }
@@ -175,8 +177,8 @@ function NodeOfflineGraceBlock({ tg }: { tg: TelegramSettingsHook }) {
     <div className="flex flex-col gap-2 border-t border-dashed pt-3">
       <Label htmlFor="nodeOfflineGraceMinutes">Не уведомлять, пока узел offline меньше (мин)</Label>
       <p className="text-xs text-muted-foreground">
-        Алерт уйдёт только после непрерывного offline дольше порога. То же значение настраивается на
-        странице Узлы.
+        Алерт уйдёт только после непрерывного offline дольше порога. Значение также показывается в
+        карточке на странице Узлы.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Input
@@ -215,7 +217,8 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
     tg.testingNocReport !== null ||
     tg.testingNotify ||
     !tg.adminNotify?.bot_token_set ||
-    !tg.hasNotifyRecipients
+    !tg.hasNotifyRecipients ||
+    tg.notifySettingsDirty
 
   return (
     <div className="divide-y divide-border/60">
@@ -227,13 +230,14 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
         const indeterminate = isIndeterminate(visibleKeys, tg.eventToggles)
         const isCollapsed = collapsed[group.group] === true
         const GroupIcon = GROUP_ICONS[group.group] ?? null
+        const title = notifyGroupTitle(group.group, group.title)
         return (
           <div key={group.group} className="py-1">
             <div className="flex items-center gap-2 py-1.5">
               <button
                 type="button"
                 aria-expanded={!isCollapsed}
-                aria-label={`${group.title}: включено ${on} из ${total}`}
+                aria-label={`${title}: включено ${on} из ${total}`}
                 onClick={() =>
                   setCollapsed((prev) => ({ ...prev, [group.group]: !isCollapsed }))
                 }
@@ -246,7 +250,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
                     group.icon
                   )}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{group.title}</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
                 <Badge variant="secondary" className="shrink-0 tabular-nums">
                   {on}/{total}
                 </Badge>
@@ -262,7 +266,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
               <Switch
                 checked={allOn}
                 aria-checked={indeterminate ? 'mixed' : allOn}
-                aria-label={`${group.title}: все события группы`}
+                aria-label={`${title}: все события группы`}
                 data-indeterminate={indeterminate || undefined}
                 onCheckedChange={(next) =>
                   tg.setEventToggles((prev) => applyGroupToggle(prev, group.keys, next))
@@ -310,12 +314,22 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
 
   const panelDomain = typeof window !== 'undefined' ? window.location.hostname : 'ваш-домен.example'
 
-  const copyDomain = async () => {
-    try {
-      await navigator.clipboard.writeText(panelDomain)
-    } catch {
-      /* ignore */
+  // Стрелки внутри группы «Способ входа» переключают выбор (role=radiogroup).
+  const handleAuthMethodKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft') {
+      return
     }
+    event.preventDefault()
+    const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 'oidc' : 'legacy'
+    if (next === tg.authMethod) return
+    tg.setAuthMethod(next)
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(`[data-auth-method="${next}"]`)
+      ?.focus()
+  }
+
+  const copyDomain = async () => {
+    await copyText(panelDomain)
   }
 
   return (
@@ -337,11 +351,14 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 {tg.settings?.bot_token_set && <Badge variant="success">Токен сохранён</Badge>}
                 {tg.botUsername && <Badge variant="outline">@{tg.botUsername.replace(/^@/, '')}</Badge>}
                 {tg.authMethod === 'oidc' && tg.oidcLoginReady && <Badge variant="success">OIDC готов</Badge>}
-                {tg.authMethod === 'legacy' && tg.legacyLoginReady && <Badge variant="success">Legacy готов</Badge>}
+                {tg.authMethod === 'legacy' && tg.legacyLoginReady && (
+                  <Badge variant="success">Классический виджет готов</Badge>
+                )}
                 {tg.authMethod === 'oidc' && !tg.oidcLoginReady && <Badge variant="warning">OIDC не завершён</Badge>}
                 {tg.authMethod === 'legacy' && !tg.legacyLoginReady && (
-                  <Badge variant="warning">Legacy не завершён</Badge>
+                  <Badge variant="warning">Классический виджет не завершён</Badge>
                 )}
+                {tg.authMethod === 'none' && <Badge variant="outline">Вход через Telegram выключен</Badge>}
               </div>
             </div>
           </CardHeader>
@@ -413,24 +430,51 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   </p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Способ входа</Label>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Label id="authMethodLabel">Способ входа</Label>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="authMethodLabel"
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+                  >
                     <AuthMethodOption
+                      method="legacy"
                       active={tg.authMethod === 'legacy'}
+                      tabIndex={tg.authMethod === 'legacy' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
                       title="Классический виджет"
                       description="telegram.org + /setdomain в BotFather. Подходит для старых настроек бота."
                       onClick={() => tg.setAuthMethod('legacy')}
                     />
                     <AuthMethodOption
+                      method="oidc"
                       active={tg.authMethod === 'oidc'}
+                      tabIndex={tg.authMethod === 'oidc' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
                       title="OpenID Connect"
                       description="oauth.telegram.org — рекомендуемый способ с 2025 года (PKCE + JWT)."
                       onClick={() => tg.setAuthMethod('oidc')}
                     />
+                    <AuthMethodOption
+                      method="none"
+                      active={tg.authMethod === 'none'}
+                      tabIndex={tg.authMethod === 'none' ? 0 : -1}
+                      onKeyDown={handleAuthMethodKeyDown}
+                      title="Без входа через Telegram"
+                      description="Виджет Telegram на странице входа скрыт; вход по логину и паролю."
+                      onClick={() => tg.setAuthMethod('none')}
+                    />
                   </div>
                 </div>
 
-                {tg.authMethod === 'legacy' ? (
+                {tg.authMethod === 'none' ? (
+                  <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
+                    <p className="text-sm font-medium">Вход через Telegram выключен</p>
+                    <p className="text-xs text-muted-foreground">
+                      На странице входа остаётся только логин и пароль. Чтобы включить вход снова, выберите способ
+                      выше.
+                    </p>
+                  </div>
+                ) : tg.authMethod === 'legacy' ? (
                   <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
                     <p className="text-sm font-medium">Настройка классического входа</p>
                     <SettingsAlert variant="info" title="BotFather: привязка домена">
@@ -477,13 +521,13 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     </SettingsAlert>
                     <CopyReadonlyField
                       id="oidcRedirectUri"
-                      label="Redirect URIs"
+                      label="Адрес возврата (Redirect URI)"
                       value={tg.settings?.oidc_callback_url || ''}
                       hint="Куда Telegram вернёт пользователя после входа. Должно совпадать символ в символ."
                     />
                     <CopyReadonlyField
                       id="oidcTrustedOrigin"
-                      label="Trusted Origins"
+                      label="Доверенные источники (Trusted Origins)"
                       value={tg.settings?.oidc_trusted_origin || ''}
                       hint="Только схема и домен (https://ваш-домен), без /login и /api."
                     />
@@ -495,7 +539,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                         <Label htmlFor="oidcClientId" className="shrink-0 sm:w-36 sm:pt-2">
-                          Client ID
+                          ID клиента
                         </Label>
                         <div className="min-w-0 flex-1 space-y-2">
                         <Input
@@ -510,7 +554,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                       </div>
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                         <Label htmlFor="oidcClientSecret" className="shrink-0 sm:w-36 sm:pt-2">
-                          Client Secret
+                          Секрет клиента
                         </Label>
                         <div className="min-w-0 flex-1">
                         <Input
@@ -539,7 +583,14 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 </Button>
                 {tg.loginConfigured && (
                   <Button type="button" variant="secondary" asChild>
-                    <Link to="/login">Проверить вход</Link>
+                    <Link
+                      to="/login"
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Откроется в новой вкладке — там можно проверить вход"
+                    >
+                      Открыть страницу входа
+                    </Link>
                   </Button>
                 )}
                 <Button
@@ -568,7 +619,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {!tg.loginConfigured && (
+            {!tg.botConfigured && (
               <SettingsAlert variant="warning" title="Сначала настройте бота">
                 Сохраните токен и имя на вкладке <strong>Бот и авторизация</strong>. Убедитесь, что модуль Telegram
                 включён в{' '}
@@ -587,7 +638,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   readOnly
                   value={tg.settings?.mini_app_url || ''}
                   className="w-full font-mono text-xs"
-                  placeholder={tg.loginConfigured ? 'Загрузка ссылки...' : 'Появится после настройки бота'}
+                  placeholder={tg.botConfigured ? 'Загрузка ссылки...' : 'Появится после настройки бота'}
                 />
                 <Button
                   type="button"
@@ -607,7 +658,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
 
             <TelegramMiniAppGuide
               miniAppUrl={tg.settings?.mini_app_url}
-              loginConfigured={tg.loginConfigured}
+              botConfigured={tg.botConfigured}
             />
           </CardContent>
         </Card>
@@ -845,8 +896,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 admins={tg.linkedAdmins}
                 notifyRecipientIds={tg.notifyRecipientIds}
                 onNotifyRecipientIdsChange={tg.setNotifyRecipientIds}
+                onRecipientsAllChange={tg.setNotifyRecipientsAll}
+                recipientsAll={tg.recipientsAll}
                 chatIds={tg.chatIds}
                 onChatIdsChange={tg.setChatIds}
+                linkedUsersError={tg.linkedUsersError}
+                onRetryLinkedUsers={() => void tg.load()}
               />
 
               <div className="space-y-3 border-t pt-4">
@@ -874,7 +929,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                               tg.testingNocReport !== null ||
                               tg.testingNotify ||
                               !tg.adminNotify?.bot_token_set ||
-                              !tg.hasNotifyRecipients
+                              !tg.hasNotifyRecipients ||
+                              tg.notifySettingsDirty
                             }
                             onToggle={() =>
                               tg.setEventToggles((prev) => ({ ...prev, [event.key]: !enabled }))
@@ -895,8 +951,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   <div className="space-y-1">
                     <p className="text-sm font-medium">NOC сводка — предпросмотр</p>
                     <p className="text-xs text-muted-foreground">
-                      Текстовая сводка — ежедневно или еженедельно. Еженедельный отчёт также
-                      приходит одной картинкой-дашбордом (понедельник 09:00 UTC). Предпросмотр
+                      Текстовая сводка — ежедневно или еженедельно по расписанию из профиля.
+                      Еженедельный отчёт также приходит одной картинкой-дашбордом. Предпросмотр
                       отправляется выбранным получателям.
                     </p>
                   </div>
@@ -909,7 +965,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'daily' ? 'Отправка...' : 'Ежедневная сводка'}
@@ -921,7 +978,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'weekly' ? 'Отправка...' : 'Еженедельная сводка'}
@@ -933,7 +991,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                     disabled={
                       tg.testingNocReport !== null ||
                       !tg.adminNotify?.bot_token_set ||
-                      !tg.hasNotifyRecipients
+                      !tg.hasNotifyRecipients ||
+                      tg.notifySettingsDirty
                     }
                   >
                     {tg.testingNocReport === 'image' ? 'Отправка...' : 'Еженедельная картинка'}
@@ -945,6 +1004,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 </p>
               </div>
 
+              {tg.notifySettingsDirty && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Есть несохранённые изменения получателей или событий — сохраните настройки, чтобы отправить
+                  проверочное сообщение.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 border-t pt-4">
                 <Button type="submit" disabled={tg.savingNotify}>
                   {tg.savingNotify ? 'Сохранение...' : 'Сохранить настройки'}
@@ -953,7 +1018,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   type="button"
                   variant="secondary"
                   onClick={() => void tg.handleTestAdminNotify()}
-                  disabled={tg.testingNotify || !tg.adminNotify?.bot_token_set || !tg.hasNotifyRecipients}
+                  disabled={
+                    tg.testingNotify ||
+                    !tg.adminNotify?.bot_token_set ||
+                    !tg.hasNotifyRecipients ||
+                    tg.notifySettingsDirty
+                  }
                 >
                   {tg.testingNotify ? 'Отправка...' : 'Проверить — отправить тест'}
                 </Button>

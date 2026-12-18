@@ -17,7 +17,7 @@ import {
   rotateUserPortalLink,
   updateUser,
 } from '@/api/client'
-import { isoToDateInput } from '@/lib/accessUntil'
+import { accessDateToIso, isoToDateInput } from '@/lib/accessUntil'
 import { portalActionConfirm } from '@/lib/portalConfirm'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
@@ -30,6 +30,7 @@ import UnlockCodeCreateDialog from '@/components/dashboard/UnlockCodeCreateDialo
 import UserSection from './UserSection'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
 import type { UserProvisioningCard, UserProvisionSummary } from '@/types'
 import SuspendUserDialog, { type SuspendUserPayload } from './SuspendUserDialog'
@@ -183,7 +184,7 @@ function AccessLifecycleCard({
               )}
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Доступ действует до конца выбранного дня. Продление по дням считается от текущего
+              Доступ действует до конца выбранного дня по часовому поясу панели. Продление по дням считается от текущего
               срока.
             </p>
           </div>
@@ -261,8 +262,8 @@ function ClientPortalCard({
       const link = await action()
       setUrl(link.url)
       setExpiresAt(link.expires_at ?? null)
-      await navigator.clipboard.writeText(link.url)
-      success(message)
+      const copied = await copyText(link.url)
+      success(copied ? message : 'Ссылка создана — скопируйте её вручную')
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Ошибка ссылки портала')
     } finally {
@@ -372,7 +373,7 @@ export default function UserAccessControlSection({
 }: UserAccessControlSectionProps) {
   const { user } = card
   const { isEnabled } = useFeatureModules()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   // Приостановка/продление — только при включённом модуле «Пользователи (абоненты)».
   const provisioningOn = isEnabled('user_provisioning')
   // Ссылка портала — только при включённом «Клиентском портале».
@@ -392,11 +393,12 @@ export default function UserAccessControlSection({
   const [busy, setBusy] = useState(false)
   const [unlockOpen, setUnlockOpen] = useState(false)
 
-  const run = async (action: () => Promise<void>, message: string) => {
+  const run = async (action: () => Promise<string | null | void>, message: string) => {
     setBusy(true)
     try {
-      await action()
-      success(message)
+      const warningText = await action()
+      if (warningText) warning(warningText)
+      else success(message)
       onRefresh()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка выполнения операции')
@@ -407,17 +409,21 @@ export default function UserAccessControlSection({
 
   const handleExtend = (days: number) => {
     void run(async () => {
-      await extendUserAccess(user.id, days)
+      const updated = await extendUserAccess(user.id, days)
+      return updated?.access_cascade_warning ?? null
     }, `Доступ продлён на ${days} дн.`)
   }
 
   const handleSetAccessUntil = (value: string | null) => {
+    const iso = value ? accessDateToIso(value) : null
+    if (value && !iso) return
     void run(
       async () => {
-        await updateUser(user.id, { access_until: value })
+        const updated = await updateUser(user.id, { access_until: iso })
+        return updated?.access_cascade_warning ?? null
       },
-      value
-        ? `Доступ установлен до ${formatDate(`${value}T23:59:59`)}`
+      iso
+        ? `Доступ установлен до ${formatDate(iso)}`
         : 'Срок доступа снят — доступ бессрочный',
     )
   }
@@ -428,13 +434,13 @@ export default function UserAccessControlSection({
     notify_telegram: boolean
   }) => {
     void run(async () => {
-      await suspendUser(user.id, data)
+      return (await suspendUser(user.id, data)).access_cascade_warning
     }, 'Доступ приостановлен')
   }
 
   const handleResume = (notifyTelegram: boolean) => {
     void run(async () => {
-      await resumeUser(user.id, { notify_telegram: notifyTelegram })
+      return (await resumeUser(user.id, { notify_telegram: notifyTelegram })).access_cascade_warning
     }, 'Доступ возобновлён')
   }
 

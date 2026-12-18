@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { filterProviders, type FilterableProvider } from './providerFilters'
+import { filterProviders } from './providerFilters'
 
-interface TestProvider extends FilterableProvider {
+// Форма провайдера для фильтра: экспорт FilterableProvider нужен был только этому тесту,
+// поэтому здесь она объявлена локально.
+interface TestProvider {
   filename: string
   name: string
   category: string
@@ -37,9 +39,9 @@ const PROVIDERS: TestProvider[] = [
   },
 ]
 
-const names = (providers: ReadonlyArray<FilterableProvider>) => providers.map((p) => p.name)
+const names = (providers: ReadonlyArray<TestProvider>) => providers.map((p) => p.name)
 
-const tagsOf = (provider: FilterableProvider) => {
+const tagsOf = (provider: TestProvider) => {
   const source = PROVIDERS.find((p) => p.filename === provider.filename)
   return source?.tags
 }
@@ -90,7 +92,7 @@ describe('filterProviders', () => {
       'akamai-ips.txt': 'ok',
       'digitalocean-ips.txt': 'error',
     }
-    const statusOf = (provider: FilterableProvider) => statuses[provider.filename]
+    const statusOf = (provider: TestProvider) => statuses[provider.filename]
 
     expect(names(filterProviders(PROVIDERS, { status: 'ok', statusOf }))).toEqual(['Akamai'])
     expect(names(filterProviders(PROVIDERS, { status: 'error', statusOf }))).toEqual([
@@ -101,7 +103,7 @@ describe('filterProviders', () => {
   })
 
   it('combines quick filters with query and category', () => {
-    const statusOf = (provider: FilterableProvider) =>
+    const statusOf = (provider: TestProvider) =>
       provider.filename === 'digitalocean-ips.txt' ? 'error' : 'ok'
 
     expect(names(filterProviders(PROVIDERS, { quickFilter: 'enabled' }))).toEqual([
@@ -123,7 +125,7 @@ describe('filterProviders', () => {
   })
 
   it('runs needsCompile and needsDeploy predicates only for their quick filters', () => {
-    const needsCompile = (provider: FilterableProvider) => provider.name === 'Hetzner'
+    const needsCompile = (provider: TestProvider) => provider.name === 'Hetzner'
 
     expect(names(filterProviders(PROVIDERS, { quickFilter: 'needs_compile', needsCompile }))).toEqual(
       ['Hetzner'],

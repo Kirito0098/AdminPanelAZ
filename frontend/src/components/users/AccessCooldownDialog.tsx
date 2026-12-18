@@ -12,6 +12,7 @@ import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useNotifications } from '@/context/NotificationContext'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDateTime } from '@/lib/datetime'
 
 /** Настройка кулдауна после отказа и список тех, с кого его можно снять. */
@@ -32,34 +33,42 @@ export default function AccessCooldownDialog({
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Список относится к фильтру: пересекающиеся ответы не должны переписывать друг друга.
+  const requests = useLatestRequest(query)
 
   const PAGE = 50
 
   const load = useCallback(async () => {
+    const isCurrent = requests.begin()
     setLoading(true)
     try {
       const next = await getRequestsCooldown({ limit: PAGE, q: query || undefined })
+      if (!isCurrent()) return
       setData(next)
       setBlocked(next.blocked)
       setTotal(next.total)
       setHours(String(next.hours))
     } catch {
-      notifyError('Не удалось загрузить настройки кулдауна')
+      if (isCurrent()) notifyError('Не удалось загрузить настройки кулдауна')
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [notifyError, query])
+  }, [notifyError, query, requests])
 
   const loadMore = async () => {
     if (loadingMore || blocked.length >= total) return
+    const isCurrent = requests.begin()
     setLoadingMore(true)
     try {
       const next = await getRequestsCooldown({ limit: PAGE, offset: blocked.length, q: query || undefined })
+      if (!isCurrent()) return
       setBlocked((prev) => [...prev, ...next.blocked])
       setTotal(next.total)
     } catch {
-      notifyError('Не удалось догрузить список')
+      if (isCurrent()) notifyError('Не удалось догрузить список')
     } finally {
+      // Busy-флаг снимаем безусловно: новый запрос мог сделать этот ответ ненужным,
+      // но кнопка «Показать ещё» не обязана залипать.
       setLoadingMore(false)
     }
   }
@@ -82,10 +91,10 @@ export default function AccessCooldownDialog({
     setSaving(true)
     try {
       const next = await updateRequestsCooldown(value)
-      setData(next)
-      setBlocked(next.blocked)
-      setTotal(next.total)
+      // Ответ мутации не учитывает текущие q/offset — список перечитываем, а не подменяем.
+      setHours(String(next.hours))
       success('Настройка кулдауна сохранена')
+      await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить кулдаун')
     } finally {

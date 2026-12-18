@@ -16,6 +16,27 @@ DEFAULT_GIT_BRANCH = "main"
 GIT_TIMEOUT = 120.0
 _OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
+NODE_UPDATE_FETCH_TIMEOUT_SECONDS = 60
+NODE_UPDATE_PIP_TIMEOUT_SECONDS = 300
+NODE_UPDATE_SYSTEMD_REFRESH_TIMEOUT_SECONDS = 60
+NODE_UPDATE_MARGIN_SECONDS = 30
+
+
+def node_update_agent_timeout_seconds() -> float:
+    budget = (
+        NODE_UPDATE_FETCH_TIMEOUT_SECONDS
+        + 10 + 10 + 30 + 30 + 30  # refs, target rev-parse, verify-commit, HEAD before
+        + 120 + 30 + 15 + 10 + 15 + 120  # merge, HEAD after, status, reflog, unpushed, reset
+        + NODE_UPDATE_PIP_TIMEOUT_SECONDS
+        + NODE_UPDATE_SYSTEMD_REFRESH_TIMEOUT_SECONDS
+    )
+    return float(budget + NODE_UPDATE_MARGIN_SECONDS)
+
+
+def check_updates_agent_timeout_seconds() -> float:
+    budget = 60 + 10 + 10 + 10 + 10 + 15 + 15
+    return float(budget + NODE_UPDATE_MARGIN_SECONDS)
+
 
 def resolve_repo_root(start: Path | None = None) -> Path | None:
     start = start or Path(__file__).resolve().parents[2]
@@ -59,6 +80,26 @@ def rev_parse(repo_path: Path, ref: str, *, timeout: float = 30.0) -> str:
     """Full commit SHA of ``ref`` ("" on any failure)."""
     result = _git_run(["rev-parse", ref], repo_path, timeout=timeout)
     return (result.stdout or "").strip() if result.returncode == 0 else ""
+
+
+def _require_signed_commits(repo_path: Path) -> bool:
+    raw = os.environ.get("ADMINPANELAZ_REQUIRE_SIGNED_COMMITS", "").strip().lower()
+    if raw:
+        return raw in {"1", "true", "yes", "on"}
+    result = _git_run(["config", "--bool", "--get", "adminpanelaz.requireSignedCommits"], repo_path, timeout=10.0)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def _verify_update_commit(repo_path: Path, target: str) -> str | None:
+    if not _require_signed_commits(repo_path):
+        return None
+    result = _git_run(["verify-commit", target], repo_path, timeout=30.0)
+    if result.returncode == 0:
+        return None
+    return (
+        f"Коммит {target} не подписан или подпись не проверена — обновление отменено "
+        "(ADMINPANELAZ_REQUIRE_SIGNED_COMMITS)"
+    )
 
 
 def resolve_update_ref(repo_path: Path) -> tuple[str | None, str | None]:
@@ -212,10 +253,27 @@ def git_pull(repo_path: Path) -> dict[str, Any]:
         if ref is None:
             return {"success": False, "output": "", "error": ref_error}
 
-        result = _git_run(["merge", "--ff-only", ref], repo_path)
+        target = rev_parse(repo_path, ref)
+        if not target:
+            return {"success": False, "output": "", "error": f"Не удалось определить коммит {ref}", "method": "fast-forward"}
+        signature_error = _verify_update_commit(repo_path, target)
+        if signature_error:
+            return {"success": False, "output": "", "error": signature_error, "method": "fast-forward"}
+
+        before = rev_parse(repo_path, "HEAD")
+        result = _git_run(["merge", "--ff-only", target], repo_path)
         output = ((result.stdout or "") + (result.stderr or "")).strip()
         if result.returncode == 0:
-            return {"success": True, "output": output, "error": None, "method": "fast-forward"}
+            after = rev_parse(repo_path, "HEAD")
+            updated = (not before) or (before != after)
+            combined = "\n".join(part for part in (output, f"Коммит: {target}") if part)
+            return {
+                "success": True,
+                "output": combined,
+                "error": None,
+                "method": "fast-forward",
+                "updated": updated,
+            }
 
         # After force-push on origin the node copy may diverge while the tree is still clean.
         if _working_tree_clean(repo_path):
@@ -227,17 +285,25 @@ def git_pull(repo_path: Path) -> dict[str, Any]:
                     "error": _unpushed_commits_error(unpushed, ref),
                     "method": "fast-forward",
                 }
-            reset = _git_run(["reset", "--hard", ref], repo_path)
+            reset = _git_run(["reset", "--hard", target], repo_path)
             reset_output = ((reset.stdout or "") + (reset.stderr or "")).strip()
             if reset.returncode == 0:
                 combined = "\n".join(
-                    part for part in (output, f"История переписана: reset --hard {ref}", reset_output) if part
+                    part
+                    for part in (
+                        output,
+                        f"История переписана: reset --hard {ref}",
+                        f"Коммит: {target}",
+                        reset_output,
+                    )
+                    if part
                 )
                 return {
                     "success": True,
                     "output": combined.strip(),
                     "error": None,
                     "method": "reset",
+                    "updated": (not before) or (before != target),
                 }
             output = "\n".join(part for part in (output, reset_output) if part).strip()
 
@@ -345,10 +411,6 @@ def schedule_restart(unit: str, log_path: Path, delay_seconds: float) -> None:
     timer.start()
 
 
-def restart_node_agent(repo_root: Path) -> dict[str, Any]:
-    """Restart node agent after git pull via systemd."""
-    return systemd_restart(SYSTEMD_UNIT, _restart_log_path(repo_root))
-
 
 def schedule_agent_restart(repo_root: Path, *, delay_seconds: float = 1.5) -> None:
     schedule_restart(SYSTEMD_UNIT, _restart_log_path(repo_root), delay_seconds)
@@ -383,6 +445,7 @@ def apply_node_update(
     messages: list[str] = []
     errors: list[str] = []
     restarting = False
+    updated = False
 
     missing_mtls = _missing_mtls_files_for_restart()
     if not repo_root:
@@ -397,24 +460,37 @@ def apply_node_update(
     else:
         pull = git_pull(repo_root)
         detail["agent_pull"] = pull
-        if pull["success"]:
-            detail["pip"] = _pip_install(repo_root)
-            # Rewrite unit before restart: a unit with legacy ExecStart=…/start_node_agent.sh no longer boots.
-            systemd_refresh = refresh_installed_systemd_units(repo_root, panel=False, node=True)
-            detail["systemd_refresh"] = systemd_refresh
-            if not systemd_refresh.get("success"):
-                messages.append(
-                    "Предупреждение systemd: "
-                    + (systemd_refresh.get("error") or "не удалось обновить unit node")
+        if pull["success"] and pull.get("updated", True) is False:
+            messages.append("Node agent уже на актуальной версии")
+        elif pull["success"]:
+            updated = True
+            pip = _pip_install(repo_root)
+            detail["pip"] = pip
+            if pip.get("success") is False:
+                # The new code may need a package that is not installed yet: restarting here
+                # loops the unit on a failed import until the agent is offline.
+                errors.append(
+                    "Обновление node agent отменено: не удалось установить зависимости backend/requirements.txt "
+                    "(pip install). Работающий агент не тронут — проверьте сеть до PyPI и свободное место, "
+                    "затем повторите обновление."
                 )
-            messages.append("Node agent обновлён, перезапуск через несколько секунд")
-            schedule_agent_restart(repo_root)
-            restarting = True
+            else:
+                # Rewrite unit before restart: a unit with legacy ExecStart=…/start_node_agent.sh no longer boots.
+                systemd_refresh = refresh_installed_systemd_units(repo_root, panel=False, node=True)
+                detail["systemd_refresh"] = systemd_refresh
+                if not systemd_refresh.get("success"):
+                    messages.append(
+                        "Предупреждение systemd: "
+                        + (systemd_refresh.get("error") or "не удалось обновить unit node")
+                    )
+                messages.append("Node agent обновлён, перезапуск через несколько секунд")
+                schedule_agent_restart(repo_root)
+                restarting = True
         else:
             errors.append(pull.get("error") or "Ошибка git pull node agent")
 
     after_agent_version = before["agent_version"]
-    if not errors and detail.get("agent_pull", {}).get("success"):
+    if not errors and updated:
         after_agent_version = agent_version
 
     success = not errors
@@ -422,6 +498,7 @@ def apply_node_update(
 
     return {
         "success": success,
+        "updated": updated,
         "message": message,
         "errors": errors,
         "restarting": restarting,

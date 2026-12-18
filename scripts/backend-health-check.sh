@@ -11,6 +11,29 @@ bhc_env_get() {
   env_file_get "$env_file" "$1"
 }
 
+# ACCESS_PATH как normalize_access_path в backend/app/services/panel_paths.py: "" или "/a/b".
+bhc_normalize_access_path() {
+  local raw="${1:-}" seg out=""
+  local -a segs=()
+  IFS=/ read -ra segs <<<"$raw"
+  for seg in "${segs[@]}"; do
+    seg="${seg//[[:space:]]/}"
+    [[ -z "$seg" ]] && continue
+    out+="/$seg"
+  done
+  printf '%s' "$out"
+}
+
+# Префикс API: BHC_ACCESS_PATH (install.sh передаёт WIZ_ACCESS_PATH, пока .env без ACCESS_PATH)
+# важнее .env; пустой — читаем .env, как панель при монтировании роутеров.
+bhc_access_path() {
+  local raw="${BHC_ACCESS_PATH:-}"
+  if [[ -z "$raw" ]]; then
+    raw="$(bhc_env_get ACCESS_PATH 2>/dev/null || true)"
+  fi
+  bhc_normalize_access_path "$raw"
+}
+
 bhc_scheme_from_env() {
   local use_https ssl_cert
   use_https="$(bhc_env_get USE_HTTPS 2>/dev/null || true)"
@@ -129,15 +152,22 @@ bhc_curl_url() {
 bhc_probe_urls() {
   local port="$1"
   local path="${2:-/api/health}"
-  local primary other
+  local primary other prefix
   primary="$(bhc_primary_scheme)"
   if [[ "$primary" == "https" ]]; then
     other="http"
   else
     other="https"
   fi
-  bhc_health_url "$primary" "$port" "$path"
-  bhc_health_url "$other" "$port" "$path"
+  prefix="$(bhc_access_path)"
+  # Сначала под подпутём (роутеры монтируются под ACCESS_PATH), затем корневой /api/health:
+  # старый .env без ACCESS_PATH и сбой публикации не должны валить установку.
+  bhc_health_url "$primary" "$port" "${prefix}${path}"
+  bhc_health_url "$other" "$port" "${prefix}${path}"
+  if [[ -n "$prefix" ]]; then
+    bhc_health_url "$primary" "$port" "$path"
+    bhc_health_url "$other" "$port" "$path"
+  fi
 }
 
 bhc_port_is_listening() {

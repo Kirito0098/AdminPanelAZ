@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 from app.services import telegram_bot_i18n as i18n
 from app.services import user_messages as chat_service
 from app.services.feature_guards import get_feature_service
@@ -84,9 +86,9 @@ async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
         ctx.db, user=target, admin=ctx.user, text=text
     )
     confirm = (
-        f"Отправлено абоненту {target.username}."
+        f"Отправлено абоненту {escape(target.username)}."
         if delivered
-        else f"Сохранено, но не доставлено: {warning}"
+        else f"Сохранено, но не доставлено: {escape(warning or '')}"
     )
     await send_message(ctx.bot_token, ctx.chat_id, confirm)
     return True

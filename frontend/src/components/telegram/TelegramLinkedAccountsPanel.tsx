@@ -6,12 +6,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
-import type { User } from '@/types'
+import type { TelegramLinkedUser } from '@/types'
 
 interface TelegramLinkedAccountsPanelProps {
-  accounts: User[]
+  accounts: TelegramLinkedUser[]
   unlinkingUserId: number | null
-  onUnlink: (user: User) => void | Promise<void>
+  onUnlink: (user: TelegramLinkedUser) => void | Promise<void>
 }
 
 export default function TelegramLinkedAccountsPanel({
@@ -21,7 +21,7 @@ export default function TelegramLinkedAccountsPanel({
 }: TelegramLinkedAccountsPanelProps) {
   const { confirm, dialogProps } = useConfirmDialog()
 
-  const handleUnlink = (user: User) => {
+  const handleUnlink = (user: TelegramLinkedUser) => {
     confirm({
       title: 'Отвязать Telegram?',
       description: (

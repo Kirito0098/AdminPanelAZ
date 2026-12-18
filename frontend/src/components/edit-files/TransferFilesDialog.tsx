@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   ArrowRightLeft,
@@ -40,8 +40,6 @@ interface TransferFilesDialogProps {
   editorContent: string
   hasUnsavedChanges: boolean
   loading: boolean
-  /** По умолчанию «все файлы» — действие на уровне страницы, не отдельного файла */
-  defaultTransferAllFiles?: boolean
   onTransfer: (options: {
     fileKeys: string[]
     targetNodeIds: number[] | null
@@ -118,7 +116,6 @@ export default function TransferFilesDialog({
   editorContent,
   hasUnsavedChanges,
   loading,
-  defaultTransferAllFiles = true,
   onTransfer,
 }: TransferFilesDialogProps) {
   const [allOnline, setAllOnline] = useState(false)
@@ -127,6 +124,9 @@ export default function TransferFilesDialog({
   const [transferAllFiles, setTransferAllFiles] = useState(false)
   const [useEditorContent, setUseEditorContent] = useState(false)
   const [result, setResult] = useState<EditFileTransferResult | null>(null)
+  // Предвыбор единственного онлайн-узла выполняется один раз на открытие,
+  // а не на каждое обновление списка узлов NodeContext.
+  const singleTargetInitRef = useRef(false)
 
   const activeFile = useMemo(
     () => files.find((file) => file.key === activeFileKey) ?? null,
@@ -162,21 +162,32 @@ export default function TransferFilesDialog({
   }, [canSubmit, selectedFileKeys.length, targetCount])
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
       setResult(null)
       setAllOnline(false)
-      setTargetNodeIds([])
       setRunDoall(false)
-      setTransferAllFiles(false)
+      setTransferAllFiles(true)
       setUseEditorContent(false)
       return
     }
 
-    setTransferAllFiles(defaultTransferAllFiles)
-    if (onlineTargets.length === 1) {
+    singleTargetInitRef.current = false
+    setResult(null)
+    setAllOnline(false)
+    setTargetNodeIds([])
+    setRunDoall(false)
+    setTransferAllFiles(false)
+    setUseEditorContent(false)
+  }, [open])
+
+  useEffect(() => {
+    if (!open || singleTargetInitRef.current) return
+    if (onlineTargets.length === 0) return
+    singleTargetInitRef.current = true
+    if (onlineTargets.length === 1 && targetNodeIds.length === 0) {
       setTargetNodeIds([onlineTargets[0].id])
     }
-  }, [open, onlineTargets, defaultTransferAllFiles])
+  }, [open, onlineTargets, targetNodeIds])
 
   const toggleNode = (nodeId: number, checked: boolean) => {
     if (checked) {
@@ -205,7 +216,7 @@ export default function TransferFilesDialog({
     if (!canSubmit || loading) return
 
     const contentOverrides =
-      useEditorContent && activeFileKey && hasUnsavedChanges
+      !transferAllFiles && useEditorContent && activeFileKey && hasUnsavedChanges
         ? { [activeFileKey]: editorContent }
         : null
 
@@ -340,7 +351,7 @@ export default function TransferFilesDialog({
                       {activeFile?.title ?? 'Не выбран'}
                     </div>
                     {activeFile && (
-                      <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground/80">
+                      <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
                         {activeFile.filename}
                       </div>
                     )}
@@ -485,7 +496,8 @@ export default function TransferFilesDialog({
         <div className="space-y-4">
           <SettingsAlert variant={result.success ? 'info' : 'warning'} title={result.message}>
             С <strong>{result.source_node_name}</strong> скопировано{' '}
-            <strong>{result.files.length}</strong> файл(ов). Успешно: {result.nodes_success}, ошибок:{' '}
+            <strong>{result.files.length}</strong>{' '}
+            {pluralRu(result.files.length, ['файл', 'файла', 'файлов'])}. Успешно: {result.nodes_success}, ошибок:{' '}
             {result.nodes_failed}, пропущено: {result.nodes_skipped}.
           </SettingsAlert>
 

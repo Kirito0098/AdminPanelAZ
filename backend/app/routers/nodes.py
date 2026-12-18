@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user, require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import Node, NodeStatus, User, UserRole
+from app.models import BackgroundTask, Node, NodeStatus, User, UserRole
 from app.schemas import (
     ActiveNodeResponse,
     MessageResponse,
@@ -23,6 +23,8 @@ from app.schemas import (
     NodeRemoteHostsResponse,
     NodeResponse,
     NodeRotateKeyResponse,
+    NodeSshHostKeyProbe,
+    NodeSshHostKeyProbeResponse,
     NodeTransportUpdate,
     NodeTransportPreflightResponse,
     NodeTransportsResponse,
@@ -53,6 +55,7 @@ from app.services.node_manager import (
     check_node_health,
     clear_active_node_id,
     sync_local_node,
+    first_active_remote_node,
     get_active_node,
     get_active_node_id,
     get_adapter_for_node,
@@ -65,19 +68,41 @@ from app.services.node_manager import (
     validate_node_host,
 )
 from app.services.action_log import log_action
+from app.services.proxy_node_endpoint import duplicate_proxy_node_ids, require_unique_proxy_endpoint
 from app.services.crypto import encrypt_secret
 from app.services.feature_guards import module_disabled_message
-from app.services.feature_toggles import is_node_ssh_transport_enabled, is_nodes_enabled, is_proxy_nodes_enabled
+from app.services.feature_toggles import (
+    is_node_ssh_transport_enabled,
+    is_nodes_enabled,
+    is_openvpn_enabled,
+    is_proxy_nodes_enabled,
+)
 from app.services.ip_restriction import ip_restriction_service
-from app.services.node_update_roll import enqueue_node_update_roll
+from app.services.node_update_roll import (
+    NodeUpdateBusyError,
+    NodeUpdateRollConflictError,
+    enqueue_node_update_roll,
+    node_update_lock,
+    node_update_roll_enqueue_lock,
+)
 from app.services.background_tasks import background_task_service
 from app.services.geo_routing_hint import build_geo_routing_hint
-from app.services.ssh_tunnel_pool import forget_ssh_host_key, get_ssh_tunnel_pool
-from app.services.node_transport_preflight import preflight_transport_switch
+from app.services.ssh_tunnel_pool import (
+    SshTunnelError,
+    SshTunnelPool,
+    discover_ssh_host_key_text,
+    forget_ssh_host_key,
+    get_ssh_tunnel_pool,
+    normalize_ssh_host_key_fingerprint,
+    ssh_host_key_fingerprint as compute_ssh_host_key_fingerprint,
+    stored_ssh_host_key_text,
+)
+from app.services.node_transport_preflight import preflight_transport_switch, resolve_ssh_connection_fields
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import (
     build_ha_node_context,
     find_group_for_node,
+    require_ha_primary_for_config_ops,
     require_ha_primary_for_node_activation,
 )
 from app.services.openvpn_remote_hosts import (
@@ -130,6 +155,32 @@ def _require_nodes_module(db) -> None:
         )
 
 
+def _require_openvpn_module() -> None:
+    if not is_openvpn_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("openvpn"),
+        )
+
+
+def _detach_node_for_network(db: Session, node: Node) -> None:
+    if node in db:
+        db.refresh(node)
+        db.expunge(node)
+    db.commit()
+
+
+def _active_node_update_roll(db: Session) -> BackgroundTask | None:
+    return (
+        db.query(BackgroundTask)
+        .filter(
+            BackgroundTask.task_type == "node_update_roll",
+            BackgroundTask.status.in_(["queued", "running"]),
+        )
+        .first()
+    )
+
+
 @router.post("/update-roll")
 def rolling_node_update(
     payload: NodeUpdateRollRequest,
@@ -140,6 +191,8 @@ def rolling_node_update(
     _require_nodes_module(db)
     try:
         task_id = enqueue_node_update_roll(db, node_ids=payload.node_ids, actor_username=admin.username)
+    except NodeUpdateRollConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -170,7 +223,7 @@ def _node_transport_value(node: Node) -> str:
         return TRANSPORT_HTTP
 
 
-def _to_response(node: Node) -> NodeResponse:
+def _to_response(node: Node, *, duplicate_endpoint: bool = False) -> NodeResponse:
     transport = _node_transport_value(node)
     meta = node_metadata_dict(node)
     awg2_installed = meta.get("awg2_installed")
@@ -192,12 +245,14 @@ def _to_response(node: Node) -> NodeResponse:
         ssh_key_configured=bool(node.ssh_private_key_encrypted.strip()),
         ssh_remote_agent_host=node.ssh_remote_agent_host,
         ssh_remote_agent_port=getattr(node, "ssh_remote_agent_port", None),
+        ssh_host_key_fingerprint=compute_ssh_host_key_fingerprint(stored_ssh_host_key_text(node)),
         destination_ip=getattr(node, "destination_ip", None),
         linked_vpn_node_id=getattr(node, "linked_vpn_node_id", None),
         portal_label=getattr(node, "portal_label", None),
         last_seen_at=node.last_seen_at,
         metadata=meta,
         awg2_installed=awg2_installed if _node_kind(node) != NODE_KIND_PROXY else None,
+        duplicate_proxy_endpoint=duplicate_endpoint,
         created_at=node.created_at,
         updated_at=node.updated_at,
     )
@@ -234,16 +289,6 @@ def _normalize_optional_text(value: str | None) -> str:
     return value.strip()
 
 
-def _resolve_ssh_remote_agent_host(value: str | None, *, current: str | None) -> str:
-    host = _normalize_optional_text(value) or _normalize_optional_text(current) or "127.0.0.1"
-    if host.lower().startswith(("http://", "https://", "ftp://", "file://")):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_remote_agent_host укажите без схемы URL",
-        )
-    return host
-
-
 def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Session) -> Node:
     if not is_node_ssh_transport_enabled(db):
         raise HTTPException(
@@ -262,66 +307,65 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
             "ssh_passphrase",
             "ssh_remote_agent_host",
             "ssh_remote_agent_port",
+            "ssh_host_key_fingerprint",
         )
     )
     if _node_transport_value(node) == TRANSPORT_SSH and not has_ssh_field_updates:
         return node
 
-    ssh_host_raw = body.ssh_host if "ssh_host" in updates else getattr(node, "ssh_host", None)
-    ssh_host = _normalize_optional_text(ssh_host_raw)
-    if not ssh_host:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_host обязателен для SSH transport",
-        )
-    ssh_host = validate_node_host(ssh_host)
-
-    ssh_username_raw = body.ssh_username if "ssh_username" in updates else getattr(node, "ssh_username", None)
-    ssh_username = _normalize_optional_text(ssh_username_raw)
-    if not ssh_username:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ssh_username обязателен для SSH transport",
-        )
-
-    ssh_port = (body.ssh_port if "ssh_port" in updates else node.ssh_port) or 22
-
-    ssh_remote_agent_host = _resolve_ssh_remote_agent_host(
-        body.ssh_remote_agent_host if "ssh_remote_agent_host" in updates else None,
-        current=node.ssh_remote_agent_host,
-    )
-    ssh_remote_agent_port = (
-        body.ssh_remote_agent_port if "ssh_remote_agent_port" in updates else node.ssh_remote_agent_port
-    ) or node.port
-
-    if "ssh_private_key" in updates:
-        ssh_private_key = _normalize_optional_text(body.ssh_private_key)
-        if not ssh_private_key:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для SSH transport нужен приватный ключ",
-            )
-        node.ssh_private_key_encrypted = encrypt_secret(ssh_private_key, settings.secret_key)
-    elif not node.ssh_private_key_encrypted.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Для SSH transport сначала задайте приватный ключ",
-        )
-
-    if "ssh_passphrase" in updates:
-        ssh_passphrase = _normalize_optional_text(body.ssh_passphrase)
-        if ssh_passphrase:
-            node.ssh_passphrase_encrypted = encrypt_secret(ssh_passphrase, settings.secret_key)
-
+    fields = resolve_ssh_connection_fields(node, body)
     previous_ssh_host = _normalize_optional_text(getattr(node, "ssh_host", None))
     previous_ssh_port = node.ssh_port
-    node.ssh_host = ssh_host
-    node.ssh_port = ssh_port
-    node.ssh_username = ssh_username
-    node.ssh_remote_agent_host = ssh_remote_agent_host
-    node.ssh_remote_agent_port = ssh_remote_agent_port
-    if previous_ssh_host and (previous_ssh_host, previous_ssh_port) != (ssh_host, ssh_port):
+    endpoint_changed = bool(previous_ssh_host) and (
+        (previous_ssh_host, previous_ssh_port) != (fields.ssh_host, fields.ssh_port)
+    )
+    stored_pin = stored_ssh_host_key_text(node)
+    pin_usable = bool(stored_pin) and not endpoint_changed
+    requested_fp = normalize_ssh_host_key_fingerprint(body.ssh_host_key_fingerprint)
+    new_pin_text: str | None = None
+    if requested_fp or not pin_usable:
+        if not requested_fp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Подтвердите отпечаток SSH-сервера: получите отпечаток (SHA256) и передайте "
+                    "его в поле ssh_host_key_fingerprint"
+                ),
+            )
+        try:
+            discovered_text = discover_ssh_host_key_text(fields.ssh_host, fields.ssh_port)
+        except SshTunnelError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Не удалось получить отпечаток SSH-сервера: {exc}",
+            ) from exc
+        discovered_fp = compute_ssh_host_key_fingerprint(discovered_text)
+        if not discovered_fp:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Не удалось вычислить отпечаток SSH-сервера",
+            )
+        if requested_fp != discovered_fp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Отпечаток SSH-сервера не совпадает (сервер: {discovered_fp})",
+            )
+        new_pin_text = discovered_text
+
+    if fields.private_key_plain is not None:
+        node.ssh_private_key_encrypted = encrypt_secret(fields.private_key_plain, settings.secret_key)
+    if fields.passphrase_plain is not None:
+        node.ssh_passphrase_encrypted = encrypt_secret(fields.passphrase_plain, settings.secret_key)
+
+    node.ssh_host = fields.ssh_host
+    node.ssh_port = fields.ssh_port
+    node.ssh_username = fields.ssh_username
+    node.ssh_remote_agent_host = fields.ssh_remote_agent_host
+    node.ssh_remote_agent_port = fields.ssh_remote_agent_port
+    if endpoint_changed or new_pin_text is not None:
         forget_ssh_host_key(node)
+    if new_pin_text is not None:
+        SshTunnelPool.store_expected_host_key_text(node, new_pin_text)
     node.transport = TRANSPORT_SSH
     node.mtls_enabled = False
     node.updated_at = datetime.utcnow()
@@ -334,8 +378,10 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
 
 def _active_node_response(db: Session, node: Node, current_user: User) -> ActiveNodeResponse:
     ha_data = build_ha_node_context(db, node.id)
+    is_admin = current_user.role == UserRole.admin
     node_response = _to_response(node)
-    if current_user.role != UserRole.admin:
+    ha = NodeHaContext(**ha_data) if ha_data else None
+    if not is_admin:
         node_response = node_response.model_copy(
             update={
                 "host": "hidden",
@@ -345,21 +391,31 @@ def _active_node_response(db: Session, node: Node, current_user: User) -> Active
                 "ssh_key_configured": False,
                 "ssh_remote_agent_host": None,
                 "ssh_remote_agent_port": None,
+                "ssh_host_key_fingerprint": None,
                 "destination_ip": None,
                 "metadata": {},
             }
         )
-    return ActiveNodeResponse(
-        node=node_response,
-        ha=NodeHaContext(**ha_data) if ha_data else None,
-    )
+        if ha is not None:
+            ha = ha.model_copy(
+                update={
+                    "sync_group_id": 0,
+                    "group_name": "",
+                    "shared_domain": "",
+                    "shared_domain_wireguard": None,
+                    "primary_node_id": 0,
+                    "primary_node_name": None,
+                }
+            )
+    return ActiveNodeResponse(node=node_response, ha=ha)
 
 
 @router.get("", response_model=list[NodeResponse])
 def list_nodes(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     sync_local_node(db)
     nodes = db.query(Node).order_by(Node.is_local.desc(), Node.name).all()
-    return [_to_response(n) for n in nodes]
+    duplicates = duplicate_proxy_node_ids(db)
+    return [_to_response(n, duplicate_endpoint=n.id in duplicates) for n in nodes]
 
 
 @router.get("/geo-routing-hint", response_model=GeoRoutingHintResponse)
@@ -404,11 +460,26 @@ def create_node(
     else:
         port = VPN_DEFAULT_PORT
 
+    if kind == NODE_KIND_PROXY:
+        require_unique_proxy_endpoint(db, host=host, port=port)
+
     linked_vpn_node_id = _validate_linked_vpn_node_id(
         db,
         linked_vpn_node_id=payload.linked_vpn_node_id,
         node_kind=kind,
     )
+
+    destination_ip: str | None = (payload.destination_ip or "").strip() or None
+    if kind == NODE_KIND_PROXY and destination_ip is not None:
+        from proxy_agent.iptables_dest import validate_destination_ip
+
+        try:
+            destination_ip = validate_destination_ip(destination_ip)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc) or "DESTINATION должен быть IPv4-адресом",
+            ) from exc
 
     wanted_transport = (payload.transport or TRANSPORT_HTTP).strip().lower()
     if wanted_transport not in (TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH):
@@ -434,8 +505,16 @@ def create_node(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Для SSH transport нужен приватный ключ",
             )
+        if not (payload.ssh_host_key_fingerprint or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Подтвердите отпечаток SSH-сервера: получите отпечаток (SHA256) и передайте "
+                    "его в поле ssh_host_key_fingerprint"
+                ),
+            )
 
-    key_hash, key_encrypted = store_api_key("", payload.api_key)
+    key_hash, key_encrypted = store_api_key(payload.api_key)
     node = Node(
         name=payload.name.strip(),
         host=host,
@@ -446,7 +525,7 @@ def create_node(
         transport=TRANSPORT_HTTP,
         mtls_enabled=False,
         node_kind=kind,
-        destination_ip=(payload.destination_ip or None),
+        destination_ip=destination_ip,
         linked_vpn_node_id=linked_vpn_node_id,
         status=NodeStatus.unknown,
         node_metadata="{}",
@@ -480,6 +559,8 @@ def create_node(
                 ssh_data["ssh_remote_agent_host"] = payload.ssh_remote_agent_host
             if payload.ssh_remote_agent_port is not None:
                 ssh_data["ssh_remote_agent_port"] = payload.ssh_remote_agent_port
+            if payload.ssh_host_key_fingerprint is not None:
+                ssh_data["ssh_host_key_fingerprint"] = payload.ssh_host_key_fingerprint
             node = _apply_ssh_transport_update(node, NodeTransportUpdate(**ssh_data), db)
         elif wanted_transport == TRANSPORT_MTLS:
             try:
@@ -539,12 +620,23 @@ def get_active(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if force_check and current_user.role != UserRole.admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Требуются права администратора",
+        )
     sync_local_node(db)
     node = get_active_node(db)
     if force_check or not _should_skip_live_health_check(node):
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
-        db.refresh(node)
+        if node in db:
+            db.refresh(node)
+        else:
+            fresh = db.query(Node).filter(Node.id == node.id).first()
+            if fresh is not None:
+                node = fresh
     return _active_node_response(db, node, current_user)
 
 
@@ -558,12 +650,42 @@ def list_node_transports(_: User = Depends(require_admin)):
     return NodeTransportsResponse(items=list_transports())
 
 
+@router.post("/ssh-host-key/discover", response_model=NodeSshHostKeyProbeResponse)
+def discover_node_ssh_host_key(
+    payload: NodeSshHostKeyProbe,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _require_nodes_module(db)
+    if not is_node_ssh_transport_enabled(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("node_ssh_transport"),
+        )
+    db.commit()
+    host = validate_node_host(payload.ssh_host)
+    try:
+        key_text = discover_ssh_host_key_text(host, payload.ssh_port)
+    except SshTunnelError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Не удалось получить отпечаток SSH-сервера: {exc}",
+        ) from exc
+    fingerprint = compute_ssh_host_key_fingerprint(key_text)
+    if not fingerprint:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Не удалось вычислить отпечаток SSH-сервера",
+        )
+    return NodeSshHostKeyProbeResponse(fingerprint=fingerprint)
+
+
 @router.get("/{node_id}", response_model=NodeResponse)
 def get_node(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
-    return _to_response(node)
+    return _to_response(node, duplicate_endpoint=node.id in duplicate_proxy_node_ids(db))
 
 
 @router.put("/{node_id}", response_model=NodeResponse)
@@ -574,30 +696,34 @@ def update_node(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
 
     kind = node.node_kind.strip().lower()
-    # /api/nodes is ALWAYS_ALLOWED — block mutating proxy cards when module is off.
-    if kind == NODE_KIND_PROXY and not is_proxy_nodes_enabled(db):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=module_disabled_message("proxy_nodes"),
-        )
+    # /api/nodes is ALWAYS_ALLOWED — enforce only the matching module at handler level.
+    if kind == NODE_KIND_PROXY:
+        if not is_proxy_nodes_enabled(db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=module_disabled_message("proxy_nodes"),
+            )
+    else:
+        _require_nodes_module(db)
 
     updates = payload.model_dump(exclude_unset=True)
 
     if payload.name is not None:
         node.name = payload.name.strip()
     if not node.is_local:
-        if payload.host is not None:
-            node.host = validate_node_host(payload.host)
-        if payload.port is not None:
-            node.port = payload.port
+        new_host = validate_node_host(payload.host) if payload.host is not None else node.host
+        new_port = payload.port if payload.port is not None else node.port
+        if kind == NODE_KIND_PROXY and (payload.host is not None or payload.port is not None):
+            require_unique_proxy_endpoint(db, host=new_host, port=new_port, node=node)
+        node.host = new_host
+        node.port = new_port
         if payload.api_key is not None:
-            key_hash, key_encrypted = store_api_key("", payload.api_key)
+            key_hash, key_encrypted = store_api_key(payload.api_key)
             node.api_key_hash = key_hash
             node.api_key_encrypted = key_encrypted
             node.api_key_pending_encrypted = ""
@@ -638,7 +764,7 @@ def update_node(
             remote_addr=ip_restriction_service.get_client_ip(request),
             details=f"name={node.name}, id={node.id}",
         )
-    return _to_response(node)
+    return _to_response(node, duplicate_endpoint=node.id in duplicate_proxy_node_ids(db))
 
 
 @router.delete("/{node_id}", response_model=MessageResponse)
@@ -688,13 +814,7 @@ def delete_node(
         if fallback:
             set_active_node_id(db, fallback.id)
         else:
-            # Active node is VPN-only; never promote a proxy remote.
-            other = (
-                db.query(Node)
-                .filter(Node.is_local.is_(False), Node.node_kind == "vpn")
-                .order_by(Node.id)
-                .first()
-            )
+            other = first_active_remote_node(db)
             if other:
                 set_active_node_id(db, other.id)
             else:
@@ -715,10 +835,12 @@ def delete_node(
 
 @router.post("/{node_id}/health", response_model=NodeHealthResponse)
 def health_check(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
 
+    _detach_node_for_network(db, node)
     health = check_node_health(node)
     update_node_from_health(node, health, db)
     return NodeHealthResponse(
@@ -762,22 +884,27 @@ def _sync_destination_ip(node: Node, status_payload: dict, db: Session) -> None:
     db.refresh(node)
 
 
+def _proxy_status_response(node: Node, *, sync: bool, db: Session) -> ProxyStatusResponse:
+    adapter = get_proxy_adapter(node)
+    payload = adapter.proxy_status()
+    if sync:
+        _sync_destination_ip(node, payload, db)
+    return ProxyStatusResponse(
+        installed=bool(payload.get("installed")),
+        destination_ip=payload.get("destination_ip"),
+        detail=payload.get("detail"),
+    )
+
+
 @router.get("/{node_id}/proxy/status", response_model=ProxyStatusResponse)
 def get_proxy_status(
     node_id: int,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Fetch status from proxy_agent and sync cached destination_ip (same as PUT)."""
+    """Статус агента без записи в БД: кэш destination_ip обновляет PUT."""
     node = _require_proxy_node(node_id, db)
-    adapter = get_proxy_adapter(node)
-    payload = adapter.proxy_status()
-    _sync_destination_ip(node, payload, db)
-    return ProxyStatusResponse(
-        installed=bool(payload.get("installed")),
-        destination_ip=payload.get("destination_ip"),
-        detail=payload.get("detail"),
-    )
+    return _proxy_status_response(node, sync=False, db=db)
 
 
 @router.put("/{node_id}/proxy/status", response_model=ProxyStatusResponse)
@@ -786,9 +913,9 @@ def refresh_proxy_status(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Refresh status from proxy_agent and sync cached destination_ip."""
-    _require_nodes_module(db)
-    return get_proxy_status(node_id, _, db)
+    """Обновить статус с агента и синхронизировать кэш destination_ip."""
+    node = _require_proxy_node(node_id, db)
+    return _proxy_status_response(node, sync=True, db=db)
 
 
 @router.put("/{node_id}/proxy/destination", response_model=ProxyStatusResponse)
@@ -799,7 +926,6 @@ def put_proxy_destination(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    _require_nodes_module(db)
     node = _require_proxy_node(node_id, db)
     try:
         from proxy_agent.iptables_dest import validate_destination_ip
@@ -834,6 +960,8 @@ def put_proxy_destination(
         installed=bool(status_payload.get("installed")),
         destination_ip=status_payload.get("destination_ip"),
         detail=status_payload.get("detail"),
+        persisted=status_payload.get("persisted") if isinstance(status_payload.get("persisted"), bool) else None,
+        warn=status_payload.get("warn") if isinstance(status_payload.get("warn"), str) else None,
     )
 
 
@@ -843,6 +971,7 @@ def patch_node_transport(
     body: NodeTransportUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
@@ -875,7 +1004,36 @@ def patch_node_transport(
         raise HTTPException(status_code=preflight.http_status, detail=detail)
 
     if wanted == TRANSPORT_SSH:
+        was_ssh = current == TRANSPORT_SSH
+        updates = body.model_dump(exclude_unset=True)
+        changed_fields = [
+            key
+            for key in (
+                "ssh_host",
+                "ssh_port",
+                "ssh_username",
+                "ssh_private_key",
+                "ssh_passphrase",
+                "ssh_remote_agent_host",
+                "ssh_remote_agent_port",
+                "ssh_host_key_fingerprint",
+            )
+            if key in updates
+        ]
         node = _apply_ssh_transport_update(node, body, db)
+        if settings.audit_log_enabled and (not was_ssh or changed_fields):
+            log_action(
+                db,
+                action="node_transport_update" if was_ssh else "node_transport_ssh",
+                user_id=admin.id,
+                username=admin.username,
+                remote_addr=ip_restriction_service.get_client_ip(request) if request else None,
+                details=(
+                    f"name={node.name}, id={node.id}, from={current}, to={TRANSPORT_SSH}, "
+                    f"ssh_host={node.ssh_host}, ssh_port={node.ssh_port}, "
+                    f"ssh_username={node.ssh_username}, fields={','.join(changed_fields) or '-'}"
+                ),
+            )
         return _to_response(node)
 
     # mTLS provision talks to node.host:port directly (not via SSH tunnel). SSH-only
@@ -904,6 +1062,15 @@ def patch_node_transport(
             detail="Не удалось сменить способ связи",
         ) from exc
     _drop_ssh_tunnel_if_needed(node.id, current)
+    if current == TRANSPORT_SSH and wanted == TRANSPORT_HTTP and settings.audit_log_enabled:
+        log_action(
+            db,
+            action="node_transport_http",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=ip_restriction_service.get_client_ip(request) if request else None,
+            details=f"name={node.name}, id={node.id}, from={TRANSPORT_SSH}, to={TRANSPORT_HTTP}",
+        )
 
     return _to_response(node)
 
@@ -929,11 +1096,14 @@ def preflight_node_transport(
         hint=result.hint,
         probe_status=result.probe_status,
         probe_error=result.probe_error,
+        ssh_host_key_fingerprint=result.ssh_host_key_fingerprint,
+        requires_host_key_confirmation=result.requires_host_key_confirmation,
     )
 
 
 @router.get("/{node_id}/remote-hosts", response_model=NodeRemoteHostsResponse)
 def get_remote_hosts(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_openvpn_module()
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
@@ -951,10 +1121,12 @@ def put_remote_hosts(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         hosts = normalize_hosts(payload.hosts)
     except RemoteHostsError as exc:
@@ -965,6 +1137,7 @@ def put_remote_hosts(
     db.add(node)
     db.commit()
     db.refresh(node)
+    _detach_node_for_network(db, node)
     warnings = sync_openvpn_host_from_remotes(
         lambda: get_adapter_for_node(node),
         hosts,
@@ -997,10 +1170,12 @@ def allow_first_remote_host(
     db: Session = Depends(get_db),
 ):
     """Append the first saved remote host to allow-ips.txt on the VPN node."""
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     hosts = parse_hosts_json(node.openvpn_remote_hosts)
     if not hosts:
         raise HTTPException(
@@ -1008,6 +1183,7 @@ def allow_first_remote_host(
             detail="Сначала задайте адреса подключения",
         )
     first = hosts[0]
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     content = adapter.read_config_file("allow-ips.txt")
     new_content, added = append_host_to_allow_ips(content, first)
@@ -1047,9 +1223,11 @@ def allow_first_remote_host(
 def get_openvpn_multihome(
     node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
+    _require_openvpn_module()
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    _detach_node_for_network(db, node)
     warnings: list[str] = []
     on_disk: bool | None = None
     try:
@@ -1075,16 +1253,19 @@ def put_openvpn_multihome(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    _require_openvpn_module()
     _require_nodes_module(db)
     node = db.query(Node).filter(Node.id == node_id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    require_ha_primary_for_config_ops(db, node=node)
     enabled = payload.enabled
     node.openvpn_multihome = enabled
     node.updated_at = datetime.utcnow()
     db.add(node)
     db.commit()
     db.refresh(node)
+    _detach_node_for_network(db, node)
 
     warnings: list[str] = []
     on_disk: bool | None = None
@@ -1125,7 +1306,6 @@ def put_openvpn_multihome(
 @router.post("/{node_id}/rotate-key", response_model=NodeRotateKeyResponse)
 def rotate_node_key(
     node_id: int,
-    request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -1217,13 +1397,21 @@ def node_resource_history(
 
 @router.get("/{node_id}/updates", response_model=NodeUpdatesResponse)
 def check_node_updates(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     updates = adapter.check_updates()
     return NodeUpdatesResponse(
@@ -1242,14 +1430,39 @@ def apply_node_update_endpoint(
 ):
     _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется",
+        )
+    if _active_node_update_roll(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Rolling update уже выполняется — дождитесь завершения",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
-    result = adapter.apply_update()
+    try:
+        with node_update_lock(node.id):
+            # The early check above runs before the per-node lock: re-check under
+            # both locks so a rolling update queued in between cannot overlap.
+            with node_update_roll_enqueue_lock(db):
+                db.commit()
+                if _active_node_update_roll(db) is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Rolling update уже выполняется — дождитесь завершения",
+                    )
+            result = adapter.apply_update()
+    except NodeUpdateBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     if not result.get("success"):
         raise HTTPException(
@@ -1258,6 +1471,7 @@ def apply_node_update_endpoint(
         )
 
     if not result.get("restarting"):
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
 
@@ -1291,12 +1505,19 @@ def restart_node_agent_endpoint(
 ):
     _require_nodes_module(db)
     node = _get_node_or_404(node_id, db)
+    if node.is_local:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Локальный узел не использует отдельный node agent — перезапуск не требуется",
+        )
     if node.status == NodeStatus.offline:
+        _detach_node_for_network(db, node)
         health = check_node_health(node)
         update_node_from_health(node, health, db)
         if node.status == NodeStatus.offline:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Узел недоступен")
 
+    _detach_node_for_network(db, node)
     adapter = get_adapter_for_node(node)
     result = adapter.restart_agent()
 

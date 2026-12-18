@@ -172,11 +172,23 @@ def test_marker_validation_helper():
     assert not tg_mini_asset_marker_valid(secret, None)
 
 
+def test_public_chunks_follow_index_html_after_a_rebuild(static_dir):
+    rebuilt = "tg-mini-entry-rebuilt.js"
+    (static_dir / "assets" / rebuilt).write_text("rebuilt entry", encoding="utf-8")
+    (static_dir / "index.html").write_text(
+        f'<script type="module" src="./assets/{rebuilt}"></script>', encoding="utf-8"
+    )
+
+    with pytest.raises(HTTPException):
+        mini_app_asset(ENTRY, _request())
+    assert str(mini_app_asset(rebuilt, _request()).path) == str(static_dir / "assets" / rebuilt)
+
+
 @pytest.fixture()
 def auth_client(monkeypatch):
     app = FastAPI()
     app.include_router(root.router, prefix="/api")
-    user = SimpleNamespace(username="alice", is_active=True, token_version=0, telegram_id="12345")
+    user = SimpleNamespace(id=1, username="alice", is_active=True, token_version=0, telegram_id="12345")
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = user
     app.dependency_overrides[get_db] = lambda: db

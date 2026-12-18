@@ -6,24 +6,15 @@ import io
 import random
 import secrets
 import string
-import threading
-import time
+from datetime import timedelta
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from app.services.image_fonts import load_image_font
+from app.services.shared_state import pop_state, put_state
 
-CAPTCHA_STORE: dict[str, dict] = {}
-CAPTCHA_LOCK = threading.Lock()
+CAPTCHA_STATE_NAMESPACE = "captcha"
 CAPTCHA_TTL = 300
-
-
-def _cleanup_captchas() -> None:
-    now = time.time()
-    with CAPTCHA_LOCK:
-        stale = [k for k, v in CAPTCHA_STORE.items() if now - v.get("created", 0) > CAPTCHA_TTL]
-        for k in stale:
-            CAPTCHA_STORE.pop(k, None)
 
 
 class CaptchaService:
@@ -31,20 +22,22 @@ class CaptchaService:
         self.font_path = font_path
 
     def generate_text(self) -> str:
-        return "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        alphabet = string.ascii_uppercase + string.digits
+        return "".join(secrets.choice(alphabet) for _ in range(6))
 
     def create_captcha(self) -> tuple[str, bytes]:
-        _cleanup_captchas()
         captcha_id = secrets.token_hex(16)
         text = self.generate_text()
-        with CAPTCHA_LOCK:
-            CAPTCHA_STORE[captcha_id] = {"text": text, "created": time.time()}
+        put_state(
+            CAPTCHA_STATE_NAMESPACE,
+            captcha_id,
+            {"text": text},
+            ttl=timedelta(seconds=CAPTCHA_TTL),
+        )
         return captcha_id, self._render_image(text)
 
     def verify(self, captcha_id: str, user_input: str) -> bool:
-        _cleanup_captchas()
-        with CAPTCHA_LOCK:
-            entry = CAPTCHA_STORE.pop(captcha_id, None)
+        entry = pop_state(CAPTCHA_STATE_NAMESPACE, captcha_id)
         if not entry:
             return False
         return (user_input or "").strip().upper() == entry.get("text", "")

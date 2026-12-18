@@ -49,6 +49,7 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { SettingsToolbar } from '@/components/settings/SettingsChrome'
 import { ROLE_HINTS, ROLE_LABELS } from '@/components/settings/settingsLabels'
+import { PASSWORD_POLICY_HINT, newPasswordError } from '@/lib/passwordPolicy'
 import { cn } from '@/lib/utils'
 import type { User as PanelUser, UserRole, UserUpdatePayload } from '@/types'
 
@@ -244,9 +245,12 @@ export default function UsersTab({
   const saveUser = async () => {
     if (!activeEditor) return
     const password = draftPassword.trim()
-    if (password && password.length < 4) {
-      notifyError('Пароль — минимум 4 символа')
-      return
+    if (password) {
+      const passwordError = newPasswordError(password)
+      if (passwordError) {
+        notifyError(passwordError)
+        return
+      }
     }
     setSavingUser(true)
     try {
@@ -259,7 +263,13 @@ export default function UsersTab({
       if (password) payload.password = password
       const updated = await updateUser(activeEditor.id, payload)
       setUsersList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
-      success(`Данные «${updated.username}» сохранены`)
+      if (updated.role !== 'admin' && updated.panel_login_enabled === false) {
+        success(
+          `Данные «${updated.username}» сохранены. Вход в панель выключен — вернуть его можно на странице «Абоненты».`,
+        )
+      } else {
+        success(`Данные «${updated.username}» сохранены`)
+      }
       setActiveEditor(null)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения пользователя')
@@ -604,8 +614,13 @@ export default function UsersTab({
           <ToggleRow
             id="editActive"
             label="Активность"
-            description="Выкл. — учётная запись отключена, активные сессии завершаются."
+            description={
+              activeEditor?.id === currentUserId
+                ? 'Свою учётную запись отключить нельзя — попросите другого администратора.'
+                : 'Выкл. — учётная запись отключена, активные сессии завершаются.'
+            }
             checked={draftActive}
+            disabled={activeEditor?.id === currentUserId}
             onCheckedChange={setDraftActive}
           />
 
@@ -632,12 +647,12 @@ export default function UsersTab({
                 type="password"
                 value={draftPassword}
                 onChange={(e) => setDraftPassword(e.target.value)}
-                placeholder="Новый пароль (минимум 4 символа)"
+                placeholder="Новый пароль"
                 autoComplete="new-password"
                 className="h-9"
               />
               <p className="text-xs text-muted-foreground">
-                Оставьте пустым, чтобы не менять пароль.
+                Оставьте пустым, чтобы не менять пароль. {PASSWORD_POLICY_HINT}
               </p>
             </div>
           ) : (

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
+from sqlalchemy import func, Integer
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import PanelResourceSample
+from app.models import PANEL_SAMPLE_SOURCE_FULL, PANEL_SAMPLE_SOURCE_HOST, PanelResourceSample
 from app.services.panel_resource_collector import collect_panel_metrics
 from app.services.shared_helpers import utcnow_naive as _utcnow
 
@@ -53,7 +54,10 @@ def metrics_to_sample_fields(metrics: dict[str, Any]) -> dict[str, Any]:
 
 def persist_sample(db: Session, metrics: dict[str, Any] | None = None) -> PanelResourceSample:
     payload = metrics if metrics is not None else collect_panel_metrics()
-    sample = PanelResourceSample(**metrics_to_sample_fields(payload))
+    sample = PanelResourceSample(
+        source=PANEL_SAMPLE_SOURCE_FULL,
+        **metrics_to_sample_fields(payload),
+    )
     db.add(sample)
     db.commit()
     db.refresh(sample)
@@ -68,6 +72,7 @@ def persist_host_snapshot(
 ) -> PanelResourceSample:
     """Store host CPU/RAM snapshot for sustained resource alerts."""
     sample = PanelResourceSample(
+        source=PANEL_SAMPLE_SOURCE_HOST,
         host_cpu_percent=float(cpu_percent),
         host_memory_percent=float(memory_percent),
     )
@@ -89,67 +94,95 @@ def purge_old_samples(db: Session) -> int:
     return deleted
 
 
-def _bucket_key(ts: datetime, bucket_seconds: int) -> int:
-    epoch = int(ts.replace(tzinfo=timezone.utc).timestamp())
-    return epoch - (epoch % bucket_seconds)
-
-
-def _aggregate_bucket(samples: list[PanelResourceSample]) -> dict[str, Any]:
-    count = len(samples)
-    if count == 0:
-        return {}
-
-    def avg(attr: str) -> float:
-        return round(sum(getattr(s, attr) or 0 for s in samples) / count, 1)
-    nginx_vals = [s.nginx_memory_mb for s in samples if s.nginx_memory_mb is not None]
-    watchdog_vals = [s.watchdog_memory_mb for s in samples if s.watchdog_memory_mb is not None]
-    frontend_vals = [s.frontend_dev_memory_mb for s in samples if s.frontend_dev_memory_mb is not None]
-    loads = [s.host_load_1 for s in samples if s.host_load_1 is not None]
-    latest = max(samples, key=lambda s: s.created_at)
-    return {
-        "timestamp": latest.created_at,
-        "backend_cpu_percent": avg("backend_cpu_percent"),
-        "backend_memory_mb": int(sum(s.backend_memory_mb for s in samples) / count),
-        "backend_workers": int(sum(s.backend_workers for s in samples) / count),
-        "nginx_memory_mb": int(sum(nginx_vals) / len(nginx_vals)) if nginx_vals else None,
-        "watchdog_memory_mb": int(sum(watchdog_vals) / len(watchdog_vals)) if watchdog_vals else None,
-        "frontend_dev_memory_mb": int(sum(frontend_vals) / len(frontend_vals)) if frontend_vals else None,
-        "total_panel_memory_mb": int(sum(s.total_panel_memory_mb for s in samples) / count),
-        "local_node_memory_mb": int(sum(s.local_node_memory_mb for s in samples) / count),
-        "node_agent_memory_mb": int(sum(s.node_agent_memory_mb for s in samples) / count),
-        "managed_vpn_memory_mb": int(sum(s.managed_vpn_memory_mb for s in samples) / count),
-        "local_vpn_core_memory_mb": int(sum(s.managed_vpn_memory_mb for s in samples) / count),
-        "legacy_antizapret_memory_mb": int(sum(s.legacy_antizapret_memory_mb for s in samples) / count),
-        "total_stack_memory_mb": int(sum(s.total_stack_memory_mb for s in samples) / count),
-        "host_cpu_percent": avg("host_cpu_percent"),
-        "host_memory_percent": avg("host_memory_percent"),
-        "host_memory_used_mb": int(sum(s.host_memory_used_mb for s in samples) / count),
-        "host_memory_total_mb": latest.host_memory_total_mb,
-        "host_disk_percent": avg("host_disk_percent"),
-        "host_load_1": round(sum(loads) / len(loads), 2) if loads else None,
-    }
-
-
 def query_history(db: Session, period: str) -> tuple[list[dict[str, Any]], int]:
     if period not in VALID_PERIODS:
         raise ValueError(f"Invalid period: {period}")
 
     since = _utcnow() - PERIOD_DELTAS[period]
-    raw_samples = (
-        db.query(PanelResourceSample)
-        .filter(PanelResourceSample.created_at >= since)
-        .order_by(PanelResourceSample.created_at.asc())
+    bucket_seconds = BUCKET_SECONDS[period]
+    # Бакетинг в SQL (см. resource_metrics.query_history): два писателя пишут
+    # по замеру каждые несколько секунд, и 30 дней дают сотни тысяч строк.
+    epoch = func.cast(func.strftime("%s", PanelResourceSample.created_at), Integer)
+    bucket = epoch - epoch % bucket_seconds
+    rows = (
+        db.query(
+            bucket.label("bucket"),
+            func.max(PanelResourceSample.created_at).label("ts"),
+            func.avg(PanelResourceSample.backend_cpu_percent).label("backend_cpu_percent"),
+            func.sum(PanelResourceSample.backend_memory_mb).label("backend_memory_sum"),
+            func.sum(PanelResourceSample.backend_workers).label("backend_workers_sum"),
+            func.avg(PanelResourceSample.nginx_memory_mb).label("nginx_memory_mb"),
+            func.avg(PanelResourceSample.watchdog_memory_mb).label("watchdog_memory_mb"),
+            func.avg(PanelResourceSample.frontend_dev_memory_mb).label("frontend_dev_memory_mb"),
+            func.sum(PanelResourceSample.total_panel_memory_mb).label("total_panel_memory_sum"),
+            func.sum(PanelResourceSample.local_node_memory_mb).label("local_node_memory_sum"),
+            func.sum(PanelResourceSample.node_agent_memory_mb).label("node_agent_memory_sum"),
+            func.sum(PanelResourceSample.managed_vpn_memory_mb).label("managed_vpn_memory_sum"),
+            func.sum(PanelResourceSample.legacy_antizapret_memory_mb).label("legacy_antizapret_memory_sum"),
+            func.sum(PanelResourceSample.total_stack_memory_mb).label("total_stack_memory_sum"),
+            func.avg(PanelResourceSample.host_cpu_percent).label("host_cpu_percent"),
+            func.avg(PanelResourceSample.host_memory_percent).label("host_memory_percent"),
+            func.sum(PanelResourceSample.host_memory_used_mb).label("host_memory_used_sum"),
+            func.avg(PanelResourceSample.host_disk_percent).label("host_disk_percent"),
+            func.avg(PanelResourceSample.host_load_1).label("host_load_1"),
+            func.count().label("cnt"),
+        )
+        .filter(
+            PanelResourceSample.created_at >= since,
+            PanelResourceSample.source == PANEL_SAMPLE_SOURCE_FULL,
+        )
+        .group_by(bucket)
+        .order_by(bucket)
         .all()
     )
-    raw_count = len(raw_samples)
-    if not raw_samples:
+    if not rows:
         return [], 0
 
-    bucket_seconds = BUCKET_SECONDS[period]
-    buckets: dict[int, list[PanelResourceSample]] = {}
-    for sample in raw_samples:
-        key = _bucket_key(sample.created_at, bucket_seconds)
-        buckets.setdefault(key, []).append(sample)
+    latest_values = (
+        db.query(
+            PanelResourceSample.created_at,
+            PanelResourceSample.host_memory_total_mb,
+        )
+        .filter(
+            PanelResourceSample.source == PANEL_SAMPLE_SOURCE_FULL,
+            PanelResourceSample.created_at.in_([row.ts for row in rows]),
+        )
+        .all()
+    )
+    latest_by_ts: dict[datetime, int | None] = {}
+    for created_at, host_memory_total_mb in latest_values:
+        latest_by_ts.setdefault(created_at, host_memory_total_mb)
 
-    points = [_aggregate_bucket(buckets[key]) for key in sorted(buckets)]
+    points: list[dict[str, Any]] = []
+    raw_count = 0
+    for row in rows:
+        raw_count += row.cnt
+        points.append(
+            {
+                "timestamp": row.ts,
+                "backend_cpu_percent": round(row.backend_cpu_percent or 0, 1),
+                "backend_memory_mb": int((row.backend_memory_sum or 0) / row.cnt),
+                "backend_workers": int((row.backend_workers_sum or 0) / row.cnt),
+                "nginx_memory_mb": int(row.nginx_memory_mb) if row.nginx_memory_mb is not None else None,
+                "watchdog_memory_mb": (
+                    int(row.watchdog_memory_mb) if row.watchdog_memory_mb is not None else None
+                ),
+                "frontend_dev_memory_mb": (
+                    int(row.frontend_dev_memory_mb) if row.frontend_dev_memory_mb is not None else None
+                ),
+                "total_panel_memory_mb": int((row.total_panel_memory_sum or 0) / row.cnt),
+                "local_node_memory_mb": int((row.local_node_memory_sum or 0) / row.cnt),
+                "node_agent_memory_mb": int((row.node_agent_memory_sum or 0) / row.cnt),
+                "managed_vpn_memory_mb": int((row.managed_vpn_memory_sum or 0) / row.cnt),
+                "local_vpn_core_memory_mb": int((row.managed_vpn_memory_sum or 0) / row.cnt),
+                "legacy_antizapret_memory_mb": int((row.legacy_antizapret_memory_sum or 0) / row.cnt),
+                "total_stack_memory_mb": int((row.total_stack_memory_sum or 0) / row.cnt),
+                "host_cpu_percent": round(row.host_cpu_percent or 0, 1),
+                "host_memory_percent": round(row.host_memory_percent or 0, 1),
+                "host_memory_used_mb": int((row.host_memory_used_sum or 0) / row.cnt),
+                "host_memory_total_mb": latest_by_ts.get(row.ts),
+                "host_disk_percent": round(row.host_disk_percent or 0, 1),
+                "host_load_1": round(row.host_load_1, 2) if row.host_load_1 is not None else None,
+            }
+        )
     return points, raw_count

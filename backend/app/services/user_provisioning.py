@@ -85,7 +85,6 @@ _PROTOCOL_FEATURE_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 # Совместимость для bulk_user_nodes и тестов, которые импортируют имя.
-_FEATURE_PROTOCOLS = tuple(_PROTOCOL_FEATURE_KEYS)
 
 
 def _protocol_feature_enabled(feature, protocol: str) -> bool:
@@ -555,6 +554,11 @@ def move_user_node_assignments(
 def purge_user_before_delete(db: Session, user: User, successor: User) -> None:
     """Переносит владение оставшимися (off-plan) конфигами на successeur и
     обнуляет ссылки на удаляемого пользователя в смежных таблицах."""
+    from app.auth import record_purged_username_tombstone
+    from app.services.active_web_session import active_web_session_service
+
+    record_purged_username_tombstone(db, user.username)
+    active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
     db.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete(synchronize_session=False)
     db.query(UserConfigAccess).filter(UserConfigAccess.user_id == user.id).delete(synchronize_session=False)
     db.query(UserReminderLog).filter(UserReminderLog.user_id == user.id).delete(synchronize_session=False)
@@ -914,13 +918,16 @@ def run_user_provision_task(task_id: str, user_id: int) -> dict[str, Any]:
     finally:
         session.close()
 
+    ok = errors == 0
+    summary_message = f"Готово: создано {created}, удалено {deleted}, ошибок {errors}"
     background_task_service.update_background_task(
         task_id,
-        status="completed",
+        status="completed" if ok else "failed",
         progress_percent=100,
-        progress_stage="Готово",
-        message=f"Готово: создано {created}, удалено {deleted}, ошибок {errors}",
-        output=json.dumps({"success": True, "items": results}, ensure_ascii=False),
+        progress_stage="Готово" if ok else "Ошибка выполнения",
+        message=summary_message,
+        error=None if ok else summary_message,
+        output=json.dumps({"success": ok, "items": results}, ensure_ascii=False),
     )
     # Task 9 hook: после завершения задачи provision — единая доставка «Доступ одобрен».
     try:
@@ -930,7 +937,7 @@ def run_user_provision_task(task_id: str, user_id: int) -> dict[str, Any]:
     except Exception as exc:  # доставка не должна ломать завершение задачи
         logger.exception("delivery follow-up after provision task failed: %s", exc)
 
-    return {"success": True, "items": results}
+    return {"success": ok, "message": summary_message, "items": results}
 
 
 def _resolve_delete_actor(session: Session, actor_username: str | None, fallback: User) -> User:
@@ -945,7 +952,7 @@ def _resolve_delete_actor(session: Session, actor_username: str | None, fallback
     return admin or fallback
 
 
-def enqueue_user_delete_cleanup(db: Session, *, user_id: int, actor_username: str) -> BackgroundTask:
+def enqueue_user_delete_cleanup(*, user_id: int, actor_username: str) -> BackgroundTask:
     """Поставить фоновую задачу очистки при удалении пользователя с планом.
 
     Возвращает уже активную задачу пользователя, если она есть (повторный

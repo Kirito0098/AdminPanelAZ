@@ -11,12 +11,22 @@ from app.schemas import (
     CloudflareProxySettingsUpdate,
 )
 from app.services import cloudflare_proxy_settings as cloudflare_proxy_settings_service
+from app.services.feature_guards import get_feature_service, module_disabled_message
 
 router = APIRouter(tags=["maintenance"])
 
 
+def _require_vpn_network_feature() -> None:
+    if not get_feature_service().is_enabled("vpn_network"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=module_disabled_message("vpn_network"),
+        )
+
+
 @router.get("/settings/cloudflare-proxy", response_model=CloudflareProxySettingsResponse)
 def get_cloudflare_proxy_settings(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    _require_vpn_network_feature()
     return CloudflareProxySettingsResponse(**cloudflare_proxy_settings_service.get_cloudflare_proxy_state(db))
 
 
@@ -26,6 +36,7 @@ def update_cloudflare_proxy_settings(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    _require_vpn_network_feature()
     before = cloudflare_proxy_settings_service.get_cloudflare_proxy_state(db)
     next_enabled = before["enabled"] if payload.enabled is None else payload.enabled
     next_origin_lock = before["origin_lock_enabled"]
@@ -78,6 +89,7 @@ def refresh_cloudflare_proxy(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    _require_vpn_network_feature()
     force = payload.force if payload is not None else False
     result = cloudflare_proxy_settings_service.refresh_cloudflare_ips(db, force=force)
     return CloudflareProxyRefreshResponse(**result)

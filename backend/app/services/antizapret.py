@@ -23,7 +23,7 @@ from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
 from app.services.path_stash import stashed
-from app.services.profile_files import iter_client_profile_paths, profile_filename_matches_client
+from app.services.profile_files import iter_client_profile_paths
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ OPENVPN_CCD_DIR = Path("/etc/openvpn/ccd")
 PROFILE_FILE_SUFFIXES = frozenset({".ovpn", ".conf"})
 EASYRSA3_ROOT = Path("/etc/openvpn/easyrsa3")
 EASYRSA_INDEX_PATH = EASYRSA3_ROOT / "pki" / "index.txt"
+EASYRSA_BIN = "/usr/share/easy-rsa/easyrsa"
 
 # EasyRSA refuses to revoke a certificate that is already revoked. Such a client is already dead,
 # so deleting it must clean the leftover files instead of failing the whole operation.
@@ -88,6 +89,50 @@ def apply_agent_timeout_seconds() -> float:
     """Panel-side HTTP timeout: the agent must time out first, not the panel."""
     return float(apply_timeout_seconds() + APPLY_AGENT_TIMEOUT_MARGIN_SECONDS)
 
+# Agent subprocess budgets mirrored here so panel HTTP timeouts outlive the worst case.
+SERVICE_RESTART_TIMEOUT_SECONDS = 60
+AWG_QUICK_RESTART_TIMEOUT_SECONDS = 120
+OPENVPN_PATCH_BUILD_TIMEOUT_SECONDS = 1800
+RECREATE_PROFILES_TIMEOUT_SECONDS = 300
+AGENT_BUDGET_MARGIN_SECONDS = 30
+
+
+def _panel_timeout_for_budget(budget_seconds: int) -> float:
+    return float(budget_seconds + AGENT_BUDGET_MARGIN_SECONDS)
+
+
+def recreate_profiles_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(RECREATE_PROFILES_TIMEOUT_SECONDS)
+
+
+def dns_servers_agent_timeout_seconds() -> float:
+    # Up to 2 kresd restarts + rollback restarts + antizapret restart.
+    budget = 2 * SERVICE_RESTART_TIMEOUT_SECONDS * 2 + AWG_QUICK_RESTART_TIMEOUT_SECONDS
+    return _panel_timeout_for_budget(budget)
+
+
+def client_subnets_agent_timeout_seconds() -> float:
+    # 3 kresd restarts + rollback + 2 awg-quick restarts.
+    budget = 3 * SERVICE_RESTART_TIMEOUT_SECONDS * 2 + 2 * AWG_QUICK_RESTART_TIMEOUT_SECONDS
+    return _panel_timeout_for_budget(budget)
+
+
+def openvpn_conf_patch_agent_timeout_seconds(*, units: int) -> float:
+    # Every patched/rolled-back unit may take its own restart timeout.
+    return _panel_timeout_for_budget(max(0, units) * SERVICE_RESTART_TIMEOUT_SECONDS * 2)
+
+
+def openvpn_protocols_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(len(OPENVPN_PROTOCOL_UNITS) * AWG_QUICK_RESTART_TIMEOUT_SECONDS)
+
+
+def openvpn_multihome_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(len(OPENVPN_TUNING_UNITS) * SERVICE_RESTART_TIMEOUT_SECONDS)
+
+
+def openvpn_patch_build_agent_timeout_seconds() -> float:
+    return _panel_timeout_for_budget(OPENVPN_PATCH_BUILD_TIMEOUT_SECONDS)
+
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
     """Kill the whole doall.sh tree: update.sh/parse.sh/curl keep writing config/ after a timeout."""
@@ -103,6 +148,14 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
 
 def _install_staged(src: Path, dst: Path) -> None:
     os.rename(src, dst)
+
+
+def _archive_has_any_file(data: bytes) -> bool:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            return any(member.isfile() for member in archive.getmembers())
+    except (tarfile.TarError, EOFError, zlib.error, OSError):
+        return True
 
 
 def _extract_to_staging(data: bytes, parent: Path, select: Callable[[str], bool], what: str) -> Path:
@@ -182,6 +235,76 @@ class AntiZapretService:
     def add_openvpn_client(self, client_name: str, cert_expire_days: int = 3650) -> str:
         self.validate_client_name(client_name)
         return self._run_client_script("1", client_name, str(cert_expire_days))
+
+    def revoke_superseded_openvpn_certs(self, client_name: str) -> int:
+        """Revoke every still-valid certificate of the client except the one now served.
+
+        ``client.sh`` re-signs an existing CN on renewal and leaves the previous certificate valid in
+        ``index.txt``. Each old certificate is revoked by serial through a throwaway ``issued/`` copy
+        of its archived PEM, so ``easyrsa revoke`` never moves the live certificate, key or request.
+        """
+        self.validate_client_name(client_name)
+        from app.services.openvpn_pki import cert_serial_hex_from_pem, parse_easyrsa_index, superseded_valid_serials
+
+        pki_dir = EASYRSA_INDEX_PATH.parent
+        try:
+            served = cert_serial_hex_from_pem((pki_dir / "issued" / f"{client_name}.crt").read_text(encoding="utf-8"))
+        except OSError:
+            served = None
+        serials = superseded_valid_serials(
+            parse_easyrsa_index(self.read_easyrsa_index()), client_name, keep_serial=served
+        )
+        revoked = 0
+        try:
+            for serial in serials:
+                archived = pki_dir / "certs_by_serial" / f"{serial}.pem"
+                if not archived.is_file():
+                    logger.warning("Cannot revoke superseded OpenVPN cert %s of %s: %s is missing", serial, client_name, archived)
+                    continue
+                base = f"{client_name}.superseded-{serial}"
+                temp = pki_dir / "issued" / f"{base}.crt"
+                shutil.copyfile(archived, temp)
+                try:
+                    self._run_easyrsa("--batch", "revoke", base)
+                finally:
+                    temp.unlink(missing_ok=True)
+                revoked += 1
+        finally:
+            if revoked:
+                self._run_easyrsa("gen-crl")
+                os.chmod(pki_dir, 0o755)  # nosec B103 -- OpenVPN (nobody) должен читать crl.pem в каталоге PKI
+                os.chmod(pki_dir / "crl.pem", 0o644)
+        return revoked
+
+    def _run_easyrsa(self, *args: str, timeout: int = 120) -> str:
+        env = {**os.environ, "LC_ALL": "C", "EASYRSA_PKI": str(EASYRSA_INDEX_PATH.parent), "EASYRSA_CRL_DAYS": "3650"}
+        try:
+            result = subprocess.run(
+                [EASYRSA_BIN, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=env,
+                cwd=str(EASYRSA3_ROOT),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Таймаут выполнения easyrsa",
+            ) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Ошибка запуска easyrsa: {exc}",
+            ) from exc
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Ошибка easyrsa: {output.strip() or 'неизвестная ошибка'}",
+            )
+        return output.strip()
 
     def delete_openvpn_client(self, client_name: str) -> str:
         self.validate_client_name(client_name)
@@ -446,30 +569,15 @@ class AntiZapretService:
                 ("openvpn", "vpn-udp", "vpn-udp", "-udp.ovpn"),
                 ("openvpn", "vpn-tcp", "vpn-tcp", "-tcp.ovpn"),
             ]
-            prefix = "antizapret" if client_name.startswith("antizapret") else "vpn"
             for proto, variant, label, suffix in search_dirs:
                 directory = self.client_dir / proto / variant
-                if not directory.exists():
-                    continue
-                for path in directory.glob(f"*{client_name}*{suffix}"):
-                    if not profile_filename_matches_client(path.name, client_name, suffix=suffix):
-                        continue
+                for path in iter_client_profile_paths(directory, client_name, suffix):
                     files.append({
                         "protocol": "openvpn",
                         "variant": label,
                         "filename": path.name,
                         "path": str(path),
                     })
-                for path in directory.glob(f"{prefix}-*{suffix}"):
-                    if profile_filename_matches_client(path.name, client_name, suffix=suffix) and not any(
-                        f["path"] == str(path) for f in files
-                    ):
-                        files.append({
-                            "protocol": "openvpn",
-                            "variant": label,
-                            "filename": path.name,
-                            "path": str(path),
-                        })
         else:
             for proto, variant, suffix in [
                 ("wireguard", "antizapret", "-wg.conf"),
@@ -561,7 +669,13 @@ class AntiZapretService:
         )
         try:
             extracted = staging / "client"
-            if not any(path.is_file() for sub in subdirs for path in (extracted / sub).rglob("*")):
+            has_profile_files = any(
+                path.is_file() for sub in subdirs for path in (extracted / sub).rglob("*")
+            )
+            # An archive with no file members at all is the valid "zero profiles" export
+            # (last client deleted): clear the target dirs. An archive carrying only
+            # unrelated members is still rejected so a wrong upload cannot wipe profiles.
+            if not has_profile_files and _archive_has_any_file(data):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=missing_detail)
             with stashed([self.client_dir / sub for sub in subdirs]):
                 for sub in subdirs:
@@ -701,7 +815,8 @@ class AntiZapretService:
 
     def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
         """Пропатчить kresd.conf, перезапустить резолверы и записать выбор в setup."""
-        from app.services.antizapret_settings import read_setup_env_value
+        from app.services.antizapret_settings import read_setup_env_value, setup_file_lock
+        from app.services.atomic_file import atomic_write_text
         from app.services.kresd_dns_choice import (
             KresdDnsChoiceError,
             read_dns_choice,
@@ -750,10 +865,11 @@ class AntiZapretService:
         setup_path = self.base_path / "setup"
         vpn_option_before = read_setup_env_value(setup_path, "VPN_DNS", "")
         try:
-            setup_path.write_text(
-                with_setup_dns_keys(setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn),
-                encoding="utf-8",
-            )
+            with setup_file_lock(setup_path):
+                updated_setup = with_setup_dns_keys(
+                    setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn
+                )
+                atomic_write_text(setup_path, updated_setup)
         except OSError as exc:
             warnings.append(f"setup не обновлён ({exc}): следующий setup.sh спросит DNS заново")
 
@@ -799,6 +915,16 @@ class AntiZapretService:
                 for unit in units:
                     failed = self._restart_kresd(unit)
                     if failed is not None:
+                        lower = failed.lower()
+                        if unit == "kresd@3" and any(
+                            marker in lower
+                            for marker in ("not found", "not loaded", "could not be found")
+                        ):
+                            warnings.append(
+                                "kresd@3 отсутствует (Proxy DNS есть только в AntiZapret-VPN с 19.10.2026) — пропущен"
+                            )
+                            failed = None
+                            continue
                         break
                     restarted.append(unit)
                 if failed is not None:
@@ -1115,16 +1241,20 @@ class AntiZapretService:
                 self.write_openvpn_server_conf(name, old)
             for path, (old, _new) in wg_patches.items():
                 path.write_text(old, encoding="utf-8")
+            rollback_errors: list[str] = []
             for unit in restarted:
                 try:
                     self.restart_service(unit)
-                except HTTPException:
-                    logger.warning("openvpn tuning: rollback restart failed for %s", unit)
+                except HTTPException as rollback_exc:
+                    logger.error(
+                        "openvpn tuning: rollback restart failed for %s: %s", unit, rollback_exc.detail
+                    )
+                    rollback_errors.append(f"{unit}: {rollback_exc.detail}")
             failed = units[len(restarted)] if len(restarted) < len(units) else "openvpn"
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"{failed} не перезапустился, прежние конфиги восстановлены. Ошибка: {exc.detail}",
-            ) from exc
+            detail = f"{failed} не перезапустился, прежние конфиги восстановлены. Ошибка: {exc.detail}"
+            if rollback_errors:
+                detail += ". После отката службы не поднялись: " + "; ".join(rollback_errors)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail) from exc
         return restarted
 
     def _restart_units_for(self, conf_names: list[str]) -> list[str]:
@@ -1575,4 +1705,3 @@ class AntiZapretService:
         return mapping
 
 
-antizapret_service = AntiZapretService()

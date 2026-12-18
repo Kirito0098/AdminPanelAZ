@@ -50,7 +50,86 @@ class _TunnelSession:
 @dataclass(frozen=True)
 class EnsureResult:
     local_port: int
-    discovered_host_key_text: str | None = None
+
+
+def stored_ssh_host_key_text(node: Any) -> str:
+    column = str(getattr(node, "ssh_host_key", "") or "").strip()
+    if column:
+        return column
+    raw_metadata = str(getattr(node, "node_metadata", "") or "").strip()
+    if not raw_metadata:
+        return ""
+    try:
+        metadata = json.loads(raw_metadata)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(metadata, dict):
+        return ""
+    return str(metadata.get(_SSH_HOST_KEY_METADATA_KEY, "") or "").strip()
+
+
+def normalize_ssh_host_key_fingerprint(value: str | None) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if " " in text:
+        return ssh_host_key_fingerprint(text) or ""
+    if text[:7].lower() == "sha256:":
+        body = text[7:].strip().rstrip("=")
+        return f"SHA256:{body}" if body else ""
+    if ":" not in text:
+        body = text.rstrip("=")
+        return f"SHA256:{body}" if body else ""
+    return ""
+
+
+def ssh_host_key_fingerprint(host_key_text: str | None) -> str | None:
+    text = str(host_key_text or "").strip()
+    if not text:
+        return None
+    try:
+        key = asyncssh.import_public_key(text)
+        raw = key.get_fingerprint("sha256")
+    except Exception:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii")
+    return normalize_ssh_host_key_fingerprint(str(raw)) or None
+
+
+async def _discover_ssh_host_key_async(host: str, port: int) -> str:
+    try:
+        host_key = await asyncssh.get_server_host_key(host, port=port)
+        if host_key is None:
+            raise SshTunnelError(CODE_SSH_TUNNEL, "SSH host key discovery returned no host key")
+        return SshTunnelPool._export_host_key_text(host_key)
+    except SshTunnelError:
+        raise
+    except asyncssh.HostKeyNotVerifiable as exc:
+        raise SshTunnelError(CODE_SSH_AUTH, f"SSH host key verification failed: {exc}") from exc
+    except (asyncssh.ConnectionLost, asyncssh.DisconnectError, OSError, asyncio.TimeoutError) as exc:
+        raise SshTunnelError(CODE_SSH_UNREACHABLE, f"SSH host is unreachable: {exc}") from exc
+    except Exception as exc:
+        raise SshTunnelError(CODE_SSH_TUNNEL, f"SSH host key discovery failed: {exc}") from exc
+
+
+def discover_ssh_host_key_text(host: str, port: int) -> str:
+    try:
+        return asyncio.run(
+            asyncio.wait_for(
+                _discover_ssh_host_key_async(host, port),
+                timeout=DEFAULT_OPERATION_TIMEOUT_SECONDS,
+            )
+        )
+    except SshTunnelError:
+        raise
+    except asyncio.TimeoutError as exc:
+        raise SshTunnelError(
+            CODE_SSH_UNREACHABLE,
+            "SSH host key discovery timed out",
+        ) from exc
+    except RuntimeError as exc:
+        raise SshTunnelError(CODE_SSH_TUNNEL, f"SSH host key discovery failed: {exc}") from exc
 
 
 class _PinnedHostKeyClient(asyncssh.SSHClient):
@@ -128,7 +207,7 @@ class SshTunnelPool:
                     self._sessions.pop(node_id, None)
             if current:
                 self._close_session_noexcept(current)
-            session, discovered_host_key_text = self._run_coroutine(
+            session = self._run_coroutine(
                 self._open_session(node=node, signature=signature, now=now),
                 timeout=self._operation_timeout_seconds,
             )
@@ -139,10 +218,7 @@ class SshTunnelPool:
             if closed:
                 self._close_session_noexcept(session)
                 self._assert_open()
-            return EnsureResult(
-                local_port=session.local_port,
-                discovered_host_key_text=discovered_host_key_text,
-            )
+            return EnsureResult(local_port=session.local_port)
 
     def drop(self, node_id: int) -> None:
         with self._lock:
@@ -248,7 +324,7 @@ class SshTunnelPool:
         node: Any,
         signature: tuple[Any, ...],
         now: float,
-    ) -> tuple[_TunnelSession, str | None]:
+    ) -> _TunnelSession:
         host, port, username, key_encrypted, passphrase_encrypted, remote_host, remote_port = signature
         key = self._decrypt_credential(key_encrypted, required=True)
         passphrase = self._decrypt_credential(passphrase_encrypted, required=False)
@@ -267,7 +343,7 @@ class SshTunnelPool:
             ) from exc
 
         connection = None
-        expected_host_key, persist_host_key = await self._resolve_expected_host_key(node=node, host=host, port=port)
+        expected_host_key = await self._resolve_expected_host_key(node=node, host=host, port=port)
         try:
             connection = await asyncssh.connect(
                 host,
@@ -285,15 +361,12 @@ class SshTunnelPool:
             )
             listener = await connection.forward_local("127.0.0.1", 0, remote_host, remote_port)
             local_port = int(listener.get_port())
-            return (
-                _TunnelSession(
-                    signature=signature,
-                    connection=connection,
-                    listener=listener,
-                    local_port=local_port,
-                    last_used=now,
-                ),
-                self._export_host_key_text(expected_host_key) if persist_host_key else None,
+            return _TunnelSession(
+                signature=signature,
+                connection=connection,
+                listener=listener,
+                local_port=local_port,
+                last_used=now,
             )
         except asyncssh.HostKeyNotVerifiable as exc:
             if connection is not None:
@@ -360,42 +433,21 @@ class SshTunnelPool:
             node.ssh_remote_agent_port or node.port,
         )
 
-    async def _resolve_expected_host_key(self, *, node: Any, host: str, port: int) -> tuple[Any, bool]:
+    async def _resolve_expected_host_key(self, *, node: Any, host: str, port: int) -> Any:
+        del host, port
         stored_host_key = self._stored_host_key_text(node)
-        if stored_host_key:
-            try:
-                return asyncssh.import_public_key(stored_host_key), False
-            except Exception as exc:
-                raise SshTunnelError(CODE_SSH_AUTH, "Stored SSH host key is invalid") from exc
+        if not stored_host_key:
+            raise SshTunnelError(
+                CODE_SSH_AUTH,
+                "SSH host key is not confirmed — confirm the server fingerprint in node SSH settings",
+            )
         try:
-            host_key = await asyncssh.get_server_host_key(host, port=port)
-            if host_key is None:
-                raise SshTunnelError(CODE_SSH_TUNNEL, "SSH host key discovery returned no host key")
-            return host_key, True
-        except asyncssh.HostKeyNotVerifiable as exc:
-            raise SshTunnelError(CODE_SSH_AUTH, f"SSH host key verification failed: {exc}") from exc
-        except SshTunnelError:
-            raise
-        except (asyncssh.ConnectionLost, asyncssh.DisconnectError, OSError, asyncio.TimeoutError) as exc:
-            raise SshTunnelError(CODE_SSH_UNREACHABLE, f"SSH host is unreachable: {exc}") from exc
+            return asyncssh.import_public_key(stored_host_key)
         except Exception as exc:
-            raise SshTunnelError(CODE_SSH_TUNNEL, f"SSH host key discovery failed: {exc}") from exc
+            raise SshTunnelError(CODE_SSH_AUTH, "Stored SSH host key is invalid") from exc
 
     def _stored_host_key_text(self, node: Any) -> str:
-        column = node.ssh_host_key.strip()
-        if column:
-            return column
-        # Legacy pins stored in node_metadata before dedicated column existed.
-        raw_metadata = node.node_metadata.strip()
-        if not raw_metadata:
-            return ""
-        try:
-            metadata = json.loads(raw_metadata)
-        except json.JSONDecodeError:
-            return ""
-        if not isinstance(metadata, dict):
-            return ""
-        return str(metadata.get(_SSH_HOST_KEY_METADATA_KEY, "") or "").strip()
+        return stored_ssh_host_key_text(node)
 
     @staticmethod
     def _export_host_key_text(host_key: Any) -> str:

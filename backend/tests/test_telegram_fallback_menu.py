@@ -88,12 +88,13 @@ def test_portal_card_is_exported():
 
 
 def test_subscriber_more_menu_lists_moved_actions(db, monkeypatch):
-    _features(monkeypatch, enabled={"unlock_codes", "user_messaging"})
+    _features(monkeypatch, enabled={"unlock_codes", "user_messaging", "client_portal"})
     _set_setting(db, SETTING_ACCEPT_REQUESTS, "true")
 
     keyboard = menu.build_more_inline_menu(_context(db))
 
     assert _callbacks(keyboard) == [
+        "nav:status",
         "nav:redeem_unlock",
         "nav:request_more_config",
         "nav:portal",
@@ -103,11 +104,12 @@ def test_subscriber_more_menu_lists_moved_actions(db, monkeypatch):
     ]
     labels = _rows(keyboard)
     assert [label for row in labels for label in row] == [
+        i18n.BTN_MENU_STATUS,
         i18n.BTN_REDEEM_UNLOCK,
         i18n.BTN_REQUEST_MORE_CONFIG,
-        "Портал",
-        "Написать администратору",
-        "Оплатить (чек)",
+        i18n.BTN_MENU_PORTAL,
+        i18n.BTN_MENU_ADMIN,
+        i18n.BTN_PAY,
         i18n.BTN_MENU_HELP,
     ]
 
@@ -118,11 +120,16 @@ def test_subscriber_more_menu_hides_actions_behind_toggles(db, monkeypatch):
 
     keyboard = menu.build_more_inline_menu(_context(db))
 
-    assert _callbacks(keyboard) == ["nav:request_more_config", "nav:portal", "nav:help"]
+    assert _callbacks(keyboard) == [
+        "nav:status",
+        "nav:request_more_config",
+        "nav:pay_request",
+        "nav:help",
+    ]
 
 
 def test_start_fallback_menu_adds_mini_app_button(db, monkeypatch):
-    _features(monkeypatch, enabled={"unlock_codes", "user_messaging"})
+    _features(monkeypatch, enabled={"unlock_codes", "user_messaging", "client_portal"})
     sent: list[dict] = []
 
     async def fake_send(_token, _chat_id, text, **kwargs):
@@ -138,6 +145,6 @@ def test_start_fallback_menu_adds_mini_app_button(db, monkeypatch):
 
     fallback = sent[-1]["markup"]
     assert fallback["inline_keyboard"][-1] == [
-        {"text": "Открыть Mini App", "web_app": {"url": "https://panel.test/api/tg-mini"}}
+        {"text": i18n.BTN_OPEN_MINI_APP, "web_app": {"url": "https://panel.test/api/tg-mini"}}
     ]
     assert "nav:portal" in _callbacks(fallback)

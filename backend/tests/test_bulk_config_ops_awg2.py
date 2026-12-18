@@ -1,6 +1,5 @@
 """Bulk operations treat AmneziaWG 2.0 clients as AWG2, never as WireGuard clients with the same name."""
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -64,11 +63,9 @@ def _config(db, node: Node, name: str, vpn_type: VpnType) -> VpnConfig:
 def _run(session_factory, tmp_path, node, config, operation, adapter, svc):
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
-        patch.object(bulk_config_ops, "get_active_adapter", return_value=adapter),
-        patch.object(bulk_config_ops, "get_node_antizapret_path", return_value=tmp_path),
-        patch.object(bulk_config_ops, "AccessPolicyService", return_value=svc),
+        patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
+        patch.object(bulk_config_ops, "policy_service_for_node", return_value=svc),
         patch.object(bulk_config_ops, "maybe_replicate_policy_op") as replicate_policy,
-        patch.object(bulk_config_ops, "get_active_node", return_value=SimpleNamespace(id=node.id, name=node.name)),
         patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
         patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
     ):

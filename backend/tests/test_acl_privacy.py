@@ -8,8 +8,18 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-from app.models import UserRole, VpnType
+from app.database import Base
+from app.models import (
+    AdminPanelNotification,
+    User,
+    UserConfigAccess,
+    UserRole,
+    VpnType,
+)
 from app.routers import client_portal as portal_router
 from app.routers import configs as configs_router
 from app.routers import nodes as nodes_router
@@ -18,10 +28,12 @@ from app.routers.tg_mini import configs as mini_configs
 from app.routers.tg_mini import helpers as mini_helpers
 from app.routers.tg_mini import settings as mini_settings
 from app.schemas import VpnConfigResponse
+from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.config_access import (
     _grant_matches,
     matches_user_config_grant,
     migrate_grants_to_explicit_prefix,
+    revert_grant_prefix_rewrite,
 )
 
 
@@ -71,35 +83,93 @@ def test_grant_explicit_star_is_prefix():
     assert _grant_matches("ivan", "*") is False
 
 
-def test_migrate_grants_appends_star_once(monkeypatch):
-    rows = [SimpleNamespace(config_group="ivan"), SimpleNamespace(config_group="fam*")]
-    setting = {"config_access_explicit_prefix": ""}
-
-    class _Q:
-        def all(self):
-            return rows
-
-    class _Db:
-        def query(self, *_a):
-            return _Q()
-
-        def commit(self):
-            return None
-
-    monkeypatch.setattr(
-        "app.services.app_setting_store._get_setting",
-        lambda _db, key, default="": setting.get(key, default),
+@pytest.fixture()
+def acl_db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    monkeypatch.setattr(
-        "app.services.app_setting_store._set_setting",
-        lambda _db, key, value: setting.__setitem__(key, value),
-    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
 
-    assert migrate_grants_to_explicit_prefix(_Db()) == 1
-    assert rows[0].config_group == "ivan*"
-    assert rows[1].config_group == "fam*"
-    assert setting["config_access_explicit_prefix"] == "1"
-    assert migrate_grants_to_explicit_prefix(_Db()) == 0
+
+def _acl_user(db, username: str) -> User:
+    user = User(username=username, password_hash="x", role=UserRole.user)
+    db.add(user)
+    db.flush()
+    return user
+
+
+def _acl_grants(db, user_id: int) -> list[str]:
+    return sorted(r.config_group for r in db.query(UserConfigAccess).filter_by(user_id=user_id).all())
+
+
+def test_migrate_grants_keeps_grants_and_sets_marker(acl_db):
+    """The marker alone preserves access: the matcher keeps exact + base-N semantics."""
+    user = _acl_user(acl_db, "grantee")
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="ivan"))
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="fam*"))
+    acl_db.commit()
+
+    assert migrate_grants_to_explicit_prefix(acl_db) == 0
+    assert _acl_grants(acl_db, user.id) == ["fam*", "ivan"]
+    assert _get_setting(acl_db, "config_access_explicit_prefix", "") == "1"
+    assert migrate_grants_to_explicit_prefix(acl_db) == 0
+    assert _acl_grants(acl_db, user.id) == ["fam*", "ivan"]
+
+
+def test_revert_grant_prefix_rewrite_restores_names_and_posts_one_bell(acl_db):
+    user = _acl_user(acl_db, "grantee")
+    _set_setting(acl_db, "config_access_explicit_prefix", "1")
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="ivan*"))
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="fam*"))
+    acl_db.commit()
+
+    assert revert_grant_prefix_rewrite(acl_db) == 2
+    assert _acl_grants(acl_db, user.id) == ["fam", "ivan"]
+    assert _get_setting(acl_db, "config_access_prefix_rewrite_reverted", "") == "1"
+
+    rows = acl_db.query(AdminPanelNotification).all()
+    assert len(rows) == 1
+    assert rows[0].category == "security"
+    assert rows[0].level == "warning"
+    assert "grantee" in rows[0].message
+
+    assert revert_grant_prefix_rewrite(acl_db) == 0
+    assert acl_db.query(AdminPanelNotification).count() == 1
+    assert _acl_grants(acl_db, user.id) == ["fam", "ivan"]
+
+
+def test_revert_grant_prefix_rewrite_keeps_manual_prefix_on_fresh_install(acl_db):
+    """A fresh install never ran the old rewrite: grants typed with ``*`` stay as they are."""
+    user = _acl_user(acl_db, "grantee")
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="team*"))
+    acl_db.commit()
+
+    assert revert_grant_prefix_rewrite(acl_db) == 0
+    assert _acl_grants(acl_db, user.id) == ["team*"]
+    assert _get_setting(acl_db, "config_access_prefix_rewrite_reverted", "") == "1"
+    assert acl_db.query(AdminPanelNotification).count() == 0
+
+    migrate_grants_to_explicit_prefix(acl_db)
+    assert revert_grant_prefix_rewrite(acl_db) == 0
+    assert _acl_grants(acl_db, user.id) == ["team*"]
+
+
+def test_revert_grant_prefix_rewrite_merges_duplicate_name(acl_db):
+    user = _acl_user(acl_db, "grantee")
+    _set_setting(acl_db, "config_access_explicit_prefix", "1")
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="Ivan"))
+    acl_db.add(UserConfigAccess(user_id=user.id, config_group="ivan*"))
+    acl_db.commit()
+
+    assert revert_grant_prefix_rewrite(acl_db) == 1
+    assert _acl_grants(acl_db, user.id) == ["Ivan"]
+    assert acl_db.query(AdminPanelNotification).count() == 1
 
 
 # --- C1 / C2 nodes ---

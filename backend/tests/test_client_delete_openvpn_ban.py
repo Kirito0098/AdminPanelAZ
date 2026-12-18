@@ -9,13 +9,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeStatus, OpenVpnAccessPolicy, User, UserRole, VpnConfig, VpnType
 from app.routers import configs as configs_router
 from app.services import bulk_config_ops
 from app.services.access_policy import (
-    clear_cooldown_ban,
     forget_deleted_openvpn_client,
-    is_cooldown_ban_active,
     register_cooldown_ban,
 )
 from app.services.node_sync import replicate
@@ -98,14 +96,13 @@ def test_forget_skips_the_write_when_the_name_is_not_banned():
     adapter.write_config_file.assert_not_called()
 
 
-def test_forget_clears_the_disconnect_cooldown_ban():
-    register_cooldown_ban(1, "mira", 60)
-    try:
-        forget_deleted_openvpn_client(MagicMock(), _ban_adapter(""), node_id=1, client_name="mira")
+def test_forget_clears_the_disconnect_cooldown_ban(db):
+    node = _node(db)
+    register_cooldown_ban(db, node.id, "mira", 60)
 
-        assert is_cooldown_ban_active(1, "mira") is False
-    finally:
-        clear_cooldown_ban(1, "mira")
+    forget_deleted_openvpn_client(db, _ban_adapter(""), node_id=node.id, client_name="mira")
+
+    assert db.query(OpenVpnAccessPolicy).filter_by(node_id=node.id, client_name="mira").one().cooldown_until is None
 
 
 def test_forget_does_not_raise_when_the_node_fails():
@@ -132,7 +129,12 @@ def test_delete_route_unbans_the_openvpn_name(db):
         patch("app.services.config_provisioning.admin_notify_service"),
         patch("app.services.config_provisioning.get_client_timezone_from_request", return_value="UTC"),
     ):
-        configs_router.delete_config(config.id, SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")), db, user)
+        configs_router.delete_config(
+            config.id,
+            SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}),
+            db,
+            user,
+        )
 
     adapter.delete_openvpn_client.assert_called_once_with("mira")
     adapter.write_config_file.assert_called_once_with("banned_clients", "other\n")
@@ -146,9 +148,7 @@ def test_bulk_delete_unbans_the_openvpn_name(db, session_factory, tmp_path):
 
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
-        patch.object(bulk_config_ops, "get_active_adapter", return_value=adapter),
-        patch.object(bulk_config_ops, "get_node_antizapret_path", return_value=tmp_path),
-        patch.object(bulk_config_ops, "get_active_node", return_value=SimpleNamespace(id=node.id, name=node.name)),
+        patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
         patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
         patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
     ):

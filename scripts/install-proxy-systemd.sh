@@ -26,8 +26,10 @@ UNIT_ROOT="${ADMINPANELAZ_UNIT_ROOT:-$ROOT_DIR}"
 source "$ROOT_DIR/scripts/systemd-unit-lib.sh"
 
 render_unit() {
+  local port
+  port="$(systemd_unit_escape "${PROXY_AGENT_PORT:-9101}")" || return 1
   systemd_unit_render "$UNIT_SRC" /var/lib/adminpanelaz-proxy "$STATE_DIR" \
-    "s|Environment=PROXY_AGENT_PORT=9101|Environment=PROXY_AGENT_PORT=${PROXY_AGENT_PORT:-9101}|"
+    "s|Environment=PROXY_AGENT_PORT=9101|Environment=PROXY_AGENT_PORT=${port}|"
 }
 
 # Unit на пробу (предпросмотр полного обновления): только stdout, без root и записей.

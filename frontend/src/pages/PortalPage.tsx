@@ -21,12 +21,28 @@ import {
   type PortalFileMeta,
   type PortalMetaResponse,
 } from '@/api/portal'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import Spinner from '@/components/ui/Spinner'
 import { closedAccessCopy } from '@/lib/closedAccess'
+import { copyText } from '@/lib/clipboard'
 import { parseTimestamp } from '@/lib/datetime'
-import { normalizePortalNodes, pickPortalSelection, portalClientKey, portalProfileLabel } from '@/lib/portalNodes'
+import {
+  OPENVPN_TRANSPORT_LABEL,
+  OPENVPN_TRANSPORT_ORDER,
+  defaultTransport,
+  groupOpenVpnFiles,
+  type OpenVpnFamilyGroup,
+  type OpenVpnTransport,
+} from '@/lib/portalOpenVpnGroups'
+import {
+  normalizePortalNodes,
+  pickPortalSelection,
+  portalClientKey,
+  portalProfileLabel,
+  portalStatusForProtocol,
+} from '@/lib/portalNodes'
 import {
   PORTAL_OS_OPTIONS as OS_OPTIONS,
   resolveAppDownload,
@@ -80,15 +96,6 @@ function preferredProtocol(protocols: string[]): string {
   return protocols[0] || ''
 }
 
-async function copyText(value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    return true
-  } catch {
-    return false
-  }
-}
-
 function statusToneClass(status?: string) {
   if (status === 'blocked' || status === 'expired') {
     return 'text-amber-300 bg-amber-500/15 border-amber-500/30'
@@ -104,6 +111,15 @@ function formatPortalDate(value: string | null): string {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date)
+}
+
+function portalExpiresLabel(status?: { expires_at: string | null; expires_label: string }): string {
+  const date = parseTimestamp(status?.expires_at)
+  if (!date) return status?.expires_label || 'Бессрочно'
+  const until = new Intl.DateTimeFormat('ru-RU').format(date)
+  const msLeft = date.getTime() - Date.now()
+  if (msLeft <= 0) return `истёк ${until}`
+  return `${Math.floor(msLeft / 86_400_000)} дн. (до ${until})`
 }
 
 function StatCard({
@@ -212,68 +228,20 @@ function FileActions({
         size="icon"
         className="border-white/15 bg-transparent text-slate-100 hover:bg-white/10"
         title="Скопировать ссылку на файл"
-        onClick={async () => onCopied(await copyText(file.download_url))}
+        onClick={async () => {
+          let ok = false
+          try {
+            ok = await copyText(file.download_url)
+          } catch {
+            ok = false
+          }
+          onCopied(ok)
+        }}
       >
         <Copy size={16} />
       </Button>
     </div>
   )
-}
-
-type OpenVpnTransport = 'both' | 'udp' | 'tcp'
-
-const OPENVPN_TRANSPORT_ORDER: OpenVpnTransport[] = ['both', 'udp', 'tcp']
-const OPENVPN_TRANSPORT_LABEL: Record<OpenVpnTransport, string> = {
-  both: 'UDP+TCP',
-  udp: 'UDP',
-  tcp: 'TCP',
-}
-
-function openvpnTransportOf(file: PortalFileMeta): OpenVpnTransport {
-  const name = file.filename.toLowerCase()
-  if (/-udp\.ovpn$/i.test(name) || name.includes('-udp.')) return 'udp'
-  if (/-tcp\.ovpn$/i.test(name) || name.includes('-tcp.')) return 'tcp'
-  return 'both'
-}
-
-/** AZ-test1-udp.ovpn / VPN-test1.ovpn → family key AZ-test1 / VPN-test1 */
-function openvpnFamilyKey(file: PortalFileMeta): string {
-  return file.filename.replace(/-(udp|tcp)\.ovpn$/i, '').replace(/\.ovpn$/i, '')
-}
-
-function openvpnFamilyTitle(key: string): string {
-  return key
-}
-
-type OpenVpnFamilyGroup = {
-  key: string
-  title: string
-  byTransport: Partial<Record<OpenVpnTransport, PortalFileMeta>>
-}
-
-function groupOpenVpnFiles(files: PortalFileMeta[]): OpenVpnFamilyGroup[] {
-  const map = new Map<string, OpenVpnFamilyGroup>()
-  for (const file of files) {
-    const key = openvpnFamilyKey(file)
-    const transport = openvpnTransportOf(file)
-    let group = map.get(key)
-    if (!group) {
-      group = { key, title: openvpnFamilyTitle(key), byTransport: {} }
-      map.set(key, group)
-    }
-    group.byTransport[transport] = file
-  }
-  return [...map.values()].sort((a, b) => {
-    const rank = (k: string) => (k.startsWith('AZ-') ? 0 : k.startsWith('VPN-') ? 1 : 2)
-    return rank(a.key) - rank(b.key) || a.key.localeCompare(b.key)
-  })
-}
-
-function defaultTransport(group: OpenVpnFamilyGroup): OpenVpnTransport {
-  for (const t of OPENVPN_TRANSPORT_ORDER) {
-    if (group.byTransport[t]) return t
-  }
-  return 'both'
 }
 
 function OpenVpnFamilyCard({
@@ -463,27 +431,48 @@ export default function PortalPage() {
   const [redeemCode, setRedeemCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
   const [redeemError, setRedeemError] = useState<string | null>(null)
+  const [metaRefreshError, setMetaRefreshError] = useState<string | null>(null)
   const [bannerDismissed, setBannerDismissed] = useState(false)
   const redeemSectionRef = useRef<HTMLElement | null>(null)
   const redeemInputRef = useRef<HTMLInputElement | null>(null)
+  const requests = useLatestRequest(token)
+  const tokenRef = useRef(token)
+  tokenRef.current = token
 
   useEffect(() => {
+    setError(null)
+    setData(null)
+    setMetaRefreshError(null)
+    setBannerDismissed(false)
+    setRedeemError(null)
+    setToast(null)
+    setRedeemCode('')
+    setRedeeming(false)
     if (!token) {
       setError('Ссылка недействительна')
       setLoading(false)
       return
     }
+    let cancelled = false
     setLoading(true)
     fetchPublicPortalMeta(token)
       .then((meta) => {
+        if (cancelled) return
         const first = pickPortalSelection(normalizePortalNodes(meta), null, '')
         setData(meta)
         setSelectedNodeId(first.node?.node_id ?? null)
         setSelectedClientKey(first.client ? portalClientKey(first.client) : '')
         setProtocol(preferredClientProtocol(first.client))
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Ошибка загрузки'))
-      .finally(() => setLoading(false))
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Ошибка загрузки')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [token])
 
   useEffect(() => {
@@ -492,46 +481,78 @@ export default function PortalPage() {
     return () => window.clearTimeout(t)
   }, [toast])
 
+  function applyPortalMeta(meta: PortalMetaResponse) {
+    const next = pickPortalSelection(normalizePortalNodes(meta), selectedNodeId, selectedClientKey)
+    setData(meta)
+    setSelectedNodeId(next.node?.node_id ?? null)
+    setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
+    setProtocol(preferredClientProtocol(next.client))
+  }
+
+  async function handlePortalRefresh() {
+    const requestToken = token
+    const isCurrent = requests.begin(requestToken)
+    const stillCurrent = () => requestToken === tokenRef.current && isCurrent()
+    try {
+      const refreshed = await fetchPublicPortalMeta(requestToken)
+      if (!stillCurrent()) return
+      applyPortalMeta(refreshed)
+      setMetaRefreshError(null)
+    } catch (err: unknown) {
+      if (!stillCurrent()) return
+      setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
+    }
+  }
+
   async function handleRedeem(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const code = redeemCode.trim()
     if (!token || !code || redeeming) return
+    const requestToken = token
+    const stillOnToken = () => requestToken === tokenRef.current
     setRedeeming(true)
     setRedeemError(null)
+    let result: Awaited<ReturnType<typeof redeemPublicPortalCode>>
     try {
-      const result = await redeemPublicPortalCode(token, code)
-      const refreshed = await fetchPublicPortalMeta(token)
-      const next = pickPortalSelection(normalizePortalNodes(refreshed), selectedNodeId, selectedClientKey)
-      setData(refreshed)
-      setSelectedNodeId(next.node?.node_id ?? null)
-      setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
-      setProtocol(preferredClientProtocol(next.client))
-      setRedeemCode('')
-      const applied = result.protocols_applied || []
-      const byProtocol = result.access_until_by_protocol || {}
-      const appliedDates = applied
-        .map((protocol) => byProtocol[protocol])
-        .filter((value): value is string => Boolean(value))
-        .sort()
-      const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
-      const protocolNames = applied
-        .map((protocol) => protocolLabel(protocol))
-        .join(', ')
-      if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
-        setToast(
-          `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
-        )
-      } else if (appliedLatest || result.access_until) {
-        setToast(
-          `Ключ принят${protocolNames ? ` (${protocolNames})` : ''}. Доступ до ${formatPortalDate(appliedLatest || result.access_until!)}`,
-        )
-      } else {
-        setToast('Ключ принят')
-      }
+      result = await redeemPublicPortalCode(requestToken, code)
     } catch (err: unknown) {
+      if (!stillOnToken()) return
       setRedeemError(err instanceof Error ? err.message : 'Не удалось активировать ключ')
-    } finally {
       setRedeeming(false)
+      return
+    }
+    if (!stillOnToken()) return
+    setRedeemCode('')
+    setMetaRefreshError(null)
+    const applied = result.protocols_applied || []
+    const byProtocol = result.access_until_by_protocol || {}
+    const appliedDates = applied
+      .map((protocol) => byProtocol[protocol])
+      .filter((value): value is string => Boolean(value))
+      .sort()
+    const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
+    const protocolNames = applied.map((protocol) => protocolLabel(protocol)).join(', ')
+    if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
+      setToast(
+        `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
+      )
+    } else if (appliedLatest || result.access_until) {
+      setToast(
+        `Ключ принят${protocolNames ? ` (${protocolNames})` : ''}. Доступ до ${formatPortalDate(appliedLatest || result.access_until!)}`,
+      )
+    } else {
+      setToast('Ключ принят')
+    }
+    const isMetaCurrent = requests.begin(requestToken)
+    try {
+      const refreshed = await fetchPublicPortalMeta(requestToken)
+      if (!stillOnToken() || !isMetaCurrent()) return
+      applyPortalMeta(refreshed)
+    } catch (err: unknown) {
+      if (!stillOnToken() || !isMetaCurrent()) return
+      setMetaRefreshError(err instanceof Error ? err.message : 'Не удалось обновить данные портала')
+    } finally {
+      if (stillOnToken()) setRedeeming(false)
     }
   }
 
@@ -550,7 +571,7 @@ export default function PortalPage() {
   }, [activeClient, protocol])
 
   const appLink = resolveAppDownload(data?.app_links, protocol, os)
-  const status = activeClient?.status
+  const status = portalStatusForProtocol(activeClient, protocol)
   const closedAccess: ClosedAccessView | null =
     data && data.kind === 'user' ? (data.closed_access ?? null) : null
 
@@ -558,11 +579,14 @@ export default function PortalPage() {
     data && data.kind === 'user' && !bannerDismissed ? (data.portal_banner ?? null) : null
 
   const handleDismissBanner = async () => {
-    setBannerDismissed(true)
+    const requestToken = token
     try {
-      await dismissPublicPortalBanner(token)
-    } catch {
-      /* баннер скрыт локально — повторная попытка не нужна */
+      await dismissPublicPortalBanner(requestToken)
+      if (requestToken !== tokenRef.current) return
+      setBannerDismissed(true)
+    } catch (err: unknown) {
+      if (requestToken !== tokenRef.current) return
+      setToast(err instanceof Error ? err.message : 'Не удалось скрыть уведомление')
     }
   }
 
@@ -630,7 +654,12 @@ export default function PortalPage() {
             className="shrink-0 border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
             title="Скопировать ссылку портала"
             onClick={async () => {
-              const ok = await copyText(window.location.href)
+              let ok = false
+              try {
+                ok = await copyText(window.location.href)
+              } catch {
+                ok = false
+              }
               setToast(ok ? 'Ссылка скопирована' : 'Не удалось скопировать')
             }}
           >
@@ -665,7 +694,7 @@ export default function PortalPage() {
           />
           <StatCard
             label="Истекает"
-            value={status?.expires_label || 'Бессрочно'}
+            value={portalExpiresLabel(status)}
             icon={<CalendarDays size={14} />}
             tone="border-orange-400/30 bg-orange-400/10 text-orange-300"
           />
@@ -782,6 +811,20 @@ export default function PortalPage() {
               </Button>
             </form>
             {redeemError && <p className="text-sm text-amber-300">{redeemError}</p>}
+            {metaRefreshError && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <span>Не удалось обновить данные портала: {metaRefreshError}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
+                  onClick={() => void handlePortalRefresh()}
+                >
+                  Обновить
+                </Button>
+              </div>
+            )}
           </section>
         )}
 

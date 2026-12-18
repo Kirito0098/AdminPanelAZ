@@ -374,8 +374,6 @@ class ServerMonitorService:
                     timestamps.append(bandwidth_point_timestamp(date, t))
                     rx_mbps.append(to_mbps_from_5min_bytes(m.get("rx", 0)))
                     tx_mbps.append(to_mbps_from_5min_bytes(m.get("tx", 0)))
-            else:
-                labels, timestamps, rx_mbps, tx_mbps = [""] * 288, [""] * 288, [0.0] * 288, [0.0] * 288
         else:
             need_days = 7 if rng == "7d" else 30
             use_days = sorted(days, key=sort_key_dt)[-need_days:]
@@ -385,12 +383,6 @@ class ServerMonitorService:
                 timestamps.append(bandwidth_point_timestamp(date, {"hour": 0, "minute": 0}))
                 rx_mbps.append(to_mbps_avg_per_day(d.get("rx", 0)))
                 tx_mbps.append(to_mbps_avg_per_day(d.get("tx", 0)))
-            if len(labels) < need_days:
-                pad = need_days - len(labels)
-                labels = [""] * pad + labels
-                timestamps = [""] * pad + timestamps
-                rx_mbps = [0.0] * pad + rx_mbps
-                tx_mbps = [0.0] * pad + tx_mbps
 
         days_sorted = sorted(days, key=sort_key_dt)
 

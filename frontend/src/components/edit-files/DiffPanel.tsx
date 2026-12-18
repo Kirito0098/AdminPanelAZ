@@ -6,7 +6,6 @@ type DiffPanelProps = {
   mode: DiffMode
   maxLines?: number
   compact?: boolean
-  className?: string
 }
 
 export default function DiffPanel({
@@ -14,11 +13,10 @@ export default function DiffPanel({
   mode,
   maxLines = 300,
   compact = false,
-  className,
 }: DiffPanelProps) {
   if (!ops.length) {
     return (
-      <div className={cn('text-sm text-muted-foreground', className)}>
+      <div className="text-sm text-muted-foreground">
         Изменений не найдено.
       </div>
     )
@@ -32,7 +30,6 @@ export default function DiffPanel({
       className={cn(
         'rounded-lg border border-zinc-700/80 bg-zinc-950/80',
         compact ? 'p-2' : 'p-2.5',
-        className,
       )}
     >
       <div

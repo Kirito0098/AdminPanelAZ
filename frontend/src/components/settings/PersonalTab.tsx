@@ -20,9 +20,32 @@ import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useTimezone } from '@/context/TimezoneContext'
 import { formatDateTime, getTimeZoneLabel } from '@/lib/datetime'
+import { PASSWORD_POLICY_HINT } from '@/lib/passwordPolicy'
+import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { cn } from '@/lib/utils'
 
 const AUTO_TZ = '__auto__'
+
+function PanelClock({ timeZone }: { timeZone: string }) {
+  const [now, setNow] = useState(() => new Date())
+  useIntervalWhenVisible(() => setNow(new Date()), 30_000, { runOnMount: true })
+
+  return (
+    <div className="rounded-lg border border-border/70 bg-muted/20 px-4 py-3">
+      <p className="text-xl font-semibold tabular-nums tracking-tight">
+        {now.toLocaleTimeString('ru-RU', {
+          timeZone,
+          hour: '2-digit',
+          minute: '2-digit',
+        })}
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(now)}</p>
+      <p className="mt-1.5 inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
+        {timeZone}
+      </p>
+    </div>
+  )
+}
 
 interface PersonalTabProps {
   theme: 'light' | 'dark'
@@ -68,7 +91,6 @@ export default function PersonalTab({
   const { isEnabled } = useFeatureModules()
   const { user } = useAuth()
   const [extrasOpen, setExtrasOpen] = useState(false)
-  const now = new Date()
 
   const showTelegramCard = isEnabled('telegram') && Boolean(user)
   const showNocCard = user?.role === 'admin'
@@ -92,19 +114,26 @@ export default function PersonalTab({
             </div>
           </CardHeader>
           <CardContent className="flex flex-1 flex-col">
-            <div className="grid grid-cols-1 flex-1 gap-3 sm:grid-cols-2">
+            <fieldset className="grid min-w-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+              <legend className="sr-only">Тема интерфейса</legend>
               {THEME_OPTIONS.map(({ value, label, hint, icon: Icon, preview, bar, dot }) => (
-                <button
+                <label
                   key={value}
-                  type="button"
-                  onClick={() => onThemeChange(value)}
                   className={cn(
-                    'flex h-full flex-col gap-3 rounded-lg border p-3 text-left transition-all',
+                    'relative flex h-full cursor-pointer flex-col gap-3 rounded-lg border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
                     theme === value
                       ? 'border-primary/40 bg-primary/5 ring-1 ring-primary/30'
                       : 'border-border/70 bg-muted/10 hover:border-muted-foreground/30 hover:bg-muted/30',
                   )}
                 >
+                  <input
+                    type="radio"
+                    name="panel-theme"
+                    value={value}
+                    checked={theme === value}
+                    onChange={() => onThemeChange(value)}
+                    className="sr-only"
+                  />
                   <div
                     className={cn(
                       'relative min-h-[4.5rem] flex-1 overflow-hidden rounded-lg border border-border/60 bg-gradient-to-br',
@@ -129,9 +158,9 @@ export default function PersonalTab({
                       <p className="text-[11px] leading-snug text-muted-foreground">{hint}</p>
                     </div>
                   </div>
-                </button>
+                </label>
               ))}
-            </div>
+            </fieldset>
           </CardContent>
         </Card>
 
@@ -150,15 +179,7 @@ export default function PersonalTab({
             </div>
           </CardHeader>
           <CardContent className="flex flex-1 flex-col justify-between gap-4">
-            <div className="rounded-lg border border-border/70 bg-muted/20 px-4 py-3">
-              <p className="text-xl font-semibold tabular-nums tracking-tight">
-                {now.toLocaleTimeString('ru-RU', { timeZone: effectiveTimeZone, hour: '2-digit', minute: '2-digit' })}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(now)}</p>
-              <p className="mt-1.5 inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
-                {effectiveTimeZone}
-              </p>
-            </div>
+            <PanelClock timeZone={effectiveTimeZone} />
             <div className="space-y-2">
               <Label htmlFor="timezone-select">Часовой пояс</Label>
               <Select
@@ -222,7 +243,7 @@ export default function PersonalTab({
             </div>
           </div>
           <div className="flex flex-col-reverse gap-3 border-t border-border/70 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">Минимум 8 символов, буквы и цифры</p>
+            <p className="text-xs text-muted-foreground">{PASSWORD_POLICY_HINT}</p>
             <Button type="submit" className="w-full gap-1.5 sm:w-auto sm:shrink-0">
               <Save size={16} />
               Сохранить пароль

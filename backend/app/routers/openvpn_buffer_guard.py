@@ -15,7 +15,9 @@ from app.schemas import (
     OpenVpnBufferGuardSettingsOut,
     OpenVpnBufferGuardSettingsUpdate,
 )
+from app.services.action_log import log_action
 from app.services.node_manager import get_adapter_for_node
+from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.openvpn_buffer_guard import (
     BufferGuardAgentOutdated,
     _parse_watch_units,
@@ -111,9 +113,10 @@ def get_openvpn_buffer_guard_settings(
 def update_openvpn_buffer_guard_settings(
     payload: OpenVpnBufferGuardSettingsUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    current_user: User = Depends(require_admin),
 ):
-    _get_node_or_404(db, payload.node_id)
+    node = _get_node_or_404(db, payload.node_id)
+    require_ha_primary_for_config_ops(db, node=node)
     try:
         OpenVpnBufferGuardMode(payload.mode)
     except ValueError as exc:
@@ -123,6 +126,18 @@ def update_openvpn_buffer_guard_settings(
         ) from exc
 
     settings_row = upsert_settings(db, payload.node_id, payload.model_dump())
+    log_action(
+        db,
+        action="openvpn_buffer_guard_settings",
+        user_id=getattr(current_user, "id", None),
+        username=getattr(current_user, "username", None),
+        details=(
+            f"node_id={payload.node_id};enabled={payload.enabled};mode={payload.mode};"
+            f"threshold={payload.threshold_count};window={payload.window_seconds};"
+            f"escalate={payload.escalate_after_seconds};cooldown={payload.cooldown_minutes};"
+            f"temp_ban={payload.temp_ban_minutes};units={','.join(payload.watch_units)}"
+        ),
+    )
     return _settings_to_response(settings_row)
 
 
@@ -143,14 +158,22 @@ def list_openvpn_buffer_guard_events(
 def scan_openvpn_buffer_guard(
     payload: OpenVpnBufferGuardScanRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    current_user: User = Depends(require_admin),
 ):
     node = _get_node_or_404(db, payload.node_id)
+    require_ha_primary_for_config_ops(db, node=node)
     adapter = get_adapter_for_node(node)
     try:
         results = run_guard_pass(db, adapter, node.id, manual=True)
     except BufferGuardAgentOutdated as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    log_action(
+        db,
+        action="openvpn_buffer_guard_scan",
+        user_id=getattr(current_user, "id", None),
+        username=getattr(current_user, "username", None),
+        details=f"node_id={node.id};results={len(results)}",
+    )
     return results
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
@@ -290,8 +290,13 @@ export default function EditFilesPage() {
   const [transferLoading, setTransferLoading] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [loadedFile, setLoadedFile] = useState<LoadedEditFile | null>(null)
+  const [staleDraftNodeId, setStaleDraftNodeId] = useState<number | null>(null)
+  const unsavedRef = useRef(false)
+  const loadedFileRef = useRef<LoadedEditFile | null>(null)
+  const activeTargetRef = useRef<{ key: string | null; nodeId: number | null }>({ key: null, nodeId: null })
 
   const activeNodeId = activeNode?.id ?? null
+  activeTargetRef.current = { key: activeKey, nodeId: activeNodeId }
   const listRequests = useLatestRequest(activeNodeId)
   const fileRequests = useLatestRequest(activeNodeId)
   const editorInSync = editorMatchesTarget(loadedFile, activeKey, activeNodeId)
@@ -305,6 +310,8 @@ export default function EditFilesPage() {
   const isHaReplica = activeNodeHa?.role === 'replica'
   const showTransferButton = isAdmin && nodes.length > 1 && !isHaReplica
   const hasUnsavedChanges = content !== savedContent
+  unsavedRef.current = hasUnsavedChanges
+  loadedFileRef.current = loadedFile
 
   const active = files.find((f) => f.key === activeKey)
   const activeMeta = activeKey ? getFileMeta(activeKey) : null
@@ -325,15 +332,18 @@ export default function EditFilesPage() {
     return { lines: lineCount(content), bytes }
   }, [content])
 
-  const liveDiff = useMemo(() => buildLightDiff(savedContent, content), [savedContent, content])
-  const diskDiff = useMemo(
-    () => (diskContent != null ? buildLightDiff(diskContent, content) : null),
-    [diskContent, content],
+  const diffRequested = diffOpen || confirmApply
+  const liveDiff = useMemo(
+    () => (diffRequested ? buildLightDiff(savedContent, content) : null),
+    [diffRequested, savedContent, content],
   )
-  const activeDiff =
-    diffBaseline === 'disk' && diskDiff != null ? diskDiff : liveDiff
-  const liveDiffCounts = useMemo(() => countDiffOps(liveDiff.ops), [liveDiff.ops])
-  const activeDiffCounts = useMemo(() => countDiffOps(activeDiff.ops), [activeDiff.ops])
+  const diskDiff = useMemo(
+    () => (diffRequested && diskContent != null ? buildLightDiff(diskContent, content) : null),
+    [diffRequested, diskContent, content],
+  )
+  const activeDiff = diffBaseline === 'disk' && diskDiff != null ? diskDiff : liveDiff
+  const liveDiffCounts = useMemo(() => countDiffOps(liveDiff?.ops ?? []), [liveDiff])
+  const activeDiffCounts = useMemo(() => countDiffOps(activeDiff?.ops ?? []), [activeDiff])
 
   const diffSummaryText = useMemo(() => {
     if (diffBaseline === 'disk' && diskContent != null) {
@@ -358,19 +368,20 @@ export default function EditFilesPage() {
     setLoadError(null)
     startGlobal()
     const isCurrent = listRequests.begin()
+    let ok = false
     try {
       const list = await getEditFiles()
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       setFiles(list)
       const fileParam = searchParams.get('file')
       const validParam = fileParam && list.some((f) => f.key === fileParam) ? fileParam : null
       setActiveKey((prev) => {
-        if (validParam) return validParam
         if (prev && list.some((f) => f.key === prev)) return prev
-        return list[0]?.key ?? null
+        return validParam ?? list[0]?.key ?? null
       })
+      ok = true
     } catch (err) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки списка файлов'
       setLoadError(message)
       notifyError(message)
@@ -378,17 +389,21 @@ export default function EditFilesPage() {
       if (isCurrent()) setLoading(false)
       doneGlobal()
     }
+    return ok
   }, [doneGlobal, listRequests, notifyError, searchParams, startGlobal])
 
   const loadFileContent = useCallback(
     (key: string) => {
       setFileLoading(true)
       setFileError(null)
+      let ok = false
       return loadEditFile(fileRequests, key, activeNodeId, getEditFileContent, {
         apply: (loaded, text) => {
+          ok = true
           setContent(text)
           setSavedContent(text)
           setLoadedFile(loaded)
+          setStaleDraftNodeId(null)
           setDiffOpen(false)
           resetDiffBaseline()
         },
@@ -401,7 +416,7 @@ export default function EditFilesPage() {
           notifyError(message)
         },
         settle: () => setFileLoading(false),
-      })
+      }).then(() => ok)
     },
     [activeNodeId, fileRequests, notifyError, resetDiffBaseline],
   )
@@ -413,8 +428,25 @@ export default function EditFilesPage() {
 
   useEffect(() => {
     if (!activeKey) return
+    const loaded = loadedFileRef.current
+    const nodeId = activeNode?.id ?? null
+    // Typed text belongs to the file of the node it was read from: switching the node
+    // must not silently overwrite it (saving is already blocked by editorInSync).
+    if (unsavedRef.current && loaded) {
+      if (loaded.nodeId !== nodeId) {
+        setStaleDraftNodeId(nodeId)
+        setDiffOpen(false)
+        resetDiffBaseline()
+        return
+      }
+      if (loaded.key === activeKey) {
+        setStaleDraftNodeId(null)
+        return
+      }
+    }
+    setStaleDraftNodeId(null)
     loadFileContent(activeKey)
-  }, [activeKey, loadFileContent, activeNode?.id])
+  }, [activeKey, loadFileContent, activeNode?.id, resetDiffBaseline])
 
   const selectFile = (key: string) => {
     if (key === activeKey) return
@@ -446,29 +478,39 @@ export default function EditFilesPage() {
   }
 
   const refreshFromNode = async () => {
-    await loadFileList()
-    if (activeKey) await loadFileContent(activeKey)
-    success('Данные обновлены')
+    const listOk = await loadFileList()
+    const contentOk = activeKey ? await loadFileContent(activeKey) : true
+    if (listOk && contentOk) success('Данные обновлены')
   }
 
   const handleSaveOnly = async () => {
     if (!activeKey || !isAdmin || !editorInSync) return
+    const saveKey = activeKey
+    const saveNodeId = activeNodeId
+    const saveContent = content
+    const savedTitle = active?.title ?? saveKey
     setSaving(true)
     try {
       const resp = await withInline(
-        () => saveEditFilesBatch({ [activeKey]: content }, false),
+        () => saveEditFilesBatch({ [saveKey]: saveContent }, false),
         'Сохранение файла...',
       )
-      setSavedContent(content)
-      resetDiffBaseline()
+      const stillCurrent =
+        activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
+      if (stillCurrent) {
+        setSavedContent(saveContent)
+        resetDiffBaseline()
+      }
       if (resp.task_id) {
         trackBackgroundTask(resp.task_id, {
           onComplete: () => success('Список сохранён, фоновое применение завершено'),
           onError: (task, message) => notifyError(task?.error || task?.message || message),
         })
-        success('Список сохранён — применение в фоне')
+        success(
+          stillCurrent ? 'Список сохранён — применение в фоне' : `Список «${savedTitle}» сохранён — применение в фоне`,
+        )
       } else {
-        success('Список сохранён на сервере')
+        success(stillCurrent ? 'Список сохранён на сервере' : `Список «${savedTitle}» сохранён на сервере`)
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
@@ -479,30 +521,45 @@ export default function EditFilesPage() {
 
   const handleSaveApply = async () => {
     if (!activeKey || !isAdmin || !editorInSync) return
+    const saveKey = activeKey
+    const saveNodeId = activeNodeId
+    const saveContent = content
+    const savedIsKresd = activeIsKresd
+    const savedTitle = active?.title ?? saveKey
     setConfirmApply(false)
     setSaving(true)
     try {
       const resp = await withInline(
-        () => saveEditFile(activeKey, content),
-        activeIsKresd ? 'Сохранение...' : 'Сохранение (doall в фоне)...',
+        () => saveEditFile(saveKey, saveContent),
+        savedIsKresd ? 'Сохранение...' : 'Сохранение (doall в фоне)...',
       )
-      setSavedContent(content)
-      resetDiffBaseline()
+      const stillCurrent =
+        activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
+      if (stillCurrent) {
+        setSavedContent(saveContent)
+        resetDiffBaseline()
+      }
       if (resp.task_id) {
         trackBackgroundTask(resp.task_id, {
           onComplete: () =>
             success(
-              activeIsKresd
-                ? 'HA-репликация DNS-файла завершена'
-                : 'doall.sh завершён — правила маршрутизации обновлены',
+              stillCurrent
+                ? savedIsKresd
+                  ? 'HA-репликация DNS-файла завершена'
+                  : 'doall.sh завершён — правила маршрутизации обновлены'
+                : savedIsKresd
+                  ? `HA-репликация файла «${savedTitle}» завершена`
+                  : `doall.sh для файла «${savedTitle}» завершён — правила маршрутизации обновлены`,
             ),
           onError: (task, message) => notifyError(task?.error || task?.message || message),
         })
       }
       success(
-        activeIsKresd
-          ? 'Сохранено — DNS обновлён, HA в фоне'
-          : 'Сохранено — doall.sh запущен в фоне',
+        stillCurrent
+          ? savedIsKresd
+            ? 'Сохранено — DNS обновлён, HA в фоне'
+            : 'Сохранено — doall.sh запущен в фоне'
+          : `Файл «${savedTitle}» сохранён`,
       )
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
@@ -512,13 +569,24 @@ export default function EditFilesPage() {
   }
 
   const handleRevert = () => {
-    setContent(savedContent)
+    if (staleDraftNodeId != null && activeKey) {
+      void loadFileContent(activeKey)
+    } else {
+      setContent(savedContent)
+    }
     resetDiffBaseline()
     success('Изменения отменены')
   }
 
   const handleCompareWithDisk = async () => {
-    if (!activeKey || nodeOffline || fileLoading) return
+    if (
+      !activeKey ||
+      nodeOffline ||
+      fileLoading ||
+      staleDraftNodeId != null ||
+      !editorInSync
+    )
+      return
     setDiskCompareLoading(true)
     const isCurrent = fileRequests.begin()
     try {
@@ -700,6 +768,22 @@ export default function EditFilesPage() {
             />
           </CardContent>
         </Card>
+      ) : files.length === 0 ? (
+        <Card>
+          <CardContent>
+            <EmptyState
+              icon={FileCode}
+              title="Списки не найдены"
+              description={`На узле «${activeNode?.name ?? 'не выбран'}» не найдено ни одного списка. Обновите данные — если списки не появятся, проверьте связь с сервером.`}
+              action={
+                <Button onClick={loadFileList} disabled={loading}>
+                  Обновить
+                </Button>
+              }
+              className="py-10"
+            />
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start">
           <aside className="hidden overflow-hidden rounded-lg border bg-card lg:block">
@@ -783,6 +867,21 @@ export default function EditFilesPage() {
                       ) : null}
                     </p>
                   ) : null}
+                  {staleDraftNodeId != null ? (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      Правки относятся к файлу другого узла — сохранение заблокировано.{' '}
+                      <button
+                        type="button"
+                        className="underline underline-offset-2"
+                        onClick={() => {
+                          setStaleDraftNodeId(null)
+                          if (activeKey) void loadFileContent(activeKey)
+                        }}
+                      >
+                        Загрузить с текущего узла
+                      </button>
+                    </p>
+                  ) : null}
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-xs">
                   <Badge variant="outline" className="tabular-nums">
@@ -845,11 +944,11 @@ export default function EditFilesPage() {
                 <Textarea
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  readOnly={!isAdmin}
                   placeholder={
                     activeMeta?.placeholder ?? 'Введите значения — по одному на строку'
                   }
                   className={EDITOR_TEXTAREA_CLASS}
+                  readOnly={nodeReadonly}
                   spellCheck={false}
                 />
               )}
@@ -874,7 +973,17 @@ export default function EditFilesPage() {
                         size="sm"
                         className="h-8 gap-1.5"
                         onClick={() => void handleCompareWithDisk()}
-                        disabled={diskCompareLoading || nodeReadonly}
+                        disabled={
+                          diskCompareLoading ||
+                          nodeReadonly ||
+                          staleDraftNodeId != null ||
+                          !editorInSync
+                        }
+                        title={
+                          staleDraftNodeId != null || !editorInSync
+                            ? 'Сравнение недоступно, пока черновик от другого узла'
+                            : undefined
+                        }
                         aria-label="Сравнить с сервером"
                       >
                         {diskCompareLoading ? (
@@ -885,14 +994,16 @@ export default function EditFilesPage() {
                         С сервером
                       </Button>
                     ) : null}
-                    <span className="text-xs text-muted-foreground">{diffSummaryText}</span>
+                    {diffOpen ? (
+                      <span className="text-xs text-muted-foreground">{diffSummaryText}</span>
+                    ) : null}
                   </div>
-                  {diffOpen ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
+                  {diffOpen && activeDiff ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
                 </div>
               )}
 
               {isAdmin && !fileLoading && !fileError ? (
-                <div className="sticky bottom-0 z-10 -mx-3 flex flex-col gap-2 border-t bg-card/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-card/80 sm:-mx-4 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+                <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="max-w-xl text-[11px] leading-snug text-muted-foreground">
                     {activeIsKresd ? (
                       <>
@@ -907,11 +1018,11 @@ export default function EditFilesPage() {
                       </>
                     )}
                   </p>
-                  <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                  <div className="flex flex-wrap gap-2 sm:flex-row">
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="w-full sm:w-auto"
+                      className="flex-1 sm:flex-none"
                       onClick={handleRevert}
                       disabled={!hasUnsavedChanges || saving || nodeReadonly}
                       aria-label="Отменить правки"
@@ -923,7 +1034,7 @@ export default function EditFilesPage() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="w-full sm:w-auto"
+                        className="flex-1 sm:flex-none"
                         onClick={handleSaveOnly}
                         disabled={!hasUnsavedChanges || saving || nodeReadonly || !editorInSync}
                         title="Записать на сервер без обновления VPN"
@@ -947,12 +1058,6 @@ export default function EditFilesPage() {
                 </div>
               ) : null}
 
-              {!isAdmin && user?.role === 'user' ? (
-                <SettingsAlert variant="info" title="Только просмотр">
-                  Редактировать списки могут только администраторы. Вы можете посмотреть текущее
-                  содержимое на сервере {activeNode?.name ?? ''}.
-                </SettingsAlert>
-              ) : null}
             </CardContent>
           </Card>
         </div>
@@ -1009,7 +1114,7 @@ export default function EditFilesPage() {
         onConfirm={handleSaveApply}
         className="max-w-2xl"
       >
-        {(liveDiffCounts.added > 0 || liveDiffCounts.removed > 0) && (
+        {liveDiff && (liveDiffCounts.added > 0 || liveDiffCounts.removed > 0) && (
           <DiffPanel ops={liveDiff.ops} mode={liveDiff.mode} compact maxLines={20} />
         )}
       </ConfirmDialog>

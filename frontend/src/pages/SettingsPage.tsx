@@ -1,13 +1,17 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { Settings, User as UserIcon } from 'lucide-react'
+import { Lock, Save, Settings, User as UserIcon } from 'lucide-react'
 import { Navigate, NavLink, useParams } from 'react-router-dom'
 import { ApiError, changePassword, createUser, getSettings, getUsers } from '@/api/client'
 import { deleteProvisionedUser } from '@/api/users'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import EmptyState from '@/components/ui/EmptyState'
+import { Button } from '@/components/ui/button'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
+import { PANEL_USER_DELETE_CONFIG_WARNING, panelUserDeleteResultMessage } from '@/lib/panelUserDelete'
+import { newPasswordError } from '@/lib/passwordPolicy'
 import BackupTab from '@/components/settings/BackupTab'
 import BellNotifyMatrix from '@/components/settings/BellNotifyMatrix'
 import ConfigDeliveryTab from '@/components/settings/ConfigDeliveryTab'
@@ -28,6 +32,7 @@ import SettingsSectionBrowser from '@/components/settings/SettingsSectionBrowser
 import { getSectionMeta } from '@/components/settings/settingsLabels'
 import PanelOpsTab from '@/components/settings/PanelOpsTab'
 import DiagnosticsTabs from '@/components/settings/DiagnosticsTabs'
+import SupportTab from '@/components/settings/SupportTab'
 import UpdatesTab from '@/components/settings/UpdatesTab'
 import UsersTab from '@/components/settings/UsersTab'
 import VpnNetworkTab from '@/components/settings/VpnNetworkTab'
@@ -125,6 +130,11 @@ export default function SettingsPage() {
       notifyError('Укажите пароль')
       return
     }
+    const createPasswordError = newPasswordError(newPassword)
+    if (createPasswordError) {
+      notifyError(createPasswordError)
+      return
+    }
     try {
       await createUser({ username: createdName, password: newPassword, role: newRole })
       setNewUsername('')
@@ -141,16 +151,17 @@ export default function SettingsPage() {
       title: 'Удалить пользователя?',
       description: (
         <>
-          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.
+          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.{' '}
+          {PANEL_USER_DELETE_CONFIG_WARNING}
         </>
       ),
       confirmLabel: 'Удалить',
       destructive: true,
       onConfirm: async () => {
         try {
-          await deleteProvisionedUser(id)
+          const result = await deleteProvisionedUser(id)
           setUsers(await getUsers())
-          success(`Пользователь «${name}» удалён`)
+          success(panelUserDeleteResultMessage(result?.message, name))
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
         }
@@ -164,8 +175,13 @@ export default function SettingsPage() {
       notifyError('Укажите текущий пароль')
       return
     }
-    if (!newPwd || newPwd.length < 4) {
-      notifyError('Новый пароль слишком короткий')
+    if (!newPwd) {
+      notifyError('Введите пароль')
+      return
+    }
+    const passwordError = newPasswordError(newPwd)
+    if (passwordError) {
+      notifyError(passwordError)
       return
     }
     try {
@@ -188,7 +204,35 @@ export default function SettingsPage() {
   }
 
   if (sectionParam && !activeSection) {
-    return <Navigate to="/settings" replace />
+    if (!isValidSettingsSection(sectionParam)) {
+      return <Navigate to="/settings" replace />
+    }
+    const unavailableMeta = getSectionMeta(sectionParam)
+    return (
+      <div className="flex flex-col gap-6 orientation-compact-settings-page">
+        <HaReplicaBanner />
+        <PageSectionHeader
+          icon={Settings}
+          title={unavailableMeta.title}
+          description="Раздел недоступен для вашей учётной записи"
+          docsHref={DOCS.settings}
+        />
+        <EmptyState
+          icon={Lock}
+          title={isAdmin ? 'Раздел недоступен' : 'Раздел доступен администратору'}
+          description={
+            isAdmin
+              ? 'Раздел отключён в «Разделах панели» или недоступен на активном узле.'
+              : 'Этот раздел открывается только под учётной записью администратора.'
+          }
+          action={
+            <Button asChild>
+              <NavLink to="/settings">Все настройки</NavLink>
+            </Button>
+          }
+        />
+      </div>
+    )
   }
 
   if (!sectionParam) {
@@ -263,10 +307,10 @@ export default function SettingsPage() {
         return <PanelOpsTab />
       case 'tests':
         return <DiagnosticsTabs />
+      case 'support':
+        return <SupportTab />
       case 'vpn_network':
         return <VpnNetworkTab />
-      default:
-        return null
     }
   }
 
@@ -300,6 +344,10 @@ export default function SettingsPage() {
             hint={sectionMeta.hint}
             docsHref={sectionMeta.docsHref}
           />
+          <p className="flex items-start gap-1.5 px-1 text-[11px] text-muted-foreground">
+            <Save size={12} className="mt-0.5 shrink-0" aria-hidden />
+            <span>{sectionMeta.saveModeHint}</span>
+          </p>
           {renderSection()}
         </div>
       </div>

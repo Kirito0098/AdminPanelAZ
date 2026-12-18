@@ -1,5 +1,5 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import time
 
 from datetime import datetime
 
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin, tg_mini_token_allowed
 from app.database import get_db
-from app.models import Node, User, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeSyncGroup, User, UserRole, VpnConfig, VpnType
 from app.schemas import (
     ConfigTagResponse,
     EffectiveVisibleVpnProfilesResponse,
@@ -23,6 +23,7 @@ from app.schemas import (
     VpnConfigResponse,
     VpnConfigUpdate,
 )
+from app.services.action_log import log_action
 from app.services.self_service import (
     awg2_ttl_for_actor,
     build_quota_payload,
@@ -44,6 +45,7 @@ from app.services.config_csv_ops import (
 )
 from app.services.config_tags import get_tags_for_configs, resolve_config_ids_by_tags
 from app.services.feature_guards import get_feature_service, require_vpn_type
+from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
 from app.services.client_local_ip import build_client_local_ip_map
 from app.services.config_import import format_config_disk_sync_message, import_clients_from_disk
@@ -57,7 +59,7 @@ from app.services.node_sync.groups import (
     find_sync_group_containing_node,
     require_ha_primary_for_client_ops,
 )
-from app.services.openvpn_cert import days_remaining_until, refresh_config_cert_expiry
+from app.services.openvpn_cert import days_remaining_until, refresh_config_cert_expiry, revoke_superseded_client_certs
 from app.services.openvpn_profile_repair import finalize_openvpn_profiles_after_add
 from app.services.openvpn_group import (
     filter_openvpn_profile_files,
@@ -81,7 +83,19 @@ from app.services.vpn_profile_visibility import (
 
 router = APIRouter(prefix="/configs", tags=["configs"])
 
-PROFILE_FILES_MAX_WORKERS = 12
+# Один общий бюджет на последовательный обход клиентов, когда batch-маршрута у агента нет.
+PROFILE_FILES_FALLBACK_BUDGET_S = 20.0
+MAX_CONFIG_CSV_IMPORT_BYTES = 10 * 1024 * 1024
+
+# Коды node_link_errors: узел недоступен/занят — повтор по одному клиенту только умножает ожидание.
+_NODE_LINK_ERROR_CODES = frozenset(
+    {"node_unreachable", "node_timeout", "node_busy", "node_auth", "node_tls_mismatch"}
+)
+
+
+def _is_node_link_error(exc: HTTPException) -> bool:
+    detail = exc.detail
+    return isinstance(detail, dict) and str(detail.get("code") or "") in _NODE_LINK_ERROR_CODES
 
 
 def _local_ip_for_config(db: Session, config: VpnConfig, adapter: NodeAdapter | None = None) -> str | None:
@@ -103,17 +117,22 @@ def _active_node_id(db: Session) -> int:
     return get_active_node(db).id
 
 
-def _scoped_config_query(db: Session, query=None):
+def _remote_addr(request: Request | None) -> str | None:
+    if request is None:
+        return None
+    return ip_restriction_service.get_client_ip(request)
+
+
+def _scoped_config_node_id(db: Session) -> int:
     active_node = get_active_node(db)
     group, _role = find_sync_group_containing_node(db, active_node.id)
+    return group.primary_node_id if group else active_node.id
+
+
+def _scoped_config_query(db: Session, query=None):
     base = query if query is not None else db.query(VpnConfig)
-    if group:
-        return base.filter(
-            VpnConfig.node_id == group.primary_node_id,
-            VpnConfig.ha_primary_config_id.is_(None),
-        )
     return base.filter(
-        VpnConfig.node_id == active_node.id,
+        VpnConfig.node_id == _scoped_config_node_id(db),
         VpnConfig.ha_primary_config_id.is_(None),
     )
 
@@ -133,12 +152,18 @@ def _get_config_for_active_node(db: Session, config_id: int) -> VpnConfig | None
     return None
 
 
-def _ha_info_for_config(db: Session, config: VpnConfig) -> VpnConfigHaInfo | None:
+def _ha_info_for_config(
+    db: Session,
+    config: VpnConfig,
+    *,
+    ha_groups: dict[int, NodeSyncGroup] | None = None,
+) -> VpnConfigHaInfo | None:
     if not config.sync_group_id:
         return None
-    from app.models import NodeSyncGroup
-
-    group = db.get(NodeSyncGroup, config.sync_group_id)
+    if ha_groups is not None:
+        group = ha_groups.get(config.sync_group_id)
+    else:
+        group = db.get(NodeSyncGroup, config.sync_group_id)
     meta = build_ha_metadata(group)
     if not meta:
         return None
@@ -184,11 +209,17 @@ def _to_response(
     tags: list[ConfigTagResponse] | None = None,
     ha_replicate_warning: str | None = None,
     ha_sync_task_id: str | None = None,
+    cert_renew_warning: str | None = None,
     visibility_policy: dict | None = None,
     local_ip: str | None = None,
     viewer: User | None = None,
+    owners: dict[int, User] | None = None,
+    ha_groups: dict[int, NodeSyncGroup] | None = None,
 ) -> VpnConfigResponse:
-    owner = db.query(User).filter(User.id == config.owner_id).first()
+    if owners is not None:
+        owner = owners.get(config.owner_id)
+    else:
+        owner = db.query(User).filter(User.id == config.owner_id).first()
     # C7: owner id/username only for admin or the owner (grantee sees neither).
     # No viewer (internal callers) → keep fields; API paths always pass current_user.
     show_owner = viewer is None or (
@@ -222,9 +253,14 @@ def _to_response(
         updated_at=config.updated_at,
         profile_files=files,
         tags=tags or [],
-        ha=_ha_info_for_config(db, config),
+        ha=(
+            _ha_info_for_config(db, config, ha_groups=ha_groups)
+            if ha_groups is not None
+            else _ha_info_for_config(db, config)
+        ),
         ha_replicate_warning=ha_replicate_warning,
         ha_sync_task_id=ha_sync_task_id,
+        cert_renew_warning=cert_renew_warning,
         local_ip=local_ip,
     )
 
@@ -232,6 +268,22 @@ def _to_response(
 def _list_accessible_configs(db: Session, current_user: User) -> list[VpnConfig]:
     query = _scoped_config_query(db)
     return list_accessible_configs(db, current_user, query)
+
+
+def _owners_for_configs(db: Session, configs: list[VpnConfig]) -> dict[int, User]:
+    """Owners of a whole page in one query, so response rows resolve them from memory."""
+    owner_ids = {config.owner_id for config in configs if config.owner_id is not None}
+    if not owner_ids:
+        return {}
+    return {user.id: user for user in db.query(User).filter(User.id.in_(owner_ids)).all()}
+
+
+def _sync_groups_for_configs(db: Session, configs: list[VpnConfig]) -> dict[int, NodeSyncGroup]:
+    group_ids = {config.sync_group_id for config in configs if config.sync_group_id is not None}
+    if not group_ids:
+        return {}
+    rows = db.query(NodeSyncGroup).filter(NodeSyncGroup.id.in_(group_ids)).all()
+    return {group.id: group for group in rows}
 
 
 def _fetch_profile_files_map(
@@ -246,29 +298,38 @@ def _fetch_profile_files_map(
 
     clients = [(c.client_name, c.vpn_type) for c in configs]
     files_by_key: dict[str, list[dict[str, str]]] = {}
+    fallback_allowed = True
     try:
-        files_by_key = adapter.get_profile_files_batch(clients)
-    except Exception:
-        files_by_key = {}
+        files_by_key = adapter.get_profile_files_batch(clients) or {}
+    except HTTPException as exc:
+        # Узел недоступен/занят/не принял ключ — это уже классифицированная ошибка узла.
+        # Повтор по одному клиенту дал бы пустые профили после минут ожидания.
+        if _is_node_link_error(exc):
+            raise
+        # Старый агент без batch-маршрута: 404/405 — повод спросить профили по одному.
+        fallback_allowed = exc.status_code in (
+            status.HTTP_404_NOT_FOUND,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+    except Exception:  # noqa: BLE001 - неизвестный сбой batch не должен множить запросы к узлу
+        fallback_allowed = False
 
     missing = [
         c
         for c in configs
         if profile_files_batch_key(c.client_name, c.vpn_type) not in files_by_key
     ]
-    if missing:
-        with ThreadPoolExecutor(max_workers=PROFILE_FILES_MAX_WORKERS) as pool:
-            futures = {
-                pool.submit(adapter.get_profile_files, c.client_name, c.vpn_type): c
-                for c in missing
-            }
-            for future in as_completed(futures):
-                config = futures[future]
-                key = profile_files_batch_key(config.client_name, config.vpn_type)
-                try:
-                    files_by_key[key] = future.result()
-                except Exception:
-                    files_by_key[key] = []
+    if missing and fallback_allowed:
+        # Агент сериализует запросы на host:port, поэтому идём по одному и с общим бюджетом.
+        deadline = time.monotonic() + PROFILE_FILES_FALLBACK_BUDGET_S
+        for config in missing:
+            if time.monotonic() >= deadline:
+                break
+            key = profile_files_batch_key(config.client_name, config.vpn_type)
+            try:
+                files_by_key[key] = adapter.get_profile_files(config.client_name, config.vpn_type)
+            except Exception:  # noqa: BLE001 - без профилей остаётся остальная карточка конфига
+                files_by_key[key] = []
 
     result: dict[int, list[dict[str, str]]] = {}
     for config in configs:
@@ -380,7 +441,7 @@ def list_configs(
     openvpn_group = resolve_openvpn_group_for_user(db, current_user)
     configs = _list_accessible_configs(db, current_user)
     if tag_ids:
-        node_id = _active_node_id(db)
+        node_id = _scoped_config_node_id(db)
         allowed_ids = {c.id for c in configs}
         matched = set(resolve_config_ids_by_tags(db, node_id, tag_ids))
         configs = [c for c in configs if c.id in matched and c.id in allowed_ids]
@@ -394,6 +455,8 @@ def list_configs(
             visibility_policy=visibility_policy,
         )
     tags_map = get_tags_for_configs(db, [c.id for c in configs]) if configs else {}
+    owners = _owners_for_configs(db, configs)
+    ha_groups = _sync_groups_for_configs(db, configs)
     local_ip_map: dict[str, str] = {}
     if configs:
         try:
@@ -422,6 +485,8 @@ def list_configs(
             ],
             local_ip=local_ip_map.get(c.client_name.strip().lower()),
             viewer=current_user,
+            owners=owners,
+            ha_groups=ha_groups,
         )
         for c in configs
     ]
@@ -501,7 +566,7 @@ def export_configs_csv(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    node_id = _active_node_id(db)
+    node_id = _scoped_config_node_id(db)
     stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
     filename = f"vpn-configs-node{node_id}-{stamp}.csv"
     return StreamingResponse(
@@ -516,9 +581,19 @@ def import_configs_csv(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    request: Request = None,
 ):
     require_ha_primary_for_client_ops(db)
-    content = file.file.read()
+    node_id = _active_node_id(db)
+    too_large_message = (
+        f"Размер файла больше {MAX_CONFIG_CSV_IMPORT_BYTES // (1024 * 1024)} МБ — "
+        "разделите импорт на несколько файлов"
+    )
+    if file.size is not None and int(file.size) > MAX_CONFIG_CSV_IMPORT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=too_large_message)
+    content = file.file.read(MAX_CONFIG_CSV_IMPORT_BYTES + 1)
+    if len(content) > MAX_CONFIG_CSV_IMPORT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=too_large_message)
     if not content:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл пуст")
     try:
@@ -527,10 +602,18 @@ def import_configs_csv(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     if should_import_async(len(rows)):
-        task_id = enqueue_config_csv_import(db, rows=rows, actor=admin)
+        task_id = enqueue_config_csv_import(rows=rows, node_id=node_id, actor=admin)
         task = background_task_service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Не удалось создать задачу")
+        log_action(
+            db,
+            action="config_import",
+            user_id=admin.id,
+            username=admin.username,
+            remote_addr=_remote_addr(request),
+            details=f"rows={len(rows)}, task={task_id}, async=true",
+        )
         return background_task_service.build_accepted_payload(
             task,
             f"Импорт {len(rows)} клиент(ов) поставлен в очередь",
@@ -538,8 +621,17 @@ def import_configs_csv(
 
     result = run_config_csv_import(
         rows=rows,
+        node_id=node_id,
         actor_username=admin.username,
         default_owner_id=admin.id,
+    )
+    log_action(
+        db,
+        action="config_import",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=_remote_addr(request),
+        details=f"rows={len(rows)}, {result['message']}",
     )
     return {"success": True, "async": False, "message": result["message"], "result": json.loads(result["output"])}
 
@@ -548,9 +640,9 @@ def import_configs_csv(
 @tg_mini_token_allowed
 def create_config(
     payload: VpnConfigCreate,
-    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     # D3: пользователь с планом создаёт конфиги только через «Мои конфиги»
     # (Mini App / /me/plan-configs) или через администратора.
@@ -610,6 +702,14 @@ def create_config(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    log_action(
+        db,
+        action="config_create",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={config.id}, client={config.client_name}, type={config.vpn_type.value}, owner={config.owner_id}",
+    )
     return _to_response(
         config,
         db,
@@ -653,6 +753,7 @@ def update_config(
     payload: VpnConfigUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     config = _get_config_for_active_node(db, config_id)
     if not config or not _can_access_config(current_user, config, db):
@@ -669,6 +770,7 @@ def update_config(
     metadata_changed = False
     cert_renewed = False
     renewed_days: int | None = None
+    cert_renew_warning: str | None = None
 
     if payload.description is not None:
         config.description = payload.description
@@ -695,6 +797,7 @@ def update_config(
         )
         config.cert_expire_days = days
         refresh_config_cert_expiry(config, adapter)
+        cert_renew_warning = revoke_superseded_client_certs(adapter, config.client_name)
         cert_renewed = True
         renewed_days = days
 
@@ -716,6 +819,14 @@ def update_config(
     if metadata_changed:
         maybe_replicate_config_metadata(db, node_id=node.id, primary_config=config)
 
+    log_action(
+        db,
+        action="config_update",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={config.id}, client={config.client_name}, owner={config.owner_id}",
+    )
     return _to_response(
         config,
         db,
@@ -725,6 +836,7 @@ def update_config(
         local_ip=_local_ip_for_config(db, config),
         viewer=current_user,
         ha_sync_task_id=ha_sync_task_id,
+        cert_renew_warning=cert_renew_warning,
     )
 
 
@@ -747,23 +859,52 @@ def delete_config(
     _raise_if_cannot_mutate(current_user, config)
 
     require_ha_primary_for_client_ops(db)
+    deleted_id = config.id
     client_name = config.client_name
     owner = db.get(User, config.owner_id)
     was_in_plan = owner is not None and is_in_plan_config(db, owner, config)
     deprovision_config(db, config=config, actor=current_user, notify=True, request=request)
-    if was_in_plan:
-        owner.provision_state = "pending"
+    if was_in_plan and owner is not None:
+        from app.services.user_provisioning import enqueue_user_provision, recompute_provision_state
+
+        owner.provision_state = recompute_provision_state(db, owner)
         db.commit()
+        enqueue_user_provision(
+            db,
+            user_id=owner.id,
+            actor_username=current_user.username,
+            confirm_deletions=False,
+        )
+    log_action(
+        db,
+        action="config_delete",
+        user_id=current_user.id,
+        username=current_user.username,
+        remote_addr=_remote_addr(request),
+        details=f"id={deleted_id}, client={client_name}",
+    )
     return MessageResponse(message=f"Клиент '{client_name}' удалён")
 
 
 @router.post("/sync", response_model=MessageResponse)
-def sync_from_antizapret(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def sync_from_antizapret(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    request: Request = None,
+):
     """Синхронизация клиентов AntiZapret с базой данных (импорт с диска и удаление устаревших записей)."""
     require_ha_primary_for_client_ops(db)
-    admin = db.query(User).filter(User.role == UserRole.admin).first()
-    if not admin:
+    owner = db.query(User).filter(User.role == UserRole.admin).first()
+    if not owner:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Администратор не найден")
 
-    result = import_clients_from_disk(db, get_active_node(db), admin.id)
+    result = import_clients_from_disk(db, get_active_node(db), owner.id)
+    log_action(
+        db,
+        action="config_sync",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=_remote_addr(request),
+        details=f"imported={result.imported}, removed={result.removed}",
+    )
     return MessageResponse(message=format_config_disk_sync_message(result))

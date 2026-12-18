@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_tg_mini_user, require_tg_mini_admin
@@ -37,6 +37,7 @@ from app.services.admin_notify import (
     TG_NOTIFY_EVENT_LABELS,
 )
 from app.services.node_manager import get_active_adapter
+from app.services.notify_time import effective_user_timezone
 from app.services.vpn_profile_visibility import resolve_effective_visible_vpn_profiles
 
 router = APIRouter()
@@ -96,6 +97,7 @@ def mini_settings(db: Session = Depends(get_db), current_user: User = Depends(ge
         "username": current_user.username,
         "role": current_user.role.value,
         "theme": current_user.theme,
+        "timezone": effective_user_timezone(current_user),
         "visible_vpn_profiles": policy,
         "can_manage_configs": (
             True
@@ -132,6 +134,11 @@ def mini_update_admin_notify(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Только администратор может менять получателей уведомлений",
         )
+    if payload.recipient_user_ids_all is not None and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только администратор может менять получателей уведомлений",
+        )
     if payload.events is not None:
         merged = current_user.merged_tg_notify_events()
         allowed_keys = DEFAULT_TG_NOTIFY_EVENTS if is_admin else PERSONAL_OWNER_NOTIFY_KEYS
@@ -139,10 +146,14 @@ def mini_update_admin_notify(
             if key in payload.events:
                 merged[key] = payload.events[key]
         current_user.tg_notify_events = json.dumps(merged)
-    if payload.recipient_user_ids is not None:
-        from app.services.telegram_recipients import join_user_ids
+    if payload.recipient_user_ids is not None or payload.recipient_user_ids_all is not None:
+        from app.services.telegram_settings_service import apply_notify_recipient_update
 
-        root._set_setting(db, "telegram_notify_recipient_user_ids", join_user_ids(payload.recipient_user_ids))
+        apply_notify_recipient_update(
+            db,
+            recipient_user_ids=payload.recipient_user_ids,
+            recipient_user_ids_all=payload.recipient_user_ids_all,
+        )
     if payload.node_offline_grace_seconds is not None:
         if not is_admin:
             raise HTTPException(
@@ -207,10 +218,12 @@ def mini_get_telegram_settings(
 def mini_update_telegram_settings(
     payload: TelegramSettingsUpdate,
     request: Request,
+    *,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     admin: User = Depends(require_tg_mini_admin),
 ):
-    return update_telegram_settings(payload, request, db, admin)
+    return update_telegram_settings(payload, request, db=db, admin=admin, background=background)
 
 
 @router.get("/self-service", response_model=SelfServiceLimitsResponse)

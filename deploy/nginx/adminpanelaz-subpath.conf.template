@@ -8,10 +8,58 @@ location = __ACCESS_PATH__ {
     return 301 __ACCESS_PATH__/;
 }
 
-# Telegram Bot API webhook
-location ^~ __ACCESS_PATH__/api/telegram/webhook/ {
+# Backup upload / AWG2 restore / CSV import need a larger body limit than the panel default.
+location = __ACCESS_PATH__/api/backups/upload {
+    client_max_body_size 210m;
     include snippets/cloudflare-realip.conf;
     include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
+    proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+location = __ACCESS_PATH__/api/awg2/restore {
+    client_max_body_size 210m;
+    include snippets/cloudflare-realip.conf;
+    include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
+    proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+location = __ACCESS_PATH__/api/configs/import {
+    client_max_body_size 12m;
+    include snippets/cloudflare-realip.conf;
+    include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
+    proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# Telegram Bot API webhook
+location ^~ __ACCESS_PATH__/api/telegram/webhook/ {
+    client_max_body_size 1m;
+    include snippets/cloudflare-realip.conf;
+    include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
 
     proxy_pass http://127.0.0.1:__BACKEND_PORT__;
     proxy_http_version 1.1;
@@ -28,6 +76,7 @@ location ^~ __ACCESS_PATH__/api/tg-mini {
     client_max_body_size 32k;
     include snippets/cloudflare-realip.conf;
     include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
     proxy_pass http://127.0.0.1:__BACKEND_PORT__;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -37,8 +86,10 @@ location ^~ __ACCESS_PATH__/api/tg-mini {
 }
 
 location ^~ __ACCESS_PATH__/ {
+    client_max_body_size 16m;
     include snippets/cloudflare-realip.conf;
     include snippets/cloudflare-origin-lock.conf;
+    access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
     proxy_pass http://127.0.0.1:__BACKEND_PORT__;
     proxy_http_version 1.1;
     proxy_set_header Host $host;

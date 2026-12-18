@@ -128,3 +128,21 @@ def test_callback_clears_cookie_when_token_exchange_fails_on_network(monkeypatch
 
     assert "tg_error" in parse_qs(urlsplit(response.headers["location"]).query)
     assert any(c.startswith('tg_oidc_state=""') for c in _set_cookies(response))
+
+
+def test_callback_error_text_is_neutral_without_matching_state_cookie():
+    query = b"error=access_denied&error_description=blocked%20account&state=s"
+
+    response = auth_router.telegram_oidc_callback(_request(query), MagicMock())
+
+    shown = parse_qs(urlsplit(response.headers["location"]).query)["tg_error"][0]
+    assert "blocked" not in shown
+    assert shown == "Telegram OIDC отклонил вход"
+
+
+def test_callback_error_text_is_shown_with_matching_state_cookie():
+    query = b"error=access_denied&error_description=user%20cancelled&state=s"
+
+    response = auth_router.telegram_oidc_callback(_request(query, "tg_oidc_state=s"), MagicMock())
+
+    assert parse_qs(urlsplit(response.headers["location"]).query)["tg_error"] == ["user cancelled"]

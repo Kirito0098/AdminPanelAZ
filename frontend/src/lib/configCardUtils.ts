@@ -1,6 +1,7 @@
 import type { ClientAccessPolicy, ClientPoliciesResponseEntry, OpenVpnClient, VpnConfig, WireGuardPeer } from '@/types'
 import { formatDate, parseTimestamp } from '@/lib/datetime'
-import { getProfileDownloadFilename } from '@/lib/profileDownloadName'
+import { isAzProfileVariant, isVpnProfileVariant } from '@/lib/profilePaths'
+import { getProfileDownloadFilename, openvpnTransportFromName } from '@/lib/profileDownloadName'
 import { isWireGuardOnline } from '@/lib/wireguardStatus'
 
 export type ProtocolTab = 'openvpn' | 'wireguard' | 'amneziawg' | 'amneziawg2'
@@ -10,18 +11,12 @@ export type ClientPresenceFilter = 'all' | 'online' | 'offline' | 'blocked'
 type ProfileFile = VpnConfig['profile_files'][number]
 
 /** Profile subdirs under client/ — must not match ANTIZAPRET install root (/root/antizapret/...). */
-const AZ_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/antizapret(?:[-/]|$)/
-const VPN_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/vpn(?:[-/]|$)/
-
 export function isAzProfile(file: ProfileFile): boolean {
-  if (file.variant.includes('antizapret')) return true
-  return AZ_PROFILE_DIR.test(file.path)
+  return isAzProfileVariant(file.variant, file.path)
 }
 
 export function isVpnProfile(file: ProfileFile): boolean {
-  if (isAzProfile(file)) return false
-  if (file.variant === 'vpn' || file.variant.startsWith('vpn-')) return true
-  return VPN_PROFILE_DIR.test(file.path)
+  return isVpnProfileVariant(file.variant, file.path)
 }
 
 function profileProtocolForTab(tab: ProtocolTab): ProfileFile['protocol'] {
@@ -82,7 +77,9 @@ export function configMatchesTab(config: VpnConfig, tab: ProtocolTab): boolean {
   }
   if (config.vpn_type === 'amneziawg2') return false
   if (tab === 'openvpn') return config.vpn_type === 'openvpn'
-  if (!config.profile_files?.length) return config.vpn_type === 'wireguard'
+  if (!config.profile_files?.length) {
+    return tab === 'wireguard' && config.vpn_type === 'wireguard'
+  }
   if (tab === 'amneziawg') return hasProtocolProfiles(config, 'amneziawg')
   return hasProtocolProfiles(config, 'wireguard')
 }
@@ -125,6 +122,16 @@ function certDaysLeft(config: VpnConfig): number | null {
   if (!expiresAt) return config.cert_days_left ?? null
   const ms = expiresAt.getTime() - Date.now()
   return ms <= 0 ? 0 : Math.floor(ms / 86400000)
+}
+
+/** Tone from the real OpenVPN certificate; null when the node has not been read yet. */
+function certExpiryTone(config: VpnConfig): 'expiring' | 'expired' | null {
+  if (config.vpn_type !== 'openvpn') return null
+  const daysLeft = certDaysLeft(config)
+  if (daysLeft == null) return null
+  if (daysLeft <= 0) return 'expired'
+  if (daysLeft <= 30) return 'expiring'
+  return null
 }
 
 export function formatCertExpiry(config: VpnConfig): string {
@@ -289,6 +296,15 @@ export function buildAccessMeta(
     }
   }
 
+  // OpenVPN lifetime is the certificate, not the access window: it can expire
+  // (or be about to) while access_until is absent or far in the future.
+  const certTone = certExpiryTone(config)
+  if (certTone === 'expired' && tone !== 'expired') {
+    tone = 'expired'
+  } else if (certTone === 'expiring' && tone === 'active') {
+    tone = 'expiring'
+  }
+
   return { lines, tone }
 }
 
@@ -405,17 +421,9 @@ type ClientConnectionEntry = {
 
 export type ClientConnectionMap = Record<string, ClientConnectionEntry>
 
-/** Derive OpenVPN transport from a live status profile (e.g. antizapret-udp). */
-function openvpnTransportFromProfile(profile?: string | null): 'udp' | 'tcp' | null {
-  const name = (profile || '').trim().toLowerCase()
-  if (name.endsWith('-udp')) return 'udp'
-  if (name.endsWith('-tcp')) return 'tcp'
-  return null
-}
-
 /** Profile first; else OpenVPN status `udp4:` / `tcp4:` real_address prefix. */
-export function openvpnTransportFromClient(client: Pick<OpenVpnClient, 'profile' | 'real_address'>): 'udp' | 'tcp' | null {
-  const fromProfile = openvpnTransportFromProfile(client.profile)
+function openvpnTransportFromClient(client: Pick<OpenVpnClient, 'profile' | 'real_address'>): 'udp' | 'tcp' | null {
+  const fromProfile = openvpnTransportFromName(client.profile)
   if (fromProfile) return fromProfile
   const addr = (client.real_address || '').trim().toLowerCase()
   if (addr.startsWith('udp')) return 'udp'

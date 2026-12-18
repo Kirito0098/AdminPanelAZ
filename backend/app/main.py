@@ -1,8 +1,13 @@
+import fcntl
 import logging
-from contextlib import asynccontextmanager
+import os
+import threading
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.config import get_settings
 from app.services.access_log_privacy import install_uvicorn_access_log_filter
@@ -59,6 +64,7 @@ from app.routers import (
     node_sync,
     openvpn_buffer_guard,
     openvpn_tuning,
+    legacy_gone,
     public_download,
     public_portal,
     routing,
@@ -83,13 +89,19 @@ from app.routers import settings as settings_router
 from app.routers import users
 from app.routers import me
 from app.services.admin_bootstrap import upsert_bootstrap_admin
-from app.services.node_manager import get_active_adapter, get_active_node, sync_local_node
+from app.services.node_manager import (
+    get_active_adapter,
+    get_active_node,
+    repair_stale_active_node,
+    sync_local_node,
+)
 from app.services.ip_restriction import ip_restriction_service
 from app.services.lifespan_workers import (
     cancel_background_tasks,
     leader_lock_path,
     spawn_background_tasks,
     start_leader_workers,
+    stop_leader_workers,
 )
 from app.services.background_gate import configure_background_gate
 from app.services.node_http_gate import configure_node_http_gate
@@ -113,54 +125,150 @@ _API_PREFIX = api_prefix(settings)
 _ACCESS_PREFIX = access_path(settings)
 
 
-def seed_database():
-    with migrations_lock():
-        _seed_database()
+_SEED_LOCAL_LOCK = threading.Lock()
+_active_seed_claim_fds: list[int] = []
 
 
-def _seed_database():
-    Base.metadata.create_all(bind=engine)
-    run_db_migrations()
-    run_cidr_db_migrations()
-    db = SessionLocal()
+def _seed_lock_path() -> Path | None:
     try:
+        if engine.dialect.name != "sqlite":
+            return None
+        db_file = engine.url.database
+    except Exception:  # noqa: BLE001 - a mocked engine in tests has no sqlite file path
+        return None
+    if not db_file or db_file == ":memory:" or str(db_file).startswith("file:"):
+        return None
+    return Path(f"{db_file}.seed.lock")
+
+
+@contextmanager
+def _local_seed_lock():
+    path = _seed_lock_path()
+    if path is None:
+        with _SEED_LOCAL_LOCK:
+            yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
         try:
-            upsert_bootstrap_admin(db, force=False, settings=settings)
-        except ValueError as exc:
-            logger.warning("bootstrap admin skipped: %s", exc)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
-        sync_local_node(db)
 
+def _claim_active_seed_once() -> bool:
+    """One worker per panel start imports clients from the active node."""
+    path = _seed_lock_path()
+    if path is None:
+        return True
+    lock_path = path.with_name(f"{path.name[:-len('.seed.lock')]}.active-seed.lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(fd)
+            raise
+    except BlockingIOError:
+        return False
+    except OSError:
+        logger.warning("Could not claim active-node client seed lock", exc_info=True)
+        return True
+    # Keep the fd open for the process lifetime: the claim is released on process exit.
+    _active_seed_claim_fds.append(fd)
+    return True
+
+
+def _seed_vpn_clients_from_active_node() -> None:
+    try:
+        db = SessionLocal()
         try:
             admin = db.query(User).filter(User.role == UserRole.admin).first()
             if not admin:
                 raise ValueError("admin user not found")
-            adapter = get_active_adapter(db)
+            admin_id = admin.id
             node_id = get_active_node(db).id
-            clients_by_type = (
-                (VpnType.openvpn, adapter.list_openvpn_clients()),
-                (VpnType.wireguard, adapter.list_wireguard_clients()),
+            adapter = get_active_adapter(db)
+        finally:
+            db.close()
+        clients_by_type = (
+            (VpnType.openvpn, adapter.list_openvpn_clients()),
+            (VpnType.wireguard, adapter.list_wireguard_clients()),
+        )
+    except Exception:
+        logger.exception("Failed to seed VPN clients from local adapter")
+        return
+
+    db = SessionLocal()
+    try:
+        existing = {
+            (row.vpn_type, row.client_name)
+            for row in db.query(VpnConfig.vpn_type, VpnConfig.client_name)
+            .filter(VpnConfig.node_id == node_id)
+            .all()
+        }
+        rows = []
+        for vpn_type, names in clients_by_type:
+            for name in names:
+                key = (vpn_type, name)
+                if key in existing:
+                    continue
+                existing.add(key)
+                rows.append(
+                    {
+                        "node_id": node_id,
+                        "client_name": name,
+                        "vpn_type": vpn_type,
+                        "owner_id": admin_id,
+                    }
+                )
+        for start in range(0, len(rows), 200):
+            stmt = (
+                sqlite_insert(VpnConfig)
+                .values(rows[start : start + 200])
+                .on_conflict_do_nothing(index_elements=["node_id", "client_name", "vpn_type"])
             )
-            for vpn_type, names in clients_by_type:
-                for name in names:
-                    if not db.query(VpnConfig).filter(
-                        VpnConfig.node_id == node_id,
-                        VpnConfig.client_name == name,
-                        VpnConfig.vpn_type == vpn_type,
-                    ).first():
-                        db.add(
-                            VpnConfig(
-                                node_id=node_id,
-                                client_name=name,
-                                vpn_type=vpn_type,
-                                owner_id=admin.id,
-                            )
-                        )
+            db.execute(stmt)
+        if rows:
             db.commit()
-        except Exception:
-            logger.exception("Failed to seed VPN clients from local adapter")
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to seed VPN clients from local adapter")
     finally:
         db.close()
+
+
+def seed_database():
+    with migrations_lock():
+        Base.metadata.create_all(bind=engine)
+        run_db_migrations()
+        run_cidr_db_migrations()
+    _seed_database()
+
+
+def _seed_database():
+    with _local_seed_lock():
+        db = SessionLocal()
+        try:
+            try:
+                upsert_bootstrap_admin(db, force=False, settings=settings)
+            except ValueError as exc:
+                logger.warning("bootstrap admin skipped: %s", exc)
+
+            sync_local_node(db)
+            repair_stale_active_node(db)
+        finally:
+            db.close()
+    if not _claim_active_seed_once():
+        return
+    _seed_vpn_clients_from_active_node()
 
 
 def run_leader_startup_actions() -> None:
@@ -261,10 +369,32 @@ def run_leader_startup_actions() -> None:
         logger.exception("Failed to run privacy upgrade on startup")
 
 
+def _startup_sensitive_paths(
+    app_root: Path, env_path: Path, db_path: Path, cidr_db_path: Path
+) -> list[Path]:
+    from app.services.ddns_settings import ddns_config_path
+    from app.services.node_agent_env import node_agent_env_targets
+
+    paths = [
+        env_path,
+        db_path,
+        cidr_db_path,
+        *node_agent_env_targets(),
+        app_root / "backend" / "proxy_agent.env",
+        Path("/etc/adminpanelaz/proxy_agent.env"),
+        ddns_config_path(),
+    ]
+    mtls_dir = getattr(settings, "node_agent_mtls_dir", None)
+    if mtls_dir is not None:
+        paths.append(Path(mtls_dir) / "agent.key")
+    client_key = getattr(settings, "node_agent_mtls_client_key", None)
+    if client_key:
+        paths.append(Path(client_key))
+    return paths
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    from pathlib import Path
-
     from app.services.health_checks import mark_app_started
 
     mark_app_started()
@@ -274,16 +404,13 @@ async def lifespan(_: FastAPI):
     env_path = app_root / ".env"
     from app.cidr_database import resolve_cidr_db_path
 
-    restrict_sensitive_file_permissions([env_path, db_path, resolve_cidr_db_path()])
+    restrict_sensitive_file_permissions(
+        _startup_sensitive_paths(app_root, env_path, db_path, resolve_cidr_db_path())
+    )
     restrict_backup_dir_permissions(Path(settings.backup_root))
 
     def _start_workers() -> dict:
-        tasks = spawn_background_tasks(app_root=app_root, db_path=db_path, env_path=env_path)
-        if should_start_resource_monitor():
-            from app.services.admin_notify import admin_notify_service
-
-            admin_notify_service.start_monitor()
-        return tasks
+        return spawn_background_tasks(app_root=app_root, db_path=db_path, env_path=env_path)
 
     configure_background_gate(db_path)
     configure_node_http_gate(db_path)
@@ -294,8 +421,7 @@ async def lifespan(_: FastAPI):
         leader_lock, start=_start_workers, on_startup=run_leader_startup_actions
     )
     yield
-    await cancel_background_tasks(background_tasks)
-    leader_lock.release()
+    await stop_leader_workers(leader_lock, background_tasks, db_path=db_path)
     configure_background_gate(None)
     configure_node_http_gate(None)
     configure_shared_state(None)
@@ -326,7 +452,6 @@ app.add_middleware(
     ],
     expose_headers=["Content-Disposition"],
 )
-app.add_middleware(ApiRateLimitMiddleware)
 
 app.include_router(auth.router, prefix=_API_PREFIX)
 app.include_router(session.router, prefix=_API_PREFIX)
@@ -363,6 +488,10 @@ app.include_router(unlock_codes.router, prefix=_API_PREFIX)
 app.include_router(edit_files.router, prefix=_API_PREFIX)
 app.include_router(security.router, prefix=_API_PREFIX)
 app.include_router(public_download.router, prefix=_API_PREFIX)
+app.include_router(legacy_gone.configs_router, prefix=_API_PREFIX)
+app.include_router(legacy_gone.public_router, prefix=_API_PREFIX)
+if _ACCESS_PREFIX:
+    app.include_router(legacy_gone.public_router, prefix="/api")
 app.include_router(public_portal.router, prefix=_API_PREFIX)
 # Portal subdomain links are always https://portal…/api/… and /p/… (no ACCESS_PATH).
 # When the panel itself lives under ACCESS_PATH, also expose public portal API at root /api.
@@ -392,6 +521,8 @@ async def portal_host_path_gate_middleware(request, call_next):
         normalize_request_host,
     )
 
+    from starlette.concurrency import run_in_threadpool
+
     host = normalize_request_host(request.headers.get("host"))
     if not host:
         return await call_next(request)
@@ -399,7 +530,7 @@ async def portal_host_path_gate_middleware(request, call_next):
     if is_portal_path_allowed(path):
         return await call_next(request)
 
-    portal = get_cached_portal_domain()
+    portal = await run_in_threadpool(get_cached_portal_domain)
     if portal and host == portal:
         return PlainTextResponse("Not Found", status_code=404)
     return await call_next(request)
@@ -408,10 +539,14 @@ async def portal_host_path_gate_middleware(request, call_next):
 @app.middleware("http")
 async def feature_guard_middleware(request, call_next):
     path = request.url.path
+    normalized = None
     if is_api_path(path, settings):
+        normalized = strip_access_path(path, settings)
+    elif _ACCESS_PREFIX and (path == "/api" or path.startswith("/api/")):
+        normalized = path
+    if normalized is not None:
         from app.services.feature_guards import blocked_json_response, check_path_access, get_feature_service
 
-        normalized = strip_access_path(path, settings)
         blocked = check_path_access(normalized, service=get_feature_service())
         if blocked is not None:
             module_key, _ = blocked
@@ -435,10 +570,6 @@ async def ip_restriction_middleware(request, call_next):
         or path.startswith(f"{api}/tg-mini")
         or path.startswith(f"{api}/telegram/webhook/")
         or path.startswith(f"{api}/ip-blocked")
-        or path.startswith(f"{api}/auth/captcha")
-        or path.startswith(f"{api}/auth/telegram")
-        or path.startswith(f"{api}/auth/refresh")
-        or path.startswith(f"{api}/auth/login")
         or path.startswith("/p/")
         or path == "/p"
         or (_ACCESS_PREFIX and (path.startswith(f"{_ACCESS_PREFIX}/p/") or path == f"{_ACCESS_PREFIX}/p"))
@@ -448,7 +579,6 @@ async def ip_restriction_middleware(request, call_next):
         or path
         in (
             f"{api}/health",
-            f"{api}/health/deep",
             with_access_path(settings, "/ip-blocked"),
         )
     )
@@ -459,6 +589,8 @@ async def ip_restriction_middleware(request, call_next):
     from starlette.concurrency import run_in_threadpool
 
     client_ip = ip_restriction_service.get_client_ip(request)
+    if path == f"{api}/health/deep" and _is_loopback_ip(client_ip):
+        return await call_next(request)
     # Runs on every non-exempt request: SQLite must not block the event loop.
     verdict = await run_in_threadpool(
         _ip_restriction_verdict, client_ip, path, hard_deny_only=tg_mini_hard_deny_only
@@ -473,6 +605,18 @@ async def ip_restriction_middleware(request, call_next):
     return await call_next(request)
 
 
+def _is_loopback_ip(value: str) -> bool:
+    import ipaddress
+
+    raw = (value or "").strip()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        return ipaddress.ip_address(raw).is_loopback
+    except ValueError:
+        return False
+
+
 def _ip_restriction_verdict(client_ip: str, path: str, *, hard_deny_only: bool = False) -> str | None:
     """``hard_deny``, ``deny`` (attempt recorded) or ``None`` when the IP may pass.
 
@@ -483,18 +627,25 @@ def _ip_restriction_verdict(client_ip: str, path: str, *, hard_deny_only: bool =
 
     db = SessionLocal()
     try:
-        if ip_restriction_service.should_hard_deny(db, client_ip):
+        # One settings snapshot per request: the allowed/scanner checks reuse it,
+        # otherwise each one re-reads app_settings (core-01-F1).
+        ip_settings = ip_restriction_service.get_settings(db)
+        if ip_restriction_service.should_hard_deny(db, client_ip, settings=ip_settings):
             return "hard_deny"
         if hard_deny_only:
             return None
-        ip_settings = ip_restriction_service.get_settings(db)
-        if ip_settings.get("ip_restriction_enabled") and not ip_restriction_service.is_ip_allowed(db, client_ip):
+        if ip_settings.get("ip_restriction_enabled") and not ip_restriction_service.is_ip_allowed(
+            db, client_ip, settings=ip_settings
+        ):
             if ip_restriction_service.should_count_denied_access(path):
                 ip_restriction_service.record_denied_access(db, client_ip)
             return "deny"
         return None
     finally:
         db.close()
+
+
+app.add_middleware(ApiRateLimitMiddleware)
 
 
 def _register_openapi_docs_routes() -> None:
@@ -546,10 +697,9 @@ def health_deep(request: Request):
     from app.services.health_checks import assert_health_deep_access, build_deep_health
 
     assert_health_deep_access(request)
-    app_root = Path(__file__).resolve().parents[1]
     db = SessionLocal()
     try:
-        return build_deep_health(db, app_root=app_root)
+        return build_deep_health(db)
     finally:
         db.close()
 
@@ -598,13 +748,18 @@ def _mount_frontend(app: FastAPI) -> None:
         async def redirect_access_path_trailing_slash():
             return RedirectResponse(url=f"{_ACCESS_PREFIX}/", status_code=301)
 
-        @app.get("/p", include_in_schema=False)
-        @app.get("/p/{full_path:path}", include_in_schema=False)
-        async def serve_portal_spa_root(request: Request, full_path: str = ""):
-            """Client portal pages on the portal host (ignore panel ACCESS_PATH)."""
-            from app.services.html_csp import serve_html_with_nonce
+        # The portal lives at the domain root as /p/…; when the panel itself was put
+        # under /p, registering the portal first would shadow every panel page.
+        portal_root_conflict = _ACCESS_PREFIX == "/p" or _ACCESS_PREFIX.startswith("/p/")
+        if not portal_root_conflict:
 
-            return serve_html_with_nonce(request, index_file, portal_root=True)
+            @app.get("/p", include_in_schema=False)
+            @app.get("/p/{full_path:path}", include_in_schema=False)
+            async def serve_portal_spa_root(request: Request, full_path: str = ""):
+                """Client portal pages on the portal host (ignore panel ACCESS_PATH)."""
+                from app.services.html_csp import serve_html_with_nonce
+
+                return serve_html_with_nonce(request, index_file, portal_root=True)
 
     @app.api_route(
         f"{_API_PREFIX}/{{rest:path}}",
@@ -620,21 +775,35 @@ def _mount_frontend(app: FastAPI) -> None:
 
     @app.get(spa_route, include_in_schema=False)
     async def serve_spa(full_path: str, request: Request):
-        from app.services.html_csp import serve_html_with_nonce
-
-        api_segment = _API_PREFIX.lstrip("/")
+        api_segment = _API_PREFIX[len(spa_prefix) :].strip("/")
         if full_path.startswith(f"{api_segment}/") or full_path == api_segment or is_scanner_probe_path(full_path):
             from fastapi import HTTPException
 
             raise HTTPException(status_code=404)
-        # When ACCESS_PATH is set, /p/… is handled by serve_portal_spa_root.
+        # When ACCESS_PATH is set (unless it is /p itself), /p/… is handled by serve_portal_spa_root.
         # Without ACCESS_PATH, portal pages share this catch-all at domain root.
         portal_root = (not spa_prefix) and (full_path == "p" or full_path.startswith("p/"))
-        if full_path and "\x00" not in full_path:
-            candidate = (dist_root / full_path).resolve()
-            if candidate.is_relative_to(dist_root) and candidate.is_file():
-                return FileResponse(candidate)
-        return serve_html_with_nonce(request, index_file, portal_root=portal_root)
+        return _spa_file_response(
+            request,
+            full_path,
+            dist_root=dist_root,
+            index_file=index_file,
+            portal_root=portal_root,
+        )
+
+
+def _spa_file_response(request, full_path: str, *, dist_root, index_file, portal_root: bool = False):
+    from fastapi.responses import FileResponse
+
+    from app.services.html_csp import serve_html_with_nonce
+
+    if full_path and "\x00" not in full_path:
+        candidate = (dist_root / full_path).resolve()
+        if candidate.is_relative_to(dist_root) and candidate.is_file():
+            if candidate == index_file.resolve() or candidate.suffix.lower() == ".html":
+                return serve_html_with_nonce(request, index_file, portal_root=portal_root)
+            return FileResponse(candidate)
+    return serve_html_with_nonce(request, index_file, portal_root=portal_root)
 
 
 if settings.serve_frontend:

@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import DnsServersCard from './DnsServersCard'
+import type { DnsServersState } from '@/types'
+
+const api = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  getDnsServers: vi.fn(),
+  applyDnsServers: vi.fn(),
+}))
+
+const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
+const progress = vi.hoisted(() => ({ trackBackgroundTask: vi.fn() }))
+const confirmState = vi.hoisted(() => ({ options: null as null | { onConfirm: () => Promise<void> } }))
+
+vi.mock('@/api/client', () => api)
+vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
+vi.mock('@/context/ProgressContext', () => ({ useProgress: () => progress }))
+vi.mock('@/hooks/useConfirmDialog', () => ({
+  useConfirmDialog: () => ({
+    confirm: (options: { onConfirm: () => Promise<void> }) => {
+      confirmState.options = options
+    },
+    dialogProps: {},
+  }),
+}))
+vi.mock('@/components/shared/ConfirmDialog', () => ({ ConfirmDialogHost: () => null }))
+vi.mock('@/components/ui/select', () => ({
+  Select: ({
+    value,
+    onValueChange,
+    children,
+    disabled,
+  }: {
+    value: string
+    onValueChange: (value: string) => void
+    children: React.ReactNode
+    disabled?: boolean
+  }) => (
+    <select value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>
+      {children}
+    </select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
+    <option value={value}>{children}</option>
+  ),
+}))
+
+function state(): DnsServersState {
+  return {
+    supported: true,
+    antizapret: '1',
+    vpn: '2',
+    antizapret_options: [
+      { value: '1', label: 'Cloudflare' },
+      { value: '2', label: 'Quad9' },
+    ],
+    vpn_options: [
+      { value: '1', label: 'Cloudflare' },
+      { value: '2', label: 'Quad9' },
+    ],
+    warnings: [],
+    restarted: [],
+  }
+}
+
+beforeEach(() => {
+  confirmState.options = null
+  api.getDnsServers.mockReset()
+  api.getDnsServers.mockResolvedValue(state())
+  api.applyDnsServers.mockReset()
+  notif.success.mockReset()
+  notif.warning.mockReset()
+  notif.error.mockReset()
+  progress.trackBackgroundTask.mockReset()
+})
+
+afterEach(cleanup)
+
+describe('DnsServersCard: предупреждения после применения', () => {
+  it('расхождение setup с резолвером показывается предупреждением, а не ошибкой', async () => {
+    const warning = 'В setup выбран DNS 1, а в kresd.conf — 2'
+    api.applyDnsServers.mockResolvedValue({ ...state(), warnings: [warning] })
+    render(<DnsServersCard activeNodeId={1} />)
+
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    await waitFor(() => expect(confirmState.options).not.toBeNull())
+    await confirmState.options?.onConfirm()
+
+    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith(warning))
+    expect(notif.error).not.toHaveBeenCalled()
+  })
+
+  it('передаёт ha_task_id в trackBackgroundTask после применения DNS', async () => {
+    api.applyDnsServers.mockResolvedValue({ ...state(), antizapret: '2', ha_task_id: 'ha-dns-1' })
+    render(<DnsServersCard activeNodeId={1} />)
+
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    await waitFor(() => expect(confirmState.options).not.toBeNull())
+    await confirmState.options?.onConfirm()
+
+    await waitFor(() => expect(api.applyDnsServers).toHaveBeenCalledWith(2, 2))
+    expect(progress.trackBackgroundTask).toHaveBeenCalledWith(
+      'ha-dns-1',
+      expect.objectContaining({ onComplete: expect.any(Function), onError: expect.any(Function) }),
+    )
+  })
+})

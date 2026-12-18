@@ -31,7 +31,7 @@ function orDefault(value: string | null | undefined, fallback: string): string {
 export default function NocScheduleCard() {
   const { user, refreshUser } = useAuth()
   const { timeZone, effectiveTimeZone } = useTimezone()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
 
   const [dailyTime, setDailyTime] = useState(DEFAULT_DAILY)
   const [weeklyDow, setWeeklyDow] = useState(DEFAULT_WEEKLY_DOW)
@@ -50,43 +50,57 @@ export default function NocScheduleCard() {
 
   const timezoneUnset = !timeZone.trim()
 
-  const saveField = async (patch: {
-    noc_daily_time?: string
-    noc_weekly_dow?: string
-    noc_weekly_time?: string
-  }) => {
+  const userDaily = orDefault(user.noc_daily_time, DEFAULT_DAILY)
+  const userDow = orDefault(user.noc_weekly_dow, DEFAULT_WEEKLY_DOW)
+  const userWeekly = orDefault(user.noc_weekly_time, DEFAULT_WEEKLY_TIME)
+
+  const saveField = async (
+    patch: {
+      noc_daily_time?: string
+      noc_weekly_dow?: string
+      noc_weekly_time?: string
+    },
+    rollback: { daily?: string; dow?: string; weekly?: string },
+  ) => {
     setSaving(true)
     try {
       await updateSettings(patch)
-      await refreshUser()
-      success('Расписание NOC сохранено')
     } catch (err) {
+      if (rollback.daily !== undefined) setDailyTime(rollback.daily)
+      if (rollback.dow !== undefined) setWeeklyDow(rollback.dow)
+      if (rollback.weekly !== undefined) setWeeklyTime(rollback.weekly)
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить расписание')
-    } finally {
       setSaving(false)
+      return
     }
+    success('Расписание NOC сохранено')
+    try {
+      await refreshUser()
+    } catch {
+      warning('Расписание сохранено, но профиль не обновился — обновите страницу')
+    }
+    setSaving(false)
   }
 
-  const handleDailyChange = (value: string) => {
-    setDailyTime(value)
-    void saveField({ noc_daily_time: value })
+  const commitDaily = () => {
+    if (dailyTime === userDaily) return
+    void saveField({ noc_daily_time: dailyTime }, { daily: userDaily })
   }
 
   const handleWeeklyDowChange = (value: string) => {
     setWeeklyDow(value)
-    // Persist both weekly fields together so personal weekly activates intentionally.
-    void saveField({
-      noc_weekly_dow: value,
-      noc_weekly_time: orDefault(weeklyTime, DEFAULT_WEEKLY_TIME),
-    })
+    void saveField(
+      { noc_weekly_dow: value, noc_weekly_time: weeklyTime },
+      { dow: userDow, weekly: userWeekly },
+    )
   }
 
-  const handleWeeklyTimeChange = (value: string) => {
-    setWeeklyTime(value)
-    void saveField({
-      noc_weekly_dow: orDefault(weeklyDow, DEFAULT_WEEKLY_DOW),
-      noc_weekly_time: value,
-    })
+  const commitWeeklyTime = () => {
+    if (weeklyTime === userWeekly) return
+    void saveField(
+      { noc_weekly_dow: userDow, noc_weekly_time: weeklyTime },
+      { dow: userDow, weekly: userWeekly },
+    )
   }
 
   return (
@@ -112,7 +126,8 @@ export default function NocScheduleCard() {
             type="time"
             value={dailyTime}
             disabled={saving}
-            onChange={(e) => handleDailyChange(e.target.value)}
+            onChange={(e) => setDailyTime(e.target.value)}
+            onBlur={commitDaily}
           />
         </div>
         <div className="space-y-2">
@@ -137,7 +152,8 @@ export default function NocScheduleCard() {
             type="time"
             value={weeklyTime}
             disabled={saving}
-            onChange={(e) => handleWeeklyTimeChange(e.target.value)}
+            onChange={(e) => setWeeklyTime(e.target.value)}
+            onBlur={commitWeeklyTime}
           />
         </div>
       </div>

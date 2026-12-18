@@ -13,6 +13,14 @@ SETTINGS_CHANGE_LABELS: dict[str, str] = {
     "settings_backup_restore": "Запущено восстановление из бэкапа",
     "settings_backup_upload": "Загружен архив резервной копии",
     "settings_backup_delete": "Удалён бэкап",
+    "settings_backup_test_telegram": "Запущен тест бэкапа в Telegram",
+    "settings_backup_auto_failed": "Авто-бэкап не создан",
+    "settings_backup_telegram_failed": "Авто-бэкап создан, но не отправлен в Telegram",
+    "settings_backup_awg2_skipped": "Авто-бэкап создан без слоя AWG 2.0",
+    "settings_monitor_update": "Изменены настройки монитора",
+    "settings_retention_update": "Изменены настройки хранения данных",
+    "user_visible_vpn_profiles_default": "Изменена видимость профилей VPN по умолчанию",
+    "inactive_user_grace_period_months": "Изменён срок хранения конфигов",
     "settings_restart_service": "Перезапуск сервиса",
     "settings_user_password_update": "Изменён пароль пользователя",
     "settings_user_role_update": "Изменена роль пользователя",
@@ -35,6 +43,27 @@ _ROLE_LABELS_RU = {
     "admin": "администратор",
     "user": "пользователь",
 }
+
+_SETTINGS_DETAIL_LABELS: dict[str, str] = {
+    "cpu": "Порог CPU",
+    "ram": "Порог RAM",
+    "interval": "Интервал",
+    "cooldown": "Пауза повтора",
+    "sustained": "Окно sustained",
+    "quota_default": "Лимит конфигов по умолчанию",
+    "create_rate_max": "Лимит созданий",
+    "create_rate_window_seconds": "Окно создания, с",
+    "require_password_change": "Требовать смену пароля",
+    "grace_months": "Срок хранения конфигов, мес.",
+    "enabled": "Включено",
+    "ttl": "TTL сессии, с",
+    "touch": "Интервал активности, с",
+    "days": "Дней",
+}
+
+
+def _detail_label(key: str) -> str:
+    return _SETTINGS_DETAIL_LABELS.get(key, key.replace("_", " "))
 
 
 def parse_mini_details_kv(raw_details: str | None) -> dict[str, str]:
@@ -94,13 +123,53 @@ def _format_nightly_update_details(details: str | None) -> str:
     return ", ".join(parts)
 
 
+def _format_kv_token(token: str) -> str | None:
+    if "=" not in token:
+        return None
+    key, value = token.split("=", 1)
+    key = key.strip()
+    if not key:
+        return None
+    return f"{_detail_label(key)}: {value.strip()}"
+
+
+def _format_arrow_token(token: str) -> str | None:
+    if "→" not in token:
+        return None
+    if "=" in token:
+        key, rest = token.split("=", 1)
+        old_val, new_val = rest.split("→", 1)
+        key = key.strip()
+        label = _detail_label(key) if key else ""
+        change = f"{old_val.strip()} → {new_val.strip()}"
+        return f"{label}: {change}" if label else change
+    old_val, new_val = token.split("→", 1)
+    return f"{old_val.strip()} → {new_val.strip()}"
+
+
 def _humanize_raw_details_for_tg(details: str | None) -> str | None:
     raw = str(details or "").strip()
     if not raw:
         return None
-    if "→" in raw:
+    tokens = raw.split()
+    arrow_tokens = [token for token in tokens if "→" in token]
+    if arrow_tokens:
+        if any("=" in token for token in arrow_tokens):
+            parts = []
+            for token in tokens:
+                if "→" in token:
+                    part = _format_arrow_token(token)
+                else:
+                    part = _format_kv_token(token)
+                if part:
+                    parts.append(part)
+            if parts:
+                return "; ".join(parts)
         old_val, new_val = _parse_arrow_change(raw) or ("—", "—")
         return f"с {old_val} на {new_val}"
+    kv_parts = [_format_kv_token(token) for token in tokens]
+    if tokens and all(kv_parts):
+        return "; ".join(part for part in kv_parts if part)
     return None
 
 
@@ -158,6 +227,16 @@ def user_action_tg_action_line(
         if details_value:
             return f"Авто-бэкап не создан, повтор через час: {details_value}"
         return "Авто-бэкап не создан, повтор через час"
+
+    if key == "settings_backup_telegram_failed":
+        if details_value:
+            return f"Авто-бэкап создан, но не отправлен в Telegram: {details_value}"
+        return "Авто-бэкап создан, но не отправлен в Telegram"
+
+    if key == "settings_backup_awg2_skipped":
+        if details_value:
+            return f"Авто-бэкап создан без слоя AWG 2.0: {details_value}"
+        return "Авто-бэкап создан без слоя AWG 2.0"
 
     if key == "settings_restart_service":
         svc = target_value or "сервис"

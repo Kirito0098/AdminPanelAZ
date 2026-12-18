@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -39,14 +40,21 @@ def schedule_disconnect_cooldown_release(
     client_name: str,
     *,
     cooldown_seconds: int,
+    expected_expiry: datetime | None = None,
 ) -> None:
-    """Lift the transient disconnect ban on one node after the cooldown window."""
+    """Lift the transient disconnect ban on one node after the cooldown window.
+
+    Ускоритель, а не единственный механизм: срок лежит в `openvpn_access_policy.cooldown_until`,
+    и имя снимает любой пересчёт политик. Тикер снимает только свой бан — новый бан
+    того же клиента с другим сроком остаётся.
+    """
 
     def _worker() -> None:
         time.sleep(max(0, int(cooldown_seconds)))
-        clear_cooldown_ban(node_id, client_name)
         db = SessionLocal()
         try:
+            if not clear_cooldown_ban(db, node_id, client_name, expected_expiry=expected_expiry):
+                return
             node = db.get(Node, node_id)
             if node is None:
                 return
@@ -81,16 +89,17 @@ def apply_openvpn_disconnect_on_node(
     adapter = get_adapter_for_node(node)
     svc = _policy_service(db, node, adapter)
     cooldown = max(0, int(cooldown_seconds))
+    expiry: datetime | None = None
 
     if cooldown > 0:
-        register_cooldown_ban(node.id, client_name, cooldown)
+        expiry = register_cooldown_ban(db, node.id, client_name, cooldown)
         svc.reconcile_openvpn(client_name)
 
     try:
         result = adapter.disconnect_openvpn_client(client_name)
     except Exception:
         if cooldown > 0:
-            clear_cooldown_ban(node.id, client_name)
+            clear_cooldown_ban(db, node.id, client_name, expected_expiry=expiry)
             svc.reconcile_openvpn(client_name)
         raise
 
@@ -101,10 +110,11 @@ def apply_openvpn_disconnect_on_node(
                     node.id,
                     client_name,
                     cooldown_seconds=cooldown,
+                    expected_expiry=expiry,
                 )
                 result["cooldown_seconds"] = cooldown
             else:
-                clear_cooldown_ban(node.id, client_name)
+                clear_cooldown_ban(db, node.id, client_name, expected_expiry=expiry)
                 svc.reconcile_openvpn(client_name)
         return result
 
@@ -113,6 +123,7 @@ def apply_openvpn_disconnect_on_node(
             node.id,
             client_name,
             cooldown_seconds=cooldown,
+            expected_expiry=expiry,
         )
         result["cooldown_seconds"] = cooldown
 

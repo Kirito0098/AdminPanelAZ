@@ -9,7 +9,6 @@ from typing import Any
 from app.services.openvpn_pki import (
     ProfileValidationResult,
     validate_all_openvpn_profiles,
-    validate_client_profiles,
 )
 from app.services.profile_delivery import patch_openvpn_profiles_on_node
 
@@ -55,14 +54,14 @@ def validate_openvpn_profiles(
     *,
     client_names: list[str] | None = None,
 ) -> ProfileValidationResult:
-    """Read-only check: embedded cert serial must not be revoked in index.txt."""
-    if client_names is None:
-        return validate_all_openvpn_profiles(adapter)
-    issues = []
-    for name in client_names:
-        partial = validate_client_profiles(adapter, name)
-        issues.extend(partial.issues)
-    return ProfileValidationResult(ready=not issues, issues=tuple(issues))
+    """Read-only check: embedded cert serial must not be revoked in index.txt.
+
+    Delegates so ``index.txt`` is read once for the whole list: a CSV import of 50 clients
+    used to fetch it 50 times over the node link.
+    """
+    if client_names is not None and not client_names:
+        return ProfileValidationResult(ready=True, issues=())
+    return validate_all_openvpn_profiles(adapter, client_names)
 
 
 def finalize_openvpn_profiles_after_add(

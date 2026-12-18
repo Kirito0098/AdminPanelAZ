@@ -15,6 +15,7 @@ import CustomProviderWizardDialog from '@/components/routing/CustomProviderWizar
 import PipelineStatusBar from '@/components/routing/PipelineStatusBar'
 import PipelineTaskProgress from '@/components/routing/PipelineTaskProgress'
 import ProvidersTab from '@/components/routing/ProvidersTab'
+import ReplicaApplyTasksPanel from '@/components/routing/ReplicaApplyTasksPanel'
 import RoutingOverviewTab from '@/components/routing/RoutingOverviewTab'
 import RoutingPageHeader from '@/components/routing/RoutingPageHeader'
 import RoutingPageSkeleton from '@/components/routing/RoutingPageSkeleton'
@@ -24,42 +25,39 @@ import { ROUTING_TAB_UPDATE, WORKFLOW_CHAIN } from '@/components/routing/routing
 import { getRoutingWorkflowState, type RoutingTab } from '@/components/routing/routingWorkflow'
 import { useRoutingPage } from '@/components/routing/useRoutingPage'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import EmptyState from '@/components/ui/EmptyState'
+import { Button } from '@/components/ui/button'
 import { useNode } from '@/context/NodeContext'
 import { useAuth } from '@/context/AuthContext'
 
-const ROUTING_TABS: Array<{ id: RoutingTab; label: string; shortLabel: string; icon: typeof Route; description: string }> = [
+const ROUTING_TABS: Array<{ id: RoutingTab; label: string; icon: typeof Route; description: string }> = [
   {
     id: 'overview',
     label: 'Обзор',
-    shortLabel: 'Обзор',
     icon: LayoutDashboard,
     description: 'Сводка маршрутов, статус обновления списков и быстрые переходы',
   },
   {
     id: 'analysis',
     label: 'Анализ',
-    shortLabel: 'Анализ',
     icon: FlaskConical,
     description: 'Разбор лога DPI checker и рекомендации по включению CIDR-списков',
   },
   {
     id: 'pipeline',
     label: ROUTING_TAB_UPDATE,
-    shortLabel: ROUTING_TAB_UPDATE,
     icon: CloudDownload,
     description: `${WORKFLOW_CHAIN}: подготовка списков CIDR (администратор)`,
   },
   {
     id: 'providers',
     label: 'Провайдеры',
-    shortLabel: 'Списки',
     icon: Route,
     description: 'Включение CIDR-списков для маршрутизации на активном узле',
   },
   {
     id: 'settings',
     label: 'Настройки',
-    shortLabel: 'Настр.',
     icon: Settings2,
     description: 'Автообновление базы CIDR и параметры расписания',
   },
@@ -137,6 +135,7 @@ function RoutingPageContent() {
     refreshing,
     actionLoading,
     pipelineBusy,
+    replicaTasks,
     autoRefresh,
     setAutoRefresh,
     nextRefreshAt,
@@ -156,6 +155,7 @@ function RoutingPageContent() {
     executeConfirm,
     toggleProvider,
     refreshCidrDb,
+    downloadSnapshot,
     refreshOneProvider,
     retryFailedProviders,
     estimateCidr,
@@ -202,9 +202,16 @@ function RoutingPageContent() {
 
   if (!data || !workflow) {
     return (
-      <div className="flex h-64 items-center justify-center text-muted-foreground">
-        Не удалось загрузить данные маршрутизации
-      </div>
+      <EmptyState
+        icon={Route}
+        title="Не удалось загрузить данные маршрутизации"
+        description="Проверьте активный узел и повторите попытку."
+        action={
+          <Button type="button" variant="secondary" onClick={() => load({ manual: true })}>
+            Повторить
+          </Button>
+        }
+      />
     )
   }
 
@@ -228,6 +235,7 @@ function RoutingPageContent() {
       <RoutingWorkflowGuide workflow={workflow} pipelineBusy={pipelineBusy} onNavigate={navigateTab} />
 
       <PipelineTaskProgress task={pipelineTask} />
+      <ReplicaApplyTasksPanel tasks={replicaTasks} />
 
       <Tabs value={tab} onValueChange={(value) => navigateTab(value as RoutingTab)} className="space-y-4">
         <div className="space-y-2">
@@ -235,8 +243,7 @@ function RoutingPageContent() {
             {ROUTING_TABS.map((item) => (
               <TabsTrigger key={item.id} value={item.id} className="gap-1.5 flex-1 sm:flex-none">
                 <item.icon size={14} />
-                <span className="hidden sm:inline">{item.label}</span>
-                <span className="sm:hidden">{item.shortLabel}</span>
+                {item.label}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -252,6 +259,7 @@ function RoutingPageContent() {
             antifilter={antifilter}
             workflow={workflow}
             budgetVersion={budgetVersion}
+            nodeId={activeNode?.id ?? null}
           />
         </TabsContent>
 
@@ -280,6 +288,7 @@ function RoutingPageContent() {
             onDeployTargetNodeIdsChange={setDeployTargetNodeIds}
             onSelectedProviderFilesChange={setSelectedProviderFiles}
             onRefreshDb={refreshCidrDb}
+            onDownloadSnapshot={downloadSnapshot}
             onRetryFailedProviders={retryFailedProviders}
             onRefreshOne={refreshOneProvider}
             onRefreshAntifilter={refreshAntifilter}

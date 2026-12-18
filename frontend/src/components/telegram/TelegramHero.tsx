@@ -1,5 +1,4 @@
 import { RefreshCw, Send } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -13,6 +12,9 @@ interface TelegramHeroProps {
 }
 
 function overallStatus(tg: TelegramSettingsHook) {
+  if (tg.loadError && !tg.settings) {
+    return { label: 'Не удалось загрузить', variant: 'destructive' as const, dot: 'bg-destructive' }
+  }
   if (!tg.settings?.bot_token_set) {
     return { label: 'Не настроен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
   }
@@ -21,6 +23,9 @@ function overallStatus(tg: TelegramSettingsHook) {
   }
   if (tg.interactiveEnabled && tg.relayError) {
     return { label: 'Узел не отвечает', variant: 'warning' as const, dot: 'bg-amber-500' }
+  }
+  if (tg.settings?.auth_method === 'none') {
+    return { label: 'Вход через Telegram выключен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
   }
   if (tg.loginConfigured) {
     return { label: 'Всё работает', variant: 'success' as const, dot: 'bg-emerald-500' }
@@ -74,13 +79,8 @@ export default function TelegramHero({ tg }: TelegramHeroProps) {
         <>
           <Button variant="outline" size="sm" onClick={() => void tg.load()} disabled={tg.loading}>
             <RefreshCw className={cn('mr-1.5 h-4 w-4', tg.loading && 'animate-spin')} />
-            Обновить
+            {tg.loadError ? 'Повторить' : 'Обновить'}
           </Button>
-          {tg.loginConfigured && (
-            <Button variant="secondary" size="sm" asChild>
-              <Link to="/login">Проверить вход</Link>
-            </Button>
-          )}
         </>
       }
     />

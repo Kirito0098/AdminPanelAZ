@@ -2,13 +2,13 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import (
     access_token_session_id,
     allowed_before_password_change,
-    get_current_user,
+    get_active_user_from_access_token,
     oauth2_scheme,
     require_admin,
 )
@@ -22,12 +22,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["session"])
 
 
+def _heartbeat_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    user = get_active_user_from_access_token(db, token, allow_revoked_session=True)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный токен авторизации",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
 @router.get("/session-heartbeat")
 @allowed_before_password_change
 def session_heartbeat(
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_heartbeat_user),
     token: str = Depends(oauth2_scheme),
 ):
     session_id = access_token_session_id(token)
@@ -50,8 +64,16 @@ def session_heartbeat(
 
 
 @router.post("/stream-ticket", response_model=StreamTicketResponse)
-def create_stream_ticket(payload: StreamTicketRequest, current_user: User = Depends(require_admin)):
+def create_stream_ticket(
+    payload: StreamTicketRequest,
+    current_user: User = Depends(require_admin),
+    token: str = Depends(oauth2_scheme),
+):
     return StreamTicketResponse(
-        ticket=issue_stream_ticket(current_user, payload.stream),
+        ticket=issue_stream_ticket(
+            current_user,
+            payload.stream,
+            session_id=access_token_session_id(token),
+        ),
         expires_in_seconds=int(STREAM_TICKET_TTL.total_seconds()),
     )

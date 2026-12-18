@@ -56,13 +56,15 @@ def test_mtls_off_needs_no_certificates(agent_main, monkeypatch):
 def test_health_reports_tls_from_the_mtls_flag(agent_main, monkeypatch):
     captured: dict = {}
 
-    def fake_payload(_service, *, agent_version, listen_tls):
+    def fake_payload(_service, *, agent_version, listen_tls, awg2_installed):
         captured["listen_tls"] = listen_tls
+        captured["awg2_installed"] = awg2_installed
         return {}
 
     monkeypatch.setattr(agent_main, "build_health_payload", fake_payload)
+    monkeypatch.setattr(agent_main, "is_awg2_installed", lambda: True)
 
     response = TestClient(agent_main.app).get("/health", headers={"X-Node-Key": agent_main.NODE_AGENT_API_KEY})
 
     assert response.status_code == 200
-    assert captured == {"listen_tls": True}
+    assert captured == {"listen_tls": True, "awg2_installed": True}

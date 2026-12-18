@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import Any
 
 from app.models import VpnConfig
@@ -32,7 +33,9 @@ def _mini_app_article(ctx: BotContext) -> dict[str, Any] | None:
         "title": i18n.INLINE_MINI_APP_TITLE,
         "description": i18n.INLINE_MINI_APP_DESC,
         "input_message_content": {
-            "message_text": i18n.INLINE_MINI_APP_MESSAGE.format(mini_app_url=ctx.mini_app_url),
+            "message_text": i18n.INLINE_MINI_APP_MESSAGE.format(
+                mini_app_url=escape(ctx.mini_app_url)
+            ),
             "parse_mode": "HTML",
         },
         "reply_markup": {
@@ -69,9 +72,9 @@ def _private_only_article() -> dict[str, Any]:
 
 def _config_article(ctx: BotContext, config: VpnConfig) -> dict[str, Any]:
     message = i18n.INLINE_CONFIG_MESSAGE.format(
-        name=config.client_name,
+        name=escape(config.client_name),
         vpn_type=i18n.vpn_type_label(config.vpn_type.value),
-        mini_app_url=ctx.mini_app_url or "—",
+        mini_app_url=escape(ctx.mini_app_url or "—"),
     )
     return {
         "type": "article",
@@ -125,7 +128,7 @@ def build_inline_results(
                 "title": i18n.INLINE_EMPTY_TITLE,
                 "description": i18n.INLINE_EMPTY_DESC.format(query=query.strip() or "—"),
                 "input_message_content": {
-                    "message_text": i18n.INLINE_EMPTY_MESSAGE.format(query=query.strip() or "—"),
+                    "message_text": i18n.INLINE_EMPTY_MESSAGE.format(query=escape(query.strip() or "—")),
                     "parse_mode": "HTML",
                 },
             }
@@ -140,13 +143,23 @@ async def handle_inline_query(ctx: BotContext, inline_query: dict[str, Any]) -> 
 
     query = str(inline_query.get("query") or "")
     chat_type = str(inline_query.get("chat_type") or "") or None
-    # Cache only private (sender) results so a group query never reuses config articles.
-    cache_key = inline_results_cache_key(ctx.telegram_user_id, f"{chat_type or ''}|{query}")
 
     def _fetch() -> list[dict[str, Any]]:
         return build_inline_results(ctx, query, chat_type=chat_type)
 
-    results = get_cached_inline_results(cache_key, INLINE_RESULTS_TTL_SECONDS, _fetch)
+    user = ctx.user
+    if user is None:
+        results = _fetch()
+    else:
+        # Cache only private (sender) results and bind them to the current Telegram link.
+        role = getattr(user.role, "value", user.role)
+        cache_key = inline_results_cache_key(
+            str(ctx.telegram_user_id),
+            f"{chat_type or ''}|{query}",
+            user_id=getattr(user, "id", None),
+            role=str(role or ""),
+        )
+        results = get_cached_inline_results(cache_key, INLINE_RESULTS_TTL_SECONDS, _fetch)
 
     switch_pm_text = None
     switch_pm_parameter = None

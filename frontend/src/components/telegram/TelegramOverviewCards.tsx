@@ -1,4 +1,4 @@
-import { Bell, Bot, Send, Smartphone, UserRound } from 'lucide-react'
+import { Bell, Bot, ChevronRight, Send, Smartphone, UserRound } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent } from '@/components/ui/card'
@@ -28,11 +28,12 @@ function OverviewCardBody({ card, loading }: { card: OverviewCard; loading: bool
   const Icon = card.icon
   return (
     <Card className={cn('h-full border-l-4 transition-colors group-hover:bg-muted/40', card.accent)}>
-      <CardContent className="p-4">
+      <CardContent className="flex h-full flex-col p-4">
         <div className="flex items-start justify-between gap-2">
-          <span className="text-sm font-semibold leading-tight">{card.title}</span>
-          <div className="rounded-md bg-muted p-1.5 text-muted-foreground group-hover:text-primary">
+          <span className="min-h-[2.5rem] text-sm font-semibold leading-tight">{card.title}</span>
+          <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-1.5 text-muted-foreground group-hover:text-primary">
             <Icon size={14} />
+            <ChevronRight size={12} aria-hidden />
           </div>
         </div>
         {loading ? (
@@ -50,26 +51,31 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
   const { user } = useAuth()
   const profileLinked = Boolean(user && tg.linkedAccounts.some((account) => account.id === user.id))
 
-  const authLabel =
-    tg.settings?.auth_method === 'oidc'
+  const authMethod = tg.settings?.auth_method
+  const authDisabled = authMethod === 'none'
+  const authComplete = tg.loginConfigured || authDisabled
+  const botReady = Boolean(tg.settings?.bot_token_set && authComplete)
+  const authLabel = authDisabled
+    ? 'Вход через Telegram выключен'
+    : authMethod === 'oidc'
       ? tg.oidcLoginReady
         ? 'OIDC'
         : 'OIDC · настройка'
       : tg.legacyLoginReady
-        ? 'Legacy'
-        : 'Legacy · настройка'
+        ? 'Классический виджет'
+        : 'Классический виджет · настройка'
 
   const tabCards: OverviewTabCard[] = [
     {
       tab: 'bot',
       title: 'Бот и авторизация',
       icon: Send,
-      value: tg.settings?.bot_token_set && tg.loginConfigured ? 'Готов' : tg.settings?.bot_token_set ? 'Почти готов' : 'Настроить',
+      value: botReady ? 'Готов' : tg.settings?.bot_token_set ? 'Почти готов' : 'Настроить',
       sub: tg.botUsername
         ? `@${tg.botUsername.replace(/^@/, '')} · ${authLabel}`
         : 'Токен, username и способ входа',
-      accent: tg.settings?.bot_token_set && tg.loginConfigured ? 'border-l-emerald-500' : 'border-l-amber-500',
-      tone: tg.settings?.bot_token_set && tg.loginConfigured ? 'text-emerald-600 dark:text-emerald-400' : undefined,
+      accent: botReady ? 'border-l-emerald-500' : 'border-l-amber-500',
+      tone: botReady ? 'text-emerald-600 dark:text-emerald-400' : undefined,
     },
     {
       tab: 'miniapp',
@@ -111,7 +117,11 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
       title: 'Уведомления',
       icon: Bell,
       value: !tg.notifyEnabled ? 'Выключено' : tg.hasNotifyRecipients ? 'Включено' : 'Нет получателей',
-      sub: `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`,
+      sub: !tg.notifyEnabled
+        ? `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
+        : tg.notifyAllAdmins
+          ? `Все привязанные админы · событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
+          : `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`,
       accent:
         tg.notifyEnabled && tg.hasNotifyRecipients
           ? 'border-l-emerald-500'
@@ -138,7 +148,7 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
     'group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       {tabCards.map((card) => (
         <button
           key={card.tab}

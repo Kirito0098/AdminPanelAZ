@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { API_BASE } from './http'
-import { openTicketEventSource } from './streamTicket'
+import { computeReconnectDelayMs, openTicketEventSource } from './streamTicket'
 import { setAccessToken } from '@/lib/accessToken'
 
 class FakeEventSource {
@@ -53,6 +53,8 @@ describe('openTicketEventSource', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     setAccessToken(null)
+    vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
   it('opens the stream with a one-time ticket instead of the access token', async () => {
@@ -138,5 +140,157 @@ describe('openTicketEventSource', () => {
 
     await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('Требуются права администратора'))
     expect(FakeEventSource.instances).toHaveLength(0)
+  })
+
+  it('reconnect закрывает текущий поток и сразу открывает новый', async () => {
+    vi.stubGlobal('fetch', ticketFetch('t1', 't2'))
+    const handle = openTicketEventSource({
+      stream: 'monitoring',
+      path: '/monitoring/stream',
+      attach: vi.fn(),
+      reconnectDelayMs: 5000,
+    })
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+
+    handle.reconnect()
+
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(2))
+    expect(FakeEventSource.instances[0].closed).toBe(true)
+    expect(FakeEventSource.instances[1].url).toContain('ticket=t2')
+    handle.close()
+  })
+})
+
+describe('openTicketEventSource backoff', () => {
+  beforeEach(() => {
+    FakeEventSource.instances = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('первое переподключение — без задержки, дальше экспоненциально', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ detail: 'panel restarting' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const onError = vi.fn()
+
+    const handle = openTicketEventSource({
+      stream: 'monitoring',
+      path: '/monitoring/stream',
+      attach: vi.fn(),
+      reconnectDelayMs: 1000,
+      onError,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    handle.close()
+  })
+
+  it('успешное открытие сбрасывает счётчик попыток', async () => {
+    let ticketSeq = 0
+    const fetchMock = vi.fn(async () => {
+      ticketSeq += 1
+      return ticketJson(`t${ticketSeq}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const handle = openTicketEventSource({
+      stream: 'monitoring',
+      path: '/monitoring/stream',
+      attach: vi.fn(),
+      reconnectDelayMs: 1000,
+    })
+
+    await vi.advanceTimersByTimeAsync(10)
+    FakeEventSource.instances[0].emit('error', new Event('error'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    FakeEventSource.instances[1].emit('error', new Event('error'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    FakeEventSource.instances[2].emit('open', new Event('open'))
+    FakeEventSource.instances[2].emit('error', new Event('error'))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    handle.close()
+  })
+
+  it('не прекращает переподключения и ограничивает задержку потолком', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ detail: 'down' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const onError = vi.fn()
+
+    const handle = openTicketEventSource({
+      stream: 'monitoring',
+      path: '/monitoring/stream',
+      attach: vi.fn(),
+      reconnectDelayMs: 1,
+      onError,
+    })
+
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(16)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(computeReconnectDelayMs(1000, 50)).toBeLessThanOrEqual(60_000)
+
+    handle.close()
+  })
+
+  it('событие online сбрасывает backoff и переподключается сразу', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ detail: 'down' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const handle = openTicketEventSource({
+      stream: 'monitoring',
+      path: '/monitoring/stream',
+      attach: vi.fn(),
+      reconnectDelayMs: 10_000,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    handle.close()
   })
 })

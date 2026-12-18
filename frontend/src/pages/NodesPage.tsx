@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, useEffect, useState } from 'react'
+import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -19,6 +19,7 @@ import {
   ApiError,
   checkNodeHealth,
   createNode,
+  discoverSshHostKey,
   listNodeTransports,
   patchNodeTransport,
   preflightNodeTransport,
@@ -42,7 +43,9 @@ import {
   getNodeMeta,
   getSelectedNodes,
   isWrongVersionSslError,
+  mtlsSwitchCandidates,
   nodeTransportId,
+  rollingUpdateCandidates,
 } from '@/components/nodes/nodeHelpers'
 import { isProxyNode, PROXY_DEFAULT_PORT, VPN_DEFAULT_PORT } from '@/components/nodes/nodeKind'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
@@ -90,13 +93,23 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
-import { findNodeHaMembership, nodeDeleteBlockedMessage, nodeHaDeleteBlockedHint } from '@/lib/nodeHa'
+import {
+  findNodeHaMembership,
+  isNodeHaReplica,
+  nodeDeleteBlockedMessage,
+  nodeHaDeleteBlockedHint,
+} from '@/lib/nodeHa'
 import {
   PROXY_LINK_NONE,
   linkedVpnNodeIdFromSelectorValue,
   proxyLinkSelectorOptions,
   resolveProxyLinkSelectorValue,
 } from '@/lib/proxyLinkTarget'
+import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
+import {
+  formatRollingUpdateIssue,
+  parseRollingUpdateSummary,
+} from '@/lib/rollingUpdateSummary'
 import { cn } from '@/lib/utils'
 import type {
   Node,
@@ -110,8 +123,6 @@ import type {
 import { Link, Navigate } from 'react-router-dom'
 import { DOCS } from '@/lib/docsUrls'
 
-export { isProxyNode }
-
 /** User guide for SSH node transport (GitHub). */
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
@@ -124,6 +135,7 @@ type SshTransportFormState = {
   ssh_username: string
   ssh_private_key: string
   ssh_passphrase: string
+  ssh_host_key_fingerprint: string
 }
 
 const EMPTY_SSH_FORM: SshTransportFormState = {
@@ -132,6 +144,7 @@ const EMPTY_SSH_FORM: SshTransportFormState = {
   ssh_username: 'root',
   ssh_private_key: '',
   ssh_passphrase: '',
+  ssh_host_key_fingerprint: '',
 }
 
 export default function NodesPage() {
@@ -142,6 +155,7 @@ export default function NodesPage() {
     nodes,
     syncGroups,
     syncGroupsLoaded,
+    syncGroupsError,
     refresh,
     refreshNodes,
     refreshSyncGroups,
@@ -156,6 +170,7 @@ export default function NodesPage() {
   const provisioningOn = isEnabled('user_provisioning')
   const { success, warning, error: notifyError } = useNotifications()
   const [loading, setLoading] = useState(true)
+  const [nodesError, setNodesError] = useState<string | null>(null)
   const [showDialog, setShowDialog] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [name, setName] = useState('')
@@ -181,7 +196,9 @@ export default function NodesPage() {
   const [confirmLoading, setConfirmLoading] = useState(false)
   const [sshDialogNode, setSshDialogNode] = useState<Node | null>(null)
   const [sshForm, setSshForm] = useState<SshTransportFormState>(EMPTY_SSH_FORM)
+  const [sshHostKeyNotice, setSshHostKeyNotice] = useState<string | null>(null)
   const [sshSubmitting, setSshSubmitting] = useState(false)
+  const [discoverSshLoading, setDiscoverSshLoading] = useState(false)
   const [mtlsStatus, setMtlsStatus] = useState<NodeMtlsStatus | null>(null)
   const [selectedNodeIds, setSelectedNodeIds] = useState<number[]>([])
   const [rollingUpdating, setRollingUpdating] = useState(false)
@@ -189,6 +206,7 @@ export default function NodesPage() {
   const [bulkConfirmAction, setBulkConfirmAction] = useState<BulkConfirmAction>(null)
   const [haDeleteBlockedNodes, setHaDeleteBlockedNodes] = useState<Node[]>([])
   const [statusFilter, setStatusFilter] = useState<'all' | NodeStatus>('all')
+  const [refreshing, setRefreshing] = useState(false)
   const { task: rollTask, polling: rollPolling, startPoll: startRollPoll } = useBackgroundTaskPoll()
 
   const getNodeDeleteBlockedReason = (node: Node): string | null => {
@@ -211,36 +229,52 @@ export default function NodesPage() {
     setHaDeleteBlockedNodes(blockedNodes)
   }
 
-  const load = async (opts?: { forceNodes?: boolean }) => {
-    const forceNodes = opts?.forceNodes ?? true
-    setLoading(true)
+  const loadMeta = useCallback(async () => {
     try {
-      const status = await getNodeMtlsStatus()
-      setMtlsStatus(status)
-      const tasks: Promise<unknown>[] = []
-      if (forceNodes || nodes.length === 0) {
-        tasks.push(refreshNodes().catch(() => {}))
-      }
-      if (forceNodes || !syncGroupsLoaded) {
-        tasks.push(refreshSyncGroups())
-      }
-      if (forceNodes) {
-        tasks.push(refresh())
-      }
-      if (tasks.length > 0) {
-        await Promise.all(tasks)
-      }
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки узлов')
-    } finally {
-      setLoading(false)
+      setMtlsStatus(await getNodeMtlsStatus())
+    } catch {
+      setMtlsStatus(null)
     }
-  }
+  }, [])
+
+  const reloadNodes = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await Promise.all([refreshNodes(), refreshSyncGroups()])
+      setNodesError(null)
+    } catch (err) {
+      setNodesError(err instanceof ApiError ? err.message : 'Не удалось загрузить список узлов')
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refreshNodes, refreshSyncGroups])
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadMeta(), reloadNodes(), refresh()])
+  }, [loadMeta, reloadNodes, refresh])
+
+  const refreshAllRef = useRef(refreshAll)
+  const notifyErrorRef = useRef(notifyError)
+  useEffect(() => {
+    refreshAllRef.current = refreshAll
+    notifyErrorRef.current = notifyError
+  }, [refreshAll, notifyError])
 
   useEffect(() => {
-    if (user?.role === 'admin') void load({ forceNodes: false })
-    // Initial mount: reuse NodeContext nodes/syncGroups when already loaded.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (user?.role !== 'admin') return
+    let cancelled = false
+    void (async () => {
+      try {
+        await refreshAllRef.current()
+      } catch (err) {
+        notifyErrorRef.current(err instanceof ApiError ? err.message : 'Ошибка загрузки узлов')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
   }, [user?.role])
 
   useEffect(() => {
@@ -345,6 +379,7 @@ export default function NodesPage() {
           ssh_username: string
           ssh_private_key: string
           ssh_passphrase?: string
+          ssh_host_key_fingerprint: string
         }
       | undefined
     if (!editing && createTransport === 'ssh') {
@@ -368,11 +403,17 @@ export default function NodesPage() {
         notifyError('Добавьте приватный SSH-ключ')
         return
       }
+      const sshHostKeyFingerprint = createSshForm.ssh_host_key_fingerprint.trim()
+      if (!sshHostKeyFingerprint) {
+        notifyError('Получите и подтвердите отпечаток SSH-сервера')
+        return
+      }
       createSshPayload = {
         ssh_host: sshHost,
         ssh_port: sshPort,
         ssh_username: sshUsername,
         ssh_private_key: sshPrivateKey,
+        ssh_host_key_fingerprint: sshHostKeyFingerprint,
       }
       const sshPassphrase = createSshForm.ssh_passphrase.trim()
       if (sshPassphrase) {
@@ -410,8 +451,7 @@ export default function NodesPage() {
           await updateNode(editing.id, payload)
         }
         closeDialog()
-        await load()
-        await refresh()
+        await reloadNodes()
         success('Узел обновлён')
       } else {
         const kind = proxyNodesEnabled && nodeKind === 'proxy' ? 'proxy' : 'vpn'
@@ -426,8 +466,7 @@ export default function NodesPage() {
           ...(kind === 'proxy' ? { linked_vpn_node_id: linkedVpnNodeId ?? null } : {}),
         })
         closeDialog()
-        await load()
-        await refresh()
+        await reloadNodes()
         if (created.status === 'offline') {
           const lastError =
             typeof created.metadata?.last_error === 'string' ? created.metadata.last_error : null
@@ -461,17 +500,65 @@ export default function NodesPage() {
   const closeSshDialog = () => {
     setSshDialogNode(null)
     setSshForm(EMPTY_SSH_FORM)
+    setSshHostKeyNotice(null)
   }
 
   const openSshDialog = (node: Node) => {
     setSshDialogNode(node)
+    setSshHostKeyNotice(null)
     setSshForm({
       ssh_host: (node.ssh_host || node.host || '').trim(),
       ssh_port: String(node.ssh_port || 22),
       ssh_username: (node.ssh_username || 'root').trim() || 'root',
       ssh_private_key: '',
       ssh_passphrase: '',
+      ssh_host_key_fingerprint: '',
     })
+  }
+
+  const requestSshFingerprint = async (sshHost: string, sshPortRaw: string) => {
+    const trimmedHost = sshHost.trim()
+    const sshPort = Number(sshPortRaw)
+    if (!trimmedHost) {
+      notifyError('Укажите SSH-хост')
+      return null
+    }
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+      notifyError('Укажите корректный SSH-порт (1–65535)')
+      return null
+    }
+    setDiscoverSshLoading(true)
+    try {
+      const result = await discoverSshHostKey({ ssh_host: trimmedHost, ssh_port: sshPort })
+      return result.fingerprint
+    } catch (err) {
+      notifyError(
+        err instanceof ApiError ? err.message : 'Не удалось получить отпечаток SSH-сервера',
+      )
+      return null
+    } finally {
+      setDiscoverSshLoading(false)
+    }
+  }
+
+  const handleDiscoverCreateSsh = async () => {
+    const fingerprint = await requestSshFingerprint(
+      createSshForm.ssh_host.trim() || host.trim(),
+      createSshForm.ssh_port,
+    )
+    if (fingerprint) {
+      setCreateSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: fingerprint }))
+    }
+  }
+
+  const handleDiscoverDialogSsh = async () => {
+    const fingerprint = await requestSshFingerprint(sshForm.ssh_host, sshForm.ssh_port)
+    if (fingerprint) {
+      setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: fingerprint }))
+      setSshHostKeyNotice(
+        `Сервер работает с отпечатком ${fingerprint}. Сверьте его на сервере и нажмите «Сохранить SSH», чтобы подтвердить.`,
+      )
+    }
   }
 
   const handleDelete = (node: Node) => {
@@ -552,19 +639,33 @@ export default function NodesPage() {
       if (sshPassphrase) {
         body.ssh_passphrase = sshPassphrase
       }
+      const requestedFingerprint = sshForm.ssh_host_key_fingerprint.trim()
+      if (requestedFingerprint) {
+        body.ssh_host_key_fingerprint = requestedFingerprint
+      }
       const preflight = await preflightNodeTransport(target.id, body)
       if (!preflight.ok) {
+        if (preflight.requires_host_key_confirmation && preflight.ssh_host_key_fingerprint) {
+          const discovered = preflight.ssh_host_key_fingerprint
+          setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: discovered }))
+          setSshHostKeyNotice(
+            requestedFingerprint
+              ? `Отпечаток SSH-сервера не совпадает. Сервер предлагает ${discovered}. Сверьте его на сервере (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) и нажмите «Сохранить SSH» ещё раз, чтобы подтвердить.`
+              : `Сервер работает с отпечатком ${discovered}. Сверьте его на сервере (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) и нажмите «Сохранить SSH» ещё раз, чтобы подтвердить.`,
+          )
+          return
+        }
         const detail = [preflight.message, preflight.hint, preflight.probe_error]
           .filter(Boolean)
           .join(' — ')
         notifyError(detail || 'Переключение на SSH сейчас невозможно')
         return
       }
+      setSshHostKeyNotice(null)
       await patchNodeTransport(target.id, body)
       closeSshDialog()
       success(`Способ связи «${target.name}»: SSH`)
-      await load()
-      await refresh()
+      await reloadNodes()
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         notifyError('SSH transport выключен в разделе модулей панели')
@@ -591,14 +692,11 @@ export default function NodesPage() {
         await deleteNode(target.id)
         closeConfirm()
         success('Узел удалён')
-        await load()
-        await refresh()
       } else if (action === 'rotate-key') {
         await rotateNodeApiKey(target.id)
         closeConfirm()
         success(`API-ключ узла «${target.name}» обновлён`)
-        await load()
-        await refresh()
+        await reloadNodes()
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
@@ -615,8 +713,7 @@ export default function NodesPage() {
             ? `Способ связи «${target.name}»: HTTPS + mTLS (сертификаты proxy_agent вручную)`
             : `Способ связи «${target.name}»: HTTPS + mTLS`,
         )
-        await load()
-        await refresh()
+        await reloadNodes()
         setHealthLoading(target.id)
         try {
           const health = await checkNodeHealth(target.id)
@@ -632,7 +729,7 @@ export default function NodesPage() {
                 : `Узел «${target.name}»: ${label}`,
             )
           }
-          await load()
+          await reloadNodes()
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки здоровья')
         } finally {
@@ -656,8 +753,7 @@ export default function NodesPage() {
             'Агент по-прежнему может работать с mTLS. Для полного отключения настройте узел вручную.',
           )
         }
-        await load()
-        await refresh()
+        await reloadNodes()
       } else if (action === 'restart-agent') {
         const result = await restartNodeAgent(target.id)
         closeConfirm()
@@ -665,8 +761,7 @@ export default function NodesPage() {
         if (result.restarting) {
           warning('Node agent перезапускается — подождите и выполните проверку здоровья')
         }
-        await load()
-        await refresh()
+        await reloadNodes()
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка операции')
@@ -689,7 +784,7 @@ export default function NodesPage() {
           errDetail ? `Узел «${node.name}»: ${errDetail}` : `Узел «${node.name}»: ${label}`,
         )
       }
-      await load()
+      await reloadNodes()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки')
     } finally {
@@ -702,13 +797,23 @@ export default function NodesPage() {
     try {
       await activate(node.id)
       success(`Активный узел: ${node.name}`)
-      await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка активации')
     } finally {
       setActivateLoading(null)
     }
   }
+
+  const onlineCount = nodes.filter((n) => n.status === 'online').length
+  const offlineCount = nodes.filter((n) => n.status === 'offline').length
+  const unknownCount = nodes.filter((n) => n.status === 'unknown').length
+  const filteredNodes =
+    statusFilter === 'all' ? nodes : nodes.filter((n) => n.status === statusFilter)
+  const visibleSelection = scopeBulkSelection(
+    filteredNodes.map((n) => n.id),
+    selectedNodeIds,
+  )
+  const visibleSelectedIds = visibleSelection.selectedIds
 
   const toggleNodeSelection = (nodeId: number) => {
     setSelectedNodeIds((prev) =>
@@ -725,15 +830,36 @@ export default function NodesPage() {
       notifyError('Выберите хотя бы один узел')
       return
     }
+    const candidates = rollingUpdateCandidates(getSelectedNodes(nodes, nodeIds))
+    if (candidates.length === 0) {
+      notifyError('Rolling update доступен только удалённым VPN-узлам')
+      return
+    }
     setRollingUpdating(true)
     try {
-      const result = await rollingNodeUpdate(nodeIds)
+      const result = await rollingNodeUpdate(candidates.map((node) => node.id))
       if (result.task_id) {
         startRollPoll(result.task_id, {
           onComplete: async (task) => {
-            success(task.message || 'Rolling update завершён')
+            const summary = parseRollingUpdateSummary(task)
+            if (summary && summary.failed.length > 0) {
+              notifyError(
+                `Rolling update: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
+              )
+              if (summary.skipped.length > 0) {
+                warning(
+                  `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                )
+              }
+            } else if (summary && summary.skipped.length > 0) {
+              warning(
+                `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+              )
+            } else {
+              success(task.message || 'Rolling update завершён')
+            }
             setSelectedNodeIds([])
-            await load()
+            await reloadNodes()
             setRollingUpdating(false)
           },
           onError: (_task, message) => {
@@ -750,7 +876,7 @@ export default function NodesPage() {
   }
 
   const handleBulkHealth = async () => {
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     if (selected.length === 0) {
       notifyError('Выберите хотя бы один узел')
       return
@@ -783,7 +909,7 @@ export default function NodesPage() {
         }
       }
 
-      await load()
+      await reloadNodes()
 
       if (offline === 0) {
         success(`Проверка здоровья: ${online} узл(ов) в сети`)
@@ -802,7 +928,7 @@ export default function NodesPage() {
   }
 
   const openBulkConfirm = (action: BulkConfirmAction) => {
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     if (action === 'delete') {
       const remoteSelected = selected.filter((node) => !node.is_local)
       if (remoteSelected.length === 0) {
@@ -821,11 +947,7 @@ export default function NodesPage() {
       }
     }
     if (action === 'enable-mtls') {
-      const mtlsCandidates = selected.filter((node) => {
-        if (node.is_local || isProxyNode(node)) return false
-        const transport = nodeTransportId(node)
-        return transport === 'http'
-      })
+      const mtlsCandidates = mtlsSwitchCandidates(selected)
       if (mtlsCandidates.length === 0) {
         notifyError('Нет удалённых VPN-узлов на HTTP среди выбранных (SSH → сначала HTTP)')
         return
@@ -842,7 +964,7 @@ export default function NodesPage() {
     const action = bulkConfirmAction
     if (!action) return
 
-    const selected = getSelectedNodes(nodes, selectedNodeIds)
+    const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     setConfirmLoading(true)
     setBulkBusy(true)
 
@@ -868,8 +990,6 @@ export default function NodesPage() {
         if (deletedIds.length > 0) {
           setSelectedNodeIds((prev) => prev.filter((id) => !deletedIds.includes(id)))
         }
-        await load()
-        await refresh()
         const deletedCount = remoteSelected.length - failed.length
         if (failed.length === 0) {
           success(`Удалено узлов: ${remoteSelected.length}`)
@@ -884,13 +1004,10 @@ export default function NodesPage() {
           notifyError(`Удалено ${deletedCount} из ${remoteSelected.length}. ${failed[0]}`)
         }
       } else if (action === 'enable-mtls') {
-        const mtlsCandidates = selected.filter((node) => {
-          if (node.is_local || isProxyNode(node)) return false
-          const transport = nodeTransportId(node)
-          return transport === 'http'
-        })
+        const mtlsCandidates = mtlsSwitchCandidates(selected)
         let enabled = 0
         const failed: string[] = []
+        const unhealthy: string[] = []
         for (const node of mtlsCandidates) {
           try {
             const preflight = await preflightNodeTransport(node.id, 'mtls')
@@ -901,25 +1018,40 @@ export default function NodesPage() {
               continue
             }
             await patchNodeTransport(node.id, 'mtls')
-            enabled += 1
             try {
-              await checkNodeHealth(node.id)
-            } catch {
-              // health after mTLS is best-effort
+              const health = await checkNodeHealth(node.id)
+              if (health.status === 'online') {
+                enabled += 1
+              } else {
+                const label = statusLabels[health.status] ?? health.status
+                const errDetail =
+                  typeof health.health?.error === 'string' ? health.health.error : null
+                unhealthy.push(`${node.name}: ${errDetail ?? label}`)
+              }
+            } catch (err) {
+              unhealthy.push(
+                `${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки здоровья'}`,
+              )
             }
           } catch (err) {
             failed.push(`${node.name}: ${err instanceof ApiError ? err.message : 'ошибка'}`)
           }
         }
         closeBulkConfirm()
-        await load()
-        await refresh()
-        if (failed.length === 0) {
+        await reloadNodes()
+        const issues = [...failed, ...unhealthy]
+        if (issues.length === 0) {
           success(`mTLS включён на ${enabled} узл(ах)`)
         } else if (enabled === 0) {
-          notifyError(`Не удалось включить mTLS. ${failed[0]}`)
+          if (failed.length > 0) {
+            notifyError(`Не удалось включить mTLS. ${failed[0]}`)
+          } else {
+            notifyError(`mTLS включён, но узлы не ответили: ${unhealthy.join('; ')}`)
+          }
         } else {
-          warning(`mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов)`)
+          warning(
+            `mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов). ${issues.join('; ')}`,
+          )
         }
       }
     } finally {
@@ -929,14 +1061,9 @@ export default function NodesPage() {
   }
 
   const handleRollingUpdateSelected = () => {
-    void handleRollingUpdate(selectedNodeIds)
+    void handleRollingUpdate(visibleSelectedIds)
   }
 
-  const onlineCount = nodes.filter((n) => n.status === 'online').length
-  const offlineCount = nodes.filter((n) => n.status === 'offline').length
-  const unknownCount = nodes.filter((n) => n.status === 'unknown').length
-  const filteredNodes =
-    statusFilter === 'all' ? nodes : nodes.filter((n) => n.status === statusFilter)
   const showMtlsStatus = Boolean(mtlsStatus && (!mtlsStatus.ready || !mtlsStatus.writable))
 
   return (
@@ -953,7 +1080,7 @@ export default function NodesPage() {
         docsHref={DOCS.nodes}
         actions={
           <>
-            <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            <Button variant="outline" onClick={() => void refreshAll()} disabled={loading || refreshing}>
               <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
               Обновить
             </Button>
@@ -1020,7 +1147,9 @@ export default function NodesPage() {
         nodes={nodes}
         initialGroups={syncGroups}
         groupsLoaded={syncGroupsLoaded}
+        groupsError={syncGroupsError}
         onGroupsChanged={applySyncGroups}
+        onRetryGroups={refreshSyncGroups}
       />
 
       {(rollPolling || rollTask) && (
@@ -1033,6 +1162,7 @@ export default function NodesPage() {
       <InlineProgressBar
         active={
           loading ||
+          refreshing ||
           healthLoading !== null ||
           confirmLoading ||
           submitting ||
@@ -1096,13 +1226,13 @@ export default function NodesPage() {
                     size="sm"
                     variant={statusFilter === item.value ? 'secondary' : 'ghost'}
                     className={cn(
-                      'h-8 gap-1.5 px-2.5 text-xs',
+                      'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-[44px] max-md:min-w-[44px]',
                       statusFilter === item.value && 'shadow-sm',
                     )}
                     onClick={() => setStatusFilter(item.value)}
                   >
                     {item.label}
-                    <span className="tabular-nums text-muted-foreground">{item.count}</span>
+                    <span className="tabular-nums text-foreground">{item.count}</span>
                   </Button>
                 ))}
               </div>
@@ -1112,20 +1242,34 @@ export default function NodesPage() {
         <CardContent className="pt-4">
           {loading ? (
             <Spinner label="Загрузка узлов..." className="py-12" />
-          ) : nodes.length === 0 ? (
-            <EmptyState
-              icon={Server}
-              title="Нет узлов"
-              description="Добавьте первый VPN-сервер с установленным node agent для управления через панель"
-              action={
-                <Button onClick={openCreate}>
-                  <Plus size={16} />
-                  Добавить первый узел
-                </Button>
-              }
-              className="py-8"
-            />
-          ) : filteredNodes.length === 0 ? (
+          ) : (
+            <>
+              {nodesError && (
+                <div className="mb-3 space-y-3">
+                  <SettingsAlert variant="danger" title="Не удалось загрузить список узлов">
+                    {nodesError}
+                  </SettingsAlert>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void reloadNodes()}>
+                    Повторить
+                  </Button>
+                </div>
+              )}
+              {nodes.length === 0 ? (
+                nodesError ? null : (
+                  <EmptyState
+                    icon={Server}
+                    title="Нет узлов"
+                    description="Добавьте первый VPN-сервер с установленным node agent для управления через панель"
+                    action={
+                      <Button onClick={openCreate}>
+                        <Plus size={16} />
+                        Добавить первый узел
+                      </Button>
+                    }
+                    className="py-8"
+                  />
+                )
+              ) : filteredNodes.length === 0 ? (
             <EmptyState
               icon={WifiOff}
               title="Нет узлов с таким статусом"
@@ -1173,6 +1317,7 @@ export default function NodesPage() {
                     onRestart={() => handleRestartAgent(node)}
                     onRotateKey={() => handleRotateKey(node)}
                     onTransportChange={(transport) => handleTransportChange(node, transport)}
+                    onConfigureSsh={() => openSshDialog(node)}
                     onEdit={() => openEdit(node)}
                     onDelete={() => handleDelete(node)}
                     onAssignToUsers={
@@ -1180,7 +1325,7 @@ export default function NodesPage() {
                         ? () => void navigate(`/users?bulkAddNode=${node.id}`)
                         : undefined
                     }
-                    onProxyUpdated={() => void load()}
+                    onProxyUpdated={() => void reloadNodes()}
                   />
                 ))}
                 desktop={
@@ -1248,7 +1393,7 @@ export default function NodesPage() {
                               <TableRow
                                 className={cn(
                                   'border-l-2 border-l-transparent transition-colors',
-                                  isActive && 'border-l-primary bg-primary/[0.06]',
+                                  isActive && 'border-l-primary bg-primary/[0.04]',
                                   node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
                                 )}
                               >
@@ -1342,6 +1487,7 @@ export default function NodesPage() {
                                   <NodeActions
                                     node={node}
                                     isActive={isActive}
+                                    isReplica={isNodeHaReplica(node.id, syncGroups)}
                                     isProxy={isProxy}
                                     healthLoading={healthLoading === node.id}
                                     activateLoading={activateLoading === node.id}
@@ -1353,8 +1499,14 @@ export default function NodesPage() {
                                     onTransportChange={(transport) =>
                                       handleTransportChange(node, transport)
                                     }
+                                    onConfigureSsh={() => openSshDialog(node)}
                                     onEdit={() => openEdit(node)}
                                     onDelete={() => handleDelete(node)}
+                                    onAssignToUsers={
+                                      canAssignToUsers(node)
+                                        ? () => void navigate(`/users?bulkAddNode=${node.id}`)
+                                        : undefined
+                                    }
                                     compact
                                   />
                                 </TableCell>
@@ -1366,7 +1518,7 @@ export default function NodesPage() {
                                       node={node}
                                       nodes={nodes}
                                       syncGroups={syncGroups}
-                                      onUpdated={() => void load()}
+                                      onUpdated={() => void reloadNodes()}
                                     />
                                   </TableCell>
                                 </TableRow>
@@ -1381,6 +1533,8 @@ export default function NodesPage() {
                 mobileClassName="space-y-4"
                 desktopClassName="overflow-x-auto"
               />
+            </>
+              )}
             </>
           )}
         </CardContent>
@@ -1648,7 +1802,11 @@ export default function NodesPage() {
                         id="create-ssh-host"
                         value={createSshForm.ssh_host}
                         onChange={(e) =>
-                          setCreateSshForm((prev) => ({ ...prev, ssh_host: e.target.value }))
+                          setCreateSshForm((prev) => ({
+                            ...prev,
+                            ssh_host: e.target.value,
+                            ssh_host_key_fingerprint: '',
+                          }))
                         }
                         placeholder={host || '203.0.113.10'}
                         disabled={submitting}
@@ -1663,7 +1821,11 @@ export default function NodesPage() {
                         max={65535}
                         value={createSshForm.ssh_port}
                         onChange={(e) =>
-                          setCreateSshForm((prev) => ({ ...prev, ssh_port: e.target.value }))
+                          setCreateSshForm((prev) => ({
+                            ...prev,
+                            ssh_port: e.target.value,
+                            ssh_host_key_fingerprint: '',
+                          }))
                         }
                         placeholder="22"
                         className="tabular-nums"
@@ -1708,6 +1870,39 @@ export default function NodesPage() {
                       placeholder="Необязательно"
                       disabled={submitting}
                     />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="create-ssh-host-key-fingerprint">
+                        Отпечаток SSH-сервера (SHA256)
+                      </Label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleDiscoverCreateSsh()}
+                        disabled={submitting || discoverSshLoading}
+                      >
+                        {discoverSshLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                        Получить отпечаток
+                      </Button>
+                    </div>
+                    <Input
+                      id="create-ssh-host-key-fingerprint"
+                      value={createSshForm.ssh_host_key_fingerprint}
+                      onChange={(e) =>
+                        setCreateSshForm((prev) => ({
+                          ...prev,
+                          ssh_host_key_fingerprint: e.target.value,
+                        }))
+                      }
+                      placeholder="SHA256:…"
+                      className="font-mono text-xs"
+                      disabled={submitting}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+                    </p>
                   </div>
                 </section>
               )}
@@ -1776,7 +1971,14 @@ export default function NodesPage() {
               <Input
                 id="ssh-host"
                 value={sshForm.ssh_host}
-                onChange={(e) => setSshForm((prev) => ({ ...prev, ssh_host: e.target.value }))}
+                onChange={(e) => {
+                  setSshForm((prev) => ({
+                    ...prev,
+                    ssh_host: e.target.value,
+                    ssh_host_key_fingerprint: '',
+                  }))
+                  setSshHostKeyNotice(null)
+                }}
                 placeholder={sshDialogNode?.host || '203.0.113.10'}
                 disabled={sshSubmitting}
               />
@@ -1789,7 +1991,14 @@ export default function NodesPage() {
                 min={1}
                 max={65535}
                 value={sshForm.ssh_port}
-                onChange={(e) => setSshForm((prev) => ({ ...prev, ssh_port: e.target.value }))}
+                onChange={(e) => {
+                  setSshForm((prev) => ({
+                    ...prev,
+                    ssh_port: e.target.value,
+                    ssh_host_key_fingerprint: '',
+                  }))
+                  setSshHostKeyNotice(null)
+                }}
                 placeholder="22"
                 className="tabular-nums"
                 disabled={sshSubmitting}
@@ -1835,6 +2044,52 @@ export default function NodesPage() {
               placeholder="Необязательно"
               disabled={sshSubmitting}
             />
+          </div>
+
+          <div className="grid gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="ssh-host-key-fingerprint">Отпечаток SSH-сервера (SHA256)</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleDiscoverDialogSsh()}
+                disabled={sshSubmitting || discoverSshLoading}
+              >
+                {discoverSshLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                Получить отпечаток
+              </Button>
+            </div>
+            {sshDialogNode?.ssh_host_key_fingerprint ? (
+              <p className="text-xs text-muted-foreground">
+                Закреплённый отпечаток:{' '}
+                <span className="font-mono">{sshDialogNode.ssh_host_key_fingerprint}</span>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Отпечаток ещё не подтверждён — панель не подключится к узлу, пока вы не подтвердите
+                отпечаток сервера.
+              </p>
+            )}
+            <Input
+              id="ssh-host-key-fingerprint"
+              value={sshForm.ssh_host_key_fingerprint}
+              onChange={(e) =>
+                setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: e.target.value }))
+              }
+              placeholder="SHA256:…"
+              className="font-mono text-xs"
+              disabled={sshSubmitting}
+            />
+            <p className="text-xs text-muted-foreground">
+              Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Если хост и
+              порт не меняются, поле можно оставить пустым.
+            </p>
+            {sshHostKeyNotice && (
+              <SettingsAlert variant="warning" title="Подтвердите отпечаток SSH-сервера">
+                {sshHostKeyNotice}
+              </SettingsAlert>
+            )}
           </div>
         </div>
       </ConfirmDialog>
@@ -1963,16 +2218,9 @@ export default function NodesPage() {
         }}
         title={
           bulkConfirmAction === 'delete'
-            ? `Удалить ${getSelectedNodes(nodes, selectedNodeIds).filter((n) => !n.is_local).length} узл(ов)?`
+            ? `Удалить ${getSelectedNodes(filteredNodes, visibleSelectedIds).filter((n) => !n.is_local).length} узл(ов)?`
             : bulkConfirmAction === 'enable-mtls'
-              ? `Включить mTLS на ${
-                  getSelectedNodes(nodes, selectedNodeIds).filter(
-                    (n) =>
-                      !n.is_local &&
-                      !isProxyNode(n) &&
-                      nodeTransportId(n) !== 'mtls',
-                  ).length
-                } узл(ах)?`
+              ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds)).length} узл(ах)?`
               : ''
         }
         description={
@@ -2067,8 +2315,7 @@ export default function NodesPage() {
           if (!open) setUpdateNodeTarget(null)
         }}
         onComplete={async () => {
-          await load()
-          await refresh()
+          await reloadNodes()
         }}
       />
     </div>

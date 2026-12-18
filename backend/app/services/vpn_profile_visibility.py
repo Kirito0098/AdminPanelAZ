@@ -29,7 +29,6 @@ POLICY_GROUP_TO_SETTING: dict[str, str] = {
     "udp": "GROUP_UDP",
     "tcp": "GROUP_TCP",
 }
-SETTING_GROUP_TO_POLICY: dict[str, str] = {v: k for k, v in POLICY_GROUP_TO_SETTING.items()}
 
 VARIANT_TO_OPENVPN_GROUP: dict[str, str] = {
     "antizapret": "udp_tcp",

@@ -52,10 +52,19 @@ def panel_root_url(mini_app_url: str) -> str:
 
 
 def resolve_user(db: Session, telegram_user_id: str) -> User | None:
+    """Активный привязанный пользователь; отключённые и удаляемые — как гость."""
     tg_id = str(telegram_user_id or "").strip()
     if not tg_id:
         return None
-    return db.query(User).filter(User.telegram_id == tg_id, User.is_active.is_(True)).first()
+    return (
+        db.query(User)
+        .filter(
+            User.telegram_id == tg_id,
+            User.is_active.is_(True),
+            User.provision_state != "pending_deletion",
+        )
+        .first()
+    )
 
 
 def is_admin(user: User | None) -> bool:

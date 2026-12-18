@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import threading
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -17,6 +16,8 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.services.admin_panel_notifications import write_admin_panel_notification
 from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.background_gate import run_long_background_step
+from app.services.feature_guards import get_feature_service
 from app.services.node_update import (
     ahead_count,
     fetch_remote,
@@ -36,6 +37,8 @@ INITIAL_DELAY_SECONDS = float(os.environ.get("PANEL_UPDATE_CHECK_INITIAL_DELAY_S
 
 def check_panel_update(db: Session, *, repo_root: Path | None = None) -> dict | None:
     """Write one bell row per newly seen upstream commit; ``None`` when nothing is new."""
+    if not get_feature_service().is_enabled("system_updates"):
+        return None
     root = repo_root or resolve_repo_root()
     if root is None:
         return None
@@ -49,9 +52,7 @@ def check_panel_update(db: Session, *, repo_root: Path | None = None) -> dict | 
     sha = rev_parse(root, ref)
     if not sha or _get_setting(db, NOTIFIED_REF_SETTING) == sha:
         return None
-    _set_setting(db, NOTIFIED_REF_SETTING, sha)
-    db.commit()
-    write_admin_panel_notification(
+    row = write_admin_panel_notification(
         db,
         event_type=UPDATE_AVAILABLE_EVENT,
         title="Вышло обновление панели",
@@ -61,6 +62,10 @@ def check_panel_update(db: Session, *, repo_root: Path | None = None) -> dict | 
         ),
         level="info",
     )
+    if row is None:
+        return None
+    _set_setting(db, NOTIFIED_REF_SETTING, sha)
+    db.commit()
     return {"ref": ref, "sha": sha, "ahead": ahead}
 
 
@@ -73,7 +78,8 @@ async def run_panel_update_check_loop() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
     while True:
         try:
-            await asyncio.to_thread(_check_once)
+            if get_feature_service().is_enabled("system_updates"):
+                await run_long_background_step(_check_once)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — проверка обновлений не должна ронять воркер
@@ -81,6 +87,3 @@ async def run_panel_update_check_loop() -> None:
         await asyncio.sleep(CHECK_INTERVAL_SECONDS)
 
 
-def check_panel_update_in_thread() -> None:
-    """Run one check on a fresh thread (used by the manual «проверить» action)."""
-    threading.Thread(target=_check_once, name="panel-update-check", daemon=True).start()

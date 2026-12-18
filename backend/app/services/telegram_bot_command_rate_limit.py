@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.services.app_setting_store import _get_setting
 from app.services.rate_limit.backends import MemoryRateLimitBackend
 from app.services.rate_limit.sliding_window import RateLimitExceeded, SlidingWindowLimiter
 from app.services.self_service import _get_bounded_int, _set_setting, clamp_int
@@ -21,12 +22,23 @@ BOT_COMMAND_RATE_WINDOW_BOUNDS = (10, 3600)
 _BOT_CMD_DETAIL = "Слишком много команд бота. Повторите позже."
 
 
+def _bounded_int_setting(db: Session, key: str, default: int, bounds: tuple[int, int]) -> int:
+    raw = _get_setting(db, key, str(default))
+    if not isinstance(raw, str):
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return clamp_int(value, bounds)
+
+
 def get_bot_command_rate_limits(db: Session) -> dict[str, int]:
     return {
-        "max_requests": _get_bounded_int(
+        "max_requests": _bounded_int_setting(
             db, SETTING_BOT_COMMAND_RATE_MAX, DEFAULT_BOT_COMMAND_RATE_MAX, BOT_COMMAND_RATE_MAX_BOUNDS
         ),
-        "window_seconds": _get_bounded_int(
+        "window_seconds": _bounded_int_setting(
             db, SETTING_BOT_COMMAND_RATE_WINDOW, DEFAULT_BOT_COMMAND_RATE_WINDOW, BOT_COMMAND_RATE_WINDOW_BOUNDS
         ),
     }

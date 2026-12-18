@@ -109,7 +109,10 @@ def test_both_redirect_endpoints_open_a_session(db, user, monkeypatch, endpoint)
         monkeypatch.setattr(auth_router, "_get_telegram_auth_settings", lambda _db: ("bot", "name", 86400))
         monkeypatch.setattr(auth_router, "_legacy_login_enabled", lambda _db: True)
         monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (True, ""))
-        response = auth_router.telegram_login_callback(_request(), db)
+        monkeypatch.setattr(auth_router, "pop_state", lambda *_a, **_k: {})
+        request = _request()
+        request.scope["headers"] = [*request.scope["headers"], (b"cookie", b"tg_login_nonce=test-nonce")]
+        response = auth_router.telegram_login_callback(request, db)
     else:
         monkeypatch.setattr(auth_router, "_get_telegram_oidc_settings", lambda _db: (True, "cid", "secret"))
         monkeypatch.setattr(auth_router, "pop_oidc_state", lambda _s: {"redirect_uri": "x", "code_verifier": "v"})
@@ -141,3 +144,73 @@ def test_oidc_token_endpoint_returns_a_session_and_sets_the_cookie(db, user, mon
 
     assert result.token_type == "bearer"
     _assert_full_session(db, result.access_token, result.web_session_id, _cookie(response), "tg-alice")
+
+
+def test_complete_telegram_login_writes_login_success_audit(db, user, monkeypatch):
+    from app.models import UserActionLog
+
+    monkeypatch.setattr(settings, "audit_log_enabled", True)
+    monkeypatch.setattr(auth_router.admin_notify_service, "send_login_success", lambda *_a, **_k: None)
+
+    auth_router._complete_telegram_login(db, _request(), "777")
+
+    row = db.query(UserActionLog).filter_by(action="login_success").one()
+    assert row.user_id == user.id
+    assert row.details == "telegram"
+
+
+def test_legacy_widget_failures_redirect_to_login_with_reason(db, monkeypatch):
+    class _Features:
+        def is_enabled(self, _name):
+            return True
+
+    monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
+    monkeypatch.setattr(auth_router, "_get_telegram_auth_settings", lambda _db: ("bot", "name", 300))
+    monkeypatch.setattr(auth_router, "_legacy_login_enabled", lambda _db: True)
+    monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (False, "expired-reason"))
+
+    response = auth_router.telegram_login_callback(_request(), db)
+
+    assert response.status_code == 302
+    query = parse_qs(urlsplit(response.headers["location"]).query)
+    assert query["tg_error"] == ["expired-reason"]
+    assert "#" not in response.headers["location"]
+
+
+def test_legacy_widget_missing_nonce_redirects_without_session(db, monkeypatch):
+    class _Features:
+        def is_enabled(self, _name):
+            return True
+
+    monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
+    monkeypatch.setattr(auth_router, "_get_telegram_auth_settings", lambda _db: ("bot", "name", 300))
+    monkeypatch.setattr(auth_router, "_legacy_login_enabled", lambda _db: True)
+    monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (True, ""))
+
+    response = auth_router.telegram_login_callback(_request(), db)
+
+    assert response.status_code == 302
+    assert "tg_error" in parse_qs(urlsplit(response.headers["location"]).query)
+    assert "token" not in response.headers["location"]
+    assert db.query(ActiveWebSession).count() == 0
+
+
+def test_passkey_rename_and_backup_regeneration_are_audited(db, user, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.models import UserActionLog
+    from app.schemas import PasskeyRenameRequest, TwoFADisableRequest
+
+    monkeypatch.setattr(settings, "audit_log_enabled", True)
+    monkeypatch.setattr(auth_router.webauthn_service, "rename_passkey", lambda *_a: SimpleNamespace(id=5))
+    monkeypatch.setattr(auth_router, "require_sensitive_reauth", lambda *_a, **_k: None)
+    monkeypatch.setattr(auth_router, "require_valid_totp", lambda *_a, **_k: None)
+    user.totp_enabled = True
+
+    auth_router.passkey_rename(5, PasskeyRenameRequest(nickname="phone"), _request(), user, db)
+    auth_router.twofa_regenerate_backup(
+        TwoFADisableRequest(code="123456"), _request(), user, db, "token"
+    )
+
+    actions = {row.action for row in db.query(UserActionLog).all()}
+    assert {"passkey_rename", "twofa_regenerate_backup"} <= actions

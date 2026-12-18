@@ -35,8 +35,11 @@ export async function getWarperDoctor() {
   return apiFetch<WarperDoctorResponse>('/warper/doctor')
 }
 
-export async function postWarperToggle() {
-  return apiFetch<WarperActionResponse>('/warper/toggle', { method: 'POST' })
+export async function postWarperToggle(enable?: boolean) {
+  return apiFetch<WarperActionResponse>('/warper/toggle', {
+    method: 'POST',
+    body: enable === undefined ? undefined : JSON.stringify({ enable }),
+  })
 }
 
 export async function getWarperDomains() {

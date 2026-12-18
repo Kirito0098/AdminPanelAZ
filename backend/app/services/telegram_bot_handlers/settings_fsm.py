@@ -10,7 +10,7 @@ from app.services.shared_state import clear_states, delete_state, get_state, put
 
 FieldKind = Literal[
     "token", "user", "chat", "age", "an_tgid",
-    "mon_cpu", "mon_ram", "mon_int", "mon_cd",
+    "mon_cpu", "mon_ram", "mon_int", "mon_cd", "mon_sust",
     "bk_days", "bk_ret",
     "sec_allow_ip", "sec_tmp_ip",
 ]

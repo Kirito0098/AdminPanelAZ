@@ -13,7 +13,9 @@ import { cn } from '@/lib/utils'
 /** Widest preset set; overview omits `1h` via default `presets`. */
 export type TrafficPeriodPreset = '1h' | '1d' | '7d' | '30d'
 
-const OVERVIEW_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] = [
+const PRESET_DAYS: Record<TrafficPeriodPreset, number> = { '1h': 0, '1d': 1, '7d': 7, '30d': 30 }
+
+export const OVERVIEW_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] = [
   { id: '1d', label: '1д' },
   { id: '7d', label: '7д' },
   { id: '30d', label: '30д' },
@@ -26,6 +28,31 @@ export const CHART_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] 
   { id: '7d', label: '7д' },
   { id: '30d', label: '30д' },
 ]
+
+export function presetFitsRetention(
+  preset: TrafficPeriodPreset,
+  retentionDays: number | null,
+): boolean {
+  return retentionDays == null || PRESET_DAYS[preset] <= retentionDays
+}
+
+/** Presets ordered narrow→wide; returns the deepest one the retention window still holds. */
+export function widestPresetForRetention(
+  presets: { id: TrafficPeriodPreset; label: string }[],
+  retentionDays: number | null,
+): TrafficPeriodPreset {
+  if (retentionDays == null) return presets[presets.length - 1].id
+  const fitting = presets.filter((p) => presetFitsRetention(p.id, retentionDays))
+  return fitting.length > 0 ? fitting[fitting.length - 1].id : presets[0].id
+}
+
+function filterPresetsForRetention(
+  presets: { id: TrafficPeriodPreset; label: string }[],
+  retentionDays: number | null,
+) {
+  if (retentionDays == null) return presets
+  return presets.filter((p) => presetFitsRetention(p.id, retentionDays))
+}
 
 type Props = {
   retentionDays: number | null
@@ -70,6 +97,10 @@ export default function TrafficPeriodControls({
   disabled = false,
 }: Props) {
   const customEnabled = retentionDays != null && retentionDays >= 1 && !disabled
+  const visiblePresets = useMemo(
+    () => filterPresetsForRetention(presets, retentionDays),
+    [presets, retentionDays],
+  )
   // Popover open state is independent of mode: custom mode can stay active with the
   // calendar closed so the table/chart layout is not pushed aside.
   const [open, setOpen] = useState(false)
@@ -257,7 +288,7 @@ export default function TrafficPeriodControls({
   return (
     <div ref={rootRef} className="relative flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-1">
-        {presets.map(({ id, label }) => (
+        {visiblePresets.map(({ id, label }) => (
           <Button
             key={id}
             type="button"

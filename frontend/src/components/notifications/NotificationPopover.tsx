@@ -22,6 +22,8 @@ interface NotificationPopoverProps {
   bellLoading: boolean
   /** Запрос превью упал — при пустом списке предлагаем повторить. */
   bellError: boolean
+  streamError?: boolean
+  onRetryStream?: () => void
   onRetry: () => void
   onMarkAllRead: () => void
   onMarkRead: (id: number) => void
@@ -35,6 +37,8 @@ export default function NotificationPopover({
   counts,
   bellLoading,
   bellError,
+  streamError = false,
+  onRetryStream,
   onRetry,
   onMarkAllRead,
   onMarkRead,
@@ -125,6 +129,23 @@ export default function NotificationPopover({
           sheet ? 'min-h-0 flex-1' : 'max-h-[52vh]',
         )}
       >
+        {streamError && onRetryStream && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-amber-800 dark:text-amber-300"
+            role="status"
+          >
+            <span>Обновление в реальном времени недоступно</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              onClick={onRetryStream}
+            >
+              Повторить
+            </Button>
+          </div>
+        )}
         {sorted.length === 0 ? (
           emptyState
         ) : (

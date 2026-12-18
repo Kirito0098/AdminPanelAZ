@@ -33,7 +33,10 @@ server {
     ssl_session_cache shared:AdminPanelAZSSL:10m;
     ssl_session_tickets off;
 
-    client_max_body_size 32m;
+    # nginx буферизует тело до авторизации, поэтому лимит по умолчанию небольшой, но вмещает
+    # сохранение больших списков (редактор файлов, CIDR-провайдеры). Загрузки бэкапов/CSV —
+    # в отдельных location (__PANEL_LOCATION_BLOCKS__).
+    client_max_body_size 16m;
     access_log /var/log/nginx/adminpanelaz.access.log adminpanelaz_privacy;
 
 __PANEL_LOCATION_BLOCKS__

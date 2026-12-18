@@ -33,24 +33,41 @@ from app.schemas import (
     NotificationStateUpdate,
     NotificationsListResponse,
 )
+from app.services.action_log import log_action
 from app.services.admin_panel_notifications import (
     _UNSET,
+    clear_stream_update,
     list_notifications_for_admin,
+    mark_filtered_notifications_read,
     mark_notifications_read,
     notifications_stream_snapshot,
     set_notification_state,
+    stream_update_pending,
 )
 from app.services.feature_guards import get_feature_service
-from app.services.stream_ticket import admin_from_stream_ticket
-from app.services.user_access_requests import expire_stale_pending_requests
+from app.services.ip_restriction import ip_restriction_service
+from app.services.stream_ticket import (
+    admin_from_stream_ticket,
+    stream_access_allowed,
+    stream_ticket_context,
+)
+from app.services.user_access_requests import (
+    expire_stale_pending_requests,
+    refresh_expired_request_cards,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 _STREAM_NAME = "notifications"
-_POLL_INTERVAL_SECONDS = 2.5
+# Fallback-опрос между тиками: сигнал живёт только в своём процессе, поэтому
+# при нескольких воркерах uvicorn или смене состояния без уведомления (например,
+# прогресс user_provision) лента обновляется не реже этого интервала.
+_POLL_INTERVAL_SECONDS = 15.0
 _HEARTBEAT_INTERVAL_SECONDS = 15
+_STREAM_SIGNAL_POLL_SECONDS = 0.25
+_MAX_CONSECUTIVE_TICK_ERRORS = 3
 
 # Фабрика сессий для тиков SSE-потока. В проде — SessionLocal (живая БД),
 # в тестах подменяется на тестовую sqlite-сессию через monkeypatch.
@@ -86,7 +103,7 @@ def get_notifications(
     )
     pending = 0
     if get_feature_service().is_enabled("user_provisioning"):
-        expire_stale_pending_requests(db)
+        refresh_expired_request_cards(expire_stale_pending_requests(db))
         pending = (
             db.query(UserAccessRequest)
             .filter(UserAccessRequest.status == "pending")
@@ -109,30 +126,45 @@ def get_notification_preferences(admin: User = Depends(require_admin)):
     return {"categories": admin.bell_categories()}
 
 
+def _merged_bell_categories(existing: dict[str, bool], patch: dict[str, bool]) -> dict[str, bool]:
+    unknown = set(patch) - set(BELL_NOTIFY_CATEGORIES)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
+        )
+    merged = {key: bool(existing.get(key, True)) for key in BELL_NOTIFY_CATEGORIES}
+    for key, value in patch.items():
+        merged[key] = bool(value)
+    return merged
+
+
 @router.put(
     "/preferences",
     response_model=NotificationPreferences,
     summary="Сохранить подписку на категории уведомлений",
 )
 def put_notification_preferences(
+    request: Request,
     body: NotificationPreferencesUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    unknown = set(body.categories) - set(BELL_NOTIFY_CATEGORIES)
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
-        )
-    admin.bell_notify_categories = json.dumps(
-        {key: bool(body.categories.get(key, True)) for key in BELL_NOTIFY_CATEGORIES},
-        ensure_ascii=False,
-    )
+    merged = _merged_bell_categories(admin.bell_categories(), body.categories)
+    admin.bell_notify_categories = json.dumps(merged, ensure_ascii=False)
     db.add(admin)
     db.commit()
     db.refresh(admin)
-    return {"categories": admin.bell_categories()}
+    result = {"categories": admin.bell_categories()}
+    log_action(
+        db,
+        action="bell_prefs_update",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=f"target={admin.username} categories={json.dumps(merged, sort_keys=True)}",
+    )
+    return result
 
 
 @router.get(
@@ -169,6 +201,7 @@ def get_bell_notify_admins(
 )
 def put_bell_notify_admin(
     user_id: int,
+    request: Request,
     body: NotificationPreferencesUpdate,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -176,24 +209,25 @@ def put_bell_notify_admin(
     target = db.get(User, user_id)
     if target is None or target.role != UserRole.admin:
         raise HTTPException(status_code=404, detail="Админ не найден")
-    unknown = set(body.categories) - set(BELL_NOTIFY_CATEGORIES)
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Неизвестные категории: {', '.join(sorted(unknown))}",
-        )
-    target.bell_notify_categories = json.dumps(
-        {key: bool(body.categories.get(key, True)) for key in BELL_NOTIFY_CATEGORIES},
-        ensure_ascii=False,
-    )
+    merged = _merged_bell_categories(target.bell_categories(), body.categories)
+    target.bell_notify_categories = json.dumps(merged, ensure_ascii=False)
     db.add(target)
     db.commit()
     db.refresh(target)
-    return {
+    result = {
         "user_id": target.id,
         "username": target.username,
         "categories": target.bell_categories(),
     }
+    log_action(
+        db,
+        action="bell_prefs_update",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=f"target={target.username} categories={json.dumps(merged, sort_keys=True)}",
+    )
+    return result
 
 
 @router.post(
@@ -202,11 +236,43 @@ def put_bell_notify_admin(
     summary="Отметить уведомления прочитанными до up_to_id",
 )
 def post_read(
+    request: Request,
     body: MarkReadRequest,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    mark_notifications_read(db, admin, body.up_to_id)
+    has_filters = (
+        body.category is not None
+        or body.level is not None
+        or body.unread_only
+        or bool((body.q or "").strip())
+        or body.hidden_only
+        or body.all_enabled
+    )
+    if body.up_to_id is not None and not has_filters:
+        mark_notifications_read(db, admin, body.up_to_id)
+    else:
+        mark_filtered_notifications_read(
+            db,
+            admin,
+            category=body.category,
+            level=body.level,
+            unread_only=body.unread_only,
+            q=body.q,
+            hidden_only=body.hidden_only,
+            all_enabled=body.all_enabled,
+        )
+    log_action(
+        db,
+        action="notification_read",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=(
+            f"up_to_id={body.up_to_id} category={body.category} level={body.level} "
+            f"filtered={has_filters}"
+        ),
+    )
     return {"ok": True}
 
 
@@ -216,6 +282,7 @@ def post_read(
     summary="Личное состояние уведомления: прочитано / скрыто / отложено",
 )
 def post_notification_state(
+    request: Request,
     notification_id: int,
     body: NotificationStateUpdate,
     admin: User = Depends(require_admin),
@@ -243,6 +310,21 @@ def post_notification_state(
     )
     if state is None:
         raise HTTPException(status_code=404, detail="Уведомление не найдено")
+    if snoozed_until is _UNSET:
+        snooze_text = "unchanged"
+    else:
+        snooze_text = snoozed_until.isoformat() if snoozed_until is not None else "cleared"
+    log_action(
+        db,
+        action="notification_state",
+        user_id=admin.id,
+        username=admin.username,
+        remote_addr=ip_restriction_service.get_client_ip(request),
+        details=(
+            f"notification_id={notification_id} read={body.read} hidden={body.hidden} "
+            f"snoozed_until={snooze_text}"
+        ),
+    )
     return {"state": state}
 
 
@@ -254,37 +336,80 @@ async def notifications_stream(
     request: Request,
     ticket: str = Query(..., description="Разовый ticket из POST /api/stream-ticket"),
 ):
-    # Билет разовый: проверяем один раз при подключении на короткой сессии.
     auth_db = _db_session_factory()
     try:
-        admin_from_stream_ticket(auth_db, ticket, _STREAM_NAME)
+        stream_admin = admin_from_stream_ticket(auth_db, ticket, _STREAM_NAME)
+        stream_ctx = stream_ticket_context(stream_admin)
     finally:
         auth_db.close()
 
+    def _stream_access_ok() -> bool:
+        check_db = _db_session_factory()
+        try:
+            return stream_access_allowed(check_db, stream_ctx, require_admin=True)
+        finally:
+            check_db.close()
+
+    stream_user_id: int | None = None
+    if isinstance(stream_ctx, dict):
+        try:
+            stream_user_id = int(stream_ctx.get("user_id"))
+        except (TypeError, ValueError):
+            stream_user_id = None
+
+    async def _wait_for_stream_signal() -> bool:
+        deadline = monotonic() + _POLL_INTERVAL_SECONDS
+        while True:
+            if stream_update_pending():
+                return True
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(_STREAM_SIGNAL_POLL_SECONDS, remaining))
+
     async def event_generator() -> str:
         previous: str | None = None
+        consecutive_errors = 0
         last_heartbeat = monotonic()
         while True:
             if await request.is_disconnected():
                 break
+            if stream_ctx is not None:
+                try:
+                    still_allowed = await asyncio.to_thread(_stream_access_ok)
+                except Exception as exc:  # noqa: BLE001 - fail closed if auth storage fails
+                    logger.warning("notifications stream auth check failed: %s", exc)
+                    still_allowed = False
+                if not still_allowed:
+                    break
             now = monotonic()
             if now - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
                 yield ": heartbeat\n\n"
-                last_heartbeat = now
+                last_heartbeat = monotonic()
+            # Сначала снимок, потом ожидание сигнала: запись, случившаяся во время
+            # снимка, выставит событие и будущий wait вернётся сразу.
+            clear_stream_update()
             db = _db_session_factory()
             try:
-                snap = await asyncio.to_thread(notifications_stream_snapshot, db)
+                snap = await asyncio.to_thread(
+                    notifications_stream_snapshot, db, stream_user_id
+                )
             except Exception as exc:  # тик потока не должен рвать соединение
                 logger.warning("notifications stream tick failed: %s", exc)
+                previous = None
+                consecutive_errors += 1
                 yield f"event: error\ndata: {json.dumps({'detail': str(exc)}, default=str)}\n\n"
+                if consecutive_errors >= _MAX_CONSECUTIVE_TICK_ERRORS:
+                    break
             else:
+                consecutive_errors = 0
                 payload = json.dumps(snap, sort_keys=True, default=str)
                 if payload != previous:
                     previous = payload
                     yield f"event: update\ndata: {payload}\n\n"
             finally:
                 db.close()
-            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+            await _wait_for_stream_signal()
 
     return StreamingResponse(
         event_generator(),

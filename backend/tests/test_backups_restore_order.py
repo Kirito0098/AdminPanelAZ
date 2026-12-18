@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 from app.routers import backups as backups_mod
+from app.services import backup_operations
 from app.services.background_gate import resume_background_work
 
 
@@ -44,15 +45,15 @@ def test_restore_panel_disposes_engines_before_applying_files(monkeypatch, tmp_p
             return payload
 
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "apply_backup_overlays",
         lambda payload, mode, db=None, config_root=None: order.append(
             f"overlays:{mode}:{len(payload.get('configs') or {})}:{int(bool((payload.get('_files') or {}).get('awg2')))}"
         ),
     )
-    monkeypatch.setattr(backups_mod, "_dispose_db_engines", lambda: order.append("dispose"))
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "_schedule_panel_restart_after_restore",
         lambda: order.append("restart"),
     )
@@ -63,12 +64,55 @@ def test_restore_panel_disposes_engines_before_applying_files(monkeypatch, tmp_p
     assert order == ["load", "overlays:adapter:1:1", "dispose", "apply", "restart"]
 
 
+def test_restore_backup_surfaces_overlay_warnings_after_db_restore(monkeypatch, tmp_path):
+    order: list[str] = []
+    manager = _gate_manager(tmp_path, order)
+    manager.load_restore_payload = lambda file_name: order.append("load") or {
+        "restored": ["db", "configs", "awg2"],
+        "file_name": file_name,
+        "configs": {"include-hosts.txt": "x"},
+        "_files": {"awg2": b"ov"},
+    }
+    adapter = MagicMock()
+    adapter.write_config_file.side_effect = RuntimeError("node offline")
+    adapter.restore_awg2_backup.return_value = {"success": False, "errors": ["awg-quick failed"]}
+    monkeypatch.setattr("app.services.backup_overlays.get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
+    monkeypatch.setattr(backup_operations, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
+    monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: order.append("pause"))
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(backup_operations, "_record_backup_restore_side_effects", lambda **kwargs: order.append("audit"))
+
+    response = backups_mod.restore_backup(
+        MagicMock(file_name="panel.tar.gz"),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(id=1, username="admin"),
+    )
+
+    assert order == ["load", "pause", "dispose", "apply", "restart", "audit"]
+    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
+    assert response.detail["restart_scheduled"] is True
+    assert response.detail["file_name"] == "panel.tar.gz"
+    warnings = response.detail["warnings"]
+    assert any("AntiZapret" in warning and "node offline" in warning for warning in warnings)
+    assert any("AWG 2.0" in warning and "awg-quick failed" in warning for warning in warnings)
+
+
+def test_restore_response_has_no_warnings_for_full_success():
+    response = backups_mod._restore_response({"restored": ["db"], "file_name": "panel.tar.gz"})
+
+    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
+    assert response.detail["warnings"] == []
+
+
 def test_restore_backup_records_audit_after_db_replace(monkeypatch):
     order: list[str] = []
 
-    monkeypatch.setattr(backups_mod, "_get_backup_manager", lambda: object())
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: object())
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "_restore_panel_and_restart",
         lambda manager, file_name, db, password=None: order.append("restore") or {
             "restored": ["db"],
@@ -76,7 +120,7 @@ def test_restore_backup_records_audit_after_db_replace(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "_record_backup_restore_side_effects",
         lambda **kwargs: order.append(f"audit:{kwargs['details']}"),
     )
@@ -106,24 +150,24 @@ def test_record_backup_restore_side_effects_uses_fresh_session(monkeypatch):
     calls: list[str] = []
 
     monkeypatch.setattr("app.database.SessionLocal", FakeSessionLocal())
-    monkeypatch.setattr(backups_mod.settings, "audit_log_enabled", True)
+    monkeypatch.setattr(backup_operations.settings, "audit_log_enabled", True)
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "log_action",
         lambda db, **kwargs: calls.append(f"log:{kwargs['details']}") or None,
     )
     monkeypatch.setattr(
-        backups_mod.admin_notify_service,
+        backup_operations.admin_notify_service,
         "send_settings_change",
         lambda db, **kwargs: calls.append(f"notify:{kwargs['subject_name']}"),
     )
     monkeypatch.setattr(
-        backups_mod.ip_restriction_service,
+        backup_operations.ip_restriction_service,
         "get_client_ip",
         lambda request: "127.0.0.1",
     )
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "get_client_timezone_from_request",
         lambda request: "UTC",
     )
@@ -159,12 +203,12 @@ def test_pre_restore_rollback_skips_overlays_and_restarts(monkeypatch, tmp_path)
             order.append("apply")
             return payload
 
-    monkeypatch.setattr(backups_mod, "_get_backup_manager", lambda: FakeManager())
-    monkeypatch.setattr(backups_mod, "apply_backup_overlays", lambda *a, **k: order.append("overlays"))
-    monkeypatch.setattr(backups_mod, "_dispose_db_engines", lambda: order.append("dispose"))
-    monkeypatch.setattr(backups_mod, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager())
+    monkeypatch.setattr(backup_operations, "apply_backup_overlays", lambda *a, **k: order.append("overlays"))
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
+    monkeypatch.setattr(backup_operations, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
     monkeypatch.setattr(
-        backups_mod,
+        backup_operations,
         "_record_backup_restore_side_effects",
         lambda **kwargs: order.append(f"audit:{kwargs['details']}"),
     )
@@ -238,9 +282,9 @@ def _gate_manager(tmp_path, order, *, apply_error=None):
 
 
 def _patch_restore_side_effects(monkeypatch, order):
-    monkeypatch.setattr(backups_mod, "apply_backup_overlays", lambda *a, **k: order.append("overlays"))
-    monkeypatch.setattr(backups_mod, "_dispose_db_engines", lambda: order.append("dispose"))
-    monkeypatch.setattr(backups_mod, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
+    monkeypatch.setattr(backup_operations, "apply_backup_overlays", lambda *a, **k: order.append("overlays"))
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
+    monkeypatch.setattr(backup_operations, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
 
 
 def test_restore_pauses_background_work_before_touching_nodes_and_keeps_it_until_restart(monkeypatch, tmp_path):
@@ -248,9 +292,9 @@ def test_restore_pauses_background_work_before_touching_nodes_and_keeps_it_until
     manager = _gate_manager(tmp_path, order)
     _patch_restore_side_effects(monkeypatch, order)
     monkeypatch.setattr(
-        backups_mod, "pause_background_work", lambda db_path, timeout: order.append(f"pause:{db_path.name}")
+        backup_operations, "pause_background_work", lambda db_path, timeout: order.append(f"pause:{db_path.name}")
     )
-    monkeypatch.setattr(backups_mod, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
 
     backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
 
@@ -268,8 +312,8 @@ def test_restore_is_refused_when_background_work_does_not_finish(monkeypatch, tm
         order.append("pause")
         raise TimeoutError
 
-    monkeypatch.setattr(backups_mod, "pause_background_work", busy)
-    monkeypatch.setattr(backups_mod, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "pause_background_work", busy)
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
 
     with pytest.raises(HTTPException) as exc:
         backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
@@ -283,8 +327,8 @@ def test_failed_restore_resumes_background_work(monkeypatch, tmp_path):
     order: list[str] = []
     manager = _gate_manager(tmp_path, order, apply_error=OSError("disk"))
     _patch_restore_side_effects(monkeypatch, order)
-    monkeypatch.setattr(backups_mod, "pause_background_work", lambda db_path, timeout: order.append("pause"))
-    monkeypatch.setattr(backups_mod, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: order.append("pause"))
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
 
     with pytest.raises(OSError):
         backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
@@ -313,10 +357,10 @@ def test_failed_restart_after_restore_resumes_background_work(monkeypatch, outco
         def start(self):
             self.fn()
 
-    monkeypatch.setattr(backups_mod, "restart_controller", restart)
-    monkeypatch.setattr(backups_mod, "_dispose_db_engines", lambda: None)
-    monkeypatch.setattr(backups_mod, "resume_background_work", lambda: calls.append("resume"))
-    monkeypatch.setattr(backups_mod.threading, "Timer", _ImmediateTimer)
+    monkeypatch.setattr(backup_operations, "restart_controller", restart)
+    monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: None)
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: calls.append("resume"))
+    monkeypatch.setattr(backup_operations.threading, "Timer", _ImmediateTimer)
 
     backups_mod._schedule_panel_restart_after_restore()
 
@@ -334,10 +378,10 @@ def test_pre_restore_rollback_pauses_background_work(monkeypatch, tmp_path):
         "_files": {},
     }
     _patch_restore_side_effects(monkeypatch, order)
-    monkeypatch.setattr(backups_mod, "pause_background_work", lambda db_path, timeout: order.append("pause"))
-    monkeypatch.setattr(backups_mod, "resume_background_work", lambda: order.append("resume"))
-    monkeypatch.setattr(backups_mod, "_get_backup_manager", lambda: manager)
-    monkeypatch.setattr(backups_mod, "_record_backup_restore_side_effects", lambda **kwargs: order.append("audit"))
+    monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: order.append("pause"))
+    monkeypatch.setattr(backup_operations, "resume_background_work", lambda: order.append("resume"))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(backup_operations, "_record_backup_restore_side_effects", lambda **kwargs: order.append("audit"))
 
     backups_mod.rollback_to_pre_restore_snapshot("snap", MagicMock(), MagicMock(), MagicMock(id=1, username="a"))
 

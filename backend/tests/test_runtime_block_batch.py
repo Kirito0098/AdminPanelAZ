@@ -158,7 +158,11 @@ def test_reapply_blocks_all_clients_in_one_call(db, protocol):
     getattr(adapter, single_name).assert_not_called()
     assert results == [
         {"client_name": "temp", "result": {"success": True}},
-        {"client_name": "perm", "result": {"success": False}},
+        {
+            "client_name": "perm",
+            "result": {"success": False},
+            "error": "операция завершилась с ошибкой",
+        },
     ]
 
 

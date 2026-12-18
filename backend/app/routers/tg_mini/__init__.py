@@ -30,7 +30,6 @@ from .helpers import (
     _set_setting,
     _static_index,
     _verify_telegram_init_data,
-    settings,
 )
 from .nodes import mini_activate_node, mini_list_nodes, router as nodes_router
 from .public import mini_public_config, router as public_router
@@ -96,6 +95,5 @@ __all__ = [
     "mini_update_telegram_settings",
     "messages_router",
     "router",
-    "settings",
     "tg_auth",
 ]

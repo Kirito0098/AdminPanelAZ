@@ -24,7 +24,6 @@ import {
   wgUnblock,
 } from '@/api/vpnAccess'
 import { deleteConfig, updateConfig } from '@/api/configs'
-import { getUsers } from '@/api/settings'
 import { getTgConfig } from '@/tg-mini/api'
 import type { ClientAccessPolicy, TgMiniConfig, User, VpnType } from '@/types'
 import type { ReactNode } from 'react'
@@ -32,6 +31,7 @@ import type { ReactNode } from 'react'
 interface ConfigManagePanelProps {
   config: TgMiniConfig
   isAdmin: boolean
+  users: User[]
   onDeleted: () => void
   onUpdated: () => void
 }
@@ -115,14 +115,13 @@ function ManageSection({
   )
 }
 
-export default function ConfigManagePanel({ config, isAdmin, onDeleted, onUpdated }: ConfigManagePanelProps) {
+export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, onUpdated }: ConfigManagePanelProps) {
   const [loading, setLoading] = useState(true)
   const [description, setDescription] = useState('')
   const [certDays, setCertDays] = useState('3650')
   const [certExpiry, setCertExpiry] = useState<string | null>(null)
   const [ownerId, setOwnerId] = useState<number | null>(null)
   const [ownerUsername, setOwnerUsername] = useState<string | undefined>()
-  const [users, setUsers] = useState<User[]>([])
   const [policy, setPolicy] = useState<ClientAccessPolicy | null>(null)
   const [blockDays, setBlockDays] = useState('7')
   const [confirmPermBlock, setConfirmPermBlock] = useState(false)
@@ -130,7 +129,7 @@ export default function ConfigManagePanel({ config, isAdmin, onDeleted, onUpdate
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
-  const vpnType = config.vpn_type as VpnType
+  const vpnType = config.vpn_type
   const tgBlockSupported = vpnType !== 'amneziawg2'
   const { isBlocked, status: blockStatus } = policyForConfig(policy)
 
@@ -151,16 +150,14 @@ export default function ConfigManagePanel({ config, isAdmin, onDeleted, onUpdate
     void Promise.all([
       getTgConfig(config.id),
       isAdmin ? fetchClientPolicy(config.client_name, vpnType) : Promise.resolve(null),
-      isAdmin ? getUsers() : Promise.resolve([] as User[]),
     ])
-      .then(([details, policyData, panelUsers]) => {
+      .then(([details, policyData]) => {
         setDescription(details.description ?? '')
         setCertDays(String(details.cert_expire_days ?? 3650))
         setCertExpiry(formatCertExpiry(details))
         setOwnerId(details.owner_id)
         setOwnerUsername(details.owner_username ?? undefined)
         setPolicy(policyData)
-        setUsers(panelUsers)
       })
       .catch((err) => {
         setFeedback({

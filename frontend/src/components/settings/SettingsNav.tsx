@@ -6,9 +6,11 @@ import {
   Download,
   FlaskConical,
   Globe,
+  Heart,
   Puzzle,
   RefreshCw,
   Router,
+  Server,
   Shield,
   User,
   Users,
@@ -30,6 +32,7 @@ export type SettingsSection =
   | 'updates'
   | 'panel_ops'
   | 'tests'
+  | 'support'
 
 type SettingsTabKey =
   | 'backup'
@@ -55,6 +58,7 @@ export interface SettingsNavGroup {
   label: string
   description?: string
   adminOnly?: boolean
+  icon: LucideIcon
   items: SettingsNavItem[]
 }
 
@@ -77,12 +81,14 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
   {
     label: 'Личное',
     description: 'Только ваш аккаунт',
+    icon: User,
     items: [navItem('personal', User)],
   },
   {
     label: 'Доступ',
     description: 'Учётные записи и защита входа',
     adminOnly: true,
+    icon: Shield,
     items: [
       navItem('users', Users, { settingsTab: 'users' }),
       navItem('security', Shield, { settingsTab: 'security' }),
@@ -92,6 +98,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'VPN',
     description: 'Профили клиентов и службы',
     adminOnly: true,
+    icon: Router,
     items: [
       navItem('config_delivery', Router),
       navItem('maintenance', Wrench, { settingsTab: 'maintenance' }),
@@ -101,6 +108,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'Сервер',
     description: 'Сайт, копии и нагрузка',
     adminOnly: true,
+    icon: Server,
     items: [
       navItem('vpn_network', Globe, { settingsTab: 'vpn_network' }),
       navItem('backup', Archive, { settingsTab: 'backup' }),
@@ -111,18 +119,20 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'Панель',
     description: 'Уведомления, функции и обновления',
     adminOnly: true,
+    icon: Puzzle,
     items: [
       navItem('panel_notify', Bell),
       navItem('modules', Puzzle),
       navItem('updates', Download, { settingsTab: 'updates' }),
       navItem('panel_ops', RefreshCw, { settingsTab: 'panel_ops' }),
       navItem('tests', FlaskConical, { settingsTab: 'tests' }),
+      navItem('support', Heart),
     ],
   },
 ]
 
 /** Section → icon map, derived from the nav groups so hub and sidebar can't drift apart. */
-export const SECTION_ICONS: Record<SettingsSection, LucideIcon> = SETTINGS_NAV_GROUPS.reduce(
+const SECTION_ICONS: Record<SettingsSection, LucideIcon> = SETTINGS_NAV_GROUPS.reduce(
   (acc, group) => {
     for (const item of group.items) acc[item.id] = item.icon
     return acc
@@ -144,7 +154,7 @@ function isNavItemVisible(
 ): boolean {
   if ((group.adminOnly || item.adminOnly) && !isAdmin) return false
   if (item.id === 'config_delivery') {
-    return isModuleEnabled('openvpn')
+    return isModuleEnabled('qr_downloads')
   }
   if (item.settingsTab && !isTabEnabled(item.settingsTab)) return false
   return true

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnConfig
-from app.services.node_manager import node_metadata_dict
+from app.services.node_manager import is_vpn_node, node_metadata_dict
 
 
 def parse_replica_node_ids(raw: str | list[int] | None) -> list[int]:
@@ -95,6 +95,7 @@ def validate_sync_group_payload(
     primary_node_id: int,
     replica_node_ids: list[int],
     exclude_group_id: int | None = None,
+    existing_group: NodeSyncGroup | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not replica_node_ids:
@@ -102,10 +103,15 @@ def validate_sync_group_payload(
     if primary_node_id in replica_node_ids:
         errors.append("Primary не может быть в списке replica")
 
+    existing_primary_id = existing_group.primary_node_id if existing_group else None
+    existing_replica_ids = (
+        set(parse_replica_node_ids(existing_group.replica_node_ids)) if existing_group else set()
+    )
+
     primary = db.get(Node, primary_node_id)
     if not primary:
         errors.append(f"Primary узел {primary_node_id} не найден")
-    elif primary.status != NodeStatus.online:
+    elif primary.status != NodeStatus.online and primary.id != existing_primary_id:
         errors.append(f"Primary узел «{primary.name}» не online")
 
     replica_nodes: list[Node] = []
@@ -114,7 +120,7 @@ def validate_sync_group_payload(
         if not node:
             errors.append(f"Replica узел {node_id} не найден")
             continue
-        if node.status != NodeStatus.online:
+        if node.status != NodeStatus.online and node_id not in existing_replica_ids:
             errors.append(f"Replica «{node.name}» не online")
         existing = find_group_for_node(db, node_id, exclude_group_id=exclude_group_id)
         if existing:
@@ -125,6 +131,8 @@ def validate_sync_group_payload(
         existing = find_group_for_node(db, primary.id, exclude_group_id=exclude_group_id)
         if existing:
             errors.append(f"Primary «{primary.name}» уже в группе «{existing.name}»")
+
+    _raise_if_non_vpn_members(primary, replica_nodes)
 
     versions: set[str] = set()
     for node in ([primary] if primary else []) + replica_nodes:
@@ -138,13 +146,38 @@ def validate_sync_group_payload(
     return errors
 
 
+def _raise_if_non_vpn_members(primary: Node | None, replica_nodes: list[Node]) -> None:
+    """HA replicates VPN/crypto state between AntiZapret hosts; a proxy node cannot take part."""
+    offenders = [
+        node for node in ([primary] if primary else []) + replica_nodes if not is_vpn_node(node)
+    ]
+    if not offenders:
+        return
+    names = ", ".join(f"«{node.name}»" for node in offenders)
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"В HA-группу можно включать только VPN-узлы: {names}. "
+            "Прокси-узел в HA-репликации не участвует"
+        ),
+    )
+
+
 def raise_if_preflight_errors(errors: list[str]) -> None:
     if not errors:
         return
     raise HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        detail={"errors": errors},
+        # message keeps the preflight reason readable for the UI parser; errors stays for callers.
+        detail={"message": "; ".join(errors), "errors": errors},
     )
+
+
+def reset_sync_group_verify_state(group: NodeSyncGroup) -> None:
+    group.last_verify_result = None
+    group.last_verify_at = None
+    group.last_sync_error = None
+    group.sync_status = SyncStatus.unknown
 
 
 def apply_group_fields(
@@ -285,6 +318,24 @@ def auto_heal_suspended_text(failures: int) -> str:
     )
 
 
+def group_member_warnings(group: NodeSyncGroup, nodes_by_id: dict[int, Node]) -> list[str]:
+    """Flag legacy groups the create/update guards now refuse to build (HA-8, HA-9)."""
+    member_ids = [group.primary_node_id, *parse_replica_node_ids(group.replica_node_ids)]
+    members = [nodes_by_id[node_id] for node_id in member_ids if node_id in nodes_by_id]
+    warnings: list[str] = []
+    non_vpn = [node for node in members if not is_vpn_node(node)]
+    if non_vpn:
+        names = ", ".join(f"«{node.name}»" for node in non_vpn)
+        warnings.append(
+            f"В HA-группе есть не VPN-узлы: {names}. HA работает только между VPN-узлами"
+        )
+    if any(node.is_local for node in members) and not get_settings().local_antizapret_enabled:
+        warnings.append(
+            f"Локальный узел состоит в HA-группе «{group.name}» — сначала расформируйте группу"
+        )
+    return warnings
+
+
 def build_group_warnings(group: NodeSyncGroup, verify_result: dict[str, Any] | None) -> list[str]:
     """Surface partial replication / shadow / auto-heal issues for the UI."""
     warnings: list[str] = []
@@ -396,6 +447,7 @@ def group_to_dict(group: NodeSyncGroup, db: Session) -> dict[str, Any]:
     if isinstance(verify_result, dict) and "ready" in verify_result:
         ready = bool(verify_result.get("ready"))
     warnings = build_group_warnings(group, verify_result if isinstance(verify_result, dict) else None)
+    warnings.extend(group_member_warnings(group, nodes_by_id))
     return {
         "members": _build_members(group, nodes_by_id, replicas, client_counts),
         "ready": ready,

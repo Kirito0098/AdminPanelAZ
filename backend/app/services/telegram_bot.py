@@ -17,7 +17,6 @@ from app.services.telegram_bot_handlers.base import (
 )
 from app.services.telegram_bot_handlers.configs import (
     handle_config,
-    handle_configs,
 )
 from app.services.telegram_bot_handlers.link import handle_link
 from app.services.telegram_bot_handlers.nodes import (
@@ -45,7 +44,6 @@ from app.services.telegram_bot_handlers.unlock_codes import (
     handle_unlock_codes_text,
 )
 from app.services.telegram_bot_handlers.ui import handle_unknown_text, nav_footer_keyboard
-from app.services.telegram_bot_handlers.status import handle_status
 from app.services.telegram_bot_handlers.traffic import handle_traffic
 from app.services.telegram_bot_handlers.inline import handle_chosen_inline_result, handle_inline_query
 from app.services.telegram_bot_command_rate_limit import telegram_bot_command_rate_limit_service
@@ -130,6 +128,9 @@ def _profile_from_user(from_user: dict[str, Any]) -> tuple[str, str]:
 
 
 async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
+    from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+
+    reset_user_flows(ctx.telegram_user_id)
     if command in _PUBLIC_COMMANDS:
         # Публичные команды тоже лимитируем: каждый /start пересоздаёт hub-виджет
         # и пишет в БД, а /help — дешёвый спам-вектор. Перебор — молча, без ответа.
@@ -142,17 +143,25 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
         else:
             await handle_link(ctx, args)
         return
+    rate_error = telegram_bot_command_rate_limit_service.consume(ctx.db, ctx.telegram_user_id)
     if command == "/admin":
+        if rate_error:
+            if ctx.user is not None:
+                from app.services.telegram_api import send_message
+
+                await send_message(ctx.bot_token, ctx.chat_id, rate_error)
+            return
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
         await handle_admin_chat(ctx)
         return
 
     if ctx.user is None:
+        if rate_error:
+            return
         await send_guest_unlinked(ctx)
         return
 
-    rate_error = telegram_bot_command_rate_limit_service.consume(ctx.db, ctx.telegram_user_id)
     if rate_error:
         from app.services.telegram_api import send_message
 
@@ -197,6 +206,10 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
 async def _dispatch_callback(
     ctx: BotContext, data: str, *, message_id: int | None, callback_id: str = ""
 ) -> None:
+    if not data.startswith(("st:", "uc:")):
+        from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+
+        reset_user_flows(ctx.telegram_user_id)
     if _is_admin_callback(data) and not is_admin(ctx.user):
         from app.services.telegram_api import send_message
 
@@ -213,34 +226,33 @@ async def _dispatch_callback(
         return
     if await handle_menu_callback(ctx, data, message_id=message_id):
         return
-    if data == "help":
-        await _dispatch_action(ctx, "help")
-        return
     if data.startswith("configs:"):
         from app.services.telegram_bot_handlers.configs import handle_configs, parse_configs_callback
 
         page, filter_key, node_id = parse_configs_callback(data)
         await handle_configs(ctx, page=page, filter_key=filter_key, node_id=node_id, message_id=message_id)
         return
-    if data.startswith("traffic:"):
-        page = int(data.split(":", 1)[1]) if data.split(":", 1)[1].isdigit() else 0
-        await handle_traffic(ctx, page=page, message_id=message_id)
-        return
     if data.startswith("cfgf:"):
         parts = data.split(":")
         config_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         file_index = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else -1
+        filter_key = parts[3] if len(parts) > 3 else "all"
         from app.services.telegram_bot_handlers.configs import handle_config_file_send
 
-        await handle_config_file_send(ctx, config_id, file_index, message_id=message_id)
+        await handle_config_file_send(
+            ctx, config_id, file_index, filter_key=filter_key, message_id=message_id
+        )
         return
     if data.startswith("cfgg:"):
         parts = data.split(":")
         config_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         group_key = parts[2] if len(parts) > 2 else ""
+        filter_key = parts[3] if len(parts) > 3 else "all"
         from app.services.telegram_bot_handlers.configs import handle_config_group_callback
 
-        await handle_config_group_callback(ctx, config_id, group_key, message_id=message_id)
+        await handle_config_group_callback(
+            ctx, config_id, group_key, filter_key=filter_key, message_id=message_id
+        )
         return
     if data.startswith("cfg:"):
         from app.services.telegram_bot_handlers.configs import handle_config_callback, parse_config_callback
@@ -285,6 +297,9 @@ class TelegramBotService:
 
         widget_query = update.get("widget_query")
         if widget_query:
+            widget_user = str((widget_query.get("from") or {}).get("id") or "")
+            if widget_user and telegram_bot_command_rate_limit_service.consume(db, widget_user):
+                return
             from app.services.telegram_widgets import handle_widget_query
 
             await handle_widget_query(
@@ -299,6 +314,9 @@ class TelegramBotService:
 
         inline_query = update.get("inline_query")
         if inline_query:
+            inline_user = str((inline_query.get("from") or {}).get("id") or "")
+            if inline_user and telegram_bot_command_rate_limit_service.consume(db, inline_user):
+                return
             await self._handle_inline_query(db, inline_query, mini_app_url=mini_app_url, settings=snap)
             return
 
@@ -352,7 +370,9 @@ class TelegramBotService:
                     return
             if text.strip() and await handle_menu_text(ctx, text):
                 return
-            if text.strip() and await handle_settings_text(ctx, text):
+            if text.strip() and await handle_settings_text(
+                ctx, text, message_id=message.get("message_id")
+            ):
                 return
             if text.strip() and await handle_unlock_codes_text(ctx, text):
                 return
@@ -383,7 +403,7 @@ class TelegramBotService:
                     handle_request_document,
                 )
 
-                if await handle_request_document(ctx, message):
+                if await handle_request_document(ctx):
                     return
             if text.strip():
                 await handle_unknown_text(ctx)
@@ -417,6 +437,8 @@ class TelegramBotService:
         # Stage 2 privacy 6.9: заявки и админские колбэки — только из личного чата,
         # когда chat.id == from.id (никогда не чужой/групповой id).
         if chat.get("id") != from_user.get("id"):
+            return
+        if telegram_bot_command_rate_limit_service.consume(db, telegram_user_id):
             return
 
         tg_username, tg_name = _profile_from_user(from_user)

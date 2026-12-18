@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -140,9 +139,6 @@ def test_bulk_change_owner_revokes_all_client_links(factory, monkeypatch):
         config_id = _config(db, "alice", owner_id=OWNER).id
         _link(db, "alice", "c_alice", creator_id=ADMIN)
     monkeypatch.setattr(bulk_config_ops, "SessionLocal", factory)
-    monkeypatch.setattr(bulk_config_ops, "get_active_adapter", lambda _db: MagicMock())
-    monkeypatch.setattr(bulk_config_ops, "get_node_antizapret_path", lambda _db: Path("/tmp"))
-    monkeypatch.setattr(bulk_config_ops, "AccessPolicyService", MagicMock())
     monkeypatch.setattr(bulk_config_ops, "maybe_replicate_config_metadata", lambda *_a, **_k: None)
 
     result = bulk_config_ops._run_single_op(
@@ -186,7 +182,9 @@ def test_deleted_user_links_are_revoked(factory, monkeypatch):
         _config(db, "alice", owner_id=OWNER)
         _link(db, "alice", "c_alice", creator_id=OWNER)
 
-        users_router.delete_user(OWNER, MagicMock(), db=db, current_user=db.get(User, ADMIN))
+        users_router.delete_user(
+            OWNER, MagicMock(), delete_configs=False, db=db, current_user=db.get(User, ADMIN)
+        )
 
         assert _active_tokens(db) == set()
 
@@ -199,7 +197,9 @@ def test_deleted_admin_links_survive(factory, monkeypatch):
         _link(db, "alice", "c_alice", creator_id=ADMIN2)
         _link(db, "dave", "c_dave", creator_id=ADMIN2)
 
-        users_router.delete_user(ADMIN2, MagicMock(), db=db, current_user=db.get(User, ADMIN))
+        users_router.delete_user(
+            ADMIN2, MagicMock(), delete_configs=False, db=db, current_user=db.get(User, ADMIN)
+        )
 
         assert _active_tokens(db) == {"c_alice", "c_dave"}
 
@@ -306,3 +306,45 @@ def test_portal_link_ttl_normalization():
     assert normalize_portal_link_ttl_days("-5") == 30
     assert normalize_portal_link_ttl_days("garbage") == 30
     assert normalize_portal_link_ttl_days("99999") == 3650
+
+
+def test_create_client_link_rotates_expired_link(factory):
+    from app.models import AppSetting
+    from app.services.client_portal import get_or_create_portal_token
+
+    with factory() as db:
+        db.add(AppSetting(key="portal_link_ttl_days", value="30"))
+        db.commit()
+        _config(db, "alice", owner_id=OWNER)
+        _aged_link(db, "c_old", days_old=31)
+
+        rotated = get_or_create_portal_token(db, client_name="alice")
+        again = get_or_create_portal_token(db, client_name="alice")
+
+        assert rotated.token != "c_old"
+        assert again.token == rotated.token
+        db.expire_all()
+        old_row = db.query(ClientPortalToken).filter_by(token="c_old").one()
+        assert old_row.revoked_at is not None
+
+
+def test_create_user_link_rotates_expired_link(factory):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import AppSetting, UserPortalToken
+    from app.services.client_portal import get_or_create_user_portal_token
+
+    with factory() as db:
+        db.add(AppSetting(key="portal_link_ttl_days", value="30"))
+        old_created = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=31)
+        db.add(UserPortalToken(token="u_old", user_id=OWNER, created_at=old_created))
+        db.commit()
+
+        rotated = get_or_create_user_portal_token(db, user_id=OWNER)
+        again = get_or_create_user_portal_token(db, user_id=OWNER)
+
+        assert rotated.token != "u_old"
+        assert again.token == rotated.token
+        db.expire_all()
+        old_row = db.query(UserPortalToken).filter_by(token="u_old").one()
+        assert old_row.revoked_at is not None

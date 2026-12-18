@@ -3,6 +3,7 @@ import { Copy, Link2Off, LogIn, Phone, StickyNote, Trash2 } from 'lucide-react'
 import { createUserTelegramLinkCode } from '@/api/users'
 import { useNotifications } from '@/context/NotificationContext'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -12,8 +13,12 @@ import UserSection from './UserSection'
 
 interface UserAccountSectionProps {
   user: UserProvisionSummary
-  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => void
-  onDelete: (user: UserProvisionSummary) => void
+  onSave: (
+    id: number,
+    data: Partial<UserUpdatePayload>,
+    message?: string,
+  ) => boolean | void | Promise<boolean | void>
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }
 
 export default function UserAccountSection({ user, onSave, onDelete }: UserAccountSectionProps) {
@@ -23,18 +28,21 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   const [linkCode, setLinkCode] = useState<string | null>(null)
   const [linkCodeLoading, setLinkCodeLoading] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteConfigs, setDeleteConfigs] = useState(true)
   const [unlinkOpen, setUnlinkOpen] = useState(false)
   const [note, setNote] = useState(user.note ?? '')
 
+  const hasPlan = Boolean(user.client_base_name)
+
   const hasChanges = panelLogin !== Boolean(user.panel_login_enabled) || password.trim().length > 0
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const updates: Partial<UserUpdatePayload> = {}
     if (panelLogin !== Boolean(user.panel_login_enabled)) updates.panel_login_enabled = panelLogin
     if (password.trim().length > 0) updates.password = password.trim()
     if (Object.keys(updates).length === 0) return
-    onSave(user.id, updates)
-    if (updates.password) setPassword('')
+    const ok = await onSave(user.id, updates)
+    if (ok !== false && updates.password) setPassword('')
   }
 
   const handleCreateLinkCode = async () => {
@@ -68,8 +76,13 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   }
 
   const handleDelete = () => {
-    onDelete(user)
+    onDelete(user, { deleteConfigs })
     setDeleteOpen(false)
+  }
+
+  const openDelete = () => {
+    setDeleteConfigs(true)
+    setDeleteOpen(true)
   }
 
   const handleSaveNote = () => {
@@ -120,7 +133,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
               Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.
             </p>
           )}
-          <Button type="button" onClick={handleSave} disabled={!hasChanges} title={!hasChanges ? 'Нет изменений' : undefined}>
+          <Button type="button" onClick={() => void handleSave()} disabled={!hasChanges} title={!hasChanges ? 'Нет изменений' : undefined}>
             Сохранить
           </Button>
         </div>
@@ -136,9 +149,11 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             value={note}
             onChange={(e) => setNote(e.target.value)}
             rows={3}
+            maxLength={2000}
             placeholder="Например: оплатил до 1 декабря, VIP…"
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
           />
+          <p className="text-xs text-muted-foreground">До 2000 символов</p>
           <Button type="button" onClick={handleSaveNote}>
             Сохранить заметку
           </Button>
@@ -215,12 +230,16 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
         icon={Trash2}
         tone="danger"
         title="Удаление аккаунта"
-        description="Абонент и все его конфиги будут удалены без возможности восстановления."
+        description={
+          hasPlan
+            ? 'Абонент будет удалён. Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.'
+            : 'Абонент будет удалён без возможности восстановления. Что делать с конфигами на серверах — выберите при подтверждении.'
+        }
       >
         <Button
           type="button"
           variant="destructive"
-          onClick={() => setDeleteOpen(true)}
+          onClick={openDelete}
           className="w-full sm:w-auto"
         >
           <Trash2 size={15} />
@@ -251,12 +270,37 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
         description={
           <>
             Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
+            {hasPlan
+              ? ' Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.'
+              : null}
           </>
         }
         confirmLabel="Удалить"
         destructive
         onConfirm={handleDelete}
-      />
+      >
+        {hasPlan ? null : (
+          <div className="flex items-start gap-3 rounded-lg border bg-muted/20 px-3 py-2.5">
+            <Checkbox
+              id="deleteUserConfigs"
+              checked={deleteConfigs}
+              onCheckedChange={setDeleteConfigs}
+              aria-label="Удалить конфиги с серверов"
+              className="mt-0.5"
+            />
+            <div className="space-y-0.5">
+              <label htmlFor="deleteUserConfigs" className="text-sm font-medium">
+                Удалить конфиги с серверов
+              </label>
+              <p className="text-xs text-muted-foreground">
+                {deleteConfigs
+                  ? 'Клиенты и профили будут удалены на их серверах. Если сервер недоступен, удаление отменится и ничего не изменится.'
+                  : 'Конфиги останутся работать и перейдут вам как администратору.'}
+              </p>
+            </div>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   )
 }

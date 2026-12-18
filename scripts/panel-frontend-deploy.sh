@@ -16,10 +16,11 @@ INSTALL_DIR="${INSTALL_DIR:-/opt/AdminPanelAZ}"
 TAG=""
 COMMIT=""
 ARCHIVE=""
+ARCHIVE_FROM_FILE=false
 FORCE=false
 RESTART=true
 # Пуш и обновление подряд — обычный сценарий: CI публикует сборку через несколько минут, поэтому ждём.
-WAIT_ATTEMPTS="${FRONTEND_ARTIFACT_ATTEMPTS:-6}"
+WAIT_ATTEMPTS="${FRONTEND_ARTIFACT_ATTEMPTS:-12}"
 WAIT_SECONDS="${FRONTEND_ARTIFACT_RETRY_DELAY:-20}"
 
 usage() {
@@ -31,7 +32,7 @@ Usage: panel-frontend-deploy.sh [--commit [SHA] | --tag vX.Y.Z | --file path.tar
   --file PATH     готовый tar.gz (офлайн, scp с другой машины)
   --repo OWNER/REPO  репозиторий релизов (по умолчанию — origin, если он на github.com)
   --dir PATH      каталог установки (по умолчанию /opt/AdminPanelAZ)
-  --force         ставить сборку, даже если она для другого коммита
+  --force         ставить сборку для другого коммита или без .sha256 у --file
   --no-restart    не перезапускать панель
   -h, --help      эта справка
 
@@ -125,6 +126,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --file)
       ARCHIVE="${2:-}"
+      ARCHIVE_FROM_FILE=true
       shift 2
       ;;
     --repo)
@@ -195,16 +197,25 @@ if [[ -z "$ARCHIVE" ]]; then
     info "Контрольная сумма: ок"
   else
     curl -fsSL "$BASE/$NAME" -o "$ARCHIVE" || die "не удалось скачать релиз $TAG (нет такого тега или нет доступа к GitHub)"
-    if curl -fsSL "$BASE/$NAME.sha256" -o "$TMP_DIR/$NAME.sha256"; then
-      (cd "$TMP_DIR" && sha256sum -c --quiet "$NAME.sha256") || die "контрольная сумма не совпала"
-      info "Контрольная сумма: ок"
-    else
-      info "Файл .sha256 не найден — пропускаю проверку суммы"
-    fi
+    curl -fsSL "$BASE/$NAME.sha256" -o "$TMP_DIR/$NAME.sha256" \
+      || die_code 1 "у релиза $TAG нет .sha256 — непроверенную сборку не ставим"
+    (cd "$TMP_DIR" && sha256sum -c --quiet "$NAME.sha256") || die_code 1 "контрольная сумма не совпала"
+    info "Контрольная сумма: ок"
   fi
 fi
 
 [[ -f "$ARCHIVE" ]] || die "нет файла $ARCHIVE"
+if [[ "$ARCHIVE_FROM_FILE" == true ]]; then
+  if [[ -f "$ARCHIVE.sha256" ]]; then
+    (cd "$(dirname "$ARCHIVE")" && sha256sum -c --quiet "$(basename "$ARCHIVE").sha256") \
+      || die_code 1 "контрольная сумма не совпала"
+    info "Контрольная сумма: ок"
+  elif [[ "$FORCE" == true ]]; then
+    info "ВНИМАНИЕ: файл $(basename "$ARCHIVE").sha256 не найден — ставлю без проверки суммы (--force)"
+  else
+    die_code 1 "нет файла $(basename "$ARCHIVE").sha256 рядом с архивом — добавьте его или передайте --force для установки без проверки суммы"
+  fi
+fi
 tar tzf "$ARCHIVE" >/dev/null 2>&1 || die "не удалось прочитать архив $ARCHIVE"
 validate_archive
 

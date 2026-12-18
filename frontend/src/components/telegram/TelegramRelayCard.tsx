@@ -56,7 +56,11 @@ export default function TelegramRelayCard({ settings, onSaved }: TelegramRelayCa
       const updated = await updateTelegramRelay(nodeIds)
       setChecks(updated.relay_check)
       onSaved(updated)
-      success(nodeIds.length ? 'Telegram подключён через узлы' : 'Бот снова работает напрямую — подключите его к панели')
+      if (updated.webhook_error) {
+        notifyError(updated.webhook_error)
+      } else {
+        success(nodeIds.length ? 'Telegram подключён через узлы' : 'Бот снова работает напрямую — подключите его к панели')
+      }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить')
     } finally {

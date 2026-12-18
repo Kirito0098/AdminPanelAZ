@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import TrafficSessionState
 from app.services.ip_geo import lookup_ips_geo, normalize_client_ip, parse_client_endpoint
+
+# «Детали клиента» показывают только самые свежие адреса: на установках с мобильными
+# IP у клиента за 30 дней накапливаются сотни источников. Остальные отдаются
+# счётчиком sources_total/sources_truncated, чтобы урезание не выглядело потерей.
+DEFAULT_SOURCES_LIMIT = 100
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -17,28 +23,28 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat()
 
 
-def _connected_since_at(ts: int) -> str | None:
-    if not ts or ts <= 0:
-        return None
-    return datetime.fromtimestamp(ts, tz=timezone.utc).replace(tzinfo=None).isoformat()
-
-
-def _duration_seconds(
-    connected_since_ts: int,
-    *,
-    ended_at: datetime | None,
-    last_seen_at: datetime | None,
-    is_active: bool,
-) -> int | None:
-    if not connected_since_ts or connected_since_ts <= 0:
-        if ended_at and last_seen_at:
-            return max(int((ended_at - last_seen_at).total_seconds()), 0)
-        return None
-    start = datetime.fromtimestamp(connected_since_ts, tz=timezone.utc).replace(tzinfo=None)
-    end = ended_at or last_seen_at
-    if end is None:
-        return None
-    return max(int((end - start).total_seconds()), 0)
+def _fetch_session_rows(
+    db: Session,
+    scope_ids: list[int],
+    client: str,
+):
+    """Read only the columns the breakdown needs (no ORM objects for whole history)."""
+    return (
+        db.query(
+            TrafficSessionState.node_id,
+            TrafficSessionState.real_address,
+            TrafficSessionState.virtual_address,
+            TrafficSessionState.last_bytes_received,
+            TrafficSessionState.last_bytes_sent,
+            TrafficSessionState.is_active,
+            TrafficSessionState.last_seen_at,
+        )
+        .filter(
+            TrafficSessionState.node_id.in_(scope_ids),
+            func.lower(TrafficSessionState.common_name) == client.lower(),
+        )
+        .all()
+    )
 
 
 def fetch_client_sessions(
@@ -46,8 +52,9 @@ def fetch_client_sessions(
     node_ids: int | list[int],
     client_name: str,
     *,
-    recent_limit: int = 30,
     node_names: dict[int, str] | None = None,
+    sources_limit: int = DEFAULT_SOURCES_LIMIT,
+    allow_geo_network: bool = False,
 ) -> dict:
     scope_ids = [node_ids] if isinstance(node_ids, int) else list(node_ids)
     node_names = node_names or {}
@@ -56,16 +63,8 @@ def fetch_client_sessions(
     if not client:
         return {"error": "client is required"}
 
-    limit = max(1, min(int(recent_limit or 30), 100))
-    rows = (
-        db.query(TrafficSessionState)
-        .filter(
-            TrafficSessionState.node_id.in_(scope_ids),
-            TrafficSessionState.common_name == client,
-        )
-        .order_by(TrafficSessionState.last_seen_at.desc().nullslast(), TrafficSessionState.id.desc())
-        .all()
-    )
+    limit = max(1, int(sources_limit or DEFAULT_SOURCES_LIMIT))
+    rows = _fetch_session_rows(db, scope_ids, client)
 
     total_sessions = len(rows)
     node_stats: dict[int, dict] = {}
@@ -122,7 +121,7 @@ def fetch_client_sessions(
             bucket["is_active"] = True
 
     # Newest connections first so «Последний раз» reads chronologically.
-    sources = sorted(
+    all_sources = sorted(
         by_ip.values(),
         key=lambda item: (
             item["last_seen_at"] is not None,
@@ -132,11 +131,23 @@ def fetch_client_sessions(
         ),
         reverse=True,
     )
+    sources_total = len(all_sources)
+    sources_truncated = max(0, sources_total - limit)
+    sources = all_sources[:limit]
+
     for item in sources:
         item["virtual_addresses"] = sorted(item["virtual_addresses"])
 
-    total_bytes_all = sum(int(item["total_bytes"] or 0) for item in sources)
-    geo_by_ip = lookup_ips_geo([item["client_ip"] for item in sources])
+    total_bytes_all = sum(int(item["total_bytes"] or 0) for item in all_sources)
+    # Гео — только для отдаваемых строк и без сетевых вызовов: внешний ip-api
+    # на сотни исторических IP вешал запрос на минуты (см. cidr_traffic-03-F1).
+    geo_by_ip = (
+        lookup_ips_geo(
+            [item["client_ip"] for item in sources], allow_network=allow_geo_network
+        )
+        if sources
+        else {}
+    )
     by_source = []
     for item in sources:
         share = (int(item["total_bytes"] or 0) / total_bytes_all * 100) if total_bytes_all > 0 else 0.0
@@ -159,31 +170,6 @@ def fetch_client_sessions(
             "share_percent": round(share, 1),
         })
 
-    recent_sessions = []
-    for row in rows[:limit]:
-        rx = int(row.last_bytes_received or 0)
-        tx = int(row.last_bytes_sent or 0)
-        recent_sessions.append({
-            "profile": row.profile,
-            "real_address": parse_client_endpoint(row.real_address)["display_address"],
-            "virtual_address": row.virtual_address,
-            "connected_since_at": _connected_since_at(int(row.connected_since_ts or 0)),
-            "last_seen_at": _iso(row.last_seen_at),
-            "ended_at": _iso(row.ended_at),
-            "duration_seconds": _duration_seconds(
-                int(row.connected_since_ts or 0),
-                ended_at=row.ended_at,
-                last_seen_at=row.last_seen_at,
-                is_active=bool(row.is_active),
-            ),
-            "bytes_received": rx,
-            "bytes_sent": tx,
-            "total_bytes": rx + tx,
-            "is_active": bool(row.is_active),
-            "node_id": row.node_id,
-            "node_name": node_names.get(row.node_id) or f"node-{row.node_id}",
-        })
-
     nodes = None
     if ha_aggregated:
         nodes = sorted(
@@ -195,10 +181,14 @@ def fetch_client_sessions(
     return {
         "client": client,
         "total_sessions": total_sessions,
-        "unique_sources": len(by_source),
+        "unique_sources": sources_total,
+        "sources_total": sources_total,
+        "sources_truncated": sources_truncated,
         "unique_virtual_addresses": len(virtual_addresses),
         "by_source": by_source,
-        "recent_sessions": recent_sessions,
+        # Устаревшее поле: оставлено на один релиз пустым для внешних скриптов,
+        # которые ещё читают recent_sessions (cidr_traffic-03-F8). Удалить в 2.28.
+        "recent_sessions": [],
         "ha_aggregated": ha_aggregated,
         "nodes": nodes,
     }

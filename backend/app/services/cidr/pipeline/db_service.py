@@ -450,7 +450,6 @@ class CidrDbUpdaterService:
         _emit(5, f"{file_name}: обнаружение ASN…")
         source_hint_asns = _extract_asns_from_sources(sources)
         discovered_asns, asn_discovery_sources, asn_discovery_errors = self._discover_provider_asns(
-            file_name,
             sources,
             seed_asns=set(),
             max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER,
@@ -557,6 +556,11 @@ class CidrDbUpdaterService:
             active_asn_count = asn_count
 
         expected_asn_min = len(source_hint_asns)
+        failed_source_names = [
+            str(detail.get("name") or "unknown")
+            for detail in source_details
+            if str(detail.get("status") or "") == "error"
+        ]
         anomaly_level, anomaly_reason = self._compute_provider_anomaly(
             expected_asn_min=expected_asn_min,
             active_asn_count=active_asn_count,
@@ -564,6 +568,7 @@ class CidrDbUpdaterService:
             previous_cidr_count=prev_cidr_count,
             asn_discovery_errors=asn_discovery_errors,
             asn_fetch_errors=asn_fetch_errors,
+            source_errors=failed_source_names,
         )
 
         if fallback_applied:
@@ -587,7 +592,11 @@ class CidrDbUpdaterService:
         if fallback_applied:
             source_chunks.append("fallback:previous-db")
         source_used = "; ".join(chunk for chunk in source_chunks if chunk)
-        provider_status = "partial" if (asn_discovery_errors or asn_fetch_errors or fallback_applied) else "ok"
+        provider_status = (
+            "partial"
+            if (asn_discovery_errors or asn_fetch_errors or fallback_applied or failed_source_names)
+            else "ok"
+        )
         partial_reasons_by_source = self._build_partial_reasons_by_source(
             source_details,
             asn_discovery_errors,
@@ -653,6 +662,16 @@ class CidrDbUpdaterService:
 
         if write_items:
             try:
+                # "running" keeps the compile path away from a pool that is being
+                # replaced: a killed import must never look like a usable pool.
+                self._update_provider_meta(
+                    file_name,
+                    cidr_count=None,
+                    source_used=None,
+                    status="running",
+                    error=None,
+                    commit=True,
+                )
 
                 def _provider_write_progress(rel_pct: int, stage: str) -> None:
                     _safe_progress(progress_callback, rel_pct, stage)
@@ -1473,7 +1492,7 @@ class CidrDbUpdaterService:
 
     # ── Private helpers ───────────────────────────────────────────────
 
-    def _discover_provider_asns(self, provider_key, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER, scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT):
+    def _discover_provider_asns(self, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER, scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT):
         """Discover provider ASN pool using static metadata + source hints + scanned pages."""
         discovered = []
         discovered_set = set()
@@ -1688,12 +1707,14 @@ class CidrDbUpdaterService:
         previous_cidr_count,
         asn_discovery_errors=None,
         asn_fetch_errors=None,
+        source_errors=None,
     ):
         """Classify refresh degradation severity for one provider."""
         level = "none"
         reasons = []
         discovery_errors = list(asn_discovery_errors or [])
         fetch_errors = list(asn_fetch_errors or [])
+        failed_sources = [str(name) for name in (source_errors or []) if name]
         healthy_pool = current_cidr_count >= CIDR_FALLBACK_MIN_CANDIDATE
 
         if expected_asn_min > 0 and active_asn_count < expected_asn_min:
@@ -1727,6 +1748,13 @@ class CidrDbUpdaterService:
                     level = "warning"
             elif discovery_errors and level == "none":
                 level = "info"
+
+        if failed_sources:
+            reasons.append(
+                f"Ошибки источников: {len(failed_sources)} ({', '.join(failed_sources)})"
+            )
+            if level == "none":
+                level = "info" if healthy_pool and no_cidr_drop else "warning"
 
         return level, "; ".join(reasons) if reasons else None
 
@@ -2306,15 +2334,19 @@ class CidrDbUpdaterService:
 
         emit(5, "Подключение к antifilter.download…")
         now = datetime.now(timezone.utc)
-        try:
-            text = _download_text(ANTIFILTER_URL, timeout=120)
-        except Exception as exc:
+
+        def _mark_error(message: str) -> None:
             meta = self.db.query(m.AntifilterMeta).first() or m.AntifilterMeta()
             meta.refresh_status = "error"
-            meta.refresh_error = str(exc)[:500]
+            meta.refresh_error = message[:500]
             meta.last_refreshed_at = now
             self.db.add(meta)
             self.db.commit()
+
+        try:
+            text = _download_text(ANTIFILTER_URL, timeout=120)
+        except Exception as exc:
+            _mark_error(str(exc))
             return {"success": False, "message": f"Ошибка загрузки антифильтра: {exc}"}
 
         emit(25, "Парсинг CIDR…")
@@ -2331,24 +2363,37 @@ class CidrDbUpdaterService:
                 pass
 
         total = len(cidrs)
-        existing_count = self.db.query(m.AntifilterCidr).count()
-        if existing_count:
-            emit(42, f"Очистка {existing_count} старых записей…")
-            self.db.query(m.AntifilterCidr).delete(synchronize_session=False)
-            self.db.commit()
-
         if total == 0:
-            emit(90, "Нет CIDR для сохранения")
-        else:
-            emit(45, f"Сохранение {total} CIDR в БД…")
-            batch_size = 1000
+            # An upstream placeholder page parses into nothing: keep the last
+            # good pool and the cached index instead of serving an empty table.
+            _mark_error("Источник вернул 0 CIDR")
+            emit(100, "Ошибка: источник вернул 0 CIDR")
+            return {
+                "success": False,
+                "message": "Источник антифильтра вернул 0 CIDR. Прежние подсети сохранены.",
+                "cidr_count": 0,
+            }
+
+        emit(45, f"Сохранение {total} CIDR в БД…")
+        batch_size = 1000
+        try:
+            self.db.query(m.AntifilterCidr).delete(synchronize_session=False)
             for i in range(0, total, batch_size):
                 batch = cidrs[i:i + batch_size]
                 self.db.bulk_insert_mappings(m.AntifilterCidr, [{"cidr": c} for c in batch])
-                self.db.commit()
                 saved = min(i + len(batch), total)
                 pct = 45 + int(50 * saved / total)
-                emit(pct, f"Сохранено {saved}/{total}")
+                emit(pct, f"Сохранение {saved}/{total}")
+            self.db.commit()
+        except Exception as exc:  # noqa: BLE001 - keep the last-good pool and report the failure
+            self.db.rollback()
+            _mark_error(f"Не удалось заменить пул антифильтра: {exc}")
+            emit(100, "Ошибка замены пула антифильтра")
+            return {
+                "success": False,
+                "message": f"Не удалось сохранить антифильтр: {exc}",
+                "cidr_count": 0,
+            }
 
         from app.services.cidr.pipeline.constants import _ANTIFILTER_INDEX_CACHE
 

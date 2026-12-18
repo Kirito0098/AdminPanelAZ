@@ -16,12 +16,11 @@ import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
 
 type Props = {
-  className?: string
   compact?: boolean
   onRestartScheduled?: () => void
 }
 
-export default function PanelRestartCard({ className, compact = false, onRestartScheduled }: Props) {
+export default function PanelRestartCard({ compact = false, onRestartScheduled }: Props) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [restarting, setRestarting] = useState(false)
@@ -66,7 +65,7 @@ export default function PanelRestartCard({ className, compact = false, onRestart
   }
 
   return (
-    <div className={className}>
+    <div>
       <ConfirmDialogHost dialogProps={dialogProps} />
       <Card>
         <CardHeader>

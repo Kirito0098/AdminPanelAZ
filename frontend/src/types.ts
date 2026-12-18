@@ -10,12 +10,19 @@ export interface NodeTransportOption {
   available: boolean
 }
 
-interface NodeTransportSshFields {
+export interface NodeTransportSshFields {
   ssh_host?: string | null
   ssh_port?: number | null
   ssh_username?: string | null
   ssh_private_key?: string | null
   ssh_passphrase?: string | null
+  ssh_remote_agent_host?: string | null
+  ssh_remote_agent_port?: number | null
+  ssh_host_key_fingerprint?: string | null
+}
+
+export interface NodeSshHostKeyProbeResult {
+  fingerprint: string
 }
 
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
@@ -30,6 +37,8 @@ export interface NodeTransportPreflightResult {
   hint?: string | null
   probe_status?: string | null
   probe_error?: string | null
+  ssh_host_key_fingerprint?: string | null
+  requires_host_key_confirmation?: boolean
 }
 
 export interface Node {
@@ -40,7 +49,7 @@ export interface Node {
   port: number
   status: NodeStatus
   is_local: boolean
-  transport?: NodeTransportId | string
+  transport?: NodeTransportId | (string & {})
   mtls_enabled: boolean
   ssh_host?: string | null
   ssh_port?: number | null
@@ -48,7 +57,8 @@ export interface Node {
   ssh_key_configured?: boolean
   ssh_remote_agent_host?: string | null
   ssh_remote_agent_port?: number | null
-  node_kind?: NodeKind | string
+  ssh_host_key_fingerprint?: string | null
+  node_kind?: NodeKind | (string & {})
   destination_ip?: string | null
   linked_vpn_node_id?: number | null
   last_seen_at?: string | null
@@ -62,6 +72,9 @@ export interface ProxyStatusResponse {
   installed: boolean
   destination_ip?: string | null
   detail?: string | null
+  /** PUT /proxy/destination: null/undefined — старый агент не сообщает результат сохранения. */
+  persisted?: boolean | null
+  warn?: string | null
 }
 
 export interface ActiveNode {
@@ -70,15 +83,20 @@ export interface ActiveNode {
   ha?: NodeHaContext | null
 }
 
-export interface NodeHaContext {
+export interface HaGroupBase {
   sync_group_id: number
-  group_name: string
   shared_domain: string
+}
+
+export type HaSyncMode = 'auto' | 'manual_full'
+
+export interface NodeHaContext extends HaGroupBase {
+  group_name: string
   shared_domain_wireguard?: string | null
   role: 'primary' | 'replica'
   primary_node_id: number
   primary_node_name?: string | null
-  sync_mode: string
+  sync_mode: HaSyncMode
   sync_status: SyncStatus
 }
 
@@ -104,17 +122,23 @@ export interface OpenVpnProfileCertIssue {
   status: string
 }
 
-export interface OpenVpnProfileCertsVerify {
+interface OpenVpnProfileCertsVerify {
   ready: boolean
   primary_issues: OpenVpnProfileCertIssue[]
   replica_issues: Record<string, OpenVpnProfileCertIssue[]>
 }
 
-export interface NodeSyncReplicaVerifyResult {
+interface NodeSyncReplicaVerifyResult {
   node_id: number
   node_name?: string | null
   online: boolean
   mismatches: NodeSyncMismatch[]
+}
+
+export interface NodeSyncFileDetailNote {
+  node_id: number
+  node_name?: string | null
+  detail: string
 }
 
 export interface NodeSyncVerifyResult {
@@ -125,9 +149,10 @@ export interface NodeSyncVerifyResult {
   replicas: NodeSyncReplicaVerifyResult[]
   summary: string
   openvpn_profile_certs?: OpenVpnProfileCertsVerify
+  file_detail_unavailable?: NodeSyncFileDetailNote[]
 }
 
-export interface NodeSyncGroupMember {
+interface NodeSyncGroupMember {
   node_id: number
   node_name?: string | null
   role: 'primary' | 'replica'
@@ -150,7 +175,7 @@ export interface NodeSyncGroup {
   replica_node_names: string[]
   members?: NodeSyncGroupMember[]
   ready?: boolean | null
-  sync_mode: string
+  sync_mode: HaSyncMode
   sync_status: SyncStatus
   last_sync_at?: string | null
   last_verify_at?: string | null
@@ -198,8 +223,6 @@ export interface User {
   client_base_name?: string | null
   /** Фактическое имя конфигов владельца, когда плана нет. */
   owned_config_base_name?: string | null
-  plan_config_indexes?: number[] | null
-  desired_protocols?: string[] | null
   panel_login_enabled?: boolean
   plan_node_ids?: number[]
   plan_protocols?: string[]
@@ -220,7 +243,7 @@ export interface User {
 }
 
 /** Состояние закрытого доступа для портала и Mini App (спека 7.4). */
-export type ClosedAccessState = 'suspended' | 'traffic_limit' | 'expired' | 'expiring'
+type ClosedAccessState = 'suspended' | 'traffic_limit' | 'expired' | 'expiring'
 
 export interface ClosedAccessView {
   state: ClosedAccessState
@@ -247,8 +270,14 @@ export interface TgMeStatus {
   traffic_limit_exceeded: boolean
 }
 
+/** Имя плана самосервиса: имя и его индекс для удаления. */
+export interface TgMePlanName {
+  index: number
+  name: string
+}
+
 /** Удержание конфигов после истечения срока (grace). */
-export interface GraceHold {
+interface GraceHold {
   elapsed_months: number
   limit_months: number
 }
@@ -281,7 +310,7 @@ export interface ClientAccessUntilResponse {
 }
 
 export interface ClientAccessUntilConflictPayload {
-  code: 'access_until_conflict' | string
+  code: string
   user_access_until: string | null
   client_access_until: string | null
 }
@@ -337,19 +366,6 @@ export interface ConfigTag {
   config_count?: number
 }
 
-export interface ClientTemplate {
-  id: number
-  name: string
-  vpn_type: VpnType
-  cert_expire_days?: number | null
-  traffic_limit_value?: number | null
-  traffic_limit_unit?: string | null
-  traffic_limit_period_days?: number | null
-  description_template?: string | null
-  sort_order: number
-  is_builtin: boolean
-}
-
 export interface ActiveWebSession {
   session_id: string
   username: string
@@ -360,13 +376,11 @@ export interface ActiveWebSession {
   is_current: boolean
 }
 
-export interface VpnConfigHaInfo {
-  sync_group_id: number
-  shared_domain: string
+export interface VpnConfigHaInfo extends HaGroupBase {
   shared_domain_wireguard?: string | null
   node_count: number
   sync_status: SyncStatus
-  sync_mode: string
+  sync_mode: HaSyncMode
 }
 
 export interface VpnConfig {
@@ -388,6 +402,8 @@ export interface VpnConfig {
   ha_replicate_warning?: string | null
   /** Background HA client sync task id when create/renew was queued. */
   ha_sync_task_id?: string | null
+  /** Set when a renewed certificate could not revoke the superseded ones. */
+  cert_renew_warning?: string | null
   /** Issued VPN tunnel IP (WireGuard AllowedIPs / OpenVPN virtual address). */
   local_ip?: string | null
   profile_files: Array<{
@@ -484,6 +500,7 @@ export interface MonitoringNodeSummary {
   node_id: number
   node_name: string
   status: string
+  server_ip?: string | null
   connected_openvpn: number
   connected_wireguard: number
   connected_amneziawg2?: number
@@ -498,7 +515,7 @@ export interface MonitoringNodeSummary {
   health_level?: 'ok' | 'warn' | 'critical'
 }
 
-export interface GeoRoutingNodeHint {
+interface GeoRoutingNodeHint {
   node_id: number
   node_name: string
   status: string
@@ -574,6 +591,7 @@ export interface ConnectionHistoryResponse {
   period: string
   sample_count: number
   scope: string
+  ha_mode?: 'dedupe' | 'raw'
   points: ConnectionHistoryPoint[]
 }
 
@@ -584,13 +602,6 @@ export interface OpenVpnEventProfile {
   updated_at_ts: number
   line_count: number
   recent_lines: string[]
-}
-
-export interface ConnectionLogsSnapshot {
-  openvpn_clients: OpenVpnClient[]
-  wireguard_peers: WireGuardPeer[]
-  openvpn_data_source?: string
-  timestamp: string
 }
 
 export interface AppSettings {
@@ -614,12 +625,27 @@ export interface DashboardSummary {
   total_configs: number
   openvpn_configs: number
   wireguard_configs: number
+  amneziawg2_configs: number
   connected_openvpn: number
   connected_wireguard: number
+  connected_amneziawg2: number
   active_services: number
   total_services: number
   server_ip?: string | null
   node_name?: string | null
+}
+
+export interface BackupRestoreDetail {
+  warnings?: string[]
+  hint?: string
+  restart_scheduled?: boolean
+  portal_reprovision_needed?: boolean
+  [key: string]: unknown
+}
+
+export interface BackupRestoreResponse {
+  message: string
+  detail?: BackupRestoreDetail | null
 }
 
 export interface BackupEntry {
@@ -628,8 +654,10 @@ export interface BackupEntry {
   created_at: string
   components: string[]
   summary: string
+  /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
+  encrypted?: boolean
   restore_message?: string | null
-  restore_detail?: Record<string, unknown> | null
+  restore_detail?: BackupRestoreDetail | null
 }
 
 export interface PreRestoreSnapshot {
@@ -782,7 +810,7 @@ export interface ScenarioPresetPreview {
   impact?: ScenarioPresetImpact
 }
 
-export interface ChangelogSection {
+interface ChangelogSection {
   title: string
   items: string[]
 }
@@ -824,6 +852,7 @@ export interface TelegramSettings {
   webhook_registered: boolean
   webhook_secret_set: boolean
   webhook_set_at: string
+  webhook_error?: string
   oidc_enabled: boolean
   oidc_client_id: string
   oidc_client_secret_set: boolean
@@ -845,11 +874,10 @@ export interface TelegramSettings {
   pending_request_cap: number
 }
 
-export interface TelegramLinkCode {
+export interface TelegramLinkCodeResponse {
   code: string
   expires_in_seconds: number
 }
-
 export interface TelegramBotInfo {
   bot_username: string
   bot_url: string
@@ -872,11 +900,21 @@ export interface AdminNotifyGroupInfo {
 export interface AdminNotifySettings {
   telegram_id: string
   recipient_user_ids: number[]
+  /** Пустой recipient_user_ids = «все привязанные администраторы» (серверная семантика). */
+  recipient_user_ids_all: boolean
   notify_enabled: boolean
   bot_token_set: boolean
   events: AdminNotifyEventItem[]
   groups?: AdminNotifyGroupInfo[]
   node_offline_grace_seconds: number
+}
+
+/** GET /users/telegram-linked — минимальная строка для страницы Telegram. */
+export interface TelegramLinkedUser {
+  id: number
+  username: string
+  role: UserRole
+  telegram_id: string
 }
 
 export interface TgMiniAuthResponse {
@@ -895,7 +933,7 @@ export type InstallPlatform = 'ios' | 'mac' | 'windows' | 'android' | 'linux'
 export interface TgMiniConfig {
   id: number
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   owner_username?: string | null
   is_mine?: boolean
   owner_telegram_linked?: boolean
@@ -912,7 +950,7 @@ export interface TgMiniConfigFile {
 export interface TgMeConfigNode {
   node_id: number
   node_label: string
-  vpn_type: string
+  vpn_type: VpnType
   config_id: number
 }
 
@@ -928,16 +966,29 @@ export interface TgMiniSettings {
   username: string
   role: string
   theme: 'light' | 'dark'
+  /** Часовой пояс панели для пользователя; нет у старого бэкенда. */
+  timezone?: string | null
   visible_vpn_profiles?: VisibleVpnProfilesPolicy
   can_manage_configs?: boolean
 }
 
-export interface TgMiniNode extends Node {
+export interface TgMiniNode {
+  id: number
+  name: string
+  host: string
+  port: number
+  status: NodeStatus
+  is_local: boolean
+  transport: string
+  mtls_enabled: boolean
+  node_kind?: string | null
   is_active: boolean
   /** HA role when the node belongs to a sync group: primary or replica. */
   ha_role?: 'primary' | 'replica' | null
   /** Primary node name for a replica. */
   ha_primary_name?: string | null
+  last_seen_at?: string | null
+  metadata: Record<string, unknown>
 }
 
 export interface TgMiniNodesResponse {
@@ -950,47 +1001,7 @@ export interface TgMiniNodeActionResponse {
   health: Record<string, unknown>
 }
 
-export interface TgMiniWarperStatus {
-  node_id: number
-  node_name: string
-  node_host: string
-  status: string
-  raw: Record<string, unknown>
-  installed?: boolean
-  active?: boolean
-  version?: string | null
-  conflict_antizapret_warp?: boolean
-  health_error?: string | null
-  outbound_mode?: string | null
-  fake_subnet?: string | null
-  domain_count?: number | null
-  traffic_tx?: number | null
-  traffic_rx?: number | null
-  singbox_running?: boolean | null
-  kresd_patched?: boolean | null
-}
-
-export interface TgMiniAwg2TopTraffic {
-  name: string
-  rx: number
-  tx: number
-}
-
-export interface TgMiniAwg2Status {
-  node_id: number
-  node_name: string
-  node_host: string
-  installed: boolean
-  missing_components: string[]
-  install_command?: string | null
-  online_count: number
-  peer_count: number
-  ifaces_summary: string
-  top_traffic: TgMiniAwg2TopTraffic[]
-  health_error?: string | null
-}
-
-export interface VpnNetworkEnvRow {
+interface VpnNetworkEnvRow {
   label: string
   value: string
   mono: boolean
@@ -1082,7 +1093,7 @@ export interface PortalPublishStatus {
   portal_access_url: string
 }
 
-export interface ClientPortalLinkResponse {
+interface ClientPortalLinkResponse {
   kind?: 'client'
   token: string
   node_id?: number
@@ -1092,7 +1103,7 @@ export interface ClientPortalLinkResponse {
   expires_at?: string | null
 }
 
-export interface UserPortalLinkResponse {
+interface UserPortalLinkResponse {
   kind: 'user'
   token: string
   user_id: number
@@ -1201,7 +1212,7 @@ export interface CidrProviderInfo {
   cidr_count: number
 }
 
-export interface RouteStatsInfo {
+interface RouteStatsInfo {
   config_include_total: number
   config_include_per_file: Record<string, number>
   result_route_ips_count: number
@@ -1218,7 +1229,7 @@ export interface RoutingOverview {
   node_name?: string | null
 }
 
-export interface CidrDbProviderMeta {
+interface CidrDbProviderMeta {
   cidr_count?: number
   last_refreshed_at?: string | null
   refresh_status?: string
@@ -1230,7 +1241,7 @@ export interface CidrDbProviderMeta {
   tags?: string[]
 }
 
-export interface CidrDbRefreshHistoryItem {
+interface CidrDbRefreshHistoryItem {
   id: number
   started_at?: string | null
   finished_at?: string | null
@@ -1241,7 +1252,7 @@ export interface CidrDbRefreshHistoryItem {
   triggered_by?: string | null
 }
 
-export interface CidrLastCompileSummary {
+interface CidrLastCompileSummary {
   finished_at?: string | null
   status?: string | null
   files_updated?: number
@@ -1256,7 +1267,7 @@ export interface CidrDegradationAlert {
   message: string
 }
 
-export interface CidrCompileArtifact {
+interface CidrCompileArtifact {
   cidr_count: number
   exists: boolean
 }
@@ -1281,7 +1292,7 @@ interface CidrDeployPreviewFile {
   error?: string
 }
 
-export interface CidrDeployPreviewNode {
+interface CidrDeployPreviewNode {
   node_id: number
   node_name?: string | null
   status: string
@@ -1391,14 +1402,14 @@ export interface DpiAnalysisRecommendation {
   all_nodes: DpiAnalysisTriggerNode[]
 }
 
-export interface DpiAnalysisCaveat {
+interface DpiAnalysisCaveat {
   type: string
   severity: 'warning' | 'info'
   title: string
   message: string
 }
 
-export interface DpiAnalysisProvider {
+interface DpiAnalysisProvider {
   file: string
   name?: string
   category?: string
@@ -1437,7 +1448,7 @@ export interface DpiAnalysisResult {
   unknown_nodes: string[]
 }
 
-export interface CidrDeployResult {
+interface CidrDeployResult {
   pushed: string[]
   failed: Array<{ file: string; error: string }>
 }
@@ -1445,7 +1456,7 @@ export interface CidrDeployResult {
 export interface CidrDeployPerNodeResult {
   node_id: number
   node_name?: string | null
-  status: 'success' | 'failed' | 'skipped'
+  status: 'success' | 'failed' | 'skipped' | 'warning'
   pushed_files?: string[]
   synced_files?: string[]
   updated_files?: string[]
@@ -1454,7 +1465,7 @@ export interface CidrDeployPerNodeResult {
   error?: string | null
 }
 
-export interface CidrLastDeploySummary {
+interface CidrLastDeploySummary {
   finished_at?: string | null
   status?: string | null
   pushed_count?: number
@@ -1480,6 +1491,7 @@ export interface CidrPipelineTask {
   result?: {
     deploy?: CidrDeployResult
     per_node?: CidrDeployPerNodeResult[]
+    warnings?: string[]
     artifact_stamp?: string | null
     nodes_deployed?: number
     nodes_failed?: number
@@ -1491,6 +1503,18 @@ export interface CidrPipelineTask {
   finished_at?: string | null
 }
 
+export interface ReplicaApplyTaskRef {
+  task_id: string
+  node_id?: number | null
+  node_name?: string | null
+}
+
+export interface ReplicaApplyTaskState extends ReplicaApplyTaskRef {
+  status: string
+  message?: string | null
+  error?: string | null
+}
+
 export type BackgroundTask = CidrPipelineTask
 
 export interface BackgroundTaskAcceptedResponse extends BackgroundTask {
@@ -1499,9 +1523,7 @@ export interface BackgroundTaskAcceptedResponse extends BackgroundTask {
   status_url: string
 }
 
-export type BackgroundTaskAccepted = BackgroundTaskAcceptedResponse
-
-export type ServerConfigSection = 'add' | 'change' | 'recheck' | 'keep' | 'remove' | 'effect'
+type ServerConfigSection = 'add' | 'change' | 'recheck' | 'keep' | 'remove' | 'effect'
 
 export interface ServerConfigDetail {
   removed: string[]
@@ -1510,7 +1532,7 @@ export interface ServerConfigDetail {
   info: string[]
 }
 
-export type ServerConfigStepKey = 'apt' | 'systemd' | 'nginx' | 'firewall' | 'ddns'
+type ServerConfigStepKey = 'apt' | 'systemd' | 'nginx' | 'firewall' | 'ddns'
 
 export interface ServerConfigStep {
   key: ServerConfigStepKey
@@ -1519,9 +1541,9 @@ export interface ServerConfigStep {
   reason?: string
 }
 
-export type NginxVhostRole = 'panel' | 'portal' | 'other' | 'statusopenvpn'
+type NginxVhostRole = 'panel' | 'portal' | 'other' | 'statusopenvpn'
 
-export type NginxIntegrationMode = 'dedicated_vhost' | 'subpath_snippet' | 'unknown'
+type NginxIntegrationMode = 'dedicated_vhost' | 'subpath_snippet' | 'unknown'
 
 export interface NginxVhostImpact {
   host: string
@@ -1531,7 +1553,7 @@ export interface NginxVhostImpact {
   note?: string
 }
 
-export interface NginxForeignLocation {
+interface NginxForeignLocation {
   path: string
   project: string
   target?: string
@@ -1588,7 +1610,7 @@ export interface ConfigCsvImportResponse {
   }
 }
 
-export interface EventWebhookEventToggle {
+interface EventWebhookEventToggle {
   key: string
   label: string
   enabled: boolean
@@ -1612,7 +1634,7 @@ export interface AuditStreamSettings {
   format: 'json' | 'cef'
 }
 
-export interface TrafficHaNodeBreakdown {
+interface TrafficHaNodeBreakdown {
   node_id: number
   node_name: string
   total_bytes: number
@@ -1633,6 +1655,8 @@ export interface TrafficClientRow {
   total_sent_antizapret: number
   total_bytes_antizapret: number
   traffic_period: number
+  period_received: number
+  period_sent: number
   total_sessions: number
   first_seen_at?: string | null
   last_seen_at?: string | null
@@ -1644,7 +1668,7 @@ export interface TrafficClientRow {
   owner_username?: string | null
 }
 
-export interface TrafficSummary {
+interface TrafficSummary {
   users_count: number
   active_users_count: number
   total_received: number
@@ -1653,15 +1677,15 @@ export interface TrafficSummary {
   total_sent_vpn: number
   total_received_antizapret: number
   total_sent_antizapret: number
+  period_received: number
+  period_sent: number
   latest_sample_at?: string | null
   db_age_seconds?: number | null
   db_is_stale: boolean
 }
 
-export interface TrafficHaContext {
-  sync_group_id: number
+interface TrafficHaContext extends HaGroupBase {
   group_name: string
-  shared_domain: string
   node_count: number
   member_node_ids: number[]
   aggregation_mode: string
@@ -1679,6 +1703,24 @@ export interface TrafficOverview {
   from_date?: string | null
   to_date?: string | null
   retention_days: number
+}
+
+export interface TrafficActiveClients {
+  active_clients: string[]
+  /** Имена онлайн-клиентов по протоколам (вся HA-область); у старого бэкенда ключа нет. */
+  active_clients_by_protocol?: {
+    openvpn?: string[]
+    wireguard?: string[]
+    amneziawg2?: string[]
+  }
+  timestamp: string
+  node_id: number
+  node_name: string
+}
+
+export interface TrafficResetResponse {
+  message?: string
+  detail?: { warnings?: string[] } | string | null
 }
 
 export interface TrafficNeverConnectedRow {
@@ -1736,7 +1778,7 @@ export interface ClientAccessPolicy {
   traffic_display_tcp_human?: string | null
 }
 
-export interface UnlockCodeRedemptionRecord {
+interface UnlockCodeRedemptionRecord {
   id: number
   client_name: string
   node_id: number
@@ -1794,6 +1836,7 @@ export interface FeatureTogglesResponse {
   total: number
   enabled_count: number
   disabled_count: number
+  telegram_webhook_deleted?: boolean
 }
 
 export interface FeatureModulesResponse {
@@ -1811,6 +1854,7 @@ export interface EditFileEntry {
 export interface SecuritySettings {
   ip_restriction_enabled: boolean
   allowed_ips: string[]
+  ip_restriction_ineffective: boolean
   whitelist_firewall: boolean
   whitelist_firewall_applicable: boolean
   whitelist_firewall_active: boolean
@@ -1843,7 +1887,7 @@ export interface SecretRotationItem {
   requires_relogin: boolean
 }
 
-export interface SecretRotationEnvChangePreview {
+interface SecretRotationEnvChangePreview {
   path: string
   key: string
   masked_new_value: string
@@ -2044,7 +2088,7 @@ export interface TrafficChartData {
   retention_days: number
 }
 
-export interface TrafficSessionSourceRow {
+interface TrafficSessionSourceRow {
   client_ip: string
   display_address?: string | null
   city?: string | null
@@ -2061,7 +2105,7 @@ export interface TrafficSessionSourceRow {
   share_percent: number
 }
 
-export interface TrafficSessionItem {
+interface TrafficSessionItem {
   profile: string
   real_address?: string | null
   virtual_address?: string | null
@@ -2077,7 +2121,7 @@ export interface TrafficSessionItem {
   node_name?: string | null
 }
 
-export interface TrafficSessionNodeSummary {
+interface TrafficSessionNodeSummary {
   node_id: number
   node_name: string
   sessions_count: number
@@ -2089,8 +2133,11 @@ export interface TrafficClientSessions {
   client: string
   total_sessions: number
   unique_sources: number
+  sources_total: number
+  sources_truncated: number
   unique_virtual_addresses: number
   by_source: TrafficSessionSourceRow[]
+  /** Устарело: всегда пусто с 2.27.3, оставлено на один релиз для внешних потребителей. */
   recent_sessions: TrafficSessionItem[]
   node_id?: number | null
   node_name?: string | null
@@ -2098,7 +2145,7 @@ export interface TrafficClientSessions {
   nodes?: TrafficSessionNodeSummary[] | null
 }
 
-export interface AntizapretSettingOption {
+interface AntizapretSettingOption {
   value: string
   label: string
 }
@@ -2150,13 +2197,17 @@ export interface OpenVpnBufferGuardSettings {
   updated_at?: string | null
 }
 
-export type DnsAaaaMode = 'zero' | 'nodata' | 'custom'
+type DnsAaaaMode = 'zero' | 'nodata' | 'custom'
 
 export type DnsAaaaTarget = 'antizapret' | 'vpn'
 
-export type DnsAaaaState = Record<DnsAaaaTarget, DnsAaaaMode>
+export interface DnsAaaaState {
+  antizapret: DnsAaaaMode
+  vpn: DnsAaaaMode
+  warnings?: string[]
+}
 
-export interface DnsServersOption {
+interface DnsServersOption {
   value: string
   label: string
 }
@@ -2171,22 +2222,23 @@ export interface DnsServersState {
   vpn_options: DnsServersOption[]
   warnings: string[]
   restarted: string[]
+  ha_task_id?: string | null
 }
 
 export type OpenVpnToggleState = 'on' | 'off' | 'mixed' | 'unknown'
 
-export interface OpenVpnProtocolState {
+interface OpenVpnProtocolState {
   unit: string
   enabled?: boolean | null
 }
 
-export interface OpenVpnPatchState {
+interface OpenVpnPatchState {
   custom_binary: boolean
   unit_exec?: string | null
   in_use: boolean
 }
 
-export interface OpenVpnAppliedState {
+interface OpenVpnAppliedState {
   unit: string
   enabled?: boolean | null
   ok: boolean
@@ -2196,6 +2248,9 @@ export interface OpenVpnAppliedState {
 export interface OpenVpnTuningState {
   duplicate_cn: OpenVpnToggleState
   logs: OpenVpnToggleState
+  duplicate_cn_desired?: boolean | null
+  logs_desired?: boolean | null
+  in_sync?: boolean
   mtu_openvpn?: number | 'mixed' | null
   mtu_wireguard?: number | 'mixed' | null
   dco: OpenVpnToggleState
@@ -2207,6 +2262,8 @@ export interface OpenVpnTuningState {
   restarted: string[]
   applied?: OpenVpnAppliedState[]
   patch_output?: string | null
+  restore_needed?: boolean
+  ha_task_id?: string | null
 }
 
 export interface OpenVpnBufferGuardEvent {
@@ -2336,13 +2393,46 @@ export interface Awg2ObfuscationResponse {
   node_host?: string | null
 }
 
+export interface Awg2RouteClientResult {
+  name: string
+  tunnel?: string
+  path?: string
+  changed: boolean
+  added: string[]
+  removed: string[]
+  exported?: boolean
+  error?: string | null
+}
+
+export interface Awg2RoutesRefreshResponse {
+  dry_run: boolean
+  routes: string[]
+  clients: Awg2RouteClientResult[]
+  summary: {
+    total: number
+    updated: number
+    unchanged: number
+    failed: number
+    routes?: number
+  }
+  ha?: {
+    attempted?: boolean
+    queued?: boolean
+    task_id?: string | null
+    errors?: Array<{ node_name?: string | null; error?: string | null }>
+  } | null
+  node_id?: number | null
+  node_name?: string | null
+  node_host?: string | null
+}
+
 export interface WarperStatusResponse {
   status: Record<string, unknown>
   node_id?: number | null
   node_name?: string | null
 }
 
-export interface WarperDomainItem {
+interface WarperDomainItem {
   domain?: string | null
   name?: string | null
   type?: string | null
@@ -2350,7 +2440,7 @@ export interface WarperDomainItem {
   [key: string]: unknown
 }
 
-export interface WarperDomainListsStatus {
+interface WarperDomainListsStatus {
   gemini: boolean
   chatgpt: boolean
 }
@@ -2406,7 +2496,7 @@ export type WarperUpdateStreamEvent =
   | { event: 'done'; return_code?: number; success?: boolean; update_pending?: boolean }
   | { event: 'error'; detail?: string }
 
-export type WarperAzWarpMode = 'off' | 'all' | 'selective'
+type WarperAzWarpMode = 'off' | 'all' | 'selective'
 
 export interface WarperWarpKeyItem {
   source: string
@@ -2507,7 +2597,7 @@ export interface WarperCatalogShowResponse {
   node_name?: string | null
 }
 
-export interface WarperCatalogInstalledItem {
+interface WarperCatalogInstalledItem {
   name: string
   domains_count?: number
   added_at?: string
@@ -2522,7 +2612,7 @@ export interface WarperCatalogInstalledResponse {
 
 export type SiteDiagnosticsStatus = 'ok' | 'warn' | 'fail'
 
-export interface SiteDiagnosticsCheckAction {
+interface SiteDiagnosticsCheckAction {
   id: string
   label: string
 }
@@ -2596,13 +2686,13 @@ export interface ProvisionPlanItem {
   node_id: number
   node_label: string
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   action: string // create|delete|conflict|skipped|blocked
   reason: string | null
   config_id: number | null
 }
 
-export interface ProvisionPlanResponse {
+interface ProvisionPlanResponse {
   create: ProvisionPlanItem[]
   delete: ProvisionPlanItem[]
   conflict: ProvisionPlanItem[]
@@ -2614,23 +2704,23 @@ export interface ProvisionPlanResponse {
 export interface ProvisioningConfigNode {
   node_id: number
   node_label: string
-  vpn_type: string
+  vpn_type: VpnType
   config_id: number | null
 }
 
-export interface ProvisioningConfig {
+interface ProvisioningConfig {
   name: string
   nodes: ProvisioningConfigNode[]
 }
 
-export interface UserProvisioningDesired {
+interface UserProvisioningDesired {
   client_base_name: string | null
   plan_config_indexes: number[]
   desired_protocols: string[]
   node_ids: number[]
 }
 
-export interface UserProvisioningSuggested {
+interface UserProvisioningSuggested {
   client_base_name: string | null
   plan_config_indexes: number[]
   node_ids: number[]
@@ -2730,7 +2820,7 @@ export interface UserStatsResponse {
   totals: UserTrafficTotals
 }
 
-export interface UserTrafficTotals {
+interface UserTrafficTotals {
   received: number
   sent: number
   bytes: number
@@ -2740,12 +2830,14 @@ export interface UserTrafficTotals {
   sent_antizapret: number
   sessions: number
   period_bytes: number
+  period_received: number
+  period_sent: number
 }
 
-export interface UserTrafficStatRow {
+interface UserTrafficStatRow {
   node_id: number
   client_name: string
-  vpn_type: string
+  vpn_type: VpnType
   total_received: number
   total_sent: number
   total_bytes: number
@@ -2755,6 +2847,8 @@ export interface UserTrafficStatRow {
   total_sent_antizapret: number
   total_sessions: number
   period_bytes: number
+  period_received: number
+  period_sent: number
   first_seen_at: string | null
   last_seen_at: string | null
   daily: Array<{ date: string; bytes: number }>
@@ -2796,6 +2890,7 @@ export interface AccessRequestResponse {
   reject_reason: string | null
   delivered_at: string | null
   receipt_file_id: string | null
+  access_cascade_warning?: string | null
   created_at: string
 }
 
@@ -2808,6 +2903,10 @@ export interface ApproveRequest {
   access_until?: string | null
   traffic_limit_bytes?: number | null
   username?: string
+  client_base_name?: string
+  config_quota?: number | null
+  panel_login_enabled?: boolean | null
+  password?: string | null
   count?: number
   days?: number
 }
@@ -2817,10 +2916,6 @@ export interface RejectRequest {
   ban?: boolean
 }
 
-export interface ConfirmDeletionsPayload {
-  configs: ProvisionPlanItem[]
-}
-
 /* =====================================================================
  * Массовые операции с серверами (Stage 4)
  * Формы запроса/ответа mirror backend-схем (routers/users.py).
@@ -2828,7 +2923,7 @@ export interface ConfirmDeletionsPayload {
 
 export type BulkNodesAction = 'add' | 'remove' | 'replace'
 
-export type BulkNodesScopeMode = 'all' | 'user_ids' | 'filter'
+type BulkNodesScopeMode = 'all' | 'user_ids' | 'filter'
 
 export interface BulkNodesScope {
   mode: BulkNodesScopeMode
@@ -2847,7 +2942,7 @@ export interface BulkNodesRequest {
   confirm_node_name?: string | null
 }
 
-export interface BulkNodesPreviewItem {
+interface BulkNodesPreviewItem {
   user_id: number
   username: string
   configs_create: number
@@ -2882,7 +2977,7 @@ export interface BulkUsersRequest {
   traffic_limit_bytes?: number | null
 }
 
-export interface BulkUsersFailure {
+interface BulkUsersFailure {
   user_id: number
   username: string
   error: string
@@ -2892,6 +2987,11 @@ export interface BulkUsersResult {
   total: number
   succeeded: number
   failed: BulkUsersFailure[]
+  warnings?: string[]
+  /** Сколько абонентов ушло в фоновую рассылку (массовые приостановка/возобновление). */
+  notified: number
+  /** Задача рассылки: по ней виден прогресс и JSON-отчёт. */
+  notify_task_id: string | null
 }
 
 export interface UserHistoryEntry {
@@ -2921,6 +3021,7 @@ export interface MessageThread {
   last_text: string
   last_at: string
   last_direction: 'in' | 'out'
+  last_message_id: number
   unread_count: number
 }
 

@@ -6,11 +6,10 @@ import { Label } from '@/components/ui/label'
 
 interface TelegramLinkCodeFormProps {
   idPrefix: string
-  disabled?: boolean
   onRequest: (currentPassword: string) => Promise<boolean>
 }
 
-export default function TelegramLinkCodeForm({ idPrefix, disabled = false, onRequest }: TelegramLinkCodeFormProps) {
+export default function TelegramLinkCodeForm({ idPrefix, onRequest }: TelegramLinkCodeFormProps) {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const inputId = `${idPrefix}-link-code-password`
@@ -35,11 +34,11 @@ export default function TelegramLinkCodeForm({ idPrefix, disabled = false, onReq
           type="password"
           autoComplete="current-password"
           value={password}
-          disabled={disabled || loading}
+          disabled={loading}
           onChange={(event) => setPassword(event.target.value)}
         />
       </div>
-      <Button type="submit" variant="secondary" className="gap-1.5" disabled={disabled || loading || !password}>
+      <Button type="submit" variant="secondary" className="gap-1.5" disabled={loading || !password}>
         <Link2 size={16} />
         {loading ? 'Создание…' : 'Получить код для привязки'}
       </Button>

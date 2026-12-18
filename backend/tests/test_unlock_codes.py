@@ -21,6 +21,7 @@ from app.models import (
     UnlockCode,
     UnlockCodeRedemption,
     User,
+    UserActionLog,
     UserRole,
     VpnConfig,
     VpnType,
@@ -33,6 +34,7 @@ from app.services.unlock_codes import (
     create_unlock_code,
     list_unlock_codes,
     redeem_unlock_code,
+    redeem_unlock_code_for_user,
     revoke_user_bound_unlock_codes,
 )
 
@@ -1109,6 +1111,50 @@ def test_unlock_codes_admin_routes():
     engine.dispose()
 
 
+def test_unlock_codes_limit_is_optional_and_keeps_default_full_list():
+    engine, Session = _make_db()
+    db = Session()
+    _make_node(db)
+    admin = _make_user(db)
+    for index in range(3):
+        create_unlock_code(
+            db,
+            grant_days=10,
+            protocols=["openvpn"],
+            mode="single",
+            max_redemptions=1,
+            code_expires_at=None,
+            creator=admin,
+            code=f"LIMIT-{index:04d}",
+        )
+
+    assert len(list_unlock_codes(db)) == 3
+    assert len(list_unlock_codes(db, limit=2)) == 2
+
+    app = FastAPI()
+    app.include_router(unlock_codes_router.router, prefix="/api")
+
+    def _override_db():
+        request_db = Session()
+        try:
+            yield request_db
+        finally:
+            request_db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[unlock_codes_router.get_feature_service] = lambda: SimpleNamespace(
+        is_enabled=lambda key: True
+    )
+
+    with TestClient(app) as client:
+        assert len(client.get("/api/unlock-codes").json()) == 3
+        assert len(client.get("/api/unlock-codes", params={"limit": 2}).json()) == 2
+
+    db.close()
+    engine.dispose()
+
+
 def test_unlock_codes_admin_routes_rejects_short_custom_code():
     engine, Session = _make_db()
     db = Session()
@@ -1556,3 +1602,211 @@ def test_purge_user_before_delete_clears_unlock_target(db):
 
     db.refresh(key)
     assert key.target_user_id is None
+
+
+def test_redeem_non_owner_reconcile_failure_returns_warning_instead_of_raising(db):
+    node = _make_node(db)
+    admin = _make_user(db)
+    _make_orphan_client_policies(db, node.id, "alice", [VpnType.openvpn], blocked=False)
+    create_unlock_code(
+        db,
+        grant_days=7,
+        protocols=["openvpn"],
+        mode="single",
+        max_redemptions=1,
+        code_expires_at=datetime(2031, 1, 1, tzinfo=timezone.utc),
+        creator=admin,
+        code="RECON-FAIL-01",
+    )
+    fixed_now = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    with (
+        patch("app.services.unlock_codes._now", return_value=fixed_now),
+        patch("app.services.access_until.get_adapter_for_node", return_value=_adapter()),
+        patch(
+            "app.services.unlock_codes._reconcile_access_until",
+            side_effect=RuntimeError("node down"),
+        ),
+        patch(
+            "app.services.node_sync.policy_sync.maybe_replicate_policy_op",
+            return_value={},
+        ),
+    ):
+        result = redeem_unlock_code(
+            db, code="RECON-FAIL-01", client_name="alice", node_id=node.id
+        )
+
+    assert result["grant_days"] == 7
+    assert result["warnings"]
+    assert "node down" in " ".join(result["warnings"])
+    row = db.query(OpenVpnAccessPolicy).filter_by(node_id=node.id, client_name="alice").one()
+    assert row.access_until == fixed_now.replace(tzinfo=None) + timedelta(days=7)
+    assert db.query(UnlockCodeRedemption).count() == 1
+
+
+@pytest.mark.parametrize(
+    ("patch_target", "error"),
+    [
+        ("app.services.user_subscription._reconcile_access_until", "owner node down"),
+        ("app.services.user_subscription.reconcile_owned_clients_access_until", "reconcile crashed"),
+    ],
+)
+def test_redeem_owner_reconcile_failure_becomes_warning_after_commit(db, patch_target, error):
+    node = _make_node(db)
+    owner = _make_user(db, username="owner-warn", role=UserRole.user)
+    _owned_client(db, node.id, owner.id, "Alice", _OWNER_NOW + timedelta(days=2))
+    _owner_code(db, owner, "OWNER-WARN-01")
+
+    with (
+        patch("app.services.unlock_codes._now", return_value=_OWNER_NOW),
+        patch("app.services.access_until.get_adapter_for_node", return_value=_adapter()),
+        patch(patch_target, side_effect=RuntimeError(error)),
+        patch(
+            "app.services.node_sync.policy_sync.maybe_replicate_policy_op",
+            return_value={},
+        ),
+    ):
+        result = redeem_unlock_code(
+            db,
+            code="OWNER-WARN-01",
+            client_name="Alice",
+            node_id=node.id,
+            user_id=owner.id,
+        )
+
+    assert result["grant_days"] == 30
+    assert result["warnings"]
+    assert error in " ".join(result["warnings"])
+    assert db.query(UnlockCodeRedemption).count() == 1
+
+
+def test_redeem_unlock_code_for_user_sanitizes_warnings(db):
+    node = _make_node(db)
+    owner = _make_user(db, username="owner-safe", role=UserRole.user)
+    _owned_client(db, node.id, owner.id, "Alice", _OWNER_NOW + timedelta(days=2))
+    _owned_client(db, node.id, owner.id, "Bob", _OWNER_NOW + timedelta(days=3))
+    _owner_code(db, owner, "OWNER-SAFE-01")
+
+    with (
+        patch("app.services.unlock_codes._now", return_value=_OWNER_NOW),
+        patch("app.services.access_until.get_adapter_for_node", return_value=_adapter()),
+        patch("app.services.unlock_codes._notify_unlock_redeemed"),
+        patch(
+            "app.services.user_subscription.reconcile_owned_clients_access_until",
+            side_effect=RuntimeError("replica-9 node down"),
+        ),
+        patch(
+            "app.services.node_sync.policy_sync.maybe_replicate_policy_op",
+            return_value={},
+        ),
+    ):
+        result = redeem_unlock_code_for_user(db, code="OWNER-SAFE-01", user=owner)
+
+    assert result["grant_days"] == 30
+    assert len(result["warnings"]) == 1
+    joined = " ".join(result["warnings"])
+    assert "Alice" not in joined and "Bob" not in joined
+    assert "replica-9" not in joined and "node down" not in joined
+
+
+def test_redeem_unlock_code_for_user_tries_other_owned_configs(db):
+    node_a = _make_node(db, name="node-a")
+    node_b = _make_node(db, name="node-b", is_local=False)
+    owner = _make_user(db, username="owner-iterate", role=UserRole.user)
+    _make_configs(db, node_a.id, owner.id, "a-wg", [VpnType.wireguard])
+    _make_configs(db, node_b.id, owner.id, "b-ovpn", [VpnType.openvpn])
+    db.add(
+        WgAccessPolicy(
+            node_id=node_a.id,
+            client_name="a-wg",
+            expires_at=_naive(_OWNER_NOW + timedelta(days=10)),
+        )
+    )
+    db.add(
+        OpenVpnAccessPolicy(
+            node_id=node_b.id,
+            client_name="b-ovpn",
+            access_until=_naive(_OWNER_NOW + timedelta(days=10)),
+        )
+    )
+    db.commit()
+    _owner_code(db, owner, "USER-ITER-01", days=7)
+
+    with (
+        patch("app.services.unlock_codes._now", return_value=_OWNER_NOW),
+        patch("app.services.access_until.get_adapter_for_node", return_value=_adapter()),
+        patch("app.services.unlock_codes._notify_unlock_redeemed"),
+        patch(
+            "app.services.node_sync.policy_sync.maybe_replicate_policy_op",
+            return_value={},
+        ),
+    ):
+        result = redeem_unlock_code_for_user(db, code="USER-ITER-01", user=owner)
+
+    assert result["grant_days"] == 7
+    assert result["protocols_applied"] == ["openvpn"]
+    assert _ovpn_until(db, node_b.id, "b-ovpn") == _naive(_OWNER_NOW + timedelta(days=17))
+    wg = db.query(WgAccessPolicy).filter_by(node_id=node_a.id, client_name="a-wg").one()
+    assert wg.expires_at == _naive(_OWNER_NOW + timedelta(days=10))
+    redemption = db.query(UnlockCodeRedemption).one()
+    assert redemption.client_name == "b-ovpn"
+
+
+def test_unlock_codes_routes_log_create_and_revoke():
+    engine, Session = _make_db()
+    db = Session()
+    _make_node(db)
+    admin = _make_user(db)
+    app = FastAPI()
+    app.include_router(unlock_codes_router.router, prefix="/api")
+
+    def _override_db():
+        request_db = Session()
+        try:
+            yield request_db
+        finally:
+            request_db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[unlock_codes_router.get_feature_service] = lambda: SimpleNamespace(
+        is_enabled=lambda key: True
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/unlock-codes",
+            json={
+                "grant_days": 10,
+                "protocols": ["openvpn"],
+                "mode": "single",
+                "max_redemptions": 1,
+                "code": "LOG-CODE-01",
+            },
+        )
+        assert created.status_code == 200
+        code_id = created.json()["id"]
+        revoked = client.post(f"/api/unlock-codes/{code_id}/revoke")
+        assert revoked.status_code == 200
+
+    actions = [row.action for row in db.query(UserActionLog).order_by(UserActionLog.id).all()]
+    assert actions == ["unlock_code_create", "unlock_code_revoke"]
+    db.close()
+    engine.dispose()
+
+
+def test_create_unlock_code_rejects_expiry_in_the_past(db):
+    admin = _make_user(db)
+
+    with pytest.raises(ValueError):
+        create_unlock_code(
+            db,
+            grant_days=3,
+            protocols=["openvpn"],
+            mode="single",
+            max_redemptions=1,
+            code_expires_at=datetime(2020, 1, 1, tzinfo=timezone.utc),
+            creator=admin,
+        )
+
+    assert db.query(UnlockCode).count() == 0

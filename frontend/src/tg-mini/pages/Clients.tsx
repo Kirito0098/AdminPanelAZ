@@ -25,6 +25,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPlanFields from '@/tg-mini/components/MiniPlanFields'
 import {
   createProvisionedUser,
@@ -37,10 +39,14 @@ import {
   resumeUser,
   setUserTrafficLimit,
   suspendUser,
+  getUsers,
+  updateUser,
 } from '@/api/users'
-import { getUsers, updateUser } from '@/api/settings'
 import { getTgNodes } from '@/tg-mini/api'
 import { formatDate, formatDateTime } from '@/lib/datetime'
+import { clientStatus } from '@/tg-mini/lib/clientStatus'
+import { clientsSubtitle } from '@/tg-mini/lib/subtitles'
+import { parseTrafficLimitGb } from '@/tg-mini/lib/trafficLimit'
 import { formatBytes } from '@/lib/trafficFormat'
 import { selectablePlanNodes } from '@/tg-mini/lib/planNodes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
@@ -65,20 +71,8 @@ const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
   { value: 'expired', label: 'Истекли' },
 ]
 
-function isExpired(user: User): boolean {
-  if (!user.access_until) return false
-  const until = new Date(user.access_until).getTime()
-  return Number.isFinite(until) && until < Date.now()
-}
-
-function statusOf(user: User): StatusFilter {
-  if (user.suspended_at) return 'suspended'
-  if (isExpired(user)) return 'expired'
-  return 'active'
-}
-
 function statusBadge(user: User) {
-  const status = statusOf(user)
+  const status = clientStatus(user)
   if (status === 'suspended') {
     return <Badge variant="destructive">Заблокирован</Badge>
   }
@@ -128,7 +122,7 @@ export default function Clients() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     return subscribers.filter((user) => {
-      if (status !== 'all' && statusOf(user) !== status) return false
+      if (status !== 'all' && clientStatus(user) !== status) return false
       if (!query) return true
       return (
         user.username.toLowerCase().includes(query) ||
@@ -138,15 +132,21 @@ export default function Clients() {
     })
   }, [search, status, subscribers])
 
-  const run = async (action: () => Promise<unknown>, done: string) => {
+  const run = async (action: () => Promise<unknown>, done: string): Promise<boolean> => {
     setBusy(true)
     setFeedback(null)
     try {
-      await action()
-      setFeedback(done)
+      const result = await action()
+      const warning =
+        result && typeof result === 'object' && 'access_cascade_warning' in result
+          ? (result as { access_cascade_warning?: string | null }).access_cascade_warning
+          : null
+      setFeedback(warning ?? done)
       await load()
+      return true
     } catch (err) {
       setFeedback(err instanceof ApiError ? err.message : 'Ошибка')
+      return false
     } finally {
       setBusy(false)
     }
@@ -156,7 +156,7 @@ export default function Clients() {
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Клиенты"
-        subtitle={`${subscribers.length} абонент${subscribers.length === 1 ? '' : 'ов'}`}
+        subtitle={clientsSubtitle(subscribers.length)}
         onRefresh={() => void load()}
         refreshing={loading}
       />
@@ -166,7 +166,7 @@ export default function Clients() {
         Создать клиента
       </Button>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       <div className="tg-mini-search-wrap">
         <Search size={15} className="tg-mini-search-icon" aria-hidden />
@@ -196,7 +196,7 @@ export default function Clients() {
 
       {loading && users.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : filtered.length === 0 ? (
+      ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <UserRound size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет клиентов</p>
@@ -243,7 +243,9 @@ export default function Clients() {
         onClose={() => setSelected(null)}
         onUpdated={() => void load()}
         onSuspend={(reason) =>
-          selected && void run(() => suspendUser(selected.id, { reason }), 'Клиент заблокирован')
+          selected
+            ? run(() => suspendUser(selected.id, { reason }), 'Клиент заблокирован')
+            : undefined
         }
         onResume={() => selected && void run(() => resumeUser(selected.id), 'Клиент разблокирован')}
         onExtend={(days) =>
@@ -261,11 +263,12 @@ export default function Clients() {
           selected && void run(() => resetUserTrafficCounter(selected.id), 'Счётчик трафика сброшен')
         }
         onDelete={() =>
-          selected &&
-          void run(async () => {
-            await deleteProvisionedUser(selected.id)
-            setSelected(null)
-          }, 'Клиент удалён')
+          selected
+            ? run(async () => {
+                await deleteProvisionedUser(selected.id)
+                setSelected(null)
+              }, 'Клиент удалён')
+            : undefined
         }
       />
 
@@ -287,12 +290,12 @@ interface ClientActionsDialogProps {
   feedback: string | null
   onClose: () => void
   onUpdated: () => void
-  onSuspend: (reason: string | null) => void
+  onSuspend: (reason: string | null) => void | Promise<boolean>
   onResume: () => void
   onExtend: (days: number) => void
   onLimit: (bytes: number | null) => void
   onResetTraffic: () => void
-  onDelete: () => void
+  onDelete: () => void | Promise<boolean>
 }
 
 type ClientTab = 'actions' | 'history' | 'stats' | 'rights'
@@ -322,7 +325,8 @@ function ClientActionsDialog({
   const [tab, setTab] = useState<ClientTab>('actions')
   const [reason, setReason] = useState('Заблокирован администратором')
   const [limitGb, setLimitGb] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [limitError, setLimitError] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<'suspend' | 'delete' | null>(null)
   const [history, setHistory] = useState<UserHistoryEntry[]>([])
   const [stats, setStats] = useState<UserStatsResponse | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -338,10 +342,11 @@ function ClientActionsDialog({
   useEffect(() => {
     setTab('actions')
     setReason('Заблокирован администратором')
-    setConfirmDelete(false)
+    setConfirm(null)
     setLimitGb(
       user?.traffic_limit_bytes ? String(Math.round(user.traffic_limit_bytes / 1024 ** 3)) : '',
     )
+    setLimitError(null)
     setHistory([])
     setStats(null)
     setDetailError(null)
@@ -457,7 +462,7 @@ function ClientActionsDialog({
                     variant="destructive"
                     className="w-full gap-2"
                     disabled={busy}
-                    onClick={() => onSuspend(reason.trim() || null)}
+                    onClick={() => setConfirm('suspend')}
                   >
                     {busy ? <Loader2 size={16} className="animate-spin" /> : <Ban size={16} />}
                     Заблокировать все конфиги
@@ -491,7 +496,7 @@ function ClientActionsDialog({
                 <div className="flex gap-2">
                   <Input
                     id="traffic-limit"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     value={limitGb}
                     onChange={(e) => setLimitGb(e.target.value)}
                     placeholder="без лимита"
@@ -501,13 +506,19 @@ function ClientActionsDialog({
                     variant="outline"
                     disabled={busy}
                     onClick={() => {
-                      const gb = Number.parseInt(limitGb, 10)
-                      onLimit(Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : null)
+                      const parsed = parseTrafficLimitGb(limitGb)
+                      if (parsed.kind === 'invalid') {
+                        setLimitError('Укажите число больше 0')
+                        return
+                      }
+                      setLimitError(null)
+                      onLimit(parsed.kind === 'unset' ? null : parsed.bytes)
                     }}
                   >
                     <Gauge size={15} /> ОК
                   </Button>
                 </div>
+                {limitError && <p className="text-xs text-destructive">{limitError}</p>}
                 <Button
                   type="button"
                   variant="ghost"
@@ -524,15 +535,9 @@ function ClientActionsDialog({
                 variant="outline"
                 className="w-full gap-2 text-destructive"
                 disabled={busy}
-                onClick={() => {
-                  if (!confirmDelete) {
-                    setConfirmDelete(true)
-                    return
-                  }
-                  onDelete()
-                }}
+                onClick={() => setConfirm('delete')}
               >
-                <Trash2 size={15} /> {confirmDelete ? 'Точно удалить?' : 'Удалить клиента'}
+                <Trash2 size={15} /> Удалить клиента
               </Button>
             </>
           )}
@@ -606,7 +611,7 @@ function ClientActionsDialog({
 
           {tab === 'rights' && (
             <div className="space-y-3">
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Создавать конфиги
                 <input
                   type="checkbox"
@@ -614,7 +619,7 @@ function ClientActionsDialog({
                   onChange={(e) => setCanCreate(e.target.checked)}
                 />
               </label>
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Управлять конфигами
                 <input
                   type="checkbox"
@@ -622,7 +627,7 @@ function ClientActionsDialog({
                   onChange={(e) => setCanManage(e.target.checked)}
                 />
               </label>
-              <label className="flex items-center justify-between gap-2 text-sm">
+              <label className="flex items-center justify-between gap-2 text-sm max-md:min-h-[44px]">
                 Вход в панель
                 <input
                   type="checkbox"
@@ -689,6 +694,29 @@ function ClientActionsDialog({
             </div>
           )}
         </div>
+
+        <MiniConfirmDialog
+          open={confirm === 'suspend'}
+          title="Заблокировать все конфиги?"
+          description="Абонент потеряет доступ на всех конфигах сразу. Восстановить его можно только вручную."
+          confirmLabel="Заблокировать"
+          busy={busy}
+          onConfirm={async () => {
+            if (await onSuspend(reason.trim() || null)) setConfirm(null)
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+        <MiniConfirmDialog
+          open={confirm === 'delete'}
+          title="Удалить клиента?"
+          description="Аккаунт и все его конфиги будут удалены без возможности восстановления."
+          confirmLabel="Удалить"
+          busy={busy}
+          onConfirm={async () => {
+            if (await onDelete()) setConfirm(null)
+          }}
+          onCancel={() => setConfirm(null)}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -845,7 +873,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             availableProtocols={availableProtocols}
           />
 
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm max-md:min-h-[44px]">
             <input
               type="checkbox"
               checked={panelLogin}

@@ -1,5 +1,6 @@
 import { AlertCircle, Globe, Link2, MessageSquare, Shield, Terminal } from 'lucide-react'
 import TelegramInstructionPanel from '@/components/telegram/TelegramInstructionPanel'
+import GuideStep from '@/components/telegram/GuideStep'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 
@@ -22,9 +23,8 @@ const PUBLIC_COMMANDS: CommandRow[] = [
 ]
 
 const USER_COMMANDS: CommandRow[] = [
-  { command: '/status', description: 'Сводка панели: конфиги, online-клиенты, IP сервера', access: 'linked' },
-  { command: '/myconfigs', description: 'Ваши VPN-конфиги с пагинацией и кнопками', access: 'linked' },
-  { command: '/configs', description: 'Список конфигов (для admin — все, для user — свои)', access: 'linked' },
+  { command: '/status', description: 'Мой доступ (абонент) или статус панели и узла (admin)', access: 'linked' },
+  { command: '/myconfigs', description: 'Ваши VPN-конфиги с пагинацией и кнопками (/configs — алиас)', access: 'linked' },
   {
     command: '/config <имя>',
     description: 'Карточка конфига: выбор протокола и отправка файлов в чат',
@@ -32,6 +32,8 @@ const USER_COMMANDS: CommandRow[] = [
     example: '/config client1',
   },
   { command: '/traffic', description: 'Трафик ваших VPN-клиентов', access: 'linked' },
+  { command: '/portal', description: 'Ссылка на клиентский портал', access: 'linked' },
+  { command: '/admin', description: 'Написать администратору (модуль сообщений)', access: 'linked' },
 ]
 
 const ADMIN_COMMANDS: CommandRow[] = [
@@ -43,6 +45,8 @@ const ADMIN_COMMANDS: CommandRow[] = [
   { command: '/nodes', description: 'VPN-узлы: статус, health, переключение активного', access: 'admin' },
   { command: '/cidr', description: 'Статус CIDR pipeline (если модуль маршрутизации включён)', access: 'admin' },
   { command: '/warper', description: 'Статус AZ-WARP (если модуль включён)', access: 'admin' },
+  { command: '/awg2', description: 'Статус AWG 2.0 (если модуль включён)', access: 'admin' },
+  { command: '/unlock', description: 'Генерация unlock-кода доступа', access: 'admin' },
 ]
 
 const ACCESS_LABELS = {
@@ -97,30 +101,6 @@ function CommandTable({ title, rows }: { title: string; rows: CommandRow[] }) {
   )
 }
 
-function GuideStep({
-  step,
-  title,
-  children,
-}: {
-  step: number
-  title: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex gap-3">
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-        {step}
-      </div>
-      <div className="min-w-0 space-y-1">
-        <p className="font-medium leading-snug">{title}</p>
-        <div className="text-sm text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_strong]:text-foreground">
-          {children}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export default function TelegramBotCommandsGuide() {
   return (
     <TelegramInstructionPanel
@@ -129,24 +109,26 @@ export default function TelegramBotCommandsGuide() {
     >
       <div className="space-y-4">
         <p className="text-sm font-semibold">Подключение</p>
-        <GuideStep step={1} title="Сохраните токен бота">
-          На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather.
-        </GuideStep>
-        <GuideStep step={2} title="Включите команды">
-          Активируйте переключатель «Отвечать на команды в Telegram» выше на этой странице.
-        </GuideStep>
-        <GuideStep step={3} title="Подключите webhook">
-          Нажмите <strong>«Подключить бота к панели»</strong>. Telegram начнёт отправлять сообщения пользователей
-          на ваш сервер — бот сможет отвечать без long polling.
-          <span className="mt-1 block">
-            Если включена <strong>«Связь через узел»</strong>, webhook не нужен: панель сама забирает сообщения бота
-            через узел.
-          </span>
-        </GuideStep>
-        <GuideStep step={4} title="Проверьте в Telegram">
-          Откройте бота в личных сообщениях и отправьте <code>/start</code>. Должно появиться меню с кнопками внизу
-          экрана.
-        </GuideStep>
+        <ol className="space-y-4">
+          <GuideStep step={1} title="Сохраните токен бота">
+            На вкладке <strong>Бот и авторизация</strong> укажите токен и username из @BotFather.
+          </GuideStep>
+          <GuideStep step={2} title="Включите команды">
+            Активируйте переключатель «Отвечать на команды в Telegram» выше на этой странице.
+          </GuideStep>
+          <GuideStep step={3} title="Подключите webhook">
+            Нажмите <strong>«Подключить бота к панели»</strong>. Telegram начнёт отправлять сообщения пользователей
+            на ваш сервер — бот сможет отвечать без long polling.
+            <span className="mt-1 block">
+              Если включена <strong>«Связь через узел»</strong>, webhook не нужен: панель сама забирает сообщения бота
+              через узел.
+            </span>
+          </GuideStep>
+          <GuideStep step={4} title="Проверьте в Telegram">
+            Откройте бота в личных сообщениях и отправьте <code>/start</code>. Должно появиться меню с кнопками внизу
+            экрана.
+          </GuideStep>
+        </ol>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -227,7 +209,8 @@ export default function TelegramBotCommandsGuide() {
           <li className="flex gap-2">
             <span className="text-muted-foreground/60">•</span>
             <span>
-              При частых запросах срабатывает rate limit — подождите минуту и повторите.
+              При частых запросах срабатывает rate limit — подождите минуту и повторите. Счётчики хранятся в памяти
+              процесса панели: при нескольких `UVICORN_WORKERS` предел умножается на число воркеров.
             </span>
           </li>
         </ul>

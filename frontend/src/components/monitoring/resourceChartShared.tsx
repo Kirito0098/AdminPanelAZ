@@ -1,5 +1,6 @@
 import { Area, AreaChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
+import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import { formatDate, formatDateTime, formatTime } from '@/lib/datetime'
 
 /** Период графиков ресурсов — общий для сервера и панели. */
@@ -67,7 +68,6 @@ type PercentAreaChartProps = {
   height: number
   series: PercentAreaSeries[]
   unit: string
-  margin?: typeof CHART_MARGIN
   /** Подписи серий и включение легенды: key → текст. */
   legendLabels?: Record<string, string>
   /** Фиксированная шкала Y; без неё Recharts считает домен сам. */
@@ -82,7 +82,6 @@ export function PercentAreaChart({
   height,
   series,
   unit,
-  margin = CHART_MARGIN,
   legendLabels,
   domain,
   hoverHighlight = false,
@@ -90,7 +89,7 @@ export function PercentAreaChart({
   return (
     <ChartResponsive height={height}>
       {({ width, height: chartHeight }) => (
-        <AreaChart width={width} height={chartHeight} data={data} margin={margin}>
+        <AreaChart width={width} height={chartHeight} data={data} margin={CHART_MARGIN}>
           <defs>
             {series.map((item) => (
               <linearGradient key={item.gradientId} id={item.gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -121,7 +120,12 @@ export function PercentAreaChart({
             ]}
             labelFormatter={(label) => `Время: ${label}`}
           />
-          {legendLabels && <Legend formatter={(value) => legendLabels[String(value)] ?? String(value)} />}
+          {legendLabels && (
+            <Legend
+              formatter={(value) => legendLabels[String(value)] ?? String(value)}
+              labelStyle={MONITORING_LEGEND_LABEL_STYLE}
+            />
+          )}
           {series.map((item) => (
             <Area
               key={item.key}

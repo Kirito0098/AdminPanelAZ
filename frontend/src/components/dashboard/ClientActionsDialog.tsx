@@ -22,7 +22,7 @@ import {
   wgSetExpiry,
 } from '@/api/client'
 import { setClientAccessUntil, syncClientAccessUntilFromOwner, type UnlockCodeProtocol } from '@/api/unlockCodes'
-import { isoToDateInput, parseAccessUntilConflict } from '@/lib/accessUntil'
+import { accessDateToIso, isoToDateInput, parseAccessUntilConflict } from '@/lib/accessUntil'
 import {
   copyConfigPortalLink,
   permanentBlockConfig,
@@ -67,9 +67,8 @@ import {
 } from '@/lib/configCardUtils'
 import { protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
-import { endOfDayIso, formatDate } from '@/lib/datetime'
+import { formatDate } from '@/lib/datetime'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
-import { useNode } from '@/context/NodeContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import type {
@@ -130,12 +129,10 @@ const statusIcons = {
 function ActionButton({
   action,
   busyAction,
-  fullWidth = false,
   destructive = false,
 }: {
   action: ActionItem
   busyAction: string | null
-  fullWidth?: boolean
   destructive?: boolean
 }) {
   const isBusy = busyAction === action.key
@@ -153,7 +150,6 @@ function ActionButton({
         // Override Button's default whitespace-nowrap so long RU labels wrap in the grid.
         'h-auto min-h-11 w-full min-w-0 items-start justify-center gap-1.5 !whitespace-normal px-3 py-2.5 text-left text-xs shadow-none',
         'hover:bg-accent/60',
-        fullWidth && 'col-span-full sm:col-span-2',
         destructive &&
           'border-destructive/35 text-destructive hover:bg-destructive/10 hover:text-destructive',
       )}
@@ -223,7 +219,6 @@ export default function ClientActionsDialog({
   onNotifySuccess,
   onNotifyError,
 }: ClientActionsDialogProps) {
-  const { activeNode } = useNode()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
   const unlockCodesEnabled = isEnabled('unlock_codes')
@@ -247,10 +242,19 @@ export default function ClientActionsDialog({
   const [accessUntilValue, setAccessUntilValue] = useState('')
   const [accessUntilConflict, setAccessUntilConflict] = useState<AccessUntilConflictState | null>(null)
   const [descriptionValue, setDescriptionValue] = useState('')
+  const [tagsState, setTagsState] = useState<ConfigTag[]>(config?.tags ?? [])
   const [unlockCodeDialogOpen, setUnlockCodeDialogOpen] = useState(false)
 
+  useEffect(() => {
+    setTagsState(config?.tags ?? [])
+    // Only a different config resets the chips: the saved set comes from the API response of
+    // the last tag click, and a parent refresh may still hand over the pre-click snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset on config switch, not on every prop identity change
+  }, [config?.id])
+
   const isAdmin = userRole === 'admin'
-  const policyNodeName = policy?.node_name ?? activeNode?.name
+  const policyNodeName = policy?.node_name ?? null
+  const policyMissing = !policy
 
   useEffect(() => {
     if (!open) return
@@ -386,12 +390,15 @@ export default function ClientActionsDialog({
 
   const toggleConfigTag = async (tagId: number) => {
     if (!isAdmin) return
-    const current = new Set((config.tags ?? []).map((t) => t.id))
+    const current = new Set(tagsState.map((t) => t.id))
     if (current.has(tagId)) current.delete(tagId)
     else current.add(tagId)
     setBusyAction('tags')
     try {
-      await setConfigTags(config.id, [...current])
+      // The server replaces the whole set and returns it; use that list so a second
+      // click builds on the saved state, not on the stale snapshot passed with the dialog.
+      const saved = await setConfigTags(config.id, [...current])
+      setTagsState(Array.isArray(saved) ? saved : [])
       onNotifySuccess('Теги обновлены')
       await onRefresh()
     } catch (err) {
@@ -462,8 +469,13 @@ export default function ClientActionsDialog({
   const handlePortalCopy = async () => {
     setBusyAction('portal-copy')
     try {
-      setPortalUrl(await copyConfigPortalLink(config.client_name))
-      onNotifySuccess('Ссылка портала скопирована')
+      const result = await copyConfigPortalLink(config.client_name)
+      setPortalUrl(result.url)
+      onNotifySuccess(
+        result.copied
+          ? 'Ссылка портала скопирована'
+          : 'Ссылка портала создана — скопируйте её вручную',
+      )
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка ссылки портала')
     } finally {
@@ -474,8 +486,13 @@ export default function ClientActionsDialog({
   const handlePortalRotate = async () => {
     setBusyAction('portal-rotate')
     try {
-      setPortalUrl(await rotateConfigPortalLink(config.client_name))
-      onNotifySuccess('Ссылка портала перевыпущена и скопирована')
+      const result = await rotateConfigPortalLink(config.client_name)
+      setPortalUrl(result.url)
+      onNotifySuccess(
+        result.copied
+          ? 'Ссылка портала перевыпущена и скопирована'
+          : 'Ссылка портала перевыпущена — скопируйте её вручную',
+      )
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка перевыпуска')
     } finally {
@@ -552,7 +569,7 @@ export default function ClientActionsDialog({
 
   const handleAccessUntilSave = async (confirmOverride = false) => {
     setBusyAction('access-until')
-    const nextIso = endOfDayIso(accessUntilValue)
+    const nextIso = accessDateToIso(accessUntilValue)
     try {
       if (confirmOverride) {
         await applyProfileAccessUntil(nextIso, true)
@@ -628,8 +645,9 @@ export default function ClientActionsDialog({
     }
     setPromptMode(null)
     await runAction('renew-cert', async () => {
-      await updateConfig(config.id, { cert_expire_days: days })
-      onNotifySuccess('Сертификат продлён')
+      const renewed = await updateConfig(config.id, { cert_expire_days: days })
+      if (renewed.cert_renew_warning) onNotifyError(renewed.cert_renew_warning)
+      else onNotifySuccess('Сертификат продлён')
       onOpenChange(false)
     })
   }
@@ -1021,11 +1039,15 @@ export default function ClientActionsDialog({
                   AZ
                 </Badge>
               )}
-              {policyNodeName && (
+              {policyNodeName ? (
                 <Badge variant="outline" className="text-[10px]">
                   Политика: {policyNodeName}
                 </Badge>
-              )}
+              ) : policyMissing ? (
+                <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-600 dark:text-amber-400">
+                  Политика не загружена
+                </Badge>
+              ) : null}
             </div>
           </DialogHeader>
 
@@ -1303,7 +1325,7 @@ export default function ClientActionsDialog({
               <ProfileSection title="Теги" description="Метки для фильтрации и группировки.">
                 <div className="flex flex-wrap gap-2">
                   {allTags.map((tag) => {
-                    const active = (config.tags ?? []).some((t) => t.id === tag.id)
+                    const active = tagsState.some((t) => t.id === tag.id)
                     return (
                       <Button
                         key={tag.id}

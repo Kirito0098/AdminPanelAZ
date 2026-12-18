@@ -16,6 +16,8 @@ import { Label } from '@/components/ui/label'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
+import { accessDateToIso } from '@/lib/accessUntil'
+import { provisionTaskOutcome } from '@/lib/provisionTaskOutcome'
 import { formatDate, formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { AccessRequestResponse, User } from '@/types'
@@ -51,11 +53,13 @@ export default function AccessRequestsDialog({
   onApproveNewUser,
 }: AccessRequestsDialogProps) {
   const { pendingRequestsCount } = useNotificationCenter()
-  const { success, error: notifyError } = useNotifications()
+  const { success, warning, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
 
   const [requests, setRequests] = useState<AccessRequestResponse[]>([])
   const [requestsLoading, setRequestsLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -88,27 +92,37 @@ export default function AccessRequestsDialog({
   const PAGE = 100
 
   const reloadRequests = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setRequestsLoading(true)
+    setLoadingMore(false)
+    setLoadError(null)
     try {
       const list = await listRequests({
         status: 'pending',
         q: query || undefined,
         limit: PAGE,
       })
+      if (seq !== requestSeqRef.current) return
       setRequests(list)
       setHasMore(list.length >= PAGE)
       getRequestsCount('pending')
-        .then((count) => onCountChangeRef.current(count))
-        .catch(() => onCountChangeRef.current(list.length))
-    } catch {
-      /* Список заявок не критичен: диалог покажет пустое состояние. */
+        .then((count) => {
+          if (seq === requestSeqRef.current) onCountChangeRef.current(count)
+        })
+        .catch(() => {})
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return
+      setRequests([])
+      setHasMore(false)
+      setLoadError(err instanceof ApiError ? err.message : 'Не удалось загрузить заявки')
     } finally {
-      setRequestsLoading(false)
+      if (seq === requestSeqRef.current) setRequestsLoading(false)
     }
   }, [query])
 
   const loadMoreRequests = async () => {
     if (loadingMore) return
+    const seq = requestSeqRef.current
     setLoadingMore(true)
     try {
       const list = await listRequests({
@@ -117,12 +131,14 @@ export default function AccessRequestsDialog({
         limit: PAGE,
         offset: requests.length,
       })
+      if (seq !== requestSeqRef.current) return
       setRequests((prev) => [...prev, ...list])
       setHasMore(list.length >= PAGE)
     } catch {
+      if (seq !== requestSeqRef.current) return
       notifyError('Не удалось догрузить заявки')
     } finally {
-      setLoadingMore(false)
+      if (seq === requestSeqRef.current) setLoadingMore(false)
     }
   }
 
@@ -131,16 +147,33 @@ export default function AccessRequestsDialog({
     return () => window.clearTimeout(timer)
   }, [search])
 
-  // Новая заявка из Telegram (SSE-счётчик) появляется без перезагрузки страницы.
+  const reloadRequestsRef = useRef(reloadRequests)
   useEffect(() => {
-    void reloadRequests()
-  }, [reloadRequests, pendingRequestsCount])
+    reloadRequestsRef.current = reloadRequests
+  }, [reloadRequests])
 
-  // Открытие диалога всегда сопровождается свежим запросом списка.
+  const seenPendingRef = useRef(pendingRequestsCount)
+
+  // Открытый диалог: заявка из Telegram по SSE-счётчику добавляется без перезагрузки
+  // страницы, а при закрытом диалоге обновляется только бейдж — список не тянется.
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      if (seenPendingRef.current === pendingRequestsCount) return
+      seenPendingRef.current = pendingRequestsCount
+      getRequestsCount('pending')
+        .then((count) => onCountChangeRef.current(count))
+        .catch(() => {})
+      return
+    }
+
+    const pendingChanged = seenPendingRef.current !== pendingRequestsCount
+    seenPendingRef.current = pendingRequestsCount
+    if (pendingChanged) {
+      void reloadRequestsRef.current()
+      return
+    }
     void reloadRequests()
-  }, [open, reloadRequests])
+  }, [open, reloadRequests, pendingRequestsCount])
 
   const finishApprove = async (telegramId: string | undefined) => {
     const list = await getUsers({ includeDeleting: true })
@@ -149,9 +182,11 @@ export default function AccessRequestsDialog({
     const userRow = telegramId ? list.find((u) => u.telegram_id === telegramId) : undefined
     if (userRow?.active_task_id) {
       trackBackgroundTask(userRow.active_task_id, {
-        onComplete: () => {
+        onComplete: (task) => {
           onUsersChanged()
-          success('Конфиги для заявки применены')
+          const outcome = provisionTaskOutcome(task, 'Конфиги для заявки применены')
+          if (outcome.ok) success(outcome.message)
+          else notifyError(outcome.message)
         },
         onError: (_task, message) => notifyError(message),
       })
@@ -162,16 +197,17 @@ export default function AccessRequestsDialog({
 
   const handleApproveExtend = async () => {
     if (!extendTarget) return
-    const target = new Date(`${extendTarget.date}T23:59:59`)
-    if (Number.isNaN(target.getTime())) {
+    const iso = accessDateToIso(extendTarget.date)
+    if (!iso) {
       notifyError('Выберите дату продления')
       return
     }
     const requestId = extendTarget.id
     setApprovingId(requestId)
     try {
-      await approveRequest(requestId, { access_until: target.toISOString() })
-      success(`Доступ продлён до ${formatDate(target)}`)
+      const decided = await approveRequest(requestId, { access_until: iso })
+      if (decided.access_cascade_warning) warning(decided.access_cascade_warning)
+      else success(`Доступ продлён до ${formatDate(iso)}`)
       setExtendTarget(null)
       await finishApprove(requests.find((r) => r.id === requestId)?.telegram_id)
     } catch (err) {
@@ -184,11 +220,13 @@ export default function AccessRequestsDialog({
 
   const handleApproveRequest = async (requestId: number, requestType: string) => {
     // new_user одобряется в диалоге создания абонента (onApproveNewUser).
-    const telegramId = requests.find((r) => r.id === requestId)?.telegram_id
+    const request = requests.find((r) => r.id === requestId)
+    const telegramId = request?.telegram_id
     setApprovingId(requestId)
     try {
       if (requestType === 'add_config') {
-        await approveRequest(requestId, { count: 1 })
+        const requested = Math.min(20, Math.max(1, request?.requested_count ?? 1))
+        await approveRequest(requestId, { count: requested })
       } else {
         await approveRequest(requestId, {})
       }
@@ -264,19 +302,45 @@ export default function AccessRequestsDialog({
         className="w-[min(96vw,42rem)] max-w-2xl"
         bodyClassName="px-4 py-3 sm:px-6"
       >
-        {requestsLoading ? (
-          <Spinner label="Загрузка заявок…" />
-        ) : requests.length === 0 ? (
-          <div className="py-8 text-center text-sm text-muted-foreground">Нет ожидающих заявок</div>
-        ) : (
-          <div className="space-y-4">
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Поиск по TG ID, нику или имени"
-              className="h-9"
-              aria-label="Поиск по заявкам"
-            />
+        <div className="space-y-4">
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Поиск по TG ID, нику или имени"
+            className="h-9"
+            aria-label="Поиск по заявкам"
+          />
+          {loadError ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              <p className="text-destructive">{loadError}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-3"
+                onClick={() => void reloadRequests()}
+              >
+                Повторить
+              </Button>
+            </div>
+          ) : requestsLoading && requests.length === 0 ? (
+            <Spinner label="Загрузка заявок…" />
+          ) : requests.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              <p>{query ? `Ничего не найдено по запросу «${query}»` : 'Нет ожидающих заявок'}</p>
+              {query ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="mt-3"
+                  onClick={() => setSearch('')}
+                >
+                  Сбросить поиск
+                </Button>
+              ) : null}
+            </div>
+          ) : (
             <div className="space-y-2">
               {grouped.map((group) => (
                 <div key={group.key} className="space-y-2">
@@ -360,8 +424,8 @@ export default function AccessRequestsDialog({
                 </Button>
               )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </AppDialog>
 
       {extendTarget && (

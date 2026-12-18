@@ -35,13 +35,15 @@ import { isWarperDisabled } from './utils'
 
 interface CatalogTabProps {
   health: WarperHealthResponse | null
+  /** HA replica: каталог только для просмотра. */
+  readonly?: boolean
   onDomainsChange?: () => void
 }
 
-export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps) {
+export default function CatalogTab({ health, readonly = false, onDomainsChange }: CatalogTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || readonly
 
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<WarperCatalogItem[]>([])
@@ -49,6 +51,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   const [installedList, setInstalledList] = useState<
     { name: string; domains_count?: number; updated_at?: string }[]
   >([])
+  const [installedError, setInstalledError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
   const [busyName, setBusyName] = useState<string | null>(null)
@@ -82,6 +85,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
       installedRequests.begin()
       setInstalled(new Set())
       setInstalledList([])
+      setInstalledError(null)
       return
     }
     await runLatest(installedRequests, getWarperCatalogInstalled, {
@@ -89,10 +93,12 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
         const items = data.items ?? []
         setInstalledList(items)
         setInstalled(new Set(items.map((item) => item.name)))
+        setInstalledError(null)
       },
-      fail: () => {
-        setInstalled(new Set())
-        setInstalledList([])
+      fail: (err) => {
+        setInstalledError(
+          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
+        )
       },
     })
   }, [health?.installed, installedRequests])
@@ -106,7 +112,11 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
     setLoading(true)
     await runLatest(loadRequests, () => Promise.all([runSearch(''), loadInstalled()]), {
       apply: () => {},
-      fail: () => {},
+      fail: (err) => {
+        setInstalledError(
+          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
+        )
+      },
       settle: () => setLoading(false),
     })
   }, [health?.installed, loadRequests, runSearch, loadInstalled])
@@ -215,7 +225,15 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
           </div>
         </div>
 
-        {installedList.length === 0 ? (
+        {installedError ? (
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Не удалось получить список каталогов</p>
+            <p className="text-xs text-muted-foreground">{installedError}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadInstalled()}>
+              Повторить
+            </Button>
+          </div>
+        ) : installedList.length === 0 ? (
           <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
             Каталоги не добавлены. Найдите нужный список ниже и нажмите «Добавить».
           </p>
@@ -336,7 +354,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                     ) : (
                       <Button
                         size="sm"
-                        disabled={disabled || busyName !== null}
+                        disabled={disabled || busyName !== null || Boolean(installedError)}
                         onClick={() => void handleAdd(item.name)}
                       >
                         {busy ? (
@@ -386,7 +404,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
           {preview && !previewLoading && !installed.has(preview.name) && (
             <Button
               className="w-full"
-              disabled={disabled || busyName !== null}
+              disabled={disabled || busyName !== null || Boolean(installedError)}
               onClick={() => {
                 const name = preview.name
                 setPreview(null)

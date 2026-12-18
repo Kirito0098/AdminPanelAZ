@@ -6,7 +6,7 @@ export type RoutingTab = 'overview' | 'providers' | 'pipeline' | 'analysis' | 's
 
 type WorkflowStage = 1 | 2 | 3 | 4
 
-export interface PipelineStageMeta {
+interface PipelineStageMeta {
   stage: PipelineStage
   /** Якорь блока этапа на вкладке обновления списков. */
   id: string
@@ -47,7 +47,7 @@ export function getPipelineStageMeta(stage: PipelineStage): PipelineStageMeta {
   return PIPELINE_STAGES.find((item) => item.stage === stage) ?? PIPELINE_STAGES[0]
 }
 
-export interface WorkflowStep {
+interface WorkflowStep {
   stage: WorkflowStage
   label: string
   shortLabel: string
@@ -286,7 +286,7 @@ export function getRoutingWorkflowState(
     nextAction = {
       label: 'Выбрать провайдеров',
       tab: 'providers',
-      hint: 'Включите нужные списки, затем на вкладке «Провайдеры» выполните doall + client.sh 7.',
+      hint: 'Включите нужные списки, затем на вкладке «Провайдеры» примените маршрутизацию.',
     }
   }
 

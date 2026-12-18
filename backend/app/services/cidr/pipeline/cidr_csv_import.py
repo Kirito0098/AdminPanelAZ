@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,45 +52,46 @@ def staging_csv_tmp_path(provider_key: str) -> Path:
     return get_staging_dir() / f"{_safe_staging_name(provider_key)}.csv.tmp"
 
 
-def _dedupe_cidr_items(cidr_items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    seen: dict[str, dict[str, Any]] = {}
-    for item in cidr_items:
-        cidr = str(item.get("cidr") or "").strip()
-        if cidr and cidr not in seen:
-            seen[cidr] = item
-    return seen
-
-
 def write_provider_cidr_csv(
     provider_key: str,
-    cidr_items: list[dict[str, Any]],
+    cidr_items: Iterable[dict[str, Any]],
     *,
     refreshed_at: datetime | None = None,
 ) -> tuple[Path, int]:
     """Write deduplicated CIDR rows to staging CSV atomically. Returns (path, row_count)."""
     when = refreshed_at or datetime.now(timezone.utc)
     refreshed_iso = when.isoformat()
-    seen = _dedupe_cidr_items(cidr_items)
     tmp_path = staging_csv_tmp_path(provider_key)
     final_path = staging_csv_path(provider_key)
     tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    count = 0
 
-    with tmp_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        for item in seen.values():
-            countries = item.get("countries")
-            country_codes = ",".join(countries) if countries else ""
-            region = item.get("region")
-            writer.writerow([
-                provider_key,
-                item["cidr"],
-                region if region else "",
-                country_codes,
-                refreshed_iso,
-            ])
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            for item in cidr_items:
+                cidr = str(item.get("cidr") or "").strip()
+                if not cidr or cidr in seen:
+                    continue
+                seen.add(cidr)
+                countries = item.get("countries")
+                country_codes = ",".join(countries) if countries else ""
+                region = item.get("region")
+                writer.writerow([
+                    provider_key,
+                    cidr,
+                    region if region else None,
+                    country_codes or None,
+                    refreshed_iso,
+                ])
+                count += 1
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     os.replace(tmp_path, final_path)
-    return final_path, len(seen)
+    return final_path, count
 
 
 def _sqlite_connect(db_path: Path) -> sqlite3.Connection:
@@ -119,7 +120,12 @@ def import_provider_cidr_csv(
     progress_callback: ProgressCallback = None,
     keep_csv: bool | None = None,
 ) -> int:
-    """Replace provider CIDR rows via native SQLite bulk import from CSV."""
+    """Replace provider CIDR rows via native SQLite bulk import from CSV.
+
+    The replacement (DELETE + inserts) is one transaction: a crash mid-import
+    leaves the previous pool intact. ``CIDR_DB_CSV_IMPORT_CHUNK_ROWS`` only
+    controls progress-reporting granularity.
+    """
     settings = get_settings()
     batch_size = max(1, int(settings.cidr_db_csv_import_batch))
     chunk_rows = max(0, int(settings.cidr_db_csv_import_chunk_rows))
@@ -138,8 +144,8 @@ def import_provider_cidr_csv(
 
     label = provider_key
     imported = 0
-    rows_since_commit = 0
-    use_chunk_commits = chunk_rows > 0 and (total_rows or 0) > chunk_rows
+    rows_since_emit = 0
+    progress_stride = chunk_rows if chunk_rows > 0 else batch_size
 
     conn = _sqlite_connect(db_path)
     try:
@@ -152,22 +158,27 @@ def import_provider_cidr_csv(
             for row in reader:
                 if len(row) < 5:
                     continue
-                batch.append(tuple(row[:5]))
+                provider_value, cidr_value, region_value, countries_value, refreshed_value = row[:5]
+                # csv.writer writes an empty field for None; the DB must keep NULL,
+                # because the compile path reads a non-NULL value as "has geo".
+                batch.append((
+                    provider_value,
+                    cidr_value,
+                    region_value or None,
+                    countries_value or None,
+                    refreshed_value,
+                ))
                 if len(batch) < batch_size:
                     continue
                 conn.executemany(INSERT_SQL, batch)
                 imported += len(batch)
-                rows_since_commit += len(batch)
+                rows_since_emit += len(batch)
                 batch = []
 
-                if total_rows:
+                if total_rows and rows_since_emit >= progress_stride:
+                    rows_since_emit = 0
                     rel_pct = 40 + int((imported / total_rows) * 58)
                     _emit(rel_pct, f"{label}: импорт в БД ({imported}/{total_rows})…")
-
-                if use_chunk_commits and rows_since_commit >= chunk_rows:
-                    _commit_with_retry(conn)
-                    conn.execute("BEGIN IMMEDIATE")
-                    rows_since_commit = 0
 
             if batch:
                 conn.executemany(INSERT_SQL, batch)

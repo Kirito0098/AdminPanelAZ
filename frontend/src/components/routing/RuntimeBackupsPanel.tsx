@@ -123,7 +123,12 @@ export default function RuntimeBackupsPanel({
                       {formatBackupRelative(backup.stamp, backup.mtime)}
                     </TableCell>
                     <TableCell className="text-right text-sm tabular-nums">
-                      {backup.file_count}
+                      <div>{backup.file_count}</div>
+                      {backup.files.length > 0 && (
+                        <div className="max-w-[220px] whitespace-normal text-[11px] font-normal text-muted-foreground">
+                          {backup.files.join(', ')}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       {isRecent ? (

@@ -40,7 +40,9 @@ def _poll_all_nodes():
 
     db = SessionLocal()
     try:
+        db.expire_on_commit = False
         nodes = db.query(Node).all()
+        db.commit()
         for node in nodes:
             try:
                 with node_http_gate_nonblocking():
@@ -50,20 +52,49 @@ def _poll_all_nodes():
                 ):
                     health = _finish_key_rotation(db, node, health)
                 update_node_from_health(node, health, db)
+                _replay_user_blocks(db, node)
+                db.commit()
             except NodeHttpBusy:
                 logger.debug("Node health skipped for %s: agent slot busy", node.name)
-            except Exception as exc:
-                logger.debug("Node health poll failed for %s: %s", node.name, exc)
+            except Exception as exc:  # noqa: BLE001 - one node must not stop the rest of the tick
+                db.rollback()
+                logger.warning("Node health poll failed for %s: %s", node.name, exc)
     finally:
         db.close()
 
 
-def _finish_key_rotation(db, node: Node, health: dict) -> dict:
+def _replay_user_blocks(db, node: Node) -> None:
+    """Apply user suspend / traffic-limit blocks that were skipped while the node was offline."""
+    from app.services.user_blocks import reconcile_user_blocks_for_node
+
     try:
-        if complete_pending_key_rotation(db, node):
-            logger.info("Node %s: finished interrupted API key rotation", node.name)
-            return check_node_health(node)
+        reconcile_user_blocks_for_node(db, node)
+    except Exception as exc:  # noqa: BLE001 - health polling must survive; the next tick retries
+        db.rollback()
+        logger.warning("User block replay failed for node %s: %s", node.name, exc)
+
+
+def _finish_key_rotation(db, node: Node, health: dict) -> dict:
+    from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
+
+    try:
+        with node_http_gate_nonblocking():
+            completed = complete_pending_key_rotation(db, node)
+    except NodeHttpBusy:
+        raise
     except Exception as exc:
         db.rollback()
         logger.warning("Node %s: API key rotation still pending: %s", node.name, exc)
-    return health
+        return health
+    if not completed:
+        return health
+    logger.info("Node %s: finished interrupted API key rotation", node.name)
+    try:
+        with node_http_gate_nonblocking():
+            return check_node_health(node)
+    except NodeHttpBusy:
+        logger.debug("Node %s: post-rotation health probe skipped: agent slot busy", node.name)
+        return health
+    except Exception as exc:  # noqa: BLE001 - rotation completed; health poll retries next tick
+        logger.warning("Node %s: post-rotation health probe failed: %s", node.name, exc)
+        return health

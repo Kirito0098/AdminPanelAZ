@@ -9,10 +9,16 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
+import threading
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import HTTPException, status
@@ -62,10 +68,52 @@ BULK_NODES_SUBJECT = "bulk_nodes"
 
 BulkNodesAction = Literal["add", "remove", "replace"]
 
+_BULK_ENQUEUE_LOCAL_LOCK = threading.Lock()
+
+
+def _bulk_enqueue_lock_path(db: Session) -> Path | None:
+    try:
+        bind = db.get_bind()
+        if bind.url.get_backend_name() != "sqlite":
+            return None
+        database = bind.url.database
+    except Exception:  # noqa: BLE001 - mocked session has no URL; share one local lock
+        return None
+    if not database or database == ":memory:" or str(database).startswith("file:"):
+        return None
+    return Path(f"{database}.bulk-nodes.lock")
+
+
+@contextmanager
+def _bulk_enqueue_lock(db: Session) -> Iterator[None]:
+    """Cross-process lock around the active-task check and task creation."""
+    path = _bulk_enqueue_lock_path(db)
+    if path is None:
+        with _BULK_ENQUEUE_LOCAL_LOCK:
+            yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
 # «Убрать»/«Перенести» без живого сервера удалить конфиги нельзя.
 OFFLINE_MSG = (
     "Сервер недоступен — конфиги на нём не удалить. "
     "Если сервер списан, удалите его в «Серверах»"
+)
+
+# «Добавить»/«Перенести» на выключенный сервер — это сотни сетевых вызовов впустую.
+OFFLINE_CREATE_MSG = (
+    "Сервер недоступен — конфиги на нём не создать. "
+    "Включите сервер и повторите"
 )
 
 
@@ -136,26 +184,59 @@ def _node_label(node: Node) -> str:
     return (node.portal_label or node.name or str(node.id)).strip()
 
 
-def _missing_plan_items(
+def _plan_items_for_node(
     db: Session, user: User, node: Node
-) -> list[tuple[str, VpnType]]:
-    """Плановые конфиги пользователя (имя × протокол), которых ещё нет на узле.
+) -> tuple[list[tuple[str, VpnType]], list[tuple[str, VpnType]]]:
+    """Плановые конфиги пользователя для узла: (к созданию, конфликты имён).
 
-    Протоколы отключённых модулей панели пропускаются — так же, как в
-    Stage 1 (``compute_plan``), чтобы предпросмотр совпадал с планом.
+    Единый источник для предпросмотра и применения: имена плана × включённые
+    протоколы минус уже существующие конфиги; занятое другим владельцем имя — не
+    ошибка провижининга, а конфликт (так же его считает ``compute_plan``).
     """
     names = plan_names_for_user(user)
     protocols = desired_protocols_for_user(user)
     if not names or not protocols:
-        return []
-    existing = {
-        ((config.client_name or "").lower(), config.vpn_type.value)
-        for config in db.query(VpnConfig)
+        return [], []
+    names_by_lc = {name.lower(): name for name in names}
+    feature = get_feature_service()
+
+    own = (
+        db.query(VpnConfig.node_id, VpnConfig.owner_id, VpnConfig.client_name, VpnConfig.vpn_type)
         .filter(VpnConfig.owner_id == user.id, VpnConfig.node_id == node.id)
         .all()
+    )
+    foreign = (
+        db.query(VpnConfig.node_id, VpnConfig.owner_id, VpnConfig.client_name, VpnConfig.vpn_type)
+        .filter(VpnConfig.node_id == node.id, VpnConfig.owner_id != user.id)
+        .all()
+    )
+    return _split_plan_items(node.id, user.id, names_by_lc, protocols, feature, own, foreign)
+
+
+def _split_plan_items(
+    node_id: int,
+    owner_id: int,
+    names_by_lc: dict[str, str],
+    protocols: list[str],
+    feature: Any,
+    own: list[Any],
+    foreign: list[Any],
+) -> tuple[list[tuple[str, VpnType]], list[tuple[str, VpnType]]]:
+    """Раскладывает план по одному узлу на «создать» и «конфликт имени»."""
+    existing = {
+        ((row.client_name or "").lower(), row.vpn_type.value)
+        for row in own
+        if row.node_id == node_id
     }
-    feature = get_feature_service()
-    items: list[tuple[str, VpnType]] = []
+    taken = {
+        ((row.client_name or "").lower(), row.vpn_type.value)
+        for row in foreign
+        if row.node_id == node_id
+        and row.owner_id != owner_id
+        and (row.client_name or "").lower() in names_by_lc
+    }
+    creates: list[tuple[str, VpnType]] = []
+    conflicts: list[tuple[str, VpnType]] = []
     for protocol in protocols:
         if not _protocol_feature_enabled(feature, protocol):
             continue
@@ -163,21 +244,70 @@ def _missing_plan_items(
             vpn_type = VpnType(protocol)
         except ValueError:
             continue
-        for name in names:
-            if (name.lower(), protocol) in existing:
+        for name_lc, name in names_by_lc.items():
+            key = (name_lc, protocol)
+            if key in existing:
                 continue
-            items.append((name, vpn_type))
-    return items
+            if key in taken:
+                conflicts.append((name, vpn_type))
+                continue
+            creates.append((name, vpn_type))
+    return creates, conflicts
 
 
-def _in_plan_configs_on_node(db: Session, user: User, node: Node) -> int:
-    """Сколько конфигов пользователя на узле входит в план (off-plan не считаются)."""
-    configs = (
-        db.query(VpnConfig)
-        .filter(VpnConfig.owner_id == user.id, VpnConfig.node_id == node.id)
+def _count_in_plan_configs(
+    configs: list[Any], *, names_lc: set[str], protocols: set[str], node_id: int
+) -> int:
+    return sum(
+        1
+        for config in configs
+        if config.node_id == node_id
+        and (config.client_name or "").lower() in names_lc
+        and config.vpn_type.value in protocols
+    )
+
+
+def _load_assignments_by_user(db: Session, user_ids: list[int]) -> dict[int, set[int]]:
+    result: dict[int, set[int]] = defaultdict(set)
+    if not user_ids:
+        return result
+    rows = (
+        db.query(UserNodeAssignment.user_id, UserNodeAssignment.node_id)
+        .filter(UserNodeAssignment.user_id.in_(user_ids))
         .all()
     )
-    return sum(1 for config in configs if is_in_plan_config(db, user, config))
+    for user_id, node_id in rows:
+        result[user_id].add(node_id)
+    return result
+
+
+def _load_configs_by_user(db: Session, user_ids: list[int]) -> dict[int, list[Any]]:
+    result: dict[int, list[Any]] = defaultdict(list)
+    if not user_ids:
+        return result
+    rows = (
+        db.query(VpnConfig.node_id, VpnConfig.owner_id, VpnConfig.client_name, VpnConfig.vpn_type)
+        .filter(VpnConfig.owner_id.in_(user_ids))
+        .all()
+    )
+    for row in rows:
+        result[row.owner_id].append(row)
+    return result
+
+
+def _load_node_configs(db: Session, node_ids: list[int]) -> dict[int, list[Any]]:
+    result: dict[int, list[Any]] = defaultdict(list)
+    unique_ids = sorted({node_id for node_id in node_ids if node_id})
+    if not unique_ids:
+        return result
+    rows = (
+        db.query(VpnConfig.node_id, VpnConfig.owner_id, VpnConfig.client_name, VpnConfig.vpn_type)
+        .filter(VpnConfig.node_id.in_(unique_ids))
+        .all()
+    )
+    for row in rows:
+        result[row.node_id].append(row)
+    return result
 
 
 def build_bulk_nodes_preview(
@@ -208,12 +338,25 @@ def build_bulk_nodes_preview(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Новый сервер должен отличаться от старого",
             )
-    if action in ("remove", "replace") and node.status != NodeStatus.online:
+    if node.status != NodeStatus.online:
+        detail = OFFLINE_MSG if action != "add" else OFFLINE_CREATE_MSG
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+    if to_node is not None and to_node.status != NodeStatus.online:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=OFFLINE_MSG
+            status_code=status.HTTP_400_BAD_REQUEST, detail=OFFLINE_CREATE_MSG
         )
 
     users = resolve_bulk_scope(db, scope)
+    user_ids = [user.id for user in users]
+    busy_subjects = background_task_service.find_active_subject_keys(
+        USER_PROVISION_TASK_TYPE, [f"user:{user_id}" for user_id in user_ids]
+    )
+    assignments_by_user = _load_assignments_by_user(db, user_ids)
+    configs_by_user = _load_configs_by_user(db, user_ids)
+    target_ids = [node.id] + ([to_node.id] if to_node else [])
+    node_configs = _load_node_configs(db, target_ids)
+    feature = get_feature_service()
+
     skipped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     affected: list[dict[str, Any]] = []
     without_telegram: list[dict[str, Any]] = []
@@ -221,27 +364,39 @@ def build_bulk_nodes_preview(
     delete_total = 0
 
     for user in users:
-        if background_task_service.find_active_task(
-            USER_PROVISION_TASK_TYPE, subject_key=f"user:{user.id}"
-        ):
+        if f"user:{user.id}" in busy_subjects:
             skipped["busy_provision"].append(
                 {"user_id": user.id, "username": user.username}
             )
             continue
 
-        assigned_ids = {
-            row.node_id
-            for row in db.query(UserNodeAssignment).filter_by(user_id=user.id).all()
-        }
+        assigned_ids = assignments_by_user.get(user.id, set())
+        own_configs = configs_by_user.get(user.id, [])
         expired = user_subscription_expired(user)
+        names_by_lc = {name.lower(): name for name in plan_names_for_user(user)}
+        protocols = desired_protocols_for_user(user)
 
         if action == "add":
-            if node.id in assigned_ids:
+            creates, conflicts = _split_plan_items(
+                node.id,
+                user.id,
+                names_by_lc,
+                protocols,
+                feature,
+                own_configs,
+                node_configs.get(node.id, []),
+            )
+            if conflicts:
+                skipped["conflict"].append(
+                    {"user_id": user.id, "username": user.username}
+                )
+                continue
+            if node.id in assigned_ids and not creates:
                 skipped["already_assigned"].append(
                     {"user_id": user.id, "username": user.username}
                 )
                 continue
-            creates = 0 if expired else len(_missing_plan_items(db, user, node))
+            creates_total = 0 if expired else len(creates)
             deletes = 0
         elif action == "remove":
             if node.id not in assigned_ids:
@@ -255,32 +410,56 @@ def build_bulk_nodes_preview(
                     {"user_id": user.id, "username": user.username}
                 )
                 continue
-            creates = 0
-            deletes = _in_plan_configs_on_node(db, user, node)
+            creates_total = 0
+            deletes = _count_in_plan_configs(
+                own_configs,
+                names_lc=set(names_by_lc),
+                protocols=set(protocols),
+                node_id=node.id,
+            )
         else:  # replace
             if node.id not in assigned_ids:
                 skipped["not_assigned"].append(
                     {"user_id": user.id, "username": user.username}
                 )
                 continue
-            creates = (
-                0 if expired else len(_missing_plan_items(db, user, to_node))
+            creates, conflicts = _split_plan_items(
+                to_node.id,
+                user.id,
+                names_by_lc,
+                protocols,
+                feature,
+                own_configs,
+                node_configs.get(to_node.id, []),
             )
-            deletes = _in_plan_configs_on_node(db, user, node)
+            if conflicts:
+                # На новом сервере имя занято чужим конфигом: перенос оставил бы
+                # пользователя без рабочего конфига, поэтому не трогаем его вовсе.
+                skipped["conflict"].append(
+                    {"user_id": user.id, "username": user.username}
+                )
+                continue
+            creates_total = 0 if expired else len(creates)
+            deletes = _count_in_plan_configs(
+                own_configs,
+                names_lc=set(names_by_lc),
+                protocols=set(protocols),
+                node_id=node.id,
+            )
 
         affected.append(
             {
                 "user_id": user.id,
                 "username": user.username,
-                "configs_create": creates,
+                "configs_create": creates_total,
                 "configs_delete": deletes,
                 "expired": expired,
                 # Истёкший доступ — не пропуск, а примечание: конфиги появятся
                 # при продлении (D10, §7.3).
-                "detail": "expired_no_create" if expired and creates == 0 else None,
+                "detail": "expired_no_create" if expired and creates_total == 0 else None,
             }
         )
-        create_total += creates
+        create_total += creates_total
         delete_total += deletes
         if not (user.telegram_id or "").strip():
             without_telegram.append({"user_id": user.id, "username": user.username})
@@ -323,6 +502,8 @@ class BulkUserNodeResult:
     error: str | None = None
     # replace: старый сервер убран только после успешного создания на новом.
     replaced: bool = False
+    # Доступ истёк: конфиг на новом сервере не создавался (появится после продления).
+    expired_no_create: bool = False
 
 
 def apply_bulk_user_node(
@@ -369,19 +550,27 @@ def _apply_add(
         .filter_by(user_id=user.id, node_id=node.id)
         .first()
     )
-    if existing is not None:
+    creates, conflicts = _plan_items_for_node(db, user, node)
+    if conflicts:
+        # Имя занято чужим конфигом: сервер без рабочего конфига не добавляем.
+        result.status = "skipped"
+        result.skip_reason = "conflict"
+        return result
+    if existing is not None and not creates:
         result.status = "noop"
         return result
 
-    db.add(UserNodeAssignment(user_id=user.id, node_id=node.id))
-    db.commit()
+    if existing is None:
+        db.add(UserNodeAssignment(user_id=user.id, node_id=node.id))
+        db.commit()
 
     if user_subscription_expired(user):
         # D10: доступ истёк — конфиги создадутся при продлении (§7.3).
+        result.expired_no_create = True
         _refresh_provision_state(db, user)
         return result
 
-    created, errors = _create_plan_configs(db, user=user, node=node, actor=actor)
+    created, errors = _create_plan_configs(db, user=user, node=node, actor=actor, items=creates)
     result.created = created
     if errors:
         result.status = "failed"
@@ -418,6 +607,7 @@ def _apply_remove(
             deprovision_config(db, config=config, actor=actor, notify=False)
             deleted += 1
         except Exception as exc:
+            db.rollback()
             errors.append(f"{config.client_name}: {exc}")
 
     if errors:
@@ -458,14 +648,26 @@ def _apply_replace(
         .filter_by(user_id=user.id, node_id=new.id)
         .first()
     )
+    creates, conflicts = _plan_items_for_node(db, user, new)
+    if conflicts:
+        # Не переносим на сервер, где имя занято: иначе после удаления старого
+        # сервера у пользователя не осталось бы рабочего конфига.
+        result.status = "skipped"
+        result.skip_reason = "conflict"
+        return result
+
     if already_assigned is None:
         db.add(UserNodeAssignment(user_id=user.id, node_id=new.id))
         db.commit()
 
     errors: list[str] = []
     created = 0
-    if not user_subscription_expired(user):
-        created, errors = _create_plan_configs(db, user=user, node=new, actor=actor)
+    if user_subscription_expired(user):
+        result.expired_no_create = True
+    else:
+        created, errors = _create_plan_configs(
+            db, user=user, node=new, actor=actor, items=creates
+        )
     result.created = created
 
     if errors:
@@ -489,12 +691,19 @@ def _apply_replace(
 
 
 def _create_plan_configs(
-    db: Session, *, user: User, node: Node, actor: User
+    db: Session,
+    *,
+    user: User,
+    node: Node,
+    actor: User,
+    items: list[tuple[str, VpnType]] | None = None,
 ) -> tuple[int, list[str]]:
     """Создать плановые конфиги пользователя на узле. Возвращает (создано, ошибки)."""
     created = 0
     errors: list[str] = []
-    for client_name, vpn_type in _missing_plan_items(db, user, node):
+    if items is None:
+        items, _conflicts = _plan_items_for_node(db, user, node)
+    for client_name, vpn_type in items:
         try:
             provision_config(
                 db,
@@ -507,6 +716,7 @@ def _create_plan_configs(
             )
             created += 1
         except Exception as exc:
+            db.rollback()
             errors.append(f"{client_name} ({vpn_type.value}): {exc}")
     return created, errors
 
@@ -542,6 +752,15 @@ def run_bulk_user_nodes_task(task_id: str, payload: dict[str, Any]) -> dict[str,
                     {"action": action, "error": message, "results": []}, ensure_ascii=False
                 ),
             }
+        if node.status != NodeStatus.online:
+            # Статус мог смениться после подтверждения: не делаем сотни сетевых вызовов впустую.
+            raise RuntimeError(
+                f"Сервер «{_node_label(node)}» недоступен — массовая операция отменена"
+            )
+        if to_node is not None and to_node.status != NodeStatus.online:
+            raise RuntimeError(
+                f"Новый сервер «{_node_label(to_node)}» недоступен — массовая операция отменена"
+            )
         label = _node_label(node)
         to_node_label = _node_label(to_node) if to_node else None
         node_id = node.id
@@ -610,6 +829,7 @@ def run_bulk_user_nodes_task(task_id: str, payload: dict[str, Any]) -> dict[str,
                 )
             except Exception as exc:
                 # Ошибка одного пользователя не должна прерывать операцию.
+                session.rollback()
                 logger.exception("bulk_user_nodes: не удалось применить операцию")
                 result = BulkUserNodeResult(
                     user_id=fresh_user.id,
@@ -793,58 +1013,59 @@ def enqueue_bulk_user_nodes(
     (``subject_key="bulk_nodes"``) — иначе 409. Подтверждение именем сервера
     для «Убрать»/«Перенести» проверяет маршрут.
     """
-    active = background_task_service.find_active_task(
-        BULK_NODES_TASK_TYPE, subject_key=BULK_NODES_SUBJECT
-    )
-    if active is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "bulk_nodes_running",
-                "task_id": active.id,
-                "message": "Уже выполняется массовая операция с серверами",
-            },
+    with _bulk_enqueue_lock(db):
+        active = background_task_service.find_active_task(
+            BULK_NODES_TASK_TYPE, subject_key=BULK_NODES_SUBJECT
         )
+        if active is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "bulk_nodes_running",
+                    "task_id": active.id,
+                    "message": "Уже выполняется массовая операция с серверами",
+                },
+            )
 
-    # Пересчитываем предпросмотр: сервер мог уйти в офлайн, а состав
-    # пользователей — измениться с момента подтверждения в диалоге.
-    preview = build_bulk_nodes_preview(
-        db,
-        action=body.action,
-        node_id=body.node_id,
-        to_node_id=body.to_node_id,
-        scope=body.scope,
-        notify_telegram=body.notify_telegram,
-        note=body.note,
-    )
-    user_ids = [int(row["user_id"]) for row in preview.affected]
-    if not user_ids and not any(preview.skipped.values()):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Нет пользователей в выбранной области",
+        # Пересчитываем предпросмотр: сервер мог уйти в офлайн, а состав
+        # пользователей — измениться с момента подтверждения в диалоге.
+        preview = build_bulk_nodes_preview(
+            db,
+            action=body.action,
+            node_id=body.node_id,
+            to_node_id=body.to_node_id,
+            scope=body.scope,
+            notify_telegram=body.notify_telegram,
+            note=body.note,
         )
+        user_ids = [int(row["user_id"]) for row in preview.affected]
+        if not user_ids and not any(preview.skipped.values()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нет пользователей в выбранной области",
+            )
 
-    payload = {
-        "action": body.action,
-        "node_id": body.node_id,
-        "to_node_id": body.to_node_id,
-        "user_ids": user_ids,
-        "notify_telegram": body.notify_telegram,
-        "note": body.note,
-        "actor_username": actor.username,
-        "actor_id": actor.id,
-    }
-    message = (
-        f"{ACTION_TITLES.get(body.action, body.action)} {preview.node_label}: "
-        f"{len(user_ids)} пользователей…"
-    )
-    task_id = background_task_service.create_queued_task(
-        BULK_NODES_TASK_TYPE,
-        message,
-        created_by_username=actor.username,
-        subject_key=BULK_NODES_SUBJECT,
-        input=json.dumps(payload, ensure_ascii=False),
-    )
+        payload = {
+            "action": body.action,
+            "node_id": body.node_id,
+            "to_node_id": body.to_node_id,
+            "user_ids": user_ids,
+            "notify_telegram": body.notify_telegram,
+            "note": body.note,
+            "actor_username": actor.username,
+            "actor_id": actor.id,
+        }
+        message = (
+            f"{ACTION_TITLES.get(body.action, body.action)} {preview.node_label}: "
+            f"{len(user_ids)} пользователей…"
+        )
+        task_id = background_task_service.create_queued_task(
+            BULK_NODES_TASK_TYPE,
+            message,
+            created_by_username=actor.username,
+            subject_key=BULK_NODES_SUBJECT,
+            input=json.dumps(payload, ensure_ascii=False),
+        )
 
     def _callable(progress_updater: Any = None) -> dict[str, Any]:
         return run_bulk_user_nodes_task(task_id, payload)

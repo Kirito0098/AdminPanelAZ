@@ -120,7 +120,8 @@ def _remote_include_entry(
     if not provider.get("enabled"):
         entry["include_status"] = INCLUDE_NOT_ENABLED
         return entry
-    # The agent reports counts only; equal counts mean the include file is current.
+    # The agent reports counts only: a different count proves the include is stale, but an equal one
+    # cannot prove the content matches, so it is reported as unknown rather than in sync.
     used = include_counts.get(include_name)
     if used is None:
         used = provider.get("cidr_count")
@@ -129,7 +130,7 @@ def _remote_include_entry(
         return entry
     used = int(used or 0)
     entry["include_cidr_count"] = used
-    entry["include_status"] = INCLUDE_IN_SYNC if used == controller_count else INCLUDE_STALE
+    entry["include_status"] = INCLUDE_UNKNOWN if used == controller_count else INCLUDE_STALE
     return entry
 
 
@@ -142,6 +143,8 @@ def _preview_node(
         "node_name": node.name,
         "status": "ok",
         "files": [],
+        "files_ok": 0,
+        "files_errored": 0,
         "total_controller_routes": 0,
         "total_node_routes": 0,
         "total_added": 0,
@@ -168,6 +171,7 @@ def _preview_node(
             node_content = str(node_payload.get("content") or "")
             node_count = int(node_payload.get("cidr_count") or len(_route_lines(node_content)))
         except Exception as exc:
+            entry["files_errored"] += 1
             entry["files"].append(
                 {
                     "file": filename,
@@ -204,6 +208,7 @@ def _preview_node(
             **include_entry,
         }
         entry["files"].append(file_entry)
+        entry["files_ok"] += 1
         entry["total_controller_routes"] += controller_count
         entry["total_node_routes"] += node_count
         entry["total_added"] += int(diff["added"])
@@ -213,6 +218,12 @@ def _preview_node(
         if include_entry["include_status"] == INCLUDE_STALE:
             entry["files_stale"] += 1
             entry["stale_files"].append(include_entry["include_file"])
+
+    if filenames and entry["files_errored"] == len(filenames):
+        entry["status"] = "error"
+        entry["error"] = (
+            f"Не удалось прочитать ни один файл с узла ({entry['files_errored']} из {len(filenames)})"
+        )
 
     return entry
 
@@ -273,6 +284,8 @@ def compute_deploy_preview(
     preview_nodes = [entry for entry in per_node if entry.get("status") == "ok"]
     any_changes = any(int(entry.get("files_changed") or 0) > 0 for entry in preview_nodes)
     errors = [entry for entry in per_node if entry.get("status") == "error"]
+    unread_files = sum(int(entry.get("files_errored") or 0) for entry in per_node)
+    incomplete_nodes = [entry for entry in preview_nodes if int(entry.get("files_errored") or 0) > 0]
     stale_files = sorted(
         {name for entry in preview_nodes for name in entry.get("stale_files") or []}
     )
@@ -282,6 +295,10 @@ def compute_deploy_preview(
         message = f"Preview готов с ошибками на {len(errors)} узел(ов)"
     elif not preview_nodes:
         message = "Нет online-узлов для preview"
+    elif unread_files:
+        message = (
+            f"Preview неполный: {unread_files} файл(ов) не прочитано с узлов — сравнение неполное"
+        )
     elif any_changes and has_stale:
         message = "Обнаружены отличия и устаревшие include-файлы — deploy изменит маршруты на узлах"
     elif has_stale:
@@ -296,9 +313,11 @@ def compute_deploy_preview(
         f"Узлов: {len(preview_nodes)}, изменённых файлов: {changed_files}, "
         f"устаревших include-файлов: {len(stale_files)}, ошибок: {len(errors)}"
     )
+    if unread_files:
+        summary += f", не прочитано файлов: {unread_files}"
 
     return {
-        "success": len(errors) == 0,
+        "success": len(errors) == 0 and not incomplete_nodes,
         "message": message,
         "summary": summary,
         "dry_run": True,
@@ -308,6 +327,8 @@ def compute_deploy_preview(
         "nodes_previewed": len(preview_nodes),
         "nodes_skipped": len(skipped),
         "nodes_errored": len(errors),
+        "nodes_incomplete": len(incomplete_nodes),
+        "files_errored": unread_files,
         "has_changes": any_changes or has_stale,
         "has_stale_includes": has_stale,
         "stale_files": stale_files,

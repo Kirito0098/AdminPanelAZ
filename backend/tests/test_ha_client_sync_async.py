@@ -471,3 +471,97 @@ def test_client_create_releases_write_lock_during_replica_network(tmp_path, monk
     t.join(timeout=5)
     s1.close()
     s2.close()
+
+
+def _group_with_replica(db, node, *, name="replica", host="127.0.0.2"):
+    import json
+
+    from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
+
+    replica = Node(
+        name=name, host=host, port=9100, api_key_hash="", api_key_encrypted="",
+        status=NodeStatus.online, is_local=False, node_metadata="{}",
+    )
+    db.add(replica)
+    db.commit()
+    db.refresh(replica)
+    group = NodeSyncGroup(
+        name="g-" + name, shared_domain="vpn.example", primary_node_id=node.id,
+        replica_node_ids=json.dumps([replica.id]), sync_mode="auto",
+        sync_status=SyncStatus.synced,
+    )
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    return group, replica
+
+
+def test_delete_disk_sync_marks_group_failed_on_replica_error(db, node, monkeypatch):
+    """HA-17: удаление клиента мимо finalize оставляло sync_status устаревшим."""
+    from app.models import SyncStatus
+
+    group, _replica = _group_with_replica(db, node)
+    monkeypatch.setattr(client_sync, "get_adapter_for_node", lambda _n: MagicMock())
+    monkeypatch.setattr(
+        client_sync, "sync_vpn_crypto_from_primary", MagicMock(side_effect=RuntimeError("boom"))
+    )
+
+    result = client_sync._sync_delete_to_replicas_disk(
+        db, group, node_id=node.id, client_name="alice", vpn_type=VpnType.wireguard
+    )
+
+    assert result["errors"]
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.failed
+    assert "boom" in (group.last_sync_error or "")
+
+
+def test_delete_disk_sync_reports_runtime_drift(db, node, monkeypatch):
+    from app.models import SyncStatus
+    from app.services.node_sync import replicate
+    from app.services.node_sync.vpn_state_sync import ReplicaRuntimeError
+
+    group, _replica = _group_with_replica(db, node)
+    monkeypatch.setattr(client_sync, "get_adapter_for_node", lambda _n: MagicMock())
+    monkeypatch.setattr(
+        client_sync, "sync_vpn_crypto_from_primary", MagicMock(side_effect=ReplicaRuntimeError("runtime"))
+    )
+    monkeypatch.setattr(replicate, "notify_replica_drift", MagicMock())
+
+    result = client_sync._sync_delete_to_replicas_disk(
+        db, group, node_id=node.id, client_name="alice", vpn_type=VpnType.wireguard
+    )
+
+    assert result["errors"] == []
+    assert result["drifts"]
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.drift
+
+
+def test_domain_operation_does_not_touch_group_status(db, node):
+    """nodes-02-F10: policy_apply обслуживается policy_sync, а не реестром."""
+    from app.models import SyncStatus
+    from app.services.node_sync import replicate
+
+    group, _replica = _group_with_replica(db, node)
+
+    result = replicate.replicate_to_replicas(db, group, "policy_apply", {})
+
+    assert result.skipped is True
+    assert result.errors == []
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.synced
+    assert group.last_sync_error is None
+
+
+def test_openvpn_disconnect_is_not_unknown_operation(db, node):
+    from app.models import SyncStatus
+    from app.services.node_sync import replicate
+
+    group, _replica = _group_with_replica(db, node)
+
+    result = replicate.replicate_to_replicas(db, group, "openvpn_disconnect", {"client_name": "alice"})
+
+    assert result.skipped is True
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.synced

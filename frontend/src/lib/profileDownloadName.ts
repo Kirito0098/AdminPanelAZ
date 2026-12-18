@@ -1,13 +1,20 @@
 import { CLIENT_NAME_RE } from '@/lib/clientName'
+import { isAzProfileVariant } from '@/lib/profilePaths'
 import type { VpnConfig } from '@/types'
 
 type ProfileFile = VpnConfig['profile_files'][number]
 
-const AZ_PROFILE_DIR = /\/(?:openvpn|wireguard|amneziawg)\/antizapret(?:[-/]|$)/
-
 function sanitizeClientName(clientName: string): string {
   const name = clientName.trim()
   return CLIENT_NAME_RE.test(name) ? name : 'client'
+}
+
+/** OpenVPN transport encoded as the trailing `-udp` / `-tcp` token (optional `.ovpn`). */
+export function openvpnTransportFromName(name?: string | null): 'udp' | 'tcp' | null {
+  const normalized = (name || '').trim().toLowerCase().replace(/\.ovpn$/, '')
+  if (normalized.endsWith('-udp')) return 'udp'
+  if (normalized.endsWith('-tcp')) return 'tcp'
+  return null
 }
 
 function parseProfileLocation(path: string): { protocol: string; variant: string } {
@@ -20,15 +27,13 @@ function parseProfileLocation(path: string): { protocol: string; variant: string
 }
 
 function isAzProfile(variant: string, path: string): boolean {
-  if (variant.includes('antizapret')) return true
-  return AZ_PROFILE_DIR.test(path.replace(/\\/g, '/'))
+  return isAzProfileVariant(variant, path)
 }
 
 function openvpnSuffix(variant: string, path: string): string {
-  const normalized = `${variant} ${path}`.toLowerCase()
-  if (normalized.includes('-udp')) return '-udp'
-  if (normalized.includes('-tcp')) return '-tcp'
-  return ''
+  const fileName = path.replace(/\\/g, '/').split('/').pop() || ''
+  const transport = openvpnTransportFromName(variant) ?? openvpnTransportFromName(fileName)
+  return transport ? `-${transport}` : ''
 }
 
 function buildProfileDownloadFilename(

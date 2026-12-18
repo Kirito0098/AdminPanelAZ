@@ -10,9 +10,10 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { isNodeHaReplica } from '@/lib/nodeHa'
 import { protocolLabel } from '@/lib/vpnTypes'
 import { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
 import { ArrowDown, ArrowUp, Cable, Plus, RefreshCw, Save, Shield, X } from 'lucide-react'
@@ -29,18 +30,12 @@ type RemoteHostsCardProps = {
   disabled?: boolean
   /** Standalone card vs list block embedded in AntiZapret «OpenVPN (панель)». */
   variant?: 'card' | 'embedded'
-  className?: string
-  id?: string
   /** Override empty-state when no nodeId (Proxy hub has its own VPN picker). */
   missingNodeMessage?: string
   /** Card header description; default mentions the selected VPN node. */
   cardDescription?: string
-  /** Fired after successful load or save with the persisted hosts list. */
-  onSavedHostsChange?: (hosts: string[], applyToWireguard?: boolean) => void
   /** Fired when draft vs saved dirty state changes. */
   onDirtyChange?: (dirty: boolean) => void
-  /** Fired only after a successful save (for syncing OPENVPN_HOST / optional WIREGUARD_HOST). */
-  onHostsPersisted?: (hosts: string[], applyToWireguard?: boolean) => void
 }
 
 function RemoteHostsListBody({
@@ -51,6 +46,7 @@ function RemoteHostsListBody({
   applyToWireguard,
   remoteHostsDirty,
   remoteHostsSaving,
+  remoteHostsLoading,
   remoteHostsLoadError,
   allowFirstBusy,
   missingNodeMessage,
@@ -67,6 +63,7 @@ function RemoteHostsListBody({
   applyToWireguard: boolean
   remoteHostsDirty: boolean
   remoteHostsSaving: boolean
+  remoteHostsLoading: boolean
   remoteHostsLoadError: string | null
   allowFirstBusy: boolean
   missingNodeMessage?: string
@@ -76,7 +73,8 @@ function RemoteHostsListBody({
   onSave: () => void
   onAllowFirst: () => void
 }) {
-  const listDisabled = disabled || remoteHostsSaving || nodeId == null || remoteHostsLoadError != null
+  const listDisabled =
+    disabled || remoteHostsSaving || remoteHostsLoading || nodeId == null || remoteHostsLoadError != null
   const canAdd = remoteHosts.length < MAX_REMOTE_HOSTS
   const canAllowFirst =
     !listDisabled && !allowFirstBusy && savedRemoteHosts.length > 0 && !remoteHostsDirty
@@ -128,6 +126,12 @@ function RemoteHostsListBody({
           отдельно от остальных параметров setup.
         </p>
       </div>
+
+      {remoteHostsLoading && (
+        <p className="text-xs text-muted-foreground" role="status">
+          Загрузка адресов подключения…
+        </p>
+      )}
 
       <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-muted-foreground">
         <li>Порядок сверху вниз — порядок попыток OpenVPN.</li>
@@ -301,17 +305,14 @@ export default function RemoteHostsCard({
   nodeId,
   disabled = false,
   variant = 'card',
-  className,
-  id,
   missingNodeMessage,
   cardDescription,
-  onSavedHostsChange,
   onDirtyChange,
-  onHostsPersisted,
 }: RemoteHostsCardProps) {
+  const { syncGroups } = useNode()
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { trackBackgroundTask } = useProgress()
-  const haReplicaReadonly = useHaReplicaReadonly()
+  const haReplicaReadonly = nodeId != null && isNodeHaReplica(nodeId, syncGroups)
   const controlsDisabled = disabled || haReplicaReadonly
 
   const [remoteHosts, setRemoteHosts] = useState<string[]>([])
@@ -319,27 +320,21 @@ export default function RemoteHostsCard({
   const [applyToWireguard, setApplyToWireguard] = useState(false)
   const [savedApplyToWireguard, setSavedApplyToWireguard] = useState(false)
   const [remoteHostsSaving, setRemoteHostsSaving] = useState(false)
+  const [remoteHostsLoading, setRemoteHostsLoading] = useState(nodeId != null)
   const [allowFirstBusy, setAllowFirstBusy] = useState(false)
   const [remoteHostsLoadError, setRemoteHostsLoadError] = useState<string | null>(null)
   const loadedNodeIdRef = useRef<number | null>(null)
   const nodeIdRef = useRef(nodeId)
-  const onSavedHostsChangeRef = useRef(onSavedHostsChange)
+  const draftTouchedRef = useRef(false)
   const onDirtyChangeRef = useRef(onDirtyChange)
-  const onHostsPersistedRef = useRef(onHostsPersisted)
 
   useEffect(() => {
     nodeIdRef.current = nodeId
   }, [nodeId])
 
   useEffect(() => {
-    onSavedHostsChangeRef.current = onSavedHostsChange
-  }, [onSavedHostsChange])
-  useEffect(() => {
     onDirtyChangeRef.current = onDirtyChange
   }, [onDirtyChange])
-  useEffect(() => {
-    onHostsPersistedRef.current = onHostsPersisted
-  }, [onHostsPersisted])
 
   const remoteHostsDirty = useMemo(
     () =>
@@ -367,20 +362,22 @@ export default function RemoteHostsCard({
         setApplyToWireguard(false)
         setSavedApplyToWireguard(false)
         loadedNodeIdRef.current = null
-        onSavedHostsChangeRef.current?.([])
       }
+      draftTouchedRef.current = false
+      setRemoteHostsLoading(true)
       try {
         const hostsResp = await getNodeRemoteHosts(idToLoad)
         // Ignore stale response if the selected VPN changed while the request was in flight.
         if (nodeIdRef.current !== idToLoad) return false
         const applyWg = Boolean(hostsResp.apply_to_wireguard)
-        setRemoteHosts(hostsResp.hosts)
         setSavedRemoteHosts(hostsResp.hosts)
-        setApplyToWireguard(applyWg)
         setSavedApplyToWireguard(applyWg)
+        if (!draftTouchedRef.current) {
+          setRemoteHosts(hostsResp.hosts)
+          setApplyToWireguard(applyWg)
+        }
         loadedNodeIdRef.current = idToLoad
         setRemoteHostsLoadError(null)
-        onSavedHostsChangeRef.current?.(hostsResp.hosts, applyWg)
         return true
       } catch (err) {
         if (nodeIdRef.current !== idToLoad) return false
@@ -393,9 +390,10 @@ export default function RemoteHostsCard({
           setSavedRemoteHosts([])
           setApplyToWireguard(false)
           setSavedApplyToWireguard(false)
-          onSavedHostsChangeRef.current?.([])
         }
         return false
+      } finally {
+        if (nodeIdRef.current === idToLoad) setRemoteHostsLoading(false)
       }
     },
     [notifyError],
@@ -407,9 +405,9 @@ export default function RemoteHostsCard({
       setSavedRemoteHosts([])
       setApplyToWireguard(false)
       setSavedApplyToWireguard(false)
+      setRemoteHostsLoading(false)
       loadedNodeIdRef.current = null
       setRemoteHostsLoadError(null)
-      onSavedHostsChangeRef.current?.([])
       return
     }
     void loadRemoteHosts(nodeId)
@@ -418,6 +416,10 @@ export default function RemoteHostsCard({
   const saveRemoteHosts = useCallback(async () => {
     if (nodeId == null) {
       notifyError('Нет VPN-узла для сохранения адресов')
+      return
+    }
+    if (remoteHostsLoading || loadedNodeIdRef.current !== nodeId) {
+      notifyError('Дождитесь загрузки списка адресов')
       return
     }
     if (remoteHostsLoadError != null) {
@@ -432,10 +434,9 @@ export default function RemoteHostsCard({
       setSavedRemoteHosts(result.hosts)
       setApplyToWireguard(applyWg)
       setSavedApplyToWireguard(applyWg)
+      draftTouchedRef.current = false
       loadedNodeIdRef.current = nodeId
       setRemoteHostsLoadError(null)
-      onSavedHostsChangeRef.current?.(result.hosts, applyWg)
-      onHostsPersistedRef.current?.(result.hosts, applyWg)
       success('Адреса подключения сохранены')
       for (const w of result.warnings ?? []) {
         notifyWarning(w)
@@ -445,7 +446,16 @@ export default function RemoteHostsCard({
     } finally {
       setRemoteHostsSaving(false)
     }
-  }, [nodeId, remoteHosts, applyToWireguard, remoteHostsLoadError, notifyError, notifyWarning, success])
+  }, [
+    nodeId,
+    remoteHosts,
+    applyToWireguard,
+    remoteHostsLoading,
+    remoteHostsLoadError,
+    notifyError,
+    notifyWarning,
+    success,
+  ])
 
   const allowFirst = useCallback(async () => {
     if (nodeId == null) {
@@ -502,28 +512,35 @@ export default function RemoteHostsCard({
     applyToWireguard,
     remoteHostsDirty,
     remoteHostsSaving,
+    remoteHostsLoading,
     remoteHostsLoadError,
     allowFirstBusy,
     missingNodeMessage,
     onRetry: () => {
       if (nodeId != null) void loadRemoteHosts(nodeId)
     },
-    onRemoteHostsChange: setRemoteHosts,
-    onApplyToWireguardChange: setApplyToWireguard,
+    onRemoteHostsChange: (hosts: string[]) => {
+      draftTouchedRef.current = true
+      setRemoteHosts(hosts)
+    },
+    onApplyToWireguardChange: (value: boolean) => {
+      draftTouchedRef.current = true
+      setApplyToWireguard(value)
+    },
     onSave: () => void saveRemoteHosts(),
     onAllowFirst: () => void allowFirst(),
   }
 
   if (variant === 'embedded') {
     return (
-      <div id={id} className={`space-y-4 ${className ?? ''}`.trim()}>
+      <div className="space-y-4">
         <RemoteHostsListBody {...listProps} />
       </div>
     )
   }
 
   return (
-    <Card id={id} className={className}>
+    <Card>
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
           <div className="flex gap-3">

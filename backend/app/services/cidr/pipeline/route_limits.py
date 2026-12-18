@@ -37,21 +37,19 @@ def _compress_cidrs_to_limit(cidrs, limit):
         networks = [ipaddress.ip_network(value, strict=False) for value in normalized]
 
     # Remove redundant CIDRs where one is completely contained within another
-    # This is a conservative approach that doesn't merge adjacent blocks
     non_redundant = []
     sorted_networks = sorted(networks, key=lambda n: (int(n.ip), -n.prefixlen))
 
     for net in sorted_networks:
-        is_redundant = False
-        for other in non_redundant:
-            if net in other:
-                # This network is contained in another, skip it
-                is_redundant = True
-                break
-        if not is_redundant:
-            # Remove any previously added networks that are now contained in this one
-            non_redundant = [n for n in non_redundant if n not in net]
-            non_redundant.append(net)
+        while (
+            non_redundant
+            and non_redundant[-1].ip == net.ip
+            and net.prefixlen < non_redundant[-1].prefixlen
+        ):
+            non_redundant.pop()
+        if non_redundant and net in non_redundant[-1]:
+            continue
+        non_redundant.append(net)
 
     # If deduplication resulted in redundant entries being removed
     if len(non_redundant) < len(normalized):
@@ -300,6 +298,103 @@ def _route_budget_meta(
     return meta
 
 
+def _route_limit_meta(route_limit, original_total, compressed_total, per_file, budget_meta):
+    """Shape the route-budget meta that both the list and the counts path return."""
+    if budget_meta["strategy"] == "none":
+        # Keep the meta even when nothing was cut: UI needs the budget itself.
+        return {
+            "strategy": "none",
+            "limit": int(budget_meta["limit"]),
+            "original_total_cidr_count": original_total,
+            "compressed_total_cidr_count": original_total,
+            "warning": None,
+        }
+
+    priority_files = set(budget_meta["priority_files"])
+    mandatory_files = set(budget_meta["mandatory_files"])
+    priority_min_budget = int(budget_meta["priority_min_budget"])
+    dropped_mandatory_files = list(budget_meta["dropped_mandatory_files"])
+
+    meta = {
+        "strategy": "global_total_route_limit",
+        "limit": route_limit,
+        "original_total_cidr_count": original_total,
+        "compressed_total_cidr_count": compressed_total,
+        "files": per_file,
+    }
+    if mandatory_files:
+        meta["dpi_mandatory"] = {
+            "enabled": True,
+            "mandatory_files": sorted(mandatory_files),
+            "dropped_mandatory_files": dropped_mandatory_files,
+        }
+        if dropped_mandatory_files:
+            meta["warning"] = budget_meta["warning"]
+    if priority_files and priority_min_budget > 0:
+        meta["dpi_priority"] = {
+            "enabled": True,
+            "priority_files": sorted(priority_files),
+            "priority_min_budget": priority_min_budget,
+        }
+    return meta
+
+
+def _apply_total_route_limit_counts(
+    counts_by_file,
+    total_limit,
+    *,
+    dpi_priority_files=None,
+    dpi_mandatory_files=None,
+    dpi_priority_min_budget=0,
+):
+    """Counts-only twin of :func:`_apply_total_route_limit` for the fast preview."""
+    if total_limit is None or int(total_limit) <= 0:
+        return dict(counts_by_file), None
+
+    route_limit = int(total_limit)
+    counts = {name: int(value or 0) for name, value in counts_by_file.items()}
+
+    budgets, budget_meta = _allocate_route_budget(
+        counts,
+        route_limit,
+        dpi_priority_files=dpi_priority_files,
+        dpi_mandatory_files=dpi_mandatory_files,
+        dpi_priority_min_budget=dpi_priority_min_budget,
+    )
+    if budget_meta is None:
+        return counts, None
+
+    original_total = int(budget_meta["original_total"])
+    if budget_meta["strategy"] == "none":
+        return counts, _route_limit_meta(route_limit, original_total, original_total, [], budget_meta)
+
+    priority_files = set(budget_meta["priority_files"])
+    mandatory_files = set(budget_meta["mandatory_files"])
+
+    compressed_counts_by_file = {}
+    per_file = []
+    for file_name, original_count in counts.items():
+        target_budget = int(budgets.get(file_name, original_count))
+        compressed_count = min(original_count, max(0, target_budget))
+        compressed_counts_by_file[file_name] = compressed_count
+        per_file.append(
+            {
+                "file": file_name,
+                "original_cidr_count": original_count,
+                "compressed_cidr_count": compressed_count,
+                "target_budget": target_budget,
+                "dpi_priority": bool(file_name in priority_files),
+                "dpi_mandatory": bool(file_name in mandatory_files),
+            }
+        )
+
+    compressed_total = sum(compressed_counts_by_file.values())
+    meta = _route_limit_meta(
+        route_limit, original_total, compressed_total, per_file, budget_meta
+    )
+    return compressed_counts_by_file, meta
+
+
 def _apply_total_route_limit(
     entries,
     total_limit,
@@ -329,17 +424,10 @@ def _apply_total_route_limit(
         return entries, None
 
     if budget_meta["strategy"] == "none":
-        return entries, {
-            "strategy": "none",
-            "limit": route_limit,
-            "original_total_cidr_count": original_total,
-            "compressed_total_cidr_count": original_total,
-            "warning": None,
-        }
+        return entries, _route_limit_meta(route_limit, original_total, original_total, [], budget_meta)
 
     priority_files = set(budget_meta["priority_files"])
     mandatory_files = set(budget_meta["mandatory_files"])
-    priority_min_budget = int(budget_meta["priority_min_budget"])
 
     adjusted_entries = []
     per_file = []
@@ -365,26 +453,5 @@ def _apply_total_route_limit(
         )
 
     compressed_total = sum(len(item.get("cidrs") or []) for item in adjusted_entries)
-    dropped_mandatory_files = list(budget_meta["dropped_mandatory_files"])
-    meta = {
-        "strategy": "global_total_route_limit",
-        "limit": route_limit,
-        "original_total_cidr_count": original_total,
-        "compressed_total_cidr_count": compressed_total,
-        "files": per_file,
-    }
-    if mandatory_files:
-        meta["dpi_mandatory"] = {
-            "enabled": True,
-            "mandatory_files": sorted(mandatory_files),
-            "dropped_mandatory_files": dropped_mandatory_files,
-        }
-        if dropped_mandatory_files:
-            meta["warning"] = budget_meta["warning"]
-    if priority_files and priority_min_budget > 0:
-        meta["dpi_priority"] = {
-            "enabled": True,
-            "priority_files": sorted(priority_files),
-            "priority_min_budget": priority_min_budget,
-        }
+    meta = _route_limit_meta(route_limit, original_total, compressed_total, per_file, budget_meta)
     return adjusted_entries, meta

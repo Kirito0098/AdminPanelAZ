@@ -9,6 +9,8 @@ import ipaddress
 import os
 import secrets
 import subprocess
+import sys
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,8 +66,25 @@ def _validate_api_key_or_exit() -> None:
 
 _validate_api_key_or_exit()
 
+def _agent_sensitive_paths() -> list[Path]:
+    from app.services.node_update import resolve_repo_root
+
+    paths = [Path("/etc/adminpanelaz/proxy_agent.env"), Path(PROXY_AGENT_MTLS_SERVER_KEY)]
+    root = resolve_repo_root()
+    if root is not None:
+        paths.insert(0, root / "backend" / "proxy_agent.env")
+    return paths
+
+
 @asynccontextmanager
 async def _proxy_agent_lifespan(_: FastAPI):
+    app.state.listen_tls = _resolve_listen_tls()
+    try:
+        from app.services.security_bootstrap import restrict_sensitive_file_permissions
+
+        restrict_sensitive_file_permissions(_agent_sensitive_paths())
+    except Exception:  # noqa: BLE001 - permission tightening must not prevent the agent from starting
+        pass
     try:
         from app.services.node_update import resolve_repo_root
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup
@@ -76,7 +95,16 @@ async def _proxy_agent_lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="AntiZapret Proxy Agent", version=PROXY_AGENT_VERSION, lifespan=_proxy_agent_lifespan)
+_DESTINATION_LOCK = threading.Lock()
+
+app = FastAPI(
+    title="AntiZapret Proxy Agent",
+    version=PROXY_AGENT_VERSION,
+    lifespan=_proxy_agent_lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 class ProxyAgentIpAllowlistMiddleware(BaseHTTPMiddleware):
@@ -108,7 +136,9 @@ app.add_middleware(ProxyAgentIpAllowlistMiddleware)
 
 def verify_api_key(x_node_key: str = Header(..., alias="X-Node-Key")) -> None:
     """Auth header name matches node_agent; value checked against PROXY_AGENT_API_KEY."""
-    if not x_node_key or not secrets.compare_digest(x_node_key, PROXY_AGENT_API_KEY):
+    if not x_node_key or not secrets.compare_digest(
+        x_node_key.encode("utf-8"), PROXY_AGENT_API_KEY.encode("utf-8")
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный API-ключ узла")
 
 
@@ -175,6 +205,10 @@ def health(_: None = Depends(verify_api_key)):
     if started is None:
         started = datetime.now(timezone.utc)
         app.state.started_at = started
+    listen_tls = getattr(app.state, "listen_tls", None)
+    if listen_tls is None:
+        listen_tls = _resolve_listen_tls()
+        app.state.listen_tls = listen_tls
     now = datetime.now(timezone.utc)
     return {
         "ok": True,
@@ -182,7 +216,7 @@ def health(_: None = Depends(verify_api_key)):
         "agent_version": PROXY_AGENT_VERSION,
         "started_at": started.isoformat().replace("+00:00", "Z"),
         "uptime_sec": max(0, int((now - started).total_seconds())),
-        "listen_tls": bool(_uvicorn_ssl_kwargs()),
+        "listen_tls": listen_tls,
     }
 
 
@@ -192,6 +226,41 @@ def proxy_status(_: None = Depends(verify_api_key)):
     return _status_from_rules(rules)
 
 
+def _persist_nat_rules() -> tuple[bool, str | None]:
+    """Save live nat rules so DESTINATION survives a reboot.
+
+    The rewrite itself already succeeded; this only reports whether the RU VPS will
+    keep it after restart (`persisted=False` + Russian `warn` for the admin card).
+    """
+    try:
+        proc = subprocess.run(
+            ["netfilter-persistent", "save"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except FileNotFoundError:
+        return False, (
+            "Правила DESTINATION применены, но netfilter-persistent не найден: после перезагрузки "
+            "прокси-сервера DESTINATION вернётся к прежнему. Установите iptables-persistent "
+            "или сохраните правила вручную."
+        )
+    except subprocess.TimeoutExpired:
+        return False, (
+            "Правила DESTINATION применены, но netfilter-persistent save не ответил за 60 с: "
+            "после перезагрузки DESTINATION может вернуться к прежнему. Сохраните правила вручную."
+        )
+    if proc.returncode != 0:
+        reason = (proc.stderr or proc.stdout or "").strip()
+        suffix = f" ({reason})" if reason else ""
+        return False, (
+            f"Правила DESTINATION применены, но netfilter-persistent save завершился с ошибкой{suffix}: "
+            "после перезагрузки DESTINATION может вернуться к прежнему. Сохраните правила вручную."
+        )
+    return True, None
+
+
 @app.put("/proxy/destination")
 def proxy_destination(payload: DestinationBody, _: None = Depends(verify_api_key)):
     try:
@@ -199,38 +268,38 @@ def proxy_destination(payload: DestinationBody, _: None = Depends(verify_api_key
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    rules = _run_iptables_save_nat()
-    old_ip = detect_proxy_destination(rules)
-    if not old_ip:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Текущий DESTINATION не найден в nat-правилах (proxy.sh установлен?)",
-        )
-    if old_ip == new_ip:
-        return _status_from_rules(rules)
+    with _DESTINATION_LOCK:
+        rules = _run_iptables_save_nat()
+        old_ip = detect_proxy_destination(rules)
+        if not old_ip:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Текущий DESTINATION не найден в nat-правилах (proxy.sh установлен?)",
+            )
+        if old_ip == new_ip:
+            persisted, warn = _persist_nat_rules()
+            return {
+                **_status_from_rules(rules),
+                "persisted": persisted,
+                "warn": warn,
+            }
 
-    try:
-        plan = plan_destination_rewrite(rules, old_ip, new_ip)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if not plan:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Нет правил для замены DESTINATION",
-        )
-    _apply_iptables_plan(plan)
-    # Persist if netfilter-persistent available (best-effort)
-    try:
-        subprocess.run(
-            ["netfilter-persistent", "save"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    return _status_from_rules(_run_iptables_save_nat())
+        try:
+            plan = plan_destination_rewrite(rules, old_ip, new_ip)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if not plan:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нет правил для замены DESTINATION",
+            )
+        _apply_iptables_plan(plan)
+        persisted, warn = _persist_nat_rules()
+        return {
+            **_status_from_rules(_run_iptables_save_nat()),
+            "persisted": persisted,
+            "warn": warn,
+        }
 
 
 @app.get("/proxy/mappings")
@@ -249,6 +318,12 @@ def proxy_mappings(_: None = Depends(verify_api_key)):
     if proc.returncode != 0:
         return {"mappings": []}
     return {"mappings": parse_conntrack_mappings(proc.stdout or "")}
+
+
+def _resolve_listen_tls() -> bool:
+    if any(arg == "--ssl-certfile" or arg.startswith("--ssl-certfile=") for arg in sys.argv):
+        return True
+    return bool(_uvicorn_ssl_kwargs())
 
 
 def _uvicorn_ssl_kwargs() -> dict:

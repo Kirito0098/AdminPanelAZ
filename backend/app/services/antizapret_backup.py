@@ -49,6 +49,20 @@ def resolve_backup_archive(name: str, search_dirs) -> Path | None:
     return None
 
 
+BACKUP_STEP_TIMEOUT_SECONDS = 600
+BACKUP_AGENT_TIMEOUT_MARGIN_SECONDS = 120.0
+
+
+def backup_timeout_seconds() -> int:
+    """Budget of one agent-side subprocess step: ``client.sh 8``, ``client.sh 7``, ``doall.sh``."""
+    return BACKUP_STEP_TIMEOUT_SECONDS
+
+
+def backup_agent_timeout_seconds(*, steps: int = 1) -> float:
+    """Panel-side HTTP timeout: every agent step must time out first, not the panel."""
+    return float(backup_timeout_seconds() * max(1, int(steps)) + BACKUP_AGENT_TIMEOUT_MARGIN_SECONDS)
+
+
 class AntizapretBackupService:
     _BACKUP_STDOUT_RE = re.compile(
         r"recreated at\s+(\S+\.tar\.gz)",
@@ -56,10 +70,10 @@ class AntizapretBackupService:
     )
 
     def __init__(
-        self, *, install_dir: str | Path | None = None, timeout_seconds: int = 600
+        self, *, install_dir: str | Path | None = None, timeout_seconds: int | None = None
     ):
         self.install_dir = Path(install_dir or get_settings().antizapret_path).resolve()
-        self.timeout_seconds = max(30, int(timeout_seconds or 600))
+        self.timeout_seconds = max(30, int(timeout_seconds or backup_timeout_seconds()))
 
     def create_backup(self) -> dict[str, str]:
         client_sh = self.install_dir / "client.sh"
@@ -229,18 +243,22 @@ class AntizapretBackupService:
 
         A reused replica may keep provider include files from an older panel; Verify counts
         them as drift, so drop ``AP-*-include-ips.txt`` files the primary does not have.
-        Everything else in config/ is left untouched.
+        ``banned_clients`` is optional on the primary: the archive carries it only when it
+        exists there, so the replica must have it only in that case as well. A missing file
+        already means "no bans" for the runtime, so an invented empty one is pure Verify
+        drift.
         """
         replica_config = self.install_dir / "config"
         replica_config.mkdir(parents=True, exist_ok=True)
-        if primary_config_dir.is_dir():
-            primary_names = {item.name for item in primary_config_dir.iterdir() if item.is_file()}
-            for path in replica_config.glob("AP-*-include-ips.txt"):
-                if path.is_file() and path.name not in primary_names:
-                    path.unlink(missing_ok=True)
+        if not primary_config_dir.is_dir():
+            return
+        primary_names = {item.name for item in primary_config_dir.iterdir() if item.is_file()}
+        for path in replica_config.glob("AP-*-include-ips.txt"):
+            if path.is_file() and path.name not in primary_names:
+                path.unlink(missing_ok=True)
         banned = replica_config / "banned_clients"
-        if not banned.exists():
-            banned.touch()
+        if "banned_clients" not in primary_names and (banned.is_file() or banned.is_symlink()):
+            banned.unlink(missing_ok=True)
 
     def _cleanup_extract_artifacts(self, extract_root: Path, archive_name: str) -> None:
         resolved = extract_root.resolve()

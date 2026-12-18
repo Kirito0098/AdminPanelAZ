@@ -96,7 +96,7 @@ def test_create_proxy_ok_when_toggle_on(db, monkeypatch):
 
     monkeypatch.setattr(nodes_router, "is_proxy_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "validate_node_host", lambda host: host)
-    monkeypatch.setattr(nodes_router, "store_api_key", lambda _h, key: ("hash", "enc"))
+    monkeypatch.setattr(nodes_router, "store_api_key", lambda key: ("hash", "enc"))
     monkeypatch.setattr(nodes_router, "check_node_health", lambda *a, **k: {"status": "online"})
     monkeypatch.setattr(nodes_router, "update_node_from_health", lambda *a, **k: None)
     monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", False)

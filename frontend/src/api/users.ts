@@ -18,21 +18,33 @@ import type {
   UserProvisionedResponse,
   UserProvisioningCard,
   UserProvisioningUpdate,
+  UserProvisionSummary,
+  UserRole,
   UserStatsResponse,
+  UserUpdatePayload,
 } from '../types'
 
-export interface UserProvisionSummary {
-  id: number
+export async function getUsers(options?: { includeDeleting?: boolean }) {
+  const qs = options?.includeDeleting ? '?include_deleting=true' : ''
+  return apiFetch<User[]>(`/users${qs}`)
+}
+
+export async function createUser(data: {
   username: string
-  role: string
-  client_base_name: string | null
-  plan_config_indexes: number[] | null
-  desired_protocols: string[] | null
-  panel_login_enabled: boolean
-  provision_state: string
-  access_until: string | null
-  node_ids: number[]
-  config_quota: number | null
+  password: string
+  role: UserRole
+}) {
+  return apiFetch<User>('/users', {
+    method: 'POST',
+    body: JSON.stringify({ ...data, theme: 'dark', is_active: true }),
+  })
+}
+
+export async function updateUser(id: number, data: UserUpdatePayload) {
+  return apiFetch<User>(`/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
 }
 
 /** POST /users/provisioned — создать абонента с планом и поставить задачу применения. */
@@ -185,8 +197,11 @@ export async function createUserTelegramLinkCode(userId: number) {
 
 /* ------------------------- удаление пользователя ------------------------- */
 
-export async function deleteProvisionedUser(userId: number) {
-  return apiFetch<{ message: string }>(`/users/${userId}`, { method: 'DELETE' })
+export async function deleteProvisionedUser(userId: number, deleteConfigs = true) {
+  const qs = deleteConfigs ? '' : '?delete_configs=false'
+  return apiFetch<{ message: string; task_id?: string | null }>(`/users/${userId}${qs}`, {
+    method: 'DELETE',
+  })
 }
 
 /* ------------------------- пресеты предоставления доступа ------------------------- */

@@ -21,6 +21,7 @@ def _poll(monkeypatch, node, healths, complete):
     monkeypatch.setattr(worker, "complete_pending_key_rotation", complete)
     updates: list[dict] = []
     monkeypatch.setattr(worker, "update_node_from_health", lambda _node, health, _db: updates.append(health))
+    monkeypatch.setattr(worker, "_replay_user_blocks", lambda _db, _node: None)
     worker._poll_all_nodes()
     return db, updates
 
@@ -73,3 +74,58 @@ def test_failed_completion_rolls_back_and_keeps_polling(monkeypatch):
 
     db.rollback.assert_called_once()
     assert updates == [AUTH_FAILED]
+
+
+def test_poll_replays_user_blocks_after_status_update(monkeypatch):
+    node = SimpleNamespace(name="vpn", api_key_pending_encrypted="")
+    db = MagicMock()
+    db.query.return_value.all.return_value = [node]
+    monkeypatch.setattr(worker, "SessionLocal", lambda: db)
+    monkeypatch.setattr(worker, "check_node_health", lambda _node: ONLINE)
+    order: list[str] = []
+    monkeypatch.setattr(worker, "update_node_from_health", lambda *_: order.append("status"))
+    monkeypatch.setattr(worker, "_replay_user_blocks", lambda _db, _node: order.append("replay"))
+
+    worker._poll_all_nodes()
+
+    assert order == ["status", "replay"]
+
+
+def test_one_node_failure_rolls_back_and_keeps_polling(monkeypatch):
+    """A failed node must not poison the session for every later node (nodes-01-F3)."""
+    nodes = [
+        SimpleNamespace(name="a", api_key_pending_encrypted=""),
+        SimpleNamespace(name="b", api_key_pending_encrypted=""),
+        SimpleNamespace(name="c", api_key_pending_encrypted=""),
+    ]
+    db = MagicMock()
+    db.query.return_value.all.return_value = nodes
+    monkeypatch.setattr(worker, "SessionLocal", lambda: db)
+    monkeypatch.setattr(worker, "check_node_health", lambda _node: ONLINE)
+    order: list[str] = []
+
+    def update(node, _health, _db):
+        order.append(node.name)
+        if node.name == "b":
+            raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(worker, "update_node_from_health", update)
+    monkeypatch.setattr(worker, "_replay_user_blocks", lambda _db, node: order.append(f"replay:{node.name}"))
+
+    worker._poll_all_nodes()
+
+    assert order == ["a", "replay:a", "b", "c", "replay:c"]
+    db.rollback.assert_called_once()
+
+
+def test_user_block_replay_failure_is_contained(monkeypatch):
+    db = MagicMock()
+
+    def boom(_db, _node):
+        raise RuntimeError("node refused")
+
+    monkeypatch.setattr("app.services.user_blocks.reconcile_user_blocks_for_node", boom)
+
+    worker._replay_user_blocks(db, SimpleNamespace(name="vpn"))
+
+    db.rollback.assert_called_once()

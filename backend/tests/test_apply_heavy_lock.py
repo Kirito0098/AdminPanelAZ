@@ -17,6 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.routers import cidr_db, maintenance, routing, settings
+from app.services import admin_maintenance_operations
 from app.services import background_tasks as background_tasks_module
 from app.services.background_tasks import (
     HEAVY_APPLY_TASK_TYPES,
@@ -51,6 +52,7 @@ def _db_with_tasks(*tasks: SimpleNamespace) -> MagicMock:
 def config_ops_allowed(monkeypatch):
     monkeypatch.setattr(routing, "require_ha_primary_for_config_ops", lambda _db: None)
     monkeypatch.setattr(settings, "require_ha_primary_for_config_ops", lambda _db: None)
+    monkeypatch.setattr(admin_maintenance_operations, "require_ha_primary_for_config_ops", lambda _db: None)
     monkeypatch.setattr(cidr_db, "require_ha_primary_for_config_ops", lambda _db: None)
     # The per-type guard is a live DB lookup: no row means "nothing running".
     monkeypatch.setattr(background_task_service, "find_active_task", lambda *_a, **_k: None)

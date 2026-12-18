@@ -8,6 +8,7 @@ from driving admin notifications, not to build a distributed quota.
 
 from __future__ import annotations
 
+from app.services.ip_restriction import rate_limit_ip_key
 from app.services.rate_limit.backends import MemoryRateLimitBackend
 from app.services.rate_limit.sliding_window import SlidingWindowLimiter
 
@@ -22,7 +23,7 @@ class TgMiniAuthRateLimitService:
 
     def consume(self, client_ip: str) -> None:
         self._limiter.consume(
-            f"tg-mini-auth:{client_ip}",
+            f"tg-mini-auth:{rate_limit_ip_key(client_ip)}",
             _TG_MINI_AUTH_LIMIT,
             _TG_MINI_AUTH_WINDOW,
             detail=_TG_MINI_AUTH_DETAIL,

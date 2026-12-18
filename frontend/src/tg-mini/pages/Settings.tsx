@@ -328,8 +328,12 @@ export default function Settings() {
       })
       applyTelegram(updated)
       setBotToken('')
-      window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
-      setFeedback({ tone: 'success', text: 'Настройки Telegram сохранены' })
+      if (updated.webhook_error) {
+        setFeedback({ tone: 'error', text: updated.webhook_error })
+      } else {
+        window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
+        setFeedback({ tone: 'success', text: 'Настройки Telegram сохранены' })
+      }
     } catch (err) {
       setFeedback({
         tone: 'error',

@@ -13,19 +13,16 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
+import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPlanFields from '@/tg-mini/components/MiniPlanFields'
-import {
-  approveRequest,
-  getRequestReceipt,
-  getRequestsCount,
-  listPresets,
-  listRequests,
-  rejectRequest,
-} from '@/api/users'
+import { approveRequest, getRequestReceipt, getRequestsCount, listPresets, listRequests, rejectRequest } from '@/api/users'
 import { getTgNodes } from '@/tg-mini/api'
+import { accessDateToIso } from '@/lib/accessUntil'
 import { formatDateTime } from '@/lib/datetime'
 import { selectablePlanNodes } from '@/tg-mini/lib/planNodes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
+import { localIsoDate, localIsoDateOffset } from '@/tg-mini/lib/localDate'
+import { requestsSubtitle } from '@/tg-mini/lib/subtitles'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import type { AccessRequestResponse, PresetResponse, TgMiniNode } from '@/types'
 
@@ -51,7 +48,11 @@ export default function AccessRequests() {
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [approveTarget, setApproveTarget] = useState<AccessRequestResponse | null>(null)
+  const [extendTarget, setExtendTarget] = useState<AccessRequestResponse | null>(null)
+  const [addTarget, setAddTarget] = useState<AccessRequestResponse | null>(null)
   const [rejectTarget, setRejectTarget] = useState<AccessRequestResponse | null>(null)
+  const [dialogError, setDialogError] = useState<string | null>(null)
+  const [rejectError, setRejectError] = useState<string | null>(null)
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null)
   const [receiptLoading, setReceiptLoading] = useState(false)
   const [receiptError, setReceiptError] = useState<string | null>(null)
@@ -77,15 +78,20 @@ export default function AccessRequests() {
     void load()
   }, [load])
 
-  const runApprove = async (request: AccessRequestResponse, data: Parameters<typeof approveRequest>[1]) => {
+  const runApprove = async (
+    request: AccessRequestResponse,
+    data: Parameters<typeof approveRequest>[1],
+  ) => {
     setBusyId(request.id)
-    setError(null)
+    setDialogError(null)
     try {
       await approveRequest(request.id, data)
       setApproveTarget(null)
+      setExtendTarget(null)
+      setAddTarget(null)
       await load()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Ошибка одобрения')
+      setDialogError(err instanceof ApiError ? err.message : 'Ошибка одобрения')
     } finally {
       setBusyId(null)
     }
@@ -93,13 +99,13 @@ export default function AccessRequests() {
 
   const runReject = async (request: AccessRequestResponse, reason: string | null) => {
     setBusyId(request.id)
-    setError(null)
+    setRejectError(null)
     try {
       await rejectRequest(request.id, { reason })
       setRejectTarget(null)
       await load()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Ошибка отклонения')
+      setRejectError(err instanceof ApiError ? err.message : 'Ошибка отклонения')
     } finally {
       setBusyId(null)
     }
@@ -130,28 +136,27 @@ export default function AccessRequests() {
     setReceiptError(null)
   }
 
-  const approveOneTap = (request: AccessRequestResponse) => {
-    if (request.request_type === 'add_config') {
-      void runApprove(request, { count: Math.max(1, request.requested_count || 1) })
-    } else if (request.request_type === 'extend_access') {
-      void runApprove(request, { days: 30 })
-    }
+  const openApprove = (request: AccessRequestResponse) => {
+    setDialogError(null)
+    if (request.request_type === 'new_user') setApproveTarget(request)
+    else if (request.request_type === 'extend_access') setExtendTarget(request)
+    else setAddTarget(request)
   }
 
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Подтверждение доступа"
-        subtitle={`${pendingCount} ожидает решения`}
+        subtitle={requestsSubtitle(pendingCount, requests.length)}
         onRefresh={() => void load()}
         refreshing={loading}
       />
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
       {loading && requests.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : requests.length === 0 ? (
+      ) : !error && requests.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <MessageSquare size={22} className="text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium">Нет заявок</p>
@@ -160,7 +165,6 @@ export default function AccessRequests() {
       ) : (
         requests.map((request) => {
           const busy = busyId === request.id
-          const oneTap = request.request_type !== 'new_user'
           return (
             <Card key={request.id} className="tg-mini-config-card">
               <CardContent className="space-y-2 p-3">
@@ -204,9 +208,7 @@ export default function AccessRequests() {
                     size="sm"
                     className="flex-1 gap-1.5"
                     disabled={busy}
-                    onClick={() =>
-                      oneTap ? approveOneTap(request) : setApproveTarget(request)
-                    }
+                    onClick={() => openApprove(request)}
                   >
                     {busy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                     Одобрить
@@ -217,7 +219,10 @@ export default function AccessRequests() {
                     variant="outline"
                     className="flex-1 gap-1.5"
                     disabled={busy}
-                    onClick={() => setRejectTarget(request)}
+                    onClick={() => {
+                      setRejectError(null)
+                      setRejectTarget(request)
+                    }}
                   >
                     <X size={14} /> Отклонить
                   </Button>
@@ -231,14 +236,36 @@ export default function AccessRequests() {
       {approveTarget && (
         <ApproveNewUserDialog
           request={approveTarget}
+          error={dialogError}
           busy={busyId === approveTarget.id}
           onClose={() => setApproveTarget(null)}
           onSubmit={(data) => void runApprove(approveTarget, data)}
         />
       )}
 
+      {extendTarget && (
+        <ExtendAccessDialog
+          request={extendTarget}
+          error={dialogError}
+          busy={busyId === extendTarget.id}
+          onClose={() => setExtendTarget(null)}
+          onSubmit={(accessUntil) => void runApprove(extendTarget, { access_until: accessUntil })}
+        />
+      )}
+
+      {addTarget && (
+        <ConfigCountDialog
+          request={addTarget}
+          error={dialogError}
+          busy={busyId === addTarget.id}
+          onClose={() => setAddTarget(null)}
+          onSubmit={(count) => void runApprove(addTarget, { count })}
+        />
+      )}
+
       <RejectDialog
         request={rejectTarget}
+        error={rejectError}
         busy={busyId === rejectTarget?.id}
         onClose={() => setRejectTarget(null)}
         onSubmit={(reason) => rejectTarget && void runReject(rejectTarget, reason)}
@@ -267,11 +294,13 @@ export default function AccessRequests() {
 
 function ApproveNewUserDialog({
   request,
+  error,
   busy,
   onClose,
   onSubmit,
 }: {
   request: AccessRequestResponse
+  error: string | null
   busy: boolean
   onClose: () => void
   onSubmit: (data: { preset_id?: number; username?: string; node_ids?: number[]; protocols?: string[]; config_count?: number }) => void
@@ -283,7 +312,7 @@ function ApproveNewUserDialog({
   const [nodeIds, setNodeIds] = useState<number[]>([])
   const [protocols, setProtocols] = useState<string[]>([])
   const [count, setCount] = useState('1')
-  const [error, setError] = useState<string | null>(null)
+  const [validationError, setValidationError] = useState<string | null>(null)
 
   const { features } = useTgAuth()
   const availableProtocols = useMemo(() => featureEnabledProtocols(features), [features])
@@ -313,7 +342,7 @@ function ApproveNewUserDialog({
   const submit = () => {
     const name = username.trim()
     if (!name) {
-      setError('Укажите логин')
+      setValidationError('Укажите логин')
       return
     }
     if (preset) {
@@ -321,9 +350,10 @@ function ApproveNewUserDialog({
       return
     }
     if (nodeIds.length === 0 || protocols.length === 0) {
-      setError('Выберите узлы и протоколы')
+      setValidationError('Выберите узлы и протоколы')
       return
     }
+    setValidationError(null)
     onSubmit({
       username: name,
       node_ids: nodeIds,
@@ -382,6 +412,7 @@ function ApproveNewUserDialog({
             />
           )}
 
+          {validationError && <p className="text-sm text-destructive">{validationError}</p>}
           {error && <p className="text-sm text-destructive">{error}</p>}
 
           <Button type="button" className="w-full" disabled={busy} onClick={submit}>
@@ -393,13 +424,120 @@ function ApproveNewUserDialog({
   )
 }
 
+function ExtendAccessDialog({
+  request,
+  error,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  request: AccessRequestResponse
+  error: string | null
+  busy: boolean
+  onClose: () => void
+  onSubmit: (accessUntil: string) => void
+}) {
+  const [date, setDate] = useState(() => localIsoDateOffset(30))
+  useEffect(() => {
+    setDate(localIsoDateOffset(30))
+  }, [request])
+  const iso = accessDateToIso(date)
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogTitle>Продлить доступ</DialogTitle>
+        <DialogDescription>{requestTitle(request)}</DialogDescription>
+        <div className="space-y-3 pt-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="extend-until">Продлить до</Label>
+            <Input
+              id="extend-until"
+              type="date"
+              value={date}
+              min={localIsoDate()}
+              onChange={(e) => setDate(e.target.value)}
+            />
+          </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <Button
+            type="button"
+            className="w-full"
+            disabled={busy || !iso}
+            onClick={() => iso && onSubmit(iso)}
+          >
+            {busy ? <Loader2 size={16} className="animate-spin" /> : 'Одобрить'}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ConfigCountDialog({
+  request,
+  error,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  request: AccessRequestResponse
+  error: string | null
+  busy: boolean
+  onClose: () => void
+  onSubmit: (count: number) => void
+}) {
+  const [count, setCount] = useState(() => String(Math.max(1, request.requested_count || 1)))
+
+  const parsed = Number.parseInt(count, 10)
+  const valid = Number.isFinite(parsed) && parsed >= 1
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogTitle>Сколько конфигов выдать</DialogTitle>
+        <DialogDescription>{requestTitle(request)}</DialogDescription>
+        <div className="space-y-3 pt-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="approve-config-count">Количество конфигов</Label>
+            <Input
+              id="approve-config-count"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              value={count}
+              onChange={(e) => setCount(e.target.value)}
+            />
+            {request.requested_count > 1 && (
+              <p className="text-xs text-muted-foreground">
+                Абонент запросил конфигов: {request.requested_count}
+              </p>
+            )}
+          </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <Button
+            type="button"
+            className="w-full"
+            disabled={busy || !valid}
+            onClick={() => onSubmit(parsed)}
+          >
+            {busy ? <Loader2 size={16} className="animate-spin" /> : 'Одобрить'}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function RejectDialog({
   request,
+  error,
   busy,
   onClose,
   onSubmit,
 }: {
   request: AccessRequestResponse | null
+  error: string | null
   busy: boolean
   onClose: () => void
   onSubmit: (reason: string | null) => void
@@ -420,6 +558,7 @@ function RejectDialog({
             <Label htmlFor="reject-reason">Причина (необязательно)</Label>
             <Input id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
           </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
           <Button
             type="button"
             variant="destructive"

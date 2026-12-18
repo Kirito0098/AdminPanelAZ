@@ -9,6 +9,10 @@ export interface PortalFileMeta {
   vpn_type: string
   download_url: string
   openvpn_import_url?: string
+  /** Имя клиента-владельца файла; нет у старого бэкенда. */
+  client_name?: string
+  /** Транспорт OpenVPN-профиля; нет у старого бэкенда и у не-OpenVPN файлов. */
+  transport?: 'both' | 'udp' | 'tcp'
 }
 
 interface PortalStatusMeta {
@@ -27,6 +31,7 @@ export interface PortalClientEntry {
   protocols: string[]
   files: PortalFileMeta[]
   status?: PortalStatusMeta
+  status_by_protocol?: Record<string, PortalStatusMeta>
 }
 
 export interface PortalNodeEntry {
@@ -106,61 +111,69 @@ export async function rotateUserPortalLink(userId: number) {
   })
 }
 
-/** Public portal meta — called from /p/:token without auth. */
-export async function fetchPublicPortalMeta(token: string) {
+import { SERVER_UNREACHABLE_MESSAGE } from './http'
+
+/** Публичные вызовы портала без auth: сетевой обрыв приводим к русскому тексту. */
+async function publicFetch(path: string, init: RequestInit): Promise<Response> {
   const { apiBase } = await import('../lib/panelBase')
-  const res = await fetch(`${apiBase}/public/portal/${encodeURIComponent(token)}`, {
-    headers: { Accept: 'application/json' },
-  })
+  try {
+    return await fetch(`${apiBase}${path}`, init)
+  } catch {
+    throw new Error(SERVER_UNREACHABLE_MESSAGE)
+  }
+}
+
+async function publicFetchJson<T>(path: string, init: RequestInit, fallback: string): Promise<T> {
+  const res = await publicFetch(path, init)
   if (!res.ok) {
-    let detail = 'Не удалось загрузить страницу'
+    let detail = fallback
     try {
       const body = await res.json()
-      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : detail
+      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : fallback
     } catch {
       /* ignore */
     }
     throw new Error(detail)
   }
-  return (await res.json()) as PortalMetaResponse
+  return (await res.json()) as T
+}
+
+/** Public portal meta — called from /p/:token without auth. */
+export async function fetchPublicPortalMeta(token: string) {
+  return publicFetchJson<PortalMetaResponse>(
+    `/public/portal/${encodeURIComponent(token)}`,
+    { headers: { Accept: 'application/json' } },
+    'Не удалось загрузить страницу',
+  )
 }
 
 export async function redeemPublicPortalCode(token: string, code: string) {
-  const { apiBase } = await import('../lib/panelBase')
-  const res = await fetch(`${apiBase}/public/portal/${encodeURIComponent(token)}/redeem`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
+  return publicFetchJson<PortalRedeemResponse>(
+    `/public/portal/${encodeURIComponent(token)}/redeem`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ code }),
     },
-    body: JSON.stringify({ code }),
-  })
-  if (!res.ok) {
-    let detail = 'Не удалось активировать ключ'
-    try {
-      const body = await res.json()
-      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : detail
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail)
-  }
-  return (await res.json()) as PortalRedeemResponse
+    'Не удалось активировать ключ',
+  )
 }
 
 /** Скрыть баннер портала (Stage 4) — уведомление о массовой операции с серверами. */
 export async function dismissPublicPortalBanner(token: string) {
-  const { apiBase } = await import('../lib/panelBase')
-  const res = await fetch(`${apiBase}/public/portal/${encodeURIComponent(token)}/banner/dismiss`, {
-    method: 'POST',
-    headers: { Accept: 'application/json' },
-  })
+  const res = await publicFetch(
+    `/public/portal/${encodeURIComponent(token)}/banner/dismiss`,
+    { method: 'POST', headers: { Accept: 'application/json' } },
+  )
   if (!res.ok) {
     throw new Error('Не удалось скрыть уведомление')
   }
 }
 
-export interface PortalAppLinksState {
+interface PortalAppLinksState {
   /** Переопределения админа (пустая ячейка = официальная ссылка). */
   links: PortalAppLinks
   /** Официальные ссылки для плейсхолдеров карточки настроек. */
