@@ -302,7 +302,7 @@ jobs:
       - name: Publish build asset
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP_BUILDS: "2"
+          KEEP_BUILDS: "0"
         run: |
           set -euo pipefail
           channel="frontend-builds"
