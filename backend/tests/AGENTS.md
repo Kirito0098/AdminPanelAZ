@@ -17,7 +17,8 @@ Run from `backend/` with `PYTHONPATH=.` and `NODE_AGENT_MODE=dev`. Tests never n
 - Seam is `monkeypatch.setattr` on module singletons; adapters/binaries (`subprocess`, SSH, iptables, Telegram) are always faked — never executed.
 - Datetimes stored naive UTC (`now(timezone.utc).replace(tzinfo=None)`).
 - Private symbols (`_apply_total_route_limit`, `_read_controller_content`, `EnvFileService._exclusive`, `node_sync.replicate._handle_*`) are deliberately imported — renaming them breaks tests.
-- Exact Russian user-facing strings are asserted verbatim — changing a message is a test-visible API change.
+- Assert status codes, error codes, fields and stored state — not Russian user-facing wording; messages may change without touching tests. Older tests that still pin wording are not a pattern to copy.
+- New tests go into the module's existing `test_<module>.py`; no per-audit/per-wave files. One test per bug, variants via `pytest.mark.parametrize`. Skip tests for one-line fixes and copy changes (root AGENTS.md CONVENTIONS).
 - `pytest.mark.slow` is opt-in for heavy files (key rotation, token rotation, SSH pool, restore dedup).
 - AST source-scan tests (`test_role_access_matrix.py`) parse handler source — handler/module names are pinned contracts.
 

@@ -57,7 +57,7 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 - Node access ONLY via node_manager adapters; never hold a SQLite transaction across a node network call.
 - Broad `except Exception` only with annotated `# noqa: BLE001` reason.
 - Secrets: *.env chmod 600, never committed; agent keys only in *_agent.env via EnvironmentFile=, never systemd Environment= or argv.
-- Tests pin human-visible contracts (exact Russian strings, private symbols); schema fixture backend/tests/fixtures/schema_2_25_1.sql is frozen - never regenerate.
+- Tests are a cost, not a deliverable. Add one only when a regression could ship silently and a machine can check it: auth/security boundaries, migrations and storage formats, data loss, HA replication, counters/limits/periods, API fields and status codes. No test for copy or style tweaks, one-line fixes, or what typecheck/lint already catch. One test per bug, appended to the module's existing test file (never per-audit or per-wave files like test_*_audit_*.py); input variants are parametrize/it.each rows. Never pin Russian UI wording, docs or source text (no source greps, no mock echoes) - junk classes: programming skill references/testing/junk-classes.md. Schema fixture backend/tests/fixtures/schema_2_25_1.sql is frozen - never regenerate.
 - Env-overridable test knobs in scripts (ENV_FILE, SYSTEMD_UNIT_DIR, ...) - do not hardcode paths over them.
 
 ## ANTI-PATTERNS (THIS PROJECT)

@@ -72,4 +72,4 @@ npx vite build --outDir /tmp/az-build/dist --emptyOutDir && node scripts/check-e
 
 ## NOTES
 - This is the live production server: never run build/swap/deploy scripts casually; typecheck/lint/vitest are the safe verification set.
-- Test files are colocated `*.test.ts(x)`; most coverage is in `src/api`, `src/lib`, `src/tg-mini` — pages and most components have no unit tests, they are guarded by typecheck/lint/build.
+- Test files are colocated `*.test.ts(x)`; most coverage is in `src/api`, `src/lib`, `src/tg-mini` — pages and most components have no unit tests, they are guarded by typecheck/lint/build. Add a page test only for logic (filters, periods, calculations, permissions, request params), never for rendered wording or markup; append to the page's existing test file instead of new `*.audit.test.tsx` files.
