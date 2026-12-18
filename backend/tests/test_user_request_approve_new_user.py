@@ -52,6 +52,7 @@ def db():
 def _no_delivery(monkeypatch):
     # Доставка портала и сообщение в Telegram — не предмет этих тестов.
     monkeypatch.setattr(uar, "deliver_approved_request", lambda *a, **k: (None, None))
+    monkeypatch.setattr(uar, "maybe_send_delivery_after_task", lambda *a, **k: None)
 
 
 def _admin(db) -> User:
