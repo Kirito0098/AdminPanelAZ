@@ -83,7 +83,7 @@ sudo adminpanelaz --restart
 
 ### Интерфейс из GitHub (обычный путь)
 
-Сервер не собирает интерфейс в обычном сценарии. На каждый push в `main` и `release/**` GitHub Actions собирает панель и Mini App и публикует `adminpanelaz-frontend-<коммит>.tar.gz` + `.sha256` в pre-release `frontend-builds` (хранятся 20 последних сборок). Установка и обновление берут сборку для своего `HEAD` сами, без npm и Node.js:
+Сервер не собирает интерфейс в обычном сценарии. На каждый push в `main` GitHub Actions собирает панель и Mini App и публикует `adminpanelaz-frontend-<коммит>.tar.gz` + `.sha256` в pre-release `frontend-builds` (хранятся 2 последние сборки, сборка текущей верхушки `main` не удаляется). Установка и обновление берут сборку для своего `HEAD` сами, без npm и Node.js:
 
 - `install.sh` и `install.sh --update` — после обновления кода;
 - меню `--update` (и полное обновление `install.sh --update`);
