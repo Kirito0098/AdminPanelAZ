@@ -272,7 +272,7 @@ class AntiZapretService:
         finally:
             if revoked:
                 self._run_easyrsa("gen-crl")
-                os.chmod(pki_dir, 0o755)
+                os.chmod(pki_dir, 0o755)  # nosec B103 -- OpenVPN (nobody) должен читать crl.pem в каталоге PKI
                 os.chmod(pki_dir / "crl.pem", 0o644)
         return revoked
 
