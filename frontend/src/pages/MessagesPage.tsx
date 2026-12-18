@@ -49,9 +49,7 @@ export default function MessagesPage() {
   const loadMoreSeqRef = useRef(0)
 
   const threadsRef = useRef(threads)
-  useEffect(() => {
-    threadsRef.current = threads
-  }, [threads])
+  threadsRef.current = threads
 
   const load = useCallback(async (silent = false) => {
     const isCurrent = requests.begin()
