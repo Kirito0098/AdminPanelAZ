@@ -72,6 +72,13 @@ run_quiet nginx_render_template "$TEMPLATE" panel.example.com 8000 /etc/letsencr
 run_quiet nginx_render_template "$TEMPLATE" 203.0.113.10 8000 /etc/ssl/a.pem /etc/ssl/a.key
 [[ "$rc" -eq 0 ]] && grep -q 'server_name 203.0.113.10' "$TMP/out" && ok "IPv4" || bad "IPv4 не отрендерен: $(cat "$TMP/out")"
 
+# Плейсхолдер блока location не должен встречаться в комментариях: многострочная вставка
+# выходит из-под '#' и ломает конфиг nginx.
+run_quiet nginx_render_template "$TEMPLATE" panel.example.com 8000 /etc/ssl/a.pem /etc/ssl/a.key
+[[ "$(grep -c 'location = /api/backups/upload' "$TMP/out")" -eq 1 ]] \
+  && ok "блок location вставлен один раз" \
+  || bad "блок location продублирован в комментарии: $(cat "$TMP/out")"
+
 echo "[test] сбой sed при рендере не ставит пустой vhost"
 sed() { if [[ " $* " == *"__DOMAIN__"* ]]; then return 4; fi; command sed "$@"; }
 run_quiet nginx_install_dedicated_panel_vhost panel.example.com 8000 /etc/ssl/a.pem /etc/ssl/a.key
