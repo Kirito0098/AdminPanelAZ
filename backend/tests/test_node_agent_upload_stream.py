@@ -72,7 +72,6 @@ def test_restore_rejects_oversized_archive(agent, monkeypatch):
     response = _post_restore(agent, b"x" * 4096)
 
     assert response.status_code == 413
-    assert "МБ" in response.json()["detail"]
     assert service.paths == []
 
 
@@ -86,7 +85,6 @@ def test_profile_import_rejects_oversized_archive(agent, monkeypatch):
     )
 
     assert response.status_code == 413
-    assert "МБ" in response.json()["detail"]
 
 
 def test_profile_import_streams_upload_to_temp_file(agent, monkeypatch, no_full_read):

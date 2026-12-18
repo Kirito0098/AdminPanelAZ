@@ -143,7 +143,6 @@ def test_panel_write_with_stale_expected_node_gets_409(client, nodes, blocked_ca
     detail = resp.json()["detail"]
     assert detail["code"] == "active_node_changed"
     assert detail["active_node_id"] == primary.id
-    assert "Активный узел сменился" in detail["message"]
     assert blocked_calls == []
 
 
@@ -166,7 +165,6 @@ def test_panel_activation_of_replica_is_refused(client, nodes):
     resp = client.post(f"/api/nodes/{replica.id}/activate")
 
     assert resp.status_code == 403
-    assert "replica" in resp.json()["detail"].lower()
 
 
 def test_panel_activation_of_primary_switches_active_node(client, nodes):

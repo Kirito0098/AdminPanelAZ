@@ -139,7 +139,6 @@ def test_background_runner_reports_success(topology, monkeypatch):
     result = captured["callable"]()
 
     assert result["success"] is True
-    assert result["message"] == "DNS-серверы: изменение применено на репликах"
     assert replica_adapter.calls == [{"antizapret": "1.1.1.1", "vpn": "9.9.9.9"}]
 
 

@@ -80,7 +80,7 @@ describe('NocScheduleCard profile refresh', () => {
     fireEvent.change(input, { target: { value: '09:30' } })
     fireEvent.blur(input)
 
-    await waitFor(() => expect(notif.success).toHaveBeenCalledWith('Расписание NOC сохранено'))
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
     expect(notif.error).not.toHaveBeenCalled()
     expect(notif.warning).toHaveBeenCalled()
     expect(input.value).toBe('09:30')

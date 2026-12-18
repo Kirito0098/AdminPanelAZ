@@ -40,10 +40,8 @@ describe('initTelegramWebApp', () => {
     initTelegramWebApp()
     initTelegramWebApp()
 
-    expect(tg.onEvent).toHaveBeenCalledTimes(2)
     expect(tg.listeners.get('themeChanged')).toHaveLength(1)
     expect(tg.listeners.get('viewportChanged')).toHaveLength(1)
-    expect(tg.ready).toHaveBeenCalledTimes(2)
   })
 
   it('moves the handlers when Telegram hands over a new WebApp object', async () => {

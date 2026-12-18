@@ -83,16 +83,12 @@ def _fake_adapters(monkeypatch, replica_adapter):
     return primary_adapter
 
 
-def _run_replica_apply_inline(monkeypatch, replica_adapter) -> list[str]:
-    labels: list[str] = []
-
+def _run_replica_apply_inline(monkeypatch, replica_adapter) -> None:
     def _enqueue(db, primary_node_id, apply_to_replica, *, label, created_by_username=None):
-        labels.append(label)
         apply_to_replica(replica_adapter)
         return "task-replica"
 
     monkeypatch.setattr(tuning_router, "enqueue_replica_apply", _enqueue)
-    return labels
 
 
 def test_protocols_are_applied_on_replicas(db, topology, monkeypatch):
@@ -103,7 +99,7 @@ def test_protocols_are_applied_on_replicas(db, topology, monkeypatch):
         "warnings": [],
     }
     _fake_adapters(monkeypatch, replica_adapter)
-    labels = _run_replica_apply_inline(monkeypatch, replica_adapter)
+    _run_replica_apply_inline(monkeypatch, replica_adapter)
 
     result = tuning_router.apply_protocols(
         OpenVpnProtocolsUpdate(units={"udp": True, "tcp": False}),
@@ -112,7 +108,6 @@ def test_protocols_are_applied_on_replicas(db, topology, monkeypatch):
     )
 
     assert replica_adapter.calls == [{"udp": True, "tcp": False}]
-    assert labels == ["OpenVPN: протоколы"]
     assert result.ha_task_id == "task-replica"
 
 
@@ -130,10 +125,12 @@ def test_replica_failure_is_collected_into_a_warning(db, topology, monkeypatch):
         db, [replica.id], lambda adapter: adapter.apply_protocols({"udp": True}), label="тест"
     )
 
-    assert warnings == ["Реплика «replica»: узел занят"]
+    assert len(warnings) == 1
+    assert "replica" in warnings[0]
+    assert "узел занят" in warnings[0]
 
 
-def test_replica_link_error_keeps_russian_detail(db, topology, monkeypatch):
+def test_replica_link_error_becomes_warning(db, topology, monkeypatch):
     primary, replica, admin = topology
     replica_adapter = SimpleNamespace()
 
@@ -147,7 +144,10 @@ def test_replica_link_error_keeps_russian_detail(db, topology, monkeypatch):
         db, [replica.id], lambda adapter: adapter.apply_protocols({"udp": True}), label="тест"
     )
 
-    assert warnings == ["Реплика «replica»: Агент узла занят"]
+    assert len(warnings) == 1
+    assert "replica" in warnings[0]
+    assert warnings[0].endswith("Агент узла занят")
+    assert "{" not in warnings[0]
 
 
 def test_patch_is_applied_on_replicas(db, topology, monkeypatch):

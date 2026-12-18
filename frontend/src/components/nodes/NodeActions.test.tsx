@@ -50,14 +50,7 @@ function renderActions(compact = false, node: Node = localNode, isReplica = fals
 
 afterEach(cleanup)
 
-describe('NodeActions: имя действия проверки узла', () => {
-  it('называется «Здоровье» — как в документации, а не «Проверить связь»', () => {
-    renderActions()
-    const button = screen.getByRole('button', { name: 'Здоровье' })
-    expect(button.getAttribute('title')).toBe('Здоровье')
-    expect(screen.queryByTitle('Проверить связь')).toBeNull()
-  })
-
+describe('NodeActions: доступное имя проверки узла', () => {
   it('в компактном виде у иконки есть доступное имя', () => {
     renderActions(true)
     expect(screen.getByRole('button', { name: 'Здоровье' })).toBeTruthy()

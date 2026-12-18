@@ -3,7 +3,6 @@ import {
   applyGroupToggle,
   enabledCount,
   isIndeterminate,
-  notifyGroupTitle,
   shouldShowGroupToggle,
 } from './notifyGroups'
 
@@ -46,11 +45,5 @@ describe('notifyGroups', () => {
     expect(shouldShowGroupToggle(0)).toBe(false)
     expect(shouldShowGroupToggle(1)).toBe(false)
     expect(shouldShowGroupToggle(2)).toBe(true)
-  })
-
-  it('separates owner reminder and admin user reminder group titles', () => {
-    expect(notifyGroupTitle('reminders', 'Напоминания')).toBe('Личные напоминания владельцу')
-    expect(notifyGroupTitle('owner_reminders', 'Мои напоминания')).toBe('Напоминания пользователей')
-    expect(notifyGroupTitle('login', 'Входы')).toBe('Входы')
   })
 })

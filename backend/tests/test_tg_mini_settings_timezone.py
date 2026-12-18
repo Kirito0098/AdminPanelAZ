@@ -21,18 +21,15 @@ def _user(**kwargs) -> User:
     return User(username="ivan", password_hash="x", role=UserRole.user, is_active=True, **kwargs)
 
 
-def test_settings_returns_profile_timezone():
-    result = tg_settings.mini_settings(db=None, current_user=_user(timezone="Asia/Tokyo"))
-    assert result["timezone"] == "Asia/Tokyo"
-
-
-def test_settings_follow_browser_uses_last_client_timezone():
-    result = tg_settings.mini_settings(
-        db=None, current_user=_user(timezone="", last_client_timezone="Europe/Berlin")
-    )
-    assert result["timezone"] == "Europe/Berlin"
-
-
-def test_settings_timezone_none_when_unset_or_invalid():
-    assert tg_settings.mini_settings(db=None, current_user=_user(timezone=""))["timezone"] is None
-    assert tg_settings.mini_settings(db=None, current_user=_user(timezone="Not/AZone"))["timezone"] is None
+@pytest.mark.parametrize(
+    ("user_kwargs", "expected_timezone"),
+    [
+        ({"timezone": "Asia/Tokyo"}, "Asia/Tokyo"),
+        ({"timezone": "", "last_client_timezone": "Europe/Berlin"}, "Europe/Berlin"),
+        ({"timezone": ""}, None),
+        ({"timezone": "Not/AZone"}, None),
+    ],
+)
+def test_settings_returns_expected_timezone(user_kwargs, expected_timezone):
+    result = tg_settings.mini_settings(db=None, current_user=_user(**user_kwargs))
+    assert result["timezone"] == expected_timezone

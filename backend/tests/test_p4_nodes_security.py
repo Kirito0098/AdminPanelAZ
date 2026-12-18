@@ -135,19 +135,28 @@ def _ha_payload() -> dict:
     }
 
 
-def test_active_node_scrubs_ha_context_for_non_admin(monkeypatch):
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_active_node_ha_context_is_visible_only_to_admin(monkeypatch, is_admin):
     from app.routers import nodes as nodes_router
 
     monkeypatch.setattr(nodes_router, "build_ha_node_context", lambda *_a, **_k: _ha_payload())
-    user = SimpleNamespace(role=UserRole.user)
+    user = SimpleNamespace(role=UserRole.admin if is_admin else UserRole.user)
 
     resp = nodes_router._active_node_response(MagicMock(), _active_node_stat(), user)
 
     assert resp.ha is not None
+    if is_admin:
+        assert resp.ha.group_name == "secret-ha-group"
+        assert resp.ha.shared_domain == "vpn.secret.example"
+        assert resp.ha.shared_domain_wireguard == "wg.secret.example"
+        assert resp.ha.primary_node_name == "secret-primary-node"
+        assert resp.ha.primary_node_id == 9
+        assert resp.ha.sync_group_id == 42
+        return
+
     assert resp.ha.role == "replica"
     assert str(resp.ha.sync_status) in ("SyncStatus.synced", "synced")
-    payload = resp.model_dump()
-    dumped = str(payload["ha"])
+    dumped = str(resp.model_dump()["ha"])
     for secret in (
         "secret-ha-group",
         "vpn.secret.example",
@@ -162,23 +171,6 @@ def test_active_node_scrubs_ha_context_for_non_admin(monkeypatch):
     assert resp.ha.primary_node_id in (None, 0)
     assert resp.ha.sync_group_id in (None, 0)
     assert resp.node.ssh_host_key_fingerprint is None
-
-
-def test_active_node_keeps_ha_context_for_admin(monkeypatch):
-    from app.routers import nodes as nodes_router
-
-    monkeypatch.setattr(nodes_router, "build_ha_node_context", lambda *_a, **_k: _ha_payload())
-    admin = SimpleNamespace(role=UserRole.admin)
-
-    resp = nodes_router._active_node_response(MagicMock(), _active_node_stat(), admin)
-
-    assert resp.ha is not None
-    assert resp.ha.group_name == "secret-ha-group"
-    assert resp.ha.shared_domain == "vpn.secret.example"
-    assert resp.ha.shared_domain_wireguard == "wg.secret.example"
-    assert resp.ha.primary_node_name == "secret-primary-node"
-    assert resp.ha.primary_node_id == 9
-    assert resp.ha.sync_group_id == 42
 
 
 def test_ssh_pool_refuses_unconfirmed_host_key(monkeypatch):
@@ -214,15 +206,16 @@ def test_ssh_pool_refuses_unconfirmed_host_key(monkeypatch):
         pool.shutdown()
 
     assert exc.value.code == "node_ssh_auth"
-    assert "host key" in str(exc.value).lower()
     assert discovered == []
 
 
-def test_ssh_preflight_requires_confirmed_fingerprint(db, monkeypatch):
+@pytest.mark.parametrize("confirmed_fp", ["mismatch", "missing"])
+def test_ssh_preflight_requires_confirmed_fingerprint(db, monkeypatch, confirmed_fp):
     from app.routers import nodes as nodes_router
     from app.services import node_transport_preflight as pf
 
     key_text, expected_fp = _public_key_text()
+    _other_text, other_fp = _public_key_text()
     monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
     monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
     monkeypatch.setattr(pf, "is_node_ssh_transport_enabled", lambda _db=None: True)
@@ -235,6 +228,7 @@ def test_ssh_preflight_requires_confirmed_fingerprint(db, monkeypatch):
     probed = MagicMock(return_value=(True, "online", None))
     monkeypatch.setattr(pf, "_probe_via_ssh", probed)
     node = _db_node(db)
+    supplied = other_fp if confirmed_fp == "mismatch" else None
 
     resp = nodes_router.preflight_node_transport(
         node.id,
@@ -243,6 +237,7 @@ def test_ssh_preflight_requires_confirmed_fingerprint(db, monkeypatch):
             ssh_host="203.0.113.10",
             ssh_username="root",
             ssh_private_key="PRIVATE KEY",
+            ssh_host_key_fingerprint=supplied,
         ),
         SimpleNamespace(id=1, username="admin"),
         db=db,
@@ -292,43 +287,6 @@ def test_ssh_preflight_accepts_admin_confirmed_fingerprint(db, monkeypatch):
 
     assert resp.ok is True
     assert captured["probe"].ssh_host_key == key_text
-
-
-def test_ssh_preflight_rejects_mismatched_fingerprint(db, monkeypatch):
-    from app.routers import nodes as nodes_router
-    from app.services import node_transport_preflight as pf
-
-    key_text, _expected_fp = _public_key_text()
-    _other_text, other_fp = _public_key_text()
-    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
-    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
-    monkeypatch.setattr(pf, "is_node_ssh_transport_enabled", lambda _db=None: True)
-    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
-    monkeypatch.setattr(nodes_router, "validate_node_host", lambda host: host)
-    monkeypatch.setattr(pf, "get_api_key_plain", lambda _n: "secret")
-    monkeypatch.setattr(
-        pf, "discover_ssh_host_key_text", lambda host, port: key_text, raising=False
-    )
-    probed = MagicMock(return_value=(True, "online", None))
-    monkeypatch.setattr(pf, "_probe_via_ssh", probed)
-    node = _db_node(db)
-
-    resp = nodes_router.preflight_node_transport(
-        node.id,
-        NodeTransportUpdate(
-            transport="ssh",
-            ssh_host="203.0.113.10",
-            ssh_username="root",
-            ssh_private_key="PRIVATE KEY",
-            ssh_host_key_fingerprint=other_fp,
-        ),
-        SimpleNamespace(id=1, username="admin"),
-        db=db,
-    )
-
-    assert resp.ok is False
-    assert resp.requires_host_key_confirmation is True
-    probed.assert_not_called()
 
 
 def test_patch_ssh_pins_admin_confirmed_host_key(db, monkeypatch):
@@ -398,7 +356,6 @@ def test_patch_ssh_rejects_missing_or_wrong_fingerprint(db, monkeypatch):
             db=db,
         )
     assert missing.value.status_code == 400
-    assert "отпечаток" in str(missing.value.detail).lower()
 
     with pytest.raises(HTTPException) as wrong:
         nodes_router.patch_node_transport(

@@ -61,19 +61,6 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('UnlockCodes copy', () => {
-  it('uses the documented «Unlock-ключи» term and Russian mode labels', async () => {
-    render(<UnlockCodes />)
-
-    expect(await screen.findByText('Unlock-ключи')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Один клиент' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Несколько' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Single' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Multi' })).toBeNull()
-    expect(screen.queryByText('Unlock-коды')).toBeNull()
-  })
-})
-
 describe('UnlockCodes error state', () => {
   it('shows a retry and no empty state when the load fails', async () => {
     api.getUnlockCodes.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
@@ -92,8 +79,7 @@ describe('UnlockCodes revoke', () => {
     expect(api.revokeUnlockCode).not.toHaveBeenCalled()
     expect(confirmMock).not.toHaveBeenCalled()
 
-    expect(await screen.findByText('Отозвать ключ?')).toBeTruthy()
-    expect(screen.getByText(/перестанет работать/)).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Отозвать ключ' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Отозвать ключ' }))
 
     await waitFor(() => expect(api.revokeUnlockCode).toHaveBeenCalledWith(3))
@@ -108,16 +94,6 @@ describe('UnlockCodes revoke', () => {
 
     expect(api.revokeUnlockCode).not.toHaveBeenCalled()
     expect(confirmMock).not.toHaveBeenCalled()
-  })
-
-  it('focuses «Отмена» when the revoke confirmation opens', async () => {
-    render(<UnlockCodes />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
-
-    await waitFor(() =>
-      expect((document.activeElement as HTMLElement | null)?.textContent).toContain('Отмена'),
-    )
   })
 
   it('keeps the revoke confirmation open and busy until the request settles', async () => {

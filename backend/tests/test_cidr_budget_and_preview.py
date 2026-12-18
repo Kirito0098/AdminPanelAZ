@@ -322,7 +322,7 @@ def test_build_and_preview_fail_when_antifilter_db_is_empty(monkeypatch, impl_na
     result = impl(db=object(), cidr_db=object(), selected_files=[CLOUDFLARE], filter_by_antifilter=True)
 
     assert result["success"] is False
-    assert "антифильтр" in result["message"]
+    assert result.get("updated", result.get("estimated")) == []
 
 
 class _FailingAdapter:
@@ -357,7 +357,6 @@ def test_preview_marks_node_with_failed_reads(list_dir, monkeypatch):
     assert preview["per_node"][0]["status"] == "error"
     assert preview["nodes_errored"] == 1
     assert preview["success"] is False
-    assert "ошибк" in preview["message"]
     assert preview["per_node"][0]["files"][0]["error"].startswith("node agent unavailable")
 
 
@@ -375,7 +374,6 @@ def test_preview_reports_partial_read_failures(list_dir, monkeypatch):
     assert preview["per_node"][0]["status"] == "ok"
     assert preview["per_node"][0]["files_errored"] == 1
     assert preview["success"] is False
-    assert "не прочитан" in preview["message"]
     assert preview["has_changes"] is False
 
 
@@ -394,19 +392,18 @@ def test_preview_survives_missing_directories(tmp_path, monkeypatch):
     assert preview["has_stale_includes"] is False
 
 
-def test_remote_include_equal_count_is_not_reported_in_sync():
+@pytest.mark.parametrize(
+    ("include_count", "expected_status"),
+    [(2, "unknown"), (1, "stale")],
+    ids=["equal-count-is-unknown", "different-count-is-stale"],
+)
+def test_remote_include_status_compares_line_counts(include_count, expected_status):
     # The agent reports line counts only: equal counts cannot prove the include content matches.
     providers = {CLOUDFLARE: {"enabled": True}}
 
-    entry = deploy_preview._remote_include_entry(CLOUDFLARE, 2, providers, {CLOUDFLARE_INCLUDE: 2})
+    entry = deploy_preview._remote_include_entry(
+        CLOUDFLARE, 2, providers, {CLOUDFLARE_INCLUDE: include_count}
+    )
 
-    assert entry["include_status"] == "unknown"
-    assert entry["include_cidr_count"] == 2
-
-
-def test_remote_include_different_count_is_stale():
-    providers = {CLOUDFLARE: {"enabled": True}}
-
-    entry = deploy_preview._remote_include_entry(CLOUDFLARE, 2, providers, {CLOUDFLARE_INCLUDE: 1})
-
-    assert entry["include_status"] == "stale"
+    assert entry["include_status"] == expected_status
+    assert entry["include_cidr_count"] == include_count

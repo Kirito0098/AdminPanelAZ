@@ -91,7 +91,6 @@ def test_restart_service_on_ha_replica_is_forbidden(db, topology, monkeypatch):
         )
 
     assert exc.value.status_code == 403
-    assert "replica" in exc.value.detail
     assert adapter.calls == []
 
 
@@ -106,5 +105,4 @@ def test_restart_service_on_ha_primary_is_allowed(db, topology, monkeypatch):
         _actor(),
     )
 
-    assert result.message == "Служба wg-quick@antizapret перезапущена"
     assert adapter.calls == ["wg-quick@antizapret"]

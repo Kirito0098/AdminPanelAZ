@@ -21,19 +21,27 @@ def db():
         engine.dispose()
 
 
-def test_oidc_trusted_origin_strips_access_path(db):
-    response = build_telegram_settings_response(db, request_root="https://panel.example/panel")
+@pytest.mark.parametrize(
+    ("request_root", "expected_origin", "expected_prefix"),
+    [
+        (
+            "https://panel.example/panel",
+            "https://panel.example",
+            "https://panel.example/panel/api/",
+        ),
+        (
+            "https://panel.example:8443/edge/panel",
+            "https://panel.example:8443",
+            "https://panel.example:8443/edge/panel/api/",
+        ),
+    ],
+)
+def test_oidc_trusted_origin_strips_access_path(db, request_root, expected_origin, expected_prefix):
+    response = build_telegram_settings_response(db, request_root=request_root)
 
-    assert response.oidc_trusted_origin == "https://panel.example"
-    assert response.oidc_callback_url == "https://panel.example/panel/api/auth/telegram/oidc/callback"
-    assert response.mini_app_url == "https://panel.example/panel/api/tg-mini"
-
-
-def test_oidc_trusted_origin_with_port_keeps_origin_only(db):
-    response = build_telegram_settings_response(db, request_root="https://panel.example:8443/edge/panel")
-
-    assert response.oidc_trusted_origin == "https://panel.example:8443"
-    assert response.oidc_callback_url.startswith("https://panel.example:8443/edge/panel/api/")
+    assert response.oidc_trusted_origin == expected_origin
+    assert response.oidc_callback_url.startswith(expected_prefix)
+    assert response.mini_app_url == f"{request_root}/api/tg-mini"
 
 
 def test_auth_method_none_survives_save(db):

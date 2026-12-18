@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SERVER_UNREACHABLE_MESSAGE } from '@/api/http'
+
 const initData = vi.hoisted(() => ({ value: 'init-data' as string | null }))
 
 vi.mock('@/tg-mini/lib/telegramInitData', () => ({
@@ -266,6 +268,7 @@ describe('Mini App active node scope', () => {
     const { onActiveNodeChanged } = await import('@/lib/expectedNode')
     const listener = vi.fn()
     const off = onActiveNodeChanged(listener)
+    const serverMessage = 'Активный узел сменился на «B» — действие не выполнено'
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -273,7 +276,7 @@ describe('Mini App active node scope', () => {
           detail: {
             code: 'active_node_changed',
             active_node_id: 9,
-            message: 'Активный узел сменился на «B» — действие не выполнено',
+            message: serverMessage,
           },
         }),
       ),
@@ -282,7 +285,7 @@ describe('Mini App active node scope', () => {
 
     await expect(updateConfig(5, { description: 'x' })).rejects.toMatchObject({
       status: 409,
-      message: expect.stringContaining('Активный узел сменился'),
+      message: serverMessage,
     })
     expect(listener).toHaveBeenCalledTimes(1)
     off()
@@ -349,7 +352,7 @@ describe('Mini App network failures', () => {
     vi.restoreAllMocks()
   })
 
-  it('turns an unreachable server into status 0 with the shared Russian text', async () => {
+  it('turns an unreachable server into status 0 with the shared unreachable message', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -359,7 +362,7 @@ describe('Mini App network failures', () => {
 
     await expect(api.getTgConfigs()).rejects.toMatchObject({
       status: 0,
-      message: expect.stringContaining('связаться с сервером'),
+      message: SERVER_UNREACHABLE_MESSAGE,
     })
   })
 })

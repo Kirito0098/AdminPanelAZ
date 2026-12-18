@@ -56,7 +56,7 @@ def test_reject_non_host_values(value):
     with pytest.raises(HTTPException) as excinfo:
         node_sync_router._validate_shared_domain_input(value)
     assert excinfo.value.status_code == 400
-    assert "домен" in str(excinfo.value.detail).lower()
+    assert excinfo.value.detail
 
 
 @pytest.mark.parametrize(

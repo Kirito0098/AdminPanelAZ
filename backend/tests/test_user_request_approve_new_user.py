@@ -387,7 +387,15 @@ def test_deliver_approved_request_keeps_requested_panel_login(db, monkeypatch):
     assert user.panel_login_enabled is True
 
 
-def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch):
+@pytest.mark.parametrize(
+    ("extra", "preset_id", "quota"),
+    [
+        ({"node_ids": [1], "protocols": ["openvpn"], "config_count": 2, "config_quota": 5}, None, 5),
+        ({"preset_id": 3, "config_quota": 4}, 3, 4),
+    ],
+    ids=["ad_hoc", "over_preset"],
+)
+def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch, extra, preset_id, quota):
     from app.routers import users as users_router
     from app.schemas import ApproveRequest
 
@@ -404,14 +412,11 @@ def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch):
     users_router.approve_access_request(
         request_id=request_row.id,
         payload=ApproveRequest(
-            node_ids=[1],
-            protocols=["openvpn"],
-            config_count=2,
             username="ivan",
             client_base_name="ivan-base",
-            config_quota=5,
             panel_login_enabled=True,
             password="StrongPass1",
+            **extra,
         ),
         request=MagicMock(),
         db=db,
@@ -419,44 +424,8 @@ def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch):
     )
 
     ad_hoc = captured["ad_hoc"]
+    assert captured.get("preset_id") == preset_id
     assert ad_hoc["client_base_name"] == "ivan-base"
-    assert ad_hoc["config_quota"] == 5
-    assert ad_hoc["panel_login_enabled"] is True
-    assert ad_hoc["password"] == "StrongPass1"
-
-
-def test_approve_endpoint_forwards_fields_over_preset(db, monkeypatch):
-    from app.routers import users as users_router
-    from app.schemas import ApproveRequest
-
-    request_row = _request(db)
-    captured: dict = {}
-
-    def _fake_decide(_db, **kwargs):
-        captured.update(kwargs)
-        return request_row
-
-    monkeypatch.setattr(users_router, "_require_provisioning", lambda: None)
-    monkeypatch.setattr(users_router, "decide_access_request", _fake_decide)
-
-    users_router.approve_access_request(
-        request_id=request_row.id,
-        payload=ApproveRequest(
-            preset_id=3,
-            username="ivan",
-            client_base_name="ivan-base",
-            config_quota=4,
-            panel_login_enabled=True,
-            password="StrongPass1",
-        ),
-        request=MagicMock(),
-        db=db,
-        admin=_admin(db),
-    )
-
-    ad_hoc = captured["ad_hoc"]
-    assert captured["preset_id"] == 3
-    assert ad_hoc["client_base_name"] == "ivan-base"
-    assert ad_hoc["config_quota"] == 4
+    assert ad_hoc["config_quota"] == quota
     assert ad_hoc["panel_login_enabled"] is True
     assert ad_hoc["password"] == "StrongPass1"

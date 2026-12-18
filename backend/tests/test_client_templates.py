@@ -99,28 +99,36 @@ def _template(db, **fields) -> ClientTemplate:
     return row
 
 
-def test_patch_clears_traffic_limit_and_description(db):
+@pytest.mark.parametrize(
+    "field",
+    ["traffic_limit_value", "description_template", "cert_expire_days", "traffic_limit_period_days"],
+)
+def test_patch_null_clears_only_that_field(db, field):
     row = _template(
         db,
         traffic_limit_value=10.0,
         traffic_limit_unit="gb",
+        traffic_limit_period_days=7,
+        cert_expire_days=730,
         description_template="обычный",
     )
 
     response = client_templates_router.update_client_template(
         row.id,
-        ClientTemplateUpdate(traffic_limit_value=None, description_template=None),
+        ClientTemplateUpdate(**{field: None}),
         MagicMock(),
         db=db,
         _=_ADMIN,
     )
 
-    assert response.traffic_limit_value is None
-    assert response.description_template is None
+    assert getattr(response, field) is None
     db.expire_all()
     stored = db.get(ClientTemplate, row.id)
-    assert stored.traffic_limit_value is None
-    assert stored.description_template is None
+    assert getattr(stored, field) is None
+    kept = {"description_template": "обычный", "cert_expire_days": 730, "traffic_limit_value": 10.0}
+    for other, value in kept.items():
+        if other != field:
+            assert getattr(stored, other) == value
 
 
 def test_patch_keeps_fields_that_were_not_sent(db):
@@ -145,22 +153,6 @@ def test_patch_keeps_fields_that_were_not_sent(db):
     assert response.description_template == "обычный"
 
 
-def test_patch_rejects_null_name(db):
-    row = _template(db)
-
-    with pytest.raises(HTTPException) as exc:
-        client_templates_router.update_client_template(
-            row.id,
-            ClientTemplateUpdate(name=None),
-            MagicMock(),
-            db=db,
-            _=_ADMIN,
-        )
-
-    assert exc.value.status_code == 400
-    assert "имя" in exc.value.detail.lower()
-
-
 def test_patch_rejects_null_sort_order(db):
     row = _template(db)
 
@@ -176,32 +168,6 @@ def test_patch_rejects_null_sort_order(db):
     assert exc.value.status_code == 400
     db.expire_all()
     assert db.get(ClientTemplate, row.id).sort_order == 0
-
-
-def test_patch_clears_cert_expire_days_and_limit_period(db):
-    row = _template(
-        db,
-        cert_expire_days=730,
-        traffic_limit_value=10.0,
-        traffic_limit_unit="gb",
-        traffic_limit_period_days=7,
-    )
-
-    response = client_templates_router.update_client_template(
-        row.id,
-        ClientTemplateUpdate(cert_expire_days=None, traffic_limit_period_days=None),
-        MagicMock(),
-        db=db,
-        _=_ADMIN,
-    )
-
-    assert response.cert_expire_days is None
-    assert response.traffic_limit_period_days is None
-    db.expire_all()
-    stored = db.get(ClientTemplate, row.id)
-    assert stored.cert_expire_days is None
-    assert stored.traffic_limit_period_days is None
-    assert stored.traffic_limit_value == 10.0
 
 
 # ── apply template: a failed traffic limit must not leave a config ────────
@@ -225,10 +191,6 @@ class FakeNode:
             raise self._delete_error
         self.clients.discard(client_name)
         return "ok"
-
-
-def _raise_node_error(*_args, **_kwargs):
-    raise httpx.ConnectError("node is down")
 
 
 def _raise_node_error(*_args, **_kwargs):
@@ -296,14 +258,23 @@ def _apply(db, template, owner, actor):
     )
 
 
-def test_apply_template_rolls_back_config_and_client_when_traffic_limit_fails(db, apply_setup, monkeypatch):
+@pytest.mark.parametrize(
+    ("delete_error", "clients_left"),
+    [
+        (None, set()),
+        (httpx.ConnectError("node is down"), {"ivanov"}),
+    ],
+)
+def test_apply_template_rolls_back_config_and_client_when_traffic_limit_fails(
+    db, apply_setup, monkeypatch, delete_error, clients_left
+):
     node, owner, actor, template, adapter, queued = apply_setup
+    adapter._delete_error = delete_error
     monkeypatch.setattr(AccessPolicyService, "reconcile_wg", _raise_node_error)
 
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         _apply(db, template, owner, actor)
 
-    assert str(exc_info.value) == "Не удалось применить лимит трафика — конфиг не создан"
     db.expire_all()
     assert db.query(VpnConfig).filter(VpnConfig.client_name == "ivanov").count() == 0
     assert (
@@ -312,24 +283,9 @@ def test_apply_template_rolls_back_config_and_client_when_traffic_limit_fails(db
         .count()
         == 0
     )
-    assert adapter.clients == set()
+    assert adapter.clients == clients_left
     assert adapter.delete_calls == ["ivanov"]
     assert queued == {"create": [], "policy": []}
-
-
-def test_apply_template_reports_a_client_left_on_the_node(db, apply_setup, monkeypatch):
-    _node, owner, actor, template, adapter, _queued = apply_setup
-    adapter._delete_error = httpx.ConnectError("node is down")
-    monkeypatch.setattr(AccessPolicyService, "reconcile_wg", _raise_node_error)
-
-    with pytest.raises(ValueError) as exc_info:
-        _apply(db, template, owner, actor)
-
-    detail = str(exc_info.value)
-    assert detail.startswith("Не удалось применить лимит трафика — конфиг не создан")
-    assert "клиент остался на узле" in detail
-    db.expire_all()
-    assert db.query(VpnConfig).count() == 0
 
 
 def test_apply_template_rejects_a_broken_limit_before_creating_anything(db, apply_setup):
@@ -337,10 +293,9 @@ def test_apply_template_rejects_a_broken_limit_before_creating_anything(db, appl
     template.traffic_limit_unit = "bananas"
     db.commit()
 
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         _apply(db, template, owner, actor)
 
-    assert "Единица лимита трафика" in str(exc_info.value)
     assert adapter.clients == set()
     db.expire_all()
     assert db.query(VpnConfig).count() == 0
@@ -407,10 +362,19 @@ def test_apply_template_inherits_expired_owner_access_until(db, apply_setup, mon
     assert _wg_policy(db, node).expires_at == deadline
 
 
-def test_apply_template_inherits_suspended_owner_sticky_block(db, apply_setup, monkeypatch):
+@pytest.mark.parametrize(
+    ("owner_field", "owner_value", "reason"),
+    [
+        ("suspended_at", datetime(2026, 1, 1), "user_suspended"),
+        ("traffic_limit_blocked", True, "user_traffic_limit"),
+    ],
+)
+def test_apply_template_inherits_owner_sticky_block(
+    db, apply_setup, monkeypatch, owner_field, owner_value, reason
+):
     node, owner, actor, template, adapter, _queued = apply_setup
     _drop_template_limit(db, template)
-    owner.suspended_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    setattr(owner, owner_field, owner_value)
     db.commit()
     _stub_wg_reconcile(monkeypatch, adapter)
 
@@ -418,21 +382,7 @@ def test_apply_template_inherits_suspended_owner_sticky_block(db, apply_setup, m
 
     row = _wg_policy(db, node)
     assert row.is_permanent_blocked is True
-    assert row.block_reason == "user_suspended"
-
-
-def test_apply_template_inherits_traffic_blocked_owner_sticky_block(db, apply_setup, monkeypatch):
-    node, owner, actor, template, adapter, _queued = apply_setup
-    _drop_template_limit(db, template)
-    owner.traffic_limit_blocked = True
-    db.commit()
-    _stub_wg_reconcile(monkeypatch, adapter)
-
-    _apply(db, template, owner, actor)
-
-    row = _wg_policy(db, node)
-    assert row.is_permanent_blocked is True
-    assert row.block_reason == "user_traffic_limit"
+    assert row.block_reason == reason
 
 
 def test_apply_route_maps_a_failed_limit_to_400_without_notifying(db, apply_setup, monkeypatch):
@@ -460,7 +410,6 @@ def test_apply_route_maps_a_failed_limit_to_400_without_notifying(db, apply_setu
         )
 
     assert exc_info.value.status_code == 400
-    assert "Не удалось применить лимит трафика — конфиг не создан" in str(exc_info.value.detail)
     assert notified == []
     assert adapter.clients == set()
     db.expire_all()
@@ -544,7 +493,6 @@ def test_http_create_duplicate_name_is_400(http_client, db, http_env):
     response = http_client.post("/api/client-templates", json={"name": "Германия", "vpn_type": "openvpn"})
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Шаблон с таким именем уже существует"
 
 
 def test_http_create_rejects_unknown_vpn_type(http_client):
@@ -569,16 +517,17 @@ def test_http_patch_of_other_node_template_is_404(http_client, db, http_env):
     response = http_client.patch(f"/api/client-templates/{foreign.id}", json={"name": "Своя"})
 
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Шаблон не найден"
 
 
-def test_http_patch_rejects_empty_name(http_client, db, http_env):
+@pytest.mark.parametrize("name", [None, "   "])
+def test_http_patch_rejects_empty_name(http_client, db, http_env, name):
     row = _http_template(db, http_env.active, "Своя")
 
-    response = http_client.patch(f"/api/client-templates/{row.id}", json={"name": None})
+    response = http_client.patch(f"/api/client-templates/{row.id}", json={"name": name})
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Имя шаблона не может быть пустым"
+    db.expire_all()
+    assert db.get(ClientTemplate, row.id).name == "Своя"
 
 
 def test_http_delete_builtin_template_is_400(http_client, db, http_env):
@@ -587,7 +536,6 @@ def test_http_delete_builtin_template_is_400(http_client, db, http_env):
     response = http_client.delete(f"/api/client-templates/{builtin.id}")
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Встроенный шаблон нельзя удалить"
 
 
 def test_http_delete_removes_template(http_client, db, http_env):
@@ -596,7 +544,6 @@ def test_http_delete_removes_template(http_client, db, http_env):
     response = http_client.delete(f"/api/client-templates/{row.id}")
 
     assert response.status_code == 200, response.text
-    assert response.json()["message"] == "Шаблон удалён"
     assert http_client.delete(f"/api/client-templates/{row.id}").status_code == 404
 
 
@@ -606,7 +553,6 @@ def test_http_apply_of_other_node_template_is_404(http_client, db, http_env):
     response = http_client.post(f"/api/client-templates/{foreign.id}/apply", json={"client_name": "ivanov"})
 
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Шаблон не найден"
 
 
 def test_http_apply_validates_client_name(http_client, db, http_env):
@@ -625,14 +571,15 @@ def test_apply_rejects_template_owned_by_another_node(db, apply_setup, monkeypat
     other = _node(db, "Другой")
     monkeypatch.setattr(client_templates_service, "get_active_node", lambda _db: other)
 
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         _apply(db, template, owner, actor)
 
-    assert str(exc_info.value) == "Шаблон принадлежит другому узлу"
+    db.expire_all()
+    assert db.query(VpnConfig).count() == 0
 
 
 def test_apply_rejects_duplicate_client_name(db, apply_setup):
-    node, owner, actor, template, _adapter, _queued = apply_setup
+    node, owner, actor, template, adapter, _queued = apply_setup
     db.add(
         VpnConfig(
             node_id=node.id,
@@ -643,10 +590,11 @@ def test_apply_rejects_duplicate_client_name(db, apply_setup):
     )
     db.commit()
 
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         _apply(db, template, owner, actor)
 
-    assert str(exc_info.value) == "Конфигурация уже существует"
+    assert db.query(VpnConfig).count() == 1
+    assert adapter.clients == set()
 
 
 def test_apply_openvpn_template_carries_cert_days_into_the_config(db, apply_setup, monkeypatch):
@@ -694,7 +642,7 @@ def test_apply_openvpn_template_carries_cert_days_into_the_config(db, apply_setu
 
 
 def test_create_template_trims_name_and_rejects_blank(db):
-    with pytest.raises(ValueError, match="Имя шаблона не может быть пустым"):
+    with pytest.raises(ValueError):
         client_templates_service.create_template(
             db, 1, name="   ", vpn_type=VpnType.openvpn
         )
@@ -704,30 +652,22 @@ def test_create_template_trims_name_and_rejects_blank(db):
     )
 
     assert row.name == "Germ"
-    with pytest.raises(ValueError, match="уже существует"):
+    with pytest.raises(ValueError):
         client_templates_service.create_template(
             db, 1, name="Germ ", vpn_type=VpnType.openvpn
         )
+    assert db.query(ClientTemplate).count() == 1
 
 
 def test_update_template_trims_name_and_rejects_blank(db):
     row = _template(db)
 
-    with pytest.raises(ValueError, match="Имя шаблона не может быть пустым"):
+    with pytest.raises(ValueError):
         client_templates_service.update_template(db, row, name="   ")
 
     updated = client_templates_service.update_template(db, row, name="  Neu  ")
 
     assert updated.name == "Neu"
-
-
-def test_http_patch_rejects_whitespace_name(http_client, db, http_env):
-    row = _http_template(db, http_env.active, "Своя")
-
-    response = http_client.patch(f"/api/client-templates/{row.id}", json={"name": "   "})
-
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Имя шаблона не может быть пустым"
 
 
 def test_templates_use_group_primary_and_refuse_replica_mutations(db, monkeypatch):
@@ -873,7 +813,7 @@ def test_apply_client_template_logs_action(db, apply_setup, monkeypatch):
     ],
 )
 def test_create_schema_requires_limit_value_and_unit_together(fields):
-    with pytest.raises(ValueError, match="Лимит трафика"):
+    with pytest.raises(ValueError):
         ClientTemplateCreate(name="L", vpn_type=VpnType.wireguard, **fields)
 
 
@@ -909,7 +849,7 @@ def test_apply_template_rejects_a_limit_without_unit(db, apply_setup):
     template.traffic_limit_unit = None
     db.commit()
 
-    with pytest.raises(ValueError, match="Лимит трафика"):
+    with pytest.raises(ValueError):
         _apply(db, template, owner, actor)
 
     assert adapter.clients == set()

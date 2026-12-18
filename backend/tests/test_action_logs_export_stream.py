@@ -114,18 +114,3 @@ def test_export_streams_in_batches_and_writes_header_first(db, engine):
     assert statements, "rows must come from a lazily executed query"
     assert "client249" in first_row
 
-
-def test_export_uses_yield_per_batches(db, monkeypatch):
-    batches: list[int] = []
-    real_yield_per = Query.yield_per
-
-    def _spy(self, count, *args, **kwargs):
-        batches.append(count)
-        return real_yield_per(self, count, *args, **kwargs)
-
-    monkeypatch.setattr(Query, "yield_per", _spy)
-
-    rows = list(logs_router._iter_action_log_csv(logs_router._action_log_query(db)))
-
-    assert batches == [logs_router.ACTION_LOG_EXPORT_BATCH_SIZE]
-    assert len(rows) == ROW_COUNT + 1

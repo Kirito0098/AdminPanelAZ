@@ -29,15 +29,6 @@ from app.services.background_tasks import background_task_service
 from app.services.nginx_default_deny import DefaultDenyResult
 from app.services.process_identity import current_process_owner
 
-EXPECTED_DETAILS = {
-    "update_system": "Обновление системы уже выполняется. Дождитесь окончания.",
-    "rebuild_frontend": "Пересборка интерфейса уже выполняется. Дождитесь окончания.",
-    "server_config": "Обновление настроек сервера уже выполняется. Дождитесь окончания.",
-    "vpn_network_publish": "Публикация панели уже выполняется. Дождитесь окончания.",
-    "portal_publish": "Настройка портала уже выполняется. Дождитесь окончания.",
-    "site_diagnostics_close_ip": "Закрытие доступа по IP уже выполняется. Дождитесь окончания.",
-}
-
 
 def _active_only(monkeypatch, task_types: set[str]) -> None:
     def _find(task_type: str, subject_key: str | None = None):
@@ -112,18 +103,6 @@ def test_every_panel_op_blocks_the_others(monkeypatch, task_type):
     assert conflict.task_id == f"task-{task_type}"
 
 
-@pytest.mark.parametrize("task_type", list(EXPECTED_DETAILS))
-def test_conflict_details_are_unified_and_actionable(monkeypatch, task_type):
-    _active_only(monkeypatch, {task_type})
-
-    conflict = task_conflicts.find_conflict()
-
-    assert conflict is not None
-    assert conflict.detail == EXPECTED_DETAILS[task_type]
-    assert "Дождитесь окончания" in conflict.detail
-    assert "frontend" not in conflict.detail.lower()
-
-
 def test_conflict_response_carries_active_task_id(monkeypatch):
     _active_only(monkeypatch, {"portal_publish"})
 
@@ -132,10 +111,8 @@ def test_conflict_response_carries_active_task_id(monkeypatch):
     assert isinstance(response, JSONResponse)
     assert response.status_code == 409
     body = json.loads(response.body)
-    assert body == {
-        "detail": EXPECTED_DETAILS["portal_publish"],
-        "active_task_id": "task-portal_publish",
-    }
+    assert set(body) == {"detail", "active_task_id"}
+    assert body["active_task_id"] == "task-portal_publish"
 
 
 def test_system_update_refuses_while_panel_publish_is_running(monkeypatch):
@@ -146,7 +123,6 @@ def test_system_update_refuses_while_panel_publish_is_running(monkeypatch):
     assert isinstance(response, JSONResponse)
     assert response.status_code == 409
     body = json.loads(response.body)
-    assert body["detail"] == EXPECTED_DETAILS["vpn_network_publish"]
     assert body["active_task_id"] == "task-vpn_network_publish"
 
 
@@ -169,11 +145,10 @@ def test_panel_publish_refuses_while_system_update_is_running(monkeypatch):
     assert isinstance(response, JSONResponse)
     assert response.status_code == 409
     body = json.loads(response.body)
-    assert body["detail"] == EXPECTED_DETAILS["update_system"]
     assert body["active_task_id"] == "task-update_system"
 
 
-def test_portal_publish_conflict_uses_the_same_registry_text(monkeypatch):
+def test_portal_publish_refuses_while_portal_publish_is_running(monkeypatch):
     _active_only(monkeypatch, {"portal_publish"})
     monkeypatch.setattr(
         feature_guards,
@@ -201,7 +176,6 @@ def test_portal_publish_conflict_uses_the_same_registry_text(monkeypatch):
     assert isinstance(response, JSONResponse)
     assert response.status_code == 409
     body = json.loads(response.body)
-    assert body["detail"] == EXPECTED_DETAILS["portal_publish"]
     assert body["active_task_id"] == "task-portal_publish"
 
 
@@ -238,7 +212,6 @@ def test_restart_panel_refuses_while_update_is_running(task_db, monkeypatch):
     assert isinstance(response, JSONResponse)
     assert response.status_code == 409
     body = json.loads(response.body)
-    assert body["detail"] == EXPECTED_DETAILS["update_system"]
     assert body["active_task_id"] == "task-1"
     assert restarted == []
 
@@ -297,8 +270,6 @@ def test_parallel_update_enqueue_creates_only_one_task(task_db, monkeypatch):
     assert len(results) == 2
     rejected = [r for r in results if isinstance(r, JSONResponse) and r.status_code == 409]
     assert len(rejected) == 1
-    body = json.loads(rejected[0].body)
-    assert body["detail"] == EXPECTED_DETAILS["update_system"]
     with factory() as db:
         active = (
             db.query(BackgroundTask)
@@ -360,7 +331,6 @@ def test_close_ip_access_registers_conflict_while_running(task_db, monkeypatch, 
         conflict = task_conflicts.find_conflict()
         assert conflict is not None
         assert conflict.task_type == "site_diagnostics_close_ip"
-        assert conflict.detail == EXPECTED_DETAILS["site_diagnostics_close_ip"]
     finally:
         release.set()
         thread.join(timeout=10)

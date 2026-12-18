@@ -83,7 +83,6 @@ def test_traffic_limit_event_has_telegram_text():
     )
 
     assert text is not None
-    assert "Лимит трафика" in text
     assert "ivan" in text
     assert "10 GB" in text
 

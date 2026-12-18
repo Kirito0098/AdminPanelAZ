@@ -23,27 +23,25 @@ def agent_client(monkeypatch):
     return client, headers
 
 
-def test_single_profile_lookup_rejects_unknown_vpn_type(agent_client):
-    client, headers = agent_client
-
-    response = client.get(
+def _lookup(client, headers, batch: bool):
+    if batch:
+        return client.post(
+            "/profiles/files/batch",
+            json={"clients": [{"client_name": "ivan", "vpn_type": "bogus"}]},
+            headers=headers,
+        )
+    return client.get(
         "/profiles/files",
         params={"client_name": "ivan", "vpn_type": "bogus"},
         headers=headers,
     )
 
-    assert response.status_code == 400
-    assert "Неизвестный тип VPN" in response.json()["detail"]
 
-
-def test_batch_profile_lookup_rejects_unknown_vpn_type_with_the_same_code(agent_client):
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_profile_lookup_rejects_unknown_vpn_type(agent_client, batch):
     client, headers = agent_client
 
-    response = client.post(
-        "/profiles/files/batch",
-        json={"clients": [{"client_name": "ivan", "vpn_type": "bogus"}]},
-        headers=headers,
-    )
+    response = _lookup(client, headers, batch)
 
     assert response.status_code == 400
-    assert "Неизвестный тип VPN" in response.json()["detail"]
+    assert response.json()["detail"]

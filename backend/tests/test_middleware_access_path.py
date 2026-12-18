@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -30,11 +31,12 @@ def _client(monkeypatch, access_path: str) -> tuple[TestClient, MagicMock]:
     return TestClient(app), touch
 
 
-def test_touch_runs_on_access_path_api_requests(monkeypatch):
-    client, touch = _client(monkeypatch, "/panel")
+@pytest.mark.parametrize(("access_path", "request_path"), [("/panel", "/panel/api/ping"), ("", "/api/ping")])
+def test_touch_runs_on_api_requests(monkeypatch, access_path, request_path):
+    client, touch = _client(monkeypatch, access_path)
 
     response = client.get(
-        "/panel/api/ping",
+        request_path,
         headers={"Authorization": "Bearer token", "X-Client-Timezone": "Europe/Moscow"},
     )
 
@@ -52,11 +54,3 @@ def test_skip_paths_are_matched_after_stripping_access_path(monkeypatch):
 
     assert response.status_code == 200
     touch.assert_not_called()
-
-
-def test_plain_api_paths_still_work_without_access_path(monkeypatch):
-    client, touch = _client(monkeypatch, "")
-
-    client.get("/api/ping", headers={"Authorization": "Bearer token", "X-Client-Timezone": "Europe/Moscow"})
-
-    assert touch.call_count == 1

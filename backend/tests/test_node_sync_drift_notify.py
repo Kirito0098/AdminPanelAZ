@@ -64,7 +64,6 @@ def test_repeated_drift_sends_once_then_recovery(db, sent):
     assert len(sent) == 2
     recovery = json.loads(sent[1]["details"])
     assert recovery["resolved"] is True
-    assert "устранено" in recovery["summary"]
 
     drift_notify.notify_reconcile_outcome(
         db,

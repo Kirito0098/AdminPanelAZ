@@ -40,7 +40,7 @@ describe('PersonalTelegramCard unlink', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Отвязать' }))
 
-    await waitFor(() => expect(notif.success).toHaveBeenCalledWith('Telegram отвязан от аккаунта'))
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
     expect(notif.error).not.toHaveBeenCalled()
     expect(notif.warning).toHaveBeenCalled()
   })

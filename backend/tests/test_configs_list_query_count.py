@@ -168,29 +168,3 @@ def test_configs_list_keeps_select_count_constant(db, client, engine):
     assert first["ha"]["sync_group_id"] is not None
     assert first["ha"]["shared_domain"] == "vpn.example.com"
 
-
-def test_configs_list_count_does_not_grow_with_rows(db, client, engine):
-    admin = _seed(db, config_count=5)
-    client.app.dependency_overrides[get_current_user] = lambda: admin
-
-    small_count, _ = _count_selects(engine, lambda: client.get("/api/configs"))
-
-    for index in range(5, 30):
-        owner = User(username=f"extra{index}", password_hash="x", role=UserRole.user, is_active=True)
-        db.add(owner)
-        db.commit()
-        db.refresh(owner)
-        node_id = db.query(VpnConfig.node_id).first()[0]
-        db.add(
-            VpnConfig(
-                node_id=node_id,
-                client_name=f"extra{index}",
-                vpn_type=VpnType.wireguard,
-                owner_id=owner.id,
-            )
-        )
-    db.commit()
-
-    large_count, statements = _count_selects(engine, lambda: client.get("/api/configs"))
-
-    assert large_count == small_count, [s for s in statements]

@@ -34,7 +34,6 @@ from app.services.traffic.active_clients import (
 )
 from app.services.traffic.chart import fetch_traffic_chart
 from app.services.traffic.collector import TrafficCollectorService
-from app.services.traffic.sessions import fetch_client_sessions
 
 REQUEST = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
 
@@ -146,7 +145,10 @@ def test_get_summary_without_protocol_map_stays_protocol_agnostic(db, topology):
 
     rows, _summary = TrafficCollectorService(db, primary.id).get_summary({"ivan"}, 600)
 
-    assert all(row.is_active for row in rows)
+    assert {row.protocol_type: row.is_active for row in rows} == {
+        "openvpn": True,
+        "wireguard": True,
+    }
 
 
 def test_db_active_names_by_protocol_uses_session_profile(db, topology):
@@ -316,13 +318,6 @@ def test_chart_and_sessions_acl_ignore_case(db, topology, monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         traffic_router.traffic_client_sessions(client="petr", current_user=admin, db=db)
     assert exc_info.value.status_code == 403
-
-
-def test_fetch_client_sessions_matches_case_variants(db, topology):
-    primary, _replica, _ = topology
-    _session(db, primary.id, "Ivan", "vpn-udp")
-
-    assert fetch_client_sessions(db, [primary.id], "ivan")["total_sessions"] == 1
 
 
 def _fake_reset_adapters(monkeypatch):

@@ -138,7 +138,8 @@ def test_admin_cannot_disable_self(db, admin, monkeypatch):
     client = _make_client(db, admin, monkeypatch=monkeypatch)
     response = client.patch(f"/api/users/{admin.id}", json={"is_active": False})
     assert response.status_code == 400, response.text
-    assert "собственн" in response.json()["detail"]
+    db.refresh(admin)
+    assert admin.is_active is True
 
 
 def test_admin_can_disable_another_user(db, admin, target, monkeypatch):

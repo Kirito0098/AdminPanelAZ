@@ -11,6 +11,8 @@ import queue
 import threading
 import time
 
+import pytest
+
 from app.services import telegram, telegram_transport
 
 
@@ -93,13 +95,32 @@ def test_queue_does_not_block_the_caller(monkeypatch):
     assert _wait_until(lambda: len(done) >= 20), done
 
 
-def test_429_retry_after_is_retried(monkeypatch):
+@pytest.mark.parametrize(
+    ("error_response", "expected_ok", "expected_calls", "expected_sleeps"),
+    [
+        (
+            {"ok": False, "error_code": 429, "parameters": {"retry_after": 7}},
+            True,
+            2,
+            [7.0],
+        ),
+        (
+            {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"},
+            False,
+            1,
+            [],
+        ),
+    ],
+)
+def test_retry_policy_respects_telegram_error_code(
+    monkeypatch, error_response, expected_ok, expected_calls, expected_sleeps
+):
     calls: list[dict] = []
 
     def fake_post(_token, _method, *, json, **_kwargs):
         calls.append(json)
         if len(calls) == 1:
-            return {"ok": False, "error_code": 429, "parameters": {"retry_after": 7}}
+            return error_response
         return {"ok": True, "result": {"message_id": 55}}
 
     monkeypatch.setattr(telegram_transport, "bot_api_post_sync", fake_post)
@@ -108,27 +129,9 @@ def test_429_retry_after_is_retried(monkeypatch):
 
     ok = telegram._deliver_with_retries(("message", "bot", "42", "ping"), None)
 
-    assert ok is True
-    assert len(calls) == 2
-    assert sleeps == [7.0]
-
-
-def test_403_is_not_retried(monkeypatch):
-    calls: list[dict] = []
-
-    def fake_post(_token, _method, *, json, **_kwargs):
-        calls.append(json)
-        return {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"}
-
-    monkeypatch.setattr(telegram_transport, "bot_api_post_sync", fake_post)
-    sleeps: list[float] = []
-    monkeypatch.setattr(telegram, "_sleep", lambda seconds: sleeps.append(seconds))
-
-    ok = telegram._deliver_with_retries(("message", "bot", "42", "ping"), None)
-
-    assert ok is False
-    assert len(calls) == 1
-    assert sleeps == []
+    assert ok is expected_ok
+    assert len(calls) == expected_calls
+    assert sleeps == expected_sleeps
 
 
 def test_queue_overflow_returns_false_and_counts_drop(monkeypatch):

@@ -102,6 +102,5 @@ describe('AuthContext.logout', () => {
     await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('anon'))
     expect(getAccessToken()).toBeNull()
     expect(localStorage.getItem('token')).toBeNull()
-    void storeWebSessionId
   })
 })

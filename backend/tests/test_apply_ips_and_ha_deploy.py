@@ -270,7 +270,8 @@ def test_deploy_on_primary_reports_ha_replica_warnings(ha_env):
         node=ha_env.primary,
     )
 
-    assert result["warnings"] == ["HA-реплика «replica-1»: таймаут синхронизации"]
+    assert len(result["warnings"]) == 1
+    assert "replica-1" in result["warnings"][0]
 
 
 def test_deploy_on_primary_reports_ha_errors_list_as_warning(ha_env):
@@ -289,9 +290,8 @@ def test_deploy_on_primary_reports_ha_errors_list_as_warning(ha_env):
         node=ha_env.primary,
     )
 
-    assert result["warnings"] == [
-        "HA-реплики не обновлены: Не удалось прочитать списки с основного узла: google-ips.txt"
-    ]
+    assert len(result["warnings"]) == 1
+    assert "google-ips.txt" in result["warnings"][0]
 
 
 def test_run_rollback_propagates_ha_replica_warnings(monkeypatch):

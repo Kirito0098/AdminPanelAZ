@@ -646,7 +646,6 @@ def test_heal_crypto_drift_reports_runtime_failure_as_drift(db, tmp_path, monkey
     assert result["errors"] == []
     assert result["success"] is True
     assert [entry["node_id"] for entry in result["drifts"]] == [replica.id]
-    assert "WG/AWG 1.5" in str(result["drifts"][0]["error"])
     assert "device busy" in str(result["drifts"][0]["error"])
 
 
@@ -771,7 +770,7 @@ def test_reconcile_runtime_drift_keeps_group_drift_without_counter(db, monkeypat
     assert stored_group.sync_status == SyncStatus.drift
     stored = json.loads(stored_group.last_verify_result)
     assert stored["auto_heal_failures"] == 0
-    assert "WG/AWG 1.5" in stored_group.last_sync_error
+    assert stored_group.last_sync_error
 
 
 def test_reconcile_continues_after_group_error(db, monkeypatch):

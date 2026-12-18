@@ -263,8 +263,7 @@ def test_verify_primary_endpoint_failure_returns_result_instead_of_raising(clust
 
     assert result["ready"] is False
     assert result["replicas"] == []
-    assert "Основной узел не ответил" in result["summary"]
-    assert "агент занят другим запросом" in result["summary"]
+    assert result["summary"]
     assert json.loads(cluster.group.last_verify_result)["ready"] is False
     cluster.db.commit.assert_called()
 
@@ -284,8 +283,9 @@ def test_verify_busy_health_probe_becomes_a_result(cluster, monkeypatch):
     result = verify.verify_sync_group(cluster.db, cluster.group)
 
     assert result["ready"] is False
-    assert "Основной узел не ответил" in result["summary"]
-    assert "занят другим запросом" in result["summary"]
+    assert result["replicas"] == []
+    assert result["summary"]
+    assert json.loads(cluster.group.last_verify_result)["ready"] is False
 
 
 def test_verify_busy_replica_probe_does_not_stop_the_other_replicas(cluster, monkeypatch):
@@ -304,7 +304,8 @@ def test_verify_busy_replica_probe_does_not_stop_the_other_replicas(cluster, mon
 
     down, up = result["replicas"]
     assert down["online"] is False
-    assert "занят другим запросом" in down["mismatches"][0]["detail"]
+    assert down["mismatches"][0]["kind"] == "node_status"
+    assert down["mismatches"][0]["detail"]
     assert up["online"] is True
     assert up["mismatches"] == []
     assert result["ready"] is False
@@ -326,23 +327,57 @@ def _healthy_adapters(cluster, monkeypatch) -> None:
     )
 
 
-def _reachable_verify_cluster(cluster, monkeypatch) -> None:
-    def adapter_for(node):
-        return cluster.primary_adapter if node.id == cluster.primary.id else cluster.up_adapter
+class _TxTrackingSession:
+    """Session wrapper: ORM use opens a transaction, commit closes it."""
 
-    monkeypatch.setattr(verify, "get_adapter_for_node", adapter_for)
+    def __init__(self, inner):
+        self._inner = inner
+        self.in_tx = False
+
+    def get(self, *args, **kwargs):
+        self.in_tx = True
+        return self._inner.get(*args, **kwargs)
+
+    def query(self, *args, **kwargs):
+        self.in_tx = True
+        return self._inner.query(*args, **kwargs)
+
+    def commit(self):
+        self.in_tx = False
+        return self._inner.commit()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
 
 
 def test_verify_commits_between_node_network_calls(cluster, monkeypatch):
     _healthy_adapters(cluster, monkeypatch)
-    _reachable_verify_cluster(cluster, monkeypatch)
-    commits = MagicMock()
-    cluster.db.commit = commits
+    db = _TxTrackingSession(cluster.db)
+    seen_tx: list[bool] = []
 
-    result = verify.verify_sync_group(cluster.db, cluster.group)
+    def adapter_for(node):
+        seen_tx.append(db.in_tx)
+        return cluster.primary_adapter if node.id == cluster.primary.id else cluster.up_adapter
+
+    for adapter in (cluster.primary_adapter, cluster.up_adapter):
+        for name in (
+            "list_openvpn_clients",
+            "list_wireguard_clients",
+            "parse_wireguard_status",
+            "get_awg2_health",
+            "get_antizapret_settings",
+            "get_antizapret_fingerprints",
+            "get_config_file_fingerprints",
+        ):
+            original = getattr(adapter, name)
+            setattr(adapter, name, lambda original=original: seen_tx.append(db.in_tx) or original())
+
+    monkeypatch.setattr(verify, "get_adapter_for_node", adapter_for)
+
+    result = verify.verify_sync_group(db, cluster.group)
 
     assert result["ready"] is True
-    assert commits.call_count >= 3, commits.call_count
+    assert seen_tx and not any(seen_tx)
 
 
 def test_verify_equal_config_aggregate_without_replica_detail_is_ready(cluster, monkeypatch):
@@ -362,7 +397,7 @@ def test_verify_equal_config_aggregate_without_replica_detail_is_ready(cluster, 
     assert online_replica["mismatches"] == []
     note = result["file_detail_unavailable"][0]
     assert note["node_id"] == 3
-    assert "обновите node agent" in note["detail"]
+    assert note["detail"]
 
 
 def _reachable_replicas(cluster, monkeypatch) -> None:

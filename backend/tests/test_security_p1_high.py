@@ -78,21 +78,25 @@ def _request() -> Request:
 # --- SEC-auth-F1 -----------------------------------------------------------------------------
 
 
-def test_resolver_does_not_fall_back_to_tg_username(db):
-    unlinked = _user(db, "tg_777")
-    assert auth_router._resolve_user_by_telegram_id(db, "777") is None
-    db.refresh(unlinked)
-    assert unlinked.telegram_id is None
+@pytest.mark.parametrize(
+    ("username", "telegram_id", "expected_username"),
+    [
+        ("tg_777", None, None),
+        ("tg_777", "888", None),
+        ("alice", "777", "alice"),
+    ],
+)
+def test_resolver_looks_up_only_by_explicit_telegram_id(db, username, telegram_id, expected_username):
+    row = _user(db, username, telegram_id=telegram_id)
 
+    found = auth_router._resolve_user_by_telegram_id(db, "777")
 
-def test_resolver_ignores_tg_username_linked_to_another_telegram(db):
-    _user(db, "tg_777", telegram_id="888")
-    assert auth_router._resolve_user_by_telegram_id(db, "777") is None
-
-
-def test_resolver_finds_user_by_telegram_id(db):
-    row = _user(db, "alice", telegram_id="777")
-    assert auth_router._resolve_user_by_telegram_id(db, "777").id == row.id
+    if expected_username is None:
+        assert found is None
+        db.refresh(row)
+        assert row.telegram_id == telegram_id
+    else:
+        assert found.id == row.id
 
 
 def _telegram_backfill_state(engine):
@@ -152,27 +156,22 @@ def portal_enabled(monkeypatch):
     monkeypatch.setattr(portal_widget, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _n: True))
 
 
-def test_stale_portal_card_does_not_touch_previous_account(db, portal_enabled):
-    old_owner = _user(db, "old")  # Telegram was unlinked from this account
-    _user(db, "new", telegram_id="T1")
-    row = TelegramWidget(chat_id="T1", message_id=1, telegram_id="T1", kind="portal", ref_id=old_owner.id)
+@pytest.mark.parametrize("current_owner", [False, True])
+def test_portal_card_serves_only_the_account_currently_bound_to_telegram(db, portal_enabled, current_owner):
+    owner = _user(db, "owner", telegram_id="T1" if current_owner else None)
+    if not current_owner:
+        _user(db, "new", telegram_id="T1")
+    row = TelegramWidget(chat_id="T1", message_id=1, telegram_id="T1", kind="portal", ref_id=owner.id)
     db.add(row)
     db.commit()
 
     _portal_query(db, row)
 
-    assert db.query(UserPortalToken).count() == 0
-
-
-def test_portal_card_still_serves_its_current_owner(db, portal_enabled):
-    owner = _user(db, "owner", telegram_id="T2")
-    row = TelegramWidget(chat_id="T2", message_id=1, telegram_id="T2", kind="portal", ref_id=owner.id)
-    db.add(row)
-    db.commit()
-
-    _portal_query(db, row)
-
-    assert db.query(UserPortalToken).filter(UserPortalToken.user_id == owner.id).count() == 1
+    tokens = db.query(UserPortalToken).all()
+    if current_owner:
+        assert [token.user_id for token in tokens] == [owner.id]
+    else:
+        assert tokens == []
 
 
 # --- SEC-portal-F1 ---------------------------------------------------------------------------
@@ -190,22 +189,19 @@ def _cfg(db, name, owner_id, vpn_type=VpnType.wireguard, node_id=1):
     return row
 
 
-def test_new_name_rejected_when_other_owner_holds_it(db):
+@pytest.mark.parametrize("other_owner", [True, False])
+def test_new_name_collision_is_rejected_for_another_owner_only(db, other_owner):
     _node(db)
     a = _user(db, "a")
     b = _user(db, "b")
     _cfg(db, "alice", a.id, VpnType.openvpn)
+    owner_id = b.id if other_owner else a.id
 
-    with pytest.raises(ValueError):
-        validate_new_client_name(db, node_id=1, client_name="alice", owner_id=b.id)
-
-
-def test_same_owner_may_reuse_name_for_another_protocol(db):
-    _node(db)
-    a = _user(db, "a")
-    _cfg(db, "alice", a.id, VpnType.openvpn)
-
-    validate_new_client_name(db, node_id=1, client_name="alice", owner_id=a.id)
+    if other_owner:
+        with pytest.raises(ValueError):
+            validate_new_client_name(db, node_id=1, client_name="alice", owner_id=owner_id)
+    else:
+        validate_new_client_name(db, node_id=1, client_name="alice", owner_id=owner_id)
 
 
 def test_orphaned_link_revoked_when_only_foreign_same_name_remains(db):

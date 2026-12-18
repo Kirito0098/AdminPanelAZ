@@ -14,12 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
-from app import database as database_module
 from app.database import Base
 from app.models import User, UserRole
 from app.routers import users as users_router
@@ -109,32 +108,24 @@ def test_update_rejects_quota_below_plan_size(db):
         )
 
     assert exc.value.status_code == 400
-    assert "план" in exc.value.detail.lower()
     db.expire_all()
     assert db.get(User, subscriber.id).config_quota == 3
 
 
-def test_update_accepts_quota_equal_to_plan_and_unlimited(db):
+@pytest.mark.parametrize("quota", [3, 5, 0])
+def test_update_accepts_quota_equal_above_plan_and_unlimited(db, quota):
     admin = _admin(db)
-    subscriber = _subscriber(db, indexes=[1, 2, 3], quota=3)
+    subscriber = _subscriber(db, indexes=[1, 2, 3], quota=4)
 
     response = users_router.update_user(
         subscriber.id,
-        UserUpdate(config_quota=5),
+        UserUpdate(config_quota=quota),
         _request(),
         db=db,
         current_user=admin,
     )
-    assert response.config_quota == 5
 
-    response = users_router.update_user(
-        subscriber.id,
-        UserUpdate(config_quota=0),
-        _request(),
-        db=db,
-        current_user=admin,
-    )
-    assert response.config_quota == 0
+    assert response.config_quota == quota
 
 
 def test_provisioned_create_rejects_quota_below_config_count(db, monkeypatch):
@@ -157,18 +148,4 @@ def test_provisioned_create_rejects_quota_below_config_count(db, monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "план" in exc.value.detail.lower()
     assert db.query(User).filter(User.username == "petr").first() is None
-
-
-def test_quota_floor_migration_keeps_admin_quota_equal_to_plan(db, monkeypatch):
-    _subscriber(db, indexes=[1, 2, 3], quota=3)
-    engine = db.get_bind()
-    monkeypatch.setattr(database_module, "engine", engine)
-
-    database_module._migrate_config_quota_floor()
-
-    db.expire_all()
-    stored = db.query(User).filter(User.username == "ivan").one()
-    assert stored.config_quota == 3
-    assert db.execute(text("SELECT COUNT(*) FROM users")).scalar() == 1

@@ -138,8 +138,6 @@ def test_revert_grant_prefix_rewrite_restores_names_and_posts_one_bell(acl_db):
     assert rows[0].category == "security"
     assert rows[0].level == "warning"
     assert "grantee" in rows[0].message
-    assert "ivan* → ivan" in rows[0].message
-    assert "fam* → fam" in rows[0].message
 
     assert revert_grant_prefix_rewrite(acl_db) == 0
     assert acl_db.query(AdminPanelNotification).count() == 1

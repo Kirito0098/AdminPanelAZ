@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -197,12 +198,12 @@ def test_config_file_send_reports_partial_delivery_honestly(ctx, nodes, configs,
     monkeypatch.setattr(
         handler,
         "send_config_for_user",
-        lambda *_a, **_k: (1, "⚠️ Отправлено 1 из 2, не ушло: VPN-ivan-tcp.ovpn"),
+        lambda *_a, **_k: (1, "partial-report"),
     )
 
     asyncio.run(handler.handle_config_file_send(ctx, remote.id, 0))
 
-    assert sent_messages == ["⚠️ Отправлено 1 из 2, не ушло: VPN-ivan-tcp.ovpn"]
+    assert sent_messages == ["partial-report"]
 
 
 def test_empty_profile_file_is_not_sent_to_telegram(db, nodes, configs, monkeypatch):
@@ -449,39 +450,29 @@ def _policy():
     return full_subscriber_policy()
 
 
-def test_batch_timeout_does_not_query_each_config(ctx, nodes, configs, monkeypatch):
-    """Недоступный узел: один таймаут batch, и ни одного per-config запроса."""
+@pytest.mark.parametrize(
+    ("error", "expected_calls", "expected_groups"),
+    [
+        (TimeoutError("agent timeout"), [], frozenset()),
+        (
+            HTTPException(status_code=404, detail={"code": "node_error", "message": "Not Found"}),
+            [("ivan-usa", VpnType.openvpn)],
+            frozenset({"ovpn"}),
+        ),
+    ],
+)
+def test_batch_failure_handling(ctx, nodes, configs, monkeypatch, error, expected_calls, expected_groups):
     _local, remote = configs
     germany, usa = nodes
-    adapter = BatchFailingAdapter("USA", TimeoutError("agent timeout"))
+    adapter = BatchFailingAdapter("USA", error)
     adapters = {germany.id: FakeAdapter("Germany"), usa.id: adapter}
     monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
     monkeypatch.setattr(handler, "resolve_effective_visible_vpn_profiles", lambda db, user: _policy())
 
     protocol_map = handler._load_config_protocol_map(ctx, [remote])
 
-    assert adapter.calls == []
-    assert protocol_map[remote.id] == frozenset()
-
-
-def test_batch_404_keeps_per_config_fallback_for_old_agents(ctx, nodes, configs, monkeypatch):
-    """Старый агент без /profiles/files/batch: 404 → per-config запросы сохраняются."""
-    from fastapi import HTTPException
-
-    _local, remote = configs
-    germany, usa = nodes
-    adapter = BatchFailingAdapter(
-        "USA",
-        HTTPException(status_code=404, detail={"code": "node_error", "message": "Not Found"}),
-    )
-    adapters = {germany.id: FakeAdapter("Germany"), usa.id: adapter}
-    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
-    monkeypatch.setattr(handler, "resolve_effective_visible_vpn_profiles", lambda db, user: _policy())
-
-    protocol_map = handler._load_config_protocol_map(ctx, [remote])
-
-    assert adapter.calls == [("ivan-usa", VpnType.openvpn)]
-    assert protocol_map[remote.id] >= frozenset({"ovpn"})
+    assert adapter.calls == expected_calls
+    assert protocol_map[remote.id] == expected_groups
 
 
 def test_handle_configs_filters_by_the_selected_node(ctx, nodes, configs, monkeypatch):

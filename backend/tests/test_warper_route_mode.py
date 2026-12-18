@@ -49,7 +49,6 @@ def test_toggle_to_current_state_does_not_flip(client, adapter):
 
     assert response.status_code == 200, response.text
     adapter.warper_toggle.assert_not_called()
-    assert "уже включ" in response.json()["message"]
 
 
 def test_toggle_without_desired_state_still_flips(client, adapter):

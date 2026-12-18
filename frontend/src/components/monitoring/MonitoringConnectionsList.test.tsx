@@ -142,18 +142,11 @@ describe('MonitoringConnectionsList: уникальные ключи строк 
 })
 
 describe('MonitoringConnectionsList: отключение всех устройств клиента', () => {
-  it('passes the row node id from the mobile card action', () => {
-    view.desktop = false
-    const onDisconnect = vi.fn()
-
-    renderList(onDisconnect)
-    fireEvent.click(screen.getByRole('button', { name: /Отключить все устройства клиента/ }))
-
-    expect(onDisconnect).toHaveBeenCalledWith('bob', ROW_NODE_ID)
-  })
-
-  it('passes the row node id from the desktop row menu', () => {
-    view.desktop = true
+  it.each([
+    { action: 'mobile card action', desktop: false },
+    { action: 'desktop row menu', desktop: true },
+  ])('passes the row node id from the $action', ({ desktop }) => {
+    view.desktop = desktop
     const onDisconnect = vi.fn()
 
     renderList(onDisconnect)

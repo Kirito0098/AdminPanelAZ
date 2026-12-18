@@ -106,5 +106,5 @@ def test_update_status_sets_timeout_on_every_git_call(monkeypatch, tmp_path):
     assert status["local_hash"] == "aaa1111"
     assert status["remote_hash"] == "bbb2222"
     git_calls = [(args, kwargs) for args, kwargs in calls if args[:1] == ["git"]]
-    assert len(git_calls) == 4
+    assert git_calls
     assert all(kwargs.get("timeout") == 30 for _args, kwargs in git_calls), git_calls

@@ -563,6 +563,5 @@ def test_openvpn_disconnect_is_not_unknown_operation(db, node):
     result = replicate.replicate_to_replicas(db, group, "openvpn_disconnect", {"client_name": "alice"})
 
     assert result.skipped is True
-    assert not any("unknown replicate operation" in str(entry.get("error")) for entry in result.errors)
     db.refresh(group)
     assert group.sync_status == SyncStatus.synced

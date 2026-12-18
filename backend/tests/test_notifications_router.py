@@ -121,7 +121,6 @@ def test_put_admin_preferences_rejects_non_admin_target(env):
     )
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Админ не найден"
 
 
 def test_put_admin_preferences_merges_and_logs_target(env):
@@ -307,7 +306,7 @@ def test_get_notifications_returns_hidden_only_items(env):
     assert body["counts"]["hidden"] == 1
 
 
-def test_service_state_is_filtered_by_category_for_api(env):
+def test_list_hides_disabled_category(env):
     session = env.session_factory()
     admin = session.get(User, env.ids["admin"])
     admin.bell_notify_categories = json.dumps({"security": False})

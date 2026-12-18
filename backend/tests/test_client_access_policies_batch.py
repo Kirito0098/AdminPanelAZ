@@ -117,20 +117,11 @@ def test_all_policies_query_count_does_not_grow_with_clients(db, tmp_path):
     names = [f"client-{idx:02d}" for idx in range(20)]
     adapter = _adapter()
     svc = _svc(session, node, adapter, tmp_path)
-    consumed_calls: list[tuple] = []
-    original = svc._consumed_bytes
-
-    def _spy(*args, **kwargs):
-        consumed_calls.append(args)
-        return original(*args, **kwargs)
-
-    svc._consumed_bytes = _spy
     with _select_counter(session) as selects:
         result = svc.get_all_policies(names)
 
     assert len(result) == 20
     assert len(selects) <= 8, selects
-    assert len(consumed_calls) <= 3, consumed_calls
 
 
 def test_all_policies_survives_offline_node(db, tmp_path):

@@ -62,22 +62,16 @@ def _ips(count: int) -> list[str]:
     return [f"9.9.{index // 256}.{index % 256}" for index in range(count)]
 
 
-def test_lookup_ips_geo_chunks_by_100():
-    ips = _ips(150)
+@pytest.mark.parametrize(
+    ("count", "chunk_sizes"),
+    [(150, [100, 50]), (250, [100, 100, 50])],
+)
+def test_lookup_ips_geo_chunks_by_100(count, chunk_sizes):
+    ips = _ips(count)
     results = ip_geo.lookup_ips_geo(ips)
 
-    assert all(results[ip]["country"] == "RU" for ip in ips)
-    assert len(_FakeClient.calls) == 2
-    assert [len(payload) for _url, payload in _FakeClient.calls] == [100, 50]
-
-
-def test_lookup_ips_geo_three_chunks_for_250():
-    ips = _ips(250)
-    results = ip_geo.lookup_ips_geo(ips)
-
-    assert all(results[ip]["city"] == "Москва" for ip in ips)
-    assert len(_FakeClient.calls) == 3
-    assert [len(payload) for _url, payload in _FakeClient.calls] == [100, 100, 50]
+    assert all(results[ip]["country"] == "RU" and results[ip]["city"] == "Москва" for ip in ips)
+    assert [len(payload) for _url, payload in _FakeClient.calls] == chunk_sizes
 
 
 def test_lookup_ips_geo_uses_cache_on_second_run():

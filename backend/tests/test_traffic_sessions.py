@@ -108,16 +108,18 @@ def test_ports_of_one_ip_merge_into_a_single_source(monkeypatch):
     db.close()
 
 
-def test_missing_real_address_uses_placeholder(monkeypatch):
+def test_missing_real_address_groups_into_one_source(monkeypatch):
     db = _session()
     monkeypatch.setattr(sessions, "lookup_ips_geo", lambda ips, **kw: {})
     _add_session(db, session_key="a", real_address=None)
+    _add_session(db, session_key="b", real_address=None)
     db.commit()
 
     result = sessions.fetch_client_sessions(db, [1], "client")
 
     assert result["sources_total"] == 1
-    assert result["by_source"][0]["client_ip"] == "неизвестно"
+    assert result["by_source"][0]["client_ip"]
+    assert result["by_source"][0]["sessions_count"] == 2
     db.close()
 
 

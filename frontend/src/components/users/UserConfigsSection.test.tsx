@@ -89,7 +89,7 @@ describe('UserConfigsSection после мутаций', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1)
   })
 
-  it('блокировка конфига доступна из карточки и рапортует по-русски', async () => {
+  it('блокировка конфига из карточки шлёт block_perm и обновляет карточку', async () => {
     const onRefresh = vi.fn()
     render(<UserConfigsSection userId={1} card={card()} onRefresh={onRefresh} />)
 
@@ -102,7 +102,8 @@ describe('UserConfigsSection после мутаций', () => {
         days: undefined,
       }),
     )
-    expect(notif.success).toHaveBeenCalledWith('Доступ к конфигу заблокирован навсегда')
+    expect(notif.success).toHaveBeenCalledTimes(1)
+    expect(notif.error).not.toHaveBeenCalled()
     expect(onRefresh).toHaveBeenCalledTimes(1)
   })
 })

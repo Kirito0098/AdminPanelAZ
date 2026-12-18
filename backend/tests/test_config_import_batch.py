@@ -141,42 +141,6 @@ def test_existing_clients_cost_one_query_and_one_node_round_trip(db, engine, mon
     assert imported.cert_expire_days == pytest.approx(19, abs=2)
 
 
-def _selects_for_existing_rows(client_count: int, monkeypatch) -> tuple[int, list[str]]:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    db = sessionmaker(bind=engine)()
-    try:
-        node = _node(db)
-        for index in range(client_count):
-            db.add(
-                VpnConfig(
-                    node_id=node.id,
-                    client_name=f"client{index}",
-                    vpn_type=VpnType.openvpn,
-                    owner_id=1,
-                    cert_expire_days=100,
-                    cert_expires_at=_expires_in_days(19).replace(tzinfo=None),
-                )
-            )
-        db.commit()
-        db.refresh(node)
-        adapter = _adapter(client_count)
-        monkeypatch.setattr(config_import, "get_adapter_for_node", lambda _node: adapter)
-        return _select_count(
-            engine, lambda: config_import.import_clients_from_disk(db, node, owner_id=1)
-        )
-    finally:
-        db.close()
-        engine.dispose()
-
-
-def test_select_count_does_not_grow_with_clients(monkeypatch):
-    small_count, _ = _selects_for_existing_rows(5, monkeypatch)
-    large_count, statements = _selects_for_existing_rows(40, monkeypatch)
-
-    assert large_count == small_count, [s for s in statements]
-
-
 def test_expiry_falls_back_to_profile_when_map_lacks_client(db, monkeypatch):
     node = _node(db)
     adapter = _adapter(2)

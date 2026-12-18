@@ -27,32 +27,24 @@ OPENVPN_PAGE_API = (
 )
 
 
-def _service(tmp_path, *, openvpn: bool) -> FeatureToggleService:
-    env_file = tmp_path / ".env"
+def _service(root, *, openvpn: bool) -> FeatureToggleService:
+    root.mkdir(parents=True, exist_ok=True)
+    env_file = root / ".env"
     env_file.write_text(f"FEATURE_OPENVPN_ENABLED={str(openvpn).lower()}\n", encoding="utf-8")
     return FeatureToggleService(env_file)
 
 
 @pytest.mark.parametrize("path", OPENVPN_PAGE_API)
-def test_openvpn_page_api_paths_belong_to_openvpn_toggle(path):
+def test_openvpn_page_api_is_gated_by_openvpn_toggle(tmp_path, path):
     assert _modules_for_path(path) == ("openvpn",)
 
-
-@pytest.mark.parametrize("path", OPENVPN_PAGE_API)
-def test_openvpn_page_api_is_blocked_when_openvpn_toggle_disabled(tmp_path, path):
-    service = _service(tmp_path, openvpn=False)
-
-    blocked = check_path_access(path, service=service)
-
+    disabled = _service(tmp_path / "disabled", openvpn=False)
+    blocked = check_path_access(path, service=disabled)
     assert blocked is not None
     assert blocked[0] == "openvpn"
 
-
-@pytest.mark.parametrize("path", OPENVPN_PAGE_API)
-def test_openvpn_page_api_is_available_when_openvpn_toggle_enabled(tmp_path, path):
-    service = _service(tmp_path, openvpn=True)
-
-    assert check_path_access(path, service=service) is None
+    enabled = _service(tmp_path / "enabled", openvpn=True)
+    assert check_path_access(path, service=enabled) is None
 
 
 @pytest.fixture()
@@ -104,4 +96,4 @@ def test_nodes_openvpn_handlers_reject_when_openvpn_disabled(db, monkeypatch, ha
             nodes_router.get_openvpn_multihome(node_id=node.id, _=admin, db=db)
 
     assert exc.value.status_code == 403
-    assert "отключён" in exc.value.detail
+    assert exc.value.detail

@@ -52,30 +52,16 @@ function renderIndex() {
 }
 
 describe('IndexEntry: вход ведёт туда, где есть раздел', () => {
-  it('«Клиенты» выключены, «Абоненты» включены → /users', async () => {
-    flags.clients_page = false
-    flags.user_provisioning = true
+  it.each([
+    { name: '«Клиенты» выключены, «Абоненты» включены → /users', clients: false, provisioning: true, target: 'users-page' },
+    { name: '«Клиенты» включены → дашборд', clients: true, provisioning: true, target: 'dashboard-page' },
+    { name: 'оба раздела выключены → дашборд, без петли', clients: false, provisioning: false, target: 'dashboard-page' },
+  ])('$name', async ({ clients, provisioning, target }) => {
+    flags.clients_page = clients
+    flags.user_provisioning = provisioning
 
     renderIndex()
 
-    expect(await screen.findByText('users-page')).toBeTruthy()
-  })
-
-  it('«Клиенты» включены → дашборд', async () => {
-    flags.clients_page = true
-    flags.user_provisioning = true
-
-    renderIndex()
-
-    expect(await screen.findByText('dashboard-page')).toBeTruthy()
-  })
-
-  it('оба раздела выключены → дашборд, без петли', async () => {
-    flags.clients_page = false
-    flags.user_provisioning = false
-
-    renderIndex()
-
-    expect(await screen.findByText('dashboard-page')).toBeTruthy()
+    expect(await screen.findByText(target)).toBeTruthy()
   })
 })

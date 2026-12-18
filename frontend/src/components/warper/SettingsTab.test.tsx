@@ -45,7 +45,7 @@ vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
 
-import SettingsTab from '@/components/warper/SettingsTab'
+import SettingsTab, { resolveWarpKeySource } from '@/components/warper/SettingsTab'
 
 const HEALTH = { installed: true } as never
 
@@ -107,13 +107,6 @@ describe('SettingsTab черновики при смене узла', () => {
     )
   })
 
-  it('у тумблеров FullVPN и автопатча есть доступные имена', async () => {
-    render(<SettingsTab health={HEALTH} />)
-
-    expect(await screen.findByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
-    expect(screen.getByRole('switch', { name: 'Автопатч DNS: выключен' })).toBeTruthy()
-  })
-
   it('на HA-реплике блокирует проверку и установку обновлений AZ-WARP', async () => {
     render(<SettingsTab health={HEALTH} readonly />)
 
@@ -164,5 +157,16 @@ describe('SettingsTab серверные поля при смене узла', (
     expect(screen.getByRole('switch', { name: 'FullVPN: выключен' })).toBeTruthy()
     const saveButtons = screen.getAllByRole('button', { name: 'Сохранить' }) as HTMLButtonElement[]
     expect(saveButtons.every((btn) => btn.disabled)).toBe(true)
+  })
+})
+
+describe('resolveWarpKeySource', () => {
+  it('классифицирует пути ключей и пустое значение', () => {
+    expect(resolveWarpKeySource('/etc/wireguard/warp.conf')).toBe('system')
+    expect(resolveWarpKeySource('/root/warper/wgcf/wgcf-profile.conf')).toBe('wgcf')
+    expect(resolveWarpKeySource('/root/wgcf-profile.conf')).toBe('root')
+    expect(resolveWarpKeySource('local')).toBe('auto')
+    expect(resolveWarpKeySource('')).toBeNull()
+    expect(resolveWarpKeySource(undefined)).toBeNull()
   })
 })

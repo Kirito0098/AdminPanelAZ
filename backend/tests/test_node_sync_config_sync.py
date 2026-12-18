@@ -62,40 +62,11 @@ def _group(db, primary: Node, replicas: list[Node], *, mode: str = "auto") -> No
     return group
 
 
-def test_skipped_offline_replica_is_an_error_not_synced(db, monkeypatch):
-    primary = _node(db, "primary", "127.0.0.1")
-    replica = _node(db, "replica", "127.0.0.2", status=NodeStatus.offline)
-    group = _group(db, primary, [replica])
-
-    monkeypatch.setattr(
-        config_sync,
-        "run_edit_files_transfer",
-        lambda *_a, **_k: {
-            "success": False,
-            "per_node": [
-                {
-                    "node_id": replica.id,
-                    "node_name": replica.name,
-                    "status": "skipped",
-                    "transferred_files": [],
-                    "failed": [],
-                    "error": "Узел offline",
-                }
-            ],
-        },
-    )
-
-    result = config_sync.replicate_config_files(db, group, ["include_hosts"])
-
-    assert result["success"] is False
-    db.refresh(group)
-    assert group.sync_status != SyncStatus.synced
-    assert group.sync_status == SyncStatus.failed
-    assert group.last_sync_error
-    assert "offline" in group.last_sync_error
-
-
-def test_failed_replica_stays_failed(db, monkeypatch):
+@pytest.mark.parametrize(
+    "status, error_text",
+    [("skipped", "offline"), ("failed", "boom")],
+)
+def test_failed_replica_marks_group_failed(db, monkeypatch, status, error_text):
     primary = _node(db, "primary", "127.0.0.1")
     replica = _node(db, "replica", "127.0.0.2")
     group = _group(db, primary, [replica])
@@ -109,10 +80,14 @@ def test_failed_replica_stays_failed(db, monkeypatch):
                 {
                     "node_id": replica.id,
                     "node_name": replica.name,
-                    "status": "failed",
+                    "status": status,
                     "transferred_files": [],
-                    "failed": [{"file": "include-hosts.txt", "error": "boom"}],
-                    "error": "boom",
+                    "failed": (
+                        []
+                        if status == "skipped"
+                        else [{"file": "include-hosts.txt", "error": error_text}]
+                    ),
+                    "error": "Узел offline" if status == "skipped" else error_text,
                 }
             ],
         },
@@ -123,6 +98,8 @@ def test_failed_replica_stays_failed(db, monkeypatch):
     assert result["success"] is False
     db.refresh(group)
     assert group.sync_status == SyncStatus.failed
+    assert group.last_sync_error
+    assert error_text in group.last_sync_error
 
 
 def test_successful_replica_marks_group_synced(db, monkeypatch):

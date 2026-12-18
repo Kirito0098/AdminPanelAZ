@@ -53,21 +53,28 @@ const props = {
 afterEach(cleanup)
 
 describe('UsersTable: приостановка администратора', () => {
-  it('не предлагает «Приостановить» для администратора', () => {
-    render(<UsersTable {...props} users={[user('admin')]} />)
-    expect(screen.queryByText('Приостановить')).toBeNull()
-    expect(screen.queryByText('Возобновить')).toBeNull()
-  })
+  const cases: Array<{
+    name: string
+    role: User['role']
+    suspendedAt: string | null
+    suspend: boolean
+    resume: boolean
+  }> = [
+    { name: 'администратору', role: 'admin', suspendedAt: null, suspend: false, resume: false },
+    { name: 'обычному абоненту', role: 'user', suspendedAt: null, suspend: true, resume: false },
+    {
+      name: 'приостановленному администратору',
+      role: 'admin',
+      suspendedAt: '2026-01-02T00:00:00',
+      suspend: false,
+      resume: true,
+    },
+  ]
 
-  it('предлагает «Приостановить» обычному абоненту', () => {
-    render(<UsersTable {...props} users={[user('user')]} />)
-    expect(screen.getByText('Приостановить')).toBeTruthy()
-  })
-
-  it('администратору с приостановкой оставляет «Возобновить»', () => {
-    const admin = { ...user('admin'), suspended_at: '2026-01-02T00:00:00' }
-    render(<UsersTable {...props} users={[admin]} />)
-    expect(screen.getByText('Возобновить')).toBeTruthy()
-    expect(screen.queryByText('Приостановить')).toBeNull()
+  it.each(cases)('меню действий для $name', ({ role, suspendedAt, suspend, resume }) => {
+    const item = { ...user(role), suspended_at: suspendedAt }
+    render(<UsersTable {...props} users={[item]} />)
+    expect(screen.queryByText('Приостановить') !== null).toBe(suspend)
+    expect(screen.queryByText('Возобновить') !== null).toBe(resume)
   })
 })

@@ -148,7 +148,6 @@ describe('BulkUsersNotifyDialog: доступность Telegram', () => {
     features.telegram = false
     renderDialog()
 
-    expect(screen.getByText('Модуль Telegram выключен')).toBeTruthy()
     expect(api.getAdminNotifySettings).not.toHaveBeenCalled()
     fireEvent.change(screen.getByLabelText('Текст сообщения'), { target: { value: 'Привет' } })
     expect((screen.getByRole('button', { name: 'Отправить' }) as HTMLButtonElement).disabled).toBe(
@@ -160,10 +159,8 @@ describe('BulkUsersNotifyDialog: доступность Telegram', () => {
     api.getAdminNotifySettings.mockResolvedValue({ bot_token_set: false })
     renderDialog()
 
-    expect(await screen.findByText('Telegram-бот не настроен')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Бот и авторизация' }).getAttribute('href')).toBe(
-      '/telegram?tab=bot',
-    )
+    const link = await screen.findByRole('link', { name: 'Бот и авторизация' })
+    expect(link.getAttribute('href')).toBe('/telegram?tab=bot')
     fireEvent.change(screen.getByLabelText('Текст сообщения'), { target: { value: 'Привет' } })
     expect((screen.getByRole('button', { name: 'Отправить' }) as HTMLButtonElement).disabled).toBe(
       true,

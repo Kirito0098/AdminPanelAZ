@@ -15,7 +15,6 @@ from starlette.datastructures import UploadFile
 
 from app.routers import backups as backups_mod
 
-TOO_LARGE = "Размер архива превышает 200 МБ"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -66,32 +65,25 @@ def _upload(monkeypatch, manager, file: UploadFile, headers: dict[str, str] | No
     )
 
 
-def test_declared_file_size_over_limit_is_rejected_without_reading(tmp_path, monkeypatch):
+@pytest.mark.parametrize("declared_by", ["file_size", "content_length"])
+def test_declared_size_over_limit_is_rejected_without_reading(tmp_path, monkeypatch, declared_by):
     manager = _manager(tmp_path)
-    file = UploadFile(
-        _NoReadAllowed(),
-        filename="adminpanelaz_big.tar.gz",
-        size=backups_mod.MAX_BACKUP_UPLOAD_BYTES + 1,
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        _upload(monkeypatch, manager, file)
-
-    assert exc.value.status_code == 413
-    assert exc.value.detail == TOO_LARGE
-    assert manager.list_backups() == []
-
-
-def test_content_length_over_limit_is_rejected_without_reading(tmp_path, monkeypatch):
-    manager = _manager(tmp_path)
-    file = UploadFile(_NoReadAllowed(), filename="adminpanelaz_big.tar.gz")
-    headers = {"content-length": str(backups_mod.MAX_BACKUP_UPLOAD_BYTES + 5 * 1024 * 1024)}
+    if declared_by == "file_size":
+        file = UploadFile(
+            _NoReadAllowed(),
+            filename="adminpanelaz_big.tar.gz",
+            size=backups_mod.MAX_BACKUP_UPLOAD_BYTES + 1,
+        )
+        headers = None
+    else:
+        file = UploadFile(_NoReadAllowed(), filename="adminpanelaz_big.tar.gz")
+        headers = {"content-length": str(backups_mod.MAX_BACKUP_UPLOAD_BYTES + 5 * 1024 * 1024)}
 
     with pytest.raises(HTTPException) as exc:
         _upload(monkeypatch, manager, file, headers=headers)
 
     assert exc.value.status_code == 413
-    assert exc.value.detail == TOO_LARGE
+    assert manager.list_backups() == []
 
 
 def test_upload_streams_archive_to_disk_in_bounded_chunks(tmp_path, monkeypatch):

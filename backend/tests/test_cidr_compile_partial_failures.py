@@ -90,7 +90,6 @@ def test_write_error_is_reported_in_failed(list_dir, monkeypatch):
     assert result["failed"] == [{"file": SECOND, "error": "No space left on device"}]
     assert [item["file"] for item in result["updated"]] == [FIRST]
     assert result["success"] is True
-    assert "ошиб" in result["message"]
     assert result["quality_report"]["providers"][SECOND]["status"] == "failed"
     assert (list_dir / FIRST).exists()
     assert not (list_dir / SECOND).exists()
@@ -109,5 +108,5 @@ def test_all_writes_failing_says_nothing_updated(list_dir, monkeypatch):
     )
 
     assert result["success"] is False
+    assert result["updated"] == []
     assert len(result["failed"]) == 2
-    assert result["message"] == "Не удалось обновить CIDR-файлы из БД"

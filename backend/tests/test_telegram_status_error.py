@@ -9,7 +9,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import User, UserRole
-from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_bot_handlers import status as status_handler
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
 
@@ -68,4 +67,5 @@ def test_status_reports_node_error_as_message(db, monkeypatch):
 
     asyncio.run(status_handler.handle_status(ctx))
 
-    assert sent_messages == [i18n.STATUS_UNAVAILABLE]
+    assert len(sent_messages) == 1
+    assert "node down" not in sent_messages[0]

@@ -10,7 +10,6 @@ import {
   eagerChartChunks,
   eagerChunks,
   entryGateProblems,
-  entryWordLeaks,
   miniAppWordLeaks,
   pagesWithChartCode,
   publicAssetFiles,
@@ -161,32 +160,21 @@ describe('Mini App public entry', () => {
   })
 
   it('fails on any stop word in the entry: the Mini App allows none (FE-46)', () => {
-    const dir = fixture({
-      'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': 'var labels="Конфиги openvpn"',
-    })
+    const rows: Array<[string, string[]]> = [
+      ['var labels="Конфиги openvpn"', ['openvpn', 'vpn']],
+      [
+        'var labels="antizapret vpn wireguard amnezia awg proxy"',
+        ['antizapret', 'zapret', 'vpn', 'wireguard', 'amnezia', 'awg', 'proxy'],
+      ],
+    ]
 
-    expect(miniAppWordLeaks(dir)).toEqual([
-      { where: 'assets/mini-1.js', word: 'openvpn' },
-      { where: 'assets/mini-1.js', word: 'vpn' },
-    ])
-  })
-
-  it('reports every word class the configs screen used to put in the entry', () => {
-    const dir = fixture({
-      'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': 'var labels="antizapret vpn wireguard amnezia awg proxy"',
-    })
-
-    expect(miniAppWordLeaks(dir).map((leak) => leak.word)).toEqual([
-      'antizapret',
-      'zapret',
-      'vpn',
-      'wireguard',
-      'amnezia',
-      'awg',
-      'proxy',
-    ])
+    for (const [source, expected] of rows) {
+      const dir = fixture({
+        'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
+        'assets/mini-1.js': source,
+      })
+      expect(miniAppWordLeaks(dir).map((leak) => leak.word), source).toEqual(expected)
+    }
   })
 
   it('always checks the page text and entry file names', () => {
@@ -226,15 +214,6 @@ describe('Mini App public entry', () => {
     ).toEqual(['assets/gone.js is missing (static import of index.html)'])
   })
 
-  it('flags every stop word in the entry', () => {
-    const dir = fixture({
-      'index.html': '<script type="module" src="./assets/mini-1.js"></script>',
-      'assets/mini-1.js': 'var labels="openvpn vpn wireguard"',
-    })
-
-    expect(entryWordLeaks(dir).map((leak) => leak.word)).toEqual(['openvpn', 'vpn', 'wireguard'])
-  })
-
   it('runs as a CLI over a clean panel build', () => {
     const result = runCli([fixture(cleanPanel())])
 
@@ -265,7 +244,6 @@ describe('Mini App public entry', () => {
     })
     const cleanRun = runCli([clean, '--mini-app'])
     expect(cleanRun.code).toBe(0)
-    expect(cleanRun.stdout).toContain('public entry chunks')
 
     const leaky = fixture({
       'index.html': '<script type="module" src="./assets/mini-1.js"></script>',

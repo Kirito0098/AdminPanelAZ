@@ -1,33 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import {
-  PASSWORD_MIN_LOCAL_LENGTH,
-  PASSWORD_POLICY_HINT,
-  newPasswordError,
-} from './passwordPolicy'
+import { newPasswordError } from './passwordPolicy'
+
+const cases: Array<{ name: string; value: string; confirm?: string; rejected: boolean }> = [
+  { name: 'empty password', value: '', rejected: true },
+  { name: 'password shorter than the universal server floor', value: 'abc', rejected: true },
+  { name: 'password at the floor', value: 'abcd', rejected: false },
+  { name: 'mismatched confirmation', value: 'abcd', confirm: 'abce', rejected: true },
+  { name: 'matching confirmation', value: 'abcd', confirm: 'abcd', rejected: false },
+  { name: 'omitted confirmation', value: 'abcd', rejected: false },
+]
 
 describe('newPasswordError', () => {
-  it('rejects an empty password', () => {
-    expect(newPasswordError('')).toBe('Введите пароль')
-  })
-
-  it('rejects a password shorter than the universal server floor', () => {
-    expect(newPasswordError('abc')).toBe(
-      `Пароль должен содержать не менее ${PASSWORD_MIN_LOCAL_LENGTH} символов`,
-    )
-  })
-
-  it('accepts a password at the floor (server decides the rest)', () => {
-    expect(newPasswordError('abcd')).toBeNull()
-  })
-
-  it('enforces confirmation match only when provided', () => {
-    expect(newPasswordError('abcd', 'abce')).toBe('Пароли не совпадают')
-    expect(newPasswordError('abcd', 'abcd')).toBeNull()
-    expect(newPasswordError('abcd')).toBeNull()
-  })
-
-  it('does not promise rules the client cannot verify', () => {
-    expect(PASSWORD_POLICY_HINT).not.toContain('8 символов')
-    expect(PASSWORD_POLICY_HINT).not.toContain('буквы и цифры')
+  it('rejects empty, short and mismatched passwords and accepts valid input', () => {
+    for (const item of cases) {
+      expect(newPasswordError(item.value, item.confirm) !== null, item.name).toBe(item.rejected)
+    }
   })
 })

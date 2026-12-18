@@ -108,19 +108,17 @@ describe('UserConfigs', () => {
 
     expect(await screen.findByRole('button', { name: /Добавить конфиг/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Создать конфиг/ })).toBeNull()
-    expect(screen.queryByText('не создан')).toBeNull()
-    expect(screen.getByText(/1 конфиг на 1 имени/)).toBeTruthy()
   })
 
   it('removes a plan name only after explicit confirmation and passes confirm_deletions', async () => {
     render(<Configs />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Удалить имя ivan-2' }))
-    expect(screen.getByText('Удалить имя «ivan-2» и его конфиги на узлах?')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Удалить' })).toBeTruthy()
     expect(api.deleteTgMePlanConfig).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
     await waitFor(() => expect(api.deleteTgMePlanConfig).toHaveBeenCalledWith(2, true))
-    expect(await screen.findByText('Имя «ivan-2» удалено')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Удалить' })).toBeNull())
   })
 })

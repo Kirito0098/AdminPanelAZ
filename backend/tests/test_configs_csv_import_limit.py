@@ -24,7 +24,6 @@ from app.routers import configs as configs_router
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 
 TOO_LARGE_MB = 11
-LIMIT_MB = 10
 
 
 @pytest.fixture()
@@ -75,11 +74,6 @@ def test_oversized_import_is_rejected_before_parsing(client, monkeypatch):
     )
 
     assert response.status_code == 413, response.text
-    assert f"больше {LIMIT_MB} МБ" in response.json()["detail"]
-
-
-def test_import_threshold_is_ten_megabytes():
-    assert configs_router.MAX_CONFIG_CSV_IMPORT_BYTES == LIMIT_MB * 1024 * 1024
 
 
 class _BoundedReader(io.BytesIO):

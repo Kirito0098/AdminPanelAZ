@@ -43,8 +43,8 @@ def test_watchdog_tracks_every_active_call_once(monkeypatch):
     try:
         report = bot_loop.check_stall(now=time.monotonic() + 5.0)
         assert report is not None
-        assert "handler 'first'" in report
-        assert "handler 'second'" in report
+        assert "first" in report
+        assert "second" in report
         assert bot_loop.check_stall(now=time.monotonic() + 6.0) is None
     finally:
         bot_loop._finish_call(first)

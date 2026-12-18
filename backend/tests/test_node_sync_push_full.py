@@ -616,25 +616,24 @@ def _preflight_env(monkeypatch, health):
     return db, group
 
 
-def test_preflight_busy_agent_returns_retryable_blocker(monkeypatch):
-    """A held per-node slot must reach the admin as «повторите позже», not a raw exception."""
-    db, group = _preflight_env(monkeypatch, NodeHttpBusy("127.0.0.1:9100"))
+@pytest.mark.parametrize(
+    "health_exc",
+    [
+        pytest.param(NodeHttpBusy("127.0.0.1:9100"), id="node_http_busy"),
+        pytest.param(
+            HTTPException(status_code=503, detail=link_error_detail(CODE_BUSY, "Агент узла занят другой операцией")),
+            id="agent_503_busy",
+        ),
+    ],
+)
+def test_preflight_busy_agent_returns_retryable_blocker(monkeypatch, health_exc):
+    db, group = _preflight_env(monkeypatch, health_exc)
 
     blockers = push_full.preflight_push_full_links(db, group)
 
     assert [item["code"] for item in blockers] == [CODE_BUSY]
-    assert "повторите" in blockers[0]["hint"].lower()
     assert blockers[0]["node_name"] == "primary"
-
-
-def test_preflight_agent_busy_http_error_returns_retryable_blocker(monkeypatch):
-    """The agent's own 503 node_busy is re-raised by check_node_health and must not abort Setup."""
-    exc = HTTPException(status_code=503, detail=link_error_detail(CODE_BUSY, "Агент узла занят другой операцией"))
-    db, group = _preflight_env(monkeypatch, exc)
-
-    blockers = push_full.preflight_push_full_links(db, group)
-
-    assert [item["code"] for item in blockers] == [CODE_BUSY]
+    assert blockers[0]["hint"]
 
 
 def test_preflight_offline_node_still_blocks_push_full(monkeypatch):

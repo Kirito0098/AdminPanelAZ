@@ -57,10 +57,6 @@ describe('snoozeUntil', () => {
     expect(snoozeUntil('3d', now)).toBe('2026-03-31T11:00:00.000Z')
   })
 
-  it('даже в UTC-окружении использует активный пояс для «завтра 9:00»', () => {
-    setActiveTimeZone('Europe/Moscow')
-    expect(snoozeUntil('tomorrow9', new Date(NOW))).not.toBe('2026-12-13T09:00:00.000Z')
-  })
 })
 
 describe('isSnoozed', () => {

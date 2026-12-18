@@ -194,15 +194,32 @@ def _awg2_tar(*, amnezia_files: dict[str, bytes], client_files: dict[str, bytes]
     return buf.getvalue()
 
 
-def test_empty_wireguard_archive_is_imported_to_clear_replica():
+@pytest.mark.parametrize(
+    ("sync", "export_attr", "import_attr"),
+    [
+        pytest.param(
+            vpn_state_sync._copy_all_wireguard_profiles_from_primary,
+            "export_wireguard_client_profiles_archive",
+            "import_wireguard_client_profiles_archive",
+            id="wireguard",
+        ),
+        pytest.param(
+            vpn_state_sync.copy_openvpn_profiles_from_primary,
+            "export_openvpn_client_profiles_archive",
+            "import_openvpn_client_profiles_archive",
+            id="openvpn",
+        ),
+    ],
+)
+def test_empty_profile_archive_is_forwarded_to_replica(sync, export_attr, import_attr):
     primary = MagicMock()
     replica = MagicMock()
     archive = _empty_tar_gz()
-    primary.export_wireguard_client_profiles_archive.return_value = archive
+    getattr(primary, export_attr).return_value = archive
 
-    vpn_state_sync._copy_all_wireguard_profiles_from_primary(primary, replica)
+    sync(primary, replica)
 
-    replica.import_wireguard_client_profiles_archive.assert_called_once_with(archive)
+    getattr(replica, import_attr).assert_called_once_with(archive)
 
 
 def test_awg2_installed_with_zero_clients_is_not_empty_state_error():
@@ -228,17 +245,6 @@ def test_awg2_missing_server_state_still_raises_empty_state_error():
 
     with pytest.raises(vpn_state_sync.Awg2EmptyStateError):
         vpn_state_sync.sync_amneziawg2_state_from_primary(primary, replica)
-
-
-def test_empty_openvpn_archive_is_sent_to_agent():
-    primary = MagicMock()
-    replica = MagicMock()
-    archive = _empty_tar_gz()
-    primary.export_openvpn_client_profiles_archive.return_value = archive
-
-    vpn_state_sync.copy_openvpn_profiles_from_primary(primary, replica)
-
-    replica.import_openvpn_client_profiles_archive.assert_called_once_with(archive)
 
 
 def test_concurrent_banned_clients_updates_do_not_lose_names(tmp_path, monkeypatch):

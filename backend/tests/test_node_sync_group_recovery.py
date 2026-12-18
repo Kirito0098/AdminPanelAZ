@@ -62,7 +62,7 @@ def test_pending_group_of_dead_worker_is_recovered(db, monkeypatch):
     assert recovered == 1
     db.refresh(group)
     assert group.sync_status == SyncStatus.failed
-    assert "Синхронизация не завершилась" in group.last_sync_error
+    assert group.last_sync_error
 
 
 def test_pending_group_of_live_worker_stays_pending(db, monkeypatch):

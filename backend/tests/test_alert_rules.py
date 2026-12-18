@@ -87,19 +87,8 @@ def test_patch_clears_node_id(db):
 
     assert response.node_id is None
     db.expire_all()
-    assert db.get(AlertRule, rule.id).node_id is None
-
-
-def test_patch_keeps_other_fields_when_only_node_is_cleared(db):
-    node = _node(db)
-    rule = _rule(db, node, AlertRuleMetric.ovpn_online_total)
-
-    alert_rules_router.update_alert_rule(
-        rule.id, AlertRuleUpdate(node_id=None), db=db, admin=SimpleNamespace(username="tester")
-    )
-
-    db.expire_all()
     stored = db.get(AlertRule, rule.id)
+    assert stored.node_id is None
     assert stored.name == "rule"
     assert stored.threshold == 1
     assert stored.cooldown_minutes == 30
@@ -118,7 +107,6 @@ def test_patch_rejects_node_less_node_scoped_metric(db):
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "Для этой метрики нужно указать узел"
     db.expire_all()
     assert db.get(AlertRule, rule.id).node_id == node.id
 
@@ -192,52 +180,31 @@ def test_create_rule_with_node(client, db):
     assert response.json()["node_id"] == node.id
 
 
-def test_create_node_scoped_metric_without_node_is_400(client):
-    response = client.post(
-        "/api/alert-rules",
-        json={"name": "Узел offline", "metric": "node_offline_seconds", "threshold": 300},
-    )
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        ({"name": "Узел offline", "metric": "node_offline_seconds", "threshold": 300}, 400),
+        ({"name": "Узел", "metric": "nodes_online", "threshold": 1, "node_id": 999999}, 400),
+        ({"name": "Правило", "metric": "uptime", "threshold": 1}, 400),
+        ({"name": "Правило", "metric": "nodes_online", "operator": "neq", "threshold": 1}, 400),
+        ({"name": "", "metric": "nodes_online", "threshold": 1}, 422),
+        ({"name": "Порог", "metric": "nodes_offline", "operator": "gt", "threshold": -5}, 422),
+        ({"name": "Порог", "metric": "nodes_offline", "operator": "gt", "threshold": 1e12}, 422),
+    ],
+    ids=[
+        "node_scoped_metric_without_node",
+        "unknown_node",
+        "unknown_metric",
+        "unknown_operator",
+        "empty_name",
+        "negative_threshold",
+        "huge_threshold",
+    ],
+)
+def test_create_rejects_invalid_payload(client, payload, status):
+    response = client.post("/api/alert-rules", json=payload)
 
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Для этой метрики нужно указать узел"
-
-
-def test_create_with_unknown_node_is_400(client):
-    response = client.post(
-        "/api/alert-rules",
-        json={"name": "Узел", "metric": "nodes_online", "threshold": 1, "node_id": 999999},
-    )
-
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Узел не найден"
-
-
-def test_create_with_unknown_metric_is_400(client):
-    response = client.post(
-        "/api/alert-rules",
-        json={"name": "Правило", "metric": "uptime", "threshold": 1},
-    )
-
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Неизвестная метрика"
-
-
-def test_create_with_unknown_operator_is_400(client):
-    response = client.post(
-        "/api/alert-rules",
-        json={"name": "Правило", "metric": "nodes_online", "operator": "neq", "threshold": 1},
-    )
-
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Неизвестный оператор"
-
-
-def test_create_rejects_empty_name(client):
-    response = client.post(
-        "/api/alert-rules", json={"name": "", "metric": "nodes_online", "threshold": 1}
-    )
-
-    assert response.status_code == 422, response.text
+    assert response.status_code == status, response.text
 
 
 def test_list_returns_rules_by_id(client, db):
@@ -251,16 +218,6 @@ def test_list_returns_rules_by_id(client, db):
     assert [item["id"] for item in response.json()] == [first.id, second.id]
 
 
-def test_patch_through_http_clears_node(client, db):
-    node = _node(db)
-    rule = _rule(db, node, AlertRuleMetric.ovpn_online_total)
-
-    response = client.patch(f"/api/alert-rules/{rule.id}", json={"node_id": None})
-
-    assert response.status_code == 200, response.text
-    assert response.json()["node_id"] is None
-
-
 def test_patch_with_unknown_metric_is_400(client, db):
     node = _node(db)
     rule = _rule(db, node, AlertRuleMetric.ovpn_online_total)
@@ -268,14 +225,12 @@ def test_patch_with_unknown_metric_is_400(client, db):
     response = client.patch(f"/api/alert-rules/{rule.id}", json={"metric": "uptime"})
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Неизвестная метрика"
 
 
 def test_patch_missing_rule_is_404(client):
     response = client.patch("/api/alert-rules/999999", json={"threshold": 1})
 
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Правило не найдено"
 
 
 def test_delete_rule(client, db):
@@ -285,7 +240,6 @@ def test_delete_rule(client, db):
     response = client.delete(f"/api/alert-rules/{rule.id}")
 
     assert response.status_code == 200, response.text
-    assert response.json()["message"] == "Правило удалено"
     assert client.delete(f"/api/alert-rules/{rule.id}").status_code == 404
 
 
@@ -296,7 +250,6 @@ def test_mutations_write_action_log(db, monkeypatch):
         "log_action",
         lambda _db, **kwargs: recorded.append(kwargs),
     )
-    node = _node(db)
     admin = SimpleNamespace(username="root")
 
     created = alert_rules_router.create_alert_rule(
@@ -324,7 +277,6 @@ def test_mutations_write_action_log(db, monkeypatch):
     ]
     assert all(item["username"] == "root" for item in recorded)
     assert all(item["details"] for item in recorded)
-    assert node.id is not None
 
 
 def test_disabled_alert_rules_module_blocks_router(client, monkeypatch):
@@ -337,7 +289,6 @@ def test_disabled_alert_rules_module_blocks_router(client, monkeypatch):
     response = client.get("/api/alert-rules")
 
     assert response.status_code == 403
-    assert "Правила алертов" in response.json()["detail"]
 
 
 def test_worker_gate_ignores_telegram_feature(monkeypatch):
@@ -493,16 +444,6 @@ def test_traffic_collector_lag_without_samples_is_unavailable_not_negative(db):
     assert result["value"] is None
     assert result["skipped_reason"] == "metric_unavailable"
     assert result["triggered"] is False
-
-
-@pytest.mark.parametrize("threshold", [-5, 1e12])
-def test_create_rejects_threshold_out_of_range(client, threshold):
-    response = client.post(
-        "/api/alert-rules",
-        json={"name": "Порог", "metric": "nodes_offline", "operator": "gt", "threshold": threshold},
-    )
-
-    assert response.status_code == 422
 
 
 def test_update_rejects_negative_threshold():

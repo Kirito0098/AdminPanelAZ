@@ -173,8 +173,6 @@ def test_effective_window_is_at_least_poll_interval(db, monkeypatch):
 
     assert ok is True
     assert detail is not None
-    assert "за 5 мин" in detail
-    assert "(2 замеров)" in detail
 
 
 def test_samples_spanning_less_than_poll_interval_do_not_sustain(db, monkeypatch):

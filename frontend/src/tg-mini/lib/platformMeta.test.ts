@@ -32,7 +32,7 @@ describe('guessInstallPlatform', () => {
 
   it('falls back to a neutral default, not Windows, when the user agent says nothing', () => {
     setTelegramPlatform('web')
-    expect(guessInstallPlatform('')).not.toBe('windows')
+    expect(guessInstallPlatform('')).toBe('android')
   })
 
   it('keeps the mobile platforms Telegram reports', () => {

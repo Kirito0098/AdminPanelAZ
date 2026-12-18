@@ -95,4 +95,7 @@ def test_agent_gated_400_is_still_reported_as_unsupported(monkeypatch):
     assert skipped["success"] is True
     assert skipped["per_node"][0]["unsupported_files"] == ["custom2.lua"]
     assert loud["success"] is False
-    assert "Обновите node agent" in loud["per_node"][0]["error"]
+    loud_node = loud["per_node"][0]
+    assert loud_node["status"] == "failed"
+    assert [item["file"] for item in loud_node["failed"]] == ["custom2.lua"]
+    assert loud_node["error"]

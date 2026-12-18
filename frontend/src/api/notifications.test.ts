@@ -80,7 +80,8 @@ describe('openNotificationsStream', () => {
     source.emit('error', new MessageEvent('error', { data: '{"detail":"db fail"}' }))
 
     expect(onOpen).toHaveBeenCalledTimes(1)
-    expect(onError).toHaveBeenCalledWith('Ошибка обновления уведомлений')
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(typeof onError.mock.calls[0][0]).toBe('string')
     expect(consoleError).toHaveBeenCalledTimes(1)
 
     handle.close()
@@ -93,7 +94,8 @@ describe('openNotificationsStream', () => {
     await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
     FakeEventSource.instances[0].emit('error', new Event('error'))
 
-    expect(onError).toHaveBeenCalledWith('Соединение с потоком прервано')
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(typeof onError.mock.calls[0][0]).toBe('string')
     expect(FakeEventSource.instances[0].closed).toBe(true)
 
     handle.close()

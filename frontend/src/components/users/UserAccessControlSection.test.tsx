@@ -102,55 +102,52 @@ describe('UserAccessControlSection access date', () => {
     expect(input.value).toBe('2026-12-20')
   })
 
-  it('saves the end of the chosen day in the panel timezone without drift', async () => {
+  it.each<[string, string | undefined, string]>([
+    ['сохранённую дату', undefined, '2026-12-20T20:59:59.999Z'],
+    ['выбранную дату', '2027-01-15', '2027-01-15T20:59:59.999Z'],
+  ])('отправляет %s как конец дня в TZ панели без сдвига', async (_name, picked, expected) => {
     render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
 
+    if (picked) {
+      const input = screen.getByLabelText('Дата окончания доступа') as HTMLInputElement
+      fireEvent.change(input, { target: { value: picked } })
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Установить дату' }))
 
     await waitFor(() =>
       expect(updateUser).toHaveBeenCalledWith(7, {
-        access_until: '2026-12-20T20:59:59.999Z',
+        access_until: expected,
       }),
     )
   })
 
-  it('sends the picked day as its panel-timezone end of day', async () => {
+  const cascadeCases: Array<{
+    name: string
+    mock: { mockResolvedValueOnce: (value: unknown) => unknown }
+    button: string
+    warning: string
+  }> = [
+    {
+      name: 'установке даты',
+      mock: updateUser,
+      button: 'Установить дату',
+      warning: 'частично: клиент не синхронизирован',
+    },
+    {
+      name: 'продлении на дни',
+      mock: usersApi.extendUserAccess,
+      button: '+30 дней',
+      warning: 'частично: узел офлайн',
+    },
+  ]
+
+  it.each(cascadeCases)('показывает предупреждение каскада при $name', async ({ mock, button, warning }) => {
+    mock.mockResolvedValueOnce({ access_cascade_warning: warning })
     render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
 
-    const input = screen.getByLabelText('Дата окончания доступа') as HTMLInputElement
-    fireEvent.change(input, { target: { value: '2027-01-15' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Установить дату' }))
+    fireEvent.click(screen.getByRole('button', { name: button }))
 
-    await waitFor(() =>
-      expect(updateUser).toHaveBeenCalledWith(7, {
-        access_until: '2027-01-15T20:59:59.999Z',
-      }),
-    )
-  })
-
-  it('показывает предупреждение каскада вместо успеха при установке даты', async () => {
-    updateUser.mockResolvedValueOnce({
-      access_cascade_warning: 'частично: клиент не синхронизирован',
-    })
-    render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Установить дату' }))
-
-    await waitFor(() =>
-      expect(notif.warning).toHaveBeenCalledWith('частично: клиент не синхронизирован'),
-    )
-    expect(notif.success).not.toHaveBeenCalled()
-  })
-
-  it('показывает предупреждение каскада при продлении на дни', async () => {
-    usersApi.extendUserAccess.mockResolvedValueOnce({
-      access_cascade_warning: 'частично: узел офлайн',
-    })
-    render(<UserAccessControlSection card={card} onRefresh={vi.fn()} />)
-
-    fireEvent.click(screen.getByRole('button', { name: '+30 дней' }))
-
-    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith('частично: узел офлайн'))
+    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith(warning))
     expect(notif.success).not.toHaveBeenCalled()
   })
 })

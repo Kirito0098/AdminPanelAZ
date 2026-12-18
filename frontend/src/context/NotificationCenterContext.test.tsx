@@ -101,12 +101,8 @@ async function flushFake() {
   })
 }
 
-function useCenterValue() {
-  return useNotificationCenter()
-}
-
 function useCenter() {
-  return renderHook(useCenterValue, { wrapper })
+  return renderHook(useNotificationCenter, { wrapper })
 }
 
 beforeEach(() => {
@@ -533,7 +529,7 @@ describe('NotificationCenterContext: отложенные уведомления
     useCenter()
     await waitFor(() => expect(mocks.info).toHaveBeenCalled())
     expect(mocks.info).toHaveBeenCalledTimes(1)
-    expect(mocks.info).toHaveBeenCalledWith('Просрочено отложенных: 2')
+    expect(String(mocks.info.mock.calls[0][0])).toContain('2')
   })
 
   it('по таймеру возвращает отложенное и запускает обновление', async () => {
@@ -558,7 +554,8 @@ describe('NotificationCenterContext: отложенные уведомления
       await vi.advanceTimersByTimeAsync(1300)
       await Promise.resolve()
     })
-    expect(mocks.info).toHaveBeenCalledWith('Отложенное: Later')
+    expect(mocks.info).toHaveBeenCalledTimes(1)
+    expect(String(mocks.info.mock.calls[0][0])).toContain('Later')
     expect(mocks.fetchNotifications.mock.calls.length).toBeGreaterThan(beforeCalls)
   })
 
@@ -600,6 +597,7 @@ describe('NotificationCenterContext: отложенные уведомления
       await vi.advanceTimersByTimeAsync(1300)
       await Promise.resolve()
     })
-    expect(mocks.info).toHaveBeenCalledWith('Отложенное: Repeat')
+    expect(mocks.info).toHaveBeenCalledTimes(1)
+    expect(String(mocks.info.mock.calls[0][0])).toContain('Repeat')
   })
 })

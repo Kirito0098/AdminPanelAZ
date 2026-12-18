@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.database import Base
-from app.models import Node, NodeStatus
+from app.models import Node, NodeStatus, UserActionLog
 from app.schemas import NodeTransportUpdate
 from app.services.crypto import decrypt_secret, encrypt_secret
 from app.services.ssh_tunnel_pool import EnsureResult
@@ -53,6 +53,11 @@ def _ssh_key_and_fp() -> tuple[str, str]:
     if isinstance(text, bytes):
         text = text.decode("utf-8")
     return text.strip(), public.get_fingerprint("sha256")
+
+
+def _actions(db) -> list[str]:
+    db.expire_all()
+    return [row.action for row in db.query(UserActionLog).order_by(UserActionLog.id).all()]
 
 
 def _allow_preflight(monkeypatch, nodes_router, *, current: str = "http", wanted: str = "http"):
@@ -691,7 +696,6 @@ def test_preflight_ssh_without_ssh_host_matches_patch_rejection(db, monkeypatch)
         node.id, body, SimpleNamespace(id=1, username="admin"), db=db
     )
     assert preflight.ok is False
-    assert preflight.message == "ssh_host обязателен для SSH transport"
 
     with pytest.raises(HTTPException) as exc:
         nodes_router.patch_node_transport(node.id, body, admin=SimpleNamespace(id=1, username="admin"), db=db)
@@ -724,7 +728,6 @@ def test_preflight_ssh_rejects_remote_agent_host_scheme_like_patch(db, monkeypat
         node.id, body, SimpleNamespace(id=1, username="admin"), db=db
     )
     assert preflight.ok is False
-    assert preflight.message == "ssh_remote_agent_host укажите без схемы URL"
     probed.assert_not_called()
 
     with pytest.raises(HTTPException) as exc:
@@ -900,3 +903,153 @@ def test_ssh_username_change_keeps_pinned_host_key(db, monkeypatch):
 
     assert node.ssh_host_key == "ssh-ed25519 AAAApinned"
     assert json.loads(node.node_metadata)["ssh_host_key"] == "ssh-ed25519 AAAAlegacy"
+
+
+# --- аудит действий и выключение mTLS (перенесено из test_node_transport_audit_2_27_2) ---
+
+def test_disable_mtls_from_ssh_does_not_log_mtls_disable(db, monkeypatch):
+    from app.services import node_mtls_provision
+    node = _add_node(db, transport="ssh")
+    monkeypatch.setattr(
+        node_mtls_provision, "get_settings", lambda: SimpleNamespace(audit_log_enabled=True)
+    )
+
+    node_mtls_provision.disable_mtls(db, node, SimpleNamespace(id=1, username="admin"))
+
+    assert "node_mtls_disable" not in _actions(db)
+    db.refresh(node)
+    assert node.transport == "http"
+
+
+def test_disable_mtls_from_mtls_still_logs_mtls_disable(db, monkeypatch):
+    from app.services import node_mtls_provision
+    node = _add_node(db, transport="mtls")
+    adapter = MagicMock()
+    adapter.disable_mtls.return_value = {"success": True}
+    monkeypatch.setattr(node_mtls_provision, "RemoteNodeAdapter", lambda *_a, **_k: adapter)
+    monkeypatch.setattr(node_mtls_provision, "get_api_key_plain", lambda _node: "key")
+    monkeypatch.setattr(
+        node_mtls_provision, "_wait_for_http_health", lambda _node: {"status": "online"}
+    )
+    monkeypatch.setattr(node_mtls_provision, "update_node_from_health", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        node_mtls_provision, "get_settings", lambda: SimpleNamespace(audit_log_enabled=True)
+    )
+
+    node_mtls_provision.disable_mtls(db, node, SimpleNamespace(id=1, username="admin"))
+
+    adapter.disable_mtls.assert_called_once()
+    assert _actions(db) == ["node_mtls_disable"]
+
+
+def test_patch_http_to_ssh_logs_transport_and_no_secrets(db, monkeypatch):
+    from app.routers import nodes as nodes_router
+    from app.services import node_transport_preflight as pf
+
+    key_text, fingerprint = _ssh_key_and_fp()
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", True)
+    _allow_preflight(monkeypatch, nodes_router, current="http", wanted="ssh")
+    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(nodes_router, "discover_ssh_host_key_text", lambda host, port: key_text)
+    pool = MagicMock()
+    monkeypatch.setattr(nodes_router, "get_ssh_tunnel_pool", lambda: pool)
+    node = _add_node(db, transport="http")
+    private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----"
+    passphrase = "super-secret-passphrase"
+
+    resp = nodes_router.patch_node_transport(
+        node.id,
+        NodeTransportUpdate(
+            transport="ssh",
+            ssh_host="203.0.113.10",
+            ssh_port=2222,
+            ssh_username="root",
+            ssh_private_key=private_key,
+            ssh_passphrase=passphrase,
+            ssh_host_key_fingerprint=fingerprint,
+        ),
+        admin=SimpleNamespace(id=7, username="audit-admin"),
+        db=db,
+    )
+
+    assert resp.transport == "ssh"
+    rows = db.query(UserActionLog).filter_by(action="node_transport_ssh").all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.username == "audit-admin"
+    assert "203.0.113.10" in (row.details or "")
+    assert "secret-body" not in (row.details or "")
+    assert passphrase not in (row.details or "")
+
+
+def test_patch_ssh_fields_update_logs_transport_update(db, monkeypatch):
+    from app.routers import nodes as nodes_router
+    from app.services import node_transport_preflight as pf
+
+    key_text, fingerprint = _ssh_key_and_fp()
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "is_node_ssh_transport_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", True)
+    _allow_preflight(monkeypatch, nodes_router, current="ssh", wanted="ssh")
+    monkeypatch.setattr(pf, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(nodes_router, "discover_ssh_host_key_text", lambda host, port: key_text)
+    monkeypatch.setattr(nodes_router, "get_ssh_tunnel_pool", lambda: MagicMock())
+    node = _add_node(db, transport="ssh")
+    node.ssh_host = "203.0.113.10"
+    node.ssh_username = "root"
+    node.ssh_private_key_encrypted = encrypt_secret("key", get_settings().secret_key)
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+
+    resp = nodes_router.patch_node_transport(
+        node.id,
+        NodeTransportUpdate(
+            transport="ssh",
+            ssh_host="203.0.113.10",
+            ssh_port=2222,
+            ssh_username="deploy",
+            ssh_host_key_fingerprint=fingerprint,
+        ),
+        admin=SimpleNamespace(id=7, username="audit-admin"),
+        db=db,
+    )
+
+    assert resp.transport == "ssh"
+    rows = db.query(UserActionLog).filter_by(action="node_transport_update").all()
+    assert len(rows) == 1
+    assert "2222" in (rows[0].details or "")
+
+
+def test_patch_ssh_to_http_logs_transport_http_not_mtls_disable(db, monkeypatch):
+    from app.routers import nodes as nodes_router
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", True)
+    _allow_preflight(monkeypatch, nodes_router, current="ssh", wanted="http")
+    monkeypatch.setattr(nodes_router, "get_ssh_tunnel_pool", lambda: MagicMock())
+    node = _add_node(db, transport="ssh")
+
+    def fake_disable(db_session, target, actor):
+        target.transport = "http"
+        target.mtls_enabled = False
+        db_session.add(target)
+        db_session.commit()
+        db_session.refresh(target)
+        return target
+
+    monkeypatch.setattr(nodes_router, "disable_mtls", fake_disable)
+
+    resp = nodes_router.patch_node_transport(
+        node.id,
+        NodeTransportUpdate(transport="http"),
+        admin=SimpleNamespace(id=7, username="audit-admin"),
+        db=db,
+    )
+
+    assert resp.transport == "http"
+    actions = _actions(db)
+    assert "node_transport_http" in actions
+    assert "node_mtls_disable" not in actions

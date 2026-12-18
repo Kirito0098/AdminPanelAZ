@@ -32,52 +32,55 @@ def _admin() -> SimpleNamespace:
     return SimpleNamespace(id=1, username="admin")
 
 
-def test_refresh_joins_active_task_and_says_already_running(primary_only):
-    active_id = cidr_tasks.create_cidr_task("cidr_db_refresh", "refresh is running")
-
-    response = cidr_db.cidr_db_refresh(
-        cidr_db.CidrDbRefreshRequest(),
-        user=_admin(),
-        db=MagicMock(),
-        cidr_db=MagicMock(),
-    )
-
-    assert response["task_id"] == active_id
-    assert response["already_running"] is True
-
-
-def test_generate_and_deploy_and_rollback_and_antifilter_report_already_running(primary_only):
-    cases = [
-        (
-            "cidr_generate_from_db",
-            lambda: cidr_db.cidr_db_generate(
-                cidr_db.CidrDbGenerateRequest(action="generate"),
-                _=_admin(),
-                db=MagicMock(),
-            ),
+ALREADY_RUNNING_CASES = [
+    (
+        "cidr_db_refresh",
+        lambda: cidr_db.cidr_db_refresh(
+            cidr_db.CidrDbRefreshRequest(),
+            user=_admin(),
+            db=MagicMock(),
+            cidr_db=MagicMock(),
         ),
-        (
-            "cidr_deploy",
-            lambda: cidr_db.cidr_db_deploy(
-                cidr_db.CidrDbDeployRequest(),
-                user=_admin(),
-                db=MagicMock(),
-            ),
+    ),
+    (
+        "cidr_generate_from_db",
+        lambda: cidr_db.cidr_db_generate(
+            cidr_db.CidrDbGenerateRequest(action="generate"),
+            _=_admin(),
+            db=MagicMock(),
         ),
-        (
-            "cidr_rollback",
-            lambda: cidr_db.cidr_db_rollback(
-                cidr_db.CidrDbRollbackRequest(backup_stamp="20260101_000000_000000"),
-                user=_admin(),
-                db=MagicMock(),
-            ),
+    ),
+    (
+        "cidr_deploy",
+        lambda: cidr_db.cidr_db_deploy(
+            cidr_db.CidrDbDeployRequest(),
+            user=_admin(),
+            db=MagicMock(),
         ),
-    ]
-    for task_type, call in cases:
-        active_id = cidr_tasks.create_cidr_task(task_type, task_type)
+    ),
+    (
+        "cidr_rollback",
+        lambda: cidr_db.cidr_db_rollback(
+            cidr_db.CidrDbRollbackRequest(backup_stamp="20260101_000000_000000"),
+            user=_admin(),
+            db=MagicMock(),
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("task_type", "call"),
+    ALREADY_RUNNING_CASES,
+    ids=[case[0] for case in ALREADY_RUNNING_CASES],
+)
+def test_mutating_endpoint_reports_already_running(primary_only, task_type, call):
+    active_id = cidr_tasks.create_cidr_task(task_type, f"{task_type} is running")
+    try:
         response = call()
         assert response["task_id"] == active_id
         assert response["already_running"] is True
+    finally:
         cidr_tasks._CIDR_TASKS.clear()
 
 

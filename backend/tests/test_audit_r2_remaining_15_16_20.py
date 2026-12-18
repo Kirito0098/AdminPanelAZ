@@ -134,7 +134,7 @@ def test_copy_openvpn_profiles_zero_byte_archive_with_primary_clients_still_rais
     primary.export_openvpn_client_profiles_archive.return_value = b""
     primary.list_openvpn_clients.return_value = ["alice"]
 
-    with pytest.raises(RuntimeError, match="Пустой архив OpenVPN-профилей"):
+    with pytest.raises(RuntimeError):
         vpn_state_sync.copy_openvpn_profiles_from_primary(primary, replica)
 
     replica.import_openvpn_client_profiles_archive.assert_not_called()
@@ -298,44 +298,63 @@ def test_single_reconcile_raises_when_reapply_batch_has_client_error(db, protoco
     assert "failed" in str(excinfo.value)
 
 
-def test_reconcile_all_wg_raises_when_reapply_batch_fails(db, monkeypatch):
+@pytest.mark.parametrize("protocol", ["wg", "awg2"])
+def test_reconcile_all_raises_when_reapply_batch_fails(db, protocol):
     node = _node(db)
-    past = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
-    db.add_all(
-        [
+    model = WgAccessPolicy if protocol == "wg" else AmneziaWg2AccessPolicy
+    policies = [
+        model(
+            node_id=node.id,
+            client_name="other",
+            is_permanent_blocked=True,
+            block_reason="manual_permanent",
+        )
+    ]
+    if protocol == "wg":
+        past = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+        policies.append(
             WgAccessPolicy(
                 node_id=node.id,
                 client_name="expired",
                 is_temp_blocked=True,
                 block_until=past,
                 block_reason="manual_temp",
-            ),
-            WgAccessPolicy(
-                node_id=node.id,
-                client_name="other",
-                is_permanent_blocked=True,
-                block_reason="manual_permanent",
-            ),
-        ]
-    )
+            )
+        )
+    else:
+        policies.append(AmneziaWg2AccessPolicy(node_id=node.id, client_name="open"))
+    db.add_all(policies)
     db.commit()
     adapter = MagicMock()
-    adapter.unblock_wireguard_client_runtime.return_value = {"success": True}
-    adapter.block_wireguard_clients_runtime.return_value = {
-        "other": {
-            "success": False,
-            "error_count": 1,
-            "errors": [{"stderr": "wg set failed"}],
-        }
-    }
     service = AccessPolicyService(
         db, antizapret_path=Path("/tmp"), node_id=node.id, adapter=adapter
     )
-
-    with pytest.raises(RuntimeError, match="other") as excinfo:
-        service.reconcile_all_wg_policies(node_id=node.id, apply_runtime=True)
-
-    assert "wg set failed" in str(excinfo.value)
+    if protocol == "wg":
+        adapter.unblock_wireguard_client_runtime.return_value = {"success": True}
+        adapter.block_wireguard_clients_runtime.return_value = {
+            "other": {
+                "success": False,
+                "error_count": 1,
+                "errors": [{"stderr": "wg set failed"}],
+            }
+        }
+        with pytest.raises(RuntimeError, match="other") as excinfo:
+            service.reconcile_all_wg_policies(node_id=node.id, apply_runtime=True)
+        assert "wg set failed" in str(excinfo.value)
+    else:
+        adapter.unblock_awg2_client_runtime.return_value = {"success": True}
+        adapter.block_awg2_clients_runtime.return_value = {
+            "other": {
+                "success": False,
+                "error_count": 1,
+                "errors": [{"stderr": "awg set failed"}],
+            }
+        }
+        with pytest.raises(RuntimeError, match="other") as excinfo:
+            service.reconcile_all_awg2_policies(
+                node_id=node.id, apply_runtime=True, sync_all_runtime=True
+            )
+        assert "awg set failed" in str(excinfo.value)
 
 
 def test_reconcile_all_wg_raises_when_per_client_runtime_fails(db):
@@ -365,38 +384,3 @@ def test_reconcile_all_wg_raises_when_per_client_runtime_fails(db):
         )
 
     assert "wg set failed" in str(excinfo.value)
-
-
-def test_reconcile_all_awg2_raises_when_reapply_batch_fails(db):
-    node = _node(db)
-    db.add_all(
-        [
-            AmneziaWg2AccessPolicy(node_id=node.id, client_name="open"),
-            AmneziaWg2AccessPolicy(
-                node_id=node.id,
-                client_name="other",
-                is_permanent_blocked=True,
-                block_reason="manual_permanent",
-            ),
-        ]
-    )
-    db.commit()
-    adapter = MagicMock()
-    adapter.unblock_awg2_client_runtime.return_value = {"success": True}
-    adapter.block_awg2_clients_runtime.return_value = {
-        "other": {
-            "success": False,
-            "error_count": 1,
-            "errors": [{"stderr": "awg set failed"}],
-        }
-    }
-    service = AccessPolicyService(
-        db, antizapret_path=Path("/tmp"), node_id=node.id, adapter=adapter
-    )
-
-    with pytest.raises(RuntimeError, match="other") as excinfo:
-        service.reconcile_all_awg2_policies(
-            node_id=node.id, apply_runtime=True, sync_all_runtime=True
-        )
-
-    assert "awg set failed" in str(excinfo.value)

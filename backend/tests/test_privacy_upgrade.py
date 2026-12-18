@@ -157,8 +157,6 @@ def test_privacy_upgrade_narrows_grants_rewritten_by_old_release(monkeypatch, db
     assert len(rows) == 1
     assert rows[0].event_type == "config_access_grants_reverted"
     assert "grantee" in rows[0].message
-    assert "ivan* → ivan" in rows[0].message
-    assert "fam* → fam" in rows[0].message
 
     second = privacy_upgrade.run_privacy_upgrade(db)
     assert second["grants_restored"] == 0

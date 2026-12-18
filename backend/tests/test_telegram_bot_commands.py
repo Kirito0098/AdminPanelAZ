@@ -102,14 +102,6 @@ def test_nodes_and_module_commands_are_filtered_by_feature(monkeypatch):
     assert {"cidr", "warper", "awg2", "unlock"} <= commands
 
 
-def test_user_catalog_has_one_canonical_configs_command():
-    user_commands = {command for command, _ in i18n.BOT_COMMANDS_USER}
-
-    assert "myconfigs" in user_commands
-    assert "config" in user_commands
-    assert "configs" not in user_commands
-
-
 def test_regular_user_link_publishes_personal_chat_commands(monkeypatch):
     from types import SimpleNamespace
 

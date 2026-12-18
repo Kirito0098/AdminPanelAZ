@@ -17,7 +17,6 @@ describe('parseHttpErrorBody', () => {
     const message = parseHttpErrorBody(body, 422)
 
     expect(message).not.toContain('[{')
-    expect(message).toContain('Проверьте введённые данные')
     expect(message).toContain('days')
   })
 

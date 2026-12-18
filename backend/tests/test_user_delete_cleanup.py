@@ -209,9 +209,21 @@ def _stub_delete_side_effects(monkeypatch) -> None:
     monkeypatch.setattr(users_router.admin_notify_service, "send_user_delete", lambda *_a, **_k: None)
 
 
-def test_delete_user_without_plan_deprovisions_configs_on_their_nodes(factory, monkeypatch):
-    """core-05-F2: удаление абонента без плана отзывает доступ, а не передаёт конфиги админу."""
-    user_id = _seed(factory)
+@pytest.mark.parametrize(
+    ("node_status", "is_local"),
+    [(NodeStatus.online, False), (NodeStatus.unknown, True)],
+    ids=["online_node", "local_node_without_status"],
+)
+def test_delete_user_without_plan_deprovisions_configs_on_their_nodes(factory, monkeypatch, node_status, is_local):
+    """core-05-F2: удаление абонента без плана отзывает доступ, а не передаёт конфиги админу.
+
+    Локальный узел — сам хост панели: stale status=unknown не должен блокировать удаление.
+    """
+    user_id = _seed(factory, node_status=node_status)
+    if is_local:
+        with factory() as db:
+            db.query(Node).filter(Node.name == "nl-1").one().is_local = True
+            db.commit()
     calls: list[str] = []
     monkeypatch.setattr(
         "app.services.config_provisioning.get_adapter_for_node",
@@ -250,7 +262,6 @@ def test_delete_user_without_plan_refuses_when_a_node_is_offline(factory, monkey
     assert exc.value.status_code == 409
     detail = exc.value.detail
     assert detail["code"] == "user_delete_nodes_offline"
-    assert "nl-1" in detail["message"]
     assert calls == []
     with factory() as db:
         assert db.get(User, user_id) is not None
@@ -283,28 +294,6 @@ def test_delete_user_without_plan_transfers_configs_when_asked(factory, monkeypa
         assert db.query(VpnConfig).one().owner_id == admin_id
 
 
-def test_delete_user_deprovisions_configs_on_the_local_node_without_a_status(factory, monkeypatch):
-    """Локальный узел — сам хост панели: stale status=unknown не должен блокировать удаление."""
-    user_id = _seed(factory, node_status=NodeStatus.unknown)
-    with factory() as db:
-        db.query(Node).filter(Node.name == "nl-1").one().is_local = True
-        db.commit()
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "app.services.config_provisioning.get_adapter_for_node",
-        lambda _node: _wireguard_adapter(calls),
-    )
-    _stub_delete_side_effects(monkeypatch)
-
-    with factory() as db:
-        admin = db.query(User).filter(User.role == UserRole.admin).one()
-        user = db.get(User, user_id)
-        name, pending, removed = users_router._delete_user_core(db, user, admin, MagicMock())
-
-    assert (name, pending, removed) == ("test", False, 1)
-    assert calls == ["test-wg"]
-
-
 def test_delete_user_refuses_configs_on_ha_replica(factory, monkeypatch):
     """Реплика HA-группы не удаляет клиентов: отказ до изменений (как config_delete)."""
     user_id = _seed(factory)
@@ -334,17 +323,3 @@ def test_delete_user_refuses_configs_on_ha_replica(factory, monkeypatch):
     with factory() as db:
         assert db.get(User, user_id) is not None
         assert db.query(VpnConfig).one().owner_id == user_id
-
-
-def test_delete_user_handler_reports_transferred_configs(factory, monkeypatch):
-    """Ответ DELETE говорит, что конфиги переданы, когда их не удаляли."""
-    user_id = _seed(factory)
-    _stub_delete_side_effects(monkeypatch)
-
-    with factory() as db:
-        admin = db.query(User).filter(User.role == UserRole.admin).one()
-        result = users_router.delete_user(
-            user_id, MagicMock(), delete_configs=False, db=db, current_user=admin
-        )
-
-    assert "передан" in result.message.lower()

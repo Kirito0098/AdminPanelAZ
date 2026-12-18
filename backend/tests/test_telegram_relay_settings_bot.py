@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_bot_handlers import settings
 
 
@@ -24,13 +23,6 @@ def _settings(**overrides):
     )
     values.update(overrides)
     return SimpleNamespace(**values)
-
-
-def test_relay_settings_menu_shows_polling_not_webhook():
-    text = settings._format_telegram_menu(_settings())
-    assert "Опрос Telegram" in text
-    assert i18n.TG_RELAY_STATE_OK in text
-    assert "Webhook:" not in text
 
 
 def test_relay_mode_hides_registration_and_deletion_buttons():

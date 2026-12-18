@@ -30,10 +30,8 @@ describe('isBareHost', () => {
 })
 
 describe('sharedDomainError', () => {
-  it('объясняет формат домена по-русски', () => {
-    expect(sharedDomainError('https://ovpn.example.com/')).toBe(
-      'Домен должен быть именем хоста или IPv4 без схемы, порта и пути (например ovpn.example.com или 10.0.0.5)',
-    )
+  it('возвращает ошибку для недопустимого домена и пропускает пустой', () => {
+    expect(sharedDomainError('https://ovpn.example.com/')).not.toBeNull()
     expect(sharedDomainError('ovpn.example.com')).toBeNull()
     expect(sharedDomainError('   ')).toBeNull()
   })

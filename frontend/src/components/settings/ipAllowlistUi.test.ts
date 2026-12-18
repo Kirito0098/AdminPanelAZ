@@ -62,7 +62,9 @@ describe('parseAllowlistInput', () => {
 })
 
 describe('allowlistSaveError', () => {
-  it('does not flag a server-valid netmask list as invalid', () => {
+  it('не считает серверную маску ошибкой, а пустой список — ошибкой только при включённом ограничении', () => {
     expect(allowlistSaveError(parseAllowlistInput('10.0.0.0/255.255.255.0'), true)).toBeNull()
+    expect(allowlistSaveError(parseAllowlistInput(''), false)).toBeNull()
+    expect(allowlistSaveError(parseAllowlistInput(''), true)).not.toBeNull()
   })
 })

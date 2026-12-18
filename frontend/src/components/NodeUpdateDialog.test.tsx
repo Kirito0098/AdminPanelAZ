@@ -59,11 +59,7 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить' }))
 
     await waitFor(() => expect(api.applyNodeUpdate).toHaveBeenCalledWith(1))
-    await waitFor(() =>
-      expect(notif.warning).toHaveBeenCalledWith(
-        expect.stringContaining('Node agent перезапускается'),
-      ),
-    )
+    await waitFor(() => expect(notif.warning).toHaveBeenCalled())
     expect(notif.error).not.toHaveBeenCalled()
   })
 

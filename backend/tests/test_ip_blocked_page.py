@@ -1,9 +1,10 @@
-"""GET /ip-blocked отвечает 302 с заголовком Location, а не пустым HTML-телом."""
+"""GET /ip-blocked redirects to login unless the source is banned, then returns a JSON 403."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -38,26 +39,23 @@ def _client(monkeypatch, *, enabled: bool, allowed: bool, banned: bool = False) 
     return TestClient(app)
 
 
-def test_restriction_off_redirects_to_login(monkeypatch):
-    response = _client(monkeypatch, enabled=False, allowed=False).get(
+@pytest.mark.parametrize(
+    ("enabled", "allowed", "banned", "expected_status", "expected_location"),
+    [
+        (False, False, False, 302, LOGIN_PATH),
+        (True, True, False, 302, LOGIN_PATH),
+        (True, False, True, 403, None),
+    ],
+)
+def test_ip_blocked_page_redirects_or_returns_json_403(
+    monkeypatch, enabled, allowed, banned, expected_status, expected_location
+):
+    response = _client(monkeypatch, enabled=enabled, allowed=allowed, banned=banned).get(
         "/ip-blocked", follow_redirects=False
     )
 
-    assert response.status_code == 302
-    assert response.headers["location"] == LOGIN_PATH
-
-
-def test_allowed_ip_redirects_to_login(monkeypatch):
-    response = _client(monkeypatch, enabled=True, allowed=True).get(
-        "/ip-blocked", follow_redirects=False
-    )
-
-    assert response.status_code == 302
-    assert response.headers["location"] == LOGIN_PATH
-
-
-def test_banned_ip_gets_json_403(monkeypatch):
-    response = _client(monkeypatch, enabled=True, allowed=False, banned=True).get("/ip-blocked")
-
-    assert response.status_code == 403
-    assert response.json()["detail"] == "Доступ заблокирован"
+    assert response.status_code == expected_status
+    if expected_location is not None:
+        assert response.headers["location"] == expected_location
+    else:
+        assert "detail" in response.json()

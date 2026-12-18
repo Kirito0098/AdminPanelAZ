@@ -100,12 +100,21 @@ def _run_scheduler(monkeypatch, tmp_path, session_factory, archive, send, *, las
         check.close()
 
 
+@pytest.mark.parametrize(
+    ("plain_size", "password"),
+    [
+        (TEST_LIMIT + 1, None),
+        (TEST_LIMIT - 1, "backup-pass"),
+    ],
+)
 def test_scheduler_oversize_archive_not_read_nor_sent_and_error_recorded(
-    monkeypatch, tmp_path, session_factory, small_limit, no_reads
+    monkeypatch, tmp_path, session_factory, small_limit, no_reads, plain_size, password
 ):
     archive = tmp_path / "panel.tar.gz"
     with archive.open("wb") as fh:
-        fh.truncate(TEST_LIMIT + 1)
+        fh.truncate(plain_size)
+    if password is not None:
+        monkeypatch.setattr(privacy, "get_backup_password", lambda _db: password)
     sent: list[str] = []
 
     error, notices = _run_scheduler(
@@ -117,50 +126,34 @@ def test_scheduler_oversize_archive_not_read_nor_sent_and_error_recorded(
     assert [n["settings_key"] for n in notices] == ["settings_backup_telegram_failed"]
 
 
-def test_scheduler_oversize_after_encryption_overhead_is_rejected(
-    monkeypatch, tmp_path, session_factory, small_limit, no_reads
+@pytest.mark.parametrize(
+    ("send_ok", "last_error", "expect_notice"),
+    [
+        (False, "", True),
+        (True, "старая ошибка", False),
+    ],
+)
+def test_scheduler_send_outcome_records_or_clears_error(
+    monkeypatch, tmp_path, session_factory, send_ok, last_error, expect_notice
 ):
-    """Plain size fits the limit, the encrypted payload (Fernet + base64) does not."""
-    archive = tmp_path / "panel.tar.gz"
-    with archive.open("wb") as fh:
-        fh.truncate(TEST_LIMIT - 1)
-    sent: list[str] = []
-    monkeypatch.setattr(privacy, "get_backup_password", lambda _db: "backup-pass")
-
-    error, _ = _run_scheduler(
-        monkeypatch, tmp_path, session_factory, archive, lambda *_a, **_k: sent.append("x") or True
-    )
-
-    assert sent == []
-    assert error
-
-
-def test_scheduler_send_failure_is_recorded(monkeypatch, tmp_path, session_factory):
-    archive = tmp_path / "panel.tar.gz"
-    archive.write_bytes(b"panel")
-
-    error, notices = _run_scheduler(monkeypatch, tmp_path, session_factory, archive, lambda *_a, **_k: False)
-
-    assert error
-    assert [n["settings_key"] for n in notices] == ["settings_backup_telegram_failed"]
-
-
-def test_scheduler_successful_send_clears_error(monkeypatch, tmp_path, session_factory):
     archive = tmp_path / "panel.tar.gz"
     archive.write_bytes(b"panel")
     calls: list[dict] = []
 
+    def send(_token, _chat_id, _path, **kwargs):
+        calls.append(kwargs)
+        return send_ok
+
     error, notices = _run_scheduler(
-        monkeypatch,
-        tmp_path,
-        session_factory,
-        archive,
-        lambda *_a, **kwargs: calls.append(kwargs) or True,
-        last_error="старая ошибка",
+        monkeypatch, tmp_path, session_factory, archive, send, last_error=last_error
     )
 
-    assert error == ""
-    assert notices == []
+    if expect_notice:
+        assert error
+        assert [n["settings_key"] for n in notices] == ["settings_backup_telegram_failed"]
+    else:
+        assert error == ""
+        assert notices == []
     assert [c["run_async"] for c in calls] == [False]
 
 

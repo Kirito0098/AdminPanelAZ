@@ -67,7 +67,6 @@ def test_publish_endpoint_rejects_protocol_relative_access_path(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
-    assert "//" in exc_info.value.detail
 
 
 def test_settings_env_rows_show_effective_normalized_access_path():

@@ -142,26 +142,27 @@ def test_node_history_returns_buckets_not_raw_rows(db):
     node = Node(id=1, name="n", host="h", is_local=True)
     db.add(node)
     base = utcnow_naive() - timedelta(hours=20)
-    db.add_all(
-        [
-            NodeResourceSample(
-                node_id=1,
-                created_at=base + timedelta(seconds=index * 120),
-                cpu_percent=index % 50,
-                memory_percent=index % 60,
-                memory_used_mb=index,
-                memory_total_mb=1000,
-                disk_percent=index % 70,
-            )
-            for index in range(200)
-        ]
-    )
+    rows = [
+        NodeResourceSample(
+            node_id=1,
+            created_at=base + timedelta(seconds=index * 120),
+            cpu_percent=index % 50,
+            memory_percent=index % 60,
+            memory_used_mb=index,
+            memory_total_mb=1000,
+            disk_percent=index % 70,
+        )
+        for index in range(200)
+    ]
+    db.add_all(rows)
     db.commit()
 
     selects = _history_selects(db, "node_resource_sample")
     points, sample_count = query_history(db, 1, "1d")
+    expected_buckets = len(_bucket(rows, BUCKET_SECONDS["1d"]))
     assert sample_count == 200
-    assert len(points) <= 288
+    assert len(points) == expected_buckets
+    assert len(points) < len(rows)
     assert any("GROUP BY" in statement.upper() for statement in selects)
 
 

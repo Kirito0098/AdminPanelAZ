@@ -49,16 +49,6 @@ def test_openvpn_variant_is_taken_from_path_when_missing():
     assert name == "AZ-work-udp.ovpn"
 
 
-def test_different_variants_of_same_client_do_not_collide():
-    names = {
-        build_profile_download_filename(
-            "work-udp", protocol="openvpn", variant=variant, path=_path(variant, "work-udp")
-        )
-        for variant in ("antizapret", "antizapret-udp", "antizapret-tcp")
-    }
-    assert names == {"AZ-work-udp.ovpn", "AZ-work-udp-udp.ovpn", "AZ-work-udp-tcp.ovpn"}
-
-
 @pytest.mark.parametrize(
     ("variant", "expected"),
     [

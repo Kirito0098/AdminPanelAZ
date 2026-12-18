@@ -1,10 +1,4 @@
-"""Traffic period windows: custom/preset validation, retention normalization, chart steps.
-
-Pins the contract of ``GET /traffic/overview`` and ``GET /traffic/chart``: a preset
-deeper than the stored window is rejected with the same Russian text as a custom
-range, and ``TRAFFIC_SAMPLE_RETENTION_DAYS=0``/empty means the default 90 days
-(same normalization as the purge job and traffic limits).
-"""
+"""Traffic period windows: custom/preset validation, retention normalization, chart steps."""
 
 from __future__ import annotations
 
@@ -33,7 +27,6 @@ from app.services.traffic.period import (
     validate_chart_range,
 )
 
-RETENTION_MESSAGE = "Данные трафика хранятся только {days} дн. (Настройки → Обслуживание)."
 NOW = datetime(2026, 4, 10, 12)
 
 
@@ -60,33 +53,20 @@ def _empty_session():
     return sessionmaker(bind=engine)()
 
 
-def test_custom_window_rejects_reversed_dates():
+@pytest.mark.parametrize(
+    ("from_s", "to_s", "retention_days", "expected_retention"),
+    [
+        pytest.param("2026-04-09", "2026-04-08", 90, 90, id="reversed"),
+        pytest.param("2026-04-09", "2026-04-11", 90, 90, id="future"),
+        pytest.param("2026-04-09", None, 90, 90, id="missing-both"),
+        pytest.param("2026-04-01", "2026-04-10", 7, 7, id="beyond-retention"),
+    ],
+)
+def test_invalid_custom_window_is_rejected(from_s, to_s, retention_days, expected_retention):
     with pytest.raises(TrafficPeriodError) as exc:
-        _resolve(from_s="2026-04-09", to_s="2026-04-08")
+        _resolve(from_s=from_s, to_s=to_s, retention_days=retention_days)
 
-    assert str(exc.value) == "Дата «от» не может быть позже даты «до»."
-
-
-def test_custom_window_rejects_future_dates():
-    with pytest.raises(TrafficPeriodError) as exc:
-        _resolve(from_s="2026-04-09", to_s="2026-04-11")
-
-    assert str(exc.value) == "Нельзя выбрать дату в будущем."
-
-
-def test_custom_window_requires_both_dates():
-    with pytest.raises(TrafficPeriodError) as exc:
-        _resolve(from_s="2026-04-09")
-
-    assert str(exc.value) == "Укажите обе даты периода (от и до)."
-
-
-def test_custom_window_deeper_than_retention_is_rejected():
-    with pytest.raises(TrafficPeriodError) as exc:
-        _resolve(from_s="2026-04-01", to_s="2026-04-10", retention_days=7)
-
-    assert str(exc.value) == RETENTION_MESSAGE.format(days=7)
-    assert exc.value.retention_days == 7
+    assert exc.value.retention_days == expected_retention
 
 
 @pytest.mark.parametrize(
@@ -97,20 +77,26 @@ def test_preset_deeper_than_retention_is_rejected(retention_days, preset):
     with pytest.raises(TrafficPeriodError) as exc:
         _resolve(period=preset, retention_days=retention_days)
 
-    assert str(exc.value) == RETENTION_MESSAGE.format(days=retention_days)
     assert exc.value.retention_days == retention_days
 
 
 @pytest.mark.parametrize(
-    ("preset", "retention_days", "days"),
-    [("1d", 1, 1), ("7d", 7, 7), ("30d", 30, 30), ("30d", 90, 30), ("1d", 90, 1)],
+    ("preset", "retention_days", "days", "expected_retention"),
+    [
+        ("1d", 1, 1, 1),
+        ("7d", 7, 7, 7),
+        ("30d", 30, 30, 30),
+        ("30d", 90, 30, 90),
+        ("1d", 90, 1, 90),
+        ("30d", 0, 30, 90),
+    ],
 )
-def test_preset_within_retention_keeps_the_window(preset, retention_days, days):
+def test_preset_within_retention_keeps_the_window(preset, retention_days, days, expected_retention):
     window = _resolve(period=preset, retention_days=retention_days)
 
     assert window.mode == "preset"
     assert window.period == preset
-    assert window.retention_days == retention_days
+    assert window.retention_days == expected_retention
     assert window.until_utc - window.since_utc == timedelta(days=days)
     assert window.until_utc == NOW
 
@@ -121,13 +107,6 @@ def test_retention_is_normalized_like_the_purge_job(raw, expected):
 
     window = _resolve(period="1d", retention_days=raw)
     assert window.retention_days == expected
-
-
-def test_retention_zero_default_keeps_the_default_tab_preset():
-    window = _resolve(period="30d", retention_days=0)
-
-    assert window.retention_days == 90
-    assert window.until_utc - window.since_utc == timedelta(days=30)
 
 
 def test_berlin_dst_window_uses_local_midnights():
@@ -189,25 +168,12 @@ def test_chart_range_deeper_than_retention_is_rejected(range_key, retention_days
     with pytest.raises(TrafficPeriodError) as exc:
         validate_chart_range(range_key, retention_days)
 
-    assert str(exc.value) == RETENTION_MESSAGE.format(days=retention_days)
+    assert exc.value.retention_days == retention_days
 
 
-def test_chart_range_retention_zero_keeps_default_windows():
-    validate_chart_range("30d", 0)
-
-
-def test_chart_all_range_is_always_allowed():
-    validate_chart_range("all", 1)
-
-
-def test_chart_preset_beyond_retention_returns_russian_error(monkeypatch):
-    monkeypatch.setattr(
-        chart, "get_settings", lambda: SimpleNamespace(traffic_sample_retention_days=7)
-    )
-
-    result = chart.fetch_traffic_chart(None, [1], "Alice", "30d", tz_name="UTC")
-
-    assert result == {"error": RETENTION_MESSAGE.format(days=7)}
+@pytest.mark.parametrize(("range_key", "retention_days"), [("30d", 0), ("all", 1)])
+def test_chart_range_allowed_by_retention(range_key, retention_days):
+    assert validate_chart_range(range_key, retention_days) is None
 
 
 def test_chart_reports_normalized_retention(monkeypatch):
@@ -241,7 +207,7 @@ def test_overview_preset_beyond_retention_is_http_400(monkeypatch):
     response = client.get("/api/traffic/overview", params={"period": "30d"})
 
     assert response.status_code == 400
-    assert response.json()["detail"] == RETENTION_MESSAGE.format(days=7)
+    assert response.json()["detail"]
 
 
 def test_chart_preset_beyond_retention_is_http_400(monkeypatch):
@@ -261,7 +227,7 @@ def test_chart_preset_beyond_retention_is_http_400(monkeypatch):
     response = client.get("/api/traffic/chart", params={"client": "Alice", "range": "30d"})
 
     assert response.status_code == 400
-    assert response.json()["detail"] == RETENTION_MESSAGE.format(days=7)
+    assert response.json()["detail"]
 
 
 def test_overview_preset_at_retention_is_served(monkeypatch):

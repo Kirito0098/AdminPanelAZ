@@ -89,61 +89,49 @@ def _fake_bot(monkeypatch, module) -> list[str]:
     return sent
 
 
-def test_settings_root_hides_disabled_module_tabs(monkeypatch):
-    monkeypatch.setattr(settings, "get_feature_service", lambda: _features({"backups"}))
-    callbacks = _callbacks(settings._settings_root_keyboard())
+@pytest.mark.parametrize(
+    ("enabled", "present", "absent"),
+    [
+        ({"backups"}, {"st:bk"}, {"st:sec", "st:mnt"}),
+        ({"backups", "security", "maintenance"}, {"st:bk", "st:sec", "st:mnt"}, set()),
+    ],
+)
+def test_settings_root_shows_only_enabled_module_tabs(monkeypatch, enabled, present, absent):
+    monkeypatch.setattr(settings, "get_feature_service", lambda: _features(enabled))
+    callbacks = set(_callbacks(settings._settings_root_keyboard()))
 
-    assert "st:bk" in callbacks
-    assert "st:sec" not in callbacks
-    assert "st:mnt" not in callbacks
-
-
-def test_settings_root_shows_all_tabs_when_modules_enabled(monkeypatch):
-    monkeypatch.setattr(
-        settings, "get_feature_service", lambda: _features({"backups", "security", "maintenance"})
-    )
-    callbacks = _callbacks(settings._settings_root_keyboard())
-
-    assert {"st:bk", "st:sec", "st:mnt"} <= set(callbacks)
+    assert present <= callbacks
+    assert not (absent & callbacks)
 
 
-def test_backups_section_is_blocked_when_disabled(db, monkeypatch):
+@pytest.mark.parametrize(
+    ("module", "handler", "callback", "feature", "stub_name", "stub"),
+    [
+        (settings_backups, settings_backups.handle_backups_callback, "st:bk", "backups", "_list_backups", lambda: []),
+        (settings_security, settings_security.handle_security_callback, "st:sec", "security", "_get_security", lambda _ctx: {}),
+        (
+            settings_maintenance,
+            settings_maintenance.handle_maintenance_callback,
+            "st:mnt",
+            "maintenance",
+            "_antizapret_path",
+            lambda _ctx: "/tmp/antizapret",
+        ),
+    ],
+)
+def test_section_is_blocked_when_disabled(
+    db, monkeypatch, module, handler, callback, feature, stub_name, stub
+):
     monkeypatch.setattr(settings, "get_feature_service", lambda: _features(set()))
     sent = _fake_bot(monkeypatch, settings)
     edit = AsyncMock()
-    monkeypatch.setattr(settings_backups, "_send_or_edit", edit)
-    monkeypatch.setattr(settings_backups, "_list_backups", lambda: [])
+    monkeypatch.setattr(module, "_send_or_edit", edit)
+    monkeypatch.setattr(module, stub_name, stub)
 
-    asyncio.run(settings_backups.handle_backups_callback(_ctx(db), "st:bk", message_id=None))
-
-    edit.assert_not_called()
-    assert sent == [module_disabled_message("backups")]
-
-
-def test_security_section_is_blocked_when_disabled(db, monkeypatch):
-    monkeypatch.setattr(settings, "get_feature_service", lambda: _features(set()))
-    sent = _fake_bot(monkeypatch, settings)
-    edit = AsyncMock()
-    monkeypatch.setattr(settings_security, "_send_or_edit", edit)
-    monkeypatch.setattr(settings_security, "_get_security", lambda _ctx: {})
-
-    asyncio.run(settings_security.handle_security_callback(_ctx(db), "st:sec", message_id=None))
+    asyncio.run(handler(_ctx(db), callback, message_id=None))
 
     edit.assert_not_called()
-    assert sent == [module_disabled_message("security")]
-
-
-def test_maintenance_section_is_blocked_when_disabled(db, monkeypatch):
-    monkeypatch.setattr(settings, "get_feature_service", lambda: _features(set()))
-    sent = _fake_bot(monkeypatch, settings)
-    edit = AsyncMock()
-    monkeypatch.setattr(settings_maintenance, "_send_or_edit", edit)
-    monkeypatch.setattr(settings_maintenance, "_antizapret_path", lambda _ctx: "/tmp/antizapret")
-
-    asyncio.run(settings_maintenance.handle_maintenance_callback(_ctx(db), "st:mnt", message_id=None))
-
-    edit.assert_not_called()
-    assert sent == [module_disabled_message("maintenance")]
+    assert sent == [module_disabled_message(feature)]
 
 
 def test_nodes_bot_handlers_are_blocked_when_disabled(db, monkeypatch):

@@ -28,6 +28,7 @@ vi.mock('@/components/routing/usePipelineTaskPoll', () => ({
 }))
 
 type CompleteHandler = (task: CidrPipelineTask) => void
+type ErrorHandler = (task: CidrPipelineTask, message: string) => void
 
 function snapshotTask(result: Record<string, unknown>, status: CidrPipelineTask['status'] = 'completed'): CidrPipelineTask {
   return {
@@ -43,9 +44,13 @@ function snapshotTask(result: Record<string, unknown>, status: CidrPipelineTask[
 
 function setup() {
   let onComplete: CompleteHandler | null = null
-  poll.startPipelinePoll.mockImplementation((_taskId: string, opts: { onComplete?: CompleteHandler }) => {
-    onComplete = opts.onComplete ?? null
-  })
+  let onError: ErrorHandler | null = null
+  poll.startPipelinePoll.mockImplementation(
+    (_taskId: string, opts: { onComplete?: CompleteHandler; onError?: ErrorHandler }) => {
+      onComplete = opts.onComplete ?? null
+      onError = opts.onError ?? null
+    },
+  )
   const load = vi.fn(async () => {})
   const loadMeta = vi.fn(async () => {})
   const hook = renderHook(() =>
@@ -64,6 +69,12 @@ function setup() {
     complete: async (task: CidrPipelineTask) => {
       await act(async () => {
         onComplete?.(task)
+        await Promise.resolve()
+      })
+    },
+    fail: async (task: CidrPipelineTask, message: string) => {
+      await act(async () => {
+        onError?.(task, message)
         await Promise.resolve()
       })
     },
@@ -136,5 +147,39 @@ describe('useRoutingPipelineTask тосты снимка CIDR', () => {
 
     expect(notif.success).toHaveBeenCalledWith('Загрузка готовой CIDR БД с GitHub завершена')
     expect(notif.warning).not.toHaveBeenCalled()
+  })
+})
+
+describe('useRoutingPipelineTask ошибки задачи', () => {
+  it.each<[string, CidrPipelineTask, string]>([
+    [
+      'явная ошибка задачи важнее сообщения таймаута',
+      {
+        task_id: 'task-2',
+        task_type: 'cidr_db_refresh',
+        status: 'failed',
+        message: 'стадия',
+        progress_percent: 30,
+        progress_stage: 'стадия',
+        error: 'Нет места на диске',
+      },
+      'Нет места на диске',
+    ],
+    [
+      'при таймауте без ошибки задачи показывается сообщение таймаута, а не этап',
+      {
+        task_id: 'task-1',
+        task_type: 'cidr_db_refresh',
+        status: 'running',
+        message: 'Провайдер 3/10: ripe…',
+        progress_percent: 30,
+        progress_stage: 'Провайдер 3/10: ripe…',
+      },
+      'Превышено время ожидания задачи',
+    ],
+  ])('%s', async (_name, task, expected) => {
+    const { fail } = setup()
+    await fail(task, 'Превышено время ожидания задачи')
+    expect(notif.error).toHaveBeenCalledWith(expected)
   })
 })

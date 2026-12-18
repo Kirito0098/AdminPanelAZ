@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.models import DEFAULT_TG_NOTIFY_EVENTS, TG_NOTIFY_EVENT_INHERITS, User
 
 
@@ -15,26 +17,15 @@ def _user(raw: str | None) -> User:
     return User(username="u", password_hash="x", tg_notify_events=raw)
 
 
-def test_json_array_reads_as_defaults():
-    user = _user('["login_success"]')
+@pytest.mark.parametrize(
+    "raw", ['["login_success"]', '"on"', "42", "null", "true", "{not json", "{}"]
+)
+def test_non_object_or_broken_value_reads_as_defaults(raw):
+    user = _user(raw)
 
     assert user.get_tg_notify_events() == {}
     assert user.merged_tg_notify_events() == dict(DEFAULT_TG_NOTIFY_EVENTS)
     assert isinstance(user.has_tg_notify_event("login_success"), bool)
-
-
-def test_json_other_types_read_as_defaults():
-    for raw in ('"on"', "42", "null", "true"):
-        user = _user(raw)
-        assert user.get_tg_notify_events() == {}
-        assert user.merged_tg_notify_events() == dict(DEFAULT_TG_NOTIFY_EVENTS)
-
-
-def test_broken_json_still_reads_as_defaults():
-    user = _user("{not json")
-
-    assert user.get_tg_notify_events() == {}
-    assert user.merged_tg_notify_events() == dict(DEFAULT_TG_NOTIFY_EVENTS)
 
 
 def test_object_overrides_and_inherits_are_unchanged():
@@ -46,8 +37,3 @@ def test_object_overrides_and_inherits_are_unchanged():
     assert user.merged_tg_notify_events()[parent] is False
     assert user.merged_tg_notify_events()[child] is False
 
-
-def test_empty_object_reads_as_defaults():
-    user = _user("{}")
-
-    assert user.merged_tg_notify_events() == dict(DEFAULT_TG_NOTIFY_EVENTS)

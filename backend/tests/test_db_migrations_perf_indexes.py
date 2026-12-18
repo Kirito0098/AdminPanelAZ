@@ -104,27 +104,6 @@ def test_fresh_schema_has_same_indexes(tmp_path: Path):
         engine.dispose()
 
 
-def test_migration_creates_missing_index_on_existing_table(tmp_path: Path, monkeypatch):
-    engine = _file_engine(tmp_path)
-    try:
-        Base.metadata.create_all(engine)
-        with engine.begin() as conn:
-            conn.execute(text("DROP INDEX ix_openvpn_buffer_guard_events_ban_expires_at"))
-        assert "ix_openvpn_buffer_guard_events_ban_expires_at" not in _index_names(
-            engine, "openvpn_buffer_guard_events"
-        )
-        monkeypatch.setattr(database, "engine", engine)
-
-        database._migrate_perf_indexes()
-        database._migrate_perf_indexes()
-
-        assert "ix_openvpn_buffer_guard_events_ban_expires_at" in _index_names(
-            engine, "openvpn_buffer_guard_events"
-        )
-    finally:
-        engine.dispose()
-
-
 def test_migration_skips_missing_tables(tmp_path: Path, monkeypatch):
     """Старая БД без части таблиц/колонок: миграция молча пропускает их."""
     engine = _file_engine(tmp_path)

@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
 }))
 
 const usersApi = vi.hoisted(() => ({
-  approveRequest: vi.fn(),
+  approveRequest: vi.fn(async () => ({})),
   getRequestReceipt: vi.fn(),
   getRequestsCount: vi.fn(async () => 0),
   listRequests: vi.fn(async () => [] as AccessRequestResponse[]),
@@ -35,13 +35,14 @@ vi.mock('@/context/ProgressContext', () => ({
   useProgress: () => ({ trackBackgroundTask: vi.fn() }),
 }))
 
-function request(id: number): AccessRequestResponse {
+function request(id: number, requestedCount?: number): AccessRequestResponse {
   return {
     id,
     telegram_id: String(1000 + id),
     telegram_username: `user${id}`,
     telegram_name: `User ${id}`,
     request_type: 'add_config',
+    requested_count: requestedCount,
     status: 'pending',
     created_at: '2026-12-12T00:00:00',
     receipt_file_id: null,
@@ -57,6 +58,7 @@ const baseProps = {
 
 beforeEach(() => {
   center.count = 0
+  usersApi.approveRequest.mockClear()
   usersApi.listRequests.mockReset()
   usersApi.listRequests.mockResolvedValue([])
   usersApi.getRequestsCount.mockReset()
@@ -98,7 +100,7 @@ describe('AccessRequestsDialog: загрузка списка', () => {
         expect.objectContaining({ q: 'zzz' }),
       ),
     )
-    await screen.findByText('Ничего не найдено по запросу «zzz»')
+    await waitFor(() => expect(screen.queryByText('User 1')).toBeNull())
     expect(screen.getByLabelText('Поиск по заявкам')).toBeTruthy()
   })
 
@@ -160,5 +162,20 @@ describe('AccessRequestsDialog: загрузка списка', () => {
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(screen.getByText('User 2')).toBeTruthy()
     expect(screen.queryByText('User 1')).toBeNull()
+  })
+})
+
+describe('AccessRequestsDialog: одобрение add_config', () => {
+  it.each<[string, number | undefined, number]>([
+    ['шлёт запрошенное число конфигов', 3, 3],
+    ['для заявки без requested_count оставляет один конфиг', undefined, 1],
+  ])('%s', async (_name, requestedCount, expectedCount) => {
+    usersApi.listRequests.mockResolvedValue([request(7, requestedCount)])
+    render(<AccessRequestsDialog {...baseProps} open />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Одобрить' }))
+
+    await waitFor(() => expect(usersApi.approveRequest).toHaveBeenCalledTimes(1))
+    expect(usersApi.approveRequest).toHaveBeenCalledWith(7, { count: expectedCount })
   })
 })

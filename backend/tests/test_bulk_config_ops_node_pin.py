@@ -7,6 +7,7 @@ switching the active node mid-task deleted and blocked clients on a foreign node
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -196,7 +197,7 @@ def test_bulk_task_uses_node_captured_at_request(db, session_factory, monkeypatc
     )
 
     assert seen == [config_node.id]
-    assert "Обработано 1/1" in result["message"]
+    assert json.loads(result["output"])["total"] == 1
 
 
 def test_bulk_task_resolves_tags_on_captured_node(db, session_factory, monkeypatch, nodes):
@@ -230,7 +231,7 @@ def test_bulk_task_resolves_tags_on_captured_node(db, session_factory, monkeypat
     )
 
     assert seen == [(config.id, config_node.id)]
-    assert "Обработано 1/1" in result["message"]
+    assert json.loads(result["output"])["total"] == 1
 
 
 def test_bulk_op_reports_missing_node_as_failed_row(db, session_factory, monkeypatch, nodes, tmp_path):
@@ -260,7 +261,7 @@ def test_bulk_op_reports_missing_node_as_failed_row(db, session_factory, monkeyp
     )
 
     assert result["ok"] is False
-    assert result["error"] == "узел конфигурации не найден"
+    assert result["error"]
     assert active_adapter.mock_calls == []
 
 

@@ -34,7 +34,8 @@ def test_portal_status_uses_single_nginx_probe(monkeypatch):
         panel_domain="panel.example.com",
         publish_mode="nginx_le",
     )
-    assert len(calls) >= 1
+    assert calls
+    first_call_count = len(calls)
 
     second = ppi.build_portal_publish_status(
         portal_domain="sub.example.com",
@@ -42,11 +43,11 @@ def test_portal_status_uses_single_nginx_probe(monkeypatch):
         publish_mode="nginx_le",
     )
     assert second == first
-    assert len(calls) == 3
+    assert len(calls) == first_call_count
 
     ppi.build_portal_publish_status(
         portal_domain="other.example.com",
         panel_domain="panel.example.com",
         publish_mode="nginx_le",
     )
-    assert len(calls) == 4
+    assert len(calls) > first_call_count

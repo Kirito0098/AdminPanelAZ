@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 
+import pytest
+
 from app.routers import messages as admin_messages
 from app.routers.tg_mini import messages as mini_messages
 
@@ -22,24 +24,23 @@ def _row(attachment_file_id: int | None):
     )
 
 
-def test_admin_messages_attachment_url_uses_access_path(monkeypatch):
+@pytest.mark.parametrize(
+    ("access_path", "file_id", "expected"),
+    [
+        ("/az-panel", 5, "/az-panel/api/messages/3/7/attachment"),
+        ("", 5, "/api/messages/3/7/attachment"),
+        ("", None, None),
+    ],
+)
+def test_admin_messages_attachment_url_uses_access_path(monkeypatch, access_path, file_id, expected):
     monkeypatch.setattr(
-        admin_messages, "get_settings", lambda: SimpleNamespace(access_path="/az-panel")
+        admin_messages, "get_settings", lambda: SimpleNamespace(access_path=access_path)
     )
-    monkeypatch.setattr(admin_messages.chat, "list_messages", lambda db, **kwargs: [_row(5)])
+    monkeypatch.setattr(admin_messages.chat, "list_messages", lambda db, **kwargs: [_row(file_id)])
 
     rows = admin_messages.list_messages(3, limit=50, before_id=None, db=object(), _=None)
 
-    assert rows[0].attachment_url == "/az-panel/api/messages/3/7/attachment"
-
-
-def test_admin_messages_without_access_path_keeps_plain_prefix(monkeypatch):
-    monkeypatch.setattr(admin_messages, "get_settings", lambda: SimpleNamespace(access_path=""))
-    monkeypatch.setattr(admin_messages.chat, "list_messages", lambda db, **kwargs: [_row(5)])
-
-    rows = admin_messages.list_messages(3, limit=50, before_id=None, db=object(), _=None)
-
-    assert rows[0].attachment_url == "/api/messages/3/7/attachment"
+    assert rows[0].attachment_url == expected
 
 
 def test_mini_app_attachment_url_uses_access_path(monkeypatch):
@@ -50,12 +51,3 @@ def test_mini_app_attachment_url_uses_access_path(monkeypatch):
     row = mini_messages._message_out(3, _row(9))
 
     assert row.attachment_url == "/az-panel/api/messages/3/7/attachment"
-
-
-def test_no_attachment_no_url(monkeypatch):
-    monkeypatch.setattr(admin_messages, "get_settings", lambda: SimpleNamespace(access_path=""))
-    monkeypatch.setattr(admin_messages.chat, "list_messages", lambda db, **kwargs: [_row(None)])
-
-    rows = admin_messages.list_messages(3, limit=50, before_id=None, db=object(), _=None)
-
-    assert rows[0].attachment_url is None

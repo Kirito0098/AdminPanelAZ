@@ -111,9 +111,6 @@ describe('TransferFilesDialog: обновление списка узлов не
       />,
     )
 
-    expect((screen.getByRole('button', { name: /Только открытый файл/ }) as HTMLElement).className).toContain(
-      'border-primary/50',
-    )
     fireEvent.click(screen.getByRole('button', { name: /Перенести/ }))
 
     await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
@@ -125,7 +122,21 @@ describe('TransferFilesDialog: обновление списка узлов не
     })
   })
 
-  it('в режиме «все файлы» несохранённый буфер не уходит в перенос', async () => {
+  it.each([
+    {
+      mode: 'все файлы',
+      allFilesButton: true,
+      expected: { allOnline: false, contentOverrides: null },
+    },
+    {
+      mode: 'только открытый файл',
+      allFilesButton: false,
+      expected: {
+        fileKeys: ['custom.lua'],
+        contentOverrides: { 'custom.lua': 'EDITOR-CONTENT' },
+      },
+    },
+  ])('$mode: несохранённый буфер учитывается по правилам режима', async ({ allFilesButton, expected }) => {
     const onTransfer = vi.fn(async (_options: TransferOptions) => transferResult())
     render(
       <TransferFilesDialog
@@ -141,39 +152,12 @@ describe('TransferFilesDialog: обновление списка узлов не
     const targetInput = screen.getByText('target-2').closest('label')?.querySelector('input') as HTMLInputElement
     fireEvent.change(targetInput, { target: { checked: true } })
 
-    fireEvent.click(screen.getByRole('button', { name: /Все файлы/ }))
-    const transferBtn = screen.getByRole('button', { name: /Перенести/ }) as HTMLButtonElement
-    fireEvent.click(transferBtn)
-
-    await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
-    expect(onTransfer.mock.calls[0][0]).toMatchObject({
-      allOnline: false,
-      contentOverrides: null,
-    })
-  })
-
-  it('в режиме «только открытый файл» несохранённый буфер уходит в перенос', async () => {
-    const onTransfer = vi.fn(async (_options: TransferOptions) => transferResult())
-    render(
-      <TransferFilesDialog
-        {...baseProps}
-        nodes={[node(1, 'source-1'), node(2, 'target-2')]}
-        hasUnsavedChanges
-        onTransfer={onTransfer}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: /Только открытый файл/ }))
-    fireEvent.click(screen.getByLabelText('Несохранённые правки'))
-    const targetInput = screen.getByText('target-2').closest('label')?.querySelector('input') as HTMLInputElement
-    fireEvent.change(targetInput, { target: { checked: true } })
-
+    if (allFilesButton) {
+      fireEvent.click(screen.getByRole('button', { name: /Все файлы/ }))
+    }
     fireEvent.click(screen.getByRole('button', { name: /Перенести/ }))
 
     await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
-    expect(onTransfer.mock.calls[0][0]).toMatchObject({
-      fileKeys: ['custom.lua'],
-      contentOverrides: { 'custom.lua': 'EDITOR-CONTENT' },
-    })
+    expect(onTransfer.mock.calls[0][0]).toMatchObject(expected)
   })
 })

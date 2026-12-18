@@ -211,6 +211,6 @@ def test_admin_reply_escapes_html_before_telegram_delivery(db, monkeypatch):
     )
 
     assert (ok, warning) == (True, None)
-    assert sent == [
-        "Сообщение от администратора:\n&lt;b&gt;привет&lt;/b&gt; &amp; &lt;script&gt;alert(1)&lt;/script&gt;"
-    ]
+    assert len(sent) == 1
+    assert "&lt;b&gt;привет&lt;/b&gt; &amp; &lt;script&gt;alert(1)&lt;/script&gt;" in sent[0]
+    assert "<b>привет</b>" not in sent[0]

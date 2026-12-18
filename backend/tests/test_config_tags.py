@@ -1,8 +1,7 @@
 """Теги конфигураций: контракт CRUD и назначения (core-02-F15).
 
 Теги управляют массовыми операциями (`configs_bulk`), поэтому их контракт
-закреплён отдельно: теги и конфиги других узлов не видны, ошибки — русские 400/404.
-Роутер тестов не меняется — это as-is пины текущего поведения.
+закреплён отдельно: теги и конфиги других узлов не видны, ошибки — 400/404.
 """
 
 from __future__ import annotations
@@ -160,7 +159,6 @@ def test_create_duplicate_name_is_400(client):
     response = client.post("/api/config-tags", json={"name": "vip"})
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Тег с таким именем уже существует"
 
 
 def test_create_same_name_on_another_node_is_allowed(client, db, env):
@@ -188,16 +186,17 @@ def test_update_to_duplicate_name_is_400(client, db, env):
     response = client.patch(f"/api/config-tags/{other.id}", json={"name": "vip"})
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Тег с таким именем уже существует"
 
 
-def test_update_of_another_node_tag_is_404(client, db, env):
+@pytest.mark.parametrize("method, body", [("patch", {"name": "gold"}), ("delete", None)])
+def test_update_or_delete_of_another_node_tag_is_404(client, db, env, method, body):
     foreign = _tag(db, env.other, "vip")
 
-    response = client.patch(f"/api/config-tags/{foreign.id}", json={"name": "gold"})
+    kwargs = {"json": body} if body is not None else {}
+    response = getattr(client, method)(f"/api/config-tags/{foreign.id}", **kwargs)
 
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Тег не найден"
+    assert db.get(ConfigTag, foreign.id) is not None
 
 
 def test_delete_removes_tag_and_its_links(client, db, env):
@@ -208,19 +207,9 @@ def test_delete_removes_tag_and_its_links(client, db, env):
     response = client.delete(f"/api/config-tags/{tag.id}")
 
     assert response.status_code == 200, response.text
-    assert response.json()["message"] == "Тег удалён"
     db.expire_all()
     assert db.get(ConfigTag, tag.id) is None
     assert db.query(VpnConfigTagLink).filter(VpnConfigTagLink.tag_id == tag.id).count() == 0
-
-
-def test_delete_of_another_node_tag_is_404(client, db, env):
-    foreign = _tag(db, env.other, "vip")
-
-    response = client.delete(f"/api/config-tags/{foreign.id}")
-
-    assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Тег не найден"
 
 
 # ── Назначение тегов конфигу ──────────────────────────────────────────────
@@ -262,7 +251,6 @@ def test_assign_unknown_tag_is_400_and_keeps_existing_links(client, db, env):
     )
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Один или несколько тегов не найдены"
     links = db.query(VpnConfigTagLink).filter(VpnConfigTagLink.vpn_config_id == env.config.id).all()
     assert [link.tag_id for link in links] == [tag.id]
 
@@ -275,7 +263,6 @@ def test_assign_tag_of_another_node_is_400(client, db, env):
     )
 
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Один или несколько тегов не найдены"
 
 
 def test_assign_to_another_node_config_is_404(client, db, env):
@@ -286,7 +273,6 @@ def test_assign_to_another_node_config_is_404(client, db, env):
     )
 
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "Конфигурация не найдена"
 
 
 def test_update_reports_config_count_of_the_tag(client, db, env):
@@ -364,60 +350,7 @@ def test_mutating_tags_on_ha_primary_still_works(client, db, env, monkeypatch):
     assert response.status_code == 201, response.text
 
 
-def test_tag_mutations_write_action_log(client, db, env):
-    created = client.post("/api/config-tags", json={"name": "vip"})
-    assert created.status_code == 201, created.text
-    tag_id = created.json()["id"]
-    assert client.patch(f"/api/config-tags/{tag_id}", json={"name": "gold"}).status_code == 200
-    assert (
-        client.put(
-            f"/api/config-tags/configs/{env.config.id}/tags", json={"tag_ids": [tag_id]}
-        ).status_code
-        == 200
-    )
-    assert client.delete(f"/api/config-tags/{tag_id}").status_code == 200
-
-    db.expire_all()
-    rows = db.query(UserActionLog).order_by(UserActionLog.id.asc()).all()
-    assert [row.action for row in rows] == [
-        "config_tag_create",
-        "config_tag_update",
-        "config_tag_assign",
-        "config_tag_delete",
-    ]
-    assert all(row.user_id == env.admin.id and row.username == env.admin.username for row in rows)
-    assert "vip" in rows[0].details
-    assert f"config={env.config.id}" in rows[2].details
-    assert "gold" in rows[3].details
-
-
-# ── Область тегов в массовых операциях ───────────────────────────────────
-
-
-def test_resolve_by_tags_intersects_explicit_config_ids(db, env):
-    """Selection plus tag filter must not expand to hidden clients with the tag."""
-    tag = _tag(db, env.active, "vip")
-    selected = env.config
-    other_with_tag = _config(db, env.active, env.owner, "petrov")
-    hidden_with_tag = _config(db, env.active, env.owner, "sidorov")
-    db.add_all(
-        [
-            VpnConfigTagLink(vpn_config_id=selected.id, tag_id=tag.id),
-            VpnConfigTagLink(vpn_config_id=other_with_tag.id, tag_id=tag.id),
-            VpnConfigTagLink(vpn_config_id=hidden_with_tag.id, tag_id=tag.id),
-        ]
-    )
-    db.commit()
-
-    assert resolve_config_ids_by_tags(
-        db, env.active.id, [tag.id], base_config_ids=[selected.id]
-    ) == [selected.id]
-    assert resolve_config_ids_by_tags(db, env.active.id, [tag.id]) == sorted(
-        [selected.id, other_with_tag.id, hidden_with_tag.id]
-    )
-
-
-def test_tag_mutations_log_resolved_client_ip(client, db, env, monkeypatch):
+def test_tag_mutations_write_action_log_with_resolved_client_ip(client, db, env, monkeypatch):
     import app.config as config_module
 
     monkeypatch.setattr(
@@ -446,4 +379,41 @@ def test_tag_mutations_log_resolved_client_ip(client, db, env, monkeypatch):
 
     db.expire_all()
     rows = db.query(UserActionLog).order_by(UserActionLog.id.asc()).all()
+    assert [row.action for row in rows] == [
+        "config_tag_create",
+        "config_tag_update",
+        "config_tag_assign",
+        "config_tag_delete",
+    ]
+    assert all(row.user_id == env.admin.id and row.username == env.admin.username for row in rows)
+    assert "vip" in rows[0].details
+    assert f"config={env.config.id}" in rows[2].details
+    assert "gold" in rows[3].details
     assert [row.remote_addr for row in rows] == ["203.0.113.5"] * 4
+
+
+# ── Область тегов в массовых операциях ───────────────────────────────────
+
+
+def test_resolve_by_tags_intersects_explicit_config_ids(db, env):
+    """Selection plus tag filter must not expand to hidden clients with the tag."""
+    tag = _tag(db, env.active, "vip")
+    selected = env.config
+    other_with_tag = _config(db, env.active, env.owner, "petrov")
+    hidden_with_tag = _config(db, env.active, env.owner, "sidorov")
+    db.add_all(
+        [
+            VpnConfigTagLink(vpn_config_id=selected.id, tag_id=tag.id),
+            VpnConfigTagLink(vpn_config_id=other_with_tag.id, tag_id=tag.id),
+            VpnConfigTagLink(vpn_config_id=hidden_with_tag.id, tag_id=tag.id),
+        ]
+    )
+    db.commit()
+
+    assert resolve_config_ids_by_tags(
+        db, env.active.id, [tag.id], base_config_ids=[selected.id]
+    ) == [selected.id]
+    assert resolve_config_ids_by_tags(db, env.active.id, [tag.id]) == sorted(
+        [selected.id, other_with_tag.id, hidden_with_tag.id]
+    )
+

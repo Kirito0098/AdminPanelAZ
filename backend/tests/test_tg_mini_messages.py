@@ -117,18 +117,18 @@ def test_me_messages_only_own_dialog(client, db):
 
 def test_send_my_message_runs_db_off_the_event_loop_and_closes_transaction(db, monkeypatch):
     ivan = _user(db, "ivan", telegram_id="111")
-    worker_threads: list[str] = []
+    worker_threads: dict[str, str] = {}
     notify_state: dict[str, bool] = {}
 
     real_record = tg_messages.chat.record_inbound
     real_unread = tg_messages.chat.unread_for_user
 
     def record_spy(*args, **kwargs):
-        worker_threads.append(threading.current_thread().name)
+        worker_threads["record_inbound"] = threading.current_thread().name
         return real_record(*args, **kwargs)
 
     def unread_spy(*args, **kwargs):
-        worker_threads.append(threading.current_thread().name)
+        worker_threads["unread_for_user"] = threading.current_thread().name
         return real_unread(*args, **kwargs)
 
     async def notify_spy(session, *, user, message, first_in_thread):
@@ -144,9 +144,9 @@ def test_send_my_message_runs_db_off_the_event_loop_and_closes_transaction(db, m
 
     assert result.text == "привет"
     assert result.direction == "in"
-    assert len(worker_threads) == 2
+    assert set(worker_threads) == {"record_inbound", "unread_for_user"}
     assert notify_state["in_transaction"] is False
-    assert all(name != threading.main_thread().name for name in worker_threads), worker_threads
+    assert all(name != threading.main_thread().name for name in worker_threads.values()), worker_threads
     assert db.query(UserMessage).filter(UserMessage.user_id == ivan.id).count() == 1
 
 

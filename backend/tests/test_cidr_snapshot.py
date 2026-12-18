@@ -4,11 +4,15 @@
 """
 
 import hashlib
+import http.client
 import json
+import time
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -17,12 +21,14 @@ from app.cidr_database import CidrBase
 from app.database import Base
 from app.services.cidr import snapshot
 from app.services.cidr.pipeline import cidr_csv_import
+from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY, PROVIDER_SOURCES
 
 KEY_A, KEY_B = [key for key in PROVIDER_SOURCES if key != CUSTOM_PROVIDER_KEY][:2]
 NET_1 = "8.8.8.0/24"
 NET_2 = "1.1.1.0/24"
 NET_3 = "9.9.9.0/24"
+WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "cidr-snapshot.yml"
 
 
 def _open(root):
@@ -35,7 +41,17 @@ def _open(root):
     return sessionmaker(bind=main_engine)(), sessionmaker(bind=cidr_engine)(), cidr_path
 
 
-def _seed(db, cidr_db, key, cidrs, *, status="ok", region=None):
+def _seed(
+    db,
+    cidr_db,
+    key,
+    cidrs,
+    *,
+    status="ok",
+    region=None,
+    countries=None,
+    last_refreshed_at=None,
+):
     db.add(
         m.ProviderMeta(
             provider_key=key,
@@ -46,16 +62,18 @@ def _seed(db, cidr_db, key, cidrs, *, status="ok", region=None):
             asn_count=1,
             active_asn_count=1,
             anomaly_level="none",
+            last_refreshed_at=last_refreshed_at,
         )
     )
     db.add(m.ProviderAsn(provider_key=key, asn=64500, active=True, status="ok", prefix_count=len(cidrs)))
+    geo_countries = countries if countries is not None else ("DE,FR" if region else None)
     for cidr in cidrs:
         cidr_db.add(
             m.ProviderCidr(
                 provider_key=key,
                 cidr=cidr,
                 region_scope=region,
-                country_codes="DE,FR" if region else None,
+                country_codes=geo_countries,
             )
         )
     db.commit()
@@ -65,6 +83,40 @@ def _seed(db, cidr_db, key, cidrs, *, status="ok", region=None):
 def _pool(cidr_db, key):
     cidr_db.expire_all()
     return {row.cidr for row in cidr_db.query(m.ProviderCidr).filter_by(provider_key=key)}
+
+
+def _write_archive(
+    path: Path, providers_cidrs, *, created_at=None, asns=None, schema_version=None, countries=""
+):
+    providers = {}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for key, cidrs in providers_cidrs.items():
+            payload = "".join(f'{cidr},,"{countries}"\n' for cidr in cidrs).encode("utf-8")
+            member = f"providers/{key}.csv"
+            archive.writestr(member, payload)
+            providers[key] = {
+                "file": member,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "cidr_count": len(cidrs),
+                "status": "ok",
+                "source": "ripe-stat",
+                "expected_asn_min": 1,
+                "asn_count": 1,
+                "active_asn_count": 1,
+                "anomaly_level": "none",
+                "anomaly_reason": None,
+                "asns": asns
+                if asns is not None
+                else [{"asn": 64500, "status": "ok", "error": None, "prefix_count": len(cidrs)}],
+            }
+        manifest = {
+            "schema_version": snapshot.SCHEMA_VERSION if schema_version is None else schema_version,
+            "created_at": (created_at or datetime.now(timezone.utc)).isoformat(),
+            "commit": "abc",
+            "providers": providers,
+        }
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+    return path
 
 
 def _rewrite(path, mutate):
@@ -102,6 +154,39 @@ def archive(source, tmp_path):
     path = tmp_path / "snapshot.zip"
     snapshot.export_snapshot(db, cidr_db, path, commit="abc")
     return path
+
+
+class _FakeResponse:
+    def __init__(self, payload: bytes, *, headers=None, fail_first=0, error=None):
+        self._payload = payload
+        self._pos = 0
+        self.headers = headers or {}
+        self.read_sizes: list[int] = []
+        self._fail_first = fail_first
+        self._error = error
+        self._reads = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, amt: int = -1) -> bytes:
+        self.read_sizes.append(amt)
+        self._reads += 1
+        if self._reads <= self._fail_first and self._error is not None:
+            raise self._error
+        if amt is None or amt < 0:
+            chunk = self._payload[self._pos :]
+        else:
+            chunk = self._payload[self._pos : self._pos + amt]
+        self._pos += len(chunk)
+        return chunk
+
+
+def _url_of(request) -> str:
+    return getattr(request, "full_url", str(request))
 
 
 def test_export_keeps_only_usable_non_local_providers(source, tmp_path):
@@ -188,26 +273,357 @@ def test_newer_schema_is_rejected_before_any_write(archive, dest):
     assert _pool(cidr_db, KEY_A) == set()
 
 
-def test_download_checks_sha256(tmp_path, monkeypatch):
+def test_asset_name_contains_schema_version():
+    versioned = f"-v{snapshot.SCHEMA_VERSION}.zip"
+    assert snapshot.SNAPSHOT_ASSET.endswith(versioned)
+    assert snapshot.snapshot_url().endswith(snapshot.SNAPSHOT_ASSET)
+    assert snapshot.snapshot_url(".sha256").endswith(f"{snapshot.SNAPSHOT_ASSET}.sha256")
+
+
+def test_workflow_asset_name_matches_snapshot_module():
+    doc = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    assert doc["env"]["SNAPSHOT_ASSET"] == snapshot.SNAPSHOT_ASSET
+
+
+def test_download_converts_incomplete_read_to_snapshot_error(tmp_path, monkeypatch):
     payload = b"zip-bytes"
     good = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
 
-    def fake_get(url, *, limit, deadline=None):
-        return f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode()
+    def fake_urlopen(request, timeout=None):
+        url = _url_of(request)
+        if url.endswith(".sha256"):
+            return _FakeResponse(f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode())
+        return _FakeResponse(b"", fail_first=1000, error=http.client.IncompleteRead(b"partial"))
 
-    def fake_download(url, dest_path, *, limit, deadline=None):
-        Path(dest_path).write_bytes(payload)
-        return good
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
 
-    monkeypatch.setattr(snapshot, "_http_get", fake_get)
-    monkeypatch.setattr(snapshot, "_http_download", fake_download)
+    with pytest.raises(snapshot.SnapshotError) as exc:
+        snapshot.download_snapshot(tmp_path)
+    assert "IncompleteRead" not in str(exc.value)
+
+
+def test_download_retries_transient_timeout(tmp_path, monkeypatch):
+    payload = b"zip-bytes"
+    good = hashlib.sha256(payload).hexdigest()
+    archive_attempts = {"count": 0}
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+
+    def fake_urlopen(request, timeout=None):
+        url = _url_of(request)
+        if url.endswith(".sha256"):
+            return _FakeResponse(f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode())
+        archive_attempts["count"] += 1
+        if archive_attempts["count"] == 1:
+            raise TimeoutError("timed out")
+        return _FakeResponse(payload, headers={"Content-Length": str(len(payload))})
+
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
+
     path = snapshot.download_snapshot(tmp_path)
     assert path.read_bytes() == payload
+    assert archive_attempts["count"] == 2
 
-    monkeypatch.setattr(
-        snapshot,
-        "_http_get",
-        lambda url, *, limit, deadline=None: b"0" * 64,
-    )
+
+def test_download_retries_checksum_pair_once(tmp_path, monkeypatch):
+    payload_old = b"old-zip"
+    payload_new = b"new-zip"
+    old_hash = hashlib.sha256(payload_old).hexdigest()
+    new_hash = hashlib.sha256(payload_new).hexdigest()
+    checks = {"count": 0}
+    archives = {"count": 0}
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+
+    def fake_urlopen(request, timeout=None):
+        url = _url_of(request)
+        if url.endswith(".sha256"):
+            checks["count"] += 1
+            value = old_hash if checks["count"] == 1 else new_hash
+            return _FakeResponse(f"{value}  {snapshot.SNAPSHOT_ASSET}\n".encode())
+        archives["count"] += 1
+        return _FakeResponse(payload_new)
+
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
+
+    path = snapshot.download_snapshot(tmp_path)
+    assert path.read_bytes() == payload_new
+    assert checks["count"] == 2
+    assert archives["count"] == 2
+
+
+def test_download_checksum_mismatch_raises_snapshot_error(tmp_path, monkeypatch):
+    good = hashlib.sha256(b"expected").hexdigest()
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+
+    def fake_urlopen(request, timeout=None):
+        url = _url_of(request)
+        if url.endswith(".sha256"):
+            return _FakeResponse(f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode())
+        return _FakeResponse(b"other-bytes")
+
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
+
     with pytest.raises(snapshot.SnapshotError):
         snapshot.download_snapshot(tmp_path)
+    assert not (tmp_path / snapshot.SNAPSHOT_ASSET).exists()
+
+
+@pytest.mark.parametrize(
+    "bad_cidr",
+    ["10.0.0.0/8", "0.0.0.0/1", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "100.64.0.0/10"],
+)
+def test_private_and_reserved_ranges_are_rejected(tmp_path, dest, bad_cidr):
+    db, cidr_db = dest
+    archive_path = _write_archive(tmp_path / "bad.zip", {KEY_A: [bad_cidr]})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "error"
+    assert _pool(cidr_db, KEY_A) == set()
+
+
+def test_unreasonable_pool_growth_is_skipped(tmp_path, dest):
+    db, cidr_db = dest
+    previous = [f"8.8.{index}.0/24" for index in range(10)]
+    _seed(db, cidr_db, KEY_A, previous)
+    grown = [f"8.8.{index}.0/24" for index in range(100, 131)]
+    archive_path = _write_archive(tmp_path / "growth.zip", {KEY_A: grown})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "skipped"
+    assert _pool(cidr_db, KEY_A) == set(previous)
+
+
+def test_absolute_provider_limit_works_with_empty_previous_pool(tmp_path, dest, monkeypatch):
+    db, cidr_db = dest
+    monkeypatch.setattr(snapshot, "MAX_PROVIDER_CIDRS", 5, raising=False)
+    cidrs = [f"8.8.{index}.0/24" for index in range(6)]
+    archive_path = _write_archive(tmp_path / "huge.zip", {KEY_A: cidrs})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "skipped"
+    assert _pool(cidr_db, KEY_A) == set()
+
+
+def test_bad_manifest_asns_returns_provider_error_without_running_log(archive, dest):
+    db, cidr_db = dest
+
+    def _break_asns(members):
+        manifest = json.loads(members["manifest.json"])
+        manifest["providers"][KEY_A]["asns"] = [{"status": "ok"}]
+        members["manifest.json"] = json.dumps(manifest).encode()
+
+    _rewrite(archive, _break_asns)
+
+    result = snapshot.import_snapshot(db, archive, triggered_by="snapshot:test")
+
+    info = result["per_provider"][KEY_A]
+    assert info["status"] == "error"
+    assert info["error"]
+    assert "'asn'" not in info["error"]
+    log = db.query(m.CidrDbRefreshLog).one()
+    assert log.status != "running"
+    assert log.finished_at is not None
+
+
+def test_persist_exception_finalizes_refresh_log(tmp_path, archive, dest, monkeypatch):
+    db, cidr_db = dest
+
+    def exploding_persist(self, **kwargs):
+        raise RuntimeError("'asn'")
+
+    monkeypatch.setattr(CidrDbUpdaterService, "_persist_provider_refresh_context", exploding_persist)
+
+    result = snapshot.import_snapshot(db, archive, triggered_by="snapshot:test")
+
+    log = db.query(m.CidrDbRefreshLog).one()
+    assert log.status != "running"
+    assert log.finished_at is not None
+    assert log.error is None or "'asn'" not in log.error
+    for info in result["per_provider"].values():
+        assert "'asn'" not in str(info.get("error") or "")
+
+
+def test_download_streams_archive_in_chunks(tmp_path, monkeypatch):
+    payload = b"x" * 5000
+    good = hashlib.sha256(payload).hexdigest()
+    requests: list[int] = []
+
+    def fake_urlopen(request, timeout=None):
+        url = _url_of(request)
+        if url.endswith(".sha256"):
+            return _FakeResponse(f"{good}  {snapshot.SNAPSHOT_ASSET}\n".encode())
+        response = _FakeResponse(payload, headers={"Content-Length": str(len(payload))})
+        requests.append(response)
+        return response
+
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
+
+    path = snapshot.download_snapshot(tmp_path)
+    assert path.read_bytes() == payload
+    chunk_limit = getattr(snapshot, "DOWNLOAD_CHUNK_BYTES", 1024 * 1024)
+    assert requests
+    assert max(requests[0].read_sizes) <= chunk_limit
+
+
+def test_import_rejects_total_uncompressed_over_limit(tmp_path, dest, monkeypatch):
+    db, cidr_db = dest
+    monkeypatch.setattr(snapshot, "MAX_TOTAL_UNCOMPRESSED_BYTES", 20, raising=False)
+    archive_path = _write_archive(tmp_path / "big.zip", {KEY_A: [NET_1], KEY_B: [NET_2]})
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+    assert db.query(m.CidrDbRefreshLog).count() == 0
+
+
+def test_snapshot_workdir_is_under_backup_root_and_cleans_up(tmp_path, monkeypatch):
+    root = tmp_path / "backups"
+    monkeypatch.setattr(snapshot, "get_snapshot_temp_root", lambda: root, raising=False)
+
+    with snapshot.snapshot_workdir() as workdir:
+        assert workdir.parent == root
+        (workdir / "file").write_text("data")
+        saved = workdir
+
+    assert not saved.exists()
+    assert not any(root.iterdir())
+
+
+def test_stale_snapshot_is_rejected(tmp_path, dest):
+    db, cidr_db = dest
+    created = datetime.now(timezone.utc) - timedelta(days=30)
+    archive_path = _write_archive(tmp_path / "stale.zip", {KEY_A: [NET_1]}, created_at=created)
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+    assert db.query(m.CidrDbRefreshLog).count() == 0
+
+
+def test_newer_local_pool_is_skipped_and_reported(tmp_path, dest):
+    db, cidr_db = dest
+    created = datetime.now(timezone.utc) - timedelta(days=1)
+    previous = ["8.8.100.0/24"]
+    _seed(
+        db,
+        cidr_db,
+        KEY_A,
+        previous,
+        last_refreshed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    archive_path = _write_archive(tmp_path / "old.zip", {KEY_A: [NET_1], KEY_B: [NET_2]}, created_at=created)
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "skipped"
+    assert _pool(cidr_db, KEY_A) == set(previous)
+    assert result["per_provider"][KEY_B]["status"] == "ok"
+    assert result["status"] == "partial"
+    assert KEY_A in result["message"]
+
+
+def test_export_require_all_refuses_incomplete_snapshot(source, tmp_path):
+    db, cidr_db = source
+    _seed(db, cidr_db, KEY_A, [NET_1])
+    out = tmp_path / "incomplete.zip"
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.export_snapshot(db, cidr_db, out, require_all=True)
+    assert not out.exists()
+
+
+def test_export_require_all_refuses_partial_provider(source, tmp_path, monkeypatch):
+    db, cidr_db = source
+    _seed(db, cidr_db, KEY_A, [NET_1])
+    _seed(db, cidr_db, KEY_B, [NET_2], status="partial")
+    monkeypatch.setattr(snapshot, "_snapshot_provider_keys", lambda: [KEY_A, KEY_B])
+    out = tmp_path / "partial.zip"
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.export_snapshot(db, cidr_db, out, require_all=True)
+    assert not out.exists()
+
+
+GEO_SPLIT = ["8.8.8.0/24", "8.8.9.0/24", "8.8.10.0/24", "8.8.11.0/24"]
+GEO_WHOLE = ["8.8.8.0/22"]
+
+
+def test_same_coverage_split_into_more_cidrs_is_accepted(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_WHOLE)
+    archive_path = _write_archive(tmp_path / "split.zip", {KEY_A: GEO_SPLIT}, countries="DE")
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "ok"
+    assert _pool(cidr_db, KEY_A) == set(GEO_SPLIT)
+
+
+def test_same_coverage_in_fewer_cidrs_is_accepted(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_SPLIT)
+    archive_path = _write_archive(tmp_path / "whole.zip", {KEY_A: GEO_WHOLE})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "ok"
+    assert _pool(cidr_db, KEY_A) == set(GEO_WHOLE)
+
+
+def test_snapshot_without_geo_does_not_replace_geo_pool(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_SPLIT, countries="DE")
+    archive_path = _write_archive(tmp_path / "nogeo.zip", {KEY_A: GEO_WHOLE})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    info = result["per_provider"][KEY_A]
+    assert info["status"] == "skipped"
+    assert info["error"]
+    assert _pool(cidr_db, KEY_A) == set(GEO_SPLIT)
+
+
+def _workflow_doc():
+    return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+def _on_block(doc):
+    return doc.get("on", doc.get(True))
+
+
+def test_workflow_runs_only_on_owner_repository():
+    doc = _workflow_doc()
+    jobs = doc["jobs"]
+    assert "build" in jobs and "publish" in jobs and "snapshot" not in jobs
+    guard = "github.repository == 'Kirito0098/AdminPanelAZ'"
+    assert jobs["build"]["if"] == guard
+    assert jobs["publish"]["if"] == guard
+    assert "build" in jobs["publish"]["needs"]
+
+
+def test_workflow_separates_read_build_and_write_publish():
+    doc = _workflow_doc()
+    assert doc["permissions"] == {"contents": "read"}
+    build = doc["jobs"]["build"]
+    publish = doc["jobs"]["publish"]
+    assert build.get("permissions") == {"contents": "read"}
+    assert publish["permissions"] == {"contents": "write"}
+
+
+def test_workflow_has_manual_dispatch_and_smoke_verify():
+    doc = _workflow_doc()
+    on_block = _on_block(doc)
+    assert "workflow_dispatch" in on_block
+    build_text = json.dumps(doc["jobs"]["build"], ensure_ascii=False)
+    assert "--verify" in build_text
+
+
+def test_workflow_publishes_checksum_after_zip_and_removes_stale_checksum():
+    doc = _workflow_doc()
+    publish_steps = doc["jobs"]["publish"]["steps"]
+    run_script = "\n".join(step.get("run", "") for step in publish_steps)
+    delete_pos = run_script.find("delete-asset")
+    upload_zip = run_script.find('upload "$channel" "$name"')
+    upload_sha = run_script.find('upload "$channel" "$name.sha256"')
+    assert 0 <= delete_pos < upload_zip < upload_sha

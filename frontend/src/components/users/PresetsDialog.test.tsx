@@ -44,16 +44,22 @@ afterEach(() => {
 })
 
 describe('PresetsDialog: загрузка шаблонов', () => {
-  it('ошибка загрузки не выдаётся за «Ни одного шаблона»', async () => {
-    usersApi.listPresets.mockRejectedValueOnce(new Error('Раздел «Предоставление доступа» отключён администратором'))
+  it('ошибка загрузки не выдаётся за «Ни одного шаблона», а «Повторить» перезапрашивает список', async () => {
+    usersApi.listPresets
+      .mockRejectedValueOnce(new Error('Раздел «Предоставление доступа» отключён администратором'))
+      .mockResolvedValueOnce([])
 
     render(<PresetsDialog open onOpenChange={() => {}} />)
 
     expect(
       await screen.findByText('Раздел «Предоставление доступа» отключён администратором'),
     ).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
     expect(screen.queryByText('Ни одного шаблона')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+
+    expect(await screen.findByText('Ни одного шаблона')).toBeTruthy()
+    expect(usersApi.listPresets).toHaveBeenCalledTimes(2)
   })
 
   it('пустой успешный ответ по-прежнему показывает «Ни одного шаблона»', async () => {
@@ -62,19 +68,6 @@ describe('PresetsDialog: загрузка шаблонов', () => {
     render(<PresetsDialog open onOpenChange={() => {}} />)
 
     expect(await screen.findByText('Ни одного шаблона')).toBeTruthy()
-  })
-
-  it('«Повторить» перезапрашивает список', async () => {
-    usersApi.listPresets
-      .mockRejectedValueOnce(new Error('Панель перезапускается'))
-      .mockResolvedValueOnce([])
-
-    render(<PresetsDialog open onOpenChange={() => {}} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
-
-    expect(await screen.findByText('Ни одного шаблона')).toBeTruthy()
-    expect(usersApi.listPresets).toHaveBeenCalledTimes(2)
   })
 })
 

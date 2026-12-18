@@ -92,42 +92,30 @@ def _archive() -> UploadFile:
     return UploadFile(filename="az-awg2-backup.tar.gz", file=io.BytesIO(b"payload"))
 
 
-def test_restore_on_replica_is_forbidden(db, topology, monkeypatch):
+def _restore(db, admin):
+    return awg2_router.awg2_restore(archive=_archive(), db=db, admin=admin)
+
+
+def _regenerate(db, admin):
+    return awg2_router.regenerate_obfuscation(db=db, admin=admin)
+
+
+def _apply(db, admin):
+    return awg2_router.apply_obfuscation(
+        payload=SimpleNamespace(model_dump=lambda: {}),
+        db=db,
+        admin=admin,
+    )
+
+
+@pytest.mark.parametrize("invoke", [_restore, _regenerate, _apply])
+def test_awg2_mutating_ops_on_replica_are_forbidden(db, topology, monkeypatch, invoke):
     _primary, replica, admin = topology
     _active(monkeypatch, replica)
     adapter = _adapter(monkeypatch)
 
     with pytest.raises(HTTPException) as exc:
-        awg2_router.awg2_restore(archive=_archive(), db=db, admin=admin)
-
-    assert exc.value.status_code == 403
-    assert "replica" in exc.value.detail
-    assert adapter.calls == []
-
-
-def test_obfuscation_regenerate_on_replica_is_forbidden(db, topology, monkeypatch):
-    _primary, replica, admin = topology
-    _active(monkeypatch, replica)
-    adapter = _adapter(monkeypatch)
-
-    with pytest.raises(HTTPException) as exc:
-        awg2_router.regenerate_obfuscation(db=db, admin=admin)
-
-    assert exc.value.status_code == 403
-    assert adapter.calls == []
-
-
-def test_obfuscation_apply_on_replica_is_forbidden(db, topology, monkeypatch):
-    _primary, replica, admin = topology
-    _active(monkeypatch, replica)
-    adapter = _adapter(monkeypatch)
-
-    with pytest.raises(HTTPException) as exc:
-        awg2_router.apply_obfuscation(
-            payload=SimpleNamespace(model_dump=lambda: {}),
-            db=db,
-            admin=admin,
-        )
+        invoke(db, admin)
 
     assert exc.value.status_code == 403
     assert adapter.calls == []

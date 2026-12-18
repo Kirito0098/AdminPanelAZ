@@ -333,11 +333,7 @@ def test_summarize_last_deploy_exposes_total_ha_failure(monkeypatch):
     deploy_row = task_summary.summarize_last_deploy()
 
     warnings = [entry for entry in deploy_row["per_node"] if entry.get("status") == "warning"]
-    assert warnings == [
-        {
-            "node_id": 1,
-            "node_name": "HA-реплики",
-            "status": "warning",
-            "error": "SSH-туннель к replica-1 не поднялся",
-        }
-    ]
+    assert len(warnings) == 1
+    assert warnings[0]["node_id"] == 1
+    assert warnings[0]["node_name"]
+    assert warnings[0]["error"] == "SSH-туннель к replica-1 не поднялся"

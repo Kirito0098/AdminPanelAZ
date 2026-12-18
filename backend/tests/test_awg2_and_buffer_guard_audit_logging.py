@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException, UploadFile
@@ -113,7 +114,8 @@ def _routes_result() -> dict:
 
 def test_refresh_routes_on_replica_is_forbidden_before_adapter(db, topology, monkeypatch):
     _primary, replica, admin = topology
-    adapter = SimpleNamespace(awg2_refresh_client_routes=lambda **kwargs: _routes_result())
+    adapter = MagicMock()
+    adapter.awg2_refresh_client_routes.return_value = _routes_result()
     monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: replica)
     monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
 
@@ -125,7 +127,7 @@ def test_refresh_routes_on_replica_is_forbidden_before_adapter(db, topology, mon
         )
 
     assert exc.value.status_code == 403
-    assert "replica" in exc.value.detail
+    adapter.awg2_refresh_client_routes.assert_not_called()
 
 
 def test_refresh_routes_apply_logs_action(db, topology, monkeypatch):
@@ -213,16 +215,37 @@ def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch
     assert "mtu=1300" in apply_details
 
 
+class _StreamRequest:
+    client = SimpleNamespace(host="127.0.0.1")
+    headers = {"x-forwarded-for": "198.51.100.7, 203.0.113.5"}
+
+    async def is_disconnected(self) -> bool:
+        return False
+
+
+async def _consume_awg2_stream(**kwargs):
+    response = await awg2_router.awg2_install_stream(
+        request=_StreamRequest(),
+        ticket="ticket",
+        **kwargs,
+    )
+    return [chunk async for chunk in response.body_iterator]
+
+
+def _wire_install_stream(monkeypatch, db, node, adapter, admin):
+    monkeypatch.setattr(awg2_router, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
+    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: node)
+    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+
+
 def test_awg2_install_stream_on_replica_is_forbidden(db, topology, monkeypatch):
     _primary, replica, admin = topology
-    factory = sessionmaker(bind=db.get_bind())
+    started: list[dict] = []
     adapter = SimpleNamespace(
-        awg2_iter_install_stream=lambda *a, **k: iter([{"event": "start"}])
+        awg2_iter_install_stream=lambda *a, **k: started.append({"event": "start"})
     )
-    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
-    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
-    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: replica)
-    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+    _wire_install_stream(monkeypatch, db, replica, adapter, admin)
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
@@ -237,12 +260,11 @@ def test_awg2_install_stream_on_replica_is_forbidden(db, topology, monkeypatch):
         )
 
     assert exc.value.status_code == 403
-    assert "replica" in exc.value.detail
+    assert started == []
 
 
 def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeypatch):
     primary, _replica, admin = topology
-    factory = sessionmaker(bind=db.get_bind())
     calls = _collect_log(monkeypatch)
     _trusted_proxy_settings(monkeypatch)
     adapter = SimpleNamespace(
@@ -250,30 +272,11 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
             [{"event": "start"}, {"event": "done", "success": True}]
         )
     )
-    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
-    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
-    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
-    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
+    _wire_install_stream(monkeypatch, db, primary, adapter, admin)
 
-    class _Request:
-        client = SimpleNamespace(host="127.0.0.1")
-        headers = {"x-forwarded-for": "198.51.100.7, 203.0.113.5"}
-
-        async def is_disconnected(self) -> bool:
-            return False
-
-    async def _consume():
-        response = await awg2_router.awg2_install_stream(
-            request=_Request(),
-            ticket="ticket",
-            mode="update",
-            preset="medium",
-            template="web",
-            mtu=1300,
-        )
-        return [chunk async for chunk in response.body_iterator]
-
-    chunks = asyncio.run(_consume())
+    chunks = asyncio.run(
+        _consume_awg2_stream(mode="update", preset="medium", template="web", mtu=1300)
+    )
 
     assert len(chunks) == 2
     actions = [call["action"] for call in calls]
@@ -290,7 +293,6 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
 
 def test_awg2_install_stream_access_revoked_logs_outcome_and_continues(db, topology, monkeypatch):
     primary, _replica, admin = topology
-    factory = sessionmaker(bind=db.get_bind())
     calls = _collect_log(monkeypatch)
     _trusted_proxy_settings(monkeypatch)
     adapter = SimpleNamespace(
@@ -298,32 +300,11 @@ def test_awg2_install_stream_access_revoked_logs_outcome_and_continues(db, topol
             [{"event": "start"}, {"event": "done", "success": True}]
         )
     )
-    monkeypatch.setattr(awg2_router, "SessionLocal", factory)
-    monkeypatch.setattr(awg2_router, "admin_from_stream_ticket", lambda _db, _ticket, _stream: admin)
+    _wire_install_stream(monkeypatch, db, primary, adapter, admin)
     monkeypatch.setattr(awg2_router, "stream_ticket_context", lambda _admin: {"user_id": 1})
     monkeypatch.setattr(awg2_router, "stream_access_allowed", lambda *_a, **_k: False)
-    monkeypatch.setattr(awg2_router, "get_active_node", lambda _db: primary)
-    monkeypatch.setattr(awg2_router, "get_active_adapter", lambda _db: adapter)
 
-    class _Request:
-        client = SimpleNamespace(host="127.0.0.1")
-        headers = {"x-forwarded-for": "198.51.100.7, 203.0.113.5"}
-
-        async def is_disconnected(self) -> bool:
-            return False
-
-    async def _consume():
-        response = await awg2_router.awg2_install_stream(
-            request=_Request(),
-            ticket="ticket",
-            mode="update",
-            preset=None,
-            template=None,
-            mtu=None,
-        )
-        return [chunk async for chunk in response.body_iterator]
-
-    asyncio.run(_consume())
+    asyncio.run(_consume_awg2_stream(mode="update", preset=None, template=None, mtu=None))
 
     complete = next(call for call in calls if call["action"] == "awg2_install_complete")
     assert "outcome=access_revoked" in complete["details"]
@@ -331,11 +312,9 @@ def test_awg2_install_stream_access_revoked_logs_outcome_and_continues(db, topol
     assert complete["remote_addr"] == "203.0.113.5"
 
 
-def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):
-    _primary, replica, admin = topology
-    calls = _collect_log(monkeypatch)
-    payload = OpenVpnBufferGuardSettingsUpdate(
-        node_id=replica.id,
+def _buffer_guard_payload(node_id: int) -> OpenVpnBufferGuardSettingsUpdate:
+    return OpenVpnBufferGuardSettingsUpdate(
+        node_id=node_id,
         enabled=True,
         mode="notify",
         threshold_count=40,
@@ -346,32 +325,26 @@ def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch
         watch_units=["antizapret-udp"],
     )
 
+
+def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):
+    _primary, replica, admin = topology
+    calls = _collect_log(monkeypatch)
+
     with pytest.raises(HTTPException) as exc:
         buffer_guard_router.update_openvpn_buffer_guard_settings(
-            payload=payload,
+            payload=_buffer_guard_payload(replica.id),
             db=db,
             current_user=admin,
         )
 
     assert exc.value.status_code == 403
-    assert "replica" in exc.value.detail
     assert calls == []
 
 
 def test_buffer_guard_settings_and_scan_log_action(db, topology, monkeypatch):
     primary, _replica, admin = topology
     calls = _collect_log(monkeypatch)
-    payload = OpenVpnBufferGuardSettingsUpdate(
-        node_id=primary.id,
-        enabled=True,
-        mode="notify",
-        threshold_count=40,
-        window_seconds=60,
-        escalate_after_seconds=30,
-        cooldown_minutes=15,
-        temp_ban_minutes=60,
-        watch_units=["antizapret-udp"],
-    )
+    payload = _buffer_guard_payload(primary.id)
 
     result = buffer_guard_router.update_openvpn_buffer_guard_settings(
         payload=payload,

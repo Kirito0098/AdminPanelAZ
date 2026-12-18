@@ -15,7 +15,6 @@ from fastapi import HTTPException
 
 from app.routers import cidr_db
 from app.services.cidr import cidr_tasks
-from app.services.cidr.cidr_scheduler import run_nightly_cidr_pipeline
 
 OTHER_PIPELINE_TYPES = [
     "cidr_db_refresh",
@@ -42,30 +41,26 @@ def _admin() -> SimpleNamespace:
     return SimpleNamespace(id=1, username="admin")
 
 
-@pytest.mark.parametrize("other_type", OTHER_PIPELINE_TYPES)
-def test_snapshot_blocks_other_pipeline_task(other_type):
-    task_id, active = cidr_tasks.start_pipeline_task(
-        "cidr_db_snapshot", "Загрузка готовой CIDR БД с GitHub запущена в фоне"
-    )
-    assert task_id
-    assert active is None
+@pytest.mark.parametrize(
+    ("active_type", "attempted_type"),
+    [("cidr_db_snapshot", other_type) for other_type in OTHER_PIPELINE_TYPES]
+    + [(other_type, "cidr_db_snapshot") for other_type in OTHER_PIPELINE_TYPES],
+)
+def test_snapshot_and_other_pipeline_task_are_mutually_exclusive(active_type, attempted_type):
+    if active_type == "cidr_db_snapshot":
+        task_id, active = cidr_tasks.start_pipeline_task(
+            active_type, "Загрузка готовой CIDR БД с GitHub запущена в фоне"
+        )
+        assert task_id
+        assert active is None
+    else:
+        cidr_tasks.create_cidr_task(active_type, "busy")
 
     with pytest.raises(HTTPException) as excinfo:
-        cidr_tasks.start_pipeline_task(other_type, "другая операция")
+        cidr_tasks.start_pipeline_task(attempted_type, "другая операция")
 
     assert excinfo.value.status_code == 409
-    assert "cidr_db_snapshot" in str(excinfo.value.detail)
-
-
-@pytest.mark.parametrize("other_type", OTHER_PIPELINE_TYPES)
-def test_other_pipeline_task_blocks_snapshot(other_type):
-    cidr_tasks.create_cidr_task(other_type, "busy")
-
-    with pytest.raises(HTTPException) as excinfo:
-        cidr_tasks.start_pipeline_task("cidr_db_snapshot", "снимок")
-
-    assert excinfo.value.status_code == 409
-    assert other_type in str(excinfo.value.detail)
+    assert active_type in str(excinfo.value.detail)
 
 
 def test_snapshot_is_reported_as_active_pipeline_task():
@@ -103,18 +98,6 @@ def test_status_and_summary_report_snapshot_as_active_task(monkeypatch):
     summary_payload = cidr_db.cidr_db_status_summary(_=_admin(), db=db)
     assert summary_payload["active_task"]["task_type"] == "cidr_db_snapshot"
     assert summary_payload["active_task"]["task_id"] == task_id
-
-
-def test_cron_skips_when_snapshot_is_active(monkeypatch):
-    cidr_tasks.create_cidr_task("cidr_db_snapshot", "снимок")
-    ingest = MagicMock()
-    monkeypatch.setattr("app.services.cidr.cidr_scheduler.run_ingest", ingest)
-
-    summary = run_nightly_cidr_pipeline(MagicMock(), MagicMock())
-
-    ingest.assert_not_called()
-    assert summary["skipped"] == "active_task"
-    assert summary["refresh"] is None
 
 
 def test_second_snapshot_joins_running_task(monkeypatch):

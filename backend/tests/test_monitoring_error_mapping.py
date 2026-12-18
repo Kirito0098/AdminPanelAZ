@@ -25,18 +25,25 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
-def test_overview_passes_node_error_with_code(monkeypatch):
+@pytest.mark.parametrize(
+    ("path", "target", "status_code", "code"),
+    [
+        ("/api/monitoring/overview", "_build_monitoring_overview", 502, "node_unreachable"),
+        ("/api/monitoring/incidents", "build_noc_incidents", 504, "node_timeout"),
+    ],
+)
+def test_node_errors_pass_through_with_code(monkeypatch, path, target, status_code, code):
     def _boom(db, **kwargs):
         raise HTTPException(
-            status_code=502, detail={"code": "node_unreachable", "message": "нет связи", "hint": "h"}
+            status_code=status_code, detail={"code": code, "message": "node error", "hint": "h"}
         )
 
-    monkeypatch.setattr(monitoring, "_build_monitoring_overview", _boom)
+    monkeypatch.setattr(monitoring, target, _boom)
 
-    response = _client().get("/api/monitoring/overview")
+    response = _client().get(path)
 
-    assert response.status_code == 502
-    assert response.json()["detail"]["code"] == "node_unreachable"
+    assert response.status_code == status_code
+    assert response.json()["detail"]["code"] == code
 
 
 def test_overview_bypass_cache_query_is_forwarded(monkeypatch):
@@ -59,20 +66,6 @@ def test_overview_bypass_cache_query_is_forwarded(monkeypatch):
     assert seen == {"scope": "all", "ha_mode": "raw", "bypass_cache": True}
 
 
-def test_incidents_passes_node_timeout(monkeypatch):
-    def _boom(db, **kwargs):
-        raise HTTPException(
-            status_code=504, detail={"code": "node_timeout", "message": "таймаут", "hint": "h"}
-        )
-
-    monkeypatch.setattr(monitoring, "build_noc_incidents", _boom)
-
-    response = _client().get("/api/monitoring/incidents")
-
-    assert response.status_code == 504
-    assert response.json()["detail"]["code"] == "node_timeout"
-
-
 def test_unexpected_error_hides_internals(monkeypatch):
     def _boom(db, **kwargs):
         raise RuntimeError("секретный путь /root/antizapret")
@@ -82,43 +75,32 @@ def test_unexpected_error_hides_internals(monkeypatch):
     response = _client().get("/api/monitoring/overview")
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "Ошибка сборки мониторинга"
+    detail = response.json()["detail"]
+    assert isinstance(detail, str) and detail
+    assert "antizapret" not in response.text
+    assert "секретный" not in response.text
 
 
 @pytest.mark.parametrize(
-    "path",
+    ("path", "disabled", "expected_module"),
     [
-        "/api/monitoring/overview",
-        "/api/monitoring/stream",
-        "/api/monitoring/incidents",
-        "/api/monitoring/connection-history",
-        "/api/monitoring/panel-resource-current",
+        ("/api/monitoring/overview", {"logs_dashboard"}, "logs_dashboard"),
+        ("/api/monitoring/stream", {"logs_dashboard"}, "logs_dashboard"),
+        ("/api/monitoring/incidents", {"logs_dashboard"}, "logs_dashboard"),
+        ("/api/monitoring/connection-history", {"logs_dashboard"}, "logs_dashboard"),
+        ("/api/monitoring/panel-resource-current", {"logs_dashboard"}, "logs_dashboard"),
+        ("/api/monitoring/resource-history", set(), None),
+        ("/api/monitoring/resource-history", {"logs_dashboard"}, None),
+        ("/api/monitoring/resource-history", {"logs_dashboard", "server_monitor"}, "logs_dashboard"),
     ],
 )
-def test_watch_module_off_closes_whole_router(path):
-    service = SimpleNamespace(is_enabled=lambda key: key != "logs_dashboard")
+def test_monitoring_path_feature_guard(path, disabled, expected_module):
+    service = SimpleNamespace(is_enabled=lambda key: key not in disabled)
 
     blocked = check_path_access(path, service=service)
 
-    assert blocked is not None
-    assert blocked[0] == "logs_dashboard"
-
-
-def test_watch_module_on_leaves_router_open():
-    service = SimpleNamespace(is_enabled=lambda key: True)
-
-    assert check_path_access("/api/monitoring/resource-history", service=service) is None
-
-
-def test_resource_history_allowed_by_host_module_without_watch_module():
-    service = SimpleNamespace(is_enabled=lambda key: key == "server_monitor")
-
-    assert check_path_access("/api/monitoring/resource-history", service=service) is None
-
-
-def test_resource_history_blocked_when_both_modules_are_off():
-    service = SimpleNamespace(is_enabled=lambda key: key not in {"logs_dashboard", "server_monitor"})
-
-    blocked = check_path_access("/api/monitoring/resource-history", service=service)
-
-    assert blocked is not None
+    if expected_module is None:
+        assert blocked is None
+    else:
+        assert blocked is not None
+        assert blocked[0] == expected_module

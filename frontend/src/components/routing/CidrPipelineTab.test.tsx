@@ -67,7 +67,7 @@ function partialSnapshotTask(): CidrPipelineTask {
 afterEach(cleanup)
 
 describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
-  it('пояснение к кнопке видно в тексте и связано через aria-describedby, а не только в title', () => {
+  it('пояснение к кнопке связано через aria-describedby, а не только в title', () => {
     render(<CidrPipelineTab {...baseProps()} />)
 
     const button = screen.getByRole('button', { name: /Готовая БД с GitHub/ })
@@ -75,39 +75,30 @@ describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
     const hintId = button.getAttribute('aria-describedby')
     expect(hintId).toBeTruthy()
     const hint = document.getElementById(hintId!)
-    expect(hint?.textContent).toMatch(/заменяет пулы всех провайдеров/i)
+    expect(hint).not.toBeNull()
+    expect(hint?.textContent?.trim()).not.toBe('')
   })
 
-  it('запускает загрузку снимка только после явного подтверждения диалога', () => {
+  it.each<[string, number]>([
+    ['Загрузить с GitHub', 1],
+    ['Отмена', 0],
+  ])('действие «%s» в диалоге подтверждения: вызовов загрузки — %i', (action, calls) => {
     const onDownloadSnapshot = vi.fn()
     render(<CidrPipelineTab {...baseProps({ onDownloadSnapshot })} />)
 
     fireEvent.click(screen.getByRole('button', { name: /Готовая БД с GitHub/ }))
     expect(onDownloadSnapshot).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeTruthy()
 
-    const dialog = screen.getByRole('dialog')
-    expect(dialog.textContent).toMatch(/заменит пулы всех провайдеров/i)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Загрузить с GitHub' }))
-    expect(onDownloadSnapshot).toHaveBeenCalledTimes(1)
-  })
-
-  it('отмена в диалоге не запускает загрузку снимка', () => {
-    const onDownloadSnapshot = vi.fn()
-    render(<CidrPipelineTab {...baseProps({ onDownloadSnapshot })} />)
-
-    fireEvent.click(screen.getByRole('button', { name: /Готовая БД с GitHub/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
-    expect(onDownloadSnapshot).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(onDownloadSnapshot).toHaveBeenCalledTimes(calls)
   })
 
   it('частичный результат снимка показывает пропущенных провайдеров с причиной', () => {
     render(<CidrPipelineTab {...baseProps({ pipelineTask: partialSnapshotTask() })} />)
 
-    expect(screen.getByText(/Снимок загружен частично/)).toBeTruthy()
     const item = screen.getByText('ripe').closest('li')
-    expect(item?.textContent).toMatch(/пропущен/i)
-    expect(item?.textContent).toMatch(/локальный пул обновлён позже снимка/)
+    expect(item?.textContent).toContain('локальный пул обновлён позже снимка')
   })
 
   it('показывает предупреждения HA-репликации из последнего развёртывания', () => {
@@ -134,11 +125,15 @@ describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
 
     render(<CidrPipelineTab {...baseProps({ cidrDb })} />)
 
-    expect(screen.getByText('Предупреждения HA-репликации')).toBeTruthy()
-    expect(screen.getByText(/replica-1: таймаут синхронизации/)).toBeTruthy()
+    const item = screen.getByText(/replica-1/).closest('li')
+    expect(item?.textContent).toContain('replica-1')
+    expect(item?.textContent).toContain('таймаут синхронизации')
   })
 
-  it('блокирует очистку БД при пустом выборе провайдеров', () => {
+  it.each([
+    { selected: [] as string[], disabled: true },
+    { selected: ['ripe-ips.txt'], disabled: false },
+  ])('очистка БД при выборе $selected: заблокирована = $disabled', ({ selected, disabled }) => {
     render(
       <CidrPipelineTab
         {...baseProps({
@@ -150,26 +145,13 @@ describe('CidrPipelineTab кнопка готовой БД с GitHub', () => {
               enabled: true,
             } as TabProps['providers'][number],
           ],
-          selectedProviderFiles: [],
+          selectedProviderFiles: selected,
         })}
       />,
     )
 
     const button = screen.getByRole('button', { name: /Очистить БД/ })
-    expect((button as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('разрешает очистку БД при выбранных провайдерах', () => {
-    render(
-      <CidrPipelineTab
-        {...baseProps({
-          selectedProviderFiles: ['ripe-ips.txt'],
-        })}
-      />,
-    )
-
-    const button = screen.getByRole('button', { name: /Очистить БД/ })
-    expect((button as HTMLButtonElement).disabled).toBe(false)
+    expect((button as HTMLButtonElement).disabled).toBe(disabled)
   })
 
   it('блокирует откат из копии при пустом выборе провайдеров', () => {

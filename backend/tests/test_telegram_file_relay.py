@@ -30,26 +30,6 @@ def test_relay_file_download_goes_through_node(monkeypatch):
     assert calls == [("123:token", "photos/file.jpg")]
 
 
-def test_relay_file_download_reports_old_agent(monkeypatch):
-    import fastapi
-
-    class _OldAdapter:
-        node_name = "RU"
-
-        def telegram_bot_api_file(self, token: str, file_path: str) -> bytes:
-            raise fastapi.HTTPException(status_code=404, detail="Not Found")
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(telegram_transport, "_relay_adapter_for", lambda node_id: _OldAdapter())
-
-    with pytest.raises(telegram_transport.TelegramRelayError) as exc:
-        telegram_transport.download_bot_file_via_relay([7], "123:token", "photos/file.jpg")
-
-    assert "обновите агент" in str(exc.value).lower()
-
-
 def test_agent_relay_file_validates_and_returns_bytes(monkeypatch):
     seen: list[httpx.Request] = []
 

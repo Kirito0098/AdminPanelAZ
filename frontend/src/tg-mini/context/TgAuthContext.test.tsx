@@ -2,7 +2,7 @@
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getActiveTimeZone, setActiveTimeZone } from '@/lib/datetime'
+import { getActiveTimeZone, getBrowserTimeZone, setActiveTimeZone } from '@/lib/datetime'
 import { TgAuthProvider } from '@/tg-mini/context/TgAuthContext'
 
 const api = vi.hoisted(() => ({
@@ -11,9 +11,12 @@ const api = vi.hoisted(() => ({
   getTgToken: vi.fn(() => 'token'),
   refreshTgSessionFromInitData: vi.fn(),
 }))
+const settingsApi = vi.hoisted(() => ({
+  getFeatureModules: vi.fn(async () => ({ features: {} })),
+}))
 
 vi.mock('@/tg-mini/api', () => api)
-vi.mock('@/api/settings', () => ({ getFeatureModules: vi.fn(async () => ({ features: {} })) }))
+vi.mock('@/api/settings', () => settingsApi)
 vi.mock('@/tg-mini/lib/telegramWebAppInit', () => ({ initTelegramWebApp: vi.fn() }))
 vi.mock('@/tg-mini/lib/telegramInitData', () => ({
   getTelegramWebApp: () => null,
@@ -32,6 +35,7 @@ const baseSettings = {
 
 beforeEach(() => {
   setActiveTimeZone(null)
+  settingsApi.getFeatureModules.mockClear()
 })
 
 afterEach(() => {
@@ -49,7 +53,7 @@ describe('TgAuthProvider timezone', () => {
   it('keeps the browser zone when an older backend sends no timezone', async () => {
     api.getTgSettings.mockResolvedValue(baseSettings)
     render(<TgAuthProvider>{null}</TgAuthProvider>)
-    await waitFor(() => expect(api.getTgSettings).toHaveBeenCalled())
-    expect(getActiveTimeZone()).not.toBe('Asia/Tokyo')
+    await waitFor(() => expect(settingsApi.getFeatureModules).toHaveBeenCalled())
+    expect(getActiveTimeZone()).toBe(getBrowserTimeZone())
   })
 })

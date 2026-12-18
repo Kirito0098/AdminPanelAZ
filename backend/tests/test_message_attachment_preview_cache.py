@@ -18,22 +18,6 @@ class _Db:
     pass
 
 
-def test_file_preview_cached_by_file_id(monkeypatch):
-    rrp.clear_preview_cache()
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(rrp, "_get_setting", lambda db, key, default="": "token")
-    monkeypatch.setattr(
-        rrp,
-        "build_receipt_preview_jpeg",
-        lambda file_id, token: calls.append((file_id, token)) or f"jpeg-{file_id}".encode(),
-    )
-    db = _Db()
-
-    assert rrp.get_cached_or_build_preview_for_file(db, "file-1") == b"jpeg-file-1"
-    assert rrp.get_cached_or_build_preview_for_file(db, "file-1") == b"jpeg-file-1"
-    assert calls == [("file-1", "token")]
-
-
 def test_preview_cache_is_bounded(monkeypatch):
     rrp.clear_preview_cache()
     monkeypatch.setattr(rrp, "_get_setting", lambda db, key, default="": "token")

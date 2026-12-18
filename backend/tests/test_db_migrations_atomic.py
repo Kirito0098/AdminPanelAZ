@@ -270,6 +270,7 @@ def test_legacy_access_policies_land_on_every_node_that_has_the_client(file_engi
         conn.execute(text("INSERT INTO wg_access_policy (id, client_name) VALUES (1, 'bob')"))
 
     database._migrate_access_policy_node_scope()
+    database._migrate_access_policy_node_scope()
 
     with file_engine.connect() as conn:
         ovpn_rows = conn.execute(
@@ -279,23 +280,3 @@ def test_legacy_access_policies_land_on_every_node_that_has_the_client(file_engi
     assert ovpn_rows == [("alice", 1), ("alice", 2)]
     assert wg_rows == [("bob", 1)]
 
-
-def test_legacy_access_policy_layout_is_idempotent(file_engine, monkeypatch):
-    from app.services.node_adapter import LocalNodeAdapter, RemoteNodeAdapter
-
-    monkeypatch.setattr(LocalNodeAdapter, "list_openvpn_clients", lambda self: ["alice"])
-    monkeypatch.setattr(LocalNodeAdapter, "list_wireguard_clients", lambda self: [])
-    monkeypatch.setattr(RemoteNodeAdapter, "__init__", lambda self, *args, **kwargs: None)
-    monkeypatch.setattr(RemoteNodeAdapter, "list_openvpn_clients", lambda self: ["alice"])
-    monkeypatch.setattr(RemoteNodeAdapter, "list_wireguard_clients", lambda self: [])
-    monkeypatch.setattr("app.services.node_manager.get_api_key_plain", lambda node: "key")
-
-    _replace_table(file_engine, "openvpn_access_policy", _LEGACY_OVPN_POLICY)
-    with file_engine.begin() as conn:
-        conn.execute(text("INSERT INTO openvpn_access_policy (id, client_name) VALUES (1, 'alice')"))
-
-    database._migrate_access_policy_node_scope()
-    database._migrate_access_policy_node_scope()
-
-    with file_engine.connect() as conn:
-        assert conn.execute(text("SELECT COUNT(*) FROM openvpn_access_policy")).scalar() == 2

@@ -162,36 +162,29 @@ def _preview(db, *, action: str, node: Node, to_node: Node | None = None, scope=
     )
 
 
-def test_add_rejects_offline_node(db):
+@pytest.mark.parametrize(
+    ("action", "expected_detail"),
+    [
+        pytest.param("add", bulk_user_nodes.OFFLINE_CREATE_MSG, id="add"),
+        pytest.param("replace", bulk_user_nodes.OFFLINE_CREATE_MSG, id="replace"),
+        pytest.param("remove", bulk_user_nodes.OFFLINE_MSG, id="remove"),
+    ],
+)
+def test_offline_node_is_rejected(db, action, expected_detail):
     offline = _node(db, "offline", "127.0.0.9", status=NodeStatus.offline)
+    node = offline
+    to_node = None
+    if action == "replace":
+        node = _node(db, "old", "127.0.0.1")
+        user = _user(db, "alice")
+        _assign(db, user, node)
+        to_node = offline
 
     with pytest.raises(HTTPException) as exc:
-        _preview(db, action="add", node=offline)
+        _preview(db, action=action, node=node, to_node=to_node)
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == bulk_user_nodes.OFFLINE_CREATE_MSG
-
-
-def test_replace_rejects_offline_target(db):
-    old = _node(db, "old", "127.0.0.1")
-    offline = _node(db, "new", "127.0.0.9", status=NodeStatus.offline)
-    user = _user(db, "alice")
-    _assign(db, user, old)
-
-    with pytest.raises(HTTPException) as exc:
-        _preview(db, action="replace", node=old, to_node=offline)
-
-    assert exc.value.status_code == 400
-    assert exc.value.detail == bulk_user_nodes.OFFLINE_CREATE_MSG
-
-
-def test_remove_still_rejects_offline_node_with_delete_message(db):
-    offline = _node(db, "offline", "127.0.0.9", status=NodeStatus.offline)
-
-    with pytest.raises(HTTPException) as exc:
-        _preview(db, action="remove", node=offline)
-
-    assert exc.value.detail == bulk_user_nodes.OFFLINE_MSG
+    assert exc.value.detail == expected_detail
 
 
 def test_preview_marks_conflicting_name_as_skipped(db):
@@ -346,10 +339,9 @@ def test_task_stops_before_any_adapter_call_when_node_offline(db, monkeypatch):
     old.status = NodeStatus.offline
     db.commit()
 
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(RuntimeError):
         _run_task(db, monkeypatch, action="add", node=old, users=[alice])
 
-    assert "недоступен" in str(exc.value)
     provision.assert_not_called()
 
 

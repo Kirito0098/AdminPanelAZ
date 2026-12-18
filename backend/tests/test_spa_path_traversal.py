@@ -98,20 +98,14 @@ def test_unknown_api_path_under_access_path_is_404(tmp_path: Path, monkeypatch: 
     assert response.status_code == 404
 
 
-def test_client_routes_under_access_path_still_serve_panel_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, portal_calls = _access_path_client(tmp_path, monkeypatch, "/panel")
+@pytest.mark.parametrize("access_path", ["/panel", "/p"])
+def test_client_routes_under_access_path_still_serve_panel_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access_path: str
+):
+    client, portal_calls = _access_path_client(tmp_path, monkeypatch, access_path)
 
-    response = client.get("/panel/settings/security")
+    response = client.get(f"{access_path}/settings/security")
 
     assert response.status_code == 200
     assert response.text == "INDEX"
-    assert portal_calls == [False]
-
-
-def test_panel_access_path_p_keeps_panel_routes_not_portal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, portal_calls = _access_path_client(tmp_path, monkeypatch, "/p")
-
-    response = client.get("/p/settings/security")
-
-    assert response.status_code == 200
     assert portal_calls == [False]

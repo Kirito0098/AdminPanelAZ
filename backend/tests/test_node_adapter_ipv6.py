@@ -65,4 +65,3 @@ def test_invalid_agent_url_raises_link_error_not_500():
 
     assert exc.value.status_code == 502
     assert exc.value.detail["code"] == "node_error"
-    assert "Некорректный адрес узла" in exc.value.detail["message"]

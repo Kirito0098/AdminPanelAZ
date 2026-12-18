@@ -31,51 +31,34 @@ def _node():
     return SimpleNamespace(id=1, name="primary", host="10.0.0.2")
 
 
-def _link_error(code: str = "node_timeout", message: str = "Таймаут узла") -> HTTPException:
-    return HTTPException(status_code=504, detail={"code": code, "message": message, "hint": "h"})
-
-
-def test_awg2_backup_passes_node_timeout(monkeypatch):
+@pytest.mark.parametrize(
+    ("method", "url", "adapter_method", "status_code", "code", "request_kwargs"),
+    [
+        ("post", "/api/awg2/backup", "export_awg2_backup", 504, "node_timeout", {}),
+        ("get", "/api/awg2/obfuscation", "get_awg2_obfuscation", 502, "node_unreachable", {}),
+        (
+            "post",
+            "/api/awg2/restore",
+            "restore_awg2_backup",
+            503,
+            "node_busy",
+            {"files": {"archive": ("backup.tar.gz", b"data", "application/gzip")}},
+        ),
+    ],
+)
+def test_awg2_passes_node_error(monkeypatch, method, url, adapter_method, status_code, code, request_kwargs):
     adapter = MagicMock()
-    adapter.export_awg2_backup.side_effect = _link_error()
-    monkeypatch.setattr(awg2, "get_active_adapter", lambda db: adapter)
-    monkeypatch.setattr(awg2, "get_active_node", lambda db: _node())
-
-    response = _client(awg2).post("/api/awg2/backup")
-
-    assert response.status_code == 504
-    assert response.json()["detail"]["code"] == "node_timeout"
-
-
-def test_awg2_obfuscation_passes_node_unreachable(monkeypatch):
-    adapter = MagicMock()
-    adapter.get_awg2_obfuscation.side_effect = HTTPException(
-        status_code=502, detail={"code": "node_unreachable", "message": "нет связи", "hint": "h"}
-    )
-    monkeypatch.setattr(awg2, "get_active_adapter", lambda db: adapter)
-    monkeypatch.setattr(awg2, "get_active_node", lambda db: _node())
-
-    response = _client(awg2).get("/api/awg2/obfuscation")
-
-    assert response.status_code == 502
-    assert response.json()["detail"]["code"] == "node_unreachable"
-
-
-def test_awg2_restore_passes_node_busy_and_keeps_known_mapping(monkeypatch):
-    adapter = MagicMock()
-    adapter.restore_awg2_backup.side_effect = HTTPException(
-        status_code=503, detail={"code": "node_busy", "message": "занят", "hint": "h"}
+    getattr(adapter, adapter_method).side_effect = HTTPException(
+        status_code=status_code, detail={"code": code, "message": "m", "hint": "h"}
     )
     monkeypatch.setattr(awg2, "get_active_adapter", lambda db: adapter)
     monkeypatch.setattr(awg2, "get_active_node", lambda db: _node())
     monkeypatch.setattr(awg2, "require_ha_primary_for_config_ops", lambda db, **kw: None)
 
-    response = _client(awg2).post(
-        "/api/awg2/restore", files={"archive": ("backup.tar.gz", b"data", "application/gzip")}
-    )
+    response = getattr(_client(awg2), method)(url, **request_kwargs)
 
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "node_busy"
+    assert response.status_code == status_code
+    assert response.json()["detail"]["code"] == code
 
 
 def test_awg2_unknown_error_is_still_500(monkeypatch):

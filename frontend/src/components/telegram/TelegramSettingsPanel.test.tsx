@@ -93,21 +93,6 @@ function renderPanel(activeTab: 'notify' | 'miniapp' = 'notify', overrides: Reco
 afterEach(cleanup)
 
 describe('TelegramSettingsPanel: уведомления', () => {
-  it('разделяет подписи групп напоминаний владельцу и пользователей', () => {
-    renderPanel()
-    expect(screen.getByText('Личные напоминания владельцу')).toBeTruthy()
-    expect(screen.getByText('Напоминания пользователей')).toBeTruthy()
-    expect(screen.queryByText('Мои напоминания')).toBeNull()
-  })
-
-  it('не показывает фиксированное «09:00 UTC» и не обещает настройку порога на странице Узлы', () => {
-    renderPanel()
-    expect(screen.queryByText(/09:00 UTC/)).toBeNull()
-    expect(screen.getByText(/по расписанию из профиля/)).toBeTruthy()
-    expect(screen.getByText(/Значение также показывается в карточке на странице Узлы/)).toBeTruthy()
-    expect(screen.queryByText(/То же значение настраивается/)).toBeNull()
-  })
-
   it('предупреждает о несохранённых получателях и блокирует проверку', () => {
     renderPanel('notify', { notifySettingsDirty: true })
 

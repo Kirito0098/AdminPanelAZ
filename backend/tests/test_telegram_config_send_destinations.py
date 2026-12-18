@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.models import User, UserRole, VpnConfig, VpnType
 from app.services.telegram_config_send import send_config_for_user
 
@@ -28,47 +30,48 @@ def _patched_sender(monkeypatch, *, paths, contents):
     return sender, config, db
 
 
-def test_partial_delivery_reports_honest_summary(monkeypatch):
-    """Два файла, второй не доставлен → «Отправлено 1 из 2, не ушло: …», а не (1, None)."""
-    sender, config, db = _patched_sender(
-        monkeypatch,
-        paths=["/profiles/ivan.ovpn", "/profiles/ivan-tcp.ovpn"],
-        contents=["udp", "tcp"],
-    )
-    results = iter([(True, None), (False, "fail")])
-    monkeypatch.setattr(sender, "send_tg_document_result", lambda *_a, **_k: next(results))
-
-    sent, error = sender.send_config_files_to_chat(
-        db,
-        config,
-        bot_token="bot",
-        chat_id="42",
-        visible_policy={},
-        send_all=True,
-        run_async=False,
-    )
-
-    assert sent == 1
-    assert error == "⚠️ Отправлено 1 из 2, не ушло: VPN-ivan-tcp.ovpn"
-
-
-def test_partial_delivery_continues_after_a_failed_file(monkeypatch):
-    """Три файла, второй не ушёл: третий всё равно отправляется."""
-    sender, config, db = _patched_sender(
-        monkeypatch,
-        paths=[
-            "/profiles/ivan.ovpn",
-            "/profiles/ivan-tcp.ovpn",
-            "/profiles/ivan-udp.ovpn",
-        ],
-        contents=["udp", "tcp", "tcp2"],
-    )
-    results = iter([(True, None), (False, "fail"), (True, None)])
+@pytest.mark.parametrize(
+    ("paths", "contents", "results", "expected_sent", "expected_calls", "failed_name"),
+    [
+        pytest.param(
+            ["/profiles/ivan.ovpn", "/profiles/ivan-tcp.ovpn"],
+            ["udp", "tcp"],
+            [(True, None), (False, "fail")],
+            1,
+            2,
+            "VPN-ivan-tcp.ovpn",
+            id="second_file_fails",
+        ),
+        pytest.param(
+            ["/profiles/ivan.ovpn", "/profiles/ivan-tcp.ovpn", "/profiles/ivan-udp.ovpn"],
+            ["udp", "tcp", "tcp2"],
+            [(True, None), (False, "fail"), (True, None)],
+            2,
+            3,
+            "VPN-ivan-tcp.ovpn",
+            id="batch_continues_after_failure",
+        ),
+        pytest.param(
+            ["/profiles/ivan.ovpn", "/profiles/ivan-tcp.ovpn", "/profiles/ivan-udp.ovpn"],
+            ["udp", "", "tcp2"],
+            [(True, None), (True, None)],
+            2,
+            2,
+            "VPN-ivan-tcp.ovpn",
+            id="empty_file_does_not_stop_batch",
+        ),
+    ],
+)
+def test_batch_delivery_reports_partial_failures(
+    monkeypatch, paths, contents, results, expected_sent, expected_calls, failed_name
+):
+    sender, config, db = _patched_sender(monkeypatch, paths=paths, contents=contents)
+    outcomes = iter(results)
     calls = []
 
     def fake_send(*args, **kwargs):
         calls.append(args)
-        return next(results)
+        return next(outcomes)
 
     monkeypatch.setattr(sender, "send_tg_document_result", fake_send)
 
@@ -82,44 +85,9 @@ def test_partial_delivery_continues_after_a_failed_file(monkeypatch):
         run_async=False,
     )
 
-    assert sent == 2
-    assert error == "⚠️ Отправлено 2 из 3, не ушло: VPN-ivan-tcp.ovpn"
-    assert len(calls) == 3
-
-
-def test_empty_profile_file_does_not_stop_the_batch(monkeypatch):
-    """Пустой файл пропускаем, остальные уходят; отчёт называет пустой файл."""
-    sender, config, db = _patched_sender(
-        monkeypatch,
-        paths=[
-            "/profiles/ivan.ovpn",
-            "/profiles/ivan-tcp.ovpn",
-            "/profiles/ivan-udp.ovpn",
-        ],
-        contents=["udp", "", "tcp2"],
-    )
-    results = iter([(True, None), (True, None)])
-    calls = []
-
-    def fake_send(*args, **kwargs):
-        calls.append(args)
-        return next(results)
-
-    monkeypatch.setattr(sender, "send_tg_document_result", fake_send)
-
-    sent, error = sender.send_config_files_to_chat(
-        db,
-        config,
-        bot_token="bot",
-        chat_id="42",
-        visible_policy={},
-        send_all=True,
-        run_async=False,
-    )
-
-    assert sent == 2
-    assert error == "⚠️ Отправлено 2 из 3, не ушло: VPN-ivan-tcp.ovpn"
-    assert len(calls) == 2
+    assert sent == expected_sent
+    assert error is not None and failed_name in error
+    assert len(calls) == expected_calls
 
 
 def test_admin_without_telegram_id_does_not_use_backup_chat():

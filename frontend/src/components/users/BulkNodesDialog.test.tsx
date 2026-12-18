@@ -87,20 +87,44 @@ describe('BulkNodesDialog предпросмотр массовой операц
 })
 
 describe('BulkNodesDialog: область по умолчанию', () => {
-  it('выбирает отмеченных абонентов, а не «Все с набором»', async () => {
+  type DialogProps = Parameters<typeof BulkNodesDialog>[0]
+  const scopeCases: Array<{
+    name: string
+    selectedUserIds: number[]
+    listFilter: DialogProps['listFilter']
+    radio: RegExp
+    expectedIds: number[]
+  }> = [
+    {
+      name: 'отмеченные абоненты',
+      selectedUserIds: [5, 6],
+      listFilter: { state: 'all', active: false },
+      radio: /Выбранные \(2\)/,
+      expectedIds: [5, 6],
+    },
+    {
+      name: 'видимый список фильтра',
+      selectedUserIds: [],
+      listFilter: { state: 'attention', q: '777', active: true, userIds: [7, 9] },
+      radio: /Текущий фильтр/,
+      expectedIds: [7, 9],
+    },
+  ]
+
+  it.each(scopeCases)('область по умолчанию — $name', async (row) => {
     usersApi.previewBulkNodes.mockResolvedValue(preview(1))
     render(
       <BulkNodesDialog
         open
         onOpenChange={() => {}}
-        selectedUserIds={[5, 6]}
-        listFilter={{ state: 'all', active: false }}
+        selectedUserIds={row.selectedUserIds}
+        listFilter={row.listFilter}
         onStarted={() => {}}
       />,
     )
 
-    const selected = screen.getByRole('radio', { name: /Выбранные \(2\)/ }) as HTMLInputElement
-    expect(selected.checked).toBe(true)
+    const scopeRadio = screen.getByRole('radio', { name: row.radio }) as HTMLInputElement
+    expect(scopeRadio.checked).toBe(true)
     await waitFor(() =>
       expect((screen.getByLabelText('Сервер') as HTMLSelectElement).options.length).toBeGreaterThan(1),
     )
@@ -109,33 +133,7 @@ describe('BulkNodesDialog: область по умолчанию', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Предпросмотр/ }))
     await waitFor(() => expect(usersApi.previewBulkNodes).toHaveBeenCalledTimes(1))
     expect(usersApi.previewBulkNodes.mock.calls[0][0]).toMatchObject({
-      scope: { mode: 'user_ids', user_ids: [5, 6] },
-    })
-  })
-
-  it('при активном фильтре берёт именно видимый список фильтра', async () => {
-    usersApi.previewBulkNodes.mockResolvedValue(preview(1))
-    render(
-      <BulkNodesDialog
-        open
-        onOpenChange={() => {}}
-        selectedUserIds={[]}
-        listFilter={{ state: 'attention', q: '777', active: true, userIds: [7, 9] }}
-        onStarted={() => {}}
-      />,
-    )
-
-    const filterRadio = screen.getByRole('radio', { name: /Текущий фильтр/ }) as HTMLInputElement
-    expect(filterRadio.checked).toBe(true)
-    await waitFor(() =>
-      expect((screen.getByLabelText('Сервер') as HTMLSelectElement).options.length).toBeGreaterThan(1),
-    )
-    fireEvent.change(screen.getByLabelText('Сервер'), { target: { value: '1' } })
-
-    fireEvent.click(await screen.findByRole('button', { name: /Предпросмотр/ }))
-    await waitFor(() => expect(usersApi.previewBulkNodes).toHaveBeenCalledTimes(1))
-    expect(usersApi.previewBulkNodes.mock.calls[0][0]).toMatchObject({
-      scope: { mode: 'user_ids', user_ids: [7, 9] },
+      scope: { mode: 'user_ids', user_ids: row.expectedIds },
     })
   })
 

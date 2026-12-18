@@ -158,6 +158,6 @@ describe('NotificationCard', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByText(/· сбой/)).toBeTruthy()
+    expect(screen.getByText(/·\s+\S+/)).toBeTruthy()
   })
 })

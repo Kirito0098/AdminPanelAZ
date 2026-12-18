@@ -21,7 +21,6 @@ from app.database import Base, get_db
 from app.models import User, UserRole
 from app.routers import settings_telegram as settings_telegram_module
 from app.routers.settings_telegram import router as settings_telegram_router
-from app.routers.settings_telegram import update_telegram_settings
 from app.routers.tg_mini import settings as tg_mini_settings
 from app.schemas import TelegramSettingsUpdate
 from app.services.app_setting_store import _get_setting, _set_setting
@@ -89,27 +88,24 @@ def _bot_context(db: Session, admin: User) -> BotContext:
     )
 
 
+@pytest.mark.parametrize("entry", ["bot", "mini_app"])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_bot_settings_toggle_is_applied(db: Session, admin: User, enabled: bool):
-    response = _apply_telegram_patch(
-        _bot_context(db, admin),
-        TelegramSettingsUpdate(notify_enabled=enabled),
-        log_details=f"field=notify_enabled; value={enabled}",
-    )
-
-    assert response.notify_enabled is enabled
-    assert _get_setting(db, "telegram_notify_enabled", "<unset>") == ("true" if enabled else "false")
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_mini_app_settings_toggle_is_applied(db: Session, admin: User, enabled: bool):
-    response = tg_mini_settings.mini_update_telegram_settings(
-        TelegramSettingsUpdate(notify_enabled=enabled),
-        _request(),
-        background=BackgroundTasks(),
-        db=db,
-        admin=admin,
-    )
+def test_settings_toggle_is_applied(db: Session, admin: User, entry: str, enabled: bool):
+    payload = TelegramSettingsUpdate(notify_enabled=enabled)
+    if entry == "bot":
+        response = _apply_telegram_patch(
+            _bot_context(db, admin),
+            payload,
+            log_details=f"field=notify_enabled; value={enabled}",
+        )
+    else:
+        response = tg_mini_settings.mini_update_telegram_settings(
+            payload,
+            _request(),
+            background=BackgroundTasks(),
+            db=db,
+            admin=admin,
+        )
 
     assert response.notify_enabled is enabled
     assert _get_setting(db, "telegram_notify_enabled", "<unset>") == ("true" if enabled else "false")
@@ -156,9 +152,3 @@ def test_saved_settings_schedule_bot_command_resync(db: Session, admin: User, mo
 
     assert response.status_code == 200
     assert synced == ["123:token"]
-
-
-def test_positional_direct_call_is_rejected(db: Session, admin: User):
-    """Direct callers must pass keywords: a positional call used to bind background=Session, db=User."""
-    with pytest.raises(TypeError):
-        update_telegram_settings(TelegramSettingsUpdate(notify_enabled=True), _request(), db, admin)

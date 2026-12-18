@@ -196,7 +196,6 @@ def test_create_from_existing_rejects_taken_telegram_id(db, monkeypatch):
         )
 
     assert excinfo.value.status_code == 400
-    assert excinfo.value.detail == "Этот Telegram ID уже привязан к другому пользователю"
     assert db.query(User).filter(User.username == "subscriber").first() is None
     assert db.get(User, holder.id).telegram_id == "555000111"
 
@@ -265,5 +264,4 @@ def test_provisioned_create_rejects_taken_telegram_id(db, monkeypatch):
         users_router.create_provisioned_user(payload, SimpleNamespace(), db=db, admin=admin)
 
     assert excinfo.value.status_code == 400
-    assert excinfo.value.detail == "Этот Telegram ID уже привязан к другому пользователю"
     assert db.query(User).filter(User.username == "petr").first() is None

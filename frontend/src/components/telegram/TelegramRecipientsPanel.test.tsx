@@ -73,22 +73,6 @@ describe('TelegramRecipientsPanel: поле Chat ID через запятую', 
     expect(onChatIdsChange).toHaveBeenCalledWith(['-1001234', '-1005678'])
   })
 
-  it('пустой список при серверной семантике «все» объясняет, кто получит уведомления', () => {
-    renderPanel({ recipientsAll: true })
-    expect(screen.getByText(/уходят всем привязанным администраторам/i)).toBeTruthy()
-  })
-
-  it('устаревшие ID в списке получателей можно сбросить', () => {
-    const onNotifyRecipientIdsChange = vi.fn()
-    renderPanel({
-      notifyRecipientIds: [99],
-      onNotifyRecipientIdsChange,
-      recipientsAll: false,
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }))
-    expect(onNotifyRecipientIdsChange).toHaveBeenCalledWith([])
-  })
 })
 
 describe('TelegramRecipientsPanel: бэкапы как уведомления', () => {

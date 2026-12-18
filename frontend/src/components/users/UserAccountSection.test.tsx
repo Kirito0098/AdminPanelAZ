@@ -59,28 +59,23 @@ describe('UserAccountSection: сохранение входа в панель', 
 describe('UserAccountSection: удаление абонента без плана', () => {
   const ownerless = { ...user, client_base_name: null } as unknown as UserProvisionSummary
 
-  it('по умолчанию удаляет конфиги с серверов', () => {
+  it.each([
+    { toggle: false, expected: true },
+    { toggle: true, expected: false },
+  ])('удаление без плана: переключено=$toggle, deleteConfigs=$expected', ({ toggle, expected }) => {
     const onDelete = vi.fn()
     render(<UserAccountSection user={ownerless} onSave={vi.fn()} onDelete={onDelete} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
-    expect(
-      screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' }).getAttribute('aria-checked'),
-    ).toBe('true')
+    const checkbox = screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' })
+    if (!toggle) {
+      expect(checkbox.getAttribute('aria-checked')).toBe('true')
+    } else {
+      fireEvent.click(checkbox)
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
 
-    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: true })
-  })
-
-  it('с выключенной галочкой передаёт конфиги администратору', () => {
-    const onDelete = vi.fn()
-    render(<UserAccountSection user={ownerless} onSave={vi.fn()} onDelete={onDelete} />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
-
-    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: false })
+    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: expected })
   })
 
   it('не прячет выбор конфигов для абонента с планом', () => {

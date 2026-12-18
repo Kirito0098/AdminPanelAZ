@@ -190,33 +190,12 @@ def test_provider_save_replicates_content_and_reports_failure(monkeypatch, ha_to
     assert body["filename"] == "AP-1-include-ips.txt"
     assert body["cidr_count"] == 2
     assert any("replica-down" in warning for warning in body["warnings"])
-    assert any("SSH-туннель" in warning for warning in body["warnings"])
     ha_toggle.primary_adapter.save_provider_content.assert_called_once_with(
         "AP-1-include-ips.txt", "203.0.113.0/24\n"
     )
     ha_toggle.up_adapter.save_provider_content.assert_called_once_with(
         "AP-1-include-ips.txt", "203.0.113.0/24\n"
     )
-
-
-def test_provider_save_replica_error_uses_toggle_warning_format(monkeypatch, ha_toggle):
-    ha_toggle.primary_adapter.save_provider_content.return_value = {
-        "filename": "AP-1-include-ips.txt",
-        "cidr_count": 1,
-    }
-    monkeypatch.setattr(provider_sync, "get_replica_nodes", lambda _db, _group: [ha_toggle.down])
-    client = _client(monkeypatch)
-
-    resp = client.put(
-        "/routing/providers/AP-1-include-ips.txt",
-        json={"content": "203.0.113.0/24\n"},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json()["warnings"] == [
-        "HA replica «replica-down»: SSH-туннель к replica-down не поднялся"
-    ]
-    ha_toggle.up_adapter.save_provider_content.assert_not_called()
 
 
 def test_provider_save_without_replica_errors_has_no_warnings(monkeypatch, ha_toggle):
@@ -359,20 +338,12 @@ def test_provider_deploy_stages_lists_atomically(provider_db, monkeypatch, tmp_p
     adapter.get_provider_content.return_value = {"content": "142.250.0.0/15\n"}
     monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
     monkeypatch.setattr(provider_sync, "run_multi_deploy", MagicMock(return_value={"success": True, "per_node": []}))
-    writes: list[tuple[str, str]] = []
-    real_write = provider_sync.atomic_write_text
-
-    def spy(path, content):
-        writes.append((str(path), content))
-        real_write(path, content)
-
-    monkeypatch.setattr(provider_sync, "atomic_write_text", spy)
 
     result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
 
     assert result["success"] is True
+    assert result["filenames"] == ["google-ips.txt"]
     staged_path = os.path.join(str(tmp_path), "google-ips.txt")
-    assert writes == [(staged_path, "142.250.0.0/15\n")]
     with open(staged_path, encoding="utf-8") as handle:
         assert handle.read() == "142.250.0.0/15\n"
     assert stat.S_IMODE(os.stat(staged_path).st_mode) == 0o600

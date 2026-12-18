@@ -11,6 +11,7 @@ the line number.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -201,7 +202,6 @@ def test_import_row_marks_created_client_when_policy_fails_and_queues_replicatio
     )
 
     assert result["ok"] is False
-    assert "клиент создан" in result["error"]
     assert db.query(VpnConfig).count() == 1
     assert replicated == [config_node.id]
 
@@ -209,8 +209,10 @@ def test_import_row_marks_created_client_when_policy_fails_and_queues_replicatio
 def test_parse_import_csv_rejects_extra_values_with_line_number():
     content = b"client_name,vpn_type\nivan,openvpn,oops\n"
 
-    with pytest.raises(ValueError, match="Строка 2"):
+    with pytest.raises(ValueError) as exc_info:
         config_csv_ops.parse_import_csv(content)
+
+    assert "2" in str(exc_info.value)
 
 
 def test_parse_import_csv_skips_blank_row_with_trailing_commas():
@@ -325,7 +327,10 @@ def test_run_import_uses_captured_node_id(db, session_factory, monkeypatch):
 
     assert seen["node_id"] == config_node.id
     assert seen["checked_node"].id == config_node.id
-    assert "1/1" in result["message"]
+    summary = json.loads(result["output"])
+    assert summary["total"] == 1
+    assert len(summary["succeeded"]) == 1
+    assert summary["failed"] == []
 
 
 def test_import_endpoint_captures_active_node_at_request_time(db, monkeypatch):

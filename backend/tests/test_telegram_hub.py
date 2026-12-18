@@ -6,6 +6,8 @@ import asyncio
 import threading
 import time
 from types import SimpleNamespace
+
+import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from app.models import User, UserRole
@@ -428,29 +430,30 @@ def _send_widget_fixture(monkeypatch, result):
     return sent, deleted
 
 
-def test_send_hub_keeps_old_row_when_widget_fails(monkeypatch):
+@pytest.mark.parametrize(
+    ("result", "expected_ok", "old_card_replaced"),
+    [
+        ({}, False, False),
+        ({"message_id": 101}, True, True),
+    ],
+)
+def test_send_hub_replaces_old_card_only_after_widget_is_sent(
+    monkeypatch, result, expected_ok, old_card_replaced
+):
     old = _row()
     db = _FakeDb(row=old)
-    _sent, deleted = _send_widget_fixture(monkeypatch, {})
+    sent, deleted = _send_widget_fixture(monkeypatch, result)
 
     ok = asyncio.run(hub.send_hub(db, bot_token="t", chat_id="42", telegram_id="42"))
 
-    assert ok is False
-    assert db.deleted == []
-    deleted.assert_not_awaited()
-
-
-def test_send_hub_deletes_old_card_after_new_one_is_sent(monkeypatch):
-    old = _row()
-    db = _FakeDb(row=old)
-    sent, deleted = _send_widget_fixture(monkeypatch, {"message_id": 101})
-
-    ok = asyncio.run(hub.send_hub(db, bot_token="t", chat_id="42", telegram_id="42"))
-
-    assert ok is True
-    sent.assert_awaited_once()
-    deleted.assert_awaited_once()
-    assert db.deleted == [old]
+    assert ok is expected_ok
+    if old_card_replaced:
+        sent.assert_awaited_once()
+        deleted.assert_awaited_once()
+        assert db.deleted == [old]
+    else:
+        assert db.deleted == []
+        deleted.assert_not_awaited()
 
 
 # --- telegram-03-F11: /portal доступен админу ---
@@ -458,16 +461,23 @@ def test_send_hub_deletes_old_card_after_new_one_is_sent(monkeypatch):
 def test_admin_can_open_portal_action(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
-    monkeypatch.setattr(hub, "answer_widget_query", AsyncMock(return_value=True))
-    run_action = AsyncMock()
-    set_view = AsyncMock()
-    monkeypatch.setattr(hub, "_run_action", run_action)
-    monkeypatch.setattr(hub, "_set_view", set_view)
+    answered = AsyncMock(return_value=True)
+    monkeypatch.setattr(hub, "answer_widget_query", answered)
+    monkeypatch.setattr(hub, "_set_view", AsyncMock())
+    monkeypatch.setattr(
+        "app.services.telegram_bot.load_telegram_bot_settings_snapshot",
+        lambda _db: SimpleNamespace(bot_token="t"),
+    )
+    monkeypatch.setattr(
+        "app.services.telegram_bot.resolve_user", lambda db, tid: _admin_user()
+    )
+    portal = AsyncMock()
+    monkeypatch.setattr("app.services.telegram_bot_handlers.portal.handle_portal", portal)
 
     asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("a:portal"), bot_token="t"))
 
-    run_action.assert_awaited_once()
-    assert run_action.await_args.args[3] == "portal"
+    assert answered.await_args.kwargs["data"] == '{"ok":1}'
+    portal.assert_awaited_once()
 
 
 # --- telegram-03-F12: матрица видов уважает фича-тоглы ---
@@ -506,5 +516,4 @@ def test_expired_guest_request_is_reported_as_expired(monkeypatch):
     state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="status"))
 
     assert state["g"] == "expired"
-    assert "заявка истекла" in hub.HUB_HTML
     assert "expired" in access_request._STATUS_CAPTION

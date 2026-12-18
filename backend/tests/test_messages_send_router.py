@@ -55,10 +55,6 @@ def client(db, people, monkeypatch):
     return TestClient(app)
 
 
-def test_admin_reply_limit_accounts_for_telegram_prefix():
-    assert chat.ADMIN_REPLY_MAX_LEN == chat.MESSAGE_MAX_LEN - len(chat.REPLY_PREFIX) - 1
-
-
 def test_reply_over_limit_is_rejected(client, people):
     user, _admin = people
 

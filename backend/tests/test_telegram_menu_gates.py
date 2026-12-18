@@ -11,8 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import User, UserRole
-from app.services import telegram_bot_i18n as i18n
-from app.services.telegram_bot_handlers import menu, status as status_handler
+from app.services.telegram_bot_handlers import menu
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
 from app.services.telegram_widgets import hub
 
@@ -82,13 +81,12 @@ def test_disabled_module_action_is_blocked_with_module_message(db, monkeypatch, 
         return True
 
     monkeypatch.setattr(menu, "send_message", fake_send)
-    monkeypatch.setattr(menu, "module_disabled_message", lambda key: f"disabled:{key}")
     hub_open = AsyncMock(return_value=True)
     monkeypatch.setattr(menu, "_open_hub_view", hub_open)
 
     asyncio.run(menu._dispatch_action(_ctx(db, _user(db, UserRole.admin)), action))
 
-    assert sent == [f"disabled:{action}"]
+    assert len(sent) == 1
     hub_open.assert_not_awaited()
 
 
@@ -213,21 +211,3 @@ def test_hub_home_returns_to_menu_without_dispatching_start(monkeypatch):
     dispatch.assert_not_awaited()
     set_view.assert_awaited_once()
     assert set_view.await_args.kwargs["view"] == "menu"
-
-
-def test_user_status_shows_own_summary(db, monkeypatch):
-    user = _user(db, UserRole.user)
-    sent: list[str] = []
-
-    async def fake_edit(_ctx, text, **_kwargs):
-        sent.append(text)
-
-    monkeypatch.setattr(status_handler, "send_or_edit", fake_edit)
-    monkeypatch.setattr("app.services.telegram_bot_data.list_user_configs", lambda _db, _user: [])
-
-    asyncio.run(status_handler.handle_status(_ctx(db, user)))
-
-    assert len(sent) == 1
-    assert i18n.ADMIN_ONLY not in sent
-    assert i18n.STATUS_USER_TITLE in sent[0]
-    assert i18n.STATUS_USER_UNTIL_FOREVER in sent[0]

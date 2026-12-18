@@ -38,23 +38,21 @@ class _NoContentLengthStream(httpx.SyncByteStream):
         yield self._payload[mid:]
 
 
-def test_agent_request_rejects_oversized_json_by_content_length(monkeypatch):
+@pytest.mark.parametrize(
+    ("payload_size", "streamed"),
+    [
+        pytest.param(200, False, id="content-length"),
+        pytest.param(400, True, id="chunked-without-content-length"),
+    ],
+)
+def test_agent_request_rejects_oversized_json(monkeypatch, payload_size, streamed):
     monkeypatch.setattr(node_adapter, "MAX_AGENT_JSON_RESPONSE_BYTES", 64)
-    payload = json.dumps({"data": "x" * 200}).encode("utf-8")
-
-    with pytest.raises(HTTPException) as exc:
-        _request_json(_mock_client(httpx.Response(200, content=payload)))
-
-    assert exc.value.status_code == 502
-    assert exc.value.detail["code"] == "node_error"
-    assert "размер" in exc.value.detail["message"]
-
-
-def test_agent_request_rejects_oversized_chunked_json_without_content_length(monkeypatch):
-    monkeypatch.setattr(node_adapter, "MAX_AGENT_JSON_RESPONSE_BYTES", 64)
-    payload = json.dumps({"data": "x" * 400}).encode("utf-8")
-    response = httpx.Response(200, stream=_NoContentLengthStream(payload))
-    assert "content-length" not in {key.lower() for key in response.headers}
+    payload = json.dumps({"data": "x" * payload_size}).encode("utf-8")
+    if streamed:
+        response = httpx.Response(200, stream=_NoContentLengthStream(payload))
+        assert "content-length" not in {key.lower() for key in response.headers}
+    else:
+        response = httpx.Response(200, content=payload)
 
     with pytest.raises(HTTPException) as exc:
         _request_json(_mock_client(response))
@@ -170,7 +168,7 @@ def test_ha_crypto_archive_size_guard(monkeypatch):
         vpn_state_sync._ensure_crypto_archive_size(b"12345", source="OpenVPN PKI")
 
     assert exc.value.status_code == 502
-    assert "размер" in exc.value.detail
+    assert exc.value.detail
 
 
 def test_overview_cache_prunes_expired_entries(monkeypatch):

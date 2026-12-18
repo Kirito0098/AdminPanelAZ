@@ -123,7 +123,7 @@ def test_source_error_is_named_in_anomaly_reason(service, monkeypatch):
 
     _result, main_engine = _refresh_with(service, monkeypatch, "akamai-ripe")
 
-    assert "Ошибки источников" in (_meta(main_engine).anomaly_reason or "")
+    assert "ripe-geo" in (_meta(main_engine).anomaly_reason or "")
 
 
 def test_all_sources_ok_keeps_provider_ok(service, monkeypatch):

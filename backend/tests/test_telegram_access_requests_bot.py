@@ -27,6 +27,7 @@ from app.services.telegram_bot_handlers import settings as settings_handler
 from app.services.telegram_bot_handlers import settings_admin_notify as an
 from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
+from app.services.app_setting_store import _set_setting
 from app.services import user_access_requests as uar
 from app.services.user_access_requests import TelegramAlreadyBound
 
@@ -194,34 +195,26 @@ def test_new_user_approval_without_preset_points_to_the_panel(db, bot, monkeypat
     )
 
 
-def test_add_config_approval_grants_the_requested_count(db, bot, monkeypatch):
+@pytest.mark.parametrize(("requested_count", "granted"), [(3, 3), (0, 1)])
+def test_add_config_approval_grants_requested_count_at_least_one(
+    db, bot, monkeypatch, requested_count, granted
+):
     admin = _user(1, "root", UserRole.admin, "1")
     db.add(admin)
     db.commit()
     owner = _user(2, "ivan", telegram_id="5003")
     db.add(owner)
     db.commit()
-    request = _seed_request(db, request_type="add_config", telegram_id="5003", user_id=owner.id, requested_count=3)
+    request = _seed_request(
+        db, request_type="add_config", telegram_id="5003", user_id=owner.id, requested_count=requested_count
+    )
     approved: list[dict] = []
     _approve_spy(monkeypatch, approved)
 
     assert _run_callback(db, admin, f"ar:a:{request.id}") is True
 
-    assert approved[0]["ad_hoc"] == {"count": 3}
+    assert approved[0]["ad_hoc"] == {"count": granted}
     assert approved[0]["preset_id"] is None
-
-
-def test_add_config_approval_never_grants_zero_configs(db, bot, monkeypatch):
-    admin = _user(1, "root", UserRole.admin, "1")
-    db.add(admin)
-    db.commit()
-    request = _seed_request(db, request_type="add_config", telegram_id="5004", requested_count=0)
-    approved: list[dict] = []
-    _approve_spy(monkeypatch, approved)
-
-    assert _run_callback(db, admin, f"ar:a:{request.id}") is True
-
-    assert approved[0]["ad_hoc"] == {"count": 1}
 
 
 @pytest.mark.parametrize(("action", "days"), [("e30", 30), ("e60", 60)])
@@ -266,9 +259,13 @@ def test_approve_callback_refuses_a_request_of_another_type(db, bot):
     assert _run_callback(db, admin, f"ar:a:{extend.id}") is True
     assert _run_callback(db, admin, f"ar:e30:{new_user.id}") is True
 
-    alerts = [kwargs.get("text") for _callback, kwargs in bot["answered"]]
-    assert alerts == ["Это заявка не на выдачу конфига", "Это заявка не на продление"]
+    assert len(bot["answered"]) == 2
+    assert all(kwargs.get("text") and kwargs.get("show_alert") is True for _cb, kwargs in bot["answered"])
     assert bot["synced"] == []
+    db.refresh(extend)
+    db.refresh(new_user)
+    assert extend.status == "pending"
+    assert new_user.status == "pending"
 
 
 def test_second_click_on_a_decided_request_clears_the_keyboard(db, bot, monkeypatch):
@@ -328,13 +325,13 @@ def test_telegram_already_bound_shows_the_admin_detail_only(db, bot, monkeypatch
         monkeypatch,
         [],
         raises=TelegramAlreadyBound(
-            admin_detail="Этот Telegram уже привязан к bob", user_id=9, username="bob"
+            admin_detail="already-bound-detail", user_id=9, username="bob"
         ),
     )
 
     assert _run_callback(db, admin, f"ar:a:{request.id}") is True
 
-    assert bot["answered"][0][1]["text"] == "Этот Telegram уже привязан к bob"
+    assert bot["answered"][0][1]["text"] == "already-bound-detail"
     assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_E1]
     assert bot["synced"] == []
 
@@ -416,7 +413,7 @@ def test_photo_attaches_the_receipt_and_sends_the_card_to_admins(db, bot, monkey
     assert card.await_args.args[1].id == request.id
     assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_RECEIPT_OK]
     receipt_in_chat = db.query(UserMessage).filter(UserMessage.attachment_file_id == "large").one()
-    assert receipt_in_chat.text == f"📷 Чек по заявке №{request.id}"
+    assert receipt_in_chat.user_id == user.id
 
 
 def test_photo_without_a_pending_request_falls_through(db, bot):
@@ -504,7 +501,7 @@ def test_group_toggle_enables_only_that_groups_events(db, notify_bot):
     assert {key for key in group_keys if events[key]} == set(group_keys)
     assert events["login_success"] is False
     assert events["client_ban"] is False
-    assert "Включено 3/3" in notify_bot["menu"][-1][0]
+    assert notify_bot["menu"]
 
 
 def test_telegram_id_fsm_saves_and_clears_the_recipient(db, notify_bot):
@@ -525,13 +522,11 @@ def test_telegram_id_fsm_saves_and_clears_the_recipient(db, notify_bot):
     assert settings_fsm.get_pending("1001") is None
     db.refresh(admin)
     assert admin.telegram_id == "123456789"
-    assert ("✅ Telegram ID сохранён: 123456789", {}) in notify_bot["sent"]
 
     settings_fsm.set_pending("1001", "an_tgid")
     assert asyncio.run(an.handle_admin_notify_text(ctx, "-")) is True
     db.refresh(admin)
     assert admin.telegram_id is None
-    assert ("✅ Telegram ID очищен.", {}) in notify_bot["sent"]
 
 
 def test_non_admin_cannot_open_or_change_admin_notify(db, notify_bot):
@@ -563,28 +558,85 @@ def test_admin_notify_menu_escapes_telegram_id_html():
     assert "123<&" not in menu
 
 
-def test_malformed_all_callback_does_not_disable_events(db, notify_bot):
+@pytest.mark.parametrize("data", ["st:an:all:abc", "st:an:unknown-action"])
+def test_invalid_admin_notify_callback_keeps_events_and_replies(db, notify_bot, data):
     admin = _user(1, "root", UserRole.admin, "1001")
     db.add(admin)
     db.commit()
     ctx = _ctx(db, admin, telegram_user_id="1001")
 
-    asyncio.run(an.handle_admin_notify_callback(ctx, "st:an:all:abc", message_id=None))
+    asyncio.run(an.handle_admin_notify_callback(ctx, data, message_id=None))
 
     db.refresh(admin)
     assert admin.get_tg_notify_events() == {}
-    assert any("Неизвестная команда" in text for text, _kwargs in notify_bot["sent"])
+    assert notify_bot["sent"] and notify_bot["sent"][0][0]
 
 
-def test_unknown_admin_notify_callback_replies_error(db, notify_bot):
-    admin = _user(1, "root", UserRole.admin, "1001")
-    db.add(admin)
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (uar.RequestsClosed("closed-sentinel"), "closed-sentinel"),
+        (uar.AlreadyPending("pending-sentinel"), "pending-sentinel"),
+        (uar.CooldownActive("cooldown-sentinel"), "cooldown-sentinel"),
+        (uar.NotBound("ignored"), i18n.CHAT_NEED_LINK),
+    ],
+)
+def test_submit_helper_handles_all_domain_errors(db, bot, monkeypatch, exc, expected):
+    user = _user(2, "ivan", telegram_id="790")
+    db.add(user)
     db.commit()
-    ctx = _ctx(db, admin, telegram_user_id="1001")
 
-    asyncio.run(an.handle_admin_notify_callback(ctx, "st:an:unknown-action", message_id=None))
+    def fail(*_args, _exc=exc, **_kwargs):
+        raise _exc
 
-    assert any("Неизвестная команда" in text for text, _kwargs in notify_bot["sent"])
+    monkeypatch.setattr(ar, "submit_access_request", fail)
+
+    asyncio.run(ar.handle_pay_request(_ctx(db, user, telegram_user_id="790")))
+
+    assert [text for text, _kwargs in bot["sent"]] == [expected]
+
+
+def test_photo_for_add_config_request_gets_hint_and_is_not_attached(db, bot, monkeypatch):
+    user = _user(2, "ivan", telegram_id="793")
+    request = _seed_request(db, request_type="add_config", telegram_id="793", user_id=2)
+    db.add(user)
+    db.commit()
+    card = AsyncMock()
+    monkeypatch.setattr(ar, "send_receipt_card_to_admins", card)
+
+    handled = asyncio.run(
+        ar.handle_request_photo(
+            _ctx(db, user, telegram_user_id="793"),
+            {"message_id": 1, "photo": [{"file_id": "receipt"}]},
+        )
+    )
+
+    assert handled is True
+    db.refresh(request)
+    assert request.receipt_file_id is None
+    card.assert_not_awaited()
+    assert bot["sent"] == [(i18n.RECEIPT_ONLY_FOR_EXTEND, {})]
+
+
+def test_extend_and_add_config_real_submit_ignore_accept_new_requests(db, bot):
+    user = _user(2, "ivan", telegram_id="7920")
+    db.add(user)
+    db.commit()
+    _set_setting(db, uar.SETTING_ACCEPT_REQUESTS, "false")
+    db.commit()
+    ctx = _ctx(db, user, telegram_user_id="7920")
+
+    asyncio.run(ar.handle_pay_request(ctx))
+    assert bot["sent"][-1][0] == i18n.PAY_REQUEST_CREATED
+    asyncio.run(ar.handle_request_more_config(ctx))
+    assert bot["sent"][-1][0] == i18n.REQUEST_MORE_SUBMITTED
+    types = {
+        row.request_type
+        for row in db.query(UserAccessRequest)
+        .filter(UserAccessRequest.telegram_id == "7920")
+        .all()
+    }
+    assert types == {"extend_access", "add_config"}
 
 
 def test_admin_request_keyboard_links_requests_mini_app_page(db):

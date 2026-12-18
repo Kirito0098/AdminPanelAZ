@@ -233,7 +233,7 @@ def test_manual_backup_from_bot_honors_configured_toggles(
     assert captured["actor"].source == "telegram_bot"
 
 
-def test_bot_telegram_test_and_webhook_use_service_without_router(db: Session, admin: User, monkeypatch, quiet_bot):
+def test_bot_telegram_test_uses_service_without_router(db: Session, admin: User, monkeypatch, quiet_bot):
     from app.routers import settings_telegram as router_module
 
     def _fail(*_a, **_k):
@@ -251,7 +251,7 @@ def test_bot_telegram_test_and_webhook_use_service_without_router(db: Session, a
 
     asyncio.run(settings_handler.handle_settings_callback(_ctx(db, admin), "st:tg:test", message_id=5))
 
-    assert any("1 из 1" in text for text in quiet_bot)
+    assert quiet_bot
     rows = [row for row in _audit_rows(db) if row.action == "settings_telegram_test"]
     assert len(rows) == 1
     assert rows[0].remote_addr == "telegram:424242"

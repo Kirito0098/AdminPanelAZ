@@ -167,13 +167,13 @@ def test_legacy_widget_failures_redirect_to_login_with_reason(db, monkeypatch):
     monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
     monkeypatch.setattr(auth_router, "_get_telegram_auth_settings", lambda _db: ("bot", "name", 300))
     monkeypatch.setattr(auth_router, "_legacy_login_enabled", lambda _db: True)
-    monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (False, "Время Telegram авторизации истекло"))
+    monkeypatch.setattr(auth_router, "_verify_telegram_login", lambda *_a: (False, "expired-reason"))
 
     response = auth_router.telegram_login_callback(_request(), db)
 
     assert response.status_code == 302
     query = parse_qs(urlsplit(response.headers["location"]).query)
-    assert query["tg_error"] == ["Время Telegram авторизации истекло"]
+    assert query["tg_error"] == ["expired-reason"]
     assert "#" not in response.headers["location"]
 
 

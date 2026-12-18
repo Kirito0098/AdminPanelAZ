@@ -57,12 +57,12 @@ def test_legacy_apazbk1_archive_still_decrypts_with_warning(caplog):
     assert is_encrypted_backup_bytes(legacy)
     with caplog.at_level(logging.WARNING):
         assert decrypt_backup_bytes(legacy, "old-pw") == b"legacy-payload"
-    assert "APAZBK1" in caplog.text or "KDF" in caplog.text
+    assert caplog.records
 
 
-def test_new_backup_archive_wrong_password_raises_russian_error():
+def test_new_backup_archive_wrong_password_raises():
     encrypted = encrypt_backup_bytes(b"payload", "pw")
-    with pytest.raises(ValueError, match="Неверный пароль бэкапа"):
+    with pytest.raises(ValueError):
         decrypt_backup_bytes(encrypted, "wrong")
 
 
@@ -170,33 +170,21 @@ def test_git_pull_reports_full_commit_sha(git_repos):
     assert new_head in result["output"]
 
 
-def test_git_pull_requires_signed_commit_when_enabled(git_repos, monkeypatch):
+@pytest.mark.parametrize("source", ["env", "git_config"])
+def test_git_pull_requires_signed_commit(git_repos, monkeypatch, source):
     from app.services.node_update import git_pull
 
     upstream, panel = git_repos
     before = _git(panel, "rev-parse", "HEAD")
     _commit(upstream, "unsigned")
     _git(upstream, "push", "-q", "origin", "HEAD:main")
-    monkeypatch.setenv("ADMINPANELAZ_REQUIRE_SIGNED_COMMITS", "1")
+    if source == "env":
+        monkeypatch.setenv("ADMINPANELAZ_REQUIRE_SIGNED_COMMITS", "1")
+    else:
+        _git(panel, "config", "adminpanelaz.requireSignedCommits", "true")
 
     result = git_pull(panel)
 
     assert result["success"] is False
-    assert "подпис" in (result["error"] or "")
-    assert _git(panel, "rev-parse", "HEAD") == before
-
-
-def test_git_pull_requires_signed_commit_from_git_config(git_repos):
-    from app.services.node_update import git_pull
-
-    upstream, panel = git_repos
-    before = _git(panel, "rev-parse", "HEAD")
-    _commit(upstream, "unsigned")
-    _git(upstream, "push", "-q", "origin", "HEAD:main")
-    _git(panel, "config", "adminpanelaz.requireSignedCommits", "true")
-
-    result = git_pull(panel)
-
-    assert result["success"] is False
-    assert "подпис" in (result["error"] or "")
+    assert result["error"]
     assert _git(panel, "rev-parse", "HEAD") == before

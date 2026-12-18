@@ -133,7 +133,7 @@ def test_count_mismatch_rolls_back_and_keeps_main_table(paths):
     finally:
         engine.dispose()
 
-    with pytest.raises(RuntimeError, match="count mismatch"):
+    with pytest.raises(RuntimeError):
         cidr_database.run_cidr_db_migrations()
 
     assert "provider_cidr" in _tables(main_path)

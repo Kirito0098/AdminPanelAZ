@@ -6,6 +6,7 @@ import json
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -89,7 +90,6 @@ def test_roll_deduplicates_ids_and_reports_task_output(rolling, monkeypatch):
     assert len(output["succeeded"]) == 2
     assert output["failed"] == []
     assert output["skipped"] == []
-    assert result["message"] == "Обновление узлов: 2/2, ошибок: 0"
 
 
 def test_roll_rejects_proxy_node(rolling, monkeypatch):
@@ -102,7 +102,7 @@ def test_roll_rejects_proxy_node(rolling, monkeypatch):
     output = json.loads(result["output"])
     assert adapter.calls == 0
     assert output["succeeded"] == []
-    assert "прокси-узел" in output["failed"][0]["error"]
+    assert "узел" in output["failed"][0]["error"]
 
 
 def test_roll_skips_node_still_offline(rolling, monkeypatch):
@@ -115,7 +115,7 @@ def test_roll_skips_node_still_offline(rolling, monkeypatch):
 
     output = json.loads(result["output"])
     assert adapter.calls == 0
-    assert output["failed"][0]["error"] == "узел недоступен"
+    assert output["failed"][0]["error"]
 
 
 def test_roll_fails_node_whose_agent_does_not_come_back(rolling, monkeypatch):
@@ -128,7 +128,6 @@ def test_roll_fails_node_whose_agent_does_not_come_back(rolling, monkeypatch):
     output = json.loads(result["output"])
     assert output["succeeded"] == []
     assert output["failed"][0]["ok"] is False
-    assert "не вернулся" in output["failed"][0]["message"]
 
 
 def test_roll_waits_until_agent_answers_after_restart(rolling, monkeypatch):
@@ -156,16 +155,35 @@ def test_roll_skips_local_node(rolling, monkeypatch):
     assert adapter.calls == 0
     assert output["failed"] == []
     assert [entry["node_id"] for entry in output["skipped"]] == [local_id]
-    assert "вместе с панелью" in output["skipped"][0]["message"]
-    assert "пропущено: 1" in result["message"]
 
 
-def test_enqueue_roll_rejects_empty_and_missing_nodes(rolling):
+@pytest.mark.parametrize(
+    ("name", "kind", "local", "node_ids"),
+    [
+        ("missing", "vpn", False, [4242]),
+        ("panel-host", "vpn", True, None),
+        ("proxy-ru", "proxy", False, None),
+    ],
+    ids=["missing", "local", "proxy"],
+)
+def test_enqueue_roll_rejects_unusable_nodes(rolling, monkeypatch, name, kind, local, node_ids):
+    service = MagicMock()
+    monkeypatch.setattr(node_update_roll, "background_task_service", service)
+    valid_id = _add_node(rolling, name="vpn-1")
+    rejected_id = _add_node(rolling, name=name, kind=kind, local=local)
+
+    ids = [valid_id, rejected_id] if node_ids is None else node_ids
+    with pytest.raises(ValueError) as exc:
+        node_update_roll.enqueue_node_update_roll(rolling, node_ids=ids, actor_username="admin")
+
+    assert str(rejected_id) in str(exc.value) or name in str(exc.value)
+    service.enqueue_background_task.assert_not_called()
+    assert rolling.query(BackgroundTask).count() == 0
+
+
+def test_enqueue_roll_rejects_empty_node_list(rolling):
     with pytest.raises(ValueError):
         node_update_roll.enqueue_node_update_roll(rolling, node_ids=[], actor_username="admin")
-    with pytest.raises(ValueError) as exc:
-        node_update_roll.enqueue_node_update_roll(rolling, node_ids=[4242], actor_username="admin")
-    assert "4242" in str(exc.value)
 
 
 def test_concurrent_roll_enqueue_creates_only_one_task(tmp_path, monkeypatch):

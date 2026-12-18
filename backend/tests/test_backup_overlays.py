@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.services.backup_overlays import apply_backup_overlays
 from app.services.backup_manager import BackupManager
 
@@ -105,9 +107,16 @@ def test_adapter_mode_returns_warnings_when_routing_lists_fail(monkeypatch):
     assert any("AntiZapret" in warning and "node offline" in warning for warning in warnings)
 
 
-def test_adapter_mode_returns_warnings_when_awg2_restore_returns_failure(monkeypatch):
+@pytest.mark.parametrize(
+    ("restore_kwargs", "detail"),
+    [
+        ({"return_value": {"success": False, "errors": ["awg-quick failed"]}}, "awg-quick failed"),
+        ({"side_effect": RuntimeError("agent 502")}, "agent 502"),
+    ],
+)
+def test_adapter_mode_returns_warnings_when_awg2_restore_fails(monkeypatch, restore_kwargs, detail):
     adapter = MagicMock()
-    adapter.restore_awg2_backup.return_value = {"success": False, "errors": ["awg-quick failed"]}
+    adapter.restore_awg2_backup.configure_mock(**restore_kwargs)
     monkeypatch.setattr("app.services.backup_overlays.get_active_adapter", lambda _db: adapter)
     ha = MagicMock(side_effect=AssertionError("HA sync must not be queued after AWG2 failure"))
     monkeypatch.setattr("app.routers.awg2._enqueue_ha_awg2_from_active", ha)
@@ -118,22 +127,8 @@ def test_adapter_mode_returns_warnings_when_awg2_restore_returns_failure(monkeyp
         db=MagicMock(),
     )
 
-    assert any("AWG 2.0" in warning and "awg-quick failed" in warning for warning in warnings)
+    assert any("AWG 2.0" in warning and detail in warning for warning in warnings)
     ha.assert_not_called()
-
-
-def test_adapter_mode_returns_warnings_when_awg2_restore_raises(monkeypatch):
-    adapter = MagicMock()
-    adapter.restore_awg2_backup.side_effect = RuntimeError("agent 502")
-    monkeypatch.setattr("app.services.backup_overlays.get_active_adapter", lambda _db: adapter)
-
-    warnings = apply_backup_overlays(
-        {"configs": {}, "_files": {"awg2": b"ov"}},
-        mode="adapter",
-        db=MagicMock(),
-    )
-
-    assert any("AWG 2.0" in warning and "agent 502" in warning for warning in warnings)
 
 
 def test_adapter_mode_returns_warnings_when_ha_sync_reports_errors(monkeypatch):

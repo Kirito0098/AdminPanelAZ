@@ -94,27 +94,24 @@ def _owner(db: Session) -> User:
     return user
 
 
-def test_validate_rejects_proxy_primary_with_russian_400(db):
-    proxy = _node(db, "Прокси", node_kind="proxy")
-    vpn = _node(db, "VPN")
+@pytest.mark.parametrize("proxy_role", ["primary", "replica"])
+def test_validate_rejects_proxy_node(db, proxy_role):
+    if proxy_role == "primary":
+        proxy = _node(db, "Прокси", node_kind="proxy")
+        vpn = _node(db, "VPN")
+        kwargs = {"primary_node_id": proxy.id, "replica_node_ids": [vpn.id]}
+        expected = "«Прокси»"
+    else:
+        vpn = _node(db, "Основной")
+        proxy = _node(db, "РУ-прокси", node_kind="proxy")
+        kwargs = {"primary_node_id": vpn.id, "replica_node_ids": [proxy.id]}
+        expected = "«РУ-прокси»"
 
     with pytest.raises(HTTPException) as exc:
-        validate_sync_group_payload(db, primary_node_id=proxy.id, replica_node_ids=[vpn.id])
+        validate_sync_group_payload(db, **kwargs)
 
     assert exc.value.status_code == 400
-    assert "«Прокси»" in str(exc.value.detail)
-    assert "VPN" in str(exc.value.detail)
-
-
-def test_validate_rejects_proxy_replica_with_russian_400(db):
-    vpn = _node(db, "Основной")
-    proxy = _node(db, "РУ-прокси", node_kind="proxy")
-
-    with pytest.raises(HTTPException) as exc:
-        validate_sync_group_payload(db, primary_node_id=vpn.id, replica_node_ids=[proxy.id])
-
-    assert exc.value.status_code == 400
-    assert "«РУ-прокси»" in str(exc.value.detail)
+    assert expected in str(exc.value.detail)
 
 
 def test_create_group_with_proxy_node_returns_400(db, monkeypatch):
@@ -180,10 +177,7 @@ def test_group_list_warns_when_local_node_kept_without_antizapret(db, monkeypatc
 
     data = group_to_dict(group, db)
 
-    assert (
-        "Локальный узел состоит в HA-группе «Пара» — сначала расформируйте группу"
-        in data["warnings"]
-    )
+    assert any("Пара" in item for item in data["warnings"])
 
 
 def test_clear_shadow_links_detaches_only_replica_rows(db):

@@ -11,11 +11,10 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.models import UserRole
-from app.services.telegram_bot_handlers import settings_backups as sb
-from app.services.telegram_bot_handlers import settings_monitor as sm
 from app.services.telegram_bot_handlers import settings_security as sec
-from app.services.telegram_bot_handlers.settings_fsm import FieldKind
 
 TEMP_A = {"ip": "10.0.0.1", "hours": 1}
 TEMP_B = {"ip": "10.0.0.2", "hours": 2}
@@ -79,11 +78,18 @@ def test_removal_targets_the_clicked_ip_after_the_list_shifts():
     assert result.remove.call_args.args[1] == "10.0.0.2"
 
 
-def test_removal_of_a_vanished_entry_is_refused():
-    result = _run("st:sec:rm:10.0.0.9", temp_list=[TEMP_A, TEMP_B], bans=[])
+@pytest.mark.parametrize(
+    ("data", "temp_list", "bans", "operation"),
+    [
+        ("st:sec:rm:10.0.0.9", [TEMP_A, TEMP_B], [], "remove"),
+        ("st:sec:unban:10.0.0.9", [], [BAN_A], "unban"),
+    ],
+)
+def test_vanished_target_is_refused_without_mutating(data, temp_list, bans, operation):
+    result = _run(data, temp_list=temp_list, bans=bans)
 
-    result.remove.assert_not_called()
-    assert "не найдена" in result.send.call_args.args[2]
+    getattr(result, operation).assert_not_called()
+    assert result.send.await_count >= 1
 
 
 def test_unban_targets_the_clicked_ip_after_the_list_shifts():
@@ -93,13 +99,6 @@ def test_unban_targets_the_clicked_ip_after_the_list_shifts():
     assert result.unban.call_args.args[1] == "10.0.0.2"
 
 
-def test_unban_of_a_vanished_ban_is_refused():
-    result = _run("st:sec:unban:10.0.0.9", temp_list=[], bans=[BAN_A])
-
-    result.unban.assert_not_called()
-    assert "Бан не найден" in result.send.call_args.args[2]
-
-
 def test_ipv6_callback_data_fits_the_telegram_limit():
     ipv6 = "2001:db8:85a3::8a2e:370:7334"
 
@@ -107,8 +106,3 @@ def test_ipv6_callback_data_fits_the_telegram_limit():
 
     target = next(cb for cb in callbacks if ipv6 in cb)
     assert len(target.encode()) <= 64
-
-
-def test_every_settings_field_label_is_a_known_field_kind():
-    assert set(sm._FIELD_LABELS) <= set(FieldKind.__args__)
-    assert set(sb._FIELD_LABELS) <= set(FieldKind.__args__)

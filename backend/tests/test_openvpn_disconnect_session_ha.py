@@ -147,7 +147,6 @@ def test_block_on_replica_is_forbidden_before_any_session_kill(db, topology, mon
         access_router.openvpn_disconnect_session(_payload(replica.id), MagicMock(), db=db, user=_admin(db))
 
     assert excinfo.value.status_code == 403
-    assert "replica" in str(excinfo.value.detail)
     assert adapters[2].killed == []
     assert db.query(OpenVpnAccessPolicy).count() == 0
 

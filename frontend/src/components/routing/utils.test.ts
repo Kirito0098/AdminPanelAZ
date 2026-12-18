@@ -97,23 +97,18 @@ describe('stage task types', () => {
 })
 
 describe('taskWarnings', () => {
-  it('extracts non-empty warnings from the task result', () => {
-    const task = {
-      result: {
-        warnings: [
-          'HA-реплика «replica-1»: таймаут синхронизации',
-          '  ',
-          'HA-реплики не обновлены: SSH',
-        ],
-      },
-    }
-    expect(taskWarnings(task)).toEqual([
-      'HA-реплика «replica-1»: таймаут синхронизации',
-      'HA-реплики не обновлены: SSH',
-    ])
-  })
-
-  it('returns an empty list for missing or malformed warnings', () => {
+  it('извлекает непустые предупреждения задачи и переживает мусор', () => {
+    expect(
+      taskWarnings({
+        result: {
+          warnings: [
+            'HA-реплика «replica-1»: таймаут синхронизации',
+            '  ',
+            'HA-реплики не обновлены: SSH',
+          ],
+        },
+      }),
+    ).toEqual(['HA-реплика «replica-1»: таймаут синхронизации', 'HA-реплики не обновлены: SSH'])
     expect(taskWarnings(null)).toEqual([])
     expect(taskWarnings({ result: {} })).toEqual([])
     expect(taskWarnings({ result: { warnings: 'string' } })).toEqual([])
@@ -129,34 +124,35 @@ describe('replica task helpers', () => {
     expect(isReplicaTaskTerminal(null)).toBe(false)
   })
 
-  it('builds a Russian warning for a failed replica task with its node name', () => {
-    expect(
-      replicaTaskWarning({
+  const warningCases: Array<
+    [Parameters<typeof replicaTaskWarning>[0], { name: string; reason: string } | null]
+  > = [
+    [
+      {
         task_id: 'task-2',
         node_name: 'replica-1',
         status: 'failed',
         error: 'SSH-туннель не поднялся',
-      }),
-    ).toBe('HA-реплика «replica-1»: не удалось применить маршрутизацию — SSH-туннель не поднялся')
-  })
+      },
+      { name: 'replica-1', reason: 'SSH-туннель не поднялся' },
+    ],
+    [
+      { task_id: 'task-3', status: 'failed', message: 'Задача завершилась с ошибкой' },
+      { name: 'task-3', reason: 'Задача завершилась с ошибкой' },
+    ],
+    [{ task_id: 'task-4', node_name: 'replica-1', status: 'completed' }, null],
+  ]
 
-  it('falls back to task id and message when node name or error is missing', () => {
-    expect(
-      replicaTaskWarning({
-        task_id: 'task-3',
-        status: 'failed',
-        message: 'Задача завершилась с ошибкой',
-      }),
-    ).toBe('HA-реплика «task-3»: не удалось применить маршрутизацию — Задача завершилась с ошибкой')
-  })
-
-  it('returns null for non-failed tasks', () => {
-    expect(
-      replicaTaskWarning({
-        task_id: 'task-4',
-        node_name: 'replica-1',
-        status: 'completed',
-      }),
-    ).toBeNull()
-  })
+  it.each(warningCases)(
+    'строит предупреждение только для failed-задачи с именем/причиной',
+    (task, expected) => {
+      const warning = replicaTaskWarning(task)
+      if (!expected) {
+        expect(warning).toBeNull()
+        return
+      }
+      expect(warning).toContain(expected.name)
+      expect(warning).toContain(expected.reason)
+    },
+  )
 })

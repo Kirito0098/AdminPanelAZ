@@ -34,16 +34,11 @@ def _settings(monkeypatch, *, after_sync: bool):
     )
 
 
-def test_collect_runs_user_limit_pass_once(calls, monkeypatch):
-    _settings(monkeypatch, after_sync=True)
+@pytest.mark.parametrize(("after_sync", "expected_calls"), [(True, 1), (False, 0)])
+def test_collect_user_limit_pass_follows_setting(calls, monkeypatch, after_sync, expected_calls):
+    _settings(monkeypatch, after_sync=after_sync)
     worker._collect_all_nodes()
-    assert len(calls) == 1
-
-
-def test_collect_skips_user_limit_pass_when_reconcile_disabled(calls, monkeypatch):
-    _settings(monkeypatch, after_sync=False)
-    worker._collect_all_nodes()
-    assert calls == []
+    assert len(calls) == expected_calls
 
 
 def test_user_limit_failure_does_not_break_collection(monkeypatch):
@@ -51,4 +46,6 @@ def test_user_limit_failure_does_not_break_collection(monkeypatch):
         raise RuntimeError("tg down")
 
     monkeypatch.setattr("app.services.user_traffic_limit.reconcile_user_traffic_limits", boom)
-    worker._reconcile_user_limits(SimpleNamespace(rollback=lambda: None))
+    rolled_back: list[bool] = []
+    worker._reconcile_user_limits(SimpleNamespace(rollback=lambda: rolled_back.append(True)))
+    assert rolled_back == [True]

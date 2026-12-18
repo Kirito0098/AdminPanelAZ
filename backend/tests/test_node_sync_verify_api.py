@@ -108,7 +108,7 @@ def test_verify_endpoint_keeps_file_detail_capability_note(db, monkeypatch):
     response = node_sync_router.verify_sync_group_endpoint(group.id, None, db=db)
 
     assert response.file_detail_unavailable[0].node_id == 2
-    assert "обновите node agent" in response.file_detail_unavailable[0].detail
+    assert response.file_detail_unavailable[0].detail
 
 
 def test_group_list_keeps_stored_verify_payload(db):

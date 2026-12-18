@@ -15,25 +15,22 @@ def _settings_with_access_path(access_path: str):
 
 
 @pytest.mark.parametrize(
-    ("path", "access_path"),
+    ("path", "access_path", "expected"),
     [
-        ("/p/abc", "/panel"),
-        ("/p", "/panel"),
-        ("/panel/api/public/route-download/x", "/panel"),
-        ("/panel/login", "/panel"),
-        ("/panel/settings/security", "/panel"),
-        ("/login", ""),
-        ("/p/abc", ""),
-        ("/api/public/route-download/x", ""),
+        ("/p/abc", "/panel", True),
+        ("/p", "/panel", True),
+        ("/panel/api/public/route-download/x", "/panel", True),
+        ("/panel/login", "/panel", True),
+        ("/panel/settings/security", "/panel", True),
+        ("/login", "", True),
+        ("/p/abc", "", True),
+        ("/api/public/route-download/x", "", True),
+        ("/favicon.svg", "/panel", False),
+        ("/favicon.svg", "", False),
     ],
 )
-def test_should_noindex_path_covers_panel_and_portal(path: str, access_path: str):
-    assert http_security.should_noindex_path(path, _settings_with_access_path(access_path)) is True
-
-
-@pytest.mark.parametrize("access_path", ["", "/panel"])
-def test_should_noindex_path_does_not_blanket_static_assets(access_path: str):
-    assert http_security.should_noindex_path("/favicon.svg", _settings_with_access_path(access_path)) is False
+def test_should_noindex_path_covers_panel_and_portal_without_blanket_static(path: str, access_path: str, expected: bool):
+    assert http_security.should_noindex_path(path, _settings_with_access_path(access_path)) is expected
 
 
 @pytest.mark.parametrize("path", ["/p/abc", "/panel/api/public/route-download/x"])

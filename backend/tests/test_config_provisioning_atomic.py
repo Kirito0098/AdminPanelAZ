@@ -119,7 +119,6 @@ def test_failed_commit_removes_the_just_created_client(db, setup):
         _provision(db, node, owner, admin)
 
     assert exc_info.value.status_code == 500
-    assert "удалён" in str(exc_info.value.detail)
     assert adapter.clients == set()
     assert db.query(VpnConfig).count() == 0
 
@@ -151,7 +150,6 @@ def test_deprovision_commit_failure_reports_and_retry_converges(db, setup):
         config_provisioning.deprovision_config(db, config=config, actor=admin, notify=False)
 
     assert exc_info.value.status_code == 500
-    assert "удалён на узле" in str(exc_info.value.detail)
     assert adapter.clients == set()
     assert db.query(VpnConfig).count() == 1
 

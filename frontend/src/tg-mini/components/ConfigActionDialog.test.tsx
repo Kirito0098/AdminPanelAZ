@@ -58,20 +58,16 @@ afterEach(() => {
 
 describe('ConfigActionDialog delivery result', () => {
   it('shows «Готово» only for the machine-readable success flag', () => {
-    const view = render(dialog({ tone: 'success', text: 'Отправлено', sent: false }))
-    expect(screen.queryByText('Готово')).toBeNull()
-
-    view.rerender(dialog({ tone: 'success', text: 'Конфиг отправлен в Telegram', sent: true }))
-    expect(screen.getByText('Готово')).toBeTruthy()
-  })
-
-  it('does not trust a success text that merely mentions Telegram', () => {
-    render(dialog({ tone: 'success', text: 'Конфиг отправлен в Telegram', sent: false }))
-    expect(screen.queryByText('Готово')).toBeNull()
-  })
-
-  it('accepts a success text without the old keyword once sent is set', () => {
-    render(dialog({ tone: 'success', text: 'Всё в порядке', sent: true }))
-    expect(screen.getByText('Готово')).toBeTruthy()
+    const cases: Array<{ feedback: ConfigFeedback; done: boolean }> = [
+      { feedback: { tone: 'success', text: 'Отправлено', sent: false }, done: false },
+      { feedback: { tone: 'success', text: 'Конфиг отправлен в Telegram', sent: false }, done: false },
+      { feedback: { tone: 'success', text: 'Конфиг отправлен в Telegram', sent: true }, done: true },
+      { feedback: { tone: 'success', text: 'Всё в порядке', sent: true }, done: true },
+    ]
+    for (const { feedback, done } of cases) {
+      const view = render(dialog(feedback))
+      expect(screen.queryByText('Готово') !== null).toBe(done)
+      view.unmount()
+    }
   })
 })

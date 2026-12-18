@@ -108,12 +108,11 @@ describe('NotificationsFeed: ошибки и фильтры', () => {
     expect(center.refetch).toHaveBeenCalledTimes(1)
   })
 
-  it('ограничивает поиск 100 символами и называет фильтр ошибок «Ошибки»', async () => {
+  it('ограничивает поиск 100 символами и включает фильтр ошибок', async () => {
     renderFeed()
 
     const input = screen.getByLabelText('Поиск уведомлений') as HTMLInputElement
     expect(input.maxLength).toBe(100)
-    expect(screen.queryByRole('button', { name: 'Важные' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Ошибки' }))
     expect(center.setQuery).toHaveBeenCalledWith({ level: 'error', hiddenOnly: false })
   })

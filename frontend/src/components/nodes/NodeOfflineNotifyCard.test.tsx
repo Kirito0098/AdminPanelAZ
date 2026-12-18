@@ -64,10 +64,4 @@ describe('NodeOfflineNotifyCard: ошибка загрузки и ссылка',
     expect(link.getAttribute('href')).toBe('/telegram?tab=notify')
     expect(screen.getByText(/порога 3 мин/)).toBeTruthy()
   })
-
-  it('ведёт в уведомления Telegram, а не в матрицу колокольчика', async () => {
-    renderCard()
-    const link = await screen.findByRole('link', { name: /Настроить/ })
-    expect(link.getAttribute('href')).toBe('/telegram?tab=notify')
-  })
 })

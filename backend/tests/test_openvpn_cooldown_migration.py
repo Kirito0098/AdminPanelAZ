@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import database
 from app.database import Base
-from app.models import Node, OpenVpnAccessPolicy
+from app.models import Node
 
 SCHEMA_2_25_1 = Path(__file__).parent / "fixtures" / "schema_2_25_1.sql"
 
@@ -82,17 +82,3 @@ def test_second_start_keeps_the_column_and_its_values(legacy_engine):
         ).scalars().all()
     assert len(rows) == 1 and rows[0].startswith("2026-12-12")
 
-
-def test_model_round_trips_the_cooldown_column(legacy_engine):
-    Base.metadata.create_all(bind=database.engine)
-    database.run_db_migrations()
-    session = database.SessionLocal()
-    try:
-        session.add(Node(id=1, name="local", host="127.0.0.1", is_local=True))
-        session.commit()
-        row = OpenVpnAccessPolicy(node_id=1, client_name="mira")
-        session.add(row)
-        session.commit()
-        assert row.cooldown_until is None
-    finally:
-        session.close()

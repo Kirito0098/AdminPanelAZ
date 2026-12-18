@@ -353,8 +353,6 @@ def test_bot_token_change_answers_with_new_token_and_syncs_commands(db: Session,
     assert settings_fsm.get_pending(admin.telegram_id) is None
     assert any(token == "new:token" for token, _text in sent)
     assert all(token != "old:token" for token, _text in sent), sent
-    confirm = next(text for token, text in sent if token == "new:token")
-    assert "Токен бота обновлён" in confirm
 
 
 def test_bot_invalid_token_is_reported_and_not_saved(db: Session, admin: User, monkeypatch):

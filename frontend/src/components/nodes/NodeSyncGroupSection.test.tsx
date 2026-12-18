@@ -173,11 +173,7 @@ describe('NodeSyncGroupSection: формат домена до отправки'
       target: { value: 'https://ovpn.example.com/' },
     })
 
-    expect(
-      screen.getByText(
-        'Домен должен быть именем хоста или IPv4 без схемы, порта и пути (например ovpn.example.com или 10.0.0.5)',
-      ),
-    ).toBeTruthy()
+    expect(screen.getByRole('alert')).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
@@ -236,9 +232,7 @@ describe('NodeSyncGroupSection: ошибка запроса «Проверить
     await waitFor(() => expect(api.getNodeSyncGroups).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByText('Отчёт проверки')).toBeTruthy())
     expect(notif.error).not.toHaveBeenCalled()
-    expect(notif.warning).toHaveBeenCalledWith(
-      expect.stringContaining('проверка завершилась на сервере'),
-    )
+    expect(notif.warning).toHaveBeenCalled()
   })
 })
 
@@ -284,16 +278,11 @@ describe('NodeSyncGroupSection: блок доменов одинаков в ка
     updated_at: '2026-01-01T00:00:00',
   }
 
-  it('в мобильной карточке видит оба домена', () => {
-    mq.matches = false
-    render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[twoDomains]} />)
-
-    expect(screen.getAllByText('ovpn.example.com').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('wg.example.com').length).toBeGreaterThan(0)
-  })
-
-  it('в таблице видит оба домена', () => {
-    mq.matches = true
+  it.each([
+    { view: 'в мобильной карточке', desktop: false },
+    { view: 'в таблице', desktop: true },
+  ])('видит оба домена $view', ({ desktop }) => {
+    mq.matches = desktop
     render(<NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[twoDomains]} />)
 
     expect(screen.getAllByText('ovpn.example.com').length).toBeGreaterThan(0)

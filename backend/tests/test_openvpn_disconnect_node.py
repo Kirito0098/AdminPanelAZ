@@ -56,47 +56,38 @@ def _patch_disconnect(monkeypatch, calls: dict):
     )
 
 
-def test_disconnect_uses_requested_node_instead_of_active(db, monkeypatch):
-    nodes = {node.id: node for node in db.query(Node).all()}
+@pytest.mark.parametrize(
+    ("node_id", "active_node_id"),
+    [(2, None), (None, 1)],
+    ids=["requested", "active-fallback"],
+)
+def test_disconnect_selects_requested_or_active_node(db, monkeypatch, node_id, active_node_id):
     calls: dict = {}
     _patch_disconnect(monkeypatch, calls)
-    monkeypatch.setattr(
-        access_router,
-        "get_active_node",
-        lambda _db: pytest.fail("requested node must not fall back to the active node"),
-    )
+    if node_id is not None:
+        monkeypatch.setattr(
+            access_router,
+            "get_active_node",
+            lambda _db: pytest.fail("requested node must not fall back to the active node"),
+        )
+    else:
+        monkeypatch.setattr(access_router, "get_active_node", lambda _db: db.get(Node, active_node_id))
 
     result = access_router.openvpn_disconnect(
-        access_router.OpenVpnDisconnectRequest(client_name="bob", node_id=2),
+        access_router.OpenVpnDisconnectRequest(client_name="bob", node_id=node_id),
         _request(),
         db=db,
         user=_admin(db),
     )
 
+    expected_node = node_id if node_id is not None else active_node_id
     assert result["success"] is True
     assert calls == {
-        "node_id": 2,
+        "node_id": expected_node,
         "client_name": "bob",
         "cooldown_seconds": access_router.DISCONNECT_COOLDOWN_SECONDS,
-        "replicate_node_id": 2,
+        "replicate_node_id": expected_node,
     }
-    assert nodes[2].name == "node-b"
-
-
-def test_disconnect_without_node_id_keeps_active_node(db, monkeypatch):
-    active = db.get(Node, 1)
-    calls: dict = {}
-    _patch_disconnect(monkeypatch, calls)
-    monkeypatch.setattr(access_router, "get_active_node", lambda _db: active)
-
-    access_router.openvpn_disconnect(
-        access_router.OpenVpnDisconnectRequest(client_name="bob"),
-        _request(),
-        db=db,
-        user=_admin(db),
-    )
-
-    assert calls["node_id"] == 1
 
 
 def test_disconnect_rejects_unknown_node(db, monkeypatch):
@@ -112,5 +103,4 @@ def test_disconnect_rejects_unknown_node(db, monkeypatch):
         )
 
     assert excinfo.value.status_code == 404
-    assert excinfo.value.detail == "Узел не найден"
     assert calls == {}

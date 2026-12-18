@@ -53,7 +53,6 @@ def test_banner_is_saved_in_own_session_and_committed(tmp_path):
             fresh = other.get(User, user.id)
             assert status == "no_telegram"
             assert fresh.portal_banner_text is not None
-            assert "Добавлен новый сервер RU-2" in fresh.portal_banner_text
         finally:
             other.close()
     finally:

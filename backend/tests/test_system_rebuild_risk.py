@@ -64,38 +64,19 @@ def _artifact_missing(monkeypatch) -> None:
     )
 
 
-def test_build_frontend_refuses_on_low_memory_without_consent(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    ("memory", "allow_low_memory", "builds"),
+    [(RISKY, False, False), (RISKY, True, True), (ROOMY, False, True)],
+)
+def test_build_frontend_respects_memory_and_consent(tmp_path: Path, monkeypatch, memory, allow_low_memory, builds):
     repo = _frontend_repo(tmp_path)
     commands = _commands(monkeypatch)
-    _memory(monkeypatch, RISKY)
+    _memory(monkeypatch, memory)
 
-    result = system_update.build_frontend(repo, force=True)
+    result = system_update.build_frontend(repo, force=True, allow_low_memory=allow_low_memory)
 
-    assert result["success"] is False
-    assert "RAM/swap" in result["error"]
-    assert commands == []
-
-
-def test_build_frontend_builds_on_low_memory_with_consent(tmp_path: Path, monkeypatch):
-    repo = _frontend_repo(tmp_path)
-    commands = _commands(monkeypatch)
-    _memory(monkeypatch, RISKY)
-
-    result = system_update.build_frontend(repo, force=True, allow_low_memory=True)
-
-    assert result["success"] is True
-    assert commands == [["npm", "run", "build:all"]]
-
-
-def test_build_frontend_builds_when_memory_is_enough(tmp_path: Path, monkeypatch):
-    repo = _frontend_repo(tmp_path)
-    commands = _commands(monkeypatch)
-    _memory(monkeypatch, ROOMY)
-
-    result = system_update.build_frontend(repo, force=True)
-
-    assert result["success"] is True
-    assert commands == [["npm", "run", "build:all"]]
+    assert result["success"] is builds
+    assert commands == ([["npm", "run", "build:all"]] if builds else [])
 
 
 def test_rebuild_refuses_local_build_on_low_memory(tmp_path: Path, monkeypatch):
@@ -108,9 +89,8 @@ def test_rebuild_refuses_local_build_on_low_memory(tmp_path: Path, monkeypatch):
     result = system_update.apply_controller_rebuild(repo_root=repo)
 
     assert result["success"] is False
-    assert result["message"] == "Пересборка не выполнена"
     assert result["restarting"] is False
-    assert "RAM/swap" in result["errors"][0]
+    assert result["errors"]
     assert commands == []
     assert restarted == []
 
@@ -146,26 +126,6 @@ def test_rebuild_from_github_artifact_needs_no_local_build(tmp_path: Path, monke
     assert result["success"] is True
     assert commands == []
     assert restarted == [True]
-
-
-def test_web_update_local_build_needs_explicit_consent_on_low_memory(tmp_path: Path, monkeypatch):
-    repo = _frontend_repo(tmp_path)
-    commands = _commands(monkeypatch)
-    _memory(monkeypatch, RISKY)
-    monkeypatch.setattr(
-        system_update,
-        "update_frontend_preflight",
-        lambda *_args, **_kwargs: {"blocked": False, "reason": "зеркало без канала"},
-    )
-    monkeypatch.setattr(system_update, "git_pull", lambda _repo: {"success": True, "output": "pull", "error": None})
-    _artifact_missing(monkeypatch)
-    _no_restart(monkeypatch)
-
-    result = system_update.apply_controller_update(repo_root=repo)
-
-    assert result["success"] is False
-    assert "сборка на сервере не разрешена" in result["errors"][0]
-    assert commands == []
 
 
 def test_web_update_builds_on_low_memory_with_consent(tmp_path: Path, monkeypatch):

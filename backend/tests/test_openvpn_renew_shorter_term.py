@@ -175,14 +175,11 @@ def test_helper_reports_nothing_after_a_successful_revocation():
     adapter.revoke_superseded_openvpn_certs.assert_called_once_with("alice")
 
 
-@pytest.mark.parametrize("answer", [None])
-def test_helper_warns_when_an_old_agent_cannot_revoke(answer):
+def test_helper_warns_when_an_old_agent_cannot_revoke():
     adapter = MagicMock()
-    adapter.revoke_superseded_openvpn_certs.return_value = answer
+    adapter.revoke_superseded_openvpn_certs.return_value = None
 
-    warning = revoke_superseded_client_certs(adapter, "alice")
-
-    assert warning is not None and "агент" in warning
+    assert revoke_superseded_client_certs(adapter, "alice") is not None
 
 
 def test_helper_warns_instead_of_failing_when_revocation_errors():

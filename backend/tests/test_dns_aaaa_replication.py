@@ -59,7 +59,8 @@ def test_set_dns_aaaa_reports_replica_replication_errors(monkeypatch):
     )
 
     assert result.antizapret == "nodata"
-    assert result.warnings == ["Реплика «replica»: node offline"]
+    assert len(result.warnings) == 1
+    assert "node offline" in result.warnings[0]
     assert captured["file_keys"] == ["kresd_custom"]
     assert captured["content_overrides"]["kresd_custom"] == adapter.files["custom.lua"]
 

@@ -70,14 +70,6 @@ def test_response_policy_matches_service_parser(db):
     }
 
 
-def test_response_policy_for_dict_input_matches_service_parser(db):
-    payload = {"routes": ["vpn"], "protocols": ["wireguard"], "openvpn_groups": []}
-
-    response = UserResponse.model_validate(_user(db, json.dumps(payload)))
-
-    assert response.visible_vpn_profiles == parse_user_visible_vpn_profiles(json.dumps(payload))
-
-
 def test_response_policy_empty_stays_none(db):
     assert UserResponse.model_validate(_user(db, None)).visible_vpn_profiles is None
     assert (

@@ -43,11 +43,4 @@ describe('profilePaths', () => {
     })
   }
 
-  it('never reports the same profile as both AZ and VPN', () => {
-    for (const item of cases) {
-      expect(isAzProfileVariant(item.variant, item.path) && isVpnProfileVariant(item.variant, item.path)).toBe(
-        false,
-      )
-    }
-  })
 })

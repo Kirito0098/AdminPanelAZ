@@ -23,13 +23,6 @@ from app.routers import security as security_router
 from app.services import security as security_module
 from app.services.security import SecurityService
 
-INVALID_LIST_DETAIL = "Некорректные адреса: мусор, 10.0.0.0/33. Укажите IP или подсеть, например 192.168.1.0/24."
-EMPTY_LIST_DETAIL = (
-    "Список разрешённых адресов пуст: ограничение не действует, панель открыта всем. "
-    "Добавьте хотя бы один IP или подсеть."
-)
-
-
 @pytest.fixture
 def db_factory(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -93,30 +86,41 @@ def client(db_factory, monkeypatch):
     return TestClient(app)
 
 
-def test_enabling_with_empty_list_is_rejected(client, db_factory):
-    response = client.patch("/api/security", json={"ip_restriction_enabled": True, "allowed_ips": []})
+@pytest.mark.parametrize(
+    ("initial", "payload", "expected"),
+    [
+        (
+            {},
+            {"ip_restriction_enabled": True, "allowed_ips": []},
+            {"security_ip_restriction": None, "security_allowed_ips": None},
+        ),
+        (
+            {},
+            {"ip_restriction_enabled": True, "allowed_ips": ["10.0.0.0/8", "мусор", "10.0.0.0/33"]},
+            {"security_ip_restriction": None, "security_allowed_ips": None},
+        ),
+        (
+            {"security_ip_restriction": "true", "security_allowed_ips": "10.0.0.0/8"},
+            {"allowed_ips": []},
+            {"security_ip_restriction": "true", "security_allowed_ips": "10.0.0.0/8"},
+        ),
+    ],
+)
+def test_invalid_ip_restriction_update_is_rejected_without_changes(client, db_factory, initial, payload, expected):
+    if initial:
+        db = db_factory()
+        try:
+            for key, value in initial.items():
+                _store(db, key, value)
+        finally:
+            db.close()
+
+    response = client.patch("/api/security", json=payload)
 
     assert response.status_code == 400
-    assert response.json()["detail"] == EMPTY_LIST_DETAIL
     db = db_factory()
     try:
-        assert _stored(db, "security_ip_restriction") is None
-    finally:
-        db.close()
-
-
-def test_invalid_entries_are_rejected_with_their_names(client, db_factory):
-    response = client.patch(
-        "/api/security",
-        json={"ip_restriction_enabled": True, "allowed_ips": ["10.0.0.0/8", "мусор", "10.0.0.0/33"]},
-    )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == INVALID_LIST_DETAIL
-    db = db_factory()
-    try:
-        assert _stored(db, "security_allowed_ips") is None
-        assert _stored(db, "security_ip_restriction") is None
+        assert {key: _stored(db, key) for key in expected} == expected
     finally:
         db.close()
 
@@ -132,20 +136,6 @@ def test_enabling_with_a_valid_list_saves_and_reports_active(client, db_factory)
     assert body["ip_restriction_enabled"] is True
     assert body["allowed_ips"] == ["10.0.0.0/8", "203.0.113.10"]
     assert body["ip_restriction_ineffective"] is False
-
-
-def test_clearing_the_list_while_enabled_is_rejected(client, db_factory):
-    db = db_factory()
-    try:
-        _store(db, "security_ip_restriction", "true")
-        _store(db, "security_allowed_ips", "10.0.0.0/8")
-    finally:
-        db.close()
-
-    response = client.patch("/api/security", json={"allowed_ips": []})
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == EMPTY_LIST_DETAIL
 
 
 def test_legacy_enabled_empty_list_is_reported_and_still_allows_everyone(db_factory):
@@ -214,5 +204,4 @@ def test_ipv6_zone_entry_is_rejected_like_in_the_panel_form(client, db_factory):
     )
 
     assert response.status_code == 400
-    assert "fe80::1%eth0" in response.json()["detail"]
     assert security_module.parse_allowed_network("fe80::1%eth0") is None

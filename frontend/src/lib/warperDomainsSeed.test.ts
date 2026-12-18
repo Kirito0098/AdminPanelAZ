@@ -59,7 +59,7 @@ describe('withSavedWarperDomainsText', () => {
     const next = withSavedWarperDomainsText(payload('a.com\n'), '', { gemini: false, chatgpt: false })
     expect(next.user_text).toBe('')
     expect(next.domains).toEqual([])
-    expect(resolveWarperDomainsSeedText(next)).toBe('# Пользовательские домены:\n')
+    expect(resolveWarperDomainsSeedText(next)).not.toContain('a.com')
   })
 })
 

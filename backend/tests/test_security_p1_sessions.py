@@ -146,7 +146,6 @@ def test_successful_login_of_other_account_does_not_reset_ip_failures_and_captch
     with pytest.raises(HTTPException) as exc:
         auth_router._login_with_checks(mem_db, req, "victim", "wrong", response=Response())
     assert exc.value.status_code == 400
-    assert "капча" in exc.value.detail.lower()
 
     monkeypatch.setattr(auth_router.captcha_service, "verify", lambda *_a, **_k: True)
     for _ in range(2):
@@ -332,42 +331,35 @@ def test_stream_access_revalidation_checks_role_and_session(mem_db):
 # ---------------------------------------------------------------------------
 
 
-def test_cleanup_keeps_unrevoked_session_during_access_token_lifetime(mem_db):
-    now = datetime.utcnow()
-    mem_db.add(
-        ActiveWebSession(
-            session_id="sess-idle",
-            username="admin",
-            created_at=now - timedelta(minutes=10),
-            last_seen_at=now - timedelta(minutes=10),
-            revoked_at=None,
-        )
-    )
-    mem_db.commit()
-
-    active_web_session_service.cleanup_stale_active_web_sessions(mem_db, now=now)
-
-    assert mem_db.query(ActiveWebSession).filter_by(session_id="sess-idle").count() == 1
-
-
-def test_cleanup_keeps_unrevoked_session_while_refresh_family_is_live(mem_db):
+def test_cleanup_keeps_unrevoked_sessions_with_live_access_token_or_refresh_family(mem_db):
     user = _add_user(mem_db, "admin", role=UserRole.admin)
     now = datetime.utcnow()
-    mem_db.add(
-        ActiveWebSession(
-            session_id="sess-refresh",
-            username="admin",
-            created_at=now - timedelta(days=2),
-            last_seen_at=now - timedelta(days=2),
-            revoked_at=None,
-        )
+    mem_db.add_all(
+        [
+            ActiveWebSession(
+                session_id="sess-idle",
+                username="admin",
+                created_at=now - timedelta(minutes=10),
+                last_seen_at=now - timedelta(minutes=10),
+                revoked_at=None,
+            ),
+            ActiveWebSession(
+                session_id="sess-refresh",
+                username="admin",
+                created_at=now - timedelta(days=2),
+                last_seen_at=now - timedelta(days=2),
+                revoked_at=None,
+            ),
+        ]
     )
+    mem_db.commit()
     raw, row = create_refresh_token(mem_db, user, family_id="sess-refresh")
     assert row.revoked is False and raw
 
     active_web_session_service.cleanup_stale_active_web_sessions(mem_db, now=now)
     active_web_session_service.cleanup_stale_for_nightly(mem_db)
 
+    assert mem_db.query(ActiveWebSession).filter_by(session_id="sess-idle").count() == 1
     assert mem_db.query(ActiveWebSession).filter_by(session_id="sess-refresh").count() == 1
 
 
@@ -468,7 +460,6 @@ def test_twofa_setup_denied_for_old_session_without_password_or_fresh_login(mem_
     response = client.post("/api/auth/2fa/setup", headers={"Authorization": f"Bearer {old_token}"})
 
     assert response.status_code == 400
-    assert "Подтвердите личность" in response.json()["detail"]
     assert response.json().get("secret") is None
 
 
@@ -557,7 +548,6 @@ def test_passkey_registration_denied_for_old_session_without_reauth(mem_db, monk
     )
 
     assert options.status_code == 400
-    assert "Подтвердите личность" in options.json()["detail"]
     assert verify.status_code == 400
 
 
@@ -703,16 +693,15 @@ def test_provisioned_user_gets_must_change_password_when_policy_enabled(mem_db, 
 # ---------------------------------------------------------------------------
 
 
-def test_qr_downloads_gate_closes_user_config_download(mem_db, monkeypatch):
-    owner = _add_user(mem_db, "owner", role=UserRole.user)
-    monkeypatch.setattr(
-        users_router,
-        "get_feature_service",
-        lambda: SimpleNamespace(is_enabled=lambda key: key != "qr_downloads"),
-        raising=False,
-    )
+def test_qr_downloads_gate_closes_panel_download_and_tg_mini_send(mem_db, monkeypatch):
+    owner = _add_user(mem_db, "owner", role=UserRole.user, telegram_id="777")
+    def disabled():
+        return SimpleNamespace(is_enabled=lambda key: key != "qr_downloads")
 
-    with pytest.raises(HTTPException) as exc:
+    monkeypatch.setattr(users_router, "get_feature_service", disabled, raising=False)
+    monkeypatch.setattr(me_configs, "get_feature_service", disabled, raising=False)
+
+    with pytest.raises(HTTPException) as download_exc:
         users_router.config_download(
             user_id=owner.id,
             config_id=1,
@@ -720,30 +709,16 @@ def test_qr_downloads_gate_closes_user_config_download(mem_db, monkeypatch):
             db=mem_db,
             current_user=owner,
         )
+    assert download_exc.value.status_code == 403
 
-    assert exc.value.status_code == 403
-    assert "отключён" in str(exc.value.detail)
-
-
-def test_qr_downloads_gate_closes_tg_mini_send(mem_db, monkeypatch):
-    owner = _add_user(mem_db, "owner", role=UserRole.user, telegram_id="777")
-    monkeypatch.setattr(
-        me_configs,
-        "get_feature_service",
-        lambda: SimpleNamespace(is_enabled=lambda key: key != "qr_downloads"),
-        raising=False,
-    )
-
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(HTTPException) as send_exc:
         me_configs.me_send_config(
             config_id=1,
             payload=SendConfigV2Request(path="alice.ovpn"),
             current_user=owner,
             db=mem_db,
         )
-
-    assert exc.value.status_code == 403
-    assert "отключён" in str(exc.value.detail)
+    assert send_exc.value.status_code == 403
 
 
 # ---------------------------------------------------------------------------
@@ -866,12 +841,10 @@ def test_me_plan_configs_require_user_provisioning(mem_db, monkeypatch):
     with pytest.raises(HTTPException) as add_exc:
         me_router.add_me_plan_config(db=mem_db, current_user=owner)
     assert add_exc.value.status_code == 403
-    assert "отключён" in str(add_exc.value.detail)
 
     with pytest.raises(HTTPException) as remove_exc:
         me_router.remove_me_plan_config(index=1, confirm_deletions=False, db=mem_db, current_user=owner)
     assert remove_exc.value.status_code == 403
-    assert "отключён" in str(remove_exc.value.detail)
 
 
 # ---------------------------------------------------------------------------

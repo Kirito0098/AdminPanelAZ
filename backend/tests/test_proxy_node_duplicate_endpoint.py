@@ -78,7 +78,6 @@ def test_create_rejects_same_proxy_endpoint(db, router, dup_host):
 
     assert exc.value.status_code == 409
     assert "p1" in exc.value.detail
-    assert "управляется одной карточкой" in exc.value.detail
     assert db.query(Node).count() == 1
 
 

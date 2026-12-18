@@ -64,7 +64,7 @@ def test_unparsable_source_keeps_previous_pool(service, monkeypatch):
     result = svc.refresh_antifilter(triggered_by="test")
 
     assert result["success"] is False
-    assert "0 CIDR" in result["message"]
+    assert result["cidr_count"] == 0
     assert _pool(main_engine) == sorted(OLD_CIDRS)
     meta = _meta(main_engine)
     assert meta.refresh_status == "error"

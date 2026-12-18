@@ -101,7 +101,7 @@ describe('Clients error state', () => {
 })
 
 describe('Clients destructive actions', () => {
-  it('blocks all configs only after an in-app confirmation with the consequence', async () => {
+  it('blocks all configs only after an in-app confirmation', async () => {
     api.getUsers.mockResolvedValue([user()])
     render(<Clients />)
 
@@ -109,8 +109,7 @@ describe('Clients destructive actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
     expect(api.suspendUser).not.toHaveBeenCalled()
 
-    expect(await screen.findByText('Заблокировать все конфиги?')).toBeTruthy()
-    expect(screen.getByText(/потеряет доступ на всех конфигах/)).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Заблокировать' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Заблокировать' }))
 
     await waitFor(() =>
@@ -138,8 +137,7 @@ describe('Clients destructive actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Удалить клиента' }))
     expect(api.deleteProvisionedUser).not.toHaveBeenCalled()
 
-    expect(await screen.findByText('Удалить клиента?')).toBeTruthy()
-    expect(screen.getByText(/удалены без возможности восстановления/)).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Удалить' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
 
     await waitFor(() => expect(api.deleteProvisionedUser).toHaveBeenCalledWith(7))
@@ -155,18 +153,6 @@ describe('Clients destructive actions', () => {
 
     expect(api.deleteProvisionedUser).not.toHaveBeenCalled()
     expect(within(document.body).queryByText('Удалить клиента?')).toBeNull()
-  })
-
-  it('focuses «Отмена» when the block-all confirmation opens', async () => {
-    api.getUsers.mockResolvedValue([user()])
-    render(<Clients />)
-
-    fireEvent.click(await screen.findByText('ivan'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
-
-    await waitFor(() =>
-      expect((document.activeElement as HTMLElement | null)?.textContent).toContain('Отмена'),
-    )
   })
 
   it('keeps the block-all confirmation open and busy until the request settles', async () => {

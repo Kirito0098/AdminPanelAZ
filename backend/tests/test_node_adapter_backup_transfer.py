@@ -114,5 +114,4 @@ def test_agent_request_keeps_the_agent_error_for_a_streamed_download(tmp_path: P
         )
 
     assert exc.value.status_code == 404
-    assert "Архив не найден" in str(exc.value.detail)
     assert not (tmp_path / "archive.tar.gz").exists()

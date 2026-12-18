@@ -114,54 +114,27 @@ def test_update_group_name_keeps_verify_state(db):
     assert response.last_verify_at is not None
 
 
-def test_update_group_domain_resets_verify_state(db):
-    primary = _node(db, "primary")
-    replica = _node(db, "replica")
-    group = _group(db, primary, [replica])
-
-    response = node_sync_router.update_sync_group(
-        group.id,
-        NodeSyncGroupUpdate(shared_domain="new.example.com"),
-        SimpleNamespace(),
-        db=db,
-    )
-
-    assert response.shared_domain == "new.example.com"
-    assert response.ready is None
-    assert response.last_verify_result is None
-    assert response.last_verify_at is None
-    _assert_verify_state_reset(group.id, db)
-
-
-def test_update_group_mode_resets_verify_state(db):
-    primary = _node(db, "primary")
-    replica = _node(db, "replica")
-    group = _group(db, primary, [replica])
-
-    response = node_sync_router.update_sync_group(
-        group.id, NodeSyncGroupUpdate(sync_mode="auto"), SimpleNamespace(), db=db
-    )
-
-    assert response.sync_mode == "auto"
-    assert response.ready is None
-    assert response.last_verify_result is None
-    _assert_verify_state_reset(group.id, db)
-
-
-def test_update_group_membership_resets_verify_state(db):
+@pytest.mark.parametrize("kind", ["domain", "mode", "membership"])
+def test_update_group_resets_verify_state(db, kind):
     primary = _node(db, "primary")
     replica_a = _node(db, "replica-a")
     replica_b = _node(db, "replica-b")
     group = _group(db, primary, [replica_a])
 
-    response = node_sync_router.update_sync_group(
-        group.id,
-        NodeSyncGroupUpdate(replica_node_ids=[replica_a.id, replica_b.id]),
-        SimpleNamespace(),
-        db=db,
-    )
+    if kind == "domain":
+        update = NodeSyncGroupUpdate(shared_domain="new.example.com")
+        expected = {"shared_domain": "new.example.com"}
+    elif kind == "mode":
+        update = NodeSyncGroupUpdate(sync_mode="auto")
+        expected = {"sync_mode": "auto"}
+    else:
+        update = NodeSyncGroupUpdate(replica_node_ids=[replica_a.id, replica_b.id])
+        expected = {"replica_node_ids": sorted([replica_a.id, replica_b.id])}
 
-    assert response.replica_node_ids == sorted([replica_a.id, replica_b.id])
+    response = node_sync_router.update_sync_group(group.id, update, SimpleNamespace(), db=db)
+
+    for field, value in expected.items():
+        assert getattr(response, field) == value
     assert response.ready is None
     assert response.last_verify_result is None
     _assert_verify_state_reset(group.id, db)
@@ -178,11 +151,18 @@ def _use_real_validation(monkeypatch):
     )
 
 
-def test_update_group_allows_unchanged_offline_replica(db, monkeypatch):
-    primary = _node(db, "primary")
-    replica = _node(db, "replica")
-    offline_replica = _node(db, "offline-replica", status=NodeStatus.offline)
-    group = _group(db, primary, [replica, offline_replica])
+@pytest.mark.parametrize("offline_role", ["primary", "replica"])
+def test_update_group_allows_unchanged_offline_member(db, monkeypatch, offline_role):
+    if offline_role == "primary":
+        primary = _node(db, "primary", status=NodeStatus.offline)
+        group = _group(db, primary, [_node(db, "replica")])
+    else:
+        primary = _node(db, "primary")
+        group = _group(
+            db,
+            primary,
+            [_node(db, "replica"), _node(db, "offline-replica", status=NodeStatus.offline)],
+        )
     _use_real_validation(monkeypatch)
 
     response = node_sync_router.update_sync_group(
@@ -208,20 +188,6 @@ def test_update_group_rejects_new_offline_replica(db, monkeypatch):
         )
 
     assert exc.value.status_code == 422
-    assert "не online" in str(exc.value.detail)
-
-
-def test_update_group_allows_unchanged_offline_primary(db, monkeypatch):
-    primary = _node(db, "primary", status=NodeStatus.offline)
-    replica = _node(db, "replica")
-    group = _group(db, primary, [replica])
-    _use_real_validation(monkeypatch)
-
-    response = node_sync_router.update_sync_group(
-        group.id, NodeSyncGroupUpdate(name="renamed"), None, db=db
-    )
-
-    assert response.name == "renamed"
 
 
 def _capture_logs(monkeypatch):
@@ -254,10 +220,12 @@ def _create_group_via_router(db, name: str = "ha") -> NodeSyncGroup:
     return db.query(NodeSyncGroup).filter(NodeSyncGroup.name == name).one()
 
 
-def test_create_sync_group_writes_action_log(db, monkeypatch):
+def test_sync_group_mutations_write_action_log(db, monkeypatch):
     logs = _capture_logs(monkeypatch)
+    admin = SimpleNamespace(id=7, username="audit-admin")
     primary = _node(db, "primary")
     replica = _node(db, "replica")
+    monkeypatch.setattr(node_sync_router, "is_nodes_enabled", lambda _db: True)
 
     node_sync_router.create_sync_group(
         NodeSyncGroupCreate(
@@ -266,57 +234,32 @@ def test_create_sync_group_writes_action_log(db, monkeypatch):
             primary_node_id=primary.id,
             replica_node_ids=[replica.id],
         ),
-        SimpleNamespace(id=7, username="audit-admin"),
+        admin,
         db=db,
     )
-
     assert [entry["action"] for entry in logs] == ["node_sync_group_create"]
     assert logs[0]["user_id"] == 7
     assert logs[0]["username"] == "audit-admin"
 
-
-def test_update_and_delete_sync_group_write_action_log(db, monkeypatch):
-    logs = _capture_logs(monkeypatch)
-    group = _create_group_via_router(db)
-    monkeypatch.setattr(node_sync_router, "is_nodes_enabled", lambda _db: True)
-
-    node_sync_router.update_sync_group(
-        group.id,
-        NodeSyncGroupUpdate(name="renamed"),
-        SimpleNamespace(id=7, username="audit-admin"),
-        db=db,
-    )
-    node_sync_router.delete_sync_group(
-        group.id, SimpleNamespace(id=7, username="audit-admin"), db=db
-    )
+    group = db.query(NodeSyncGroup).filter(NodeSyncGroup.name == "ha").one()
+    node_sync_router.update_sync_group(group.id, NodeSyncGroupUpdate(name="renamed"), admin, db=db)
+    monkeypatch.setattr(node_sync_router, "try_claim_pending", lambda _db, _gid: True)
+    stub = NodeSyncPushFullResponse(task_id="task-1", group_id=group.id, message="queued")
+    monkeypatch.setattr(node_sync_router, "_enqueue_pending_group_task", lambda *_a, **_k: stub)
+    node_sync_router.setup_sync_group(group.id, admin, db=db)
+    node_sync_router.apply_shared_domain_endpoint(group.id, admin, db=db)
+    node_sync_router.delete_sync_group(group.id, admin, db=db)
 
     assert [entry["action"] for entry in logs] == [
         "node_sync_group_create",
         "node_sync_group_update",
+        "node_sync_group_setup",
+        "node_sync_group_apply_shared_domain",
         "node_sync_group_delete",
     ]
 
 
-def test_setup_and_apply_shared_domain_write_action_log(db, monkeypatch):
-    logs = _capture_logs(monkeypatch)
-    group = _create_group_via_router(db)
-    monkeypatch.setattr(node_sync_router, "try_claim_pending", lambda _db, _gid: True)
-    stub = NodeSyncPushFullResponse(task_id="task-1", group_id=group.id, message="queued")
-    monkeypatch.setattr(node_sync_router, "_enqueue_pending_group_task", lambda *_a, **_k: stub)
-
-    node_sync_router.setup_sync_group(group.id, SimpleNamespace(id=7, username="audit-admin"), db=db)
-    node_sync_router.apply_shared_domain_endpoint(
-        group.id, SimpleNamespace(id=7, username="audit-admin"), db=db
-    )
-
-    assert [entry["action"] for entry in logs] == [
-        "node_sync_group_create",
-        "node_sync_group_setup",
-        "node_sync_group_apply_shared_domain",
-    ]
-
-
-def test_node_sync_mutations_reject_when_nodes_module_disabled(db, monkeypatch):
+def test_node_sync_endpoints_reject_when_nodes_module_disabled(db, monkeypatch):
     group = _create_group_via_router(db)
     monkeypatch.setattr(node_sync_router, "try_claim_pending", lambda _db, _gid: True)
     stub = NodeSyncPushFullResponse(task_id="task-1", group_id=group.id, message="queued")
@@ -348,26 +291,6 @@ def test_node_sync_mutations_reject_when_nodes_module_disabled(db, monkeypatch):
         lambda: node_sync_router.delete_sync_group(group.id, admin, db=db),
         lambda: node_sync_router.setup_sync_group(group.id, admin, db=db),
         lambda: node_sync_router.apply_shared_domain_endpoint(group.id, admin, db=db),
-    ]
-
-    for call in calls:
-        with pytest.raises(HTTPException) as exc:
-            call()
-        assert exc.value.status_code == 403
-        assert "Узлы" in str(exc.value.detail)
-
-    db.expire_all()
-    assert db.get(NodeSyncGroup, group.id) is not None
-
-
-def test_node_sync_reads_reject_when_nodes_module_disabled(db, monkeypatch):
-    primary = _node(db, "primary")
-    replica = _node(db, "replica")
-    group = _group(db, primary, [replica])
-    monkeypatch.setattr(node_sync_router, "is_nodes_enabled", lambda _db: False)
-    admin = SimpleNamespace(id=7, username="admin")
-
-    calls = [
         lambda: node_sync_router.list_sync_groups(_=admin, db=db),
         lambda: node_sync_router.get_sync_group(group.id, _=admin, db=db),
         lambda: node_sync_router.sync_group_status(group.id, _=admin, db=db),
@@ -377,7 +300,9 @@ def test_node_sync_reads_reject_when_nodes_module_disabled(db, monkeypatch):
         with pytest.raises(HTTPException) as exc:
             call()
         assert exc.value.status_code == 403
-        assert "Узлы" in str(exc.value.detail)
+
+    db.expire_all()
+    assert db.get(NodeSyncGroup, group.id) is not None
 
 
 def test_node_sync_reads_work_when_nodes_module_enabled(db, monkeypatch):

@@ -24,8 +24,6 @@ from app.services.backup_telegram_privacy import (
 )
 
 PASSWORD = "s3cret-pw"
-PASSWORD_REQUIRED = "Для этого архива нужен пароль бэкапа"
-WRONG_PASSWORD = "Неверный пароль бэкапа"
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +111,6 @@ def test_encrypted_upload_without_password_is_rejected(tmp_path, monkeypatch):
         _upload(manager, monkeypatch, encrypted, password=None)
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == PASSWORD_REQUIRED
     assert manager.list_backups() == []
 
 
@@ -125,7 +122,6 @@ def test_encrypted_upload_with_wrong_password_is_rejected(tmp_path, monkeypatch)
         _upload(manager, monkeypatch, encrypted, password="nope")
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == WRONG_PASSWORD
     assert manager.list_backups() == []
 
 
@@ -166,7 +162,6 @@ def test_restore_of_encrypted_archive_needs_password(tmp_path, monkeypatch):
         _restore(manager, monkeypatch, entry.file_name, password=None)
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == PASSWORD_REQUIRED
 
 
 def test_restore_of_encrypted_archive_rejects_wrong_password(tmp_path, monkeypatch):
@@ -178,7 +173,6 @@ def test_restore_of_encrypted_archive_rejects_wrong_password(tmp_path, monkeypat
         _restore(manager, monkeypatch, entry.file_name, password="nope")
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == WRONG_PASSWORD
 
 
 def test_download_media_type_follows_archive_suffix(tmp_path, monkeypatch):

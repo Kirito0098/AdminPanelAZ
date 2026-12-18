@@ -99,7 +99,7 @@ describe('BackupTab restore', () => {
 
     await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', undefined))
     await waitFor(() => expect(notif.success).toHaveBeenCalled())
-    expect(notif.error).not.toHaveBeenCalledWith(expect.stringMatching(/Ошибка восстановления/))
+    expect(notif.error).not.toHaveBeenCalled()
     expect(api.getBackups).toHaveBeenCalledTimes(1)
   })
 

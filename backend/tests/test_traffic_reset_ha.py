@@ -160,7 +160,7 @@ def test_reset_clears_every_node_of_the_group(db, topology, monkeypatch):
             .count()
             == 0
         )
-    assert "Статистика трафика очищена" in result.message or "очищена" in result.message
+    assert set(result.detail["nodes"]) == {str(primary.id), str(replica.id)}
 
 
 def test_reset_survives_offline_replica(db, topology, monkeypatch):
@@ -173,7 +173,7 @@ def test_reset_survives_offline_replica(db, topology, monkeypatch):
 
     assert db.query(UserTrafficSample).filter(UserTrafficSample.node_id == replica.id).count() == 0
     warnings = result.detail["warnings"]
-    assert any("Точку отсчёта" in warning for warning in warnings)
+    assert warnings and any("replica" in warning for warning in warnings)
 
 
 def test_reset_fails_only_when_no_node_succeeded(db, topology, monkeypatch):
@@ -210,7 +210,7 @@ def test_delete_deleted_client_clears_every_node(db, topology, monkeypatch):
             .count()
             == 0
         )
-    assert "gone" in result.message
+    assert result.detail["nodes"]
 
 
 def test_delete_deleted_client_keeps_client_with_config_on_any_node(db, topology):

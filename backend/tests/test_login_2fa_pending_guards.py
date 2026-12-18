@@ -73,62 +73,46 @@ def _pending_token(db_factory, username: str = "alice") -> str:
         )
 
 
-def _user(db_factory, username: str = "alice") -> User:
-    with db_factory() as db:
-        return db.query(User).filter(User.username == username).one()
-
-
-def test_current_pending_token_completes_login_2fa(client, db_factory):
-    temp_token = _pending_token(db_factory)
-
-    response = client.post("/api/auth/login/2fa", json={"temp_token": temp_token, "code": "123456"})
-
-    assert response.status_code == 200
-    assert response.json()["access_token"]
-
-
-def test_pending_token_rejected_on_login_2fa_after_panel_login_disabled(client, db_factory):
-    temp_token = _pending_token(db_factory)
+def _legacy_pending_token(db_factory) -> str:
     with db_factory() as db:
         user = db.query(User).filter(User.username == "alice").one()
-        user.panel_login_enabled = False
-        db.commit()
+        return jwt.encode(
+            {
+                "sub": user.username,
+                "exp": datetime.utcnow() + timedelta(minutes=5),
+                "type": "2fa_pending",
+            },
+            settings.secret_key,
+            algorithm=settings.algorithm,
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["current", "panel_login_disabled", "token_version_bumped", "legacy_without_tv"],
+)
+def test_pending_token_is_validated_against_current_user_state(client, db_factory, change):
+    if change == "legacy_without_tv":
+        temp_token = _legacy_pending_token(db_factory)
+    else:
+        temp_token = _pending_token(db_factory)
+    if change in ("panel_login_disabled", "token_version_bumped"):
+        with db_factory() as db:
+            user = db.query(User).filter(User.username == "alice").one()
+            if change == "panel_login_disabled":
+                user.panel_login_enabled = False
+            else:
+                user.token_version = (user.token_version or 0) + 1
+            db.commit()
 
     response = client.post("/api/auth/login/2fa", json={"temp_token": temp_token, "code": "123456"})
 
-    assert response.status_code == 401
-    assert "access_token" not in response.json()
-
-
-def test_pending_token_rejected_on_login_2fa_after_token_version_bump(client, db_factory):
-    temp_token = _pending_token(db_factory)
-    with db_factory() as db:
-        user = db.query(User).filter(User.username == "alice").one()
-        user.token_version = (user.token_version or 0) + 1
-        db.commit()
-
-    response = client.post("/api/auth/login/2fa", json={"temp_token": temp_token, "code": "123456"})
-
-    assert response.status_code == 401
-    assert "access_token" not in response.json()
-
-
-def test_old_pending_token_without_tv_rejected_on_login_2fa(client, db_factory):
-    user = _user(db_factory)
-    legacy = jwt.encode(
-        {
-            "sub": user.username,
-            "exp": datetime.utcnow() + timedelta(minutes=5),
-            "type": "2fa_pending",
-        },
-        settings.secret_key,
-        algorithm=settings.algorithm,
-    )
-
-    response = client.post("/api/auth/login/2fa", json={"temp_token": legacy, "code": "123456"})
-
-    assert response.status_code == 401
-    assert "access_token" not in response.json()
+    if change == "current":
+        assert response.status_code == 200
+        assert response.json()["access_token"]
+    else:
+        assert response.status_code == 401
+        assert "access_token" not in response.json()
 
 
 @pytest.mark.parametrize("change", ["panel_login_disabled", "token_version_bumped"])

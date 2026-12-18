@@ -239,17 +239,13 @@ def security_gate(monkeypatch):
         security_module.clear_settings_cache()
 
 
-def test_ip_gate_reads_security_settings_once_per_request(security_gate):
+def test_ip_gate_reads_security_settings_once_and_skips_selects_when_warm(security_gate):
     response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
 
     assert response.status_code == 200
     # Прежде: should_hard_deny + is_scanner_banned + is_ip_allowed + middleware читали
     # настройки независимо (4 полных чтения app_settings на один запрос).
     assert security_gate.get_settings_calls == 1
-
-
-def test_warm_security_settings_cache_skips_app_settings_selects(security_gate):
-    assert security_gate.client.get(f"{main_module._API_PREFIX}/ping").status_code == 200
 
     security_gate.reset()
     response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
@@ -270,4 +266,3 @@ def test_update_settings_invalidates_gate_cache(security_gate):
     response = security_gate.client.get(f"{main_module._API_PREFIX}/ping")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Доступ запрещён с вашего IP"}

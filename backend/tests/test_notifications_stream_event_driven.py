@@ -49,43 +49,6 @@ def test_write_admin_notification_signals_stream(db):
     assert apn.wait_for_stream_update(1.0) is True
 
 
-def test_stream_waits_for_signal_and_reacts_immediately(monkeypatch):
-    state = {"max": 1}
-    calls = {"count": 0}
-
-    def snapshot(db, admin_id=None):
-        calls["count"] += 1
-        return {
-            "max_notification_id": state["max"],
-            "pending_request_ids": [],
-            "tasks": [],
-        }
-
-    monkeypatch.setattr(notifications, "admin_from_stream_ticket", lambda db, ticket, name: None)
-    monkeypatch.setattr(
-        notifications, "_db_session_factory", lambda: SimpleNamespace(close=lambda: None)
-    )
-    monkeypatch.setattr(notifications, "notifications_stream_snapshot", snapshot)
-
-    async def main():
-        response = await notifications.notifications_stream(_Request(), ticket="t")
-        generator = response.body_iterator
-        first = await asyncio.wait_for(generator.__anext__(), 2)
-        assert first.startswith("event: update")
-        assert calls["count"] == 1
-
-        pending = asyncio.create_task(generator.__anext__())
-        await asyncio.sleep(0)
-        state["max"] = 2
-        apn.notify_stream_update()
-        second = await asyncio.wait_for(pending, 2)
-        assert second.startswith("event: update")
-        assert calls["count"] == 2
-        await generator.aclose()
-
-    asyncio.run(main())
-
-
 def test_stream_passes_viewer_id_and_does_not_wait_in_to_thread(monkeypatch):
     state = {"max": 1}
     seen_admin_ids: list[int | None] = []

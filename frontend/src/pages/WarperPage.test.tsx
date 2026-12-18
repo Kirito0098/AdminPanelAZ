@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WarperPage from '@/pages/WarperPage'
 import { INSTALL_CMD } from '@/components/warper/utils'
@@ -118,8 +118,16 @@ describe('WarperPage: роль', () => {
   it('не-администратор получает редирект, а не пустую оболочку с 403', async () => {
     auth.role = 'user'
 
-    renderPage()
+    render(
+      <MemoryRouter initialEntries={['/warper']}>
+        <Routes>
+          <Route path="/warper" element={<WarperPage />} />
+          <Route path="/" element={<div>home</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
 
+    expect(await screen.findByText('home')).toBeTruthy()
     expect(api.getWarperHealth).not.toHaveBeenCalled()
   })
 })
@@ -147,8 +155,7 @@ describe('WarperPage: частичный отказ загрузки', () => {
 
     renderPage()
 
-    expect(await screen.findByText('Не удалось загрузить часть данных AZ-WARP')).toBeTruthy()
-    expect(screen.getByText(/Статус: Агент узла не ответил/)).toBeTruthy()
+    expect(await screen.findByText(/Агент узла не ответил/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
     await waitFor(() => expect(api.getWarperStatus).toHaveBeenCalledTimes(2))
   })
@@ -159,7 +166,7 @@ describe('WarperPage: частичный отказ загрузки', () => {
 
     renderPage()
 
-    expect(await screen.findByText(/Трафик: Таймаут трафика/)).toBeTruthy()
+    expect(await screen.findByText(/Таймаут трафика/)).toBeTruthy()
   })
 })
 
