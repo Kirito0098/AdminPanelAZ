@@ -123,6 +123,39 @@ def test_failure_mid_insert_rolls_back_pool(service, monkeypatch):
     assert _meta(main_engine).refresh_status == "error"
 
 
+def test_progress_callback_does_not_write_inside_replacement_transaction(service, monkeypatch):
+    import sqlite3
+
+    svc, main_engine = service
+    cidrs = [f"10.{index // 256}.{index % 256}.0/24" for index in range(1500)]
+    monkeypatch.setattr(
+        db_service, "_download_text", lambda url, timeout=45: "\n".join(cidrs)
+    )
+    db_path = main_engine.url.database
+    with sqlite3.connect(db_path) as seed:
+        seed.execute("CREATE TABLE progress_probe (value INTEGER)")
+    errors: list[str] = []
+    events: list[int] = []
+
+    def progress_callback(percent, stage):
+        events.append(percent)
+        conn = sqlite3.connect(db_path, timeout=0.05)
+        try:
+            conn.execute("INSERT INTO progress_probe (value) VALUES (?)", (percent,))
+            conn.commit()
+        except sqlite3.OperationalError as exc:
+            errors.append(str(exc))
+        finally:
+            conn.close()
+
+    result = svc.refresh_antifilter(triggered_by="test", progress_callback=progress_callback)
+
+    assert result["success"] is True
+    assert errors == []
+    assert 95 in events
+    assert 100 in events
+
+
 def test_successful_refresh_replaces_pool_and_resets_cache(service, monkeypatch):
     svc, main_engine = service
     new_cidrs = ["10.80.0.0/16", "10.81.0.0/16"]

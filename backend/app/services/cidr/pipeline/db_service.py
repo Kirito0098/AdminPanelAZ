@@ -2381,9 +2381,6 @@ class CidrDbUpdaterService:
             for i in range(0, total, batch_size):
                 batch = cidrs[i:i + batch_size]
                 self.db.bulk_insert_mappings(m.AntifilterCidr, [{"cidr": c} for c in batch])
-                saved = min(i + len(batch), total)
-                pct = 45 + int(50 * saved / total)
-                emit(pct, f"Сохранение {saved}/{total}")
             self.db.commit()
         except Exception as exc:  # noqa: BLE001 - keep the last-good pool and report the failure
             self.db.rollback()
@@ -2394,6 +2391,11 @@ class CidrDbUpdaterService:
                 "message": f"Не удалось сохранить антифильтр: {exc}",
                 "cidr_count": 0,
             }
+
+        # Progress must be reported only after commit: the callback writes to the
+        # main SQLite through a separate session, and a write inside this
+        # transaction deadlocks against its own write lock.
+        emit(95, f"Сохранение {total} CIDR в БД завершено")
 
         from app.services.cidr.pipeline.constants import _ANTIFILTER_INDEX_CACHE
 
