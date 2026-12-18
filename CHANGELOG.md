@@ -110,6 +110,12 @@
   GitHub, а в сайдбаре — ссылка «Поддержать звездой на GitHub» (`components/settings/SupportTab.tsx`,
   `components/settings/SettingsNav.tsx`, `pages/SettingsPage.tsx`, `components/Layout.tsx`,
   `lib/docsUrls.ts`).
+- **Установка на Ubuntu 26.04** — установщик называл Ubuntu 26.04 поддерживаемой, но падал на шаге
+  Python: в её apt есть только Python 3.14, а панель принимала лишь 3.12 и 3.13. Теперь на Ubuntu 26.04 и новее
+  ставится 3.14, на Ubuntu 24.04 — по-прежнему 3.12, на Debian 13 — 3.13. Существующее окружение
+  на любой из этих версий сохраняется; после обновления системы 24.04 → 26.04 окружение на удалённом
+  Python 3.12 пересоздаётся на 3.14. Поддерживаемые ОС совпадают с AntiZapret-VPN: Ubuntu 24.04–26.04 и
+  Debian 13 (`scripts/python-runtime.sh`, `install.sh`, CI).
 
 ### 🔄 Changed
 
@@ -957,6 +963,9 @@
   На узлах со старым агентом отзыв недоступен: панель покажет предупреждение, обновите агент узла.
 
 ### 🧪 Tests
+
+- Выбор Python по версии ОС (Ubuntu 24.04/25.10/26.04, Debian 13) и допустимые версии venv
+  (`scripts/test-python-runtime-os.sh`); ячейка CI на Python 3.14 стала обязательной.
 
 - Снимок CIDR: `require_all` отклоняет `partial`-провайдеров; импорт сравнивает покрытие по адресам и защищает пул с геоданными (`test_cidr_snapshot_hardening.py`).
 

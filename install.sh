@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # AdminPanelAZ — установщик веб-панели управления AntiZapret VPN
-# Поддерживаемые ОС: Ubuntu 24.04+ / Debian 13+
+# Поддерживаемые ОС: Ubuntu 24.04–26.04 / Debian 13 (как у AntiZapret-VPN)
 #
 # Быстрый старт:
 #   sudo ./install.sh           # интерактивное меню с подсказками
@@ -714,7 +714,7 @@ check_os() {
   if [[ "$supported" == true ]]; then
     log "ОС: ${PRETTY_NAME:-unknown} — поддерживается"
   else
-    warn "ОС ${PRETTY_NAME:-unknown} не в списке протестированных (Ubuntu 24.04 / Debian 13+). Продолжаем на свой риск."
+    warn "ОС ${PRETTY_NAME:-unknown} не в списке протестированных (Ubuntu 24.04–26.04 / Debian 13). Продолжаем на свой риск."
   fi
 }
 
@@ -947,16 +947,16 @@ install_system_deps() {
   ui_progress_start "Установка системных зависимостей"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  # Backend: Ubuntu 24.04 → python3.12; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
+  # Backend: Ubuntu 24.04 → python3.12; Ubuntu 26.04 → python3.14; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
   apt-get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"
 
   if ! py_mm="$(ap_apt_install_python)"; then
-    die "Не удалось установить Python из apt (нужен 3.12 на Ubuntu 24.04 или 3.13 на Debian 13: python3.XX{,-venv,-dev}). Либо задайте ADMINPANELAZ_PYTHON_BIN"
+    die "Не удалось установить Python из apt (нужен 3.12 на Ubuntu 24.04, 3.14 на Ubuntu 26.04 или 3.13 на Debian 13: python3.XX{,-venv,-dev}). Либо задайте ADMINPANELAZ_PYTHON_BIN"
   fi
   log "Установлен Python ${py_mm} (пакеты apt)"
 
   if ! py_bin="$(ap_resolve_python)"; then
-    die "После apt не найден подходящий Python (3.12/3.13). Ubuntu 24.04: python3.12{,-venv,-dev}; Debian 13: python3.13{,-venv,-dev}"
+    die "После apt не найден подходящий Python (3.12/3.13/3.14). Ubuntu 24.04: python3.12{,-venv,-dev}; Ubuntu 26.04: python3.14{,-venv,-dev}; Debian 13: python3.13{,-venv,-dev}"
   fi
   log "Python для backend: ${py_bin} ($(ap_python_report_version "$py_bin"))"
 

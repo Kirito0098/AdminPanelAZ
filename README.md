@@ -53,11 +53,11 @@
 
 ## 🚀 Быстрый старт
 
-**Требования:** Ubuntu 24.04+ или Debian 13+, root / sudo, доступ в интернет. Для VPS с VPN — 1–2 ГБ RAM; только панель — 1 ГБ + swap.
+**Требования:** Ubuntu 24.04–26.04 или Debian 13 (как у AntiZapret-VPN), root / sudo, доступ в интернет. Для VPS с VPN — 1–2 ГБ RAM; только панель — 1 ГБ + swap.
 После полного `apt upgrade` (новое ядро) сначала **перезагрузите сервер**, затем запускайте `install.sh` — установщик сам предупредит, если reboot ещё не сделан.
 AntiZapret ставится **отдельно** на VPN-сервер — см. [AntiZapret-VPN](https://github.com/GubernievS/AntiZapret-VPN).
 
-**Python:** установщик сам выбирает runtime через `scripts/python-runtime.sh` — на **Ubuntu 24.04** это **3.12**, на **Debian 13** — **3.13**.
+**Python:** установщик сам выбирает runtime через `scripts/python-runtime.sh` — на **Ubuntu 24.04** это **3.12**, на **Ubuntu 26.04** — **3.14**, на **Debian 13** — **3.13**.
 
 **Node.js:** нужен **22+**, только если интерфейс придётся собирать на сервере. Обычно обновление ставит готовую сборку с GitHub, и Node не требуется.
 

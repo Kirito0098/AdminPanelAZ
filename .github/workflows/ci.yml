@@ -28,12 +28,8 @@ jobs:
         include:
           - python: "3.12"
           - python: "3.13"
-          # Python 3.14 (Debian forky) ещё не поддерживается: datetime.utcnow() даёт тысячи
-          # DeprecationWarning, которые могут стать ошибкой. Это единственная ячейка с
-          # continue-on-error, чтобы её поломки были видны заранее и не блокировали релиз.
+          # Ubuntu 26.04: в apt только Python 3.14 (scripts/python-runtime.sh).
           - python: "3.14"
-            experimental: true
-    continue-on-error: ${{ matrix.experimental == true }}
 
     steps:
       - name: Checkout
