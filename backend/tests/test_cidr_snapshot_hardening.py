@@ -45,7 +45,7 @@ def _open(root: Path):
     return sessionmaker(bind=main_engine)(), sessionmaker(bind=cidr_engine)(), cidr_path
 
 
-def _seed(db, cidr_db, key, cidrs, *, status="ok", last_refreshed_at=None):
+def _seed(db, cidr_db, key, cidrs, *, status="ok", last_refreshed_at=None, countries=None):
     db.add(
         m.ProviderMeta(
             provider_key=key,
@@ -61,7 +61,7 @@ def _seed(db, cidr_db, key, cidrs, *, status="ok", last_refreshed_at=None):
     )
     db.add(m.ProviderAsn(provider_key=key, asn=64500, active=True, status="ok", prefix_count=len(cidrs)))
     for cidr in cidrs:
-        cidr_db.add(m.ProviderCidr(provider_key=key, cidr=cidr))
+        cidr_db.add(m.ProviderCidr(provider_key=key, cidr=cidr, country_codes=countries))
     db.commit()
     cidr_db.commit()
 
@@ -71,11 +71,13 @@ def _pool(cidr_db, key):
     return {row.cidr for row in cidr_db.query(m.ProviderCidr).filter_by(provider_key=key)}
 
 
-def _write_archive(path: Path, providers_cidrs, *, created_at=None, asns=None, schema_version=None):
+def _write_archive(
+    path: Path, providers_cidrs, *, created_at=None, asns=None, schema_version=None, countries=""
+):
     providers = {}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for key, cidrs in providers_cidrs.items():
-            payload = "".join(f"{cidr},,\n" for cidr in cidrs).encode("utf-8")
+            payload = "".join(f'{cidr},,"{countries}"\n' for cidr in cidrs).encode("utf-8")
             member = f"providers/{key}.csv"
             archive.writestr(member, payload)
             providers[key] = {
@@ -438,6 +440,71 @@ def test_export_require_all_refuses_incomplete_snapshot(source, tmp_path):
         snapshot.export_snapshot(db, cidr_db, out, require_all=True)
     assert not out.exists()
     assert "неполн" in str(exc.value).lower() or "провайдер" in str(exc.value).lower()
+
+
+def test_export_require_all_refuses_partial_provider(source, tmp_path, monkeypatch):
+    db, cidr_db = source
+    _seed(db, cidr_db, KEY_A, [NET_1])
+    _seed(db, cidr_db, KEY_B, [NET_2], status="partial")
+    monkeypatch.setattr(snapshot, "_snapshot_provider_keys", lambda: [KEY_A, KEY_B])
+    out = tmp_path / "partial.zip"
+
+    with pytest.raises(snapshot.SnapshotError) as exc:
+        snapshot.export_snapshot(db, cidr_db, out, require_all=True)
+    assert not out.exists()
+    assert str(exc.value) == f"Снимок неполный: частично обновлены провайдеры: {KEY_B}"
+
+
+GEO_SPLIT = ["8.8.8.0/24", "8.8.9.0/24", "8.8.10.0/24", "8.8.11.0/24"]
+GEO_WHOLE = ["8.8.8.0/22"]
+
+
+def test_same_coverage_split_into_more_cidrs_is_accepted(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_WHOLE)
+    archive_path = _write_archive(tmp_path / "split.zip", {KEY_A: GEO_SPLIT}, countries="DE")
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "ok"
+    assert _pool(cidr_db, KEY_A) == set(GEO_SPLIT)
+
+
+def test_same_coverage_in_fewer_cidrs_is_accepted(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_SPLIT)
+    archive_path = _write_archive(tmp_path / "whole.zip", {KEY_A: GEO_WHOLE})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    assert result["per_provider"][KEY_A]["status"] == "ok"
+    assert _pool(cidr_db, KEY_A) == set(GEO_WHOLE)
+
+
+def test_snapshot_without_geo_does_not_replace_geo_pool(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_SPLIT, countries="DE")
+    archive_path = _write_archive(tmp_path / "nogeo.zip", {KEY_A: GEO_WHOLE})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    info = result["per_provider"][KEY_A]
+    assert info["status"] == "skipped"
+    assert info["error"] == "в снимке геоданные есть у 0% CIDR против 100% в локальном пуле, прежний пул сохранён"
+    assert _pool(cidr_db, KEY_A) == set(GEO_SPLIT)
+
+
+def test_address_drop_reports_cidrs_and_addresses(tmp_path, dest):
+    db, cidr_db = dest
+    _seed(db, cidr_db, KEY_A, GEO_SPLIT)
+    archive_path = _write_archive(tmp_path / "drop.zip", {KEY_A: [GEO_SPLIT[0]]})
+
+    result = snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+
+    info = result["per_provider"][KEY_A]
+    assert info["status"] == "skipped"
+    assert info["error"] == "в снимке 1 CIDR (256 адресов) против 4 CIDR (1024 адресов), прежний пул сохранён"
+    assert _pool(cidr_db, KEY_A) == set(GEO_SPLIT)
 
 
 def _workflow_doc():

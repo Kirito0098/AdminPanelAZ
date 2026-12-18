@@ -21,13 +21,14 @@ import json
 import logging
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -55,9 +56,14 @@ DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_CHECKSUM_BYTES = 4096
 CHECKSUM_PAIR_ATTEMPTS = 2
 STREAM_COPY_CHUNK_BYTES = 1024 * 1024
-# Пул, потерявший половину и больше или выросший больше чем втрое, не принимаем.
+# Пул, потерявший половину и больше адресов или выросший больше чем втрое, не принимаем.
+# Считаем адреса, а не строки: geo-источник RIPE дробит те же префиксы по странам, и число
+# строк меняется в разы при том же покрытии.
 MAX_POOL_DROP_RATIO = 0.5
 MAX_POOL_GROWTH_RATIO = 3.0
+# Пул с геоданными не заменяем снимком, где доля строк с регионом/страной упала больше чем вдвое:
+# без них сборка маршрутов по регионам теряет или пропускает префиксы провайдера.
+MAX_GEO_SHARE_DROP_RATIO = 0.5
 MIN_CIDR_PREFIXLEN = 8
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -209,6 +215,13 @@ def export_snapshot(
                 if missing:
                     raise SnapshotError(
                         "Снимок неполный: не обновлены провайдеры: " + ", ".join(missing)
+                    )
+                # partial = часть источников не ответила (например, geo RIPE отдал 500):
+                # такой пул хуже локального, публиковать его нельзя — останется прежний снимок.
+                partial = sorted(key for key, info in providers.items() if info["status"] != "ok")
+                if partial:
+                    raise SnapshotError(
+                        "Снимок неполный: частично обновлены провайдеры: " + ", ".join(partial)
                     )
 
             manifest = {
@@ -515,6 +528,85 @@ def _parse_pool_file(source: Path, dest: Path, expected_count: int) -> int:
         dest.unlink(missing_ok=True)
         raise SnapshotError(f"в CSV {count} CIDR вместо {expected_count}")
     return count
+
+
+class _PoolStats:
+    """Покрытие пула: число адресов после схлопывания и доля строк с геоданными."""
+
+    __slots__ = ("rows", "geo_rows", "addresses")
+
+    def __init__(self, rows: int, geo_rows: int, addresses: int) -> None:
+        self.rows = rows
+        self.geo_rows = geo_rows
+        self.addresses = addresses
+
+    @property
+    def geo_share(self) -> float:
+        return self.geo_rows / self.rows if self.rows else 0.0
+
+
+def _pool_stats(items: Iterable[tuple[str, str | None, str | None]]) -> _PoolStats:
+    networks = []
+    rows = 0
+    geo_rows = 0
+    for cidr, region, countries in items:
+        try:
+            networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            continue
+        rows += 1
+        if (region or "").strip() or (countries or "").strip():
+            geo_rows += 1
+    addresses = sum(
+        net.num_addresses for net in ipaddress.collapse_addresses(n for n in networks if n.version == 4)
+    )
+    return _PoolStats(rows, geo_rows, addresses)
+
+
+def _snapshot_pool_stats(path: Path) -> _PoolStats:
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return _pool_stats((row[0], row[1], row[2]) for row in csv.reader(handle) if len(row) >= 3)
+
+
+def _local_pool_stats(key: str) -> _PoolStats:
+    """Читает локальный пул из того же файла CIDR-БД, куда пишет импорт CSV."""
+    from app.services.cidr.pipeline import cidr_csv_import
+
+    db_path = Path(cidr_csv_import.get_sqlite_db_path())
+    if not db_path.exists():
+        return _PoolStats(0, 0, 0)
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = conn.execute(
+            "SELECT cidr, region_scope, country_codes FROM provider_cidr WHERE provider_key = ?",
+            (key,),
+        )
+        # Ошибку чтения не глотаем: без сравнения пул не заменяем (провайдер уйдёт в error).
+        return _pool_stats(rows)
+    finally:
+        conn.close()
+
+
+def _pool_guard_error(previous: _PoolStats, candidate: _PoolStats) -> str | None:
+    """Причина отказа заменить локальный пул снимком или None."""
+    if not previous.rows or not previous.addresses:
+        return None
+    if candidate.addresses < previous.addresses * MAX_POOL_DROP_RATIO:
+        return (
+            f"в снимке {candidate.rows} CIDR ({candidate.addresses} адресов) против "
+            f"{previous.rows} CIDR ({previous.addresses} адресов), прежний пул сохранён"
+        )
+    if candidate.addresses > previous.addresses * MAX_POOL_GROWTH_RATIO:
+        return (
+            f"в снимке {candidate.rows} CIDR ({candidate.addresses} адресов) против "
+            f"{previous.rows} CIDR ({previous.addresses} адресов): слишком большой рост, прежний пул сохранён"
+        )
+    if previous.geo_rows and candidate.geo_share < previous.geo_share * MAX_GEO_SHARE_DROP_RATIO:
+        return (
+            f"в снимке геоданные есть у {round(candidate.geo_share * 100)}% CIDR против "
+            f"{round(previous.geo_share * 100)}% в локальном пуле, прежний пул сохранён"
+        )
+    return None
 
 
 def _iter_pool_items(path: Path) -> Iterator[dict[str, Any]]:
@@ -866,21 +958,12 @@ def _import_provider(
             }
 
         previous = db.query(m.ProviderMeta).filter_by(provider_key=key).first()
-        previous_count = int(previous.cidr_count or 0) if previous is not None else 0
         if previous is not None and previous.last_refreshed_at is not None:
             if _as_utc(previous.last_refreshed_at) > created_at:
                 return {"status": "skipped", "error": "локальный пул обновлён позже снимка"}
-        if previous_count:
-            if count < previous_count * MAX_POOL_DROP_RATIO:
-                return {
-                    "status": "skipped",
-                    "error": f"в снимке {count} CIDR против {previous_count}, прежний пул сохранён",
-                }
-            if count > previous_count * MAX_POOL_GROWTH_RATIO:
-                return {
-                    "status": "skipped",
-                    "error": f"в снимке {count} CIDR против {previous_count}: слишком большой рост, прежний пул сохранён",
-                }
+        guard_error = _pool_guard_error(_local_pool_stats(key), _snapshot_pool_stats(normalized_path))
+        if guard_error:
+            return {"status": "skipped", "error": guard_error}
 
         try:
             result = _provider_result(entry, count, _iter_pool_items(normalized_path))
