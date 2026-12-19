@@ -69,6 +69,20 @@ def _meta(node: Node) -> dict:
     return json.loads(node.node_metadata)
 
 
+def test_offline_poll_persists_structured_link_error(db, admin_notify, log):
+    from app.services.node_manager import update_node_from_health
+
+    node = _node(db, last_seen_seconds_ago=10, metadata={"region": "eu"}, status=NodeStatus.online)
+    error = {"code": "node_timeout", "message": "timeout", "hint": "check port"}
+    update_node_from_health(node, {"status": "offline", "link_error": error}, db)
+    db.refresh(node)
+    meta = _meta(node)
+    assert node.status == NodeStatus.offline
+    assert meta["region"] == "eu"
+    assert meta["last_error"] == error["message"]
+    assert error.items() <= meta["last_link_error"].items()
+
+
 def test_offline_within_grace_is_silent_but_records_start(db, admin_notify, log):
     node = _node(db, last_seen_seconds_ago=60)
 

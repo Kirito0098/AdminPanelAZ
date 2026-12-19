@@ -90,8 +90,8 @@ def _meta_extract(path: str):
 
 
 def _json_arg(value):
-    if isinstance(value, bool):
-        return func.json("true" if value else "false")
+    if isinstance(value, (bool, dict, list)):
+        return func.json(json.dumps(value, ensure_ascii=False))
     return value
 
 
