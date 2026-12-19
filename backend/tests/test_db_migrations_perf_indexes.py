@@ -2,7 +2,7 @@
 
 Существующие БД получают индексы только миграцией: `create_all` не трогает уже
 созданные таблицы. Тест поднимает замороженную схему 2.25.1 и проверяет, что
-после стартовых миграций есть все пять индексов, повторный прогон ничего не
+после стартовых миграций есть все ожидаемые индексы, повторный прогон ничего не
 ломает, а запросы квоты/банов/дедлайнов идут по индексу, а не сканом таблицы.
 """
 
@@ -37,6 +37,12 @@ EXPECTED_INDEXES = {
     "amneziawg2_access_policies": "ix_amneziawg2_access_policies_access_until",
     "openvpn_buffer_guard_events": "ix_openvpn_buffer_guard_events_ban_expires_at",
     "vpn_configs": "ix_vpn_configs_owner_active",
+    "unlock_codes": "ix_unlock_codes_target_user_id",
+    "client_portal_tokens": "ix_client_portal_tokens_created_by_user_id",
+    "user_portal_tokens": "ix_user_portal_tokens_created_by_user_id",
+    "user_access_requests": "ix_user_access_requests_reviewed_by_id",
+    "user_messages": "ix_user_messages_admin_id",
+    "telegram_request_bans": "ix_telegram_request_bans_banned_by_id",
 }
 
 

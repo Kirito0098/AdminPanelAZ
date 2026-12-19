@@ -1546,11 +1546,17 @@ _PERF_INDEXES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("amneziawg2_access_policies", "ix_amneziawg2_access_policies_access_until", ("access_until",)),
     ("openvpn_buffer_guard_events", "ix_openvpn_buffer_guard_events_ban_expires_at", ("ban_expires_at",)),
     ("vpn_configs", "ix_vpn_configs_owner_active", ("owner_id", "ha_primary_config_id")),
+    ("unlock_codes", "ix_unlock_codes_target_user_id", ("target_user_id",)),
+    ("client_portal_tokens", "ix_client_portal_tokens_created_by_user_id", ("created_by_user_id",)),
+    ("user_portal_tokens", "ix_user_portal_tokens_created_by_user_id", ("created_by_user_id",)),
+    ("user_access_requests", "ix_user_access_requests_reviewed_by_id", ("reviewed_by_id",)),
+    ("user_messages", "ix_user_messages_admin_id", ("admin_id",)),
+    ("telegram_request_bans", "ix_telegram_request_bans_banned_by_id", ("banned_by_id",)),
 )
 
 
 def _migrate_perf_indexes() -> None:
-    """Индексы под горячие фильтры: сроки доступа, сроки банов, конфиги владельца.
+    """Индексы под горячие фильтры и внешние ключи пользователей.
 
     `create_all` не добавляет индексы к уже существующим таблицам, поэтому старые
     БД доводим здесь. Без них воркеры сроков и банов каждую минуту сканируют
@@ -2018,8 +2024,6 @@ def _run_db_migrations() -> None:
     if "refresh_tokens" in inspector.get_table_names():
         _migrate_refresh_tokens_family_index()
     _migrate_panel_resource_sample_source()
-    # After the rebuilds and column adds above: this step indexes columns they create.
-    _migrate_perf_indexes()
 
     _migrate_user_config_access_table()
     _migrate_viewer_role_to_user()
@@ -2040,6 +2044,8 @@ def _run_db_migrations() -> None:
     _migrate_config_quota_floor()
     _migrate_user_messages()
     _migrate_user_messages_read_by_user()
+    # Index only after the table rebuilds and user-message schema creation.
+    _migrate_perf_indexes()
     _migrate_user_message_cards()
     _migrate_telegram_widgets()
     _migrate_user_portal_banner()
