@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +33,27 @@ def db(session_factory):
         yield session
     finally:
         session.close()
+
+
+def test_nginx_privacy_init_survives_clean_sudo_environment(tmp_path, monkeypatch):
+    root = tmp_path / "panel test"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts" / "nginx-common.sh").write_text(
+        'nginx_common_init() { [[ "$ROOT_DIR" == "$PWD" && "$ENV_FILE" == "$PWD/backend/.env" ]]; }\n'
+        'nginx_ensure_privacy_log() { [[ "$DOMAIN" == "panel.example" ]]; }\n'
+    )
+    monkeypatch.setattr(privacy_upgrade, "_PROJECT_ROOT", root)
+    monkeypatch.setattr(privacy_upgrade, "_ENV_FILE", root / "backend" / ".env")
+    monkeypatch.setattr("app.config.get_settings", lambda: SimpleNamespace(domain="panel.example", behind_nginx=True))
+
+    def clean_env_run(argv, **kwargs):
+        assert argv[:3] == ["sudo", "-n", "bash"]
+        kwargs["env"] = {"PATH": str(tmp_path)}
+        return subprocess.run(["/bin/bash", *argv[3:]], **kwargs)
+
+    runner = SimpleNamespace(run=clean_env_run, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(privacy_upgrade, "subprocess", runner)
+    assert privacy_upgrade.ensure_nginx_privacy_log()
 
 
 def _seed_pre_2266(db) -> User:

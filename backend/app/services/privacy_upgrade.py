@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -221,13 +220,16 @@ def ensure_nginx_privacy_log() -> bool:
 
     # Only ensure the conf.d snippet (map + log_format). Full vhost regen happens on
     # install/update / nginx-repair; here we must not break a running panel.
-    script = f"""
+    script = """
 set -euo pipefail
+ROOT_DIR="$1"
+ENV_FILE="$2"
+DOMAIN="$3"
 # shellcheck source=/dev/null
-source "{common}"
+source "$ROOT_DIR/scripts/nginx-common.sh"
 nginx_common_init
 nginx_ensure_privacy_log
-if [[ "${{NGINX_PRIVACY_LOG_CHANGED:-false}}" != "true" ]]; then
+if [[ "${NGINX_PRIVACY_LOG_CHANGED:-false}" != "true" ]]; then
   exit 0
 fi
 if ! nginx -t; then
@@ -239,20 +241,17 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; th
 else
   nginx -s reload || true
 fi
-rm -f "${{NGINX_PRIVACY_LOG_BAK:-}}"
+rm -f "${NGINX_PRIVACY_LOG_BAK:-}"
 """
-    run_env = os.environ.copy()
-    run_env["DOMAIN"] = domain
-    run_env["ENV_FILE"] = str(_PROJECT_ROOT / "backend" / ".env")
+    # sudo may clear the environment; pass values as data, not shell source.
     try:
         result = subprocess.run(
-            ["sudo", "-n", "bash", "-c", script],
+            ["sudo", "-n", "bash", "-c", script, "privacy-log", str(_PROJECT_ROOT), str(_ENV_FILE), domain],
             cwd=str(_PROJECT_ROOT),
             capture_output=True,
             text=True,
             check=False,
             timeout=120,
-            env=run_env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("Privacy upgrade: nginx privacy log ensure failed: %s", exc)
