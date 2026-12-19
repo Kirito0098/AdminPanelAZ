@@ -139,8 +139,8 @@ def import_provider_cidr_csv(
             return
         try:
             progress_callback(max(0, min(100, int(rel_pct))), stage)
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - progress reporting must not abort the CSV transaction
+            logger.debug("CIDR import progress callback failed")
 
     label = provider_key
     imported = 0

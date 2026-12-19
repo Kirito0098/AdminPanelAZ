@@ -29,16 +29,13 @@ def _resolve_mmdb_path(path: Path, *, app_root: Path | None = None) -> Path:
 
 def _close_readers() -> None:
     global _city_reader, _asn_reader, _loaded_city_path, _loaded_asn_path
-    if _city_reader is not None:
+    for reader in (_city_reader, _asn_reader):
+        if reader is None:
+            continue
         try:
-            _city_reader.close()
-        except Exception:
-            pass
-    if _asn_reader is not None:
-        try:
-            _asn_reader.close()
-        except Exception:
-            pass
+            reader.close()
+        except Exception:  # noqa: BLE001 - one stale reader must not block closing or replacing the other
+            logger.debug("Failed to close stale GeoIP reader")
     _city_reader = None
     _asn_reader = None
     _loaded_city_path = None

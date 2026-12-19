@@ -339,8 +339,8 @@ async def _node_agent_lifespan(_: FastAPI):
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup
 
         migrate_stale_systemd_units_on_startup(resolve_repo_root(), panel=False, node=True, proxy=True)
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - optional unit refresh must not block agent startup
+        logger.warning("Node agent started without refreshing systemd units")
     yield
 
 

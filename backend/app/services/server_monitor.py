@@ -150,7 +150,7 @@ def detect_primary_interface() -> str | None:
                     candidate = parts[idx + 1].strip()
                     if interface_exists(candidate):
                         return candidate
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     stats = _net_if_stats()
     for candidate in ("eth0", "ens3", "enp0s3", "eno1", "enp0s8"):
@@ -187,7 +187,8 @@ def collect_interface_groups() -> dict[str, list[str]]:
                     name = str(item.get("name") or "").strip()
                     if name:
                         candidates.add(name)
-        except Exception:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            # Missing vnStat or incompatible JSON: keep the default interface groups.
             pass
     wg_interfaces: set[str] = set()
     try:
@@ -202,7 +203,7 @@ def collect_interface_groups() -> dict[str, list[str]]:
             if token.strip():
                 wg_interfaces.add(token.strip())
                 candidates.add(token.strip())
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     primary = detect_primary_interface()
     main_group: list[str] = []

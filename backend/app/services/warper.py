@@ -1017,8 +1017,8 @@ class WarperService:
                     value = getter()
                     if isinstance(value, int):
                         payload["mtu"] = value
-                except Exception:
-                    pass
+                except Exception:  # noqa: BLE001 - optional getter varies across Warper releases
+                    logger.debug("Warper status returned without MTU")
         if "log_level" not in payload:
             getter = getattr(api, "get_log_level", None)
             if callable(getter):
@@ -1026,8 +1026,8 @@ class WarperService:
                     value = getter()
                     if isinstance(value, str):
                         payload["log_level"] = value
-                except Exception:
-                    pass
+                except Exception:  # noqa: BLE001 - missing log level must not discard the rest of the status
+                    logger.debug("Warper status returned without log level")
         return payload
 
     def list_warp_keys(self) -> list[str]:
@@ -1399,8 +1399,8 @@ class WarperService:
             invalidate = getattr(self._api_client(), "invalidate_version_cache", None)
             if callable(invalidate):
                 invalidate()
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - cleanup must not mask the update outcome
+            logger.debug("Warper version cache invalidation failed")
 
     def apply_update(self, timeout: int = 600) -> dict[str, Any]:
         timeout = max(60, min(int(timeout), 900))

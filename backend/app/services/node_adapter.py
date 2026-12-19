@@ -262,10 +262,11 @@ def _raise_agent_http_error(status_code: int, body: bytes, *, mtls_enabled: bool
     from_agent = False
     try:
         data = json.loads(body)
+    except (ValueError, RecursionError):
+        data = None
+    if isinstance(data, dict):
         detail = data.get("detail", detail)
         from_agent = True
-    except Exception:
-        pass
     code, message = classify_http_status(
         status_code,
         detail,
@@ -2116,8 +2117,8 @@ class RemoteNodeAdapter(NodeAdapter):
             ip = overview.get("server_ip")
             if ip:
                 return str(ip)
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - older agents may only support the dedicated IP endpoint
+            logger.debug("Monitoring overview unavailable; falling back to /server/ip")
         data = self._request("GET", "/server/ip")
         return data.get("server_ip")
 
@@ -2129,8 +2130,8 @@ class RemoteNodeAdapter(NodeAdapter):
         try:
             settings = self.get_antizapret_settings()
             services = filter_vpn_monitor_services(services, settings)
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - optional filtering must not hide the agent's service list
+            logger.debug("VPN settings unavailable; returning unfiltered service status")
         return services
 
     def parse_openvpn_status(self) -> list[OpenVpnClient]:

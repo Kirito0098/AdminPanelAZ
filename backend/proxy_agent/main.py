@@ -90,7 +90,7 @@ async def _proxy_agent_lifespan(_: FastAPI):
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup
 
         migrate_stale_systemd_units_on_startup(resolve_repo_root(), panel=False, node=False, proxy=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 - optional unit refresh must not block proxy startup
         pass
     yield
 

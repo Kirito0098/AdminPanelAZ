@@ -282,7 +282,7 @@ def _probe_via_ssh(
     finally:
         try:
             pool.drop(int(probe_node.id))
-        except Exception:
+        except Exception:  # noqa: BLE001 - probe cleanup must not mask the transport check result
             pass
 
 

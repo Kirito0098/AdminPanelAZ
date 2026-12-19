@@ -112,11 +112,9 @@ def run_noc_report_scheduler_tick(now: datetime | None = None) -> list[dict]:
         for user in _notify_recipients(db):
             try:
                 results.extend(process_user_noc_tick(db, user, now=now, settings=settings))
-            except Exception as exc:
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
+            except Exception as exc:  # noqa: BLE001 - isolate individual recipient failures
+                # Let the outer handler end this tick if the session cannot be recovered.
+                db.rollback()
                 user_id = user.id
                 logger.exception(
                     "NOC report scheduler tick failed for user %s: %s",
@@ -125,7 +123,7 @@ def run_noc_report_scheduler_tick(now: datetime | None = None) -> list[dict]:
                 )
                 results.append({"status": "error", "user_id": user_id, "error": str(exc)})
         return results
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report the failed tick and let the next tick start fresh
         logger.exception("NOC report scheduler tick failed: %s", exc)
         return [{"status": "error", "error": str(exc)}]
     finally:
