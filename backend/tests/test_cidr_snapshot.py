@@ -523,6 +523,54 @@ def test_newer_local_pool_is_skipped_and_reported(tmp_path, dest):
     assert KEY_A in result["message"]
 
 
+@pytest.mark.parametrize("recovers", [False, True])
+def test_snapshot_retries_only_partial_provider_and_requires_recovery(dest, tmp_path, monkeypatch, capsys, recovers):
+    from app import cidr_database, database
+    from app.services.cidr.pipeline import db_service, provider_sources
+
+    db, cidr_db = dest
+    monkeypatch.setattr(database, "engine", db.get_bind())
+    monkeypatch.setattr(database, "SessionLocal", lambda: db)
+    monkeypatch.setattr(cidr_database, "cidr_engine", cidr_db.get_bind())
+    monkeypatch.setattr(cidr_database, "CidrSessionLocal", lambda: cidr_db)
+    monkeypatch.setattr(db_service, "_source_disk_cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(CidrDbUpdaterService, "_source_cache", {})
+    monkeypatch.setattr(db_service, "SOURCE_FETCH_RETRIES", 1)
+    monkeypatch.setattr(snapshot.time, "sleep", lambda _: None)
+    monkeypatch.setattr(provider_sources, "PROVIDER_SOURCES", {
+        KEY_A: [{"name": "plain", "url": "plain", "format": "cidr_text"},
+                {"name": "geo", "url": "geo", "format": "ripe_geo_json"}],
+        KEY_B: [{"name": "other", "url": "other", "format": "cidr_text"}],
+    })
+    calls = []
+
+    def download(url, timeout):
+        calls.append(url)
+        if url != "geo":
+            return NET_1 if url == "plain" else NET_2
+        if not recovers or calls.count(url) == 1:
+            raise OSError("HTTP Error 500: upstream\n::warning::unexpected")
+        return json.dumps({"data": {"located_resources": [
+            {"locations": [{"country": "US", "resources": [NET_1]}]},
+        ]}})
+
+    monkeypatch.setattr(db_service, "_download_text", download)
+    out = tmp_path / "snapshot.zip"
+    if recovers:
+        manifest = snapshot.build_snapshot(out)
+        assert manifest["providers"][KEY_A]["status"] == "ok"
+        assert out.is_file()
+    else:
+        with pytest.raises(snapshot.SnapshotError):
+            snapshot.build_snapshot(out)
+        assert not out.exists()
+    assert calls.count("geo") == 2
+    assert calls.count("other") == 1
+    log = capsys.readouterr().err
+    assert any(KEY_A in line and "geo" in line and "HTTP Error 500" in line for line in log.splitlines())
+    assert "::warning::" not in log
+
+
 def test_export_require_all_refuses_incomplete_snapshot(source, tmp_path):
     db, cidr_db = source
     _seed(db, cidr_db, KEY_A, [NET_1])

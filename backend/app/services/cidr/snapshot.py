@@ -239,6 +239,31 @@ def export_snapshot(
     return manifest
 
 
+def _ci_detail(value: object) -> str:
+    # Upstream errors can contain newlines or GitHub Actions command markers.
+    text = " ".join(str(value).split())
+    return text.replace("::", ": :").replace("##[", "# # [")[:500]
+
+
+def _report_refresh(result: dict[str, Any]) -> list[str]:
+    print(
+        f"refresh: status={result.get('status')} updated={result.get('providers_updated')} "
+        f"failed={result.get('providers_failed')}",
+        file=sys.stderr,
+    )
+    partial = []
+    for key, info in sorted((result.get("per_provider") or {}).items()):
+        status = info.get("status")
+        print(f"  {key}: {status} {info.get('cidr_count', '-')} {_ci_detail(info.get('error') or '')}", file=sys.stderr)
+        if status == "partial":
+            partial.append(key)
+        for detail in info.get("partial_reasons_by_source") or []:
+            source = _ci_detail(detail.get("source") or "unknown")
+            reason = _ci_detail(detail.get("reason") or "unknown").removeprefix(f"{source}: ")
+            print(f"    {key} / {source}: {reason}", file=sys.stderr)
+    return partial
+
+
 def build_snapshot(out_path: Path, *, commit: str | None = None) -> dict[str, Any]:
     """Собирает пулы провайдеров в пустых БД из окружения и пишет снимок (запуск в CI)."""
     import app.cidr_models  # noqa: F401
@@ -255,13 +280,14 @@ def build_snapshot(out_path: Path, *, commit: str | None = None) -> dict[str, An
     try:
         svc = CidrDbUpdaterService(db=db, cidr_db=cidr_db)
         result = svc.refresh_all_providers(triggered_by="snapshot-ci")
-        print(
-            f"refresh: status={result.get('status')} updated={result.get('providers_updated')} "
-            f"failed={result.get('providers_failed')}",
-            file=sys.stderr,
-        )
-        for key, info in sorted((result.get("per_provider") or {}).items()):
-            print(f"  {key}: {info.get('status')} {info.get('cidr_count', '-')} {info.get('error', '')}", file=sys.stderr)
+        partial = sorted(set(_report_refresh(result)).intersection(_snapshot_provider_keys()))
+        if partial:
+            # Short per-request retries are already exhausted. Give the upstream
+            # one cooldown without refetching providers that completed successfully.
+            print(f"Повтор через 60 с: {', '.join(partial)}", file=sys.stderr, flush=True)
+            time.sleep(60)
+            result = svc.refresh_all_providers(triggered_by="snapshot-ci", selected_files=partial)
+            _report_refresh(result)
         manifest = export_snapshot(db, cidr_db, out_path, commit=commit, require_all=True)
     finally:
         cidr_db.close()
