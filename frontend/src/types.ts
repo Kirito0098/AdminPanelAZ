@@ -1234,6 +1234,8 @@ interface CidrDbProviderMeta {
   last_refreshed_at?: string | null
   refresh_status?: string
   refresh_error?: string | null
+  /** Источник пула; DB-IP-фолбэк помечается как [snapshot:]dbip:YYYY-MM-DD; ... */
+  source_used?: string | null
   active_asns?: number[]
   anomaly_level?: string
   name?: string

@@ -4,6 +4,7 @@ import {
   getIngestKind,
   getPipelineStage,
   isReplicaTaskTerminal,
+  parseProviderGeoSource,
   pendingMatchesStage,
   replicaTaskWarning,
   statusBadgeVariant,
@@ -11,6 +12,35 @@ import {
   taskBelongsToStage,
   taskWarnings,
 } from './utils'
+
+describe('parseProviderGeoSource', () => {
+  it.each([
+    ['dbip:2026-12-01; ripe-as20940-geo', 'dbip', '2026-12-01', false],
+    ['snapshot:dbip:2026-12-01; ripe-stat', 'dbip', '2026-12-01', true],
+    ['snapshot:snapshot:dbip:2026-12-01', 'dbip', '2026-12-01', true],
+    ['  dbip:2026-12-01  ', 'dbip', '2026-12-01', false],
+    ['ripe-as14061-geo; ASN-pool:1', 'ripe', null, false],
+    ['ripe-as14061-geo, ripe-as46652-announced; ASN-pool:1', 'ripe', null, false],
+    ['ASN-pool:1, ripe-as14061-geo', 'ripe', null, false],
+    ['snapshot:ripe-as14061-geo, ripe-as46652-announced; ASN-pool:1', 'ripe', null, true],
+    ['dbip:2026-12-01, ripe-as20940-geo', 'dbip', '2026-12-01', false],
+  ])('разбирает %s', (source, provider, version, fromSnapshot) => {
+    expect(parseProviderGeoSource(source)).toEqual({ provider, version, fromSnapshot })
+  })
+
+  it.each([
+    undefined,
+    null,
+    '',
+    '   ',
+    'ripe-stat',
+    'dbip:not-a-date; ripe-stat',
+    'dbip:2026-02-30; ripe-stat',
+    'snapshot:ripe-stat',
+  ])('не угадывает гео-источник для %s', (source) => {
+    expect(parseProviderGeoSource(source)).toBeNull()
+  })
+})
 
 describe('statusLabel', () => {
   it.each([
