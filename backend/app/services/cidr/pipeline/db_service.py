@@ -159,6 +159,28 @@ CIDR_FALLBACK_MIN_CANDIDATE = _read_positive_int_env(
 
 
 _CIDR_DB_USER_AGENT = "AdminAntizapret-CIDR-DB/1.0"
+_GEO_FALLBACK_STATE = threading.local()
+
+
+from app.services.cidr.pipeline.dbip_geo import (  # noqa: E402
+    DbipGeo,
+    dbip_marker_version as _extract_dbip_version,
+    is_dbip_version as _is_valid_dbip_version,
+)
+
+
+def _strip_dbip_marker(source):
+    if not isinstance(source, str):
+        return ""
+    text = source.strip().rstrip("; ").strip()
+    if text.startswith("dbip:"):
+        return text.split(";", 1)[1].strip() if ";" in text else ""
+    return text
+
+
+def _create_dbip_geo():
+    # Tests replace the module-level DbipGeo with a fake factory or instance.
+    return DbipGeo() if callable(DbipGeo) else DbipGeo
 
 
 def _download_text(url, timeout=45):
@@ -329,6 +351,7 @@ def _write_source_disk_cache(url, source_format, payload) -> None:
 class CidrDbUpdaterService:
     _source_cache = {}
     _source_cache_lock = threading.Lock()
+    _dbip_geo_lock = threading.Lock()
 
     def __init__(self, *, db, cidr_db=None):
         self.db = db
@@ -344,6 +367,17 @@ class CidrDbUpdaterService:
         if self._owns_cidr_db and self.cidr_db is not None:
             self.cidr_db.close()
             self.cidr_db = None
+
+    def _get_dbip_geo(self):
+        instance = getattr(self, "_dbip_geo_instance", None)
+        if instance is not None:
+            return instance
+        with CidrDbUpdaterService._dbip_geo_lock:
+            instance = getattr(self, "_dbip_geo_instance", None)
+            if instance is None:
+                instance = _create_dbip_geo()
+                self._dbip_geo_instance = instance
+        return instance
 
     @staticmethod
     def _current_asn_fetch_workers():
@@ -385,9 +419,15 @@ class CidrDbUpdaterService:
         reasons = []
         for detail in source_details or []:
             if str(detail.get("status") or "") == "error":
+                if detail.get("resolved_by_fallback"):
+                    continue
+                reason = detail.get("error") or "Источник вернул ошибку"
+                fallback_error = str(detail.get("fallback_error") or "").strip()
+                if fallback_error:
+                    reason = f"{reason}; DB-IP: {fallback_error}"
                 reasons.append({
                     "source": detail.get("name") or "unknown",
-                    "reason": detail.get("error") or "Источник вернул ошибку",
+                    "reason": reason,
                 })
         for err in asn_discovery_errors or []:
             source, _, reason = str(err).partition(":")
@@ -417,6 +457,7 @@ class CidrDbUpdaterService:
         prev_asn_count,
         prev_active_asn_count,
         progress_callback=None,
+        previous_source=None,
     ):
         """Fetch one provider's CIDR pool (kept as the integration point for tests).
 
@@ -430,6 +471,7 @@ class CidrDbUpdaterService:
             prev_asn_count=prev_asn_count,
             prev_active_asn_count=prev_active_asn_count,
             progress_callback=progress_callback,
+            previous_source=previous_source,
         )
 
     def _fetch_provider_refresh_context(
@@ -441,6 +483,7 @@ class CidrDbUpdaterService:
         prev_asn_count,
         prev_active_asn_count,
         progress_callback=None,
+        previous_source=None,
     ):
         """Download and parse one provider. Never touches ``self.db``/``self.cidr_db``."""
 
@@ -448,6 +491,10 @@ class CidrDbUpdaterService:
             _safe_progress(progress_callback, max(0, min(100, int(rel_pct))), stage)
 
         _emit(5, f"{file_name}: обнаружение ASN…")
+        has_explicit_geo = any(
+            str(source.get("format") or "") == "ripe_geo_json"
+            for source in (sources or [])
+        )
         source_hint_asns = _extract_asns_from_sources(sources)
         discovered_asns, asn_discovery_sources, asn_discovery_errors = self._discover_provider_asns(
             sources,
@@ -465,6 +512,7 @@ class CidrDbUpdaterService:
 
         asn_items = []
         asn_source_names = []
+        fallback_versions = set()
         asn_fetch_errors = []
         asn_optional_errors = []
         asn_fetch_meta = {}
@@ -477,10 +525,20 @@ class CidrDbUpdaterService:
 
         if total_asn_rows > 0 and worker_count > 1:
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                future_to_asn = {
-                    executor.submit(self._download_asn_cidrs_with_meta, asn_value): asn_value
-                    for asn_value in discovered_asn_values
-                }
+                future_to_asn = {}
+                for asn_value in discovered_asn_values:
+                    if has_explicit_geo:
+                        future = executor.submit(
+                            self._download_asn_cidrs_with_meta,
+                            asn_value,
+                            allow_geo_fallback=False,
+                        )
+                    else:
+                        future = executor.submit(
+                            self._download_asn_cidrs_with_meta,
+                            asn_value,
+                        )
+                    future_to_asn[future] = asn_value
                 done_asn = 0
                 for future in as_completed(future_to_asn):
                     asn_value = future_to_asn[future]
@@ -496,7 +554,13 @@ class CidrDbUpdaterService:
                         )
         else:
             for asn_index, asn_value in enumerate(discovered_asn_values, start=1):
-                asn_fetch_results[asn_value] = self._download_asn_cidrs_with_meta(asn_value)
+                if has_explicit_geo:
+                    asn_fetch_results[asn_value] = self._download_asn_cidrs_with_meta(
+                        asn_value,
+                        allow_geo_fallback=False,
+                    )
+                else:
+                    asn_fetch_results[asn_value] = self._download_asn_cidrs_with_meta(asn_value)
                 if asn_index == total_asn_rows or asn_index % max(1, total_asn_rows // 10) == 0:
                     _emit(
                         20 + int((asn_index / max(total_asn_rows, 1)) * 55),
@@ -508,6 +572,7 @@ class CidrDbUpdaterService:
                 asn_value,
                 ([], None, "ASN результат не получен"),
             )
+            fetched_items = fetched_items or []
             if fetched_error:
                 if asn_value in priority_asns:
                     asn_fetch_errors.append(f"AS{asn_value}: {fetched_error}")
@@ -515,14 +580,20 @@ class CidrDbUpdaterService:
                     asn_optional_errors.append(f"AS{asn_value}: {fetched_error}")
                 asn_fetch_meta[asn_value] = {
                     "status": "error",
-                    "prefix_count": 0,
+                    "prefix_count": len(fetched_items),
                     "error": fetched_error,
                 }
-                continue
+                if not fetched_items:
+                    continue
 
             asn_items.extend(fetched_items)
             if fetched_source:
                 asn_source_names.append(fetched_source)
+                fetched_version = _extract_dbip_version(fetched_source)
+                if fetched_version:
+                    fallback_versions.add(fetched_version)
+            if fetched_error:
+                continue
             asn_fetch_meta[asn_value] = {
                 "status": "ok",
                 "prefix_count": len(fetched_items),
@@ -534,7 +605,18 @@ class CidrDbUpdaterService:
             sources,
             return_source_details=True,
         )
+        direct_version = _extract_dbip_version(direct_source_used)
+        if direct_version:
+            fallback_versions.add(direct_version)
+        for detail in source_details or []:
+            if not detail.get("resolved_by_fallback"):
+                continue
+            detail_version = detail.get("fallback_version")
+            if _is_valid_dbip_version(detail_version):
+                fallback_versions.add(detail_version)
         merged_items = self._merge_cidr_items(direct_items + asn_items)
+        if fallback_versions:
+            merged_items = self._prune_ungl_overlapping_items(merged_items)
         if not merged_items:
             raise ValueError("Все источники вернули пустой результат")
 
@@ -550,6 +632,13 @@ class CidrDbUpdaterService:
             count = prev_cidr_count
             asn_count = prev_asn_count
             active_asn_count = prev_active_asn_count
+            for detail in source_details or []:
+                if detail.get("resolved_by_fallback") or detail.get("fallback_source"):
+                    detail.pop("fallback_applied", None)
+                    detail.pop("resolved_by_fallback", None)
+                    detail.pop("fallback_version", None)
+                    detail.pop("fallback_source", None)
+                    detail["fallback_discarded"] = True
         else:
             count = candidate_cidr_count
             asn_count = len(discovered_asn_values)
@@ -560,6 +649,7 @@ class CidrDbUpdaterService:
             str(detail.get("name") or "unknown")
             for detail in source_details
             if str(detail.get("status") or "") == "error"
+            and not detail.get("resolved_by_fallback")
         ]
         anomaly_level, anomaly_reason = self._compute_provider_anomaly(
             expected_asn_min=expected_asn_min,
@@ -582,16 +672,36 @@ class CidrDbUpdaterService:
                 ),
             )
 
-        source_chunks = []
-        if direct_source_used:
-            source_chunks.append(direct_source_used)
-        if asn_source_names:
-            source_chunks.append(f"ASN-pool:{len(asn_source_names)}")
-        if asn_discovery_sources:
-            source_chunks.append(f"ASN-discovery:{','.join(sorted(asn_discovery_sources))}")
         if fallback_applied:
-            source_chunks.append("fallback:previous-db")
-        source_used = "; ".join(chunk for chunk in source_chunks if chunk)
+            preserved_source = str(previous_source).strip() if previous_source is not None else ""
+            source_used = preserved_source or "fallback:previous-db"
+        else:
+            source_chunks = []
+            if direct_source_used:
+                direct_label = _strip_dbip_marker(direct_source_used)
+                if direct_label:
+                    source_chunks.append(direct_label)
+            if asn_source_names:
+                source_chunks.append(f"ASN-pool:{len(asn_source_names)}")
+            if asn_discovery_sources:
+                source_chunks.append(f"ASN-discovery:{','.join(sorted(asn_discovery_sources))}")
+            source_used = "; ".join(chunk for chunk in source_chunks if chunk)
+            if fallback_versions:
+                marker_version = sorted(fallback_versions)[-1]
+                existing_version = _extract_dbip_version(source_used)
+                if existing_version is None:
+                    source_used = (
+                        f"dbip:{marker_version}; {source_used}"
+                        if source_used
+                        else f"dbip:{marker_version}"
+                    )
+                elif existing_version != marker_version:
+                    remainder = source_used.split(";", 1)[1].strip() if ";" in source_used else ""
+                    source_used = (
+                        f"dbip:{marker_version}; {remainder}"
+                        if remainder
+                        else f"dbip:{marker_version}"
+                    )
         provider_status = (
             "partial"
             if (asn_discovery_errors or asn_fetch_errors or fallback_applied or failed_source_names)
@@ -762,11 +872,21 @@ class CidrDbUpdaterService:
                     raise
                 return {"ok": False, "count": count, "error": err_msg}
         elif not dry_run:
+            source_used_value = result.get("source")
+            if result.get("fallback_applied"):
+                m = _get_models()
+                existing_meta = (
+                    self.db.query(m.ProviderMeta)
+                    .filter_by(provider_key=file_name)
+                    .first()
+                )
+                if existing_meta is not None:
+                    source_used_value = existing_meta.source_used
             try:
                 self._update_provider_meta(
                     file_name,
                     cidr_count=count,
-                    source_used=result.get("source"),
+                    source_used=source_used_value,
                     status=provider_status,
                     error=(
                         result.get("error")
@@ -923,6 +1043,11 @@ class CidrDbUpdaterService:
 
         Returns a summary dict with status, counts, and per-provider details.
         """
+        with CidrDbUpdaterService._dbip_geo_lock:
+            cached_geo = getattr(self, "_dbip_geo_instance", None)
+            if cached_geo is not None and getattr(cached_geo, "failed", False):
+                self._dbip_geo_instance = None
+
         from app.services.cidr.pipeline.provider_sources import LOCAL_PROVIDER_KEYS, PROVIDER_SOURCES
 
         m = _get_models()
@@ -971,6 +1096,12 @@ class CidrDbUpdaterService:
         previous_active_asn_counts = {
             file_name: int(self.db.query(m.ProviderAsn).filter_by(provider_key=file_name, active=True).count() or 0)
             for file_name in files_to_update
+        }
+        previous_source_labels = {
+            pm.provider_key: pm.source_used
+            for pm in self.db.query(m.ProviderMeta)
+            .filter(m.ProviderMeta.provider_key.in_(files_to_update))
+            .all()
         }
 
         total_files = max(len(files_to_update), 1)
@@ -1075,6 +1206,7 @@ class CidrDbUpdaterService:
                     prev_asn_count=previous_asn_counts.get(file_name, 0),
                     prev_active_asn_count=previous_active_asn_counts.get(file_name, 0),
                     progress_callback=_collect_fetch_progress(file_name),
+                    previous_source=previous_source_labels.get(file_name),
                 )
                 running[future] = (index, file_name)
 
@@ -1543,7 +1675,7 @@ class CidrDbUpdaterService:
 
         return discovered, discovery_sources, errors
 
-    def _download_asn_cidrs_with_meta(self, asn):
+    def _download_asn_cidrs_with_meta(self, asn, *, allow_geo_fallback=True):
         """Download prefixes for one ASN from RIPE endpoints with geo fallback."""
         asn_value = _normalize_asn(asn)
         if asn_value is None:
@@ -1575,7 +1707,26 @@ class CidrDbUpdaterService:
         last_error = None
         for attempt in range(ASN_FETCH_ATTEMPTS):
             try:
-                items, source_used = self._download_cidrs_with_meta(sources)
+                if allow_geo_fallback:
+                    items, source_used = self._download_cidrs_with_meta(sources)
+                else:
+                    items, source_used = self._download_cidrs_with_meta(
+                        sources,
+                        allow_geo_fallback=False,
+                    )
+                if allow_geo_fallback and not _extract_dbip_version(source_used):
+                    name_tokens = {
+                        part.strip()
+                        for part in str(source_used or "").split(",")
+                        if part.strip()
+                    }
+                    fallback_error = getattr(_GEO_FALLBACK_STATE, "error", None)
+                    if (
+                        f"ripe-as{asn_value}-geo" not in name_tokens
+                        and f"ripe-as{asn_value}" in name_tokens
+                        and fallback_error
+                    ):
+                        return items, source_used, f"DB-IP fallback: {fallback_error}"
                 return items, source_used, None
             except Exception as exc:
                 last_error = str(exc)
@@ -1861,7 +2012,390 @@ class CidrDbUpdaterService:
         alerts.sort(key=lambda item: severity_order.get(item.get("level"), 9))
         return alerts
 
-    def _download_cidrs_with_meta(self, sources, *, return_source_details=False):
+    def _fetch_fresh_announced_items(self, asn):
+        """Fetch announced prefixes for one AS bypassing memory/disk source caches."""
+        asn_value = _normalize_asn(asn)
+        if asn_value is None:
+            raise ValueError("Некорректный ASN")
+        url = RIPE_ANNOUNCED_PREFIXES_URL.format(asn=asn_value)
+        retries = max(1, int(SOURCE_FETCH_RETRIES))
+        for attempt in range(retries):
+            try:
+                text_data = _download_text(url, timeout=ASN_FETCH_SOURCE_TIMEOUT_SECONDS)
+                items = _extract_cidrs_with_meta(text_data, "ripe_json")
+            except Exception:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(1 + attempt)
+                continue
+            if items:
+                return items
+            if attempt < retries - 1:
+                time.sleep(1 + attempt)
+        return []
+
+    @staticmethod
+    def _normalize_dbip_enriched_items(enriched, candidates=None):
+        import ipaddress
+
+        if not isinstance(enriched, (list, tuple)):
+            raise ValueError("DB-IP вернул некорректный результат")
+        raw_entries = []
+        for item in enriched:
+            if not isinstance(item, dict):
+                raise ValueError("Элемент DB-IP должен быть объектом")
+            cidr = str(item.get("cidr") or "").strip()
+            if not cidr:
+                raise ValueError("DB-IP вернул пустой CIDR")
+            try:
+                network = ipaddress.ip_network(cidr, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Некорректный CIDR DB-IP: {cidr!r}") from exc
+            if network.version != 4 or network.prefixlen == 0:
+                raise ValueError(f"Некорректный IPv4 CIDR DB-IP: {cidr!r}")
+            raw_countries = item.get("countries")
+            countries = None
+            if isinstance(raw_countries, str):
+                code = raw_countries.strip().upper()
+                countries = (code,) if code else None
+            elif raw_countries:
+                cleaned = tuple(
+                    str(code).strip().upper()
+                    for code in raw_countries
+                    if str(code).strip()
+                )
+                countries = cleaned or None
+            region = item.get("region") or None
+            if not region and not countries:
+                raise ValueError(f"DB-IP не заполнил геоданные для {cidr}")
+            raw_entries.append((network, region, countries))
+        if not raw_entries:
+            raise ValueError("DB-IP вернул пустой результат")
+
+        candidate_items = list(candidates) if candidates is not None else [
+            {"cidr": str(network)} for network, _region, _countries in raw_entries
+        ]
+        candidate_networks = []
+        for item in candidate_items:
+            cidr = str(item.get("cidr") or "").strip()
+            if not cidr:
+                raise ValueError("Пустой исходный CIDR для DB-IP")
+            try:
+                network = ipaddress.ip_network(cidr, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Некорректный исходный CIDR: {cidr!r}") from exc
+            if network.version != 4 or network.prefixlen == 0:
+                raise ValueError(f"Некорректный исходный IPv4 CIDR: {cidr!r}")
+            candidate_networks.append((network, cidr))
+        if not candidate_networks:
+            raise ValueError("Список элементов CIDR пуст")
+
+        import bisect
+        import heapq
+
+        candidate_rows = sorted(
+            (
+                (
+                    int(network.network_address),
+                    int(network.broadcast_address),
+                    order,
+                    network,
+                )
+                for order, (network, _cidr) in enumerate(candidate_networks)
+            ),
+            key=lambda row: (row[0], row[1], row[2]),
+        )
+        candidate_starts = [row[0] for row in candidate_rows]
+        raw_rows = sorted(
+            (
+                (
+                    int(network.network_address),
+                    int(network.broadcast_address),
+                    index,
+                    network,
+                    region,
+                    countries,
+                )
+                for index, (network, region, countries) in enumerate(raw_entries)
+            ),
+            key=lambda row: (row[0], row[1], row[2]),
+        )
+        assignments = [[] for _ in candidate_networks]
+        active = []
+        next_candidate = 0
+        total_candidates = len(candidate_rows)
+        for raw_start, raw_end, _raw_index, raw_network, region, countries in raw_rows:
+            while (
+                next_candidate < total_candidates
+                and candidate_rows[next_candidate][0] <= raw_start
+            ):
+                cand_start, cand_end, cand_order, cand_network = candidate_rows[next_candidate]
+                heapq.heappush(active, (cand_end, cand_order, cand_start, cand_network))
+                next_candidate += 1
+            while active and active[0][0] < raw_start:
+                heapq.heappop(active)
+            for cand_end, cand_order, cand_start, cand_network in active:
+                if raw_end <= cand_end:
+                    assignments[cand_order].append((raw_network, region, countries))
+                elif cand_start == raw_start and cand_end <= raw_end:
+                    assignments[cand_order].append((cand_network, region, countries))
+            position = bisect.bisect_right(candidate_starts, raw_start)
+            while position < total_candidates and candidate_rows[position][0] <= raw_end:
+                cand_start, cand_end, cand_order, cand_network = candidate_rows[position]
+                if cand_end <= raw_end:
+                    assignments[cand_order].append((cand_network, region, countries))
+                position += 1
+
+        normalized = []
+        seen_outputs = set()
+        for order, (input_network, input_cidr) in enumerate(candidate_networks):
+            overlaps = assignments[order]
+            if not overlaps:
+                raise ValueError(f"DB-IP не покрывает диапазон {input_cidr}")
+            by_network = {}
+            for intersection, region, countries in overlaps:
+                if not intersection.subnet_of(input_network):
+                    raise ValueError(f"DB-IP вышел за границы {input_cidr}")
+                key = str(intersection)
+                previous = by_network.get(key)
+                if previous is not None:
+                    if previous[1] != region or previous[2] != countries:
+                        raise ValueError(f"Противоречивые геоданные DB-IP для {key}")
+                    continue
+                by_network[key] = (intersection, region, countries)
+            networks = sorted(
+                (entry[0] for entry in by_network.values()),
+                key=lambda network: (int(network.network_address), int(network.broadcast_address)),
+            )
+            covered_size = 0
+            previous_end = None
+            for network in networks:
+                start = int(network.network_address)
+                end = int(network.broadcast_address)
+                if previous_end is not None and start <= previous_end:
+                    raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
+                covered_size += network.num_addresses
+                previous_end = end
+            if covered_size != input_network.num_addresses:
+                raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
+            groups = {}
+            for intersection, region, countries in by_network.values():
+                groups.setdefault((region, countries), []).append(intersection)
+            ordered = []
+            for (region, countries), group_networks in groups.items():
+                for summary in ipaddress.collapse_addresses(group_networks):
+                    if not summary.subnet_of(input_network):
+                        raise ValueError(f"DB-IP вышел за границы {input_cidr}")
+                    ordered.append((
+                        int(summary.network_address),
+                        int(summary.broadcast_address),
+                        summary,
+                        region,
+                        countries,
+                    ))
+            ordered.sort(key=lambda row: (row[0], row[1], row[3] or ""))
+            for _start, _end, summary, region, countries in ordered:
+                cidr_out = str(summary)
+                key = (cidr_out, region, countries)
+                if key in seen_outputs:
+                    continue
+                seen_outputs.add(key)
+                normalized.append({
+                    "cidr": cidr_out,
+                    "region": region,
+                    "countries": list(countries) if countries else None,
+                })
+        return normalized
+
+    @staticmethod
+    def _prune_ungl_overlapping_items(items):
+        import bisect
+        import ipaddress
+
+        intervals = []
+        for item in items or []:
+            if not (item.get("region") or item.get("countries")):
+                continue
+            try:
+                network = ipaddress.ip_network(str(item.get("cidr") or ""), strict=False)
+            except ValueError:
+                continue
+            if network.version == 4:
+                intervals.append((int(network.network_address), int(network.broadcast_address)))
+        if not intervals:
+            return list(items or [])
+        intervals.sort()
+        merged_intervals = []
+        for start, end in intervals:
+            if merged_intervals and start <= merged_intervals[-1][1] + 1:
+                if end > merged_intervals[-1][1]:
+                    merged_intervals[-1] = (merged_intervals[-1][0], end)
+            else:
+                merged_intervals.append((start, end))
+        starts = [start for start, _end in merged_intervals]
+        ends = [end for _start, end in merged_intervals]
+
+        kept = []
+        for item in items or []:
+            if item.get("region") or item.get("countries"):
+                kept.append(item)
+                continue
+            try:
+                network = ipaddress.ip_network(str(item.get("cidr") or ""), strict=False)
+            except ValueError:
+                kept.append(item)
+                continue
+            if network.version != 4:
+                kept.append(item)
+                continue
+            start = int(network.network_address)
+            end = int(network.broadcast_address)
+            idx = bisect.bisect_left(ends, start)
+            cursor = start
+            uncovered = []
+            while idx < len(merged_intervals) and starts[idx] <= end:
+                covered_start, covered_end = merged_intervals[idx]
+                if covered_start > cursor:
+                    uncovered.append((cursor, min(end, covered_start - 1)))
+                if covered_end + 1 > cursor:
+                    cursor = covered_end + 1
+                if cursor > end:
+                    break
+                idx += 1
+            if cursor <= end:
+                uncovered.append((cursor, end))
+            if not uncovered:
+                continue
+            if len(uncovered) == 1 and uncovered[0] == (start, end):
+                kept.append(item)
+                continue
+            for range_start, range_end in uncovered:
+                if range_start > range_end:
+                    continue
+                for summary in ipaddress.summarize_address_range(
+                    ipaddress.IPv4Address(range_start),
+                    ipaddress.IPv4Address(range_end),
+                ):
+                    remainder = dict(item)
+                    remainder["cidr"] = str(summary)
+                    kept.append(remainder)
+        return kept
+
+    @staticmethod
+    def _merge_dbip_enriched_items(all_items, enriched_items):
+        kept = []
+        geolocated_cidrs = set()
+        for item in all_items or []:
+            cidr = str(item.get("cidr") or "").strip()
+            if item.get("region") or item.get("countries"):
+                kept.append(item)
+                if cidr:
+                    geolocated_cidrs.add(cidr)
+                continue
+            kept.append(item)
+        for item in enriched_items:
+            if item["cidr"] in geolocated_cidrs:
+                continue
+            kept.append(item)
+        return CidrDbUpdaterService._prune_ungl_overlapping_items(kept)
+
+    def _apply_geo_fallback(self, source_list, source_details, all_items):
+        """Recover failed RIPE geo sources via fresh announced prefixes + DB-IP."""
+        if len(source_list) != len(source_details):
+            return all_items, None
+        geo_pairs = [
+            (source, detail)
+            for source, detail in zip(source_list, source_details)
+            if str(source.get("format") or "") == "ripe_geo_json"
+        ]
+        if any(str(detail.get("status") or "") == "ok" for _source, detail in geo_pairs):
+            return all_items, None
+        failed_geo = []
+        for source, detail in geo_pairs:
+            if str(detail.get("status") or "") != "error":
+                continue
+            if detail.get("resolved_by_fallback"):
+                continue
+            asns = sorted(
+                _extract_asns_from_url(source.get("url"))
+                | _extract_asns_from_source_name(source.get("name"))
+            )
+            if not asns:
+                continue
+            failed_geo.append((detail, asns))
+        if not failed_geo:
+            return all_items, None
+
+        resolved_details = []
+        candidate_items = []
+        for detail, asns in failed_geo:
+            source_items = []
+            failure = None
+            for asn in asns:
+                try:
+                    fresh_items = self._fetch_fresh_announced_items(asn)
+                except Exception as exc:  # noqa: BLE001 - fallback failure must keep the provider partial
+                    failure = f"AS{asn}: {exc.__class__.__name__}: {exc}"
+                    break
+                if not fresh_items:
+                    failure = f"AS{asn}: пустой результат"
+                    break
+                source_items.extend(fresh_items)
+            if failure is not None:
+                detail["fallback_error"] = (
+                    f"свежий announced-prefixes недоступен ({failure})"
+                )
+                continue
+            if not source_items:
+                detail["fallback_error"] = (
+                    "свежий announced-prefixes недоступен (пустой результат)"
+                )
+                continue
+            resolved_details.append(detail)
+            candidate_items.extend(source_items)
+        if not resolved_details:
+            return all_items, None
+
+        unique_candidates = []
+        seen_cidrs = set()
+        for item in candidate_items:
+            cidr = str(item.get("cidr") or "").strip()
+            if not cidr or cidr in seen_cidrs:
+                continue
+            seen_cidrs.add(cidr)
+            unique_candidates.append({"cidr": cidr, "region": None, "countries": None})
+
+        try:
+            geo = self._get_dbip_geo()
+            raw_enriched = geo.enrich(unique_candidates)
+            version = getattr(geo, "version", None)
+            if not _is_valid_dbip_version(version):
+                raise ValueError("Некорректная версия DB-IP")
+            enriched_items = self._normalize_dbip_enriched_items(
+                raw_enriched,
+                unique_candidates,
+            )
+        except Exception as exc:  # noqa: BLE001 - fallback failure must keep the provider partial
+            error_text = f"{exc.__class__.__name__}: {exc}"
+            for detail in resolved_details:
+                detail["fallback_error"] = error_text
+            return all_items, None
+
+        merged_items = self._merge_dbip_enriched_items(all_items, enriched_items)
+        for detail in resolved_details:
+            detail["fallback_applied"] = True
+            detail["resolved_by_fallback"] = True
+            detail["fallback_version"] = version
+            detail["fallback_source"] = f"dbip:{version}"
+        return merged_items, version
+
+    def _download_cidrs_with_meta(
+        self,
+        sources,
+        *,
+        return_source_details=False,
+        allow_geo_fallback=True,
+    ):
         """Try each source in order and merge all successful CIDR datasets."""
         all_items = []
         source_names_used = []
@@ -1871,6 +2405,8 @@ class CidrDbUpdaterService:
         if not source_list:
             raise ValueError("Список источников пуст")
 
+        if allow_geo_fallback:
+            _GEO_FALLBACK_STATE.error = None
         workers = max(1, int(self._current_source_fetch_workers() or 1))
         workers = min(workers, len(source_list), 16)
 
@@ -2082,12 +2618,37 @@ class CidrDbUpdaterService:
                         cache_hit=False,
                     ))
 
-        if not all_items:
-            raise ValueError("; ".join(errors) if errors else "Все источники вернули пустой результат")
+        fallback_version = None
+        if source_details and allow_geo_fallback:
+            all_items, fallback_version = self._apply_geo_fallback(
+                source_list, source_details, all_items
+            )
+            fallback_errors = [
+                str(detail.get("fallback_error") or "").strip()
+                for detail in source_details
+                if detail.get("fallback_error") and not detail.get("resolved_by_fallback")
+            ]
+            _GEO_FALLBACK_STATE.error = "; ".join(fallback_errors) if fallback_errors else None
 
+        if not all_items:
+            base_error = "; ".join(errors) if errors else "Все источники вернули пустой результат"
+            fallback_errors = [
+                str(detail.get("fallback_error") or "").strip()
+                for detail in source_details
+                if detail.get("fallback_error")
+            ]
+            if fallback_errors:
+                base_error = f"{base_error}; DB-IP fallback: {'; '.join(fallback_errors)}"
+            raise ValueError(base_error)
+
+        names_used = ", ".join(source_names_used)
+        if fallback_version:
+            source_used = f"dbip:{fallback_version}; {names_used}"
+        else:
+            source_used = names_used
         if return_source_details:
-            return all_items, ", ".join(source_names_used), source_details
-        return all_items, ", ".join(source_names_used)
+            return all_items, source_used, source_details
+        return all_items, source_used
 
     def _upsert_provider_cidrs(
         self,
