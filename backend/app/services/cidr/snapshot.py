@@ -34,13 +34,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from app.services.cidr.pipeline import dbip_geo
+
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_REPO = "Kirito0098/AdminPanelAZ"
 SNAPSHOT_CHANNEL = "cidr-snapshots"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SNAPSHOT_ASSET = f"adminpanelaz-cidr-snapshot-v{SCHEMA_VERSION}.zip"
 USABLE_STATUSES = ("ok", "partial")
+
+DBIP_NOTICE_MEMBER = "NOTICE.txt"
 
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_MEMBER_BYTES = 32 * 1024 * 1024
@@ -132,6 +136,59 @@ def _sha256_file(path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _dbip_version_from_source(source: object, *, strict: bool = False) -> str | None:
+    version = dbip_geo.dbip_marker_version(source)
+    if version is None and strict and isinstance(source, str):
+        text = source.strip()
+        while text.startswith("snapshot:"):
+            text = text[len("snapshot:"):]
+        if text.startswith("dbip:"):
+            raise SnapshotError(
+                f"Снимок повреждён: некорректная версия DB-IP в источнике {source!r}"
+            )
+    return version
+
+
+def _dbip_provenance(version: str) -> dict[str, Any]:
+    return {
+        "version": version,
+        "source": dbip_geo.DBIP_CSV_URL,
+        "mirror": dbip_geo.DBIP_MIRROR_URL,
+        "checksum": dbip_geo.DBIP_CHECKSUM_URL,
+        "attribution": dbip_geo.DBIP_ATTRIBUTION,
+        "license": dbip_geo.DBIP_LICENSE,
+        "license_url": dbip_geo.DBIP_LICENSE_URL,
+        "notice": DBIP_NOTICE_MEMBER,
+    }
+
+
+def _dbip_notice(providers_versions: dict[str, str]) -> str:
+    versions = sorted(set(providers_versions.values()))
+    lines = [
+        "AdminPanelAZ CIDR snapshot - DB-IP attribution and license notice",
+        "",
+        dbip_geo.DBIP_ATTRIBUTION,
+        f"License: {dbip_geo.DBIP_LICENSE} - {dbip_geo.DBIP_LICENSE_URL}",
+        f"DB-IP site: {dbip_geo.DBIP_DATA_URL}",
+        "",
+        f"Source mirror: {dbip_geo.DBIP_MIRROR_REPO} ({dbip_geo.DBIP_MIRROR_URL})",
+        f"Dataset asset: {dbip_geo.DBIP_CSV_URL}",
+        f"Dataset checksum: {dbip_geo.DBIP_CHECKSUM_URL}",
+        "",
+        "The DB-IP Country Lite data was adapted for AdminPanelAZ provider CIDR pools:",
+        "an adapted mapping converts DB-IP IP-country ranges into provider CIDR region",
+        "scopes and country codes. This licensed adapted data is included only when a",
+        "provider actually used the DB-IP geo fallback, and this notice accompanies it.",
+        "",
+        f"DB-IP version(s) (UTC date of the mirror asset): {', '.join(versions)}",
+        "Providers using DB-IP geo fallback:",
+    ]
+    for key in sorted(providers_versions):
+        lines.append(f"  - {key}: dbip:{providers_versions[key]}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def export_snapshot(
     db,
     cidr_db,
@@ -146,6 +203,7 @@ def export_snapshot(
     out_path = Path(out_path)
     tmp_path = out_path.with_name(out_path.name + ".tmp")
     providers: dict[str, dict[str, Any]] = {}
+    dbip_versions: dict[str, str] = {}
 
     try:
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -186,7 +244,8 @@ def export_snapshot(
                     .order_by(m.ProviderAsn.asn.asc())
                     .all()
                 )
-                providers[key] = {
+                dbip_version = _dbip_version_from_source(meta.source_used, strict=True)
+                provider_entry = {
                     "file": member,
                     "sha256": digest,
                     "cidr_count": row_count,
@@ -207,6 +266,10 @@ def export_snapshot(
                         for row in asns
                     ],
                 }
+                if dbip_version is not None:
+                    provider_entry["provenance"] = _dbip_provenance(dbip_version)
+                    dbip_versions[key] = dbip_version
+                providers[key] = provider_entry
 
             if not providers:
                 raise SnapshotError("Нет ни одного успешно обновлённого провайдера: снимок не создан")
@@ -230,6 +293,8 @@ def export_snapshot(
                 "commit": commit,
                 "providers": providers,
             }
+            if dbip_versions:
+                archive.writestr(DBIP_NOTICE_MEMBER, _dbip_notice(dbip_versions))
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -245,6 +310,40 @@ def _ci_detail(value: object) -> str:
     return text.replace("::", ": :").replace("##[", "# # [")[:500]
 
 
+def _provider_diagnostic_reasons(info: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    seen: set[str] = set()
+
+    def _add(source: object, reason: object) -> None:
+        src = _ci_detail(source or "unknown")
+        text = _ci_detail(reason or "unknown").removeprefix(f"{src}: ")
+        line = f"{src}: {text}"
+        if line not in seen:
+            seen.add(line)
+            reasons.append(line)
+
+    for detail in info.get("partial_reasons_by_source") or []:
+        if not isinstance(detail, dict):
+            continue
+        _add(detail.get("source") or "unknown", detail.get("reason") or "unknown")
+    for detail in info.get("source_details") or []:
+        if not isinstance(detail, dict) or str(detail.get("status") or "") != "error":
+            continue
+        source = detail.get("name") or "unknown"
+        reason = detail.get("error") or "unknown"
+        text = _ci_detail(reason).removeprefix(f"{_ci_detail(source)}: ")
+        if f"{_ci_detail(source)}: {text}" in seen:
+            continue
+        _add(source, reason)
+    error = str(info.get("error") or "").strip()
+    if error and not any(error in item for item in reasons):
+        reasons.append(_ci_detail(error))
+    anomaly = str(info.get("anomaly_reason") or "").strip()
+    if anomaly and str(info.get("status") or "") != "ok" and not any(anomaly in item for item in reasons):
+        reasons.append(_ci_detail(anomaly))
+    return reasons
+
+
 def _report_refresh(result: dict[str, Any]) -> list[str]:
     print(
         f"refresh: status={result.get('status')} updated={result.get('providers_updated')} "
@@ -253,15 +352,71 @@ def _report_refresh(result: dict[str, Any]) -> list[str]:
     )
     partial = []
     for key, info in sorted((result.get("per_provider") or {}).items()):
+        if not isinstance(info, dict):
+            continue
         status = info.get("status")
         print(f"  {key}: {status} {info.get('cidr_count', '-')} {_ci_detail(info.get('error') or '')}", file=sys.stderr)
         if status == "partial":
             partial.append(key)
-        for detail in info.get("partial_reasons_by_source") or []:
-            source = _ci_detail(detail.get("source") or "unknown")
-            reason = _ci_detail(detail.get("reason") or "unknown").removeprefix(f"{source}: ")
-            print(f"    {key} / {source}: {reason}", file=sys.stderr)
+        dbip_version = _dbip_version_from_source(info.get("source"))
+        if dbip_version:
+            prefix = "recovered via fallback" if status == "ok" else "fallback used"
+            print(f"    {key}: {prefix} dbip:{dbip_version}", file=sys.stderr)
+        for line in _provider_diagnostic_reasons(info):
+            source, separator, reason = line.partition(": ")
+            if separator:
+                print(f"    {key} / {source}: {reason}", file=sys.stderr)
+            else:
+                print(f"    {key} / diagnostic: {line}", file=sys.stderr)
     return partial
+
+
+def _merge_refresh_results(
+    initial: dict[str, Any], retry: dict[str, Any]
+) -> dict[str, Any]:
+    merged = dict(initial)
+    providers = dict(initial.get("per_provider") or {})
+    providers.update(retry.get("per_provider") or {})
+    merged["per_provider"] = providers
+    return merged
+
+
+def _report_snapshot_gate(result: dict[str, Any]) -> list[str]:
+    problems = []
+    per_provider = result.get("per_provider") or {}
+    for key in _snapshot_provider_keys():
+        info = per_provider.get(key)
+        if not isinstance(info, dict):
+            problems.append(f"{key} (нет результата)")
+            continue
+        status = str(info.get("status") or "unknown")
+        if status == "ok":
+            continue
+        reasons = _provider_diagnostic_reasons(info)
+        suffix = f": {'; '.join(reasons)}" if reasons else ""
+        problems.append(f"{key} ({status}){suffix}")
+    if problems:
+        print(
+            "snapshot: снимок неполный, диагностика: " + " | ".join(problems),
+            file=sys.stderr,
+        )
+    return problems
+
+
+def _report_dbip_fallbacks(result: dict[str, Any]) -> list[str]:
+    recovered = []
+    for key, info in sorted((result.get("per_provider") or {}).items()):
+        if not isinstance(info, dict) or str(info.get("status") or "") != "ok":
+            continue
+        version = _dbip_version_from_source(info.get("source"))
+        if version:
+            recovered.append(f"{key} (dbip:{version})")
+    if recovered:
+        print(
+            "snapshot: providers recovered via fallback: " + ", ".join(recovered),
+            file=sys.stderr,
+        )
+    return recovered
 
 
 def build_snapshot(out_path: Path, *, commit: str | None = None) -> dict[str, Any]:
@@ -278,16 +433,22 @@ def build_snapshot(out_path: Path, *, commit: str | None = None) -> dict[str, An
     db = SessionLocal()
     cidr_db = CidrSessionLocal()
     try:
+        # The same service instance is reused for the cooldown retry so a shared
+        # DbipGeo cache/version is not rebuilt between attempts.
         svc = CidrDbUpdaterService(db=db, cidr_db=cidr_db)
         result = svc.refresh_all_providers(triggered_by="snapshot-ci")
         partial = sorted(set(_report_refresh(result)).intersection(_snapshot_provider_keys()))
+        final_result = result
         if partial:
             # Short per-request retries are already exhausted. Give the upstream
             # one cooldown without refetching providers that completed successfully.
             print(f"Повтор через 60 с: {', '.join(partial)}", file=sys.stderr, flush=True)
             time.sleep(60)
-            result = svc.refresh_all_providers(triggered_by="snapshot-ci", selected_files=partial)
-            _report_refresh(result)
+            retry_result = svc.refresh_all_providers(triggered_by="snapshot-ci", selected_files=partial)
+            _report_refresh(retry_result)
+            final_result = _merge_refresh_results(result, retry_result)
+        _report_dbip_fallbacks(final_result)
+        _report_snapshot_gate(final_result)
         manifest = export_snapshot(db, cidr_db, out_path, commit=commit, require_all=True)
     finally:
         cidr_db.close()
@@ -1015,7 +1176,11 @@ def _import_provider(
         if not persisted.get("ok"):
             logger.warning("CIDR snapshot persist returned error for %s: %s", key, persisted.get("error"))
             return {"status": "error", "error": "снимок: не удалось записать пул провайдера"}
-        return {"status": status, "cidr_count": persisted["count"], "source": entry.get("source")}
+        imported = {"status": status, "cidr_count": persisted["count"], "source": entry.get("source")}
+        provenance = entry.get("provenance")
+        if isinstance(provenance, dict) and provenance:
+            imported["provenance"] = provenance
+        return imported
     finally:
         raw_path.unlink(missing_ok=True)
         normalized_path.unlink(missing_ok=True)

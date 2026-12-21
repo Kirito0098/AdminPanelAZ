@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  SNAPSHOT_ASSET: adminpanelaz-cidr-snapshot-v1.zip
+  SNAPSHOT_ASSET: adminpanelaz-cidr-snapshot-v2.zip
 
 jobs:
   build:
@@ -105,13 +105,17 @@ jobs:
           set -euo pipefail
           channel="cidr-snapshots"
           name="$SNAPSHOT_ASSET"
+          notes="Готовая база провайдеров CIDR, собирается раз в сутки: кнопка «Готовая БД с GitHub» на странице маршрутизации. Если в снимке есть резервная география, в архиве лежит NOTICE.txt с атрибуцией DB-IP Country Lite: https://db-ip.com, лицензия CC BY 4.0 https://creativecommons.org/licenses/by/4.0/, адаптированное сопоставление, зеркало sapics/ip-location-db https://github.com/sapics/ip-location-db."
           cd "$RUNNER_TEMP"
           test -s "$name"
           sha256sum "$name" >"$name.sha256"
-          gh release view "$channel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$channel" --repo "$GITHUB_REPOSITORY" --prerelease \
+          if gh release view "$channel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$channel" --repo "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create "$channel" --repo "$GITHUB_REPOSITORY" --prerelease \
                  --target "$GITHUB_SHA" --title "CIDR snapshots" \
-                 --notes "Готовая база провайдеров CIDR, собирается раз в сутки: кнопка «Готовая БД с GitHub» на странице маршрутизации."
+                 --notes "$notes"
+          fi
           gh release delete-asset "$channel" "$name.sha256" --repo "$GITHUB_REPOSITORY" --yes >/dev/null 2>&1 || true
           gh release upload "$channel" "$name" --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$channel" "$name.sha256" --repo "$GITHUB_REPOSITORY" --clobber
