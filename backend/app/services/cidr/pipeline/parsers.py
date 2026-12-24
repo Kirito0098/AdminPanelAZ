@@ -1,29 +1,27 @@
 """CIDR parsing and normalization."""
-import ipaddress
 from datetime import datetime, timezone
 
 from app.services.cidr.pipeline.constants import (
     CIDR_V4_SCAN_PATTERN,
     _BGP_TOOLS_RAW_ALLOC_IPV4_PATTERN,
 )
+from app.services.cidr.pipeline.ipv4_ranges import IPV4_MAX, collapse_cidrs, format_ipv4_cidr, parse_ipv4_cidr
 
 
 def _normalize_cidrs(values):
-    cidrs = set()
+    ranges = set()
     for value in values:
         raw = str(value or "").strip()
         if not raw:
             continue
         try:
-            network = ipaddress.ip_network(raw, strict=False)
+            start, end = parse_ipv4_cidr(raw)
         except ValueError:
             continue
-        if network.version != 4:
+        if end - start == IPV4_MAX:
             continue
-        if network.prefixlen == 0:
-            continue
-        cidrs.add(str(network))
-    return sorted(cidrs)
+        ranges.add((start, end))
+    return sorted(format_ipv4_cidr(start, end) for start, end in ranges)
 
 def _normalize_single_cidr(raw):
     normalized = _normalize_cidrs([raw])
@@ -53,9 +51,8 @@ def _render_file_content(file_name, cidrs, source_name):
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     # Агрегируем смежные/поглощённые блоки перед записью
     try:
-        parsed = [ipaddress.ip_network(c, strict=False) for c in cidrs if c]
-        aggregated = [str(n) for n in ipaddress.collapse_addresses(parsed)]
-    except (ValueError, TypeError):
+        aggregated = collapse_cidrs(c for c in cidrs if c)
+    except ValueError:
         aggregated = list(cidrs)
     lines = [
         f"# Auto-generated CIDR list for {file_name}",

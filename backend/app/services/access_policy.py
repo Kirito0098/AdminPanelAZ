@@ -815,10 +815,16 @@ class AccessPolicyService:
             if banned != before:
                 self.write_banned_clients(banned)
 
-    def reconcile_openvpn_many(self, client_names: list[str], *, traffic_limit_changed: bool = False) -> set[str]:
-        """Reconcile many OpenVPN clients with one banned_clients read and at most one write per node."""
+    def reconcile_openvpn_many(
+        self, client_names: list[str], *, traffic_limit_changed: bool = False, force_write: bool = False
+    ) -> set[str]:
+        """Reconcile many OpenVPN clients with one banned_clients read and at most one write per node.
+
+        ``force_write`` rewrites the list even when it did not change: the mirror OpenVPN reads is a
+        copy of it and may be stale after the list was replaced behind the panel's back.
+        """
         names = [name for name in client_names if name]
-        if not names:
+        if not names and not force_write:
             return set()
         node_id = self._require_node_id()
         rows: dict[str, OpenVpnAccessPolicy] = {}
@@ -851,9 +857,26 @@ class AccessPolicyService:
                 name for name, row in rows.items() if row.block_reason != before_reasons.get(name)
             }
             self.db.commit()
-            if banned != before:
+            if banned != before or force_write:
                 self.write_banned_clients(banned)
         return changed_names
+
+    def restore_openvpn_bans(self) -> None:
+        """Rebuild the node's ban list from the panel database after a restore dropped banned_clients."""
+        node_id = self._require_node_id()
+        names = {
+            name
+            for (name,) in self.db.query(OpenVpnAccessPolicy.client_name).filter_by(node_id=node_id)
+            if not is_node_default_policy_client(name)
+        }
+        names.update(
+            name
+            for (name,) in self.db.query(OpenVpnBufferGuardEvent.common_name).filter(
+                OpenVpnBufferGuardEvent.node_id == node_id,
+                OpenVpnBufferGuardEvent.ban_expires_at > _now(),
+            )
+        )
+        self.reconcile_openvpn_many(sorted(names), force_write=True)
 
     def _reconcile_openvpn_banned(
         self,

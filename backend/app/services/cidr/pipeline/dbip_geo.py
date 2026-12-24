@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import bisect
 import hashlib
-import ipaddress
 import tempfile
 import threading
 import time
@@ -27,6 +26,13 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib import request
 from urllib.parse import urlparse
+
+from app.services.cidr.pipeline.ipv4_ranges import (
+    IPV4_MAX,
+    format_ipv4_cidr,
+    parse_ipv4_cidr,
+    split_range,
+)
 
 DBIP_DATA_URL = "https://db-ip.com"
 DBIP_LICENSE = "CC BY 4.0"
@@ -57,7 +63,6 @@ MAX_ROWS = 500_000
 MAX_ASSET_AGE_DAYS = 45
 _CSV_SPOOL_MEMORY_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
-_IPV4_MAX = (1 << 32) - 1
 
 
 def is_dbip_version(value) -> bool:
@@ -123,10 +128,10 @@ class DbipGeo:
             if not isinstance(raw_cidr, str) or not raw_cidr.strip():
                 raise ValueError("Некорректный CIDR")
             try:
-                network = ipaddress.ip_network(raw_cidr.strip(), strict=False)
+                start, end = parse_ipv4_cidr(raw_cidr.strip())
             except ValueError as exc:
                 raise ValueError(f"Некорректный CIDR: {raw_cidr!r}") from exc
-            if network.version != 4 or network.prefixlen == 0:
+            if end - start == IPV4_MAX:
                 raise ValueError(f"Некорректный IPv4 CIDR: {raw_cidr!r}")
 
             region = item.get("region") or None
@@ -146,7 +151,7 @@ class DbipGeo:
                     for code in countries
                 ):
                     raise ValueError("Некорректные существующие страны CIDR")
-            parsed.append((network, region, countries))
+            parsed.append((start, end, region, countries))
         return parsed
 
     def _ensure_loaded(self):
@@ -241,23 +246,18 @@ class DbipGeo:
 
     def _enrich_validated(self, parsed):
         result = []
-        for network, region, existing_countries in parsed:
+        for start, end, region, existing_countries in parsed:
             if existing_countries:
                 result.append({
-                    "cidr": str(network),
+                    "cidr": format_ipv4_cidr(start, end),
                     "region": region,
                     "countries": existing_countries,
                 })
                 continue
-            start = int(network.network_address)
-            end = int(network.broadcast_address)
             for seg_start, seg_end, code in self._segments(start, end):
-                for prefix in ipaddress.summarize_address_range(
-                    ipaddress.IPv4Address(seg_start),
-                    ipaddress.IPv4Address(seg_end),
-                ):
+                for block in split_range(seg_start, seg_end):
                     result.append({
-                        "cidr": str(prefix),
+                        "cidr": format_ipv4_cidr(*block),
                         "region": region,
                         "countries": [code],
                     })
@@ -412,7 +412,7 @@ def _parse_dataset(stream, starts, ends, codes, deadline):
             raise ValueError("Некорректный диапазон IPv4 в DB-IP CSV")
         start = int(start_raw)
         end = int(end_raw)
-        if start > end or end > _IPV4_MAX:
+        if start > end or end > IPV4_MAX:
             raise ValueError("Некорректный диапазон IPv4 в DB-IP CSV")
         try:
             code = code_raw.decode("ascii")

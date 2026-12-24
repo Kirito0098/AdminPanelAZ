@@ -218,6 +218,9 @@ def _config_file_detail_note(primary_fp: dict[str, str], replica_fp: dict[str, s
     return "Детализация по файлам недоступна на основном узле — обновите node agent и повторите проверку."
 
 
+BANNED_CLIENTS_FILE = "banned_clients"
+
+
 def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -> dict[str, Any] | None:
     primary_agg = primary_fp.get(CONFIG_FP_PREFIX)
     replica_agg = replica_fp.get(CONFIG_FP_PREFIX)
@@ -231,7 +234,11 @@ def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -
     only_replica: list[str] = []
     detail: str | None = None
 
+    bans_differ = False
     if has_primary_detail and has_replica_detail:
+        # Баны панель ведёт на каждом узле по политикам доступа, список может законно отличаться
+        # (кулдаун, Buffer Guard) или отсутствовать: это не расхождение config/.
+        bans_differ = primary_files.pop(BANNED_CLIENTS_FILE, None) != replica_files.pop(BANNED_CLIENTS_FILE, None)
         for name in sorted(set(primary_files) | set(replica_files)):
             primary_hash = primary_files.get(name)
             replica_hash = replica_files.get(name)
@@ -246,7 +253,8 @@ def _config_files_diff(primary_fp: dict[str, str], replica_fp: dict[str, str]) -
 
     # Равные агрегаты и никаких различий — это паритет: отсутствие пофайловой
     # детализации на одной стороне (старый агент) не делает группу неготовой.
-    if primary_agg == replica_agg and not changed_files and not only_primary and not only_replica:
+    # Агрегат считает узел вместе с banned_clients, поэтому разница только в банах его тоже меняет.
+    if (primary_agg == replica_agg or bans_differ) and not changed_files and not only_primary and not only_replica:
         return None
 
     result: dict[str, Any] = {

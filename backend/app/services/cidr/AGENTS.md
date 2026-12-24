@@ -8,7 +8,7 @@ CIDR routing pipeline: provider list CRUD (`cidr/` root) + compile/deploy/apply 
 - `cidr_tasks.py` / `cidr_scheduler.py` / `cidr_notify.py` — cooperative-cancel tasks, nightly cron, Telegram notify.
 - `pipeline/orchestrator.py` — ingest → compile → deploy → apply → rollback composition.
 - `pipeline/db_service.py` — `CidrDbUpdaterService` (2.4k LOC, highest risk): provider download/ASN/parallel fetch/persist.
-- `pipeline/db_pipeline.py` — DB → route files; `route_limits.py` budget allocation; `geo.py`/`antifilter.py`/`dpi.py` filtering; `deploy.py` artifacts/backup; `constants.py` `LIST_DIR` etc.
+- `pipeline/db_pipeline.py` — DB → route files; `route_limits.py` budget allocation; `geo.py`/`antifilter.py`/`dpi.py` filtering; `ipv4_ranges.py` integer range math (use it instead of `ipaddress` for whole pools); `deploy.py` artifacts/backup; `constants.py` `LIST_DIR` etc.
 
 ## CONVENTIONS
 - Two DBs: main SQLAlchemy session + CIDR SQLite (`CidrSessionLocal` from `app/cidr_database.py`). `CidrDbUpdaterService(db=..., cidr_db=...)`.

@@ -1,9 +1,9 @@
 """Antifilter overlap index for DB-backed filtering."""
 import bisect
-import ipaddress
 import time
 
 from app.services.cidr.pipeline.constants import _ANTIFILTER_INDEX_CACHE
+from app.services.cidr.pipeline.ipv4_ranges import IPV4_MAX, parse_ipv4_cidr
 
 def _build_antifilter_overlap_index(cidr_strs):
     """Build sorted ranges + prefix-max-end array for O(log n) overlap queries.
@@ -16,11 +16,11 @@ def _build_antifilter_overlap_index(cidr_strs):
     ranges = []
     for c in cidr_strs:
         try:
-            net = ipaddress.ip_network(c, strict=False)
-            if net.prefixlen > 0:
-                ranges.append((int(net.network_address), int(net.broadcast_address)))
+            start, end = parse_ipv4_cidr(c)
         except ValueError:
-            pass
+            continue
+        if end - start < IPV4_MAX:
+            ranges.append((start, end))
     ranges.sort()
     starts = [r[0] for r in ranges]
     max_ends = []
@@ -35,9 +35,7 @@ def _cidr_overlaps_index(cidr_str, ranges, starts, max_ends):
     if not ranges:
         return False
     try:
-        net = ipaddress.ip_network(cidr_str, strict=False)
-        ps = int(net.network_address)
-        pe = int(net.broadcast_address)
+        ps, pe = parse_ipv4_cidr(cidr_str)
         idx = bisect.bisect_right(starts, pe) - 1
         if idx < 0:
             return False
@@ -57,9 +55,7 @@ def _cidr_contained_in_index(cidr_str, ranges, starts, max_ends):
     if not ranges:
         return False
     try:
-        net = ipaddress.ip_network(cidr_str, strict=False)
-        ps = int(net.network_address)
-        pe = int(net.broadcast_address)
+        ps, pe = parse_ipv4_cidr(cidr_str)
         idx = bisect.bisect_right(starts, ps) - 1
         if idx < 0:
             return False

@@ -548,9 +548,22 @@ def _reapply_blocks_after_failure(reapply, db: Session, replica_node: Node, repl
         logger.warning("HA crypto sync: re-block after failure on %s also failed: %s", replica_node.name, exc)
 
 
+def _restore_openvpn_bans(db: Session, replica_node: Node, replica_adapter) -> None:
+    try:
+        _replica_policy_service(db, replica_node, replica_adapter).restore_openvpn_bans()
+    except Exception as exc:  # noqa: BLE001 - reported together with the other protocols' errors
+        raise RuntimeError(
+            f"Не удалось вернуть блокировки OpenVPN на реплике {replica_node.name}: {exc}"
+        ) from exc
+
+
 def reapply_blocked_runtime_policies(db: Session, replica_node: Node, replica_adapter, *, awg2: bool) -> None:
-    """Re-block runtime-only peers on a replica after its policy rows were replaced."""
+    """Re-block clients on a replica after the HA restore and the copy of its policy rows."""
     errors: list[str] = []
+    try:
+        _restore_openvpn_bans(db, replica_node, replica_adapter)
+    except RuntimeError as exc:
+        errors.append(str(exc))
     try:
         _reapply_blocked_wireguard_policies(db, replica_node, replica_adapter)
     except RuntimeError as exc:
