@@ -23,9 +23,10 @@ from app.models import (
     NodeStatus,
     NodeSyncGroup,
     OpenVpnAccessPolicy,
+    OpenVpnBufferGuardEvent,
     WgAccessPolicy,
 )
-from app.services.node_sync import policy_sync
+from app.services.node_sync import policy_sync, verify, vpn_state_sync
 
 
 def _naive_utcnow() -> datetime:
@@ -180,3 +181,57 @@ def test_heal_reports_replica_error_without_aborting(db, topology):
 
     assert result["success"] is False
     assert result["errors"]
+
+
+def test_push_full_reblock_restores_openvpn_bans(db, topology):
+    """client.sh 8 does not archive banned_clients, so the HA restore leaves the replica without bans (#37)."""
+    _primary, replica, _group = topology
+    _seed(db, [replica], plain_openvpn=1, permanent_ovpn=1)
+    db.add(
+        OpenVpnBufferGuardEvent(
+            node_id=replica.id,
+            unit="openvpn",
+            mode="kill_restart_temp_ban",
+            common_name="guarded",
+            ban_expires_at=_naive_utcnow() + timedelta(hours=1),
+        )
+    )
+    db.commit()
+    adapter = _adapter()
+
+    vpn_state_sync.reapply_blocked_runtime_policies(db, replica, adapter, awg2=False)
+
+    name, content = adapter.write_config_file.call_args.args
+    assert name == "banned_clients"
+    assert set(content.split()) == {"banned-00", "guarded"}
+    # Зеркало, которое читает OpenVPN, обновляется вместе со списком.
+    adapter.ensure_openvpn_ban_check.assert_called()
+
+
+def test_push_full_reblock_clears_stale_openvpn_mirror(db, topology):
+    _primary, replica, _group = topology
+    _seed(db, [replica], plain_openvpn=1)
+    adapter = _adapter()
+
+    vpn_state_sync.reapply_blocked_runtime_policies(db, replica, adapter, awg2=False)
+
+    adapter.write_config_file.assert_called_once()
+    adapter.ensure_openvpn_ban_check.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("primary_files", "replica_files", "drift"),
+    [
+        ({"a.txt": "1", "banned_clients": "x"}, {"a.txt": "1"}, None),
+        ({"a.txt": "1"}, {"a.txt": "1", "banned_clients": "x"}, None),
+        ({"a.txt": "1", "banned_clients": "x"}, {"a.txt": "1", "banned_clients": "y"}, None),
+        ({"a.txt": "1", "banned_clients": "x"}, {"a.txt": "2"}, ["a.txt"]),
+    ],
+)
+def test_verify_ignores_only_the_ban_list(primary_files, replica_files, drift):
+    def fingerprints(files, aggregate):
+        return {"antizapret/config": aggregate, **{f"antizapret/config/{k}": v for k, v in files.items()}}
+
+    mismatches = verify._fingerprint_mismatches(fingerprints(primary_files, "p"), fingerprints(replica_files, "r"))
+
+    assert [item["changed_files"] for item in mismatches] == ([] if drift is None else [drift])

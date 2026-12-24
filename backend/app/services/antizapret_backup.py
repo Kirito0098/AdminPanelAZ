@@ -243,10 +243,9 @@ class AntizapretBackupService:
 
         A reused replica may keep provider include files from an older panel; Verify counts
         them as drift, so drop ``AP-*-include-ips.txt`` files the primary does not have.
-        ``banned_clients`` is optional on the primary: the archive carries it only when it
-        exists there, so the replica must have it only in that case as well. A missing file
-        already means "no bans" for the runtime, so an invented empty one is pure Verify
-        drift.
+        ``client.sh 8`` archives only ``config/*.txt``, so ``banned_clients`` never arrives here:
+        the replica's own copy is stale and goes away, and Push full rebuilds the list from the
+        access policies (``AccessPolicyService.restore_openvpn_bans``).
         """
         replica_config = self.install_dir / "config"
         replica_config.mkdir(parents=True, exist_ok=True)
