@@ -21,10 +21,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # Секция [Unreleased] запрещена в релизе (тег или PR из release/X.Y.Z), в остальных PR она нормальна.
       - name: Check release versions
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             ./scripts/check-release-versions.sh --tag "$GITHUB_REF_NAME"
-          else
+          elif [[ "$HEAD_REF" == release/* ]]; then
             ./scripts/check-release-versions.sh
+          else
+            ./scripts/check-release-versions.sh --allow-unreleased
           fi

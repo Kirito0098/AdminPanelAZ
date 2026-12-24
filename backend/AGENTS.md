@@ -28,4 +28,4 @@ FastAPI panel (uvicorn, systemd `adminpanelaz`), two standalone agent apps, and 
 ## NOTES
 - Import smoke for the whole chain: `PYTHONPATH=. python -c "from app.main import app"` with `NODE_AGENT_MODE=dev` (a broken import anywhere yields nginx 502 in prod).
 - Demo data for the proxy↔HA ownership UI: `scripts/seed_proxy_link_demo.py [--cleanup]` writes to the configured DB - dev machines only, never on this live host.
-- Dev deps install: `pip install -r requirements-dev.txt`; audit: `pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-4146` (documented ignore, review on each bump).
+- Dev deps install: `pip install -r requirements-dev.txt`; audit: `pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-4146 --ignore-vuln CVE-2026-137940` (documented ignores, review on each bump).

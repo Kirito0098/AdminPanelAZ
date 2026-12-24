@@ -20,7 +20,7 @@ from app import models as m
 from app.cidr_database import CidrBase
 from app.database import Base
 from app.services.cidr import snapshot
-from app.services.cidr.pipeline import cidr_csv_import
+from app.services.cidr.pipeline import cidr_csv_import, dbip_geo
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY, PROVIDER_SOURCES
 
@@ -51,13 +51,14 @@ def _seed(
     region=None,
     countries=None,
     last_refreshed_at=None,
+    source_used="ripe-stat",
 ):
     db.add(
         m.ProviderMeta(
             provider_key=key,
             cidr_count=len(cidrs),
             refresh_status=status,
-            source_used="ripe-stat",
+            source_used=source_used,
             expected_asn_min=1,
             asn_count=1,
             active_asn_count=1,
@@ -571,6 +572,104 @@ def test_snapshot_retries_only_partial_provider_and_requires_recovery(dest, tmp_
     assert "::warning::" not in log
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_snapshot_ci_reports_fallback_and_reuses_service_for_retry(dest, tmp_path, monkeypatch, capsys, recovers):
+    from app import cidr_database, database
+    from app.services.cidr.pipeline import db_service, provider_sources
+
+    db, cidr_db = dest
+    monkeypatch.setattr(database, "engine", db.get_bind())
+    monkeypatch.setattr(database, "SessionLocal", lambda: db)
+    monkeypatch.setattr(cidr_database, "cidr_engine", cidr_db.get_bind())
+    monkeypatch.setattr(cidr_database, "CidrSessionLocal", lambda: cidr_db)
+    monkeypatch.setattr(snapshot.time, "sleep", lambda _: None)
+    monkeypatch.setattr(provider_sources, "PROVIDER_SOURCES", {
+        KEY_A: [{"name": "plain", "url": "plain", "format": "cidr_text"}],
+        KEY_B: [{"name": "other", "url": "other", "format": "cidr_text"}],
+    })
+    instances = []
+    calls = []
+
+    class FakeUpdater:
+        def __init__(self, *, db, cidr_db=None):
+            self.db = db
+            self.cidr_db = cidr_db
+            instances.append(self)
+
+        def refresh_all_providers(self, *, triggered_by, selected_files=None, **kwargs):
+            calls.append((id(self), selected_files))
+            if selected_files is None:
+                _seed(self.db, self.cidr_db, KEY_A, [NET_1], status="partial", source_used="plain")
+                _seed(self.db, self.cidr_db, KEY_B, [NET_2], source_used="ripe-stat")
+                return {
+                    "status": "partial",
+                    "providers_updated": 2,
+                    "providers_failed": 0,
+                    "per_provider": {
+                        KEY_A: {
+                            "status": "partial",
+                            "cidr_count": 1,
+                            "source": "plain",
+                            "error": None,
+                            "partial_reasons_by_source": [{"source": "dbip", "reason": "ValueError: unavailable"}],
+                            "source_details": [],
+                        },
+                        KEY_B: {
+                            "status": "ok",
+                            "cidr_count": 1,
+                            "source": "ripe-stat",
+                            "error": None,
+                            "partial_reasons_by_source": [],
+                            "source_details": [],
+                        },
+                    },
+                }
+            meta = self.db.query(m.ProviderMeta).filter_by(provider_key=KEY_A).one()
+            meta.refresh_status = "ok" if recovers else "partial"
+            meta.source_used = "dbip:2026-12-01; plain" if recovers else "plain"
+            self.db.commit()
+            info = {
+                "status": "ok" if recovers else "partial",
+                "cidr_count": 1,
+                "source": "dbip:2026-12-01; plain" if recovers else "plain",
+                "error": None,
+                "partial_reasons_by_source": []
+                if recovers
+                else [{"source": "dbip", "reason": "ValueError: checksum mismatch"}],
+                "source_details": [],
+            }
+            return {
+                "status": "ok" if recovers else "partial",
+                "providers_updated": 1,
+                "providers_failed": 0,
+                "per_provider": {KEY_A: info},
+            }
+
+    monkeypatch.setattr(db_service, "CidrDbUpdaterService", FakeUpdater)
+    out = tmp_path / "ci.zip"
+    if recovers:
+        manifest = snapshot.build_snapshot(out)
+        assert manifest["providers"][KEY_A]["provenance"]["version"] == "2026-12-01"
+        assert out.is_file()
+    else:
+        with pytest.raises(snapshot.SnapshotError):
+            snapshot.build_snapshot(out)
+        assert not out.exists()
+    assert len(instances) == 1
+    assert [selected for _, selected in calls] == [None, [KEY_A]]
+    assert all(instance_id == id(instances[0]) for instance_id, _ in calls)
+    log = capsys.readouterr().err
+    if recovers:
+        assert any(
+            KEY_A in line and "recovered via fallback" in line and "dbip:2026-12-01" in line
+            for line in log.splitlines()
+        )
+        assert any("providers recovered via fallback" in line and KEY_A in line for line in log.splitlines())
+    else:
+        assert any(KEY_A in line and "checksum mismatch" in line for line in log.splitlines())
+        assert any("снимок неполный, диагностика" in line and KEY_A in line for line in log.splitlines())
+
+
 def test_export_require_all_refuses_incomplete_snapshot(source, tmp_path):
     db, cidr_db = source
     _seed(db, cidr_db, KEY_A, [NET_1])
@@ -581,16 +680,102 @@ def test_export_require_all_refuses_incomplete_snapshot(source, tmp_path):
     assert not out.exists()
 
 
-def test_export_require_all_refuses_partial_provider(source, tmp_path, monkeypatch):
+def test_export_adds_dbip_provenance_and_notice_when_used(source, tmp_path):
+    db, cidr_db = source
+    dbip_version, used_key = "2026-12-01", KEY_A
+    _seed(db, cidr_db, KEY_A, [NET_1], source_used=f"dbip:{dbip_version}; ripe-stat")
+    _seed(db, cidr_db, KEY_B, [NET_2], source_used="ripe-stat")
+    out = tmp_path / "provenance.zip"
+
+    manifest = snapshot.export_snapshot(db, cidr_db, out, commit="abc")
+
+    assert manifest["schema_version"] == snapshot.SCHEMA_VERSION == 2
+    assert manifest["providers"][KEY_A]["source"] == f"dbip:{dbip_version}; ripe-stat"
+    provenance = manifest["providers"][KEY_A]["provenance"]
+    assert provenance["version"] == dbip_version
+    assert provenance["source"] == dbip_geo.DBIP_CSV_URL
+    assert provenance["mirror"] == dbip_geo.DBIP_MIRROR_URL
+    assert provenance["checksum"] == dbip_geo.DBIP_CHECKSUM_URL
+    assert provenance["license"] == "CC BY 4.0"
+    assert provenance["license_url"] == dbip_geo.DBIP_LICENSE_URL
+    assert provenance["notice"] == snapshot.DBIP_NOTICE_MEMBER
+    assert "https://db-ip.com" in provenance["attribution"]
+    assert "https://creativecommons.org/licenses/by/4.0/" in provenance["attribution"]
+    assert "provenance" not in manifest["providers"][KEY_B]
+    with zipfile.ZipFile(out) as archive:
+        names = set(archive.namelist())
+        assert snapshot.DBIP_NOTICE_MEMBER in names
+        notice = archive.read(snapshot.DBIP_NOTICE_MEMBER).decode("utf-8")
+    for expected in (
+        "DB-IP",
+        "db-ip.com",
+        dbip_geo.DBIP_LICENSE_URL,
+        dbip_geo.DBIP_MIRROR_URL,
+        dbip_geo.DBIP_CSV_URL,
+        dbip_geo.DBIP_CHECKSUM_URL,
+        dbip_version,
+        used_key,
+        "adapted",
+    ):
+        assert expected in notice
+    assert KEY_B not in notice
+
+
+def test_export_without_dbip_has_no_provenance_or_notice(source, tmp_path):
     db, cidr_db = source
     _seed(db, cidr_db, KEY_A, [NET_1])
-    _seed(db, cidr_db, KEY_B, [NET_2], status="partial")
+    out = tmp_path / "plain.zip"
+
+    manifest = snapshot.export_snapshot(db, cidr_db, out)
+
+    assert "provenance" not in manifest["providers"][KEY_A]
+    with zipfile.ZipFile(out) as archive:
+        assert snapshot.DBIP_NOTICE_MEMBER not in archive.namelist()
+
+
+@pytest.mark.parametrize("source_used", ["dbip:2026-12-01; ripe-stat", "snapshot:dbip:2026-12-01; ripe-stat"])
+def test_dbip_snapshot_roundtrip_preserves_source(source, dest, tmp_path, monkeypatch, source_used):
+    src_db, src_cidr_db = source
+    _seed(src_db, src_cidr_db, KEY_A, [NET_1], source_used=source_used)
+    monkeypatch.setattr(snapshot, "_snapshot_provider_keys", lambda: [KEY_A])
+    path = tmp_path / "dbip.zip"
+    manifest = snapshot.export_snapshot(src_db, src_cidr_db, path, require_all=True)
+    assert manifest["providers"][KEY_A]["provenance"]["version"] == "2026-12-01"
+
+    db, cidr_db = dest
+    result = snapshot.import_snapshot(db, path, triggered_by="snapshot:test")
+
+    assert result["status"] == "ok"
+    assert result["per_provider"][KEY_A]["source"] == source_used
+    assert result["per_provider"][KEY_A]["provenance"]["version"] == "2026-12-01"
+    assert _pool(cidr_db, KEY_A) == {NET_1}
+    meta = db.query(m.ProviderMeta).filter_by(provider_key=KEY_A).one()
+    assert meta.source_used == f"snapshot:{source_used}"
+
+
+def test_export_rejects_malformed_dbip_source_marker(source, tmp_path):
+    db, cidr_db = source
+    _seed(db, cidr_db, KEY_A, [NET_1], source_used="dbip:not-a-date; ripe-stat")
+    out = tmp_path / "bad-dbip.zip"
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.export_snapshot(db, cidr_db, out)
+    assert not out.exists()
+    assert not out.with_name(out.name + ".tmp").exists()
+
+
+@pytest.mark.parametrize("source_used", ["ripe-stat", "dbip:2026-12-01; ripe-stat"])
+def test_export_require_all_refuses_partial_provider(source, tmp_path, monkeypatch, source_used):
+    db, cidr_db = source
+    _seed(db, cidr_db, KEY_A, [NET_1])
+    _seed(db, cidr_db, KEY_B, [NET_2], status="partial", source_used=source_used)
     monkeypatch.setattr(snapshot, "_snapshot_provider_keys", lambda: [KEY_A, KEY_B])
     out = tmp_path / "partial.zip"
 
     with pytest.raises(snapshot.SnapshotError):
         snapshot.export_snapshot(db, cidr_db, out, require_all=True)
     assert not out.exists()
+    assert not out.with_name(out.name + ".tmp").exists()
 
 
 GEO_SPLIT = ["8.8.8.0/24", "8.8.9.0/24", "8.8.10.0/24", "8.8.11.0/24"]
@@ -675,3 +860,25 @@ def test_workflow_publishes_checksum_after_zip_and_removes_stale_checksum():
     upload_zip = run_script.find('upload "$channel" "$name"')
     upload_sha = run_script.find('upload "$channel" "$name.sha256"')
     assert 0 <= delete_pos < upload_zip < upload_sha
+
+
+def test_previous_schema_snapshot_is_rejected_before_any_write(tmp_path, dest):
+    db, cidr_db = dest
+    archive_path = _write_archive(tmp_path / "v1.zip", {KEY_A: [NET_1]}, schema_version=1)
+
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
+    assert db.query(m.CidrDbRefreshLog).count() == 0
+    assert _pool(cidr_db, KEY_A) == set()
+
+
+def test_workflow_updates_notes_on_existing_release():
+    doc = _workflow_doc()
+    run_script = "\n".join(step.get("run", "") for step in doc["jobs"]["publish"]["steps"])
+
+    assert "release create" in run_script
+    assert "release edit" in run_script
+    assert run_script.count('--notes "$notes"') == 2
+    assert run_script.count("notes=") == 1
+    assert "db-ip.com" in run_script
+    assert run_script.find("notes=") < run_script.find("release edit")

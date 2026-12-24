@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Route, Search, Pencil, Play } from 'lucide-react'
+import DbipAttribution from '@/components/routing/DbipAttribution'
 import ProviderEditorDialog from '@/components/routing/ProviderEditorDialog'
 import ProviderFilterBar, { type ProviderFilterStatusOption } from '@/components/routing/ProviderFilterBar'
+import ProviderGeoSource from '@/components/routing/ProviderGeoSource'
 import { filterProviders, type ProviderQuickFilter } from '@/components/routing/providerFilters'
 import { ROUTING_TAB_UPDATE, STAGE_BUILD, STAGE_DEPLOY } from '@/components/routing/routingLabels'
 import type { RoutingTab, RoutingWorkflowState } from '@/components/routing/routingWorkflow'
@@ -14,7 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import type { CidrDbStatus, CidrProviderInfo, Node } from '@/types'
-import { formatDt, formatCompactCount, pluralProviders, providerCategoryLabel, providerSlug, statusBadgeVariant, statusLabel } from './utils'
+import { formatDt, formatCompactCount, parseProviderGeoSource, pluralProviders, providerCategoryLabel, providerSlug, statusBadgeVariant, statusLabel } from './utils'
 
 interface ProvidersTabProps {
   providers: CidrProviderInfo[]
@@ -186,6 +188,8 @@ function ProviderListItem({
         <span>{formatDt(dbMeta?.last_refreshed_at)}</span>
         {rowHint && <span className="text-amber-600 dark:text-amber-400">{rowHint}</span>}
       </div>
+
+      <ProviderGeoSource source={dbMeta?.source_used} className="text-[11px]" />
     </article>
   )
 }
@@ -255,6 +259,15 @@ export default function ProvidersTab({
         needsDeploy: (provider) => providerNeedsDeploy(cidrDb, provider),
       }),
     [providers, cidrDb, query, statusFilter, categoryFilter, quickFilter],
+  )
+
+  const hasDbipGeo = useMemo(
+    () =>
+      providers.some(
+        (provider) =>
+          parseProviderGeoSource(cidrDb?.providers?.[provider.filename]?.source_used)?.provider === 'dbip',
+      ),
+    [providers, cidrDb],
   )
 
   if (providers.length === 0) {
@@ -447,6 +460,8 @@ export default function ProvidersTab({
             CIDR: <strong>БД</strong> — SQLite на контроллере · <strong>Контр.</strong> — собранный
             файл · <strong>Узел</strong> — файл на VPN-сервере
           </p>
+
+          {hasDbipGeo && <DbipAttribution />}
 
           {filtered.length === 0 ? (
             <EmptyState

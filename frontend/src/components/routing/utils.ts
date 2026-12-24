@@ -140,6 +140,71 @@ export function formatCompactCount(value: number): string {
   return value.toLocaleString('ru-RU')
 }
 
+type ProviderGeoSourceProvider = 'dbip' | 'ripe'
+
+export interface ProviderGeoSourceInfo {
+  provider: ProviderGeoSourceProvider
+  /** Дата версии DB-IP (YYYY-MM-DD), если источник — DB-IP. */
+  version: string | null
+  fromSnapshot: boolean
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_RE.test(value)) return false
+  const year = Number(value.slice(0, 4))
+  const month = Number(value.slice(5, 7))
+  const day = Number(value.slice(8, 10))
+  if (year < 1000) return false
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  )
+}
+
+/**
+ * Разбирает `source_used` провайдера: локальный `dbip:YYYY-MM-DD; ...`,
+ * снимок `snapshot:dbip:YYYY-MM-DD; ...` и явный RIPE geo-источник.
+ * Пустое/устаревшее поле и неизвестные источники дают null.
+ */
+export function parseProviderGeoSource(source?: string | null): ProviderGeoSourceInfo | null {
+  if (typeof source !== 'string') return null
+  let text = source.trim()
+  if (!text) return null
+
+  let fromSnapshot = false
+  while (text.startsWith('snapshot:')) {
+    fromSnapshot = true
+    text = text.slice('snapshot:'.length).trimStart()
+  }
+
+  if (text.startsWith('dbip:')) {
+    const version = text.slice('dbip:'.length).split(/[;,]/u, 1)[0].trim()
+    if (!isValidIsoDate(version)) return null
+    return { provider: 'dbip', version, fromSnapshot }
+  }
+
+  const tokens = text.split(/[;,]/u).map((token) => token.trim())
+  if (tokens.some((token) => /^ripe-as\d+-geo$/i.test(token))) {
+    return { provider: 'ripe', version: null, fromSnapshot }
+  }
+  return null
+}
+
+export function providerGeoSourceTitle(info: ProviderGeoSourceInfo): string {
+  if (info.provider === 'dbip') {
+    const snapshotNote = info.fromSnapshot ? ' · из снимка' : ''
+    return (
+      `DB-IP Country Lite (${info.version}): адаптированное сопоставление стран, ` +
+      `зеркало sapics/ip-location-db${snapshotNote}`
+    )
+  }
+  return 'Гео-данные RIPE Stat'
+}
+
 /** «1 провайдер», «2 провайдера», «5 провайдеров» */
 export function pluralProviders(count: number): string {
   return `${count} ${pluralRu(count, ['провайдер', 'провайдера', 'провайдеров'])}`

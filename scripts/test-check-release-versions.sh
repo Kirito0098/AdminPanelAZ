@@ -152,6 +152,24 @@ if [[ "$status" -ne 0 ]] && grep -qF "Unreleased" <<<"$out"; then
 else
   bad "Unreleased: код $status: $out"
 fi
+run_check --allow-unreleased
+if [[ "$status" -eq 0 ]]; then ok "обычный PR с Unreleased"; else bad "обычный PR с Unreleased: код $status: $out"; fi
+run_check --allow-unreleased --tag v9.9.9
+if [[ "$status" -ne 0 ]] && grep -qF "Unreleased" <<<"$out"; then
+  ok "тег с Unreleased"
+else
+  bad "тег с Unreleased: код $status: $out"
+fi
+
+echo "[test] заголовок, который панель примет за релиз"
+make_tree
+sed -i '/^## \[9\.9\.9\]/i ## [Не выпущено]\n' "$TREE/CHANGELOG.md"
+run_check --allow-unreleased
+if [[ "$status" -ne 0 ]] && grep -qF "примет за релиз" <<<"$out"; then
+  ok "чужой заголовок"
+else
+  bad "чужой заголовок: код $status: $out"
+fi
 
 echo "[test] нет пункта в «Быстрая навигация»"
 make_tree

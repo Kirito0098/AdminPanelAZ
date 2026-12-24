@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { CloudDownload } from 'lucide-react'
+import DbipAttribution from '@/components/routing/DbipAttribution'
 import ProviderFilterBar from '@/components/routing/ProviderFilterBar'
+import ProviderGeoSource from '@/components/routing/ProviderGeoSource'
 import { filterProviders } from '@/components/routing/providerFilters'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,6 +10,7 @@ import { cn } from '@/lib/utils'
 import type { CidrDbStatus, CidrProviderInfo } from '@/types'
 import {
   formatCompactCount,
+  parseProviderGeoSource,
   providerCategoryLabel,
   providerSlug,
   providerStatusTone,
@@ -115,6 +118,15 @@ export default function ProviderFileSelection({
         0,
       ),
     [cidrDb?.providers, selectedFiles],
+  )
+
+  const hasDbipGeo = useMemo(
+    () =>
+      providers.some(
+        (provider) =>
+          parseProviderGeoSource(cidrDb?.providers?.[provider.filename]?.source_used)?.provider === 'dbip',
+      ),
+    [providers, cidrDb],
   )
 
   return (
@@ -247,6 +259,11 @@ export default function ProviderFileSelection({
                       </span>
                     </span>
                   </span>
+                  {parseProviderGeoSource(dbMeta?.source_used) && (
+                    <span className="mt-0.5 block break-words text-[10px] leading-tight">
+                      <ProviderGeoSource source={dbMeta?.source_used} compact />
+                    </span>
+                  )}
                 </span>
               </label>
 
@@ -272,6 +289,8 @@ export default function ProviderFileSelection({
       {filtered.length === 0 && (
         <p className="text-center text-sm text-muted-foreground py-6">Ничего не найдено по фильтру</p>
       )}
+
+      {hasDbipGeo && <DbipAttribution />}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs">
         <span className="text-muted-foreground">

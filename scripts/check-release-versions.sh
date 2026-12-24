@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Сверяет версию панели из frontend/package.json с lock-файлом, README.md, CHANGELOG.md, node agent и тегом.
 # Сообщает обо всех расхождениях сразу и выходит с кодом 1, если хотя бы одно найдено.
+# --allow-unreleased — секция «## [Unreleased]» в CHANGELOG.md допустима (обычный PR в main, не релиз);
+# с --tag не действует: в выпущенной версии такой секции быть не должно.
 set -euo pipefail
 
 ROOT_DIR="${ROOT_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
 
 tag=""
+allow_unreleased=false
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --tag)
@@ -18,6 +21,10 @@ while [[ "$#" -gt 0 ]]; do
       ;;
     --tag=*)
       tag="${1#--tag=}"
+      shift
+      ;;
+    --allow-unreleased)
+      allow_unreleased=true
       shift
       ;;
     *)
@@ -145,8 +152,13 @@ else
   if ! grep -qE "^## \[${version_re}\] - " "$changelog"; then
     add_error "CHANGELOG.md: нет секции «## [$version] - дата»"
   fi
-  if grep -qE '^## \[Unreleased\]' "$changelog"; then
+  if [[ "$allow_unreleased" != true || -n "$tag" ]] && grep -qE '^## \[Unreleased\]' "$changelog"; then
     add_error "CHANGELOG.md: осталась секция «## [Unreleased]» — переименуйте её в [$version]"
+  fi
+  # Панель (changelog_remote.py) знает только [Unreleased]: любой другой заголовок она примет за релиз.
+  bad_heading="$(grep -m1 -E '^## \[[^0-9]' "$changelog" | grep -vE '^## \[Unreleased\]' || true)"
+  if [[ -n "$bad_heading" ]]; then
+    add_error "CHANGELOG.md: заголовок «$bad_heading» панель примет за релиз — нужен «## [Unreleased]» или «## [X.Y.Z] - дата»"
   fi
   nav="$(awk '
     /^## Быстрая навигация[[:space:]]*$/ { nav = 1; next }
