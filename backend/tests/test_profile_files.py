@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from fastapi import HTTPException
 
 from app.models import Node, VpnConfig, VpnType
@@ -227,3 +232,48 @@ def test_client_portal_refuses_foreign_profile_path(az_root: Path) -> None:
     assert content == "content"
     assert filename.endswith(".ovpn")
     read_file.assert_called_once()
+
+
+def _ovpn_with_cert(common_name: str) -> str:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    return f"client\n<cert>\n{cert.public_bytes(serialization.Encoding.PEM).decode()}</cert>\n"
+
+
+def test_default_antizapret_client_gets_only_its_own_shortened_profiles(az_root: Path, tmp_path, monkeypatch) -> None:
+    """client.sh drops ``antizapret-`` from file names, so the file may also belong to a client ``client`` (#38)."""
+    wg_dir = tmp_path / "wireguard"
+    wg_dir.mkdir()
+    monkeypatch.setattr("app.services.antizapret.WIREGUARD_SERVER_CONFIG_DIR", wg_dir)
+    (wg_dir / "antizapret.conf").write_text(
+        "# Client = antizapret-client\n[Peer]\nAllowedIPs = 10.29.8.2/32\n\n"
+        "# Client = client\n[Peer]\nAllowedIPs = 10.29.8.3/32\n",
+        encoding="utf-8",
+    )
+    ovpn = _touch(az_root, "openvpn/antizapret/antizapret-client-(1.2.3.4).ovpn")
+    conf = _touch(az_root, "wireguard/antizapret/antizapret-client-(1.2.3.4)-wg.conf")
+    service = AntiZapretService(az_root)
+
+    def paths(vpn_type: VpnType) -> list[str]:
+        return [item["path"] for item in service.get_profile_files("antizapret-client", vpn_type)]
+
+    ovpn.write_text(_ovpn_with_cert("antizapret-client"), encoding="utf-8")
+    conf.write_text("[Interface]\nAddress = 10.29.8.2/32\n", encoding="utf-8")
+    assert paths(VpnType.openvpn) == [str(ovpn)]
+    assert paths(VpnType.wireguard) == [str(conf)]
+
+    ovpn.write_text(_ovpn_with_cert("client"), encoding="utf-8")
+    conf.write_text("[Interface]\nAddress = 10.29.8.3/32\n", encoding="utf-8")
+    assert paths(VpnType.openvpn) == []
+    assert paths(VpnType.wireguard) == []

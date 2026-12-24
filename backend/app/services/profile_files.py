@@ -109,6 +109,15 @@ def profile_filename_matches_client(filename: str, client_name: str, *, suffix: 
     return extract_client_from_profile_filename(filename, suffix=suffix) == client_name
 
 
+def script_profile_name(client_name: str) -> str:
+    """Name ``client.sh`` puts into profile file names: it drops ``antizapret-`` and then ``vpn-``.
+
+    AntiZapret's own first client ``antizapret-client`` therefore lives in ``antizapret-client-(host).ovpn``,
+    exactly where a client named ``client`` would.
+    """
+    return client_name.removeprefix("antizapret-").removeprefix("vpn-")
+
+
 def iter_client_profile_paths(directory: Path, client_name: str, suffix: str) -> list[Path]:
     if not directory.is_dir():
         return []

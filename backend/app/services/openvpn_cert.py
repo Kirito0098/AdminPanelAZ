@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 
 from cryptography import x509
+from cryptography.x509.oid import NameOID
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,15 @@ _CERT_BLOCK_RE = re.compile(
 def extract_pem_from_ovpn(content: str) -> str | None:
     match = _CERT_BLOCK_RE.search(content or "")
     return match.group(1).strip() if match else None
+
+
+def cert_common_name(pem: str) -> str | None:
+    try:
+        names = x509.load_pem_x509_certificate(pem.encode()).subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    except ValueError as exc:
+        logger.debug("cert CN parse failed: %s", exc)
+        return None
+    return str(names[0].value) if names else None
 
 
 def cert_not_after_utc(pem: str) -> datetime | None:

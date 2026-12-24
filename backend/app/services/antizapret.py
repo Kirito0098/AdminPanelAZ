@@ -23,7 +23,7 @@ from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
 from app.services.path_stash import stashed
-from app.services.profile_files import iter_client_profile_paths
+from app.services.profile_files import iter_client_profile_paths, script_profile_name
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -178,6 +178,16 @@ def _extract_to_staging(data: bytes, parent: Path, select: Callable[[str], bool]
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return staging
+
+
+_WG_ADDRESS_RE = re.compile(r"^Address\s*=\s*(\S+)", re.M)
+
+
+def _openvpn_profile_owner(content: str) -> str | None:
+    from app.services.openvpn_cert import cert_common_name, extract_pem_from_ovpn
+
+    pem = extract_pem_from_ovpn(content)
+    return cert_common_name(pem) if pem else None
 
 
 class AntiZapretService:
@@ -571,7 +581,7 @@ class AntiZapretService:
             ]
             for proto, variant, label, suffix in search_dirs:
                 directory = self.client_dir / proto / variant
-                for path in iter_client_profile_paths(directory, client_name, suffix):
+                for path in self._client_profile_paths(directory, client_name, suffix, _openvpn_profile_owner):
                     files.append({
                         "protocol": "openvpn",
                         "variant": label,
@@ -586,7 +596,9 @@ class AntiZapretService:
                 ("amneziawg", "vpn", "-am.conf"),
             ]:
                 directory = self.client_dir / proto / variant
-                for path in iter_client_profile_paths(directory, client_name, suffix):
+                for path in self._client_profile_paths(
+                    directory, client_name, suffix, lambda content, iface=variant: self._wg_profile_owner(content, iface)
+                ):
                     files.append({
                         "protocol": proto,
                         "variant": variant,
@@ -594,6 +606,42 @@ class AntiZapretService:
                         "path": str(path),
                     })
         return files
+
+    @staticmethod
+    def _client_profile_paths(
+        directory: Path, client_name: str, suffix: str, owner_of: Callable[[str], str | None]
+    ) -> list[Path]:
+        """Profiles of one client, including those whose name ``client.sh`` shortened.
+
+        ``antizapret-client`` and ``client`` share one file, so a shortened name is accepted only when
+        the profile itself proves whose it is.
+        """
+        paths = iter_client_profile_paths(directory, client_name, suffix)
+        short_name = script_profile_name(client_name)
+        if paths or not short_name or short_name == client_name:
+            return paths
+        owned: list[Path] = []
+        for path in iter_client_profile_paths(directory, short_name, suffix):
+            try:
+                owner = owner_of(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError as exc:
+                logger.warning("Cannot read profile %s to find its owner: %s", path, exc)
+                continue
+            if owner is not None and owner.lower() == client_name.lower():
+                owned.append(path)
+        return owned
+
+    def _wg_profile_owner(self, content: str, interface: str) -> str | None:
+        """Client whose tunnel address on ``interface`` is the profile's ``Address``."""
+        from app.services.client_local_ip import normalize_tunnel_ip, parse_wireguard_allowed_ips_by_client
+
+        match = _WG_ADDRESS_RE.search(content)
+        address = normalize_tunnel_ip(match.group(1)) if match else None
+        if not address:
+            return None
+        clients = parse_wireguard_allowed_ips_by_client(self.read_wireguard_server_config(interface))
+        owners = [name for name, ips in clients.items() if address in ips]
+        return owners[0] if len(owners) == 1 else None
 
     def read_profile_file(self, path: str) -> str:
         file_path = self._resolve_profile_file_path(path)
