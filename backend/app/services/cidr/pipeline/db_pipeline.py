@@ -1,5 +1,4 @@
 """DB-backed CIDR file generation pipeline."""
-import ipaddress
 import os
 
 from app.services.cidr.constants import IP_FILES
@@ -17,6 +16,7 @@ from app.services.cidr.pipeline.geo import (
     _matches_strict_scope_value,
     _normalize_region_scopes,
 )
+from app.services.cidr.pipeline.ipv4_ranges import collapse_cidrs
 from app.services.cidr.pipeline.parsers import _normalize_cidrs, _render_file_content
 from app.services.cidr.pipeline.route_limits import (
     _apply_total_route_limit,
@@ -100,10 +100,9 @@ def _collapse_cidrs(cidrs):
     if not values:
         return []
     try:
-        parsed = [ipaddress.ip_network(value, strict=False) for value in values]
-    except (ValueError, TypeError):
+        return collapse_cidrs(values)
+    except ValueError:
         return list(cidrs)
-    return [str(network) for network in ipaddress.collapse_addresses(parsed)]
 
 
 def _collapse_planned_cidrs(entries):

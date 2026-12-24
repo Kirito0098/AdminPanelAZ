@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import random
 
 import netaddr
 import pytest
 
 from app.services.cidr.pipeline import route_limits
+from app.services.cidr.pipeline.ipv4_ranges import collapse_cidrs, format_ipv4_cidr, parse_ipv4_cidr
 from app.services.cidr.pipeline.parsers import _normalize_cidrs
 
 
@@ -122,3 +124,32 @@ def test_compress_cidrs_matches_reference_algorithm(seed):
         expected = _reference_compress(cidrs, limit)
         actual = route_limits._compress_cidrs_to_limit(cidrs, limit)
         assert actual == expected, (seed, limit)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "10.1.2.3/8", "10.1.2.3", "0.0.0.0/0", "255.255.255.255/32", "10.0.0.0/08",
+        "10.0.0.0/255.255.0.0", "10.0.0.0/0.0.0.255",
+        "", "/", "10.0.0.0/", "10.0.0.0/33", "10.0.0.0/-1", "10.0.0.0/8/8", "10.0.0/8", "10.0.0.256/8",
+        "010.0.0.0/8", "10.0.0.0 /8", " 10.0.0.0/8", "10.0.0.0/٨", "١٠.0.0.0/8", "10.0.0.0\x00/8", "::/64",
+    ],
+)
+def test_parse_ipv4_cidr_matches_stdlib(raw):
+    try:
+        expected = str(ipaddress.IPv4Network(raw, strict=False))
+    except ValueError:
+        with pytest.raises(ValueError):
+            parse_ipv4_cidr(raw)
+    else:
+        assert format_ipv4_cidr(*parse_ipv4_cidr(raw)) == expected
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_collapse_cidrs_matches_stdlib(seed):
+    rng = random.Random(seed)
+    cidrs = [f"10.0.{rng.randrange(8)}.{rng.randrange(256)}/{rng.randint(20, 32)}" for _ in range(300)]
+    cidrs += ["0.0.0.0/9", "0.128.0.0/9", "255.255.255.254/32", "255.255.255.255/32"]
+    cidrs = rng.sample(cidrs, rng.randrange(20, len(cidrs)))
+    expected = ipaddress.collapse_addresses(ipaddress.ip_network(c, strict=False) for c in cidrs)
+    assert collapse_cidrs(cidrs) == [str(network) for network in expected]

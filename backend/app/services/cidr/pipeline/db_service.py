@@ -22,6 +22,15 @@ from concurrent.futures import (
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.services.cidr.pipeline.ipv4_ranges import (
+    IPV4_MAX,
+    collapse_ranges,
+    format_ipv4_cidr,
+    merge_ranges,
+    parse_ipv4_cidr,
+    split_range,
+)
+
 logger = logging.getLogger(__name__)
 
 # Lazy import to avoid circular deps at module load time
@@ -2036,8 +2045,6 @@ class CidrDbUpdaterService:
 
     @staticmethod
     def _normalize_dbip_enriched_items(enriched, candidates=None):
-        import ipaddress
-
         if not isinstance(enriched, (list, tuple)):
             raise ValueError("DB-IP вернул некорректный результат")
         raw_entries = []
@@ -2048,10 +2055,10 @@ class CidrDbUpdaterService:
             if not cidr:
                 raise ValueError("DB-IP вернул пустой CIDR")
             try:
-                network = ipaddress.ip_network(cidr, strict=False)
+                start, end = parse_ipv4_cidr(cidr)
             except ValueError as exc:
                 raise ValueError(f"Некорректный CIDR DB-IP: {cidr!r}") from exc
-            if network.version != 4 or network.prefixlen == 0:
+            if end - start == IPV4_MAX:
                 raise ValueError(f"Некорректный IPv4 CIDR DB-IP: {cidr!r}")
             raw_countries = item.get("countries")
             countries = None
@@ -2068,12 +2075,12 @@ class CidrDbUpdaterService:
             region = item.get("region") or None
             if not region and not countries:
                 raise ValueError(f"DB-IP не заполнил геоданные для {cidr}")
-            raw_entries.append((network, region, countries))
+            raw_entries.append((start, end, region, countries))
         if not raw_entries:
             raise ValueError("DB-IP вернул пустой результат")
 
         candidate_items = list(candidates) if candidates is not None else [
-            {"cidr": str(network)} for network, _region, _countries in raw_entries
+            {"cidr": format_ipv4_cidr(start, end)} for start, end, _region, _countries in raw_entries
         ]
         candidate_networks = []
         for item in candidate_items:
@@ -2081,12 +2088,12 @@ class CidrDbUpdaterService:
             if not cidr:
                 raise ValueError("Пустой исходный CIDR для DB-IP")
             try:
-                network = ipaddress.ip_network(cidr, strict=False)
+                start, end = parse_ipv4_cidr(cidr)
             except ValueError as exc:
                 raise ValueError(f"Некорректный исходный CIDR: {cidr!r}") from exc
-            if network.version != 4 or network.prefixlen == 0:
+            if end - start == IPV4_MAX:
                 raise ValueError(f"Некорректный исходный IPv4 CIDR: {cidr!r}")
-            candidate_networks.append((network, cidr))
+            candidate_networks.append((start, end, cidr))
         if not candidate_networks:
             raise ValueError("Список элементов CIDR пуст")
 
@@ -2094,113 +2101,83 @@ class CidrDbUpdaterService:
         import heapq
 
         candidate_rows = sorted(
-            (
-                (
-                    int(network.network_address),
-                    int(network.broadcast_address),
-                    order,
-                    network,
-                )
-                for order, (network, _cidr) in enumerate(candidate_networks)
-            ),
-            key=lambda row: (row[0], row[1], row[2]),
+            (start, end, order) for order, (start, end, _cidr) in enumerate(candidate_networks)
         )
         candidate_starts = [row[0] for row in candidate_rows]
-        raw_rows = sorted(
-            (
-                (
-                    int(network.network_address),
-                    int(network.broadcast_address),
-                    index,
-                    network,
-                    region,
-                    countries,
-                )
-                for index, (network, region, countries) in enumerate(raw_entries)
-            ),
-            key=lambda row: (row[0], row[1], row[2]),
-        )
+        raw_rows = sorted(raw_entries, key=lambda row: (row[0], row[1]))
         assignments = [[] for _ in candidate_networks]
         active = []
         next_candidate = 0
         total_candidates = len(candidate_rows)
-        for raw_start, raw_end, _raw_index, raw_network, region, countries in raw_rows:
+        for raw_start, raw_end, region, countries in raw_rows:
             while (
                 next_candidate < total_candidates
                 and candidate_rows[next_candidate][0] <= raw_start
             ):
-                cand_start, cand_end, cand_order, cand_network = candidate_rows[next_candidate]
-                heapq.heappush(active, (cand_end, cand_order, cand_start, cand_network))
+                cand_start, cand_end, cand_order = candidate_rows[next_candidate]
+                heapq.heappush(active, (cand_end, cand_order, cand_start))
                 next_candidate += 1
             while active and active[0][0] < raw_start:
                 heapq.heappop(active)
-            for cand_end, cand_order, cand_start, cand_network in active:
+            for cand_end, cand_order, cand_start in active:
                 if raw_end <= cand_end:
-                    assignments[cand_order].append((raw_network, region, countries))
-                elif cand_start == raw_start and cand_end <= raw_end:
-                    assignments[cand_order].append((cand_network, region, countries))
+                    assignments[cand_order].append((raw_start, raw_end, region, countries))
+                elif cand_start == raw_start:
+                    assignments[cand_order].append((cand_start, cand_end, region, countries))
             position = bisect.bisect_right(candidate_starts, raw_start)
             while position < total_candidates and candidate_rows[position][0] <= raw_end:
-                cand_start, cand_end, cand_order, cand_network = candidate_rows[position]
+                cand_start, cand_end, cand_order = candidate_rows[position]
                 if cand_end <= raw_end:
-                    assignments[cand_order].append((cand_network, region, countries))
+                    assignments[cand_order].append((cand_start, cand_end, region, countries))
                 position += 1
 
         normalized = []
         seen_outputs = set()
-        for order, (input_network, input_cidr) in enumerate(candidate_networks):
+        for order, (input_start, input_end, input_cidr) in enumerate(candidate_networks):
             overlaps = assignments[order]
             if not overlaps:
                 raise ValueError(f"DB-IP не покрывает диапазон {input_cidr}")
-            by_network = {}
-            for intersection, region, countries in overlaps:
-                if not intersection.subnet_of(input_network):
+            by_range = {}
+            for start, end, region, countries in overlaps:
+                if start < input_start or end > input_end:
                     raise ValueError(f"DB-IP вышел за границы {input_cidr}")
-                key = str(intersection)
-                previous = by_network.get(key)
-                if previous is not None:
-                    if previous[1] != region or previous[2] != countries:
-                        raise ValueError(f"Противоречивые геоданные DB-IP для {key}")
-                    continue
-                by_network[key] = (intersection, region, countries)
+                geo = (region, countries)
+                if by_range.setdefault((start, end), geo) != geo:
+                    raise ValueError(f"Противоречивые геоданные DB-IP для {format_ipv4_cidr(start, end)}")
             # Анонсы вкладываются друг в друга (/15 и /16 внутри неё): ответ по вложенной сети попадает и во
             # внешнюю. CIDR либо вложены, либо не пересекаются, поэтому достаточно сверить с последней внешней.
-            top_level = []
-            for entry in sorted(
-                by_network.values(),
-                key=lambda entry: (int(entry[0].network_address), entry[0].prefixlen),
-            ):
-                if top_level and entry[0].subnet_of(top_level[-1][0]):
-                    if entry[1:] != top_level[-1][1:]:
-                        raise ValueError(f"Противоречивые геоданные DB-IP для {entry[0]}")
-                    continue
-                top_level.append(entry)
-            if sum(entry[0].num_addresses for entry in top_level) != input_network.num_addresses:
-                raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
             groups = {}
-            for intersection, region, countries in top_level:
-                groups.setdefault((region, countries), []).append(intersection)
-            ordered = []
-            for (region, countries), group_networks in groups.items():
-                for summary in ipaddress.collapse_addresses(group_networks):
-                    if not summary.subnet_of(input_network):
-                        raise ValueError(f"DB-IP вышел за границы {input_cidr}")
-                    ordered.append((
-                        int(summary.network_address),
-                        int(summary.broadcast_address),
-                        summary,
-                        region,
-                        countries,
-                    ))
-            ordered.sort(key=lambda row: (row[0], row[1], row[3] or ""))
-            for _start, _end, summary, region, countries in ordered:
-                cidr_out = str(summary)
-                key = (cidr_out, region, countries)
+            covered = 0
+            outer_end = -1
+            outer_geo = None
+            for start, end in sorted(by_range, key=lambda item: (item[0], -item[1])):
+                geo = by_range[start, end]
+                if end <= outer_end:
+                    if geo != outer_geo:
+                        raise ValueError(f"Противоречивые геоданные DB-IP для {format_ipv4_cidr(start, end)}")
+                    continue
+                outer_end = end
+                outer_geo = geo
+                covered += end - start + 1
+                groups.setdefault(geo, []).append((start, end))
+            if covered != input_end - input_start + 1:
+                raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
+            # Группы внутри одной сети не пересекаются, поэтому начала блоков уникальны.
+            ordered = sorted(
+                (
+                    (start, end, geo)
+                    for geo, ranges in groups.items()
+                    for start, end in collapse_ranges(ranges)
+                ),
+                key=lambda row: row[0],
+            )
+            for start, end, (region, countries) in ordered:
+                key = (start, end, region, countries)
                 if key in seen_outputs:
                     continue
                 seen_outputs.add(key)
                 normalized.append({
-                    "cidr": cidr_out,
+                    "cidr": format_ipv4_cidr(start, end),
                     "region": region,
                     "countries": list(countries) if countries else None,
                 })
@@ -2209,28 +2186,18 @@ class CidrDbUpdaterService:
     @staticmethod
     def _prune_ungl_overlapping_items(items):
         import bisect
-        import ipaddress
 
         intervals = []
         for item in items or []:
             if not (item.get("region") or item.get("countries")):
                 continue
             try:
-                network = ipaddress.ip_network(str(item.get("cidr") or ""), strict=False)
+                intervals.append(parse_ipv4_cidr(str(item.get("cidr") or "")))
             except ValueError:
                 continue
-            if network.version == 4:
-                intervals.append((int(network.network_address), int(network.broadcast_address)))
         if not intervals:
             return list(items or [])
-        intervals.sort()
-        merged_intervals = []
-        for start, end in intervals:
-            if merged_intervals and start <= merged_intervals[-1][1] + 1:
-                if end > merged_intervals[-1][1]:
-                    merged_intervals[-1] = (merged_intervals[-1][0], end)
-            else:
-                merged_intervals.append((start, end))
+        merged_intervals = merge_ranges(intervals)
         starts = [start for start, _end in merged_intervals]
         ends = [end for _start, end in merged_intervals]
 
@@ -2240,15 +2207,10 @@ class CidrDbUpdaterService:
                 kept.append(item)
                 continue
             try:
-                network = ipaddress.ip_network(str(item.get("cidr") or ""), strict=False)
+                start, end = parse_ipv4_cidr(str(item.get("cidr") or ""))
             except ValueError:
                 kept.append(item)
                 continue
-            if network.version != 4:
-                kept.append(item)
-                continue
-            start = int(network.network_address)
-            end = int(network.broadcast_address)
             idx = bisect.bisect_left(ends, start)
             cursor = start
             uncovered = []
@@ -2269,14 +2231,9 @@ class CidrDbUpdaterService:
                 kept.append(item)
                 continue
             for range_start, range_end in uncovered:
-                if range_start > range_end:
-                    continue
-                for summary in ipaddress.summarize_address_range(
-                    ipaddress.IPv4Address(range_start),
-                    ipaddress.IPv4Address(range_end),
-                ):
+                for block in split_range(range_start, range_end):
                     remainder = dict(item)
-                    remainder["cidr"] = str(summary)
+                    remainder["cidr"] = format_ipv4_cidr(*block)
                     kept.append(remainder)
         return kept
 
