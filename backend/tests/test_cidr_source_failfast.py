@@ -421,6 +421,40 @@ def test_geo_fallback_recovers_without_other_direct_sources(monkeypatch):
     assert result["source_details"][0].get("resolved_by_fallback") is True
 
 
+def test_geo_fallback_accepts_nested_announcements(monkeypatch):
+    """Akamai и Hetzner анонсируют /15 и /16 внутри неё: вложение — не пробел в покрытии."""
+    monkeypatch.setattr(db_service, "SOURCE_FETCH_RETRIES", 1)
+    _install_dbip_fixture(
+        monkeypatch,
+        [
+            _dbip_range("10.0.20.0", "10.0.21.127", "DE"),
+            _dbip_range("10.0.21.128", "10.0.21.255", "FR"),
+        ],
+    )
+    prefixes = ["10.0.20.0/23", "10.0.20.0/24", "10.0.21.0/24", "10.0.21.192/26"]
+
+    def fake_download(url, timeout=45):
+        if "maxmind-geo-lite" in url:
+            raise RuntimeError("HTTP 500 geo down")
+        if "bgp-state" in url:
+            raise OSError("optional bgp down")
+        if "announced-prefixes" in url:
+            return json.dumps({"data": {"prefixes": [{"prefix": p} for p in prefixes]}})
+        raise AssertionError(url)
+
+    monkeypatch.setattr(db_service, "_download_text", fake_download)
+    result = _refresh_context(_service(), "nested-ips.txt", _provider_geo_sources(64520))
+
+    assert result["status"] == "ok"
+    assert result["partial_reasons_by_source"] == []
+    assert {item["cidr"]: item["countries"] for item in result["merged_items"]} == {
+        "10.0.20.0/24": ["DE"],
+        "10.0.21.0/25": ["DE"],
+        "10.0.21.128/25": ["FR"],
+        "10.0.21.192/26": ["FR"],
+    }
+
+
 def test_geo_fallback_hard_failure_keeps_provider_partial(monkeypatch):
     monkeypatch.setattr(db_service, "SOURCE_FETCH_RETRIES", 1)
     factory_calls = []

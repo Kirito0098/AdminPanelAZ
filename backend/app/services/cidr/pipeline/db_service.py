@@ -2163,23 +2163,22 @@ class CidrDbUpdaterService:
                         raise ValueError(f"Противоречивые геоданные DB-IP для {key}")
                     continue
                 by_network[key] = (intersection, region, countries)
-            networks = sorted(
-                (entry[0] for entry in by_network.values()),
-                key=lambda network: (int(network.network_address), int(network.broadcast_address)),
-            )
-            covered_size = 0
-            previous_end = None
-            for network in networks:
-                start = int(network.network_address)
-                end = int(network.broadcast_address)
-                if previous_end is not None and start <= previous_end:
-                    raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
-                covered_size += network.num_addresses
-                previous_end = end
-            if covered_size != input_network.num_addresses:
+            # Анонсы вкладываются друг в друга (/15 и /16 внутри неё): ответ по вложенной сети попадает и во
+            # внешнюю. CIDR либо вложены, либо не пересекаются, поэтому достаточно сверить с последней внешней.
+            top_level = []
+            for entry in sorted(
+                by_network.values(),
+                key=lambda entry: (int(entry[0].network_address), entry[0].prefixlen),
+            ):
+                if top_level and entry[0].subnet_of(top_level[-1][0]):
+                    if entry[1:] != top_level[-1][1:]:
+                        raise ValueError(f"Противоречивые геоданные DB-IP для {entry[0]}")
+                    continue
+                top_level.append(entry)
+            if sum(entry[0].num_addresses for entry in top_level) != input_network.num_addresses:
                 raise ValueError(f"DB-IP не полностью покрывает диапазон {input_cidr}")
             groups = {}
-            for intersection, region, countries in by_network.values():
+            for intersection, region, countries in top_level:
                 groups.setdefault((region, countries), []).append(intersection)
             ordered = []
             for (region, countries), group_networks in groups.items():
