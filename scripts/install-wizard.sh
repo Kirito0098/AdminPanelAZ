@@ -240,37 +240,6 @@ wiz_prompt_port() {
   done
 }
 
-wiz_prompt_port_no_conflict() {
-  local prompt="$1"
-  local default="$2"
-  shift 2
-  local role="порт"
-  local bind_hint="any"
-  # Опционально: если первый из хвоста не число — это role, второй — bind_hint
-  if [[ $# -gt 0 && ! "${1:-}" =~ ^[0-9]+$ ]]; then
-    role="$1"
-    shift
-    if [[ $# -gt 0 && ! "${1:-}" =~ ^[0-9]+$ ]]; then
-      bind_hint="$1"
-      shift
-    fi
-  fi
-  local -a forbidden=("$@")
-
-  while true; do
-    wiz_prompt_port "$prompt" "$default" "$role" "$bind_hint"
-    local port="$REPLY"
-    local f
-    for f in "${forbidden[@]}"; do
-      if [[ -n "$f" && "$port" == "$f" ]]; then
-        echo "Порт ${port} уже используется другим сервисом установки. Выберите другой."
-        continue 2
-      fi
-    done
-    return 0
-  done
-}
-
 
 wiz_prompt_choice() {
   local prompt="$1"
@@ -417,8 +386,6 @@ wizard_access_path_url_suffix() {
 }
 
 
-# Подпуть ACCESS_PATH и интеграция со StatusOpenVPN / чужим vhost (только nginx-режимы).
-
 wizard_check_antizapret() {
   if [[ -d "$WIZ_ANTIZAPRET_PATH" && -f "$WIZ_ANTIZAPRET_PATH/client.sh" ]]; then
     print_success "AntiZapret найден: $WIZ_ANTIZAPRET_PATH"
@@ -541,11 +508,6 @@ wizard_ask_network() {
   WIZ_BACKEND_PORT="$REPLY"
   # HOST задаёт wizard_apply_default_publish_http_direct (не форсируем 127.0.0.1)
 
-  if [[ "$WIZ_INSTALL_TYPE" != "controller" ]]; then
-    wiz_prompt_port_no_conflict "Порт node agent" "$WIZ_NODE_AGENT_PORT" \
-      "Node agent" "any" "$WIZ_BACKEND_PORT"
-    WIZ_NODE_AGENT_PORT="$REPLY"
-  fi
   echo
 }
 
@@ -638,9 +600,6 @@ wizard_apply_default_publish_http_direct() {
 
   wizard_derive_cors_origins "$WIZ_BACKEND_PORT"
 }
-
-# Совместимость: интерактивный выбор публикации удалён; HTTPS — только в UI / nginx-setup.
-# Env-override WIZ_NGINX_MODE уважается внутри wizard_apply_default_publish_http_direct.
 
 wizard_ask_admin() {
   if [[ "$WIZ_INSTALL_TYPE" == "node" || "$WIZ_INSTALL_TYPE" == "proxy" ]]; then
@@ -788,8 +747,6 @@ wizard_ask_security_hardening() {
   WIZ_NODE_API_KEY_ROTATION_DAYS="0"
 }
 
-# Firewall из мастера не настраиваем (устаревшие правила под nginx+127.0.0.1).
-
 # Запуск всегда systemd, workers=1 (без выбора manual/daemon и без prompt workers).
 wizard_ask_services() {
   WIZ_RUN_MODE="systemd"
@@ -875,9 +832,6 @@ wizard_ask_extras() {
   esac
   echo
 }
-
-# Опциональные функции (Telegram/CIDR/backup) — не спрашиваем в install.
-# Telegram token не сеем; CIDR/traffic задаёт commercial-сценарий; автобэкап — дефолт выше.
 
 wizard_ask_paths() {
   local default_state="$ROOT_DIR/.runtime"

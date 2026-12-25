@@ -79,36 +79,6 @@ nginx_normalize_host() {
   echo "$host"
 }
 
-nginx_suggest_portal_domain() {
-  local host labels first rest
-  host="$(nginx_normalize_host "${1:-}")"
-  [[ -n "$host" ]] || { printf ''; return 0; }
-  if [[ "$host" == portal.* ]]; then
-    rest="${host#portal.}"
-    if [[ -n "$rest" ]]; then
-      printf 'clients.%s' "$rest"
-    else
-      printf ''
-    fi
-    return 0
-  fi
-  IFS='.' read -r -a labels <<<"$host"
-  first="${labels[0]:-}"
-  if ((${#labels[@]} >= 3)) && [[ "$first" =~ ^(panel|admin|app|ui|cp|manage)$ ]]; then
-    printf 'portal.%s' "${host#${first}.}"
-    return 0
-  fi
-  printf 'portal.%s' "$host"
-}
-
-nginx_is_nested_portal_host() {
-  local portal panel
-  portal="$(nginx_normalize_host "${1:-}")"
-  panel="$(nginx_normalize_host "${2:-}")"
-  [[ -n "$portal" && -n "$panel" ]] || return 1
-  [[ "$portal" == "portal.${panel}" ]]
-}
-
 # Сообщение о конфликте DOMAIN с AZ hosts; 0 = ок, 1 = конфликт (текст в stdout).
 nginx_az_vpn_host_conflict_message() {
   local domain
@@ -989,11 +959,6 @@ nginx_cloudflare_snippets_apply() {
   fi
 }
 
-nginx_cloudflare_realip_apply() {
-  local new_file="$1"
-  nginx_cloudflare_snippets_apply "$new_file"
-}
-
 nginx_root_panel_location_blocks() {
   local backend_port="$1"
   local upload_item upload_path upload_limit
@@ -1235,11 +1200,6 @@ nginx_find_foreign_vhost_for_domain() {
 nginx_has_foreign_vhost_for_domain() {
   local domain="$1"
   nginx_find_foreign_vhost_for_domain "$domain" >/dev/null
-}
-
-nginx_is_foreign_vhost_for_domain() {
-  local domain="$1"
-  nginx_has_foreign_vhost_for_domain "$domain"
 }
 
 nginx_remove_our_dedicated_sites_for_domain() {
@@ -1507,10 +1467,9 @@ nginx_render_template() {
     -e "s|__HTTP_PORT__|${http_port}|g" \
     -e "s|__SSL_CERT__|${ssl_cert}|g" \
     -e "s|__SSL_KEY__|${ssl_key}|g" \
-    -e "s|__UVICORN_PORT__|${backend_port}|g" \
     "$template")" || { nginx_warn "Не удалось сформировать vhost из $template"; return 1; }
   [[ -n "$rendered" ]] || { nginx_warn "Пустой vhost из $template"; return 1; }
-  ACCESS_PATH="$access_path" PANEL_BLOCKS="$panel_blocks" RENDERED="$rendered" python3 - <<'PY'
+  PANEL_BLOCKS="$panel_blocks" RENDERED="$rendered" python3 - <<'PY'
 import os
 print(os.environ["RENDERED"].replace("__PANEL_LOCATION_BLOCKS__", os.environ["PANEL_BLOCKS"]), end="")
 PY
@@ -2303,22 +2262,6 @@ nginx_retire_previous_site() {
   fi
 }
 
-# Добавить origin в CORS_ORIGINS (.env), не затирая существующие.
-nginx_cors_add_origin() {
-  local origin="$1"
-  [[ -n "$origin" ]] || return 0
-  local current
-  current="$(nginx_env_get CORS_ORIGINS)"
-  if [[ -z "$current" ]]; then
-    nginx_env_set CORS_ORIGINS "$origin"
-    return 0
-  fi
-  case ",${current}," in
-    *",${origin},"*) return 0 ;;
-  esac
-  nginx_env_set CORS_ORIGINS "${current},${origin}"
-}
-
 # 0 = cert covers hostname (CN or SAN).
 nginx_cert_covers_host() {
   local cert="$1"
@@ -2515,7 +2458,6 @@ nginx_render_portal_template() {
     -e "s|__HTTP_PORT__|${http_port}|g" \
     -e "s|__SSL_CERT__|${ssl_cert}|g" \
     -e "s|__SSL_KEY__|${ssl_key}|g" \
-    -e "s|__UVICORN_PORT__|${backend_port}|g" \
     "$template")" || { nginx_warn "Не удалось сформировать vhost портала"; return 1; }
   [[ -n "$rendered" ]] || { nginx_warn "Пустой vhost портала"; return 1; }
   PANEL_BLOCKS="$portal_blocks" RENDERED="$rendered" python3 - <<'PY'

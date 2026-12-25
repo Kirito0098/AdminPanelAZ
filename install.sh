@@ -136,7 +136,6 @@ ACCEPT_DEFAULTS=false
 UPDATE_REQUESTED=false
 # Внутренний флаг: этап 2 полного обновления в уже обновлённом install.sh (файл итога этапа 1).
 UPDATE_RESUME_STATE=""
-INSTALL_FROM_GIT="${INSTALL_FROM_GIT:-}"
 # Стандартный каталог — /opt/AdminPanelAZ; при запуске из клона resolve_project_dir подставит ROOT_DIR
 INSTALL_TARGET="${INSTALL_TARGET:-$DEFAULT_INSTALL_TARGET}"
 GENERATED_NODE_KEY=""
@@ -843,11 +842,7 @@ disable_openvpn_backup_tcp_if_port_conflict() {
   current="$(printf '%s' "$current" | tr '[:upper:]' '[:lower:]')"
   [[ "$current" == "y" ]] || return 0
 
-  if grep -qE '^[[:space:]]*OPENVPN_BACKUP_TCP=' "$setup_file"; then
-    sed -i -E 's/^[[:space:]]*OPENVPN_BACKUP_TCP=.*/OPENVPN_BACKUP_TCP=n/' "$setup_file"
-  else
-    printf '\nOPENVPN_BACKUP_TCP=n\n' >>"$setup_file"
-  fi
+  sed -i -E 's/^[[:space:]]*OPENVPN_BACKUP_TCP=.*/OPENVPN_BACKUP_TCP=n/' "$setup_file"
 
   warn "OPENVPN_BACKUP_TCP отключён: порт 443 нужен панели/nginx."
   warn "Чтобы включить резервные TCP-порты — смените HTTPS_PUBLIC_PORT и верните флаг в UI."
@@ -962,27 +957,6 @@ install_system_deps() {
 resolve_project_dir() {
   if [[ -f "$ROOT_DIR/backend/requirements.txt" && -f "$ROOT_DIR/systemd/adminpanelaz.service" ]]; then
     INSTALL_TARGET="$ROOT_DIR"
-    return
-  fi
-
-  if [[ -n "$INSTALL_FROM_GIT" ]]; then
-    log "Клонирование из $INSTALL_FROM_GIT в $INSTALL_TARGET..."
-    mkdir -p "$(dirname "$INSTALL_TARGET")"
-    if [[ -d "$INSTALL_TARGET/.git" ]]; then
-      log "Репозиторий уже существует, обновление (git pull)..."
-      git -C "$INSTALL_TARGET" -c core.fileMode=false pull --ff-only || warn "git pull не удался, используем существующую копию"
-    elif [[ -d "$INSTALL_TARGET" ]]; then
-      die "Каталог $INSTALL_TARGET существует, но это не git-репозиторий AdminPanelAZ"
-    else
-      git clone "$INSTALL_FROM_GIT" "$INSTALL_TARGET"
-    fi
-    ROOT_DIR="$INSTALL_TARGET"
-    BACKEND_DIR="$ROOT_DIR/backend"
-    FRONTEND_DIR="$ROOT_DIR/frontend"
-    VENV_DIR="$BACKEND_DIR/.venv"
-    ENV_FILE="$BACKEND_DIR/.env"
-    ENV_EXAMPLE="$BACKEND_DIR/.env.example"
-    NODE_ENV_FILE="$BACKEND_DIR/node_agent.env"
     return
   fi
 
