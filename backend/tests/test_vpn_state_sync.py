@@ -26,6 +26,12 @@ from app.services.node_sync.replicate import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_replica_sync_in_progress(monkeypatch):
+    """Reconcile looks for running tasks through the global SessionLocal, i.e. in the panel's real database."""
+    monkeypatch.setattr(client_sync.background_task_service, "find_active_task", lambda *_a, **_k: None)
+
+
 @pytest.fixture()
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})

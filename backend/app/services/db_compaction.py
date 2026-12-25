@@ -44,7 +44,8 @@ def _pragma(conn: sqlite3.Connection, name: str) -> int:
 
 def _sqlite_temp_dir() -> Path:
     """Where SQLite puts the VACUUM copy: the same order of places as in its unix VFS."""
-    for raw in (os.environ.get("SQLITE_TMPDIR"), os.environ.get("TMPDIR"), "/var/tmp", "/usr/tmp", "/tmp"):
+    system_dirs = ("/var/tmp", "/usr/tmp", "/tmp")  # nosec B108 -- только проверка свободного места, файлов здесь не создаём
+    for raw in (os.environ.get("SQLITE_TMPDIR"), os.environ.get("TMPDIR"), *system_dirs):
         if raw and os.path.isdir(raw) and os.access(raw, os.W_OK | os.X_OK):
             return Path(raw)
     return Path(".")

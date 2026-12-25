@@ -56,6 +56,12 @@ from app.services.openvpn_pki import ProfileValidationResult
 from app.services.access_policy import AccessPolicyService
 
 
+@pytest.fixture(autouse=True)
+def _no_replica_sync_in_progress(monkeypatch):
+    """Reconcile looks for running tasks through the global SessionLocal, i.e. in the panel's real database."""
+    monkeypatch.setattr(background_task_service, "find_active_task", lambda *_a, **_k: None)
+
+
 @pytest.fixture()
 def db():
     engine = create_engine(
