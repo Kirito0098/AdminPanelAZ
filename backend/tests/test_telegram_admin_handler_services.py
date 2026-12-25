@@ -211,7 +211,7 @@ def test_manual_backup_from_bot_honors_configured_toggles(
     def fake_create(db_arg, payload, actor):
         captured["payload"] = payload
         captured["actor"] = actor
-        return SimpleNamespace(file_name="adminpanelaz_test.tar.gz")
+        return SimpleNamespace(file_name="adminpanelaz_test.tar.gz", warnings=[])
 
     monkeypatch.setattr(backup_operations, "create_backup", fake_create)
     monkeypatch.setattr(sb, "_list_backups", lambda: [])
@@ -261,7 +261,7 @@ def test_backup_create_handler_does_not_block_event_loop(db: Session, admin: Use
 
     def fake_create(_db, _payload, _actor):
         on_loop_thread.append(threading.current_thread() is threading.main_thread())
-        return SimpleNamespace(file_name="slow.tar.gz")
+        return SimpleNamespace(file_name="slow.tar.gz", warnings=[])
 
     monkeypatch.setattr(backup_operations, "create_backup", fake_create)
     monkeypatch.setattr(sb, "_list_backups", lambda: [])

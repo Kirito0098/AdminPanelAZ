@@ -356,15 +356,24 @@ export default function BackupTab() {
     return files
   }, [includeAntizapretBackup, includeAwg2Backup])
 
+  const warnIncomplete = (entry: BackupEntry) => {
+    const warnings = entry.warnings ?? []
+    if (warnings.length === 0) return false
+    warning(`Копия создана, но в неё вошло не всё: ${warnings.join('; ')}`)
+    return true
+  }
+
   const handleSendTelegram = async () => {
     if (backupBusyRef.current) return
     backupBusyRef.current = true
     setBackupBusy(true)
     try {
-      await withInline(async () => {
-        await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
+      const entry = await withInline(async () => {
+        const created = await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
         await refreshLists()
+        return created
       }, 'Создание и отправка в Telegram...')
+      if (warnIncomplete(entry)) return
       success(
         includeAntizapretBackup
           ? 'В Telegram отправлены 2 файла: AdminPanel и AntiZapret'
@@ -383,10 +392,12 @@ export default function BackupTab() {
     backupBusyRef.current = true
     setBackupBusy(true)
     try {
-      await withInline(async () => {
-        await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
+      const entry = await withInline(async () => {
+        const created = await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
         await refreshLists()
+        return created
       }, 'Создание копии...')
+      if (warnIncomplete(entry)) return
       success('Резервная копия создана')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось создать копию')

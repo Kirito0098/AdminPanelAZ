@@ -652,6 +652,8 @@ export interface BackupEntry {
   summary: string
   /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
   encrypted?: boolean
+  /** Что не вошло в только что созданную копию. */
+  warnings?: string[]
   restore_message?: string | null
   restore_detail?: BackupRestoreDetail | null
 }

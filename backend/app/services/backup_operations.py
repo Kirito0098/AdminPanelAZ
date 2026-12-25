@@ -36,7 +36,7 @@ from app.services.background_gate import pause_background_work, resume_backgroun
 from app.services.background_tasks import background_task_service
 from app.services.backup_manager import BackupManager
 from app.services.backup_overlays import apply_backup_overlays
-from app.services.backup_scheduler import collect_awg2_backup_archive
+from app.services.backup_scheduler import collect_awg2_backup_archive, layer_failure
 from app.services.backup_telegram_privacy import (
     GROUP_PAUSE_MESSAGE,
     TelegramBackupTooLarge,
@@ -239,14 +239,8 @@ def _create_backup_with_optional_telegram(
             for fname in BackupManager.CONFIG_FILES
         }
 
-    awg2_archive = None
-    if include_awg2_backup:
-        try:
-            awg2_archive = collect_awg2_backup_archive(db)
-        except Exception as exc:  # noqa: BLE001 — без отправки в Telegram сбой оверлея AWG2 не валит бэкап
-            if send_to_telegram:
-                raise
-            logger.warning("AZ-AWG2 overlay backup failed: %s", exc)
+    warnings: list[str] = []
+    awg2_archive = collect_awg2_backup_archive(db, warnings) if include_awg2_backup else None
 
     _end_db_read(db)
     result = manager.create_backup(
@@ -347,8 +341,9 @@ def _create_backup_with_optional_telegram(
             if send_to_telegram:
                 raise
             logger.warning("AntiZapret backup (client.sh 8) failed: %s", exc)
+            warnings.append(layer_failure("бэкап AntiZapret", exc))
 
-    return result
+    return {**result, "warnings": warnings}
 
 
 def create_backup(
@@ -557,6 +552,8 @@ def test_backup_telegram(
             az_summary = ""
             if include_az:
                 az_summary = "; AZ: включён"
+            if result["warnings"]:
+                az_summary += f". Не всё вошло в бэкап: {'; '.join(result['warnings'])}"
             return {
                 "message": f"Бэкап отправлен в Telegram: {result['file_name']}{az_summary}",
                 "file_name": result["file_name"],

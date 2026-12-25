@@ -1156,6 +1156,7 @@ class BackupEntry(BaseModel):
     components: list[str] = []
     summary: str = ""
     encrypted: bool = False
+    warnings: list[str] = []
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
 

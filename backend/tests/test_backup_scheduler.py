@@ -181,7 +181,7 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     from sqlalchemy.pool import StaticPool
 
     from app.database import Base
-    from app.models import AppSetting
+    from app.models import AppSetting, Node
     from app.services.admin_notify import admin_notify_service
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -191,9 +191,10 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     for key, value in {
         "backup_auto_enabled": "true",
         "backup_awg2_enabled": "true",
-        "backup_az_enabled": "false",
+        "backup_az_enabled": "true",
     }.items():
         db.add(AppSetting(key=key, value=value))
+    db.add(Node(name="n", host="127.0.0.1", port=9100, api_key_hash="", api_key_encrypted=""))
     db.commit()
     db.close()
 
@@ -209,9 +210,12 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
 
     monkeypatch.setattr(backup_scheduler, "SessionLocal", factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: manager)
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
     monkeypatch.setattr(backup_scheduler, "collect_awg2_backup_archive", _collect)
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
+    adapter = MagicMock()
+    adapter.create_antizapret_backup.side_effect = RuntimeError("client.sh failed")
+    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
     monkeypatch.setattr(admin_notify_service, "send_settings_change", lambda _db, **kw: notices.append(kw))
 
     backup_scheduler._run_auto_backup_once(
@@ -223,8 +227,9 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     )
 
     assert manager.create_backup.call_args.kwargs["awg2_archive"] == b"partial-awg2"
-    assert [n["settings_key"] for n in notices] == ["settings_backup_awg2_skipped"]
+    assert [n["settings_key"] for n in notices] == ["settings_backup_incomplete"]
     assert "node down" in notices[0]["details"]
+    assert "client.sh failed" in notices[0]["details"]
     db = factory()
     assert backup_scheduler._should_run("backup_auto_last_run", 7, db) is False
     db.close()

@@ -179,7 +179,7 @@ SETTINGS_TG_TITLES = {
     "settings_backup_delete": "Бэкапы",
     "settings_backup_auto_failed": "Ошибка авто-бэкапа",
     "settings_backup_telegram_failed": "Бэкап не отправлен в Telegram",
-    "settings_backup_awg2_skipped": "Бэкап без слоя AWG 2.0",
+    "settings_backup_incomplete": "Неполный бэкап",
     "settings_backup_test_telegram": "Тест бэкапа в Telegram",
     "settings_monitor_update": "Монитор ресурсов",
     "settings_retention_update": "Хранение данных",

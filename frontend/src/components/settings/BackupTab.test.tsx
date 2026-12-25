@@ -151,9 +151,9 @@ describe('BackupTab restore', () => {
   })
 
   it('creates only one archive on a double click', async () => {
-    let resolveCreate: (() => void) | undefined
+    let resolveCreate: ((value: BackupEntry) => void) | undefined
     api.createBackup.mockReturnValue(
-      new Promise<void>((resolve) => {
+      new Promise<BackupEntry>((resolve) => {
         resolveCreate = resolve
       }),
     )
@@ -171,7 +171,7 @@ describe('BackupTab restore', () => {
     fireEvent.click(create)
     expect(api.createBackup).toHaveBeenCalledTimes(1)
 
-    resolveCreate?.()
+    resolveCreate?.(entry)
     await waitFor(() => expect(api.createBackup).toHaveBeenCalledTimes(1))
   })
 })
@@ -190,6 +190,22 @@ describe('BackupTab stats', () => {
 
     expect(screen.getByText('Выключена')).toBeTruthy()
     expect(screen.queryByText('Включена')).toBeNull()
+  })
+
+  it('warns when some layers did not get into the new copy', async () => {
+    api.createBackup.mockResolvedValue({ ...entry, warnings: ['AWG 2.0: node down'] })
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Создать копию' }))[0])
+    const buttons = await screen.findAllByRole('button', { name: 'Создать копию' })
+    fireEvent.click(buttons[buttons.length - 1])
+
+    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('AWG 2.0: node down')))
+    expect(notif.success).not.toHaveBeenCalled()
   })
 
   it('creating a copy keeps the unsaved settings', async () => {

@@ -158,7 +158,7 @@ def upload_backup(
     actor = actor_from_request(admin, request)
     audit_admin_action(db, actor, "settings_backup_upload", f"file={result['file_name']}")
     if restore:
-        restore_result = _restore_panel_and_restart(manager, result["file_name"], db)
+        restore_result = _restore_panel_and_restart(manager, result["file_name"], db, password=password)
         _record_backup_restore_side_effects(
             actor=actor,
             file_name=result["file_name"],

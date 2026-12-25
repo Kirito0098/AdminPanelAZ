@@ -818,6 +818,7 @@ BK_BTN_CREATE_CONFIRM = "✅ Создать"
 BK_BTN_DELETE_CONFIRM = "✅ Удалить"
 BK_BTN_RESTORE_CONFIRM = "✅ Восстановить"
 BK_CREATED = "✅ Бэкап создан: {file_name}"
+BK_INCOMPLETE = "⚠️ Не всё вошло в бэкап: {warnings}"
 BK_DELETED = "✅ Удалён: {file_name}"
 BK_RESTORED = "✅ Восстановлено: {file_name}\n{restart_message}"
 BK_RESTORED_WARNINGS = (
