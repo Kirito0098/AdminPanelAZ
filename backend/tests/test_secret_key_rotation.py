@@ -7,11 +7,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import jwt
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import auth
 from app.config import get_settings
 from app.database import Base
 from app.models import AppSetting, Node, RefreshToken, User, UserRole
@@ -253,3 +255,17 @@ def test_node_keys_work_without_a_restart_after_rotation(db, rotate):
     db.refresh(node)
     assert node_manager.get_api_key_plain(node) == "agent-key"
     assert decrypt_secret(node_manager.store_api_key("added-later")[1], NEW_KEY) == "added-later"
+
+
+def test_tokens_signed_with_the_old_key_are_refused_without_a_restart(db, rotate):
+    user = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(user)
+    db.commit()
+
+    rotate()
+
+    db.refresh(user)
+    fresh = auth.create_user_access_token(user)
+    assert auth.get_active_user_from_access_token(db, fresh).id == user.id
+    claims = jwt.decode(fresh, NEW_KEY, algorithms=["HS256"])
+    assert auth.get_active_user_from_access_token(db, jwt.encode(claims, OLD_KEY, algorithm="HS256")) is None

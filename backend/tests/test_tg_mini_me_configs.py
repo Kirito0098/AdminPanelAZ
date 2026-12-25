@@ -4,6 +4,7 @@
 """
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +26,7 @@ from app.models import (
     UserRole,
     VpnConfig,
     VpnType,
+    WgAccessPolicy,
 )
 from app.routers.tg_mini.configs import router as mini_configs_router
 from app.routers.tg_mini.me_configs import router as me_configs_router
@@ -489,3 +491,55 @@ def test_send_is_refused_while_downloads_are_disabled(tg_client, db, admin, node
     # Бот и inline-режим идут мимо маршрута: запрет должен стоять и в самой отправке.
     sent, error = send_config_for_user(db, config, admin, bot_token="t", chat_id_override=1)
     assert sent == 0 and error
+
+
+# --- ограничение, поставленное админом на отдельный конфиг, нельзя снять удалением ---
+
+_FUTURE = datetime(2090, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("policy", "owner_until", "code"),
+    [
+        ({"is_permanent_blocked": True, "block_reason": "manual_permanent"}, None, 403),
+        ({"is_temp_blocked": True, "block_until": _FUTURE}, None, 403),
+        ({"is_temp_blocked": True, "block_until": datetime(2020, 1, 1)}, None, 200),
+        ({"traffic_limit_bytes": 1000}, None, 403),
+        ({"expires_at": datetime(2089, 1, 1)}, _FUTURE, 403),
+        # Унаследованное от абонента новый конфиг получит снова — удалять можно.
+        ({"expires_at": _FUTURE}, _FUTURE, 200),
+        ({"is_permanent_blocked": True, "block_reason": "user_suspended"}, None, 200),
+    ],
+)
+def test_owner_cannot_delete_a_config_the_admin_restricted(
+    tg_client, db, nodes, monkeypatch, policy, owner_until, code
+):
+    ivan = _me_user(db, can_manage=True, plan=False)
+    ivan.access_until = owner_until
+    # Политики WireGuard хранятся по имени в нижнем регистре.
+    config_id = _config(db, ivan, nodes[1], "Ivan").id
+    db.add(WgAccessPolicy(node_id=nodes[1].id, client_name="ivan", **policy))
+    db.commit()
+    monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", lambda _node: MagicMock())
+    monkeypatch.setattr("app.services.config_provisioning.reapply_wireguard_blocks", lambda *_a: None)
+    monkeypatch.setattr(admin_notify_service, "send", lambda *a, **k: None)
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+
+    assert tg_client.delete(f"/api/tg-mini/me/configs/{config_id}").status_code == code
+    assert (db.query(WgAccessPolicy).count() == 1) is (code == 403)
+
+
+@pytest.mark.parametrize("owner_until", [None, datetime(2020, 1, 1)])
+def test_plan_name_of_a_restricted_config_stays_in_the_plan(me_client, db, nodes, owner_until):
+    ivan = _me_user(db, indexes=[1, 2], can_manage=True)
+    ivan.access_until = owner_until
+    db.add(UserNodeAssignment(user_id=ivan.id, node_id=nodes[1].id))
+    _config(db, ivan, nodes[1], "ivan-2")
+    db.add(WgAccessPolicy(node_id=nodes[1].id, client_name="ivan-2", traffic_limit_bytes=1000))
+    db.commit()
+
+    response = me_client.delete("/api/me/plan-configs/2?confirm_deletions=true", headers=_headers(db, ivan))
+
+    assert response.status_code == 403, response.text
+    db.expire_all()
+    assert json.loads(db.get(User, ivan.id).plan_config_indexes) == [1, 2]

@@ -19,6 +19,7 @@ from app.models import (
     Node,
     OpenVpnAccessPolicy,
     OpenVpnBufferGuardEvent,
+    User,
     UserTrafficSample,
     UserTrafficStatProtocol,
     VpnConfig,
@@ -61,6 +62,10 @@ from app.services.wg_runtime import block_clients_runtime as wg_block_clients_ru
 logger = logging.getLogger(__name__)
 
 NODE_DEFAULT_POLICY_CLIENT = "__node_default__"
+RESTRICTED_CONFIG_DETAIL = (
+    "Администратор ограничил этот конфиг (блокировка, лимит трафика или срок), "
+    "поэтому удалить его может только администратор"
+)
 
 # Old SQLite builds cap a statement at 999 host parameters: policy lookups by client
 # name are chunked so a node with thousands of configs keeps working there.
@@ -297,6 +302,30 @@ def delete_client_access_policies(db: Session, config: VpnConfig) -> int:
         .filter(model.node_id == config.node_id, model.client_name == policy_name)
         .delete(synchronize_session=False)
     )
+
+
+def has_own_restriction(db: Session, config: VpnConfig) -> bool:
+    """True if an admin restricted this very config: a block, a traffic limit or an earlier deadline.
+
+    What comes from the owner (suspension, the owner's own limit and ``access_until``) does not count:
+    a recreated config gets it again, while the restriction of a single config dies with its policy row.
+    """
+    model, policy_name, _ = _policy_target(config.vpn_type, config.client_name)
+    row = db.query(model).filter(model.node_id == config.node_id, model.client_name == policy_name).first()
+    if row is None:
+        return False
+    if row.traffic_limit_bytes is not None:
+        return True
+    if row.is_permanent_blocked and _sticky_reason(row) is None:
+        return True
+    if row.is_temp_blocked and (row.block_until is None or as_utc(row.block_until) > _now()):
+        return True
+    deadline = as_utc(row.expires_at if model is WgAccessPolicy else row.access_until)
+    if deadline is None:
+        return False
+    owner = db.get(User, config.owner_id) if config.owner_id else None
+    owner_deadline = as_utc(owner.access_until) if owner is not None else None
+    return owner_deadline is None or deadline < owner_deadline
 
 
 def delete_policy_for_deleted_client(

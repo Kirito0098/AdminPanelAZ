@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Node, User, UserRole, VpnConfig, VpnType
 from app.schemas import VpnConfigUpdate
+from app.services.access_policy import RESTRICTED_CONFIG_DETAIL, has_own_restriction
 from app.services.action_log import log_action
 from app.services.client_portal import revoke_client_portal_links
 from app.services.config_access import can_mutate_config
@@ -153,6 +154,8 @@ def delete_managed_config(
             "или обратитесь к администратору"
         ),
     )
+    if actor.role != UserRole.admin and has_own_restriction(db, config):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=RESTRICTED_CONFIG_DETAIL)
     require_ha_primary_for_client_ops(db, node=guard_node)
 
     deleted_id = config.id

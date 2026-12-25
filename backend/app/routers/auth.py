@@ -286,7 +286,7 @@ def _set_refresh_cookie(response: Response, raw_token: str, request: Request | N
         max_age=settings.refresh_token_expire_days * 86400,
         path=auth_cookie_path(settings),
     )
-    set_asset_marker_cookie(response, settings, request)
+    set_asset_marker_cookie(response, get_settings(), request)
 
 
 def _issue_token_pair(
@@ -763,7 +763,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 @allowed_before_password_change
 def me(request: Request, response: Response, current_user: User = Depends(get_current_user)):
     # Tabs that start with an access token already in storage never call /refresh before loading the panel.
-    set_asset_marker_cookie(response, settings, request)
+    set_asset_marker_cookie(response, get_settings(), request)
     return current_user
 
 
