@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import IpRangesTab from './IpRangesTab'
 import type { WarperHealthResponse } from '@/types'
@@ -81,5 +81,32 @@ describe('IpRangesTab: режим маршрутизации подсетей', 
     expect(await screen.findByText('Узел не сообщил режим маршрутизации')).toBeTruthy()
     const apply = screen.getByRole('button', { name: 'Применить режим' }) as HTMLButtonElement
     expect(apply.disabled).toBe(true)
+  })
+})
+
+describe('IpRangesTab: список подсетей не теряется', () => {
+  const field = () => screen.getByPlaceholderText(/IP-подсети/) as HTMLTextAreaElement
+
+  it('после ошибки загрузки поле закрыто, а «Повторить» загружает список', async () => {
+    api.getWarperIpRanges.mockRejectedValueOnce(new Error('Агент узла не ответил'))
+    render(<IpRangesTab health={health} />)
+
+    const retry = await screen.findByRole('button', { name: 'Повторить' })
+    expect(field().disabled).toBe(true)
+
+    fireEvent.click(retry)
+    await waitFor(() => expect(field().value).toBe('10.0.0.0/8'))
+    expect(field().disabled).toBe(false)
+  })
+
+  it('«Обновить» не затирает несохранённый текст', async () => {
+    render(<IpRangesTab health={health} />)
+    await waitFor(() => expect(field().value).toBe('10.0.0.0/8'))
+    fireEvent.change(field(), { target: { value: '10.0.0.0/8\n192.0.2.0/24' } })
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Обновить' })[0])
+
+    await waitFor(() => expect(api.getWarperIpRanges).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(field().value).toBe('10.0.0.0/8\n192.0.2.0/24'))
   })
 })

@@ -29,6 +29,13 @@ export default function WarperPage() {
   const isAdmin = user?.role === 'admin'
   const haReplicaReadonly = useHaReplicaReadonly()
   const [tab, setTab] = useState<WarperTab>('domains')
+  // Вкладки с формами остаются смонтированными после первого открытия: иначе набранное теряется.
+  const [visited, setVisited] = useState<ReadonlySet<WarperTab>>(new Set<WarperTab>(['domains']))
+  const openTab = (next: WarperTab) => {
+    setTab(next)
+    setVisited((prev) => new Set(prev).add(next))
+  }
+  const keepMounted = (value: WarperTab) => (visited.has(value) ? true : undefined)
   const [health, setHealth] = useState<WarperHealthResponse | null>(null)
   const [status, setStatus] = useState<WarperStatusResponse | null>(null)
   const [domainsPayload, setDomainsPayload] = useState<WarperDomainsResponse | null>(null)
@@ -161,12 +168,12 @@ export default function WarperPage() {
           domainCount={domainCount}
           trafficToday={trafficToday}
           loading={loading}
-          onNavigate={setTab}
+          onNavigate={openTab}
         />
       )}
 
       {warperReady ? (
-      <Tabs value={tab} onValueChange={(v) => setTab(v as WarperTab)} className="space-y-4">
+      <Tabs value={tab} onValueChange={(v) => openTab(v as WarperTab)} className="space-y-4">
         <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
           <TabsTrigger value="domains" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
             <Globe className="h-4 w-4" />
@@ -193,7 +200,11 @@ export default function WarperPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="domains" className="mt-0 focus-visible:outline-none">
+        <TabsContent
+          value="domains"
+          forceMount={keepMounted('domains')}
+          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+        >
           <DomainsTab
             health={health}
             initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
@@ -207,7 +218,11 @@ export default function WarperPage() {
           <CatalogTab health={health} readonly={haReplicaReadonly} onDomainsChange={() => void load()} />
         </TabsContent>
 
-        <TabsContent value="ip-ranges" className="mt-0 focus-visible:outline-none">
+        <TabsContent
+          value="ip-ranges"
+          forceMount={keepMounted('ip-ranges')}
+          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+        >
           <IpRangesTab health={health} readonly={haReplicaReadonly} />
         </TabsContent>
 
@@ -220,8 +235,12 @@ export default function WarperPage() {
           />
         </TabsContent>
 
-        <TabsContent value="settings" className="mt-0 focus-visible:outline-none">
-          <SettingsTab health={health} readonly={haReplicaReadonly} />
+        <TabsContent
+          value="settings"
+          forceMount={keepMounted('settings')}
+          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+        >
+          <SettingsTab health={health} readonly={haReplicaReadonly} onUpdated={() => void load()} />
         </TabsContent>
       </Tabs>
       ) : !loading ? (

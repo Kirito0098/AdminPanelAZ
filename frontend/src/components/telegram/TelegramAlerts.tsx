@@ -28,7 +28,7 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void tg.load()}
+              onClick={() => void tg.loadUsers()}
               disabled={tg.loading}
             >
               Повторить

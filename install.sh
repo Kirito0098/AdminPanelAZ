@@ -1611,6 +1611,7 @@ setup_frontend() {
   install_set_step "Настройка frontend (npm ci / build)"
   ui_progress_start "Сборка frontend (npm ci / npm run build:all)"
   if panel_build_frontend reuse-deps; then
+    panel_update_mark_finished
     ui_progress_done "Frontend собран: $FRONTEND_DIR/dist + tg_mini"
   elif [[ -f "$FRONTEND_DIR/dist/index.html" ]]; then
     warn "Frontend не пересобран, но $FRONTEND_DIR/dist/index.html есть — продолжаю установку (панель поднимется на готовом dist)"

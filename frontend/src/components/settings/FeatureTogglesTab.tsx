@@ -454,6 +454,9 @@ export default function FeatureTogglesTab() {
   const [lastWorkersDisabled, setLastWorkersDisabled] = useState<string[]>([])
   const [ramSummary, setRamSummary] = useState<PanelResourceSummary | null>(null)
 
+  const dirtyCount = items.filter((item) => draft[item.key] !== item.enabled).length
+  const dirty = dirtyCount > 0
+
   const markRestartPending = () => {
     sessionStorage.setItem(RESTART_BANNER_KEY, '1')
     sessionStorage.setItem(RESTART_BANNER_AT_KEY, new Date().toISOString())
@@ -530,6 +533,14 @@ export default function FeatureTogglesTab() {
         title: `Применить сценарий «${preview.label}»?`,
         description: preview.summary_ru,
         confirmLabel: 'Применить',
+        alert:
+          dirtyCount > 0
+            ? {
+                variant: 'warning',
+                title: 'Есть несохранённые изменения',
+                children: `Изменения модулей (${dirtyCount}), которые вы не сохранили, будут сброшены.`,
+              }
+            : undefined,
         children: <PresetDiff preview={preview} />,
         onConfirm: async () => {
           setApplyingPreset(preview.preset)
@@ -572,7 +583,8 @@ export default function FeatureTogglesTab() {
       setResolved(presetData.resolved)
       const data = await getFeatureToggles()
       setItems(data.items)
-      setDraft(Object.fromEntries(data.items.map((item) => [item.key, item.enabled])))
+      // Модули не менялись, поэтому несохранённый выбор остаётся в форме.
+      setDraft((prev) => Object.fromEntries(data.items.map((item) => [item.key, prev[item.key] ?? item.enabled])))
       await refreshModules()
       success('Ограничения сняты: обязательные модули больше не заблокированы.')
     } catch (err) {
@@ -611,8 +623,6 @@ export default function FeatureTogglesTab() {
   const resetTarget = resolved?.last_applied || resolved?.based_on || ''
 
   const enabledCount = Object.values(draft).filter(Boolean).length
-  const dirtyCount = items.filter((item) => draft[item.key] !== item.enabled).length
-  const dirty = dirtyCount > 0
   const queryActive = query.trim().length > 0
 
   const save = async () => {
@@ -664,8 +674,21 @@ export default function FeatureTogglesTab() {
             size="sm"
             className="h-9 gap-1.5"
             onClick={() => {
-              void load()
-              void loadPanelRam()
+              const reload = () => {
+                void load()
+                void loadPanelRam()
+              }
+              if (!dirty) {
+                reload()
+                return
+              }
+              confirm({
+                title: 'Обновить и потерять изменения?',
+                description: `Несохранённые изменения модулей (${dirtyCount}) будут сброшены.`,
+                confirmLabel: 'Сбросить и обновить',
+                destructive: true,
+                onConfirm: reload,
+              })
             }}
             disabled={saving || applyingPreset !== null || unlinking}
           >

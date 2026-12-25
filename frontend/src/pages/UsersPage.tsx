@@ -398,6 +398,21 @@ export default function UsersPage() {
     void navigate('/users', { replace: true })
   }, [navigate])
 
+  const cardDirtyRef = useRef(false)
+  const requestCloseDetail = () => {
+    if (!cardDirtyRef.current) {
+      closeDetail()
+      return
+    }
+    confirm({
+      title: 'Закрыть карточку?',
+      description: 'План конфигов изменён, но не сохранён. Изменения будут потеряны.',
+      confirmLabel: 'Закрыть без сохранения',
+      destructive: true,
+      onConfirm: closeDetail,
+    })
+  }
+
   const openDetail = useCallback(
     (id: number) => {
       void navigate(`/users/${id}`)
@@ -1117,7 +1132,7 @@ export default function UsersPage() {
       <AppDialog
         open={detailId != null}
         onOpenChange={(open) => {
-          if (!open) closeDetail()
+          if (!open) requestCloseDetail()
         }}
         title="Профиль абонента"
         description="Доступ, конфиги и учётная запись"
@@ -1130,6 +1145,9 @@ export default function UsersPage() {
             key={detailId}
             userId={detailId}
             onBack={closeDetail}
+            onDirtyChange={(dirty) => {
+              cardDirtyRef.current = dirty
+            }}
             onSave={(id, data, message) => handleSaveUser(id, data, message)}
             onDelete={(user, options) =>
               void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
@@ -1289,11 +1307,13 @@ async function waitForDeleteTask(taskId: string): Promise<void> {
 function UserCardView({
   userId,
   onBack,
+  onDirtyChange,
   onSave,
   onDelete,
 }: {
   userId: number
   onBack: () => void
+  onDirtyChange: (dirty: boolean) => void
   onSave: (
     id: number,
     data: Partial<UserUpdatePayload>,
@@ -1387,7 +1407,8 @@ function UserCardView({
           return ok
         }}
         onDelete={onDelete}
-        onRefresh={() => void load()}
+        onRefresh={() => void load({ silent: true })}
+        onDirtyChange={onDirtyChange}
       />
     </div>
   )

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
@@ -30,6 +30,7 @@ import {
 } from '@/api/client'
 import { purgeChatAttachments } from '@/api/maintenance'
 import SettingsAlert from '@/components/settings/SettingsAlert'
+import LoadError from '@/components/shared/LoadError'
 import { getVpnServiceLabel } from '@/components/settings/settingsLabels'
 import {
   SettingsCollapsible,
@@ -173,8 +174,8 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [rebootCancelling, setRebootCancelling] = useState<string | null>(null)
   const [rebootScheduling, setRebootScheduling] = useState(false)
   const [retention, setRetention] = useState<RetentionSettings | null>(null)
-  const retentionSavedRef = useRef<RetentionSettings | null>(null)
   const [purgingPhotos, setPurgingPhotos] = useState(false)
+  const [retentionError, setRetentionError] = useState(false)
   const [retentionSaving, setRetentionSaving] = useState(false)
   const [geoIpStatus, setGeoIpStatus] = useState<GeoIpStatus | null>(null)
   const [geoIpLoading, setGeoIpLoading] = useState(false)
@@ -191,15 +192,19 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }, [])
 
-  useEffect(() => {
+  const loadRetention = useCallback(() => {
+    setRetentionError(false)
     void getRetentionSettings()
       .then((snapshot) => {
-        retentionSavedRef.current = snapshot
         setRetention(snapshot)
       })
-      .catch(() => setRetention(null))
+      .catch(() => setRetentionError(true))
+  }, [])
+
+  useEffect(() => {
+    loadRetention()
     void loadGeoIpStatus()
-  }, [loadGeoIpStatus])
+  }, [loadRetention, loadGeoIpStatus])
 
   const loadNodes = useCallback(() => {
     setNodesError(false)
@@ -331,7 +336,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
-  const saveRetention = async (snapshot: RetentionSettings, previous?: RetentionSettings | null) => {
+  const saveRetention = async (snapshot: RetentionSettings) => {
     const invalid = validateRetention(snapshot)
     if (invalid) {
       notifyError(invalid)
@@ -340,28 +345,27 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     setRetentionSaving(true)
     try {
       const updated = await updateRetentionSettings(snapshot)
-      retentionSavedRef.current = updated
       setRetention(updated)
       success('Настройки очистки сохранены')
     } catch (err) {
-      if (previous) setRetention(previous)
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки очистки')
     } finally {
       setRetentionSaving(false)
     }
   }
 
-  const saveRetentionPatch = (patch: Partial<RetentionSettings>) => {
-    if (!retention) return
-    const previous = retention
-    const next = { ...retention, ...patch }
-    const invalid = validateRetention(next)
-    if (invalid) {
-      notifyError(invalid)
-      return
+  /** Переключатель сохраняет только себя: набранные, но не сохранённые сроки остаются в форме. */
+  const toggleRetention = async (enabled: boolean) => {
+    setRetentionSaving(true)
+    try {
+      const updated = await updateRetentionSettings({ enabled })
+      setRetention((prev) => (prev ? { ...prev, enabled: updated.enabled } : updated))
+      success('Настройки очистки сохранены')
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки очистки')
+    } finally {
+      setRetentionSaving(false)
     }
-    setRetention(next)
-    void saveRetention(next, previous)
   }
 
   const applyRetentionPreset = (preset: (typeof RETENTION_PRESETS)[number]) => {
@@ -536,6 +540,13 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
         title="Хранение и карта"
         description="Автоочистка журналов, метрик и трафика; база стран для дашборда"
       >
+        {retentionError && (
+          <LoadError
+            title="Не удалось загрузить настройки очистки"
+            message="Панель не ответила. Сроки хранения на сервере не изменились."
+            onRetry={loadRetention}
+          />
+        )}
         {retention && (
           <div className="space-y-3 rounded-lg border bg-card/50 p-3">
             <ToggleRow
@@ -543,7 +554,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
               label="Автоочистка по расписанию"
               description="Удаление устаревших данных без ручного вмешательства"
               checked={retention.enabled}
-              onCheckedChange={(checked) => saveRetentionPatch({ enabled: checked })}
+              onCheckedChange={(checked) => void toggleRetention(checked)}
             />
 
             <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-muted/20 p-3">
@@ -706,7 +717,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 </div>
 
                 <div className="flex justify-end">
-                  <Button type="button" disabled={retentionSaving} onClick={() => void saveRetention(retention, retentionSavedRef.current)}>
+                  <Button type="button" disabled={retentionSaving} onClick={() => void saveRetention(retention)}>
                     <Save size={16} />
                     {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
                   </Button>

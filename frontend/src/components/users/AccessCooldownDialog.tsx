@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '@/api/client'
 import {
   getRequestsCooldown,
@@ -8,6 +8,7 @@ import {
   type CooldownSettings,
 } from '@/api/users'
 import AppDialog from '@/components/shared/AppDialog'
+import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -27,10 +28,11 @@ export default function AccessCooldownDialog({
   const [data, setData] = useState<CooldownSettings | null>(null)
   const [blocked, setBlocked] = useState<CooldownBlockedItem[]>([])
   const [total, setTotal] = useState(0)
-  const [hours, setHours] = useState('24')
+  const [hours, setHours] = useState('')
+  const savedHoursRef = useRef('')
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [saving, setSaving] = useState(false)
   // Список относится к фильтру: пересекающиеся ответы не должны переписывать друг друга.
@@ -40,18 +42,22 @@ export default function AccessCooldownDialog({
 
   const load = useCallback(async () => {
     const isCurrent = requests.begin()
-    setLoading(true)
+    setLoadError(null)
     try {
       const next = await getRequestsCooldown({ limit: PAGE, q: query || undefined })
       if (!isCurrent()) return
       setData(next)
       setBlocked(next.blocked)
       setTotal(next.total)
-      setHours(String(next.hours))
-    } catch {
-      if (isCurrent()) notifyError('Не удалось загрузить настройки кулдауна')
-    } finally {
-      if (isCurrent()) setLoading(false)
+      // Поиск перечитывает список: набранный, но не сохранённый срок при этом не трогаем.
+      const savedBefore = savedHoursRef.current
+      savedHoursRef.current = String(next.hours)
+      setHours((current) => (current === savedBefore ? String(next.hours) : current))
+    } catch (err) {
+      if (!isCurrent()) return
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить настройки кулдауна'
+      setLoadError(message)
+      notifyError(message)
     }
   }, [notifyError, query, requests])
 
@@ -92,7 +98,8 @@ export default function AccessCooldownDialog({
     try {
       const next = await updateRequestsCooldown(value)
       // Ответ мутации не учитывает текущие q/offset — список перечитываем, а не подменяем.
-      setHours(String(next.hours))
+      savedHoursRef.current = String(next.hours)
+      setHours(savedHoursRef.current)
       success('Настройка кулдауна сохранена')
       await load()
     } catch (err) {
@@ -120,8 +127,14 @@ export default function AccessCooldownDialog({
       description="Сколько часов после отказа нельзя подать заявку повторно и кто сейчас в кулдауне"
       size="lg"
     >
-      {loading && !data ? (
+      {!data && !loadError ? (
         <Spinner label="Загрузка…" />
+      ) : !data ? (
+        <LoadError
+          title="Не удалось загрузить кулдаун"
+          message={loadError ?? ''}
+          onRetry={() => void load()}
+        />
       ) : (
         <div className="space-y-4">
           <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-end sm:justify-between">
@@ -156,7 +169,9 @@ export default function AccessCooldownDialog({
               aria-label="Поиск в кулдауне"
             />
             <p className="text-sm font-medium">Сейчас в кулдауне</p>
-            {blocked.length > 0 ? (
+            {loadError ? (
+              <LoadError title="Не удалось загрузить список" message={loadError} onRetry={() => void load()} />
+            ) : blocked.length > 0 ? (
               <div className="flex flex-col gap-1">
                 {blocked.map((item) => (
                   <div

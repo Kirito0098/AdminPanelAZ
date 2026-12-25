@@ -22,6 +22,8 @@ import {
   SettingsCardHeader as CardHeader,
   SettingsCardTitle as CardTitle,
 } from '@/components/settings/SettingsCard'
+import LoadError from '@/components/shared/LoadError'
+import Spinner from '@/components/ui/Spinner'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -42,7 +44,8 @@ function ListRow({ children, action }: { children: ReactNode; action?: ReactNode
 export default function PasskeysTab({ className }: { className?: string }) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const [credentials, setCredentials] = useState<PasskeyCredential[]>([])
+  const [credentials, setCredentials] = useState<PasskeyCredential[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [nickname, setNickname] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -51,11 +54,14 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const [renaming, setRenaming] = useState(false)
 
   const load = async () => {
+    setLoadError(null)
     try {
       const data = await getPasskeys()
       setCredentials(data.credentials)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки passkeys')
+      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки passkeys'
+      setLoadError(message)
+      notifyError(message)
     }
   }
 
@@ -147,10 +153,10 @@ export default function PasskeysTab({ className }: { className?: string }) {
           </div>
         </div>
         <Badge
-          variant={credentials.length > 0 ? 'success' : 'secondary'}
+          variant={credentials?.length ? 'success' : 'secondary'}
           className="shrink-0 tabular-nums"
         >
-          {credentials.length > 0 ? credentials.length : '0'}
+          {credentials ? credentials.length : '—'}
         </Badge>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col space-y-4">
@@ -188,7 +194,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
           </p>
         </div>
 
-        {credentials.length > 0 ? (
+        {credentials && credentials.length > 0 ? (
           <ul className="space-y-2">
             {credentials.map((item) => (
               <ListRow
@@ -235,6 +241,12 @@ export default function PasskeysTab({ className }: { className?: string }) {
               </ListRow>
             ))}
           </ul>
+        ) : credentials == null ? (
+          loadError ? (
+            <LoadError title="Не удалось загрузить список passkey" message={loadError} onRetry={() => void load()} />
+          ) : (
+            <Spinner label="Загрузка..." className="py-4" />
+          )
         ) : (
           <p className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
             Passkey не настроен — добавьте ключ или биометрию для быстрого входа

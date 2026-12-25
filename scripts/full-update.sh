@@ -253,6 +253,7 @@ fu_step_frontend() {
     return 0
   fi
   panel_build_frontend
+  panel_update_mark_finished
   fu_row frontend ok
 }
 

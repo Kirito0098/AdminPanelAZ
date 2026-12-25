@@ -106,4 +106,14 @@ describe('UserConfigsSection после мутаций', () => {
     expect(notif.error).not.toHaveBeenCalled()
     expect(onRefresh).toHaveBeenCalledTimes(1)
   })
+
+  it('сбой узла не выдаётся за отсутствие файлов', async () => {
+    api.getUserConfigFiles.mockRejectedValue(new Error('Узел не ответил'))
+    render(<UserConfigsSection userId={1} card={card()} />)
+
+    fireEvent.click(screen.getByTitle('Скачать'))
+
+    await waitFor(() => expect(notif.error).toHaveBeenCalled())
+    expect(notif.error).toHaveBeenCalledTimes(1)
+  })
 })

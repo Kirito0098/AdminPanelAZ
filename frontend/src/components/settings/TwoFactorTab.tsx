@@ -18,6 +18,8 @@ import {
   SettingsCardHeader as CardHeader,
   SettingsCardTitle as CardTitle,
 } from '@/components/settings/SettingsCard'
+import LoadError from '@/components/shared/LoadError'
+import Spinner from '@/components/ui/Spinner'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -34,7 +36,9 @@ function formatSecretForDisplay(secret: string): string {
 export default function TwoFactorTab({ className }: { className?: string }) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const [enabled, setEnabled] = useState(false)
+  /** null — состояние с сервера ещё не получено: «Выключена» показывать нельзя. */
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [backupRemaining, setBackupRemaining] = useState(0)
   const [setupData, setSetupData] = useState<{ secret: string; qr_data_url: string } | null>(null)
   const [verifyCode, setVerifyCode] = useState('')
@@ -45,12 +49,15 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const backupCodesConfirm = twoFactorBackupCodesConfirm(backupRemaining)
 
   const load = async () => {
+    setLoadError(null)
     try {
       const status = await get2FAStatus()
       setEnabled(status.enabled)
       setBackupRemaining(status.backup_codes_remaining)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки 2FA')
+      const message = err instanceof ApiError ? err.message : 'Ошибка загрузки 2FA'
+      setLoadError(message)
+      notifyError(message)
     }
   }
 
@@ -163,12 +170,19 @@ export default function TwoFactorTab({ className }: { className?: string }) {
             </CardDescription>
           </div>
         </div>
-        <Badge variant={enabled ? 'success' : 'secondary'} className="shrink-0">
-          {enabled ? 'Включена' : 'Выключена'}
+        <Badge variant={enabled ? 'success' : enabled == null && loadError ? 'destructive' : 'secondary'} className="shrink-0">
+          {enabled == null ? (loadError ? 'Неизвестно' : 'Загрузка…') : enabled ? 'Включена' : 'Выключена'}
         </Badge>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col space-y-4">
         <InlineProgressBar active={loading} label="Обработка..." />
+
+        {enabled == null &&
+          (loadError ? (
+            <LoadError title="Не удалось загрузить состояние 2FA" message={loadError} onRetry={() => void load()} />
+          ) : (
+            <Spinner label="Загрузка..." className="py-4" />
+          ))}
 
         {enabled && backupRemaining > 0 && (
           <p className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
@@ -176,7 +190,7 @@ export default function TwoFactorTab({ className }: { className?: string }) {
           </p>
         )}
 
-        {!enabled && !setupData && (
+        {enabled === false && !setupData && (
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="2fa-setup-password">Текущий пароль от панели</Label>

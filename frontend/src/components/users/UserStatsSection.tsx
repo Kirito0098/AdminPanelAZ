@@ -7,6 +7,8 @@ import { getUserStats } from '@/api/users'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
+import LoadError from '@/components/shared/LoadError'
+import Spinner from '@/components/ui/Spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatBytes } from '@/lib/trafficFormat'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
@@ -28,16 +30,22 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
   const trafficSync = isEnabled('traffic_sync')
   const [stats, setStats] = useState<Awaited<ReturnType<typeof getUserStats>> | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       setLoading(true)
+      setLoadError(null)
       try {
         const data = await getUserStats(userId, 30)
         if (!cancelled) setStats(data)
       } catch (err) {
-        if (!cancelled) notifyError(err instanceof Error ? err.message : 'Ошибка загрузки статистики')
+        if (cancelled) return
+        const message = err instanceof Error ? err.message : 'Ошибка загрузки статистики'
+        setLoadError(message)
+        notifyError(message)
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -45,9 +53,9 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
     return () => {
       cancelled = true
     }
-  }, [userId, notifyError])
+  }, [userId, notifyError, reloadKey])
 
-  if (loading) return null
+  if (loading) return <Spinner label="Загрузка статистики…" className="py-6" />
 
   if (!trafficSync) {
     return (
@@ -63,7 +71,15 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
       </UserSection>
     )
   }
-  if (!stats) return null
+  if (loadError || !stats) {
+    return (
+      <LoadError
+        title="Не удалось загрузить статистику"
+        message={loadError ?? 'Панель не ответила'}
+        onRetry={() => setReloadKey((key) => key + 1)}
+      />
+    )
+  }
 
   const rows = stats.rows
   const totals = stats.totals

@@ -901,7 +901,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 chatIds={tg.chatIds}
                 onChatIdsChange={tg.setChatIds}
                 linkedUsersError={tg.linkedUsersError}
-                onRetryLinkedUsers={() => void tg.load()}
+                onRetryLinkedUsers={() => void tg.loadUsers()}
               />
 
               <div className="space-y-3 border-t pt-4">

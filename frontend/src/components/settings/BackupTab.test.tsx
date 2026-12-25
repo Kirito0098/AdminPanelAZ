@@ -191,4 +191,26 @@ describe('BackupTab stats', () => {
     expect(screen.getByText('Выключена')).toBeTruthy()
     expect(screen.queryByText('Включена')).toBeNull()
   })
+
+  it('creating a copy keeps the unsaved settings', async () => {
+    api.createBackup.mockResolvedValue({})
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+    await screen.findByText('adminpanelaz_2026.tar.gz')
+    fireEvent.click(screen.getByText('Автоматические копии'))
+    const toggle = screen.getByLabelText('Авто-копия AdminPanel')
+    const before = toggle.getAttribute('aria-checked')
+    fireEvent.click(toggle)
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Создать копию' }))[0])
+    const buttons = await screen.findAllByRole('button', { name: 'Создать копию' })
+    fireEvent.click(buttons[buttons.length - 1])
+
+    await waitFor(() => expect(api.getBackups).toHaveBeenCalledTimes(2))
+    expect(screen.getByLabelText('Авто-копия AdminPanel').getAttribute('aria-checked')).not.toBe(before)
+    expect(api.getBackupSettings).toHaveBeenCalledTimes(1)
+  })
 })

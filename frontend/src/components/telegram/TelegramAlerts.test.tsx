@@ -47,12 +47,12 @@ describe('TelegramAlerts: ошибки загрузки', () => {
   })
 
   it('при ошибке списка админов не пишет «получателей нет» и даёт повтор', () => {
-    const load = vi.fn()
+    const loadUsers = vi.fn()
     renderAlerts(
       stub({
         hasNotifyRecipients: false,
         linkedUsersError: 'Нет связи со списком пользователей',
-        load,
+        loadUsers,
       }),
     )
 
@@ -60,7 +60,7 @@ describe('TelegramAlerts: ошибки загрузки', () => {
     expect(screen.queryByText('Уведомления включены, но получателей нет')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
-    expect(load).toHaveBeenCalledTimes(1)
+    expect(loadUsers).toHaveBeenCalledTimes(1)
   })
 
   it('выбранные отвязанные получатели: предупреждает и переводит на «всем привязанным»', () => {

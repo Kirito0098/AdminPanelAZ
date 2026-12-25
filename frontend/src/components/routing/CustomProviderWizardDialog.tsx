@@ -124,7 +124,8 @@ export default function CustomProviderWizardDialog({
     [providers],
   )
   const [mode, setMode] = useState<WizardMode>('custom')
-  const [providerKey, setProviderKey] = useState(existingProviders[0]?.filename ?? '')
+  const [chosenKey, setProviderKey] = useState('')
+  const providerKey = chosenKey || (existingProviders[0]?.filename ?? '')
   const [cidrsText, setCidrsText] = useState('')
   const [asnsText, setAsnsText] = useState('')
 
@@ -133,8 +134,8 @@ export default function CustomProviderWizardDialog({
     setMode('custom')
     setCidrsText('')
     setAsnsText('')
-    setProviderKey(existingProviders[0]?.filename ?? '')
-  }, [open, existingProviders])
+    setProviderKey('')
+  }, [open])
 
   const cidrCount = useMemo(
     () => cidrsText.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length,
@@ -159,8 +160,6 @@ export default function CustomProviderWizardDialog({
           cidrs_text: cidrsText,
           asns_text: asnsText,
         })
-        setCidrsText('')
-        setAsnsText('')
       }}
     >
       <div className="space-y-4 py-2">

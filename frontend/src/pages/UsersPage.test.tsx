@@ -102,7 +102,14 @@ vi.mock('@/components/users/UsersTable', () => ({ default: nullComponent }))
 vi.mock('@/components/users/SubscriberRulesPanel', () => ({ default: nullComponent }))
 vi.mock('@/components/dashboard/UnlockCodeCreateDialog', () => ({ default: nullComponent }))
 vi.mock('@/components/users/UserCard', () => ({
-  default: () => <div data-testid="user-card" />,
+  default: ({ onRefresh }: { onRefresh: () => void }) => (
+    <div data-testid="user-card">
+      <input aria-label="draft" />
+      <button type="button" onClick={onRefresh}>
+        refresh
+      </button>
+    </div>
+  ),
 }))
 vi.mock('@/components/users/SubscriberCard', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/users/SubscriberCard')>()
@@ -363,5 +370,21 @@ describe('Карточка абонента: опрос pending', () => {
     })
 
     expect(usersApi.getProvisioning).toHaveBeenCalledTimes(1)
+  })
+
+  it('действие в карточке перечитывает её, не стирая набранное', async () => {
+    usersApi.getProvisioning.mockResolvedValue(cardFor('ok'))
+    renderPage('/users/7')
+    const settle = async () => {
+      for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve())
+    }
+    await settle()
+    fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'заметка' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
+    await settle()
+
+    expect(usersApi.getProvisioning).toHaveBeenCalledTimes(2)
+    expect((screen.getByLabelText('draft') as HTMLInputElement).value).toBe('заметка')
   })
 })

@@ -40,6 +40,8 @@ interface UserCardProps {
   ) => boolean | void | Promise<boolean | void>
   onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
   onRefresh: () => void
+  /** Есть несохранённые изменения плана: закрытие карточки должно предупредить. */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'
@@ -51,7 +53,7 @@ const STATE_LABEL: Record<string, { label: string; variant: BadgeVariant }> = {
   ok: { label: 'Готово', variant: 'success' },
 }
 
-export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCardProps) {
+export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyChange }: UserCardProps) {
   const { user } = card
   const rootRef = useRef<HTMLDivElement>(null)
   const { isEnabled } = useFeatureModules()
@@ -60,6 +62,10 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
   const rightsVisible = user.role === 'user'
   const [chatUnread, setChatUnread] = useState(0)
   const [planDirty, setPlanDirty] = useState(false)
+  useEffect(() => {
+    onDirtyChange?.(planDirty)
+    return () => onDirtyChange?.(false)
+  }, [planDirty, onDirtyChange])
   const [searchParams, setSearchParams] = useSearchParams()
 
   const allowedTabs = useMemo(() => {
@@ -90,6 +96,12 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
       cancelled = true
     }
   }, [chatEnabled, user.id])
+
+  // Вкладка прав остаётся смонтированной после первого открытия: иначе ввод теряется при переключении.
+  const [rightsVisited, setRightsVisited] = useState(false)
+  useEffect(() => {
+    if (activeTab === 'rights') setRightsVisited(true)
+  }, [activeTab])
 
   const handleTabChange = (value: string) => {
     setActiveTab(value)
@@ -338,7 +350,11 @@ export default function UserCard({ card, onSave, onDelete, onRefresh }: UserCard
             />
           </TabsContent>
           {rightsVisible && (
-            <TabsContent value="rights" className="mt-0">
+            <TabsContent
+              value="rights"
+              forceMount={rightsVisited || undefined}
+              className="mt-0 data-[state=inactive]:hidden"
+            >
               <UserRightsSection user={user} onRefresh={onRefresh} />
             </TabsContent>
           )}

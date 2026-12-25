@@ -110,6 +110,7 @@ export default function UpdatesTab() {
   const { confirm, dialogProps } = useConfirmDialog()
   const [info, setInfo] = useState<{
     updates_available?: boolean
+    update_incomplete?: boolean
     commits_behind?: number
     local_hash?: string
     remote_hash?: string
@@ -120,6 +121,7 @@ export default function UpdatesTab() {
   } | null>(null)
   const [changelog, setChangelog] = useState<LatestChangelog | null>(null)
   const [loading, setLoading] = useState(true)
+  const [checkError, setCheckError] = useState<string | null>(null)
   const [updating, setUpdating] = useState(false)
   const [changelogOpen, setChangelogOpen] = useState(false)
   const [pendingChangelogOpen, setPendingChangelogOpen] = useState(false)
@@ -134,6 +136,7 @@ export default function UpdatesTab() {
         getLatestChangelog().catch(() => null),
       ])
       setInfo(updates)
+      setCheckError(updates.error || null)
       setChangelog(changelogResp)
       if (!updates.updates_available) {
         getServerConfigPreview()
@@ -141,7 +144,9 @@ export default function UpdatesTab() {
           .catch(() => setServerPending(0))
       }
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка проверки обновлений')
+      const message = err instanceof ApiError ? err.message : 'Ошибка проверки обновлений'
+      setCheckError(message)
+      notifyError(message)
     } finally {
       setLoading(false)
     }
@@ -152,11 +157,15 @@ export default function UpdatesTab() {
   }, [])
 
   const handleUpdate = () => {
-    const artifactMissing = Boolean(hasUpdate && info?.frontend_artifact_ready === false)
+    const artifactMissing = Boolean(canApply && info?.frontend_artifact_ready === false)
     const artifactReason =
       info?.frontend_artifact_reason || 'Готовой сборки интерфейса для нового коммита нет на GitHub.'
     confirm({
-      title: artifactMissing ? 'Собрать интерфейс на сервере?' : 'Применить обновление?',
+      title: artifactMissing
+        ? 'Собрать интерфейс на сервере?'
+        : incomplete
+          ? 'Завершить обновление?'
+          : 'Применить обновление?',
       description: artifactMissing
         ? 'Готовой сборки интерфейса нет — обновление соберёт его на этом сервере.'
         : 'Загрузит новую версию панели, обновит зависимости и перезапустит сервис.',
@@ -189,7 +198,7 @@ export default function UpdatesTab() {
               </>
             ),
           },
-      confirmLabel: artifactMissing ? 'Продолжить со сборкой' : 'Применить обновление',
+      confirmLabel: artifactMissing ? 'Продолжить со сборкой' : applyLabel,
       destructive: true,
       onConfirm: async () => {
         setUpdating(true)
@@ -203,6 +212,8 @@ export default function UpdatesTab() {
             },
             onError: (task, message) => {
               setUpdating(false)
+              // Код мог уже смениться: показать «Завершить обновление» вместо прежнего состояния.
+              void load(true)
               const resolved = resolveUpdateTaskErrorMessage(message, task)
               if (isLikelyBuildBusyPollError(message, task)) {
                 notifyWarning(resolved)
@@ -224,6 +235,9 @@ export default function UpdatesTab() {
   }
 
   const hasUpdate = Boolean(info?.updates_available)
+  const incomplete = Boolean(info?.update_incomplete)
+  const canApply = hasUpdate || incomplete
+  const applyLabel = incomplete ? 'Завершить обновление' : 'Применить обновление'
   const commitsBehind = info?.commits_behind ?? 0
   const latestRelease = changelog?.latest_release
   const pendingRelease = changelog?.pending
@@ -233,14 +247,18 @@ export default function UpdatesTab() {
     pendingRelease.version.toLowerCase() === 'unreleased'
   const changelogSourceLabel =
     changelog?.source === 'git' ? 'с origin/main на GitHub' : 'с GitHub (raw)'
-  const statusBadge = hasUpdate
+  const statusBadge = incomplete
+    ? { variant: 'destructive' as const, label: 'Обновление не завершено' }
+    : hasUpdate
     ? { variant: 'warning' as const, label: 'Доступно обновление' }
-    : info?.error
+    : checkError
       ? { variant: 'destructive' as const, label: 'Ошибка проверки' }
       : { variant: 'success' as const, label: 'Актуальная версия' }
-  const statusDescription = hasUpdate
+  const statusDescription = incomplete
+    ? 'Прошлое обновление оборвалось: код уже новый, а зависимости или интерфейс — нет. Завершите его до перезапуска панели.'
+    : hasUpdate
     ? 'Новая версия готова к установке. Процесс может занять до 15–20 минут и завершится перезапуском панели.'
-    : info?.error
+    : checkError
       ? 'Проверьте подключение к GitHub и доступ к репозиторию на сервере.'
       : 'Установлена последняя версия с сервера разработчиков. Проверяйте обновления периодически.'
 
@@ -292,7 +310,7 @@ export default function UpdatesTab() {
           <SettingsStatCard
             label="Статус"
             value={<Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>}
-            hint={hasUpdate ? 'обновление готово к установке' : info.error ? 'проверка не удалась' : 'обновлений нет'}
+            hint={incomplete ? 'можно завершить ниже' : hasUpdate ? 'обновление готово к установке' : checkError ? 'проверка не удалась' : 'обновлений нет'}
           />
         </div>
       ) : null}
@@ -313,7 +331,7 @@ export default function UpdatesTab() {
               </Button>
             </SettingsAlert>
 
-      {!hasUpdate && serverPending > 0 ? (
+      {!canApply && serverPending > 0 ? (
         <SettingsAlert variant="warning" title={`Осталось обновить настройки сервера: ${serverPending}`}>
           <p>Обновление через панель не меняет nginx, системные пакеты и команду adminpanelaz. Это можно сделать отсюда.</p>
           <Button size="sm" variant="outline" className="mt-3" onClick={() => navigate('/settings/tests?tab=server')}>
@@ -322,9 +340,9 @@ export default function UpdatesTab() {
         </SettingsAlert>
       ) : null}
 
-      {info?.error && (
+      {checkError && (
         <SettingsAlert variant="danger" title="Ошибка проверки">
-          {info.error}
+          {checkError}
         </SettingsAlert>
       )}
 
@@ -358,7 +376,7 @@ export default function UpdatesTab() {
         </SettingsCollapsible>
       ) : null}
 
-      {hasUpdate ? (
+      {canApply ? (
         <Card>
           <CardHeader>
             <div className="flex items-start gap-3">
@@ -366,7 +384,7 @@ export default function UpdatesTab() {
                 <Rocket size={16} aria-hidden />
               </div>
               <div>
-                <CardTitle>Установить обновление</CardTitle>
+                <CardTitle>{incomplete ? 'Завершить обновление' : 'Установить обновление'}</CardTitle>
                 <CardDescription className="mt-1">
                   Выполнит полный цикл обновления и перезапустит панель автоматически
                 </CardDescription>
@@ -375,7 +393,7 @@ export default function UpdatesTab() {
           </CardHeader>
           <CardContent className="space-y-4">
             <UpdatePipeline />
-            {hasUpdate && info?.frontend_artifact_ready === false ? (
+            {info?.frontend_artifact_ready === false ? (
               <SettingsAlert variant="danger" title="Готовой сборки интерфейса нет">
                 {info.frontend_artifact_reason || 'Сборки для нового коммита ещё нет на GitHub.'}{' '}
                 {info.local_build_risky
@@ -406,12 +424,12 @@ export default function UpdatesTab() {
                 disabled={updating}
               >
                 <Download size={18} />
-                {updating ? 'Обновление...' : 'Применить обновление'}
+                {updating ? 'Обновление...' : applyLabel}
               </Button>
             </div>
           </CardContent>
         </Card>
-      ) : !info?.error && info ? (
+      ) : !checkError && info ? (
         !latestRelease?.sections?.length ? (
           <SettingsPanel>
             <div className="flex flex-col items-center gap-3 py-6 text-center">

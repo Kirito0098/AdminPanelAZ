@@ -394,6 +394,22 @@ def update_frontend_preflight(
     return result
 
 
+def _pending_update_path(repo_root: Path) -> Path:
+    # The console update clears the same file: panel_update_mark_finished in scripts/adminpanel-menu.sh.
+    return repo_root / ".runtime" / "update-pending"
+
+
+def update_incomplete(repo_root: Path) -> bool:
+    """The code was switched to a new commit, but dependencies or the interface were not updated."""
+    return _pending_update_path(repo_root).is_file()
+
+
+def _mark_update_pending(repo_root: Path) -> None:
+    marker = _pending_update_path(repo_root)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{_git_head(repo_root)}\n", encoding="utf-8")
+
+
 def _restart_log_path(repo_root: Path) -> Path:
     state = os.environ.get("ADMINPANELAZ_STATE_DIR")
     if state:
@@ -492,6 +508,7 @@ def apply_controller_update(
             "restarting": False,
             "detail": detail,
         }
+    _mark_update_pending(repo_root)
 
     report(25, "Обновление: каталоги данных…")
     ensure_backend_data_dirs(repo_root)
@@ -555,6 +572,8 @@ def apply_controller_update(
                 "restarting": False,
                 "detail": detail,
             }
+
+    _pending_update_path(repo_root).unlink(missing_ok=True)
 
     # Rewrite units before restart: a unit with legacy ExecStart=…/start.sh no longer boots.
     # Soft-fail: pull/build already succeeded; units on systemd-exec-*.sh restart fine without refresh.

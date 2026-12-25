@@ -391,8 +391,11 @@ export async function clearScannerBans() {
 export async function checkSystemUpdates(force = false) {
   return apiFetch<{
     updates_available: boolean
-    commits_behind: number
+    update_incomplete?: boolean
+    commits_behind?: number
     local_hash?: string
+    remote_hash?: string
+    error?: string
     frontend_artifact_ready?: boolean
     frontend_artifact_status?: string
     frontend_artifact_reason?: string

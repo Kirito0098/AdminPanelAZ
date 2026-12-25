@@ -724,6 +724,12 @@ panel_build_frontend() {
   return 1
 }
 
+# Метка веб-обновления, оборвавшегося после смены кода (services/system_update.py): зависимости и
+# интерфейс теперь обновлены, просить «Завершить обновление» в панели больше незачем.
+panel_update_mark_finished() {
+  rm -f "$INSTALL_DIR/.runtime/update-pending"
+}
+
 panel_frontend_manual_hint() {
   ui_fail "Соберите интерфейс вручную: cd $INSTALL_DIR/frontend && npm ci && npm run build:all, затем $0 --restart"
   ui_info "Если сборка падает с «JavaScript heap out of memory»: нужен swap (2 GB) и NODE_OPTIONS=--max-old-space-size=1536, либо готовый dist из релиза: $INSTALL_DIR/scripts/panel-frontend-deploy.sh"
@@ -1071,6 +1077,7 @@ panel_after_pull() {
     panel_frontend_manual_hint
     return 1
   fi
+  panel_update_mark_finished
   ui_info "Перезапустите панель: $0 --restart"
   return 0
 }
