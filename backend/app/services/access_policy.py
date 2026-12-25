@@ -309,7 +309,11 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
 
     What comes from the owner (suspension, the owner's own limit and ``access_until``) does not count:
     a recreated config gets it again, while the restriction of a single config dies with its policy row.
+    Neither does the technical term stamped on a config created for an admin (``admin_config_access_term``):
+    it stays on the row when the config is handed over to a user.
     """
+    from app.services.user_subscription import MAX_ACCESS_TERM_DAYS
+
     model, policy_name, _ = _policy_target(config.vpn_type, config.client_name)
     row = db.query(model).filter(model.node_id == config.node_id, model.client_name == policy_name).first()
     if row is None:
@@ -321,7 +325,10 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     if row.is_temp_blocked and (row.block_until is None or as_utc(row.block_until) > _now()):
         return True
     deadline = as_utc(row.expires_at if model is WgAccessPolicy else row.access_until)
-    if deadline is None:
+    if deadline is None or deadline == as_utc(config.cert_expires_at):
+        return False
+    # A day of slack: a certificate is issued slightly before the config row is created.
+    if deadline >= as_utc(config.created_at) + timedelta(days=MAX_ACCESS_TERM_DAYS - 1):
         return False
     owner = db.get(User, config.owner_id) if config.owner_id else None
     owner_deadline = as_utc(owner.access_until) if owner is not None else None

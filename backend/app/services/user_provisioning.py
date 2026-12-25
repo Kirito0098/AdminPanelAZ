@@ -497,8 +497,11 @@ def plan_remove_index(
     if not allow_restricted:
         # Not from compute_plan(): it lists no deletions while the owner's access is expired.
         name = plan_name_for_index(user.client_base_name, index)
+        # HA replicas are skipped: their policy rows may lag behind the primary.
         configs = db.query(VpnConfig).filter(
-            VpnConfig.owner_id == user.id, func.lower(VpnConfig.client_name) == name.lower()
+            VpnConfig.owner_id == user.id,
+            VpnConfig.ha_primary_config_id.is_(None),
+            func.lower(VpnConfig.client_name) == name.lower(),
         )
         if any(has_own_restriction(db, config) for config in configs.all()):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=RESTRICTED_CONFIG_DETAIL)

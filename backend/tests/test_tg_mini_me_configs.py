@@ -4,7 +4,7 @@
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -21,6 +21,7 @@ from app.models import (
     BackgroundTask,
     Node,
     NodeStatus,
+    OpenVpnAccessPolicy,
     User,
     UserNodeAssignment,
     UserRole,
@@ -31,8 +32,10 @@ from app.models import (
 from app.routers.tg_mini.configs import router as mini_configs_router
 from app.routers.tg_mini.me_configs import router as me_configs_router
 from app.routers import me as me_router
+from app.services.access_policy import has_own_restriction
 from app.services.admin_notify import admin_notify_service
 from app.services.node_manager import set_active_node_id
+from app.services.user_provisioning import plan_remove_index
 from app.services.telegram_config_send import send_config_for_user
 
 
@@ -496,6 +499,7 @@ def test_send_is_refused_while_downloads_are_disabled(tg_client, db, admin, node
 # --- ограничение, поставленное админом на отдельный конфиг, нельзя снять удалением ---
 
 _FUTURE = datetime(2090, 1, 1)
+_SOON = datetime.utcnow() + timedelta(days=30)
 
 
 @pytest.mark.parametrize(
@@ -505,7 +509,10 @@ _FUTURE = datetime(2090, 1, 1)
         ({"is_temp_blocked": True, "block_until": _FUTURE}, None, 403),
         ({"is_temp_blocked": True, "block_until": datetime(2020, 1, 1)}, None, 200),
         ({"traffic_limit_bytes": 1000}, None, 403),
-        ({"expires_at": datetime(2089, 1, 1)}, _FUTURE, 403),
+        ({"expires_at": _SOON}, _FUTURE, 403),
+        ({"expires_at": _SOON}, None, 403),
+        # Технический срок конфига, созданного для админа и переданного абоненту.
+        ({"expires_at": _SOON + timedelta(days=3650)}, None, 200),
         # Унаследованное от абонента новый конфиг получит снова — удалять можно.
         ({"expires_at": _FUTURE}, _FUTURE, 200),
         ({"is_permanent_blocked": True, "block_reason": "user_suspended"}, None, 200),
@@ -543,3 +550,29 @@ def test_plan_name_of_a_restricted_config_stays_in_the_plan(me_client, db, nodes
     assert response.status_code == 403, response.text
     db.expire_all()
     assert json.loads(db.get(User, ivan.id).plan_config_indexes) == [1, 2]
+
+
+def test_certificate_term_is_not_an_admin_restriction(db, nodes):
+    ivan = _me_user(db, plan=False)
+    config = _config(db, ivan, nodes[1], "ivan", vpn_type=VpnType.openvpn)
+    policy = OpenVpnAccessPolicy(node_id=nodes[1].id, client_name="ivan", access_until=_SOON)
+    db.add(policy)
+    config.cert_expires_at = _SOON
+    db.commit()
+    assert has_own_restriction(db, config) is False
+
+    policy.access_until = _SOON - timedelta(days=1)
+    db.commit()
+    assert has_own_restriction(db, config) is True
+
+
+def test_stale_replica_policy_does_not_keep_a_plan_name(db, nodes):
+    ivan = _me_user(db, indexes=[1, 2], can_manage=True)
+    _config(db, ivan, nodes[0], "ivan-2")
+    _config(db, ivan, nodes[1], "ivan-2", shadow=True)
+    db.add(WgAccessPolicy(node_id=nodes[1].id, client_name="ivan-2", expires_at=_SOON))
+    db.commit()
+
+    plan_remove_index(db, ivan, 2, confirm_deletions=True)
+
+    assert json.loads(ivan.plan_config_indexes) == [1]
