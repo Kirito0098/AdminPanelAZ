@@ -105,10 +105,6 @@ def _more_menu_row_actions(ctx: BotContext) -> list[list[str]]:
     return rows
 
 
-def _user_messaging_enabled() -> bool:
-    return _feature_on("user_messaging")
-
-
 def build_linked_reply_keyboard(
     *, is_admin: bool = False, in_chat: bool = False
 ) -> dict:

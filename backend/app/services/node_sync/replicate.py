@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import Node, NodeSyncGroup, SyncStatus, VpnConfig, VpnType
 from app.services.action_log import log_action
-from app.services.access_policy import delete_client_access_policies, forget_deleted_openvpn_client
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import get_replica_nodes, is_auto_sync_enabled
 from app.services.node_sync.group_status import group_is_pending, has_open_problem, notify_replica_drift
@@ -192,8 +191,7 @@ def _handle_client_create(db: Session, group: NodeSyncGroup, payload: dict[str, 
             .first()
         )
         shadow = upsert_shadow_config(db, group, replica_node.id, primary_config, existing)
-        # Скопировать политику доступа (block/limit/access_until) на свежую shadow-строку —
-        # синхронный replicate_inherited_access_until в provision_config гонялся до её создания.
+        # Политика доступа (block/limit/access_until) копируется только после создания shadow-строки.
         if primary_node is not None:
             copy_single_client_policy(
                 db,
@@ -206,43 +204,6 @@ def _handle_client_create(db: Session, group: NodeSyncGroup, payload: dict[str, 
 
     primary_config.sync_group_id = group.id
     primary_config.ha_primary_config_id = None
-    return result
-
-
-def _handle_client_delete(db: Session, group: NodeSyncGroup, payload: dict[str, Any]) -> ReplicateResult:
-    primary_config: VpnConfig = payload["primary_config"]
-    result = ReplicateResult(operation=ReplicateOperation.CLIENT_DELETE)
-    primary_adapter = _primary_adapter(db, group)
-
-    for shadow in get_shadow_configs(db, group, primary_config):
-        # Коммит до сетевого вызова: удаление shadow на этой итерации не должно
-        # держать write-lock, пока идёт сеть к следующей реплике.
-        db.commit()
-        replica_node = db.get(Node, shadow.node_id)
-        if not replica_node:
-            db.delete(shadow)
-            continue
-        try:
-            replica_adapter = get_adapter_for_node(replica_node)
-            sync_vpn_crypto_from_primary(
-                primary_adapter,
-                replica_adapter,
-                shadow.vpn_type,
-                db=db,
-                replica_node=replica_node,
-                openvpn_multihome=replica_node.openvpn_multihome,
-            )
-        except Exception as exc:
-            if not _classify_replica_failure(replica_node, exc, result):
-                continue
-        result.successes.append({"node_id": replica_node.id, "config_id": shadow.id})
-        if shadow.vpn_type == VpnType.openvpn:
-            forget_deleted_openvpn_client(
-                db, replica_adapter, node_id=replica_node.id, client_name=shadow.client_name
-            )
-        delete_client_access_policies(db, shadow)
-        db.delete(shadow)
-
     return result
 
 
@@ -331,10 +292,6 @@ _OPERATION_REGISTRY: dict[ReplicateOperation, _OperationSpec] = {
         set_synced_on_success=True,
         audit_on_partial_failure=True,
     ),
-    ReplicateOperation.CLIENT_DELETE: _OperationSpec(
-        handler=_handle_client_delete,
-        set_synced_on_success=False,
-    ),
     ReplicateOperation.CLIENT_RENEW_CERT: _OperationSpec(
         handler=_handle_client_renew_cert,
         set_synced_on_success=True,
@@ -357,6 +314,7 @@ _DOMAIN_HANDLED_OPERATIONS: dict[ReplicateOperation, str] = {
     ReplicateOperation.ROUTING_APPLY: "antizapret_sync.enqueue_ha_routing_apply_replicas",
     ReplicateOperation.CIDR_DEPLOY_FILES: "provider_sync.deploy_compiled_providers_to_replicas",
     ReplicateOperation.OPENVPN_DISCONNECT: "client_ops_sync.replicate_openvpn_disconnect",
+    ReplicateOperation.CLIENT_DELETE: "client_sync._sync_delete_to_replicas_disk",
 }
 
 

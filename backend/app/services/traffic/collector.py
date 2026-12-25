@@ -335,7 +335,6 @@ class TrafficCollectorService:
         node_ids: list[int] | None = None,
         ha_info: VpnConfigHaInfo | None = None,
         node_names: dict[int, str] | None = None,
-        active_by_node: dict[int, set[str]] | None = None,
         active_by_node_protocol: dict[int, dict[str, set[str]]] | None = None,
         period_window: TrafficPeriodWindow | None = None,
     ) -> tuple[list[TrafficClientRow], TrafficSummary]:
@@ -367,8 +366,6 @@ class TrafficCollectorService:
         def _node_active(node_id: int, name: str, protocol: str) -> bool:
             if active_by_node_protocol is not None:
                 return name.lower() in active_folded.get(node_id, {}).get(protocol, set())
-            if active_by_node is not None:
-                return name in active_by_node.get(node_id, set())
             return name in active_names
 
         stats = (

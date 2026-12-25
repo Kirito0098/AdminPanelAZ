@@ -29,6 +29,7 @@ from app.models import (
 )
 from app.routers import settings_reboot
 from app.services import server_reboot
+from app.services.admin_notify import admin_notify_service
 
 
 class _ManualTimer:
@@ -202,14 +203,14 @@ def test_notification_failure_does_not_flip_executed_reboot_to_failed(
     client, session_factory, reboot_env, seeded, monkeypatch
 ):
     _, node_id = seeded
-    send = settings_reboot.admin_notify_service.send_settings_change
+    send = admin_notify_service.send_settings_change
 
     def _send(db, **kwargs):
         if kwargs.get("settings_key") == "settings_reboot_execute":
             raise RuntimeError("telegram down")
         return send(db, **kwargs)
 
-    monkeypatch.setattr(settings_reboot.admin_notify_service, "send_settings_change", _send)
+    monkeypatch.setattr(admin_notify_service, "send_settings_change", _send)
 
     adapter = _schedule_and_run(client, monkeypatch, node_id)
 

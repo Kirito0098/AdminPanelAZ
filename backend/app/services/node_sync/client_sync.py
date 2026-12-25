@@ -136,21 +136,6 @@ def replicate_client_create(
     return result.to_legacy_dict()
 
 
-def replicate_client_delete(
-    db: Session,
-    group,
-    primary_config: VpnConfig,
-) -> dict[str, Any]:
-    """Delete client from replicas and remove shadow VpnConfig rows."""
-    result = replicate_to_replicas(
-        db,
-        group,
-        ReplicateOperation.CLIENT_DELETE,
-        {"primary_config": primary_config},
-    )
-    return result.to_legacy_dict()
-
-
 def purge_ha_shadow_configs(db: Session, primary_config_id: int) -> int:
     """Remove replica VpnConfig rows pointing at a primary (FK safety before primary delete)."""
     return (
@@ -438,16 +423,23 @@ def _sync_delete_to_replicas_disk(
         # Сброс banned_clients прошлой итерации не должен держать write-lock,
         # пока идёт сеть к следующей реплике.
         db.commit()
+        drift_error: str | None = None
         try:
             replica_adapter = get_adapter_for_node(replica_node)
-            sync_vpn_crypto_from_primary(
-                primary_adapter,
-                replica_adapter,
-                vpn_type,
-                db=db,
-                replica_node=replica_node,
-                client_name=client_name if vpn_type != VpnType.openvpn else None,
-            )
+            try:
+                sync_vpn_crypto_from_primary(
+                    primary_adapter,
+                    replica_adapter,
+                    vpn_type,
+                    db=db,
+                    replica_node=replica_node,
+                    client_name=client_name if vpn_type != VpnType.openvpn else None,
+                    openvpn_multihome=replica_node.openvpn_multihome,
+                )
+            except ReplicaRuntimeError as exc:
+                # Файлы уже скопированы, клиента на реплике нет: строки в базе убираем и при дрейфе.
+                logger.warning("HA async delete: runtime drift on replica %s: %s", replica_node.name, exc)
+                drift_error = str(exc)
             if vpn_type == VpnType.openvpn:
                 forget_deleted_openvpn_client(
                     db, replica_adapter, node_id=replica_node.id, client_name=client_name
@@ -455,25 +447,17 @@ def _sync_delete_to_replicas_disk(
             _delete_replica_shadow_and_policy(
                 db, replica_node, client_name=client_name, vpn_type=vpn_type
             )
-            result.successes.append({"node_id": replica_node.id, "node_name": replica_node.name})
-        except ReplicaRuntimeError as exc:
-            logger.warning(
-                "HA async delete: runtime drift on replica %s: %s",
-                replica_node.name,
-                exc,
-            )
-            result.drifts.append(
-                {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
-            )
-        except Exception as exc:
-            logger.warning(
-                "HA async delete failed on replica %s: %s",
-                replica_node.name,
-                exc,
-            )
+        except Exception as exc:  # noqa: BLE001 — сбой одной реплики не должен останавливать остальные
+            logger.warning("HA async delete failed on replica %s: %s", replica_node.name, exc)
             result.errors.append(
                 {"node_id": replica_node.id, "node_name": replica_node.name, "error": str(exc)}
             )
+            continue
+        entry = {"node_id": replica_node.id, "node_name": replica_node.name}
+        if drift_error is None:
+            result.successes.append(entry)
+        else:
+            result.drifts.append({**entry, "error": drift_error})
     finalize_replicate_outcome(
         db,
         group,

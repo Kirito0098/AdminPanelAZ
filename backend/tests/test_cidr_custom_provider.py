@@ -17,7 +17,7 @@ from app.services.cidr.pipeline import cidr_csv_import
 from app.services.cidr.pipeline import constants as pipeline_constants
 from app.services.cidr.pipeline import db_pipeline, db_service
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
-from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY, PROVIDER_SOURCES
+from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 
 MANUAL_A = "203.0.113.0/24"
 MANUAL_B = "198.51.100.0/24"
@@ -73,11 +73,6 @@ def _meta(main_engine):
 
     with sessionmaker(bind=main_engine)() as session:
         return session.query(m.ProviderMeta).filter_by(provider_key=CUSTOM_PROVIDER_KEY).one_or_none()
-
-
-def test_custom_provider_is_registered():
-    assert CUSTOM_PROVIDER_KEY in PROVIDER_SOURCES
-    assert PROVIDER_SOURCES[CUSTOM_PROVIDER_KEY] == []
 
 
 def test_refresh_imports_custom_file_without_network(env):

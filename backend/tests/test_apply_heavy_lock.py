@@ -68,8 +68,25 @@ def _apply_in_thread(entered: threading.Event, release: threading.Event, box: di
     box["done"] = True
 
 
+def _slot_busy() -> bool:
+    """Try the slot from another thread: the lock is reentrant for its owner."""
+    box: dict = {}
+
+    def _try() -> None:
+        try:
+            with apply_pipeline.apply_slot():
+                box["busy"] = False
+        except HTTPException:
+            box["busy"] = True
+
+    probe = threading.Thread(target=_try)
+    probe.start()
+    probe.join(5)
+    return box["busy"]
+
+
 def test_apply_slot_rejects_second_apply_immediately():
-    assert not apply_pipeline.is_apply_busy()
+    assert not _slot_busy()
 
     entered = threading.Event()
     release = threading.Event()
@@ -80,7 +97,7 @@ def test_apply_slot_rejects_second_apply_immediately():
     holder.start()
     try:
         assert entered.wait(5)
-        assert apply_pipeline.is_apply_busy()
+        assert _slot_busy()
         with pytest.raises(HTTPException) as excinfo:
             with apply_pipeline.apply_slot():
                 pass
@@ -91,18 +108,18 @@ def test_apply_slot_rejects_second_apply_immediately():
         holder.join(5)
 
     assert box["done"] is True
-    assert not apply_pipeline.is_apply_busy()
+    assert not _slot_busy()
     # Released: the next apply enters.
     with apply_pipeline.apply_slot():
-        assert apply_pipeline.is_apply_busy()
+        assert _slot_busy()
 
 
 def test_apply_slot_is_reentrant_for_nested_task_steps():
     # One task nests applies (doall → HA replicate → replica doall): same thread keeps the slot.
     with apply_pipeline.apply_slot():
         with apply_pipeline.apply_slot():
-            assert apply_pipeline.is_apply_busy()
-    assert not apply_pipeline.is_apply_busy()
+            assert _slot_busy()
+    assert not _slot_busy()
 
 
 def test_apply_slot_releases_on_exception():
@@ -110,7 +127,7 @@ def test_apply_slot_releases_on_exception():
         with apply_pipeline.apply_slot():
             raise ValueError("doall.sh упал")
 
-    assert not apply_pipeline.is_apply_busy()
+    assert not _slot_busy()
     with apply_pipeline.apply_slot():
         pass
 
@@ -243,7 +260,7 @@ def test_routing_apply_and_run_doall_never_overlap():
     worker.start()
     try:
         assert started.wait(5), "routing apply did not start"
-        assert apply_pipeline.is_apply_busy()
+        assert _slot_busy()
 
         with pytest.raises(RuntimeError, match="Применение конфигурации уже выполняется"):
             background_task_service.task_run_doall(MagicMock(), recreate_profiles=False)
@@ -253,4 +270,4 @@ def test_routing_apply_and_run_doall_never_overlap():
 
     assert "error" not in box
     assert "doall ok" in box["result"]["output"]
-    assert not apply_pipeline.is_apply_busy()
+    assert not _slot_busy()

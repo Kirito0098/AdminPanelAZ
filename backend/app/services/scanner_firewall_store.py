@@ -464,14 +464,13 @@ class ScannerFirewallStore:
         self._firewall_remove(ip_key)
         return True
 
-    def clear_all(self) -> int:
+    def clear_all(self) -> None:
         with self._lock:
             entries = dict(self._data.get("entries") or {})
             for ip in list(entries.keys()):
                 self._firewall_remove(ip)
             self._data["entries"] = {}
             self._save_unlocked()
-        return 0
 
 
 scanner_firewall_store = ScannerFirewallStore()

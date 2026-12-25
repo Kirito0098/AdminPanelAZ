@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import create_user_access_token, get_tg_mini_user
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, User, UserRole, UserNodeAssignment, VpnConfig, VpnType
+from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
 from app.routers.tg_mini.configs import router as mini_configs_router
 from app.routers.tg_mini.me_configs import router as me_configs_router
 from app.routers import me as me_router

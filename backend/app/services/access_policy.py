@@ -959,13 +959,6 @@ class AccessPolicyService:
         self.reconcile_openvpn(client_name)
         return self._ovpn_state(row)
 
-    def openvpn_temp_block_minutes(self, client_name: str, minutes: int, *, actor: str | None = None) -> dict:
-        """Short temporary block (minutes): «disconnect device + block for N minutes»."""
-        window = int(minutes)
-        if window <= 0:
-            raise ValueError("minutes must be positive")
-        return self.openvpn_temp_block_until(client_name, _now() + timedelta(minutes=window), actor=actor)
-
     def openvpn_temp_block_until(self, client_name: str, until: datetime, *, actor: str | None = None) -> dict:
         """Short temporary block with an explicit expiry — HA replicas get the primary's deadline."""
         row = self._get_ovpn(client_name)
@@ -2037,7 +2030,6 @@ class AccessPolicyService:
             }
 
         now = _now()
-        changed = False
         blocked_clients: list[str] = []
         unblocked_clients: list[str] = []
         changed_runtime_clients: list[tuple[str, bool]] = []
@@ -2055,16 +2047,13 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            if self._cleanup_wg_temp_block(row, now):
-                changed = True
+            self._cleanup_wg_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
-                changed = True
             state = self._wg_state(row, now, traffic_state=traffic_state)
             target_reason = self._wg_target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
-                changed = True
             after_blocked = bool(state["is_blocked"])
             after_reason = row.block_reason
             if before_blocked != after_blocked or before_reason != after_reason:
@@ -2146,7 +2135,6 @@ class AccessPolicyService:
             }
 
         now = _now()
-        changed = False
         blocked_clients: list[str] = []
         unblocked_clients: list[str] = []
         changed_runtime_clients: list[tuple[str, bool]] = []
@@ -2162,16 +2150,13 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            if self._cleanup_awg2_temp_block(row, now):
-                changed = True
+            self._cleanup_awg2_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
-                changed = True
             state = self._awg2_state(row, now, traffic_state=traffic_state)
             target_reason = self._awg2_target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
-                changed = True
             after_blocked = bool(state["is_blocked"])
             after_reason = row.block_reason
             if before_blocked != after_blocked or before_reason != after_reason:

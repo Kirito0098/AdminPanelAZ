@@ -26,7 +26,7 @@ from app.database import Base, get_db
 from app.middleware import api_rate_limit as api_rate_limit_middleware
 from app.middleware.api_rate_limit import ApiRateLimitMiddleware, is_api_rate_limit_exempt
 from app.middleware.http_security import HttpSecurityMiddleware
-from app.models import Node, NodeStatus, User, UserRole
+from app.models import User, UserRole
 from app.routers import auth as auth_router
 from app.routers import awg2 as awg2_router
 from app.routers import client_portal as client_portal_router
@@ -180,14 +180,15 @@ def test_memory_rate_limit_backend_bounds_keys_and_count_does_not_insert():
     assert len(backend._events) <= 10000
 
 
-def test_login_attempts_registry_is_bounded():
+def test_login_attempts_registry_is_bounded(monkeypatch):
+    monkeypatch.setattr(ip_restriction_module, "MAX_LOGIN_ATTEMPT_ENTRIES", 600)
     ip_restriction_module.LOGIN_ATTEMPTS.clear()
     svc = IpRestrictionService()
-    for index in range(10500):
+    for index in range(700):
         ip = f"10.{index // 65536 % 256}.{index // 256 % 256}.{index % 256}"
         svc.record_login_attempt(ip, False)
 
-    assert len(ip_restriction_module.LOGIN_ATTEMPTS) <= 10000
+    assert len(ip_restriction_module.LOGIN_ATTEMPTS) <= 600
     ip_restriction_module.LOGIN_ATTEMPTS.clear()
 
 

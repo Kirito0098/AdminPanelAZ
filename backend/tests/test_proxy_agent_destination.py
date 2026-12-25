@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import importlib
+import re
 import subprocess
-
-import pytest
-
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+from fastapi.testclient import TestClient
+
 from proxy_agent.iptables_dest import (
-    AZ_PROXY_DPORTS,
     IptablesApplyError,
     apply_iptables_plan,
     detect_proxy_destination,
     invert_iptables_argv,
     is_proxy_installed,
     plan_destination_rewrite,
-    rewrite_destination_rules,
 )
 
 # iptables-save -t nat style fixture matching AntiZapret proxy.sh
@@ -91,16 +94,7 @@ def test_is_proxy_installed_false_for_unrelated():
     assert is_proxy_installed(FIXTURE_UNRELATED) is False
 
 
-def test_rewrite_destination_rules_replaces_ip():
-    rewritten = rewrite_destination_rules(FIXTURE_NAT_SAVE, "203.0.113.10", "203.0.113.99")
-    assert "203.0.113.10" not in rewritten
-    assert "203.0.113.99:50080" in rewritten
-    assert "203.0.113.99:50443" in rewritten
-    assert "-d 203.0.113.99/32" in rewritten
-    assert detect_proxy_destination(rewritten) == "203.0.113.99"
-
-
-def test_rewrite_does_not_corrupt_prefix_neighbor_ip():
+def test_plan_does_not_touch_prefix_neighbor_ip():
     """Replacing 10.0.0.1 must leave 10.0.0.10 untouched (IP end-boundary)."""
     rules = """\
 *nat
@@ -110,25 +104,11 @@ def test_rewrite_does_not_corrupt_prefix_neighbor_ip():
 -A POSTROUTING -d 10.0.0.10/32 -j SNAT --to-source 198.51.100.1
 COMMIT
 """
-    rewritten = rewrite_destination_rules(rules, "10.0.0.1", "10.0.0.2")
-    assert "--to-destination 10.0.0.2:50080" in rewritten
-    assert "--to-destination 10.0.0.10:50443" in rewritten
-    assert "-d 10.0.0.2/32" in rewritten
-    assert "-d 10.0.0.10/32" in rewritten
-    assert "10.0.0.20" not in rewritten
-    assert "10.0.0.210" not in rewritten
+    plan = plan_destination_rewrite(rules, "10.0.0.1", "10.0.0.2")
 
-
-def test_plan_destination_rewrite_builds_iptables_argv():
-    plan = plan_destination_rewrite(FIXTURE_NAT_SAVE, "203.0.113.10", "203.0.113.99")
-    assert plan, "expected at least one replace command pair"
-    # Each step is a list of argv tokens for iptables (no shell).
-    for argv in plan:
-        assert argv[0] == "iptables"
-        assert "-t" in argv and "nat" in argv
-        joined = " ".join(argv)
-        # Old IP removed from live rules via -D; new via -A / -R
-        assert "203.0.113.10" in joined or "203.0.113.99" in joined
+    assert [argv[5:7] for argv in plan] == [["PREROUTING", "1"], ["POSTROUTING", "1"]]
+    assert "10.0.0.2:50080" in plan[0]
+    assert "10.0.0.2/32" in plan[1]
 
 
 def test_plan_rejects_same_ip():
@@ -220,7 +200,7 @@ def _destination_call(monkeypatch, persist_result):
     monkeypatch.setenv("PROXY_AGENT_MODE", "dev")
     proxy_main = importlib.import_module("proxy_agent.main")
 
-    new_rules = rewrite_destination_rules(FIXTURE_NAT_SAVE, OLD_IP, NEW_IP)
+    new_rules = FIXTURE_NAT_SAVE.replace(OLD_IP, NEW_IP)
     rules = iter([FIXTURE_NAT_SAVE, new_rules])
     monkeypatch.setattr(proxy_main, "_run_iptables_save_nat", lambda: next(rules))
     monkeypatch.setattr(proxy_main, "_apply_iptables_plan", MagicMock())
@@ -269,25 +249,6 @@ def test_destination_save_timeout_warns(monkeypatch):
 
 # --- переписывание DNAT с кавычками и откат плана (перенесено из test_proxy_agent_destination_r2) ---
 
-import concurrent.futures
-import importlib
-import re
-import threading
-import time
-from types import SimpleNamespace
-
-import pytest
-from fastapi.testclient import TestClient
-
-from proxy_agent.iptables_dest import (
-    IptablesApplyError,
-    apply_iptables_plan,
-    detect_proxy_destination,
-    is_proxy_installed,
-    plan_destination_rewrite,
-    rewrite_destination_rules,
-)
-
 QUOTED_FIXTURE = """\
 *nat
 :PREROUTING ACCEPT [0:0]
@@ -335,18 +296,6 @@ def test_plan_uses_replace_at_same_position_and_keeps_quoted_comment():
     assert plan[2][:7] == ["iptables", "-w", "-t", "nat", "-R", "POSTROUTING", "1"]
 
 
-def test_rewrite_keeps_other_chains_and_quotes():
-    rewritten = rewrite_destination_rules(QUOTED_FIXTURE, OLD_IP, NEW_IP)
-
-    assert "-A PREROUTING -i wg0 -j ACCEPT" in rewritten
-    assert "-A PREROUTING -j RETURN" in rewritten
-    assert '--comment "az proxy"' in rewritten
-    assert "--to-destination 203.0.113.99:50080" in rewritten
-    assert "-d 203.0.113.99/32" in rewritten
-    assert OLD_IP not in rewritten
-    assert detect_proxy_destination(rewritten) == NEW_IP
-
-
 def test_apply_rolls_back_replace_step_to_old_rule_at_same_position():
     plan = plan_destination_rewrite(QUOTED_FIXTURE, OLD_IP, NEW_IP)
     calls: list[list[str]] = []
@@ -369,7 +318,6 @@ def test_apply_rolls_back_replace_step_to_old_rule_at_same_position():
 def test_docker_dnat_is_not_detected_or_rewritten():
     assert is_proxy_installed(DOCKER_FIXTURE) is False
     assert detect_proxy_destination(DOCKER_FIXTURE) is None
-    assert rewrite_destination_rules(DOCKER_FIXTURE, "172.17.0.2", NEW_IP) == DOCKER_FIXTURE
     assert plan_destination_rewrite(DOCKER_FIXTURE, "172.17.0.2", NEW_IP) == []
 
 
@@ -415,7 +363,7 @@ def test_concurrent_destination_puts_are_serialized(monkeypatch):
                 raise AssertionError(joined)
             new_ip = match.group(0)
             old_ip = detect_proxy_destination(state["rules"])
-            state["rules"] = rewrite_destination_rules(state["rules"], old_ip, new_ip)
+            state["rules"] = state["rules"].replace(old_ip, new_ip)
         finally:
             leave()
 

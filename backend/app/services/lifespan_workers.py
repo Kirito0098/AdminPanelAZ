@@ -35,30 +35,6 @@ from app.services.openvpn_buffer_guard_worker import run_openvpn_buffer_guard_lo
 from app.services.panel_update_notifier import run_panel_update_check_loop
 from app.services.telegram_polling_worker import run_telegram_polling_loop
 from app.services.webhook_delivery_worker import run_webhook_delivery_loop
-from app.services.worker_lifecycle import (
-    should_start_backup_scheduler,
-    should_start_cert_sync,
-    should_start_cidr_scheduler,
-    should_start_key_rotation,
-    should_start_nightly_idle_restart,
-    should_start_node_health,
-    should_start_panel_resource_metrics,
-    should_start_resource_metrics,
-    should_start_resource_monitor,
-    should_start_retention,
-    should_start_runtime_backup_cleanup,
-    should_start_traffic_collector,
-    should_start_connection_history,
-    should_start_wg_policy_sync,
-    should_start_node_sync_reconcile,
-    should_start_user_reminders,
-    should_start_noc_report_scheduler,
-    should_start_alert_rules_worker,
-    should_start_awg2_expire,
-    should_start_access_expiry,
-    should_start_cloudflare_ips_scheduler,
-    should_start_openvpn_buffer_guard,
-)
 from app.services.worker_leader import WorkerLeaderLock
 
 logger = logging.getLogger(__name__)
@@ -67,45 +43,15 @@ LEADER_RETRY_SECONDS = 15
 SHUTDOWN_BACKGROUND_WAIT_SECONDS = 25.0
 
 
-def get_worker_startup_plan() -> dict[str, bool]:
-    """Return which background workers should start (read at process startup)."""
-    return {
-        "traffic_collector": should_start_traffic_collector(),
-        "cert_sync": should_start_cert_sync(),
-        "node_health": should_start_node_health(),
-        "resource_metrics": should_start_resource_metrics(),
-        "connection_history": should_start_connection_history(),
-        "panel_resource_metrics": should_start_panel_resource_metrics(),
-        "backup_scheduler": should_start_backup_scheduler(),
-        "runtime_backup_cleanup": should_start_runtime_backup_cleanup(),
-        "cidr_scheduler": should_start_cidr_scheduler(),
-        "wg_policy_sync": should_start_wg_policy_sync(),
-        "node_sync_reconcile": should_start_node_sync_reconcile(),
-        "nightly_idle_restart": should_start_nightly_idle_restart(),
-        "key_rotation": should_start_key_rotation(),
-        "retention": should_start_retention(),
-        "resource_monitor": should_start_resource_monitor(),
-        "user_reminders": should_start_user_reminders(),
-        "noc_report_scheduler": should_start_noc_report_scheduler(),
-        "alert_rules": should_start_alert_rules_worker(),
-        "awg2_expire": should_start_awg2_expire(),
-        "access_expiry": should_start_access_expiry(),
-        "cloudflare_ips_scheduler": should_start_cloudflare_ips_scheduler(),
-        "openvpn_buffer_guard": should_start_openvpn_buffer_guard(),
-    }
-
-
 def spawn_background_tasks(
     *,
     app_root: Path,
     db_path: Path,
     env_path: Path,
-    worker_lifecycle: bool = True,
     create_task: Callable = asyncio.create_task,
 ) -> dict[str, asyncio.Task | None]:
-    """Create asyncio tasks for enabled workers. Used by main.py lifespan."""
+    """Start every worker; each loop re-checks its own toggles, so they apply without a restart."""
     settings = get_settings()
-    plan = get_worker_startup_plan() if worker_lifecycle else {}
     tasks: dict[str, asyncio.Task | None] = {}
 
     def _spawn(name: str, coro):
@@ -122,59 +68,37 @@ def spawn_background_tasks(
         tasks[name] = task
         return task
 
-    if plan.get("traffic_collector"):
-        _spawn("traffic_collector", run_traffic_collector_loop())
-    if plan.get("cert_sync"):
-        _spawn("cert_sync", run_cert_sync_loop())
-    if plan.get("node_health"):
-        _spawn("node_health", run_node_health_loop())
-    if plan.get("resource_metrics"):
-        _spawn("resource_metrics", run_resource_metrics_loop())
-    if plan.get("connection_history"):
-        _spawn("connection_history", run_connection_history_loop())
-    if plan.get("panel_resource_metrics"):
-        _spawn("panel_resource_metrics", run_panel_resource_metrics_loop())
-    if plan.get("resource_monitor"):
-        _spawn("resource_monitor", run_resource_monitor_loop())
-    if plan.get("backup_scheduler"):
-        _spawn(
-            "backup_scheduler",
-            run_backup_scheduler_loop(
-                app_root=app_root,
-                backup_root=Path(settings.backup_root),
-                db_path=db_path,
-                env_path=env_path,
-                cidr_db_path=resolve_cidr_db_path(),
-            ),
-        )
-    if plan.get("runtime_backup_cleanup"):
-        _spawn("runtime_backup_cleanup", run_runtime_backup_cleanup_loop(env_path=env_path))
-    if plan.get("cidr_scheduler"):
-        _spawn("cidr_scheduler", run_cidr_db_scheduler_loop())
-    if plan.get("wg_policy_sync"):
-        _spawn("wg_policy_sync", run_wg_policy_sync_loop())
-    if plan.get("node_sync_reconcile"):
-        _spawn("node_sync_reconcile", run_node_sync_reconcile_loop())
-    if plan.get("nightly_idle_restart"):
-        _spawn("nightly_idle_restart", run_nightly_idle_restart_loop())
-    if plan.get("key_rotation"):
-        _spawn("key_rotation", run_node_key_rotation_loop())
-    if plan.get("retention"):
-        _spawn("retention", run_retention_loop())
-    if plan.get("user_reminders"):
-        _spawn("user_reminders", run_user_reminder_loop())
-    if plan.get("noc_report_scheduler"):
-        _spawn("noc_report_scheduler", run_noc_report_scheduler_loop())
-    if plan.get("alert_rules"):
-        _spawn("alert_rules", run_alert_rules_loop())
-    if plan.get("awg2_expire"):
-        _spawn("awg2_expire", run_awg2_expire_loop())
-    if plan.get("access_expiry"):
-        _spawn("access_expiry", run_access_expiry_loop())
-    if plan.get("cloudflare_ips_scheduler"):
-        _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop())
-    if plan.get("openvpn_buffer_guard"):
-        _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop())
+    _spawn("traffic_collector", run_traffic_collector_loop())
+    _spawn("cert_sync", run_cert_sync_loop())
+    _spawn("node_health", run_node_health_loop())
+    _spawn("resource_metrics", run_resource_metrics_loop())
+    _spawn("connection_history", run_connection_history_loop())
+    _spawn("panel_resource_metrics", run_panel_resource_metrics_loop())
+    _spawn("resource_monitor", run_resource_monitor_loop())
+    _spawn(
+        "backup_scheduler",
+        run_backup_scheduler_loop(
+            app_root=app_root,
+            backup_root=Path(settings.backup_root),
+            db_path=db_path,
+            env_path=env_path,
+            cidr_db_path=resolve_cidr_db_path(),
+        ),
+    )
+    _spawn("runtime_backup_cleanup", run_runtime_backup_cleanup_loop(env_path=env_path))
+    _spawn("cidr_scheduler", run_cidr_db_scheduler_loop())
+    _spawn("wg_policy_sync", run_wg_policy_sync_loop())
+    _spawn("node_sync_reconcile", run_node_sync_reconcile_loop())
+    _spawn("nightly_idle_restart", run_nightly_idle_restart_loop())
+    _spawn("key_rotation", run_node_key_rotation_loop())
+    _spawn("retention", run_retention_loop())
+    _spawn("user_reminders", run_user_reminder_loop())
+    _spawn("noc_report_scheduler", run_noc_report_scheduler_loop())
+    _spawn("alert_rules", run_alert_rules_loop())
+    _spawn("awg2_expire", run_awg2_expire_loop())
+    _spawn("access_expiry", run_access_expiry_loop())
+    _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop())
+    _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop())
 
     _spawn("db_compaction", run_db_compaction_loop())
     _spawn("webhook_delivery", run_webhook_delivery_loop())

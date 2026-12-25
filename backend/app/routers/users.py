@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import secrets
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -27,7 +26,6 @@ from app.models import (
     UserRole,
     VpnConfig,
     VpnType,
-    UserTrafficSample,
     UserTrafficStatProtocol,
 )
 from app.schemas import (
@@ -74,8 +72,6 @@ from app.schemas import (
     UserResponse,
     UserStatsResponse,
     UserSuspendRequest,
-    UserTrafficStatRow,
-    UserTrafficTotals,
     UserUpdate,
 )
 from app.services.action_log import log_action

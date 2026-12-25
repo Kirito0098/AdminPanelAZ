@@ -13,6 +13,7 @@ Run from `backend/` with `PYTHONPATH=.` and `NODE_AGENT_MODE=dev`. Tests never n
 ## CONVENTIONS
 - `conftest.py` bootstraps `sys.path` and installs two autouse write guards: writes to `backend/.env`, `node_agent.env`, `proxy_agent.env`, `/etc/**`, `/root/antizapret/**` (via patched `open`, `os.*`, `shutil.*`, `tarfile`) raise `AssertionError`. New tests write only under `tmp_path`.
 - No shared DB fixture — copy the local pattern per file: `create_engine("sqlite://", poolclass=StaticPool)` + `Base.metadata.create_all` + `sessionmaker` (conftest defaults it to `autoflush=False`, as in production: commit or flush seeded rows); file-backed SQLite only for migration/lock tests. Migration tests monkeypatch `database.engine`/`SessionLocal` globals, then `run_db_migrations()`.
+- `conftest.py` fixtures: `cidr_task_store` (CIDR tasks on a real SQLite file), `no_full_read`; bcrypt runs with cheap rounds in tests.
 - FastAPI tests build a throwaway `FastAPI()` + `include_router(prefix="/api")` + `TestClient`; auth via `app.dependency_overrides[require_admin/get_db]`.
 - Seam is `monkeypatch.setattr` on module singletons; adapters/binaries (`subprocess`, SSH, iptables, Telegram) are always faked — never executed.
 - Datetimes stored naive UTC (`now(timezone.utc).replace(tzinfo=None)`).

@@ -522,19 +522,25 @@ def test_delete_disk_sync_reports_runtime_drift(db, node, monkeypatch):
     from app.services.node_sync import replicate
     from app.services.node_sync.vpn_state_sync import ReplicaRuntimeError
 
-    group, _replica = _group_with_replica(db, node)
+    group, replica = _group_with_replica(db, node)
+    replica.openvpn_multihome = True
+    db.add(VpnConfig(node_id=replica.id, client_name="alice", vpn_type=VpnType.openvpn, owner_id=1))
+    db.commit()
     monkeypatch.setattr(client_sync, "get_adapter_for_node", lambda _n: MagicMock())
-    monkeypatch.setattr(
-        client_sync, "sync_vpn_crypto_from_primary", MagicMock(side_effect=ReplicaRuntimeError("runtime"))
-    )
+    crypto_sync = MagicMock(side_effect=ReplicaRuntimeError("runtime"))
+    monkeypatch.setattr(client_sync, "sync_vpn_crypto_from_primary", crypto_sync)
+    monkeypatch.setattr(client_sync, "forget_deleted_openvpn_client", MagicMock())
     monkeypatch.setattr(replicate, "notify_replica_drift", MagicMock())
 
     result = client_sync._sync_delete_to_replicas_disk(
-        db, group, node_id=node.id, client_name="alice", vpn_type=VpnType.wireguard
+        db, group, node_id=node.id, client_name="alice", vpn_type=VpnType.openvpn
     )
 
     assert result["errors"] == []
     assert result["drifts"]
+    # Файлы на реплике уже без клиента: его строка не должна пережить сбой службы.
+    assert db.query(VpnConfig).filter_by(node_id=replica.id).count() == 0
+    assert crypto_sync.call_args.kwargs["openvpn_multihome"] is True
     db.refresh(group)
     assert group.sync_status == SyncStatus.drift
 

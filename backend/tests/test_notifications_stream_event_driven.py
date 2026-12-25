@@ -46,7 +46,7 @@ def test_write_admin_notification_signals_stream(db):
 
     apn.write_admin_panel_notification(db, event_type="login_success", title="Вход")
 
-    assert apn.wait_for_stream_update(1.0) is True
+    assert apn.stream_update_pending() is True
 
 
 def test_stream_passes_viewer_id_and_does_not_wait_in_to_thread(monkeypatch):

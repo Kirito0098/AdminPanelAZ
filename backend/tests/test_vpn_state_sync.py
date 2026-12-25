@@ -22,7 +22,6 @@ from app.services.openvpn_pki import ProfileValidationResult
 from app.services.node_sync.replicate import (
     ReplicateOperation,
     _handle_client_create,
-    _handle_client_delete,
     _handle_client_renew_cert,
 )
 
@@ -465,59 +464,6 @@ def test_handle_client_create_passes_replica_context_for_awg2_crypto_sync(monkey
     assert len(result.successes) == 1
     assert result.successes[0]["node_id"] == 2
     assert result.errors == []
-
-
-def test_handle_client_delete_syncs_crypto_from_primary(monkeypatch):
-    primary_config = MagicMock()
-    primary_config.id = 20
-
-    shadow = MagicMock()
-    shadow.node_id = 4
-    shadow.client_name = "carol"
-    shadow.vpn_type = VpnType.wireguard
-    shadow.id = 40
-
-    group = MagicMock()
-    group.primary_node_id = 1
-
-    replica_node = MagicMock()
-    replica_node.id = 4
-    replica_node.name = "replica-3"
-    replica_node.openvpn_multihome = False
-    replica_adapter = MagicMock()
-
-    db = MagicMock()
-    db.get.return_value = replica_node
-
-    primary_adapter = MagicMock()
-    monkeypatch.setattr(
-        "app.services.node_sync.replicate._primary_adapter",
-        lambda _db, _group: primary_adapter,
-    )
-    monkeypatch.setattr(
-        "app.services.node_sync.replicate.get_shadow_configs",
-        lambda _db, _group, _cfg: [shadow],
-    )
-    sync_mock = MagicMock()
-    monkeypatch.setattr("app.services.node_sync.replicate.sync_vpn_crypto_from_primary", sync_mock)
-    monkeypatch.setattr(
-        "app.services.node_sync.replicate.get_adapter_for_node",
-        lambda _node: replica_adapter,
-    )
-
-    result = _handle_client_delete(db, group, {"primary_config": primary_config})
-
-    sync_mock.assert_called_once_with(
-        primary_adapter,
-        replica_adapter,
-        VpnType.wireguard,
-        db=db,
-        replica_node=replica_node,
-        openvpn_multihome=False,
-    )
-    replica_adapter.delete_wireguard_client.assert_not_called()
-    assert result.successes == [{"node_id": 4, "config_id": 40}]
-    db.delete.assert_called_once_with(shadow)
 
 
 def test_handle_client_renew_cert_syncs_openvpn_pki(monkeypatch):

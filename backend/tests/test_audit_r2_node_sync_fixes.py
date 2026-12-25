@@ -8,13 +8,13 @@ import json
 import threading
 import time
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -52,7 +52,6 @@ from app.services.node_sync import (
     shadow_link,
     verify,
 )
-from app.services.node_sync.vpn_state_sync import Awg2NotInstalledError
 from app.services.openvpn_pki import ProfileValidationResult
 from app.services.access_policy import AccessPolicyService
 

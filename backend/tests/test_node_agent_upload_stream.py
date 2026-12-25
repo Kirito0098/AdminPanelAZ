@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.datastructures import UploadFile
 
 
 @pytest.fixture()
@@ -18,14 +17,6 @@ def agent(monkeypatch):
     import node_agent.main as agent_main
 
     return agent_main
-
-
-@pytest.fixture()
-def no_full_read(monkeypatch):
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("the upload must not be read into memory as a whole")
-
-    monkeypatch.setattr("fastapi.UploadFile.read", forbidden)
 
 
 class RecordingService:

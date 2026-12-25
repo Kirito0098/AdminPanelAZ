@@ -415,12 +415,3 @@ def needs_antizapret_restart(updates: Mapping[str, Any]) -> bool:
     """Whether the saved setup keys only take effect after restarting the antizapret unit."""
     return bool(RUNTIME_RESTART_KEYS.intersection(updates))
 
-# Setup keys excluded from HA auto-replication (node-local only).
-# ANTIZAPRET_WARP / VPN_WARP are built-in AntiZapret Cloudflare WARP flags (not AZ-WARP /
-# Warper) and must replicate with the rest of setup so both nodes route the same way.
-ANTIZAPRET_HA_SETTING_EXCLUDE: frozenset[str] = frozenset()
-
-
-def filter_ha_replicable_settings(updates: dict[str, Any]) -> dict[str, Any]:
-    """Drop node-local setup keys; keep shared AntiZapret config including WARP flags."""
-    return {key: value for key, value in updates.items() if key not in ANTIZAPRET_HA_SETTING_EXCLUDE}

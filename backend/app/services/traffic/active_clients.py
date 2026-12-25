@@ -47,10 +47,6 @@ def db_active_names_by_protocol(db: Session, node_id: int) -> dict[str, set[str]
     return result
 
 
-def db_active_traffic_client_names(db: Session, node_id: int) -> set[str]:
-    return union_active_names(db_active_names_by_protocol(db, node_id))
-
-
 def live_active_names_by_protocol_for_node(
     db: Session,
     node: Node,

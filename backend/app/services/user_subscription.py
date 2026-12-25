@@ -132,12 +132,10 @@ def _policy_row(db: Session, *, protocol: str, node_id: int, client_name: str):
 
 
 def client_access_conflicts_with_owner(
-    db: Session,
     *,
     owner: User | None,
     client_access_until: datetime | None,
 ) -> bool:
-    _ = db
     if owner is None:
         return False
     user_until = get_user_access_until(owner)
@@ -341,29 +339,6 @@ def apply_owner_access_until_to_config(
         "replicate_errors": replicate_errors,
         "warning": _format_cascade_warning(
             reconcile_errors=list(reconcile.get("errors") or []),
-            replicate_errors=replicate_errors,
-        ),
-    }
-
-
-def replicate_inherited_access_until(db: Session, config: VpnConfig, inherit: dict, *, actor: str) -> dict:
-    """HA: replicate the deadline stamped by ``apply_owner_access_until_to_config(replicate=False)``.
-
-    Call after the create is replicated: replica policy ops need the shadow profile.
-    """
-    if not inherit.get("applied"):
-        return inherit
-    replicate_errors = _replicate_access_until_queue(
-        db,
-        queued_configs=[(config.node_id, _VPN_PROTOCOLS[config.vpn_type], config.client_name, config.vpn_type)],
-        access_until=datetime.fromisoformat(inherit["access_until"]),
-        actor=actor,
-    )
-    return {
-        **inherit,
-        "replicate_errors": replicate_errors,
-        "warning": _format_cascade_warning(
-            reconcile_errors=list(inherit.get("reconcile_errors") or []),
             replicate_errors=replicate_errors,
         ),
     }

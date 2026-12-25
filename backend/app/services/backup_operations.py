@@ -26,7 +26,6 @@ from app.schemas import (
 from app.services.action_log import log_action
 from app.services.admin_action_context import (
     AdminActor,
-    actor_from_request,
     audit_admin_action,
     notify_admin_settings_change,
 )

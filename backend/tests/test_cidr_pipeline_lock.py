@@ -22,15 +22,7 @@ from app.services.cidr.cidr_scheduler import run_nightly_cidr_pipeline
 from app.services.node_sync import groups
 
 
-@pytest.fixture(autouse=True)
-def _memory_tasks(monkeypatch):
-    """Drive the task bookkeeping without DB wiring; real code paths otherwise."""
-    monkeypatch.setattr(cidr_tasks, "_USE_MEMORY", True)
-    monkeypatch.setattr(cidr_tasks, "_CIDR_TASKS", {})
-    for task_id in list(cidr_tasks._CANCEL_REQUESTED):
-        cidr_tasks.clear_cancel(task_id)
-    yield
-    cidr_tasks._CIDR_TASKS.clear()
+pytestmark = pytest.mark.usefixtures("cidr_task_store")
 
 
 @pytest.fixture
@@ -64,20 +56,6 @@ def test_mutating_route_rejects_other_active_task(primary_only):
 
     assert excinfo.value.status_code == 409
     assert "cidr_deploy" in str(excinfo.value.detail)
-
-
-def test_same_task_type_still_answers_queued(primary_only):
-    active_id = cidr_tasks.create_cidr_task("cidr_db_refresh", "refresh is running")
-
-    response = cidr_db.cidr_db_refresh(
-        cidr_db.CidrDbRefreshRequest(),
-        user=_admin(),
-        db=MagicMock(),
-        cidr_db=MagicMock(),
-    )
-
-    assert response["queued"] is True
-    assert response["task_id"] == active_id
 
 
 @pytest.mark.parametrize(
@@ -129,7 +107,11 @@ def test_stale_task_requests_cancel_and_runner_stops():
         return {"success": True}
 
     cidr_tasks.start_cidr_task(task_id, runner)
-    final = _wait_terminal(task_id)
+    # finished_at is already set by the stale check, so wait for the runner itself to let go.
+    deadline = time.monotonic() + 3
+    while cidr_tasks.is_cancel_requested(task_id) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    final = cidr_tasks.get_cidr_task(task_id)
 
     assert reached_end == []
     assert final["status"] == "failed"

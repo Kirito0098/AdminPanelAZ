@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -181,7 +181,7 @@ def test_token_change_surfaces_old_webhook_delete_failure_and_saves_token(db: Se
 
 def test_token_change_with_new_webhook_failure_keeps_token_and_reports_error(db: Session, admin: User, monkeypatch):
     _seed(db, interactive=True)
-    calls = _patch_web_network(monkeypatch, set_webhook=(False, "Не удалось подключить бота: bad url"))
+    _patch_web_network(monkeypatch, set_webhook=(False, "Не удалось подключить бота: bad url"))
 
     response = _client(db, admin).patch("/api/settings/telegram", json={"bot_token": "new:token"})
 

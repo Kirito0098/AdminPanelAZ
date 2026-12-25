@@ -10,7 +10,7 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnConfig
-from app.services.antizapret_params import ANTIZAPRET_PARAMS, filter_ha_replicable_settings
+from app.services.antizapret_params import ANTIZAPRET_PARAMS
 from app.services.antizapret_settings import normalize_choice_settings
 from app.services.node_adapter import NodeAdapter
 from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout, node_http_gate_nonblocking
@@ -153,7 +153,6 @@ def _setup_settings_mismatch(
     """Settings the panel copies to replicas. In manual_full mode it does not copy them."""
     if primary is None or replica is None or not is_auto_sync_enabled(group):
         return None
-    primary = filter_ha_replicable_settings(primary)
     different = [
         param
         for param in ANTIZAPRET_PARAMS

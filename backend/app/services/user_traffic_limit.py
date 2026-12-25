@@ -211,10 +211,9 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
 
 
 def reset_user_traffic_counter(
-    db: Session, user: User, *, actor: str, check_now: bool = True
+    db: Session, user: User, *, actor: str
 ) -> User:
     """Сбросить счётчик пользователя и снять его блок user_traffic_limit."""
-    _ = check_now  # сохранено для совместимости вызова; после сброса окна пусто
     user.traffic_counter_reset_at = datetime.now(timezone.utc).replace(tzinfo=None)
     if user.traffic_limit_blocked:
         user.traffic_limit_blocked = False

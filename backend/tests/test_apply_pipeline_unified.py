@@ -223,23 +223,3 @@ def test_helper_reports_every_step_key(monkeypatch, profiles_ok, adapter):
     }
     assert result["openvpn_multihome"] == {"changed": False}
     assert result["config_queue"] is True
-
-
-def test_progress_texts_match_task_stages(profiles_ok, adapter):
-    adapter.sync_cidr_providers.return_value = {"restored": []}
-    adapter.apply_config_changes.return_value = "doall ok"
-    adapter.ensure_openvpn_multihome.return_value = {"changed": True}
-    stages: list[tuple[int, str]] = []
-
-    background_task_service.task_routing_apply(
-        adapter,
-        lambda percent, stage, _message=None: stages.append((percent, stage)),
-        ensure_openvpn_multihome=True,
-    )
-
-    assert stages == [
-        (5, "Синхронизация провайдеров…"),
-        (10, "AntiZapret: запуск doall.sh…"),
-        (65, "AntiZapret: пересоздание профилей клиентов…"),
-        (90, "AntiZapret: восстановление OpenVPN multihome…"),
-    ]

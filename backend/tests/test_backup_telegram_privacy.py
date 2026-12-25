@@ -40,7 +40,8 @@ class FakeManager:
     def __init__(self, panel_archive: Path):
         self._panel_archive = panel_archive
 
-    def create_backup(self, **_kwargs):
+    def create_backup(self, **kwargs):
+        self.created_with = kwargs
         return {"file_name": self._panel_archive.name}
 
     def get_backup_path(self, _name):
@@ -86,8 +87,10 @@ def test_manual_send_skips_group_without_password(monkeypatch, tmp_path, session
     panel_archive.write_bytes(b"panel")
     sent: list[dict] = []
     notices: list[dict] = []
+    manager = FakeManager(panel_archive)
 
-    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager(panel_archive))
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(backup_operations, "collect_awg2_backup_archive", lambda _db: b"awg2")
     monkeypatch.setattr(
         backup_operations,
         "_telegram_credentials",
@@ -112,13 +115,15 @@ def test_manual_send_skips_group_without_password(monkeypatch, tmp_path, session
         db,
         include_configs=False,
         include_antizapret_backup=False,
-        include_awg2_backup=False,
+        include_awg2_backup=True,
         send_to_telegram=True,
         panel_caption_prefix="Бэкап AdminPanelAZ",
         az_caption_prefix="Бэкап AntiZapret",
     )
 
     assert [c["chat_id"] for c in sent] == ["101"]
+    assert sent[0]["kwargs"]["run_async"] is False
+    assert manager.created_with["awg2_archive"] == b"awg2"
     assert any(
         n.get("settings_key") == privacy.GROUP_PAUSE_SETTINGS_KEY
         or privacy.GROUP_PAUSE_MESSAGE in str(n.get("subject_name") or n.get("details") or "")

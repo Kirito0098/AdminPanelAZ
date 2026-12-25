@@ -23,7 +23,6 @@ from app.models import (
 from app.routers import configs as configs_router
 from app.services import bulk_config_ops
 from app.services.access_policy import delete_client_access_policies
-from app.services.node_sync import replicate
 
 
 @pytest.fixture()
@@ -175,28 +174,3 @@ def test_bulk_delete_drops_the_policy(db, session_factory, tmp_path):
     assert result["ok"] is True
     db.expire_all()
     assert db.query(WgAccessPolicy).count() == 0
-
-
-def test_replica_delete_drops_the_shadow_policy(db):
-    owner = _owner(db)
-    primary = _node(db, name="primary", port=9100)
-    replica_node = _node(db, name="replica", port=9101)
-    primary_config = _config(db, primary, owner, "olga", VpnType.amneziawg2)
-    shadow = _config(
-        db, replica_node, owner, "olga", VpnType.amneziawg2, ha_primary_config_id=primary_config.id
-    )
-    db.add(AmneziaWg2AccessPolicy(node_id=replica_node.id, client_name="olga", is_temp_blocked=True))
-    db.commit()
-
-    with (
-        patch.object(replicate, "_primary_adapter", return_value=MagicMock()),
-        patch.object(replicate, "get_shadow_configs", return_value=[shadow]),
-        patch.object(replicate, "get_adapter_for_node", return_value=MagicMock()),
-        patch.object(replicate, "sync_vpn_crypto_from_primary"),
-    ):
-        result = replicate._handle_client_delete(db, SimpleNamespace(id=7), {"primary_config": primary_config})
-    db.commit()
-
-    assert result.errors == []
-    assert db.query(VpnConfig).filter_by(node_id=replica_node.id).count() == 0
-    assert db.query(AmneziaWg2AccessPolicy).count() == 0

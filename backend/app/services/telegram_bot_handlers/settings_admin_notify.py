@@ -185,7 +185,7 @@ async def handle_admin_notify_callback(ctx: BotContext, data: str, *, message_id
     rest = data[len("st:an") :].lstrip(":")
 
     try:
-        if rest == "" or rest.startswith("p:"):
+        if rest == "":
             await handle_settings_admin_notify(ctx, message_id=message_id)
             return
 

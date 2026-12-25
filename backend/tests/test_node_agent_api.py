@@ -4,9 +4,7 @@ import asyncio
 import concurrent.futures
 import fcntl
 import json
-import os
 import subprocess
-import threading
 import time
 from pathlib import Path
 
@@ -176,7 +174,7 @@ def test_awg2_install_stream_times_out_silent_process_and_releases_lock(
     assert elapsed < 5
     assert events[0]["event"] == "start"
     assert events[-1]["event"] == "error"
-    handle = agent_main._acquire_awg2_install_lock()
+    handle = agent_main.awg2_lib._acquire_install_lock()
     assert handle is not None
     handle.close()
 
@@ -219,14 +217,14 @@ def test_awg2_install_stream_disconnect_does_not_kill_process(agent_main, monkey
 
     assert first["event"] == "start"
     # Обрыв SSE на узле не убивает install.sh/update: операция продолжается в фоне.
-    handle = agent_main._acquire_awg2_install_lock()
+    handle = agent_main.awg2_lib._acquire_install_lock()
     if handle is not None:
         handle.close()
         raise AssertionError("install lock released right after the stream disconnected")
 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        handle = agent_main._acquire_awg2_install_lock()
+        handle = agent_main.awg2_lib._acquire_install_lock()
         if handle is not None:
             handle.close()
             break

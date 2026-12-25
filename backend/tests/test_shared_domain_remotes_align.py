@@ -9,12 +9,8 @@ from app.services.openvpn_remote_hosts import align_remote_hosts_to_domain, host
 
 
 def test_align_remote_hosts_replaces_list_with_domain_only():
-    assert align_remote_hosts_to_domain("vpn.example.com", []) == ["vpn.example.com"]
-    assert align_remote_hosts_to_domain(
-        "vpn.example.com",
-        ["198.51.100.7", "vpn.example.com", "backup.example.com"],
-    ) == ["vpn.example.com"]
-    assert align_remote_hosts_to_domain("", ["keep.me"]) == []
+    assert align_remote_hosts_to_domain(" vpn.example.com ") == ["vpn.example.com"]
+    assert align_remote_hosts_to_domain("") == []
 
 
 def test_shared_domain_apply_drops_foreign_remotes_before_patch(monkeypatch):

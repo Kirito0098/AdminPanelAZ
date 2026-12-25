@@ -13,7 +13,6 @@ from app.database import get_db
 from app.models import User
 from app.schemas import DnsServersStateOut, DnsServersUpdate
 from app.services.action_log import log_action
-from app.services.kresd_dns_choice import DnsServersUnsupportedError
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.node_sync.replica_apply import enqueue_replica_apply

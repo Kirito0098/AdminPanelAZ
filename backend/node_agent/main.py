@@ -238,21 +238,6 @@ async def _iter_process_sse_events(
     yield done
 
 
-def _acquire_awg2_install_lock():
-    lock_path = awg2_lib.AWG2_INSTALL_LOCK
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_path.open("a+", encoding="utf-8")
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    except OSError:
-        handle.close()
-        raise
-    return handle
-
-
 def _upload_too_large_error() -> HTTPException:
     limit_mb = MAX_ARCHIVE_UPLOAD_BYTES // (1024 * 1024)
     return HTTPException(

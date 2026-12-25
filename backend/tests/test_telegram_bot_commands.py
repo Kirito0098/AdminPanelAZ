@@ -28,10 +28,6 @@ def db():
         engine.dispose()
 
 
-def test_public_command_list_is_start_link_help():
-    assert [command for command, _ in i18n.BOT_COMMANDS_PUBLIC] == ["start", "link", "help"]
-
-
 def test_default_scope_gets_only_public_commands(db, monkeypatch):
     recorded: list[tuple[object, list[dict[str, str]]]] = []
 

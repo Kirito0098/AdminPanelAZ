@@ -152,7 +152,7 @@ API принимает ровно два значения — `auto` и `manual_
 | Область | Исключение | Где задано |
 |---------|------------|------------|
 | Config files | `warper-include-ips.txt` и др. node-local файлы | `CONFIG_FINGERPRINT_EXCLUDE` в `fingerprints.py` |
-| Setup (`/root/antizapret/setup`) | (пусто) — все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP` / `VPN_WARP` | `ANTIZAPRET_HA_SETTING_EXCLUDE` |
+| Setup (`/root/antizapret/setup`) | (пусто) — все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP` / `VPN_WARP` | `ANTIZAPRET_PARAMS` |
 | Setup | **`OPENVPN_HOST` / `WIREGUARD_HOST` реплицируются** (из `shared_domain` / `shared_domain_wireguard`) | — |
 | Verify / Push full | Excluded config не ломают паритет fingerprint `antizapret/config` | `fingerprints.py` |
 
@@ -206,4 +206,4 @@ API принимает ровно два значения — `auto` и `manual_
 ### Связанные документы
 
 - [edit-files.md](edit-files.md) — редактор файлов, HA auto vs manual transfer
-- [antizapret-config.md](antizapret-config.md) — setup, `ANTIZAPRET_HA_SETTING_EXCLUDE`
+- [antizapret-config.md](antizapret-config.md) — настройки `setup` и их копирование на реплику

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import time
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,9 +15,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base
 from app.models import User, UserActionLog, UserRole
 from app.schemas import MessageResponse, TelegramSettingsUpdate
-from app.services import admin_maintenance_operations, backup_operations, security_operations
+from app.services import admin_maintenance_operations, backup_operations
 from app.services import telegram_settings_service
-from app.services import telegram_bot_handlers as handlers_pkg
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.telegram_bot_handlers import settings as settings_handler
 from app.services.telegram_bot_handlers import settings_backups as sb
@@ -258,40 +257,21 @@ def test_bot_telegram_test_uses_service_without_router(db: Session, admin: User,
 
 
 def test_backup_create_handler_does_not_block_event_loop(db: Session, admin: User, monkeypatch, quiet_bot):
-    started = SimpleNamespace(value=False)
+    on_loop_thread: list[bool] = []
 
-    def slow_create(_db, _payload, _actor):
-        started.value = True
-        time.sleep(0.3)
+    def fake_create(_db, _payload, _actor):
+        on_loop_thread.append(threading.current_thread() is threading.main_thread())
         return SimpleNamespace(file_name="slow.tar.gz")
 
-    monkeypatch.setattr(backup_operations, "create_backup", slow_create)
+    monkeypatch.setattr(backup_operations, "create_backup", fake_create)
     monkeypatch.setattr(sb, "_list_backups", lambda: [])
     _set_setting(db, "backup_az_enabled", "false")
     _set_setting(db, "backup_awg2_enabled", "false")
     db.commit()
 
-    async def scenario() -> int:
-        ticks = 0
+    asyncio.run(sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5))
 
-        async def ticker() -> None:
-            nonlocal ticks
-            while not started.value:
-                await asyncio.sleep(0.01)
-            for _ in range(15):
-                await asyncio.sleep(0.01)
-                ticks += 1
-
-        await asyncio.gather(
-            sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5),
-            ticker(),
-        )
-        return ticks
-
-    ticks = asyncio.run(scenario())
-
-    assert started.value is True
-    assert ticks >= 15, "backup creation blocked the bot event loop"
+    assert on_loop_thread == [False]
 
 
 def test_reboot_from_bot_does_not_call_router_and_runs_in_service(db: Session, admin: User, monkeypatch, quiet_bot):

@@ -127,7 +127,6 @@ def _fake_adapters(monkeypatch, *, failing_node_ids: set[int] | None = None):
         )
 
     monkeypatch.setattr(traffic_router, "get_adapter_for_node", _adapter)
-    monkeypatch.setattr(traffic_router, "is_awg2_enabled", lambda db: False, raising=False)
 
 
 def test_scope_covers_both_group_nodes(db, topology):

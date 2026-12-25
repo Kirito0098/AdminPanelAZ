@@ -338,7 +338,7 @@
 
 ## Фоновые workers (запуск в `lifespan`)
 
-Список и запуск — `backend/app/services/lifespan_workers.py` (`get_worker_startup_plan`, `spawn_background_tasks`); `main.py` только вызывает его в `lifespan`. При нескольких uvicorn-воркерах задачи работают в одном из них (file lock `WorkerLeaderLock`), остальные ждут и перехватывают, если он завершился. Каждый worker стартует, только если его включает `should_start_*` (`worker_lifecycle.py`).
+Список и запуск — `backend/app/services/lifespan_workers.py` (`spawn_background_tasks`); `main.py` только вызывает его в `lifespan`. При нескольких uvicorn-воркерах задачи работают в одном из них (file lock `WorkerLeaderLock`), остальные ждут и перехватывают, если он завершился. Стартуют все workers; каждый цикл сам проверяет свои переключатели, поэтому они действуют без перезапуска панели.
 
 - `run_traffic_collector_loop` — сбор трафика
 - `run_node_health_loop` — health узлов
@@ -359,7 +359,7 @@
 - `run_cloudflare_ips_scheduler_loop` — обновление IP Cloudflare
 - `run_openvpn_buffer_guard_loop` — OpenVPN Buffer Guard
 - `run_webhook_delivery_loop` — доставка webhook (запускается всегда)
-- `admin_notify_service.start_monitor()` — алерты CPU/RAM (из `main.py`)
+- `run_resource_monitor_loop` — алерты CPU/RAM
 
 ---
 

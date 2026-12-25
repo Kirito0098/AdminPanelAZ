@@ -1348,7 +1348,7 @@ def test_read_client_portal_profile_downloads_by_file_id():
     with (
         patch("app.services.client_portal._list_files_for_configs", return_value=[{"path": path}]),
         patch("app.services.client_portal._adapter_for_node_id", return_value=MagicMock()),
-        patch("app.services.client_portal.load_node_remote_hosts", return_value=[]),
+        patch("app.services.client_portal.load_node_remote_hosts", return_value=["198.51.100.7"]),
         patch(
             "app.services.client_portal.read_profile_files_for_delivery",
             return_value=[b"client\n"],
@@ -1365,32 +1365,7 @@ def test_read_client_portal_profile_downloads_by_file_id():
     assert filename.endswith(".ovpn")
     read_file.assert_called_once()
     assert read_file.call_args.args[1] == [path]
-
-
-def test_portal_single_file_delivery_goes_through_the_batch_reader():
-    path = "/srv/antizapret/client/openvpn/AZ-test.ovpn"
-    db = _portal_files_db()
-    with (
-        patch("app.services.client_portal._list_files_for_configs", return_value=[{"path": path}]),
-        patch("app.services.client_portal._adapter_for_node_id", return_value=MagicMock()),
-        patch("app.services.client_portal.load_node_remote_hosts", return_value=["198.51.100.7"]),
-        patch(
-            "app.services.client_portal.read_profile_files_for_delivery",
-            return_value=[b"client\n"],
-        ) as read_files,
-    ):
-        filename, content = portal._read_client_portal_profile(
-            db,
-            node_id=1,
-            client_name="alice",
-            path=path,
-        )
-
-    assert content == b"client\n"
-    assert filename.endswith(".ovpn")
-    read_files.assert_called_once()
-    assert read_files.call_args.args[1] == [path]
-    assert read_files.call_args.args[2] == ["198.51.100.7"]
+    assert read_file.call_args.args[2] == ["198.51.100.7"]
 
 
 @pytest.mark.parametrize("file_id", ["f_deadbeefdeadbeefdeadbeef", portal._portal_file_id(1, "/srv/other/client.conf")])

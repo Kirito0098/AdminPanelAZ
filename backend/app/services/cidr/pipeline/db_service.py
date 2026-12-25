@@ -77,7 +77,6 @@ from app.services.cidr.pipeline.download import _download_text as _download_cidr
 from app.services.cidr.pipeline.db_extract import (  # noqa: E402
     _extract_asns_from_source_name,
     _extract_asns_from_sources,
-    _extract_asns_from_text,
     _extract_asns_from_url,
     _extract_cidrs_with_meta,
     _normalize_asn,
@@ -107,10 +106,6 @@ def _read_positive_int_env(name, default):
 ASN_DISCOVERY_MAX_PER_PROVIDER = _read_positive_int_env(
     "CIDR_DB_ASN_DISCOVERY_MAX_PER_PROVIDER",
     256,
-)
-ASN_DISCOVERY_SCAN_EXTRA_LIMIT = _read_positive_int_env(
-    "CIDR_DB_ASN_DISCOVERY_SCAN_EXTRA_LIMIT",
-    128,
 )
 ASN_FETCH_WORKERS = _read_positive_int_env(
     "CIDR_DB_ASN_FETCH_WORKERS",
@@ -428,7 +423,7 @@ class CidrDbUpdaterService:
 
 
     @staticmethod
-    def _build_partial_reasons_by_source(source_details, asn_discovery_errors, asn_fetch_errors, fallback_applied):
+    def _build_partial_reasons_by_source(source_details, asn_fetch_errors, fallback_applied):
         reasons = []
         for detail in source_details or []:
             if str(detail.get("status") or "") == "error":
@@ -442,12 +437,6 @@ class CidrDbUpdaterService:
                     "source": detail.get("name") or "unknown",
                     "reason": reason,
                 })
-        for err in asn_discovery_errors or []:
-            source, _, reason = str(err).partition(":")
-            reasons.append({
-                "source": source.strip() or "asn-discovery",
-                "reason": reason.strip() or str(err),
-            })
         for err in asn_fetch_errors or []:
             source, _, reason = str(err).partition(":")
             reasons.append({
@@ -509,11 +498,10 @@ class CidrDbUpdaterService:
             for source in (sources or [])
         )
         source_hint_asns = _extract_asns_from_sources(sources)
-        discovered_asns, asn_discovery_sources, asn_discovery_errors = self._discover_provider_asns(
+        discovered_asns, asn_discovery_sources = self._discover_provider_asns(
             sources,
             seed_asns=self._manual_asns.get(file_name),
             max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER,
-            scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT,
         )
 
         priority_asns = set(source_hint_asns)
@@ -634,11 +622,10 @@ class CidrDbUpdaterService:
             raise ValueError("Все источники вернули пустой результат")
 
         candidate_cidr_count = self._count_unique_cidrs(merged_items)
-        asn_errors = asn_discovery_errors + asn_fetch_errors
         fallback_applied = self._should_preserve_previous_pool(
             previous_cidr_count=prev_cidr_count,
             candidate_cidr_count=candidate_cidr_count,
-            asn_errors=asn_errors,
+            asn_errors=asn_fetch_errors,
         )
 
         if fallback_applied:
@@ -669,7 +656,6 @@ class CidrDbUpdaterService:
             active_asn_count=active_asn_count,
             current_cidr_count=count,
             previous_cidr_count=prev_cidr_count,
-            asn_discovery_errors=asn_discovery_errors,
             asn_fetch_errors=asn_fetch_errors,
             source_errors=failed_source_names,
         )
@@ -717,12 +703,11 @@ class CidrDbUpdaterService:
                     )
         provider_status = (
             "partial"
-            if (asn_discovery_errors or asn_fetch_errors or fallback_applied or failed_source_names)
+            if (asn_fetch_errors or fallback_applied or failed_source_names)
             else "ok"
         )
         partial_reasons_by_source = self._build_partial_reasons_by_source(
             source_details,
-            asn_discovery_errors,
             asn_fetch_errors,
             fallback_applied,
         )
@@ -739,9 +724,8 @@ class CidrDbUpdaterService:
             "expected_asn_min": expected_asn_min,
             "anomaly_level": anomaly_level,
             "anomaly_reason": anomaly_reason,
-            "asn_errors": asn_errors,
+            "asn_errors": asn_fetch_errors,
             "asn_optional_errors": asn_optional_errors,
-            "asn_discovery_errors": asn_discovery_errors,
             "asn_fetch_errors": asn_fetch_errors,
             "fallback_applied": fallback_applied,
             "merged_items": merged_items,
@@ -972,7 +956,6 @@ class CidrDbUpdaterService:
                 "anomaly_reason": anomaly_reason,
                 "asn_errors": [],
                 "asn_optional_errors": [],
-                "asn_discovery_errors": [],
                 "asn_fetch_errors": [],
                 "fallback_applied": False,
                 "merged_items": items,
@@ -1632,11 +1615,10 @@ class CidrDbUpdaterService:
 
     # ── Private helpers ───────────────────────────────────────────────
 
-    def _discover_provider_asns(self, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER, scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT):
-        """Discover provider ASN pool using static metadata + source hints + scanned pages."""
+    def _discover_provider_asns(self, sources, *, seed_asns=None, max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER):
+        """Discover provider ASN pool from manual entries and source names/URLs."""
         discovered = []
         discovered_set = set()
-        scan_limit = max(0, int(scan_extra_limit or 0))
 
         def _append_asns(values):
             for asn_value in values:
@@ -1647,41 +1629,20 @@ class CidrDbUpdaterService:
 
         _append_asns(sorted(seed_asns or set()))
         discovery_sources = set()
-        errors = []
-        scan_candidates = set()
 
         for source in sources or []:
             source_name = str(source.get("name") or "unknown")
             source_url = str(source.get("url") or "")
-            source_fmt = str(source.get("format") or "")
 
             from_source_meta = _extract_asns_from_source_name(source_name) | _extract_asns_from_url(source_url)
             if from_source_meta:
                 _append_asns(sorted(from_source_meta))
                 discovery_sources.add("source-meta")
 
-            if source_fmt != "cidr_text_scan" or scan_limit <= 0:
-                continue
-
-            try:
-                text_data = _download_text(source_url, timeout=ASN_FETCH_SOURCE_TIMEOUT_SECONDS)
-                scanned_asns = _extract_asns_from_text(text_data)
-                if scanned_asns:
-                    scan_candidates.update(a for a in scanned_asns if a is not None and a not in discovered_set)
-                    discovery_sources.add(source_name)
-            except Exception as exc:
-                errors.append(f"{source_name}: {exc}")
-
-        scan_list = sorted(scan_candidates)
-        if len(scan_list) > scan_limit:
-            _append_asns(scan_list[:scan_limit])
-        else:
-            _append_asns(scan_list)
-
         if len(discovered) > max_asns:
             discovered = discovered[:max_asns]
 
-        return discovered, discovery_sources, errors
+        return discovered, discovery_sources
 
     def _download_asn_cidrs_with_meta(self, asn, *, allow_geo_fallback=True):
         """Download prefixes for one ASN from RIPE endpoints with geo fallback."""
@@ -1864,14 +1825,12 @@ class CidrDbUpdaterService:
         active_asn_count,
         current_cidr_count,
         previous_cidr_count,
-        asn_discovery_errors=None,
         asn_fetch_errors=None,
         source_errors=None,
     ):
         """Classify refresh degradation severity for one provider."""
         level = "none"
         reasons = []
-        discovery_errors = list(asn_discovery_errors or [])
         fetch_errors = list(asn_fetch_errors or [])
         failed_sources = [str(name) for name in (source_errors or []) if name]
         healthy_pool = current_cidr_count >= CIDR_FALLBACK_MIN_CANDIDATE
@@ -1896,17 +1855,14 @@ class CidrDbUpdaterService:
             level = "critical"
             reasons.append("CIDR-пул пуст")
 
-        if discovery_errors or fetch_errors:
-            total_asn_errors = len(discovery_errors) + len(fetch_errors)
-            reasons.append(f"Ошибки ASN-источников: {total_asn_errors}")
+        if fetch_errors:
+            reasons.append(f"Ошибки ASN-источников: {len(fetch_errors)}")
             if healthy_pool and no_cidr_drop:
                 if level == "none":
                     level = "info"
-            elif fetch_errors and not healthy_pool:
+            elif not healthy_pool:
                 if level == "none":
                     level = "warning"
-            elif discovery_errors and level == "none":
-                level = "info"
 
         if failed_sources:
             reasons.append(
@@ -2611,7 +2567,6 @@ class CidrDbUpdaterService:
         cidr_items,
         *,
         commit=True,
-        chunk_commit=False,
         progress_callback=None,
         progress_label=None,
     ):
@@ -2619,7 +2574,6 @@ class CidrDbUpdaterService:
 
         Entries typed in by the user always stay in the pool, whatever the new source holds.
         """
-        del chunk_commit  # legacy kwarg, CSV import replaces ORM chunk commits
         from app.services.cidr.pipeline.cidr_csv_import import (
             get_sqlite_db_path,
             import_provider_cidr_csv,

@@ -9,7 +9,6 @@ partial delete already removed made every retry fail.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException

@@ -16,6 +16,7 @@ from app.models import SyncStatus, VpnType
 from app.services.node_sync import (
     antizapret_sync,
     client_ops_sync,
+    client_sync,
     policy_sync,
     provider_sync,
     push_full,
@@ -79,6 +80,7 @@ class _Cluster:
 _MODULES = (
     antizapret_sync,
     client_ops_sync,
+    client_sync,
     policy_sync,
     provider_sync,
     push_full,
@@ -141,17 +143,26 @@ def test_client_create_reaches_healthy_replica(cluster, monkeypatch):
     assert sync.call_args.args[1] is cluster.up_adapter
 
 
+def _delete_on_replicas(cluster, monkeypatch, vpn_type: VpnType) -> tuple[dict, MagicMock]:
+    """Run the delete job; returns its result and the shadow cleanup mock."""
+    cleanup = MagicMock()
+    monkeypatch.setattr(client_sync, "_delete_replica_shadow_and_policy", cleanup)
+    monkeypatch.setattr(client_sync, "forget_deleted_openvpn_client", MagicMock())
+    monkeypatch.setattr(client_sync, "finalize_replicate_outcome", MagicMock())
+    result = client_sync._sync_delete_to_replicas_disk(
+        cluster.db, cluster.group, node_id=1, client_name="alice", vpn_type=vpn_type
+    )
+    return result, cleanup
+
+
 def test_client_delete_reaches_healthy_replica(cluster, monkeypatch):
-    shadows = [_shadow(2, VpnType.wireguard), _shadow(3, VpnType.wireguard)]
-    monkeypatch.setattr(replicate, "get_shadow_configs", lambda *_: shadows)
-    sync = MagicMock()
-    monkeypatch.setattr(replicate, "sync_vpn_crypto_from_primary", sync)
+    monkeypatch.setattr(client_sync, "sync_vpn_crypto_from_primary", MagicMock())
 
-    result = replicate._handle_client_delete(cluster.db, cluster.group, {"primary_config": _primary_config()})
+    result, cleanup = _delete_on_replicas(cluster, monkeypatch, VpnType.wireguard)
 
-    assert _error_ids(result.errors) == [2]
-    assert _success_ids(result.successes) == [3]
-    cluster.db.delete.assert_called_once_with(shadows[1])
+    assert _error_ids(result["errors"]) == [2]
+    assert _success_ids(result["successes"]) == [3]
+    assert [call.args[1].id for call in cleanup.call_args_list] == [3]
 
 
 @pytest.mark.parametrize("with_shadows", [True, False])
@@ -403,8 +414,6 @@ def test_verify_equal_config_aggregate_without_replica_detail_is_ready(cluster, 
 def _reachable_replicas(cluster, monkeypatch) -> None:
     monkeypatch.setattr(replicate, "get_adapter_for_node", lambda _node: cluster.up_adapter)
     monkeypatch.setattr(replicate, "copy_single_client_policy", MagicMock())
-    monkeypatch.setattr(replicate, "forget_deleted_openvpn_client", MagicMock())
-    monkeypatch.setattr(replicate, "delete_client_access_policies", MagicMock())
 
 
 def test_client_runtime_failure_is_drift_in_all_client_handlers(cluster, monkeypatch):
@@ -417,18 +426,23 @@ def test_client_runtime_failure_is_drift_in_all_client_handlers(cluster, monkeyp
     create = replicate._handle_client_create(
         cluster.db, cluster.group, {"primary_config": _primary_config(VpnType.openvpn)}
     )
-    delete = replicate._handle_client_delete(
-        cluster.db, cluster.group, {"primary_config": _primary_config(VpnType.openvpn)}
-    )
     renew = replicate._handle_client_renew_cert(
         cluster.db,
         cluster.group,
         {"primary_config": _primary_config(VpnType.openvpn), "cert_expire_days": 365},
     )
 
-    for result in (create, delete, renew):
+    for result in (create, renew):
         assert result.errors == [], (result.operation, result.errors)
         assert [entry["node_id"] for entry in result.drifts] == [2, 3], result.operation
+
+    monkeypatch.setattr(client_sync, "sync_vpn_crypto_from_primary", MagicMock(side_effect=runtime_error))
+    monkeypatch.setattr(client_sync, "get_adapter_for_node", lambda _node: cluster.up_adapter)
+    deleted, cleanup = _delete_on_replicas(cluster, monkeypatch, VpnType.openvpn)
+    assert deleted["errors"] == []
+    assert [entry["node_id"] for entry in deleted["drifts"]] == [2, 3]
+    # Файлы на реплике уже без клиента, поэтому его строки в базе тоже уходят.
+    assert cleanup.call_count == 2
 
 
 def test_renew_cert_runtime_failure_sets_group_drift(cluster, monkeypatch):
@@ -465,9 +479,8 @@ def test_client_create_and_delete_pass_replica_openvpn_multihome(cluster, monkey
     assert sync_crypto.call_args_list[0].kwargs["openvpn_multihome"] is True
 
     sync_crypto.reset_mock()
-    replicate._handle_client_delete(
-        cluster.db, cluster.group, {"primary_config": _primary_config(VpnType.openvpn)}
-    )
+    monkeypatch.setattr(client_sync, "sync_vpn_crypto_from_primary", sync_crypto)
+    _delete_on_replicas(cluster, monkeypatch, VpnType.openvpn)
     assert sync_crypto.call_args_list[0].kwargs["openvpn_multihome"] is True
 
 

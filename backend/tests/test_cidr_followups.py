@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -175,7 +174,6 @@ def test_generate_from_db_passes_db_and_node_to_deploy(monkeypatch):
 
 
 def test_tg_mini_status_reads_summaries_from_service(monkeypatch):
-    assert "app.routers.cidr_db" not in inspect.getsource(tg_mini_status)
     assert tg_mini_status.summarize_last_compile is task_summary.summarize_last_compile
     assert tg_mini_status.summarize_last_deploy is task_summary.summarize_last_deploy
 

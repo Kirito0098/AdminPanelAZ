@@ -25,7 +25,6 @@ from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
 
 logger = logging.getLogger(__name__)
 
-EASYRSA_INDEX_PATH = Path("/etc/openvpn/easyrsa3/pki/index.txt")
 # The agent stops walking profiles at this budget; the panel HTTP timeout outlives it.
 PROFILE_CERT_STATUS_TIMEOUT_SECONDS = 300.0
 PROFILE_CERT_STATUS_AGENT_MARGIN_SECONDS = 30.0

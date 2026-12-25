@@ -9,7 +9,6 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.models import AmneziaWg2AccessPolicy, Node, NodeStatus
 from app.services.access_policy import AccessPolicyService
-from app.services.traffic_limit import AMNEZIAWG2_PROTOCOL
 
 
 @pytest.fixture()
@@ -45,10 +44,6 @@ def _make_node(db, *, name: str = "node-1") -> Node:
 
 def _make_service(db, node_id: int) -> AccessPolicyService:
     return AccessPolicyService(db, antizapret_path=Path("/tmp"), node_id=node_id, node_name="node-1")
-
-
-def test_amneziawg2_protocol_constant():
-    assert AMNEZIAWG2_PROTOCOL == frozenset({"amneziawg2"})
 
 
 def test_awg2_state_traffic_limit_exceeded(db, monkeypatch):
@@ -257,4 +252,3 @@ def test_reconcile_all_awg2_policies_preserves_sticky_reason(db, monkeypatch, st
     )
     assert row.block_reason == sticky_reason
     assert result["blocked_clients"] == ["sticky-client"]
-

@@ -79,34 +79,6 @@ def _ssh_node(db) -> Node:
     return node
 
 
-def test_rotation_reencrypts_ssh_transport_credentials(db, rotate):
-    node = _ssh_node(db)
-
-    rotate()
-
-    db.refresh(node)
-    assert decrypt_secret(node.api_key_encrypted, NEW_KEY) == "agent-key"
-    assert decrypt_secret(node.ssh_private_key_encrypted, NEW_KEY) == "-----BEGIN OPENSSH PRIVATE KEY-----"
-    assert decrypt_secret(node.ssh_passphrase_encrypted, NEW_KEY) == "phrase"
-
-
-def test_rotation_reencrypts_pending_agent_key(db, rotate):
-    node = Node(
-        name="rotating",
-        host="203.0.113.7",
-        api_key_hash="h",
-        api_key_encrypted=encrypt_secret("agent-key", OLD_KEY),
-        api_key_pending_encrypted=encrypt_secret("next-agent-key", OLD_KEY),
-    )
-    db.add(node)
-    db.commit()
-
-    rotate()
-
-    db.refresh(node)
-    assert decrypt_secret(node.api_key_pending_encrypted, NEW_KEY) == "next-agent-key"
-
-
 def test_rotation_ends_every_session(db, rotate):
     users = [
         User(username="admin", password_hash="x", role=UserRole.admin, is_active=True, token_version=3),

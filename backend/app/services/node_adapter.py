@@ -57,7 +57,7 @@ from app.services.kresd_dns_choice import DnsServersUnsupportedError
 from app.services.kresd_subnets import ClientSubnetsUnsupportedError
 from app.services.openvpn_tuning import OpenVpnTuningUnsupportedError
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
-from app.services.node_update import apply_node_update, check_agent_updates, resolve_repo_root
+from app.services.node_update import apply_node_update, resolve_repo_root
 from app.services.openvpn_management import openvpn_management_service
 from app.services.openvpn_ban_hook import ensure_openvpn_ban_check
 from app.services.openvpn_buffer_guard import fetch_unit_journal, normalize_watch_unit
@@ -579,12 +579,6 @@ class NodeAdapter(ABC):
 
     @abstractmethod
     def sync_cidr_providers(self) -> dict: ...
-
-    @abstractmethod
-    def read_route_file(self, file_key: str) -> dict: ...
-
-    @abstractmethod
-    def write_route_file(self, file_key: str, content: str) -> dict: ...
 
     @abstractmethod
     def get_route_result_files(self) -> dict: ...
@@ -1244,12 +1238,6 @@ class LocalNodeAdapter(NodeAdapter):
 
     def sync_cidr_providers(self) -> dict:
         return self._cidr.sync_providers()
-
-    def read_route_file(self, file_key: str) -> dict:
-        return self._cidr.read_route_file(file_key)
-
-    def write_route_file(self, file_key: str, content: str) -> dict:
-        return self._cidr.write_route_file(file_key, content)
 
     def get_route_result_files(self) -> dict:
         return self._cidr.get_result_files()
@@ -2226,12 +2214,6 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def sync_cidr_providers(self) -> dict:
         return self._request("POST", "/routing/sync")
-
-    def read_route_file(self, file_key: str) -> dict:
-        return self._request("GET", f"/routing/files/{file_key}")
-
-    def write_route_file(self, file_key: str, content: str) -> dict:
-        return self._request("PUT", f"/routing/files/{file_key}", json={"content": content})
 
     def get_route_result_files(self) -> dict:
         return self._request("GET", "/routing/results")

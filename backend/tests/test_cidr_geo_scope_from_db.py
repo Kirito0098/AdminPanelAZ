@@ -7,7 +7,6 @@ builds (``empty_after_geo_filter``). These tests drive the real CSV path, a real
 throwaway SQLite file and the real compile implementation.
 """
 
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
