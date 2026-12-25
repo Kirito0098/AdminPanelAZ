@@ -48,6 +48,7 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 | _API_PREFIX | runtime mount | backend/app/routers/ | panel may live under ACCESS_PATH; never literal /api |
 
 ## CONVENTIONS
+- **Архитектура — не истина.** Часть решений в проекте могла быть выбрана неудачно. Если причина проблемы в самом устройстве, скажи об этом сразу и прямо: что не так, как правильно, сколько стоит переделка, стоит ли она того при нынешнем парке. Не ограничивайся заплаткой внутри старой схемы и не выдавай «так устроено» за довод. Прежде чем менять, посмотри в git и `docs/`, почему сделали так. Крупную переделку начинай только после согласия пользователя. LIVE PRODUCTION SERVER (в OVERVIEW) и раздел ANTI-PATTERNS — ограничения, а не архитектура: их меняет только пользователь.
 - Free project with many user installs: this host is one atypical install, "works here" is not done. Fix in the repo and ship via install + CLI update + web update, never by hand on this host; check other OS/install types/scenarios/publish modes/old DBs/older node agents (az-all-installs skill).
 - Thin routers; all logic in backend/app/services/. Frontend calls API only via frontend/src/api/client.ts.
 - Routers mount with runtime _API_PREFIX; /api/nodes is ALWAYS_ALLOWED - self-checks feature toggles at handler level.
