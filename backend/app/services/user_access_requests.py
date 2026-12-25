@@ -40,7 +40,11 @@ from app.auth import get_password_hash
 from app.database import SessionLocal
 from app.services.feature_guards import get_feature_service
 from app.services.client_names import assert_client_base_name_valid
-from app.services.client_portal import get_or_create_user_portal_token, user_link_response
+from app.services.client_portal import (
+    get_or_create_user_portal_token,
+    resolve_portal_base_url,
+    user_link_response,
+)
 from app.services.password_policy import validate_password
 from app.services.self_service import password_change_required_on_admin_set
 from app.services.rate_limit.backends import MemoryRateLimitBackend
@@ -1383,10 +1387,27 @@ def approve_request(
         assert user is not None and plan is not None
 
         added = max(1, int(plan["count"]))
-        for _ in range(added):
-            plan_add_index(db, user)
-        _bump_config_quota(user, added=added)
-        db.commit()
+        user_id = user.id
+        before = (user.plan_config_indexes, user.provision_state)
+        try:
+            for _ in range(added):
+                plan_add_index(db, user)
+            _bump_config_quota(user, added=added)
+            db.commit()
+        except Exception as exc:
+            # plan_add_index коммитит каждое имя: убираем уже добавленные и возвращаем
+            # заявку в очередь, иначе она осталась бы «одобренной» без нового конфига.
+            _reopen_request(db, request_id)
+            db.query(User).filter(User.id == user_id).update(
+                {User.plan_config_indexes: before[0], User.provision_state: before[1]},
+                synchronize_session=False,
+            )
+            db.commit()
+            if isinstance(exc, HTTPException):
+                raise ValueError(
+                    exc.detail if isinstance(exc.detail, str) else "Не удалось расширить план"
+                ) from exc
+            raise
         db.refresh(user)
     elif request.request_type == REQUEST_TYPE_EXTEND:
         assert user is not None and plan is not None
@@ -1840,6 +1861,9 @@ def maybe_send_delivery_after_task(*, user_id: int, created_count: int) -> None:
                 UserAccessRequest.user_id == user_id,
                 UserAccessRequest.status == "approved",
                 UserAccessRequest.delivered_at.is_(None),
+                # Продление ничего не создаёт: без отбора по типу старая заявка на
+                # продление «доставлялась» бы при любом следующем изменении плана.
+                UserAccessRequest.request_type.in_((REQUEST_TYPE_NEW_USER, REQUEST_TYPE_ADD_CONFIG)),
             )
             .order_by(UserAccessRequest.id.desc())
             .first()
@@ -1875,7 +1899,8 @@ def maybe_send_delivery_after_task(*, user_id: int, created_count: int) -> None:
                 db.commit()
                 return
             portal_url = None
-            if _portal_enabled():
+            # Модуль может быть включён, а адрес портала ещё не настроен: тогда пишем без ссылки.
+            if _portal_enabled() and resolve_portal_base_url(db):
                 portal_url = user_link_response(
                     db, get_or_create_user_portal_token(db, user_id=user_id)
                 )["url"]

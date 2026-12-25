@@ -262,8 +262,7 @@ def _config_may_remind(
         and config.cert_expires_at <= cert_cutoff
     ):
         return True
-    name = config.client_name or ""
-    key = name if config.vpn_type == VpnType.openvpn else name.strip().lower()
+    key = (config.client_name or "").strip().lower()
     return key in policy_names.get(config.vpn_type, set())
 
 
