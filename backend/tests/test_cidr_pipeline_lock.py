@@ -7,6 +7,7 @@ the stale watchdog kept writing for minutes.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.routers import cidr_db
-from app.services.cidr import cidr_tasks
+from app.services.cidr import cidr_scheduler, cidr_tasks
 from app.services.cidr.cidr_scheduler import run_nightly_cidr_pipeline
 from app.services.node_sync import groups
 
@@ -196,3 +197,30 @@ def test_ha_replica_rejects_mutating_route(monkeypatch):
 
     assert excinfo.value.status_code == 403
     assert "replica" in str(excinfo.value.detail)
+
+
+def test_cron_claims_the_pipeline_and_repeats_the_last_manual_build(monkeypatch):
+    options = {"selected_files": ["akamai-ips.txt"], "filter_by_antifilter": True, "dropped_option": 1}
+    monkeypatch.setattr(cidr_scheduler, "_get_setting", lambda _db, _key, _default="": json.dumps(options))
+    monkeypatch.setattr(cidr_scheduler, "CidrDbUpdaterService", MagicMock())
+    monkeypatch.setattr(cidr_scheduler, "compute_artifact_stamp", lambda: "stamp")
+    built = []
+
+    def ingest(_db, *, triggered_by, progress_callback):
+        with pytest.raises(HTTPException):
+            cidr_tasks.start_pipeline_task("cidr_generate_from_db", "manual build at night")
+        return {"status": "ok"}
+
+    def compile_(*, progress_callback, **kwargs):
+        built.append(kwargs)
+        return {"success": True}
+
+    monkeypatch.setattr(cidr_scheduler, "run_ingest", ingest)
+    monkeypatch.setattr(cidr_scheduler, "run_compile", compile_)
+    settings = SimpleNamespace(cidr_db_compile_after_refresh=True, cidr_db_deploy_after_compile=False)
+
+    summary = run_nightly_cidr_pipeline(MagicMock(), settings)
+
+    assert summary["compile"] == {"success": True}
+    assert built == [{"selected_files": ["akamai-ips.txt"], "filter_by_antifilter": True}]
+    assert cidr_tasks.find_active_pipeline_task() is None

@@ -1,16 +1,20 @@
 """Scheduled CIDR DB refresh worker (time-of-day + interval days)."""
 
 import asyncio
+import inspect
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.database import SessionLocal
 from app.services.app_setting_store import _get_setting, _set_setting
-from app.services.cidr.cidr_tasks import find_active_pipeline_task
+from app.services.cidr.cidr_tasks import run_cidr_task_inline, start_pipeline_task
+from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.deploy import compute_artifact_stamp
 from app.services.cidr.pipeline.orchestrator import run_compile, run_ingest, run_multi_deploy
@@ -19,6 +23,7 @@ from app.services.background_gate import run_long_background_step
 logger = logging.getLogger(__name__)
 
 LAST_RUN_SETTING_KEY = "cidr_db_refresh_last_run"
+LAST_BUILD_OPTIONS_KEY = "cidr_last_build_options"
 # The loop wakes at HH:MM:00 and a run is stamped a few seconds later; without slack the
 # slot N days later is those seconds short and the refresh slips by a whole day.
 _INTERVAL_SLACK = timedelta(hours=1)
@@ -120,23 +125,59 @@ def _summarize_deploy_result(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]:
-    """Run ingest and optionally compile + deploy for the scheduled cron."""
-    summary: dict[str, Any] = {"refresh": None, "compile": None, "deploy": None}
+def remember_build_options(db: Session, options: dict[str, Any]) -> None:
+    """Keep the settings of the last manual build: the nightly build repeats them."""
+    _set_setting(db, LAST_BUILD_OPTIONS_KEY, json.dumps(options, ensure_ascii=False), commit=True)
 
-    active = find_active_pipeline_task()
-    if active:
-        logger.info(
-            "CIDR DB scheduler: skipped, pipeline busy with %s",
-            active.get("task_type") or "unknown",
-        )
+
+def _last_build_options(db: Session) -> dict[str, Any]:
+    try:
+        saved = json.loads(_get_setting(db, LAST_BUILD_OPTIONS_KEY, "") or "{}")
+    except ValueError:
+        return {}
+    known = inspect.signature(update_cidr_files_from_db).parameters
+    return {key: value for key, value in saved.items() if key in known} if isinstance(saved, dict) else {}
+
+
+def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]:
+    """Run ingest and optionally compile + deploy for the scheduled cron.
+
+    Claims the pipeline like a manual run does: otherwise a manual start or edit at night
+    would work on the same pool and files in parallel.
+    """
+    summary: dict[str, Any] = {"refresh": None, "compile": None, "deploy": None}
+    try:
+        task_id, active = start_pipeline_task("cidr_db_refresh", "Плановое обновление CIDR")
+    except HTTPException as exc:
+        task_id, active = None, {"task_type": exc.detail}
+    if active or task_id is None:
+        logger.info("CIDR DB scheduler: skipped, pipeline busy with %s", (active or {}).get("task_type"))
         summary["skipped"] = "active_task"
         return summary
 
-    svc = CidrDbUpdaterService(db=db)
+    def _runner(progress_callback) -> dict[str, Any]:
+        _run_claimed_pipeline(db, settings, summary, progress_callback)
+        refresh = summary["refresh"] or {}
+        return {"success": refresh.get("status") in ("ok", "partial"), "message": refresh.get("message")}
 
+    if run_cidr_task_inline(task_id, _runner).get("cancelled"):
+        summary["skipped"] = "cancelled"
+    return summary
+
+
+def _run_claimed_pipeline(db: Session, settings: Settings, summary: dict[str, Any], progress_callback) -> None:
+    svc = CidrDbUpdaterService(db=db)
+    try:
+        _run_pipeline_stages(db, svc, settings, summary, progress_callback)
+    finally:
+        svc.close()
+
+
+def _run_pipeline_stages(
+    db: Session, svc: CidrDbUpdaterService, settings: Settings, summary: dict[str, Any], progress_callback
+) -> None:
     logger.info("CIDR DB scheduler: starting scheduled refresh")
-    refresh_result = run_ingest(db, triggered_by="cron")
+    refresh_result = run_ingest(db, triggered_by="cron", progress_callback=progress_callback)
     summary["refresh"] = refresh_result
     log_id = refresh_result.get("log_id")
 
@@ -148,7 +189,7 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
     )
 
     if not settings.cidr_db_compile_after_refresh:
-        return summary
+        return
 
     refresh_status = str(refresh_result.get("status") or "")
     if refresh_status not in ("ok", "partial"):
@@ -164,10 +205,10 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
                     "compile_skipped_reason": f"refresh_status={refresh_status}",
                 },
             )
-        return summary
+        return
 
     logger.info("CIDR DB scheduler: starting compile after refresh")
-    compile_result = run_compile()
+    compile_result = run_compile(progress_callback=progress_callback, **_last_build_options(db))
     summary["compile"] = compile_result
     artifact_stamp = compute_artifact_stamp()
     compiled_at = datetime.now(timezone.utc).isoformat()
@@ -190,7 +231,7 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
     )
 
     if not settings.cidr_db_deploy_after_compile:
-        return summary
+        return
 
     compile_ok = bool(compile_result.get("success") or compile_result.get("updated"))
     if not compile_ok:
@@ -203,7 +244,7 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
                     "deploy_skipped_reason": "compile_failed",
                 },
             )
-        return summary
+        return
 
     deploy_kwargs = _resolve_cron_deploy_kwargs(settings)
     if settings.cidr_db_deploy_target == "node_ids" and not deploy_kwargs:
@@ -219,7 +260,7 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
                     "deploy_skipped_reason": "empty_node_ids",
                 },
             )
-        return summary
+        return
 
     logger.info(
         "CIDR DB scheduler: starting deploy after compile (target=%s)",
@@ -253,7 +294,6 @@ def run_nightly_cidr_pipeline(db: Session, settings: Settings) -> dict[str, Any]
         deploy_result.get("nodes_failed", 0),
         deploy_result.get("nodes_skipped", 0),
     )
-    return summary
 
 
 def _is_routing_module_enabled() -> bool:

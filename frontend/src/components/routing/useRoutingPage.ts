@@ -127,6 +127,7 @@ export function useRoutingPage() {
     setCustomWizardOpen: actions.setCustomWizardOpen,
     customWizardLoading: actions.customWizardLoading,
     submitCustomProvider: actions.submitCustomProvider,
+    removeManualEntry: actions.removeManualEntry,
     clearCidrDbData: actions.clearCidrDbData,
   }
 }

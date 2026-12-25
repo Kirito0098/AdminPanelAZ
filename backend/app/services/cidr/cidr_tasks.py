@@ -329,6 +329,41 @@ def _guarded_runner(task_id: str, runner: Callable) -> Callable:
     return _run
 
 
+def run_cidr_task_inline(task_id: str, runner: Callable) -> dict[str, Any]:
+    """Run a claimed task in the calling thread, with the same cancel rules as a queued one."""
+    update_cidr_task(task_id, status="running", progress_percent=1, started_at=_now_utc())
+
+    def _progress(percent: int, stage: str) -> None:
+        update_cidr_task(task_id, progress_percent=max(0, min(99, int(percent))), progress_stage=str(stage))
+
+    try:
+        result = _guarded_runner(task_id, runner)(_progress)
+    except Exception as exc:
+        update_cidr_task(
+            task_id,
+            status="failed",
+            progress_percent=100,
+            progress_stage="Операция завершилась с ошибкой",
+            message="Операция завершилась с ошибкой",
+            error=str(exc),
+            finished_at=_now_utc(),
+        )
+        raise
+    if not result.get("cancelled"):
+        ok = bool(result.get("success"))
+        message = str(result.get("message") or ("Операция завершена" if ok else "Операция завершилась с ошибкой"))
+        update_cidr_task(
+            task_id,
+            status="completed" if ok else "failed",
+            progress_percent=100,
+            progress_stage="Операция завершена" if ok else "Операция завершилась с ошибкой",
+            message=message,
+            error=None if ok else message,
+            finished_at=_now_utc(),
+        )
+    return result
+
+
 def start_cidr_task(task_id: str, runner: Callable) -> None:
     runner = _guarded_runner(task_id, runner)
     if _use_memory_backend():

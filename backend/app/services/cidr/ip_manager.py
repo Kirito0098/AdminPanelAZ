@@ -1,10 +1,10 @@
 """Provider CIDR enable/disable and sync to AntiZapret config (ported from AdminAntizapret)."""
 
-import shutil
 from pathlib import Path
 
 from app.services.cidr.constants import IP_FILES
 from app.services.cidr.line_counts import count_nonempty_lines, remember_line_count
+from app.services.cidr.list_files import write_list_bytes
 
 
 def provider_prefix(fname: str) -> str:
@@ -66,7 +66,7 @@ class IpManager:
 
         self.config_dir.mkdir(parents=True, exist_ok=True)
         target = self._masked_include_path(fname)
-        shutil.copyfile(source, target)
+        write_list_bytes(target, source.read_bytes())
 
         legacy = self._legacy_masked_path(fname)
         if legacy.exists():
@@ -114,7 +114,7 @@ class IpManager:
             target_data = target.read_bytes() if target.exists() else None
 
             if source_data != target_data:
-                shutil.copyfile(source, target)
+                write_list_bytes(target, source_data)
                 updated_files += 1
                 updated.append(fname)
 
@@ -141,7 +141,7 @@ class IpManager:
             ap_path = self._masked_include_path(fname)
             if not list_path.exists() and ap_path.exists():
                 try:
-                    shutil.copyfile(ap_path, list_path)
+                    write_list_bytes(list_path, ap_path.read_bytes())
                     restored[fname] = True
                 except OSError:
                     restored[fname] = False

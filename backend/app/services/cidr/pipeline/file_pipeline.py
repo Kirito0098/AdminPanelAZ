@@ -2,8 +2,10 @@
 import os
 import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 
 from app.services.cidr.constants import IP_FILES
+from app.services.cidr.list_files import write_list_bytes
 from app.services.cidr.pipeline.constants import RUNTIME_BACKUP_RETENTION_SECONDS
 from app.services.cidr.pipeline import constants
 
@@ -173,7 +175,7 @@ def rollback_from_runtime_backup(
         if not os.path.isfile(source_path):
             missing.append(file_name)
             continue
-        shutil.copyfile(source_path, target_path)
+        write_list_bytes(Path(target_path), Path(source_path).read_bytes())
         restored.append(file_name)
 
     success = bool(restored)

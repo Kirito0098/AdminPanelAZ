@@ -5,6 +5,8 @@ refresh; it must show up in status, be cleared with the DB, and never trigger
 an HTTP request. Run on throwaway SQLite files, like the neighbouring tests.
 """
 
+import ipaddress
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -13,7 +15,7 @@ from app.cidr_database import CidrBase
 from app.database import Base
 from app.services.cidr.pipeline import cidr_csv_import
 from app.services.cidr.pipeline import constants as pipeline_constants
-from app.services.cidr.pipeline import db_service
+from app.services.cidr.pipeline import db_pipeline, db_service
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY, PROVIDER_SOURCES
 
@@ -215,3 +217,64 @@ def test_negation_lines_are_reported_not_imported(env):
     assert per_provider["status"] == "partial"
     assert _pool(cidr_engine) == {MANUAL_B}
     assert "«!»" in _meta(main_engine).refresh_error
+
+
+def _build(svc, limit):
+    return db_pipeline._update_cidr_files_from_db_impl(
+        db=svc.db, cidr_db=svc.cidr_db, selected_files=[CUSTOM_PROVIDER_KEY], total_cidr_limit=limit
+    )
+
+
+def test_entries_survive_a_limited_build_and_a_refresh(env, monkeypatch):
+    """The build overwrites the file with a cut list; the user's own list must stay whole."""
+    svc, list_dir, _main_engine, cidr_engine, _downloads = env
+    monkeypatch.setattr(pipeline_constants, "RUNTIME_BACKUP_ROOT", str(list_dir.parent / "backups"))
+    entries = {f"10.{number}.0.0/24" for number in range(100)}
+    path = list_dir / CUSTOM_PROVIDER_KEY
+    path.write_text("\n".join(sorted(entries)) + "\n", encoding="utf-8")
+    svc.refresh_all_providers(selected_files=[CUSTOM_PROVIDER_KEY], triggered_by="test")
+
+    estimate = db_pipeline._estimate_cidr_matches_from_db_impl(
+        db=svc.db, cidr_db=svc.cidr_db, selected_files=[CUSTOM_PROVIDER_KEY], total_cidr_limit=30
+    )
+    built = _build(svc, 30)
+    assert estimate["estimated"][0]["cidr_count"] == built["updated"][0]["cidr_count"] <= 30
+
+    svc.add_custom_provider_entries(CUSTOM_PROVIDER_KEY, cidrs=[MANUAL_A])
+    svc.refresh_all_providers(selected_files=[CUSTOM_PROVIDER_KEY], triggered_by="test")
+    assert _pool(cidr_engine) == entries | {MANUAL_A}
+
+    # Editing the cut file changes only the lines the user touched.
+    built_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line and line[0] != "#"]
+    before = path.read_text(encoding="utf-8")
+    after = before.replace(built_lines[0] + "\n", MANUAL_B + "\n")
+    svc.edit_custom_list(before, after)
+    svc.refresh_all_providers(selected_files=[CUSTOM_PROVIDER_KEY], triggered_by="test")
+    removed = ipaddress.ip_network(built_lines[0])
+    kept = {cidr for cidr in entries if not ipaddress.ip_network(cidr).subnet_of(removed)}
+    assert kept < entries
+    assert _pool(cidr_engine) == kept | {MANUAL_A, MANUAL_B}
+
+
+def test_entries_added_to_a_known_provider_survive_its_refresh(env):
+    from app import models as m
+
+    svc, *_rest = env
+    key = "akamai-ips.txt"
+    svc._upsert_provider_cidrs(key, [{"cidr": "192.0.2.0/24"}])
+    svc.add_custom_provider_entries(key, cidrs=[MANUAL_A], asns=["AS64500"])
+
+    # What every refresh and snapshot import does: replaces the pool and the ASN list.
+    svc._upsert_provider_cidrs(key, [{"cidr": "192.0.2.128/25"}])
+    svc._upsert_provider_asns(key, [64501])
+
+    def pool():
+        svc.cidr_db.expire_all()
+        return {row.cidr for row in svc.cidr_db.query(m.ProviderCidr).filter_by(provider_key=key)}
+
+    assert pool() == {"192.0.2.128/25", MANUAL_A}
+    assert svc.get_manual_entries(key) == {"provider_key": key, "cidrs": [MANUAL_A], "asns": [64500]}
+
+    svc.remove_manual_entries(key, cidrs=[MANUAL_A, "192.0.2.128/25"], asns=[64500, 64501])
+    assert pool() == {"192.0.2.128/25"}
+    assert svc.get_manual_entries(key) == {"provider_key": key, "cidrs": [], "asns": []}

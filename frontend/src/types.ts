@@ -1202,6 +1202,13 @@ export interface CloudflareProxyRefreshResponse {
   state: CloudflareProxySettings
 }
 
+/** CIDR и ASN, добавленные вручную к провайдеру: обновление базы их не удаляет. */
+export interface ManualCidrEntries {
+  provider_key: string
+  cidrs: string[]
+  asns: number[]
+}
+
 export interface CidrProviderInfo {
   filename: string
   name: string

@@ -18,7 +18,7 @@ from app.schemas import CidrDbScheduleResponse, CidrDbScheduleUpdate, RouteBudge
 from app.services.action_log import log_action
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import assert_heavy_apply_idle
-from app.services.cidr.cidr_scheduler import compute_next_run_at, get_last_cron_run_at
+from app.services.cidr.cidr_scheduler import compute_next_run_at, get_last_cron_run_at, remember_build_options
 from app.services.cidr.cidr_tasks import (
     CIDR_TASK_CANCELLED_MESSAGE,
     assert_pipeline_idle,
@@ -137,8 +137,18 @@ class CidrCustomProviderRequest(BaseModel):
     asns: list[str] | None = None
 
 
+class CidrManualEntriesRemoveRequest(BaseModel):
+    cidrs: list[str] = []
+    asns: list[int] = []
+
+
 class CidrDpiAnalyzeRequest(BaseModel):
     dpi_log_text: str
+
+
+def _require_known_provider(provider_key: str) -> None:
+    if provider_key not in IP_FILES:
+        raise HTTPException(status_code=404, detail=f"Неизвестный провайдер: {provider_key}")
 
 
 def _svc(db: Session, cidr_db: Session) -> CidrDbUpdaterService:
@@ -513,6 +523,7 @@ def cidr_db_generate(
 
         inner_db = SessionLocal()
         try:
+            remember_build_options(inner_db, common_kwargs)
             if payload.target_node_id is not None:
                 node = inner_db.query(Node).filter(Node.id == payload.target_node_id).first()
                 if not node:
@@ -669,6 +680,39 @@ def cidr_custom_provider_entries(
         user_id=user.id,
         username=user.username,
         details=f"{provider_key}: +{result.get('cidrs_added', 0)} cidr, +{result.get('asns_added', 0)} asn",
+    )
+    return result
+
+
+@router.get("/providers/{provider_key}/custom")
+def cidr_manual_entries(
+    provider_key: str,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cidr_db: Session = Depends(get_cidr_db),
+):
+    _require_known_provider(provider_key)
+    return _svc(db, cidr_db).get_manual_entries(provider_key)
+
+
+@router.post("/providers/{provider_key}/custom/remove")
+def cidr_manual_entries_remove(
+    provider_key: str,
+    payload: CidrManualEntriesRemoveRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cidr_db: Session = Depends(get_cidr_db),
+):
+    require_ha_primary_for_config_ops(db)
+    _require_known_provider(provider_key)
+    assert_pipeline_idle()
+    result = _svc(db, cidr_db).remove_manual_entries(provider_key, cidrs=payload.cidrs, asns=payload.asns)
+    log_action(
+        db,
+        action="settings_cidr_custom_provider",
+        user_id=user.id,
+        username=user.username,
+        details=f"{provider_key}: -{result['cidrs_removed']} cidr, -{result['asns_removed']} asn",
     )
     return result
 

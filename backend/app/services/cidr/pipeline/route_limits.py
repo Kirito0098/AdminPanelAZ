@@ -130,7 +130,7 @@ def _allocate_route_budget(
     describes the applied strategy (``None`` when no limit applies).
 
     Both the CIDR-list path (:func:`_apply_total_route_limit`) and the
-    counts-only estimate path (``db_pipeline._apply_total_route_limit_counts``)
+    counts-only estimate path (``db_pipeline._plan_cidr_files``)
     go through this function, so the preview and the real build can never
     disagree on the per-file budget.
     """
@@ -337,62 +337,6 @@ def _route_limit_meta(route_limit, original_total, compressed_total, per_file, b
             "priority_min_budget": priority_min_budget,
         }
     return meta
-
-
-def _apply_total_route_limit_counts(
-    counts_by_file,
-    total_limit,
-    *,
-    dpi_priority_files=None,
-    dpi_mandatory_files=None,
-    dpi_priority_min_budget=0,
-):
-    """Counts-only twin of :func:`_apply_total_route_limit` for the fast preview."""
-    if total_limit is None or int(total_limit) <= 0:
-        return dict(counts_by_file), None
-
-    route_limit = int(total_limit)
-    counts = {name: int(value or 0) for name, value in counts_by_file.items()}
-
-    budgets, budget_meta = _allocate_route_budget(
-        counts,
-        route_limit,
-        dpi_priority_files=dpi_priority_files,
-        dpi_mandatory_files=dpi_mandatory_files,
-        dpi_priority_min_budget=dpi_priority_min_budget,
-    )
-    if budget_meta is None:
-        return counts, None
-
-    original_total = int(budget_meta["original_total"])
-    if budget_meta["strategy"] == "none":
-        return counts, _route_limit_meta(route_limit, original_total, original_total, [], budget_meta)
-
-    priority_files = set(budget_meta["priority_files"])
-    mandatory_files = set(budget_meta["mandatory_files"])
-
-    compressed_counts_by_file = {}
-    per_file = []
-    for file_name, original_count in counts.items():
-        target_budget = int(budgets.get(file_name, original_count))
-        compressed_count = min(original_count, max(0, target_budget))
-        compressed_counts_by_file[file_name] = compressed_count
-        per_file.append(
-            {
-                "file": file_name,
-                "original_cidr_count": original_count,
-                "compressed_cidr_count": compressed_count,
-                "target_budget": target_budget,
-                "dpi_priority": bool(file_name in priority_files),
-                "dpi_mandatory": bool(file_name in mandatory_files),
-            }
-        )
-
-    compressed_total = sum(compressed_counts_by_file.values())
-    meta = _route_limit_meta(
-        route_limit, original_total, compressed_total, per_file, budget_meta
-    )
-    return compressed_counts_by_file, meta
 
 
 def _apply_total_route_limit(

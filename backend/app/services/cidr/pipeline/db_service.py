@@ -20,6 +20,7 @@ from concurrent.futures import (
     wait,
 )
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 
 from app.services.cidr.pipeline.ipv4_ranges import (
@@ -362,6 +363,9 @@ class CidrDbUpdaterService:
     _source_cache_lock = threading.Lock()
     _dbip_geo_lock = threading.Lock()
 
+    # ASNs added by the user, per provider; filled at the start of a refresh.
+    _manual_asns: dict[str, set[int]] = {}
+
     def __init__(self, *, db, cidr_db=None):
         self.db = db
         self._owns_cidr_db = cidr_db is None
@@ -507,7 +511,7 @@ class CidrDbUpdaterService:
         source_hint_asns = _extract_asns_from_sources(sources)
         discovered_asns, asn_discovery_sources, asn_discovery_errors = self._discover_provider_asns(
             sources,
-            seed_asns=set(),
+            seed_asns=self._manual_asns.get(file_name),
             max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER,
             scan_extra_limit=ASN_DISCOVERY_SCAN_EXTRA_LIMIT,
         )
@@ -776,7 +780,6 @@ class CidrDbUpdaterService:
         write_items = (
             not dry_run
             and not bool(result.get("fallback_applied"))
-            and not bool(result.get("skip_write"))
         )
 
         if write_items:
@@ -918,12 +921,17 @@ class CidrDbUpdaterService:
 
         return {"ok": True, "count": count, "error": None}
 
-    def _refresh_custom_provider(self, *, previous_cidr_count):
-        """Build the custom provider pool from LIST_DIR/custom-ips.txt (no network).
+    def _refresh_custom_provider(self, *, previous_cidr_count, dry_run=False):
+        """Build the custom provider pool from the user's own entries (no network).
 
-        A missing file keeps the stored pool: the wizard writes straight to the
-        DB and the file only appears after the next compile.
+        Edits of LIST_DIR/custom-ips.txt are taken over first; the file itself is not the
+        source, a build overwrites it with a list cut to the route limit.
         """
+        from app.services.cidr.pipeline.manual_entries import (
+            custom_entries,
+            read_custom_list,
+            sync_custom_list,
+        )
         from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 
         m = _get_models()
@@ -938,11 +946,11 @@ class CidrDbUpdaterService:
             .count() or 0
         )
 
-        def _result(*, count, candidate, items, status, error, skip_write, anomaly_level, anomaly_reason):
+        def _result(*, count, items, status, error, anomaly_level, anomaly_reason):
             return {
                 "status": status,
                 "cidr_count": count,
-                "candidate_cidr_count": candidate,
+                "candidate_cidr_count": count,
                 "source": "manual",
                 "source_details": [{
                     "name": CUSTOM_PROVIDER_KEY,
@@ -967,45 +975,26 @@ class CidrDbUpdaterService:
                 "asn_discovery_errors": [],
                 "asn_fetch_errors": [],
                 "fallback_applied": False,
-                "skip_write": skip_write,
                 "merged_items": items,
                 "discovered_asns": [],
                 "asn_fetch_meta": {},
                 "error": error,
                 "dry_run_changes": {
                     "previous_cidr_count": previous,
-                    "candidate_cidr_count": candidate,
+                    "candidate_cidr_count": count,
                     "final_cidr_count": count,
-                    "would_insert": max(0, candidate - previous),
-                    "would_delete": max(0, previous - candidate),
+                    "would_insert": max(0, count - previous),
+                    "would_delete": max(0, previous - count),
                     "fallback_applied": False,
                 },
             }
 
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            return _result(
-                count=previous,
-                candidate=previous,
-                items=[],
-                status="ok",
-                error=None,
-                skip_write=True,
-                anomaly_level="info" if previous else "none",
-                anomaly_reason=(
-                    f"Файл {CUSTOM_PROVIDER_KEY} не найден: пул в БД оставлен без изменений"
-                    if previous
-                    else None
-                ),
-            )
+            text = read_custom_list()
         except OSError as exc:
             raise ValueError(f"Не удалось прочитать {path}: {exc}") from exc
 
         items, invalid_lines, negated_count = _parse_custom_provider_text(text)
-        merged_items = self._merge_cidr_items(items)
-        count = self._count_unique_cidrs(merged_items)
-
         problems = []
         if invalid_lines:
             problems.append(
@@ -1017,17 +1006,22 @@ class CidrDbUpdaterService:
             )
         error = "; ".join(problems) or None
 
-        if not merged_items and (invalid_lines or negated_count):
+        if not items and (invalid_lines or negated_count):
             # A broken file must not wipe the previous pool.
             raise ValueError(error)
 
+        read_entries = custom_entries if dry_run else sync_custom_list
+        merged_items = [
+            {"cidr": cidr, "region": None, "countries": None}
+            for cidr in read_entries(self.db, self.cidr_db, text)
+        ]
+        count = len(merged_items)
+
         return _result(
             count=count,
-            candidate=count,
             items=merged_items,
             status="partial" if error else "ok",
             error=error,
-            skip_write=False,
             anomaly_level="warning" if error else "none",
             anomaly_reason=error,
         )
@@ -1162,6 +1156,10 @@ class CidrDbUpdaterService:
             fetch_jobs.append((index, file_name))
 
         fetch_progress = {}
+        self._manual_asns = {}
+        for row in self.db.query(m.ProviderAsn).filter_by(source="manual", active=True).all():
+            self._manual_asns.setdefault(row.provider_key, set()).add(int(row.asn))
+
         fetch_progress_lock = threading.Lock()
 
         def _collect_fetch_progress(file_name):
@@ -1273,6 +1271,7 @@ class CidrDbUpdaterService:
                 try:
                     result = self._refresh_custom_provider(
                         previous_cidr_count=previous_cidr_counts.get(file_name, 0),
+                        dry_run=dry_run,
                     )
                 except Exception as exc:
                     result = {"status": "error", "error": str(exc)}
@@ -1807,7 +1806,7 @@ class CidrDbUpdaterService:
                 row.last_seen_at = now
 
         for asn, row in existing_by_asn.items():
-            if asn not in target_asns:
+            if asn not in target_asns and row.source != "manual":
                 row.active = False
 
         if commit:
@@ -2616,14 +2615,22 @@ class CidrDbUpdaterService:
         progress_callback=None,
         progress_label=None,
     ):
-        """Replace provider CIDRs via CSV staging and native SQLite bulk import."""
+        """Replace provider CIDRs via CSV staging and native SQLite bulk import.
+
+        Entries typed in by the user always stay in the pool, whatever the new source holds.
+        """
         del chunk_commit  # legacy kwarg, CSV import replaces ORM chunk commits
         from app.services.cidr.pipeline.cidr_csv_import import (
             get_sqlite_db_path,
             import_provider_cidr_csv,
             write_provider_cidr_csv,
         )
+        from app.services.cidr.pipeline.manual_entries import list_manual_cidrs
 
+        manual_items = [
+            {"cidr": cidr, "region": None, "countries": None}
+            for cidr in list_manual_cidrs(self.db, provider_key)
+        ]
         label = str(progress_label or provider_key)
 
         def _emit(rel_pct: int, stage: str) -> None:
@@ -2645,7 +2652,7 @@ class CidrDbUpdaterService:
         _emit(5, f"{label}: запись CSV…")
         csv_path, total = write_provider_cidr_csv(
             provider_key,
-            cidr_items,
+            chain(cidr_items, manual_items),
             refreshed_at=refreshed_at,
         )
         _emit(35, f"{label}: запись CSV ({total} CIDR)…")
@@ -2718,6 +2725,13 @@ class CidrDbUpdaterService:
         from app.services.cidr.constants import IP_FILES
         from app.services.cidr.pipeline.constants import CIDR_V4_SCAN_PATTERN
         from app.services.cidr.pipeline.db_extract import _normalize_asn
+        from app.services.cidr.pipeline.manual_entries import (
+            list_manual_cidrs,
+            store_manual_cidrs,
+            sync_custom_list,
+        )
+        from app.services.cidr.pipeline.parsers import _normalize_cidrs
+        from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 
         key = str(provider_key or "").strip()
         if key not in IP_FILES:
@@ -2746,7 +2760,7 @@ class CidrDbUpdaterService:
                 if match:
                     parsed_cidrs.append(match.group(0))
 
-        deduped_cidrs = list(dict.fromkeys(parsed_cidrs))
+        deduped_cidrs = list(dict.fromkeys(_normalize_cidrs(parsed_cidrs)))
 
         parsed_asns: list[int] = []
         for raw in asns or []:
@@ -2768,33 +2782,17 @@ class CidrDbUpdaterService:
         cidrs_added = 0
 
         if deduped_cidrs:
-            existing_rows = self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=key).all()
-            existing_items = [
-                {
-                    "cidr": row.cidr,
-                    "region": row.region_scope,
-                    "countries": (
-                        [c.strip() for c in row.country_codes.split(",") if c.strip()]
-                        if row.country_codes
-                        else None
-                    ),
-                }
-                for row in existing_rows
-            ]
-            existing_set = {item["cidr"] for item in existing_items}
-            new_items = [
-                {"cidr": cidr, "region": None, "countries": None}
-                for cidr in deduped_cidrs
-                if cidr not in existing_set
-            ]
-            if new_items:
-                self._upsert_provider_cidrs(
-                    key,
-                    existing_items + new_items,
-                    commit=True,
-                    progress_label=f"{key}: custom",
-                )
-                cidrs_added = len(new_items)
+            manual_cidrs = (
+                sync_custom_list(self.db, self.cidr_db)
+                if key == CUSTOM_PROVIDER_KEY
+                else list_manual_cidrs(self.db, key)
+            )
+            store_manual_cidrs(self.db, key, [*manual_cidrs, *deduped_cidrs])
+            self.db.commit()
+            before = int(self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=key).count() or 0)
+            self._rewrite_pool_with_manual_entries(key)
+            self.cidr_db.expire_all()
+            cidrs_added = int(self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=key).count() or 0) - before
 
         asns_added = 0
         if deduped_asns:
@@ -2834,6 +2832,97 @@ class CidrDbUpdaterService:
             "active_asn_count": active_asn_count,
             "triggered_by": triggered_by,
         }
+
+    def _rewrite_pool_with_manual_entries(self, provider_key, *, without=frozenset()):
+        """Rebuild the stored pool so that it matches the user's entries right away."""
+        m = _get_models()
+        rows = self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=provider_key).all()
+        self._upsert_provider_cidrs(
+            provider_key,
+            [
+                {
+                    "cidr": row.cidr,
+                    "region": row.region_scope,
+                    "countries": [c.strip() for c in (row.country_codes or "").split(",") if c.strip()] or None,
+                }
+                for row in rows
+                if row.cidr not in without
+            ],
+            commit=True,
+            progress_label=f"{provider_key}: custom",
+        )
+
+    def get_manual_entries(self, provider_key: str) -> dict:
+        from app.services.cidr.pipeline.manual_entries import (
+            custom_entries,
+            list_manual_cidrs,
+            read_custom_list,
+        )
+        from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+
+        m = _get_models()
+        cidrs = (
+            custom_entries(self.db, self.cidr_db, read_custom_list())
+            if provider_key == CUSTOM_PROVIDER_KEY
+            else list_manual_cidrs(self.db, provider_key)
+        )
+        asns = (
+            self.db.query(m.ProviderAsn.asn)
+            .filter_by(provider_key=provider_key, source="manual", active=True)
+            .order_by(m.ProviderAsn.asn)
+            .all()
+        )
+        return {"provider_key": provider_key, "cidrs": cidrs, "asns": [int(row.asn) for row in asns]}
+
+    def remove_manual_entries(self, provider_key: str, *, cidrs: list[str], asns: list[int]) -> dict:
+        """Forget the user's entries; what the provider itself publishes returns with the next refresh."""
+        from app.services.cidr.pipeline.manual_entries import store_manual_cidrs, sync_custom_list
+        from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+
+        m = _get_models()
+        if provider_key == CUSTOM_PROVIDER_KEY:
+            sync_custom_list(self.db, self.cidr_db)
+        entries = self.get_manual_entries(provider_key)
+        gone = set(cidrs) & set(entries["cidrs"])
+        gone_asns = set(asns) & set(entries["asns"])
+        if gone:
+            store_manual_cidrs(self.db, provider_key, [cidr for cidr in entries["cidrs"] if cidr not in gone])
+        if gone_asns:
+            self.db.query(m.ProviderAsn).filter(
+                m.ProviderAsn.provider_key == provider_key, m.ProviderAsn.asn.in_(gone_asns)
+            ).delete(synchronize_session=False)
+        self.db.commit()
+        if gone:
+            self._rewrite_pool_with_manual_entries(provider_key, without=gone)
+            meta = self.db.query(m.ProviderMeta).filter_by(provider_key=provider_key).first()
+            if meta is not None:
+                meta.cidr_count = int(
+                    self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=provider_key).count() or 0
+                )
+                self.db.commit()
+        return {
+            "success": True,
+            "message": f"Удалено CIDR: {len(gone)}, ASN: {len(gone_asns)}",
+            "cidrs_removed": len(gone),
+            "asns_removed": len(gone_asns),
+        }
+
+    def edit_custom_list(self, before: str, after: str) -> None:
+        """Take over an edit made in the panel editor.
+
+        The text comes from the active node, which may not be the controller whose file the
+        refresh reads, so the edit is applied here as well; repeating it changes nothing.
+        """
+        from app.services.cidr.pipeline.manual_entries import (
+            apply_list_edit,
+            store_manual_cidrs,
+            sync_custom_list,
+        )
+        from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+
+        entries = sync_custom_list(self.db, self.cidr_db)
+        store_manual_cidrs(self.db, CUSTOM_PROVIDER_KEY, apply_list_edit(entries, before, after))
+        self.db.commit()
 
     # ── Antifilter.download ────────────────────────────────────────────────
 

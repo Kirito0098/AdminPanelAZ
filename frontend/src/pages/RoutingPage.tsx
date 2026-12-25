@@ -173,6 +173,7 @@ function RoutingPageContent() {
     setCustomWizardOpen,
     customWizardLoading,
     submitCustomProvider,
+    removeManualEntry,
   } = useRoutingPage()
 
   const workflow = useMemo(
@@ -345,6 +346,7 @@ function RoutingPageContent() {
         providers={data.providers}
         loading={customWizardLoading}
         onSubmit={submitCustomProvider}
+        onRemoveEntry={removeManualEntry}
       />
     </div>
   )

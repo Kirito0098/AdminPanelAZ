@@ -20,6 +20,9 @@ class _FakeAdapter:
     def __init__(self) -> None:
         self.saved: list[tuple[str, str]] = []
 
+    def get_provider_content(self, filename: str) -> dict:
+        return {"filename": filename, "content": "192.0.2.0/24\n"}
+
     def save_provider_content(self, filename: str, content: str) -> dict:
         self.saved.append((filename, content))
         return {"filename": filename, "cidr_count": 2}
@@ -36,6 +39,9 @@ class _FakeUpdater:
         self.calls: list[dict] = []
         self.closed = False
         _FakeUpdater.instances.append(self)
+
+    def edit_custom_list(self, before: str, after: str) -> None:
+        self.edits = (before, after)
 
     def refresh_all_providers(self, **kwargs):
         self.calls.append(kwargs)
@@ -84,6 +90,7 @@ def test_custom_ips_save_imports_into_db(monkeypatch):
     assert updater.calls == [
         {"triggered_by": "panel:custom-ips", "selected_files": [CUSTOM_PROVIDER_KEY]}
     ]
+    assert updater.edits == ("192.0.2.0/24\n", CUSTOM_CONTENT)
     assert updater.closed is True
     assert "warnings" not in result
 
@@ -139,6 +146,7 @@ def test_generate_from_db_passes_db_and_node_to_deploy(monkeypatch):
     monkeypatch.setattr(cidr_db, "start_pipeline_task", lambda task_type, message: ("task-1", None))
     monkeypatch.setattr(cidr_db, "run_compile", lambda **kwargs: {"success": True, "updated": ["custom-ips.txt"]})
     monkeypatch.setattr(cidr_db, "is_cancel_requested", lambda task_id: False)
+    monkeypatch.setattr(cidr_db, "remember_build_options", lambda db, options: None)
     monkeypatch.setattr(cidr_db, "get_adapter_for_node", lambda target: adapter)
 
     def _fake_deploy(target_adapter, **kwargs):
@@ -230,6 +238,7 @@ def test_generate_deploy_after_propagates_ha_replica_warnings(monkeypatch):
     monkeypatch.setattr(cidr_db, "start_pipeline_task", lambda task_type, message: ("task-1", None))
     monkeypatch.setattr(cidr_db, "run_compile", lambda **kwargs: {"success": True, "updated": ["custom-ips.txt"]})
     monkeypatch.setattr(cidr_db, "is_cancel_requested", lambda task_id: False)
+    monkeypatch.setattr(cidr_db, "remember_build_options", lambda db, options: None)
     monkeypatch.setattr(cidr_db, "get_adapter_for_node", lambda target: adapter)
     monkeypatch.setattr(
         cidr_db,

@@ -16,6 +16,7 @@ import type {
   BackgroundTask,
   ReplicaApplyTaskRef,
   RouteBudgetInfo,
+  ManualCidrEntries,
 } from '../types'
 
 export interface CidrPipelineActionResponse {
@@ -259,6 +260,22 @@ export async function addCustomCidrProviderEntries(
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+export async function getManualCidrEntries(providerKey: string) {
+  return apiFetch<ManualCidrEntries>(
+    `/routing/cidr-db/providers/${encodeURIComponent(providerKey)}/custom`,
+  )
+}
+
+export async function removeManualCidrEntries(
+  providerKey: string,
+  payload: { cidrs?: string[]; asns?: number[] },
+) {
+  return apiFetch<{ success: boolean; message: string }>(
+    `/routing/cidr-db/providers/${encodeURIComponent(providerKey)}/custom/remove`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
 }
 
 export async function getCidrBackgroundTask(taskId: string) {

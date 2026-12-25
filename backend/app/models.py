@@ -790,6 +790,20 @@ class ProviderAsn(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 
+class ProviderManualCidr(Base):
+    """CIDR typed in by the user: a refresh of the provider pool must not lose it."""
+
+    __tablename__ = "provider_manual_cidr"
+    __table_args__ = (
+        UniqueConstraint("provider_key", "cidr", name="uq_provider_manual_cidr_key_cidr"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_key: Mapped[str] = mapped_column(String(64))
+    cidr: Mapped[str] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class ProviderAsnSnapshot(Base):
     __tablename__ = "provider_asn_snapshot"
     __table_args__ = (
