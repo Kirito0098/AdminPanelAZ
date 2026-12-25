@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -15,6 +16,7 @@ from app.database import Base
 from app.models import Node, NodeStatus, NodeSyncGroup, ReplicaPendingChange, SyncStatus
 from app.services.background_tasks import background_task_service
 from app.services.node_sync import client_sync, replica_apply, verify
+from app.services.node_sync.dissolve import clear_shadow_links_for_group
 from app.services.node_sync.verify import _replica_change_mismatches
 
 
@@ -139,6 +141,36 @@ def test_a_change_the_replica_missed_is_kept_until_it_is_applied(topology, dns_c
 
         dns_change.adapter.error = None
         assert replica_apply.heal_replica_changes(fresh, group)["errors"] == []
+    assert _unapplied(topology) == []
+
+
+def test_a_replica_without_a_connection_does_not_stop_the_others(topology, dns_change, monkeypatch):
+    second = Node(name="second", host="10.0.0.3", port=9100, api_key_hash="hash", node_kind="vpn", node_metadata="{}")
+    topology.db.add(second)
+    topology.db.commit()
+    topology.db.query(NodeSyncGroup).one().replica_node_ids = json.dumps([topology.replica.id, second.id])
+    topology.db.commit()
+
+    def _connect(node):
+        if node.id == topology.replica.id:
+            raise HTTPException(status_code=503, detail="нет ключа")
+        return dns_change.adapter
+
+    monkeypatch.setattr(replica_apply, "get_adapter_for_node", _connect)
+    _task_id, run = dns_change.change(antizapret="1", vpn="2")
+
+    assert run()["success"] is False
+    assert dns_change.adapter.calls == [{"antizapret": "1", "vpn": "2"}]
+    assert _unapplied(topology) == [(topology.replica.id, "dns_servers", "нет ключа")]
+
+
+def test_leaving_auto_mode_forgets_missed_changes(topology, dns_change):
+    """Kept, the old choice would overwrite the newer one after a return to auto."""
+    dns_change.change(antizapret="1", vpn="2")
+
+    clear_shadow_links_for_group(topology.db, topology.db.query(NodeSyncGroup).one())
+    topology.db.commit()
+
     assert _unapplied(topology) == []
 
 

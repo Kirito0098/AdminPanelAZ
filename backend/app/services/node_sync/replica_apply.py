@@ -203,14 +203,14 @@ def apply_pending_changes(
             if node is None or spec is None:
                 continue
             node_name = node.name
-            adapter = get_adapter_for_node(node)
-            # Сеть до реплики не должна держать транзакцию SQLite.
-            db.commit()
             if progress is not None:
                 progress(int(index * 100 / len(todo)), f"{spec.label}: реплика «{node_name}»", None)
             failures: list[str] = []
             notes: list[str] = []
             try:
+                adapter = get_adapter_for_node(node)
+                # Сеть до реплики не должна держать транзакцию SQLite.
+                db.commit()
                 returned = spec.apply(adapter, params)
             except HTTPException as exc:
                 failures = [_detail_text(exc)]

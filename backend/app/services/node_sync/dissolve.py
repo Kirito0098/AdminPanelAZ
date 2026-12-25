@@ -63,6 +63,8 @@ def dissolve_sync_group(db: Session, group: NodeSyncGroup) -> dict[str, Any]:
 
 def clear_shadow_links_for_group(db: Session, group: NodeSyncGroup) -> int:
     """Switch auto → manual_full: replica rows stop pointing at the group, primary rows keep it."""
+    # Manual mode records no new changes, so a kept one would later overwrite a newer choice.
+    db.query(ReplicaPendingChange).filter(ReplicaPendingChange.group_id == group.id).delete(synchronize_session=False)
     shadows = (
         db.query(VpnConfig)
         .filter(
