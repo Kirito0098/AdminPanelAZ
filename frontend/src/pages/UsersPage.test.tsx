@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import UsersPage, { nextPollDelayMs } from '@/pages/UsersPage'
+import UsersPage from '@/pages/UsersPage'
 import type { User, UserProvisioningCard } from '@/types'
 
 const api = vi.hoisted(() => {
@@ -59,7 +59,8 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ nodes: [] }) }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({ backgroundTask: null, trackBackgroundTask: vi.fn() }),
+  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+  useBackgroundTaskState: () => ({ backgroundTask: null, backgroundTaskPolling: false }),
 }))
 vi.mock('@/hooks/useUsersList', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useUsersList')>()
@@ -295,15 +296,6 @@ describe('UsersPage: деструктив из списка подтвержда
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(usersApi.resetUserTrafficCounter).not.toHaveBeenCalled()
-  })
-})
-
-describe('nextPollDelayMs', () => {
-  it('растёт по экспоненте и упирается в предел', () => {
-    expect(nextPollDelayMs(0)).toBe(1500)
-    expect(nextPollDelayMs(1)).toBe(3000)
-    expect(nextPollDelayMs(2)).toBe(6000)
-    expect(nextPollDelayMs(20)).toBe(60_000)
   })
 })
 

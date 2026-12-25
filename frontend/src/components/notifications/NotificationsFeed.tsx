@@ -35,6 +35,7 @@ export default function NotificationsFeed() {
     loadMore,
     markAllRead,
     setState,
+    openFeed,
   } = useNotificationCenter()
   const [search, setSearch] = useState(query.q)
   const [prefsError, setPrefsError] = useState(false)
@@ -65,6 +66,8 @@ export default function NotificationsFeed() {
   useEffect(() => {
     if (query.category !== 'all' && !enabled[query.category]) setQuery({ category: 'all' })
   }, [enabled, query.category, setQuery])
+
+  useEffect(() => openFeed(), [openFeed])
 
   const visibleTabs = CATEGORY_TABS.filter((key) => key === 'all' || enabled[key])
 

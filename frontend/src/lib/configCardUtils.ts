@@ -201,17 +201,51 @@ export function resolveDisplayedTraffic(
   )
 }
 
+type AccessTone = 'active' | 'expiring' | 'expired'
+
+/** Состояние срока без текстов карточки: фильтры считают его для каждого клиента списка. */
+export function accessTone(config: VpnConfig, policy?: ClientAccessPolicy): AccessTone {
+  const blockMode = (policy?.block_mode || 'none').toLowerCase()
+  let tone: AccessTone = policy?.traffic_limit_exceeded ? 'expired' : 'active'
+
+  if (
+    blockMode === 'temp' ||
+    blockMode === 'permanent' ||
+    blockMode === 'expired' ||
+    blockMode === 'traffic_limit' ||
+    isAccessExpiredBlock(policy) ||
+    policy?.is_blocked
+  ) {
+    tone = 'expired'
+  } else if (policy?.access_days_left != null && policy.access_days_left <= 30) {
+    tone = 'expiring'
+  } else {
+    const expiresAt = parseTimestamp(policy?.access_until)
+    if (expiresAt) {
+      const msLeft = expiresAt.getTime() - Date.now()
+      if (msLeft < 1000) tone = 'expired'
+      else if (msLeft <= 30 * 86400000) tone = 'expiring'
+    }
+  }
+
+  // OpenVPN lifetime is the certificate, not the access window: it can expire
+  // (or be about to) while access_until is absent or far in the future.
+  const certTone = certExpiryTone(config)
+  if (certTone === 'expired') return 'expired'
+  if (certTone === 'expiring' && tone === 'active') return 'expiring'
+  return tone
+}
+
 export function buildAccessMeta(
   config: VpnConfig,
   tab: ProtocolTab,
   policy?: ClientAccessPolicy,
   openvpnGroup?: string | null,
-): { lines: AccessMetaLine[]; tone: 'active' | 'expiring' | 'expired' } {
+): { lines: AccessMetaLine[]; tone: AccessTone } {
   const lines: AccessMetaLine[] = []
   const blockMode = (policy?.block_mode || 'none').toLowerCase()
   const accessExpiredBlocked = isAccessExpiredBlock(policy)
   const isBlocked = policy?.is_blocked ?? false
-  let tone: 'active' | 'expiring' | 'expired' = 'active'
   const accessExpiresAt = policy?.access_until ?? null
   const displayed =
     tab === 'openvpn' ? resolveDisplayedTraffic(policy, openvpnGroup) : resolveDisplayedTraffic(policy, null)
@@ -245,9 +279,6 @@ export function buildAccessMeta(
       const left = policy.traffic_bytes_left_human ? `, осталось ${policy.traffic_bytes_left_human}` : ''
       lines.push({ text: `Трафик: ${displayed.human}${left}` })
     }
-    if (policy.traffic_limit_exceeded) {
-      tone = 'expired'
-    }
   } else if (!isBlocked) {
     const value = displayed.human && displayed.bytes > 0 ? displayed.human : '0 B'
     lines.push({ text: `Трафик: ${value}` })
@@ -258,7 +289,6 @@ export function buildAccessMeta(
     if (policy?.traffic_limit_unblock_label) {
       lines.push({ text: policy.traffic_limit_unblock_label })
     }
-    tone = 'expired'
   } else if (blockMode === 'temp') {
     if (policy?.block_duration_days != null) {
       lines.push({ text: `Блокировка: на ${policy.block_duration_days} дн.` })
@@ -275,44 +305,11 @@ export function buildAccessMeta(
     lines.push({ text: 'Блокировка: нет' })
   }
 
-  if (
-    blockMode === 'temp' ||
-    blockMode === 'permanent' ||
-    blockMode === 'expired' ||
-    blockMode === 'traffic_limit' ||
-    accessExpiredBlocked ||
-    isBlocked
-  ) {
-    tone = 'expired'
-  } else if (policy?.access_days_left != null && policy.access_days_left <= 30) {
-    tone = 'expiring'
-  } else if (accessExpiresAt) {
-    const expiresAt = parseTimestamp(accessExpiresAt)
-    if (formatAccessRemaining(accessExpiresAt) === 'срок истёк') {
-      tone = 'expired'
-    } else if (expiresAt) {
-      const remainingDays = (expiresAt.getTime() - Date.now()) / 86400000
-      if (remainingDays <= 30) {
-        tone = 'expiring'
-      }
-    }
-  }
-
-  // OpenVPN lifetime is the certificate, not the access window: it can expire
-  // (or be about to) while access_until is absent or far in the future.
-  const certTone = certExpiryTone(config)
-  if (certTone === 'expired' && tone !== 'expired') {
-    tone = 'expired'
-  } else if (certTone === 'expiring' && tone === 'active') {
-    tone = 'expiring'
-  }
-
-  return { lines, tone }
+  return { lines, tone: accessTone(config, policy) }
 }
 
 export function matchesFilter(
   config: VpnConfig,
-  tab: ProtocolTab,
   filter: ClientFilter,
   policy?: ClientAccessPolicy,
 ): boolean {
@@ -321,7 +318,7 @@ export function matchesFilter(
   const isBlocked = policy?.is_blocked ?? false
   const blockMode = (policy?.block_mode || 'none').toLowerCase()
   const accessExpiredBlocked = isAccessExpiredBlock(policy)
-  const { tone } = buildAccessMeta(config, tab, policy)
+  const tone = accessTone(config, policy)
 
   if (filter === 'active') return !isBlocked && tone !== 'expired'
   if (filter === 'expiring') return tone === 'expiring'
@@ -381,11 +378,10 @@ type ConfigStatusVariant = 'success' | 'destructive' | 'warning' | 'secondary'
 
 export function getConfigStatus(
   config: VpnConfig,
-  tab: ProtocolTab,
   policy?: ClientAccessPolicy,
 ): { label: string; variant: ConfigStatusVariant } {
   const isBlocked = policy?.is_blocked ?? false
-  const { tone } = buildAccessMeta(config, tab, policy)
+  const tone = accessTone(config, policy)
 
   if (isBlocked || tone === 'expired') {
     return { label: isBlocked ? 'Заблокирован' : 'Истёк', variant: 'destructive' }

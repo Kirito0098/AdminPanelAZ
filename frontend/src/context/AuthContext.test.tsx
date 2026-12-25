@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AuthProvider, useAuth } from './AuthContext'
 import { clearAccessToken, getAccessToken, setAccessToken } from '@/lib/accessToken'
+import { refreshAccessToken } from '@/api/http'
 import { clearWebSessionId, storeWebSessionId } from '@/lib/webSession'
 import type { User } from '@/types'
 
@@ -102,5 +103,27 @@ describe('AuthContext.logout', () => {
     await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('anon'))
     expect(getAccessToken()).toBeNull()
     expect(localStorage.getItem('token')).toBeNull()
+  })
+})
+
+describe('AuthContext: возврат на вкладку', () => {
+  it('обновляет сессию, только когда токену больше 10 минут', async () => {
+    await signedInProvider()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    vi.mocked(refreshAccessToken).mockClear()
+
+    clock.mockReturnValue(now + 9 * 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(refreshAccessToken).not.toHaveBeenCalled()
+
+    clock.mockReturnValue(now + 11 * 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1)
+
+    // Часы устройства перевели назад: возрасту верить нельзя.
+    clock.mockReturnValue(now - 60 * 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2)
   })
 })

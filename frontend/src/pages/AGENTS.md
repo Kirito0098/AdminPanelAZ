@@ -15,9 +15,10 @@
 - Backend access only via `@/api/client`/domain modules; base from `@/lib/panelBase`. Only raw `fetch` in scope: `LoginPage.refreshCaptcha` (needs `X-Captcha-Id` header + blob image).
 - Every page header passes `docsHref={DOCS.<page>}` to `PageSectionHeader` (keeps in-app docs links in sync).
 - Errors: `err instanceof ApiError ? err.message : '<Russian fallback>'`; toasts via `useNotifications()`.
-- URL state: `SettingsPage` reads `:section?` and validates with `isValidSettingsSection`; `MessagesPage` keeps `?user=`; `/logs` redirects to `/monitoring?tab=log`.
-- Polling: `window.setInterval` with cleanup effect; live data via `openMonitoringStream` (StreamHandle).
-- `eslint-disable-next-line react-hooks/exhaustive-deps` only with a trailing `-- reason` comment (NodesPage:243, LogsPage:604, LogsPage:637).
+- URL state: `SettingsPage` reads `:section?` and validates with `isValidSettingsSection`; `MessagesPage` keeps `?user=`; `/logs` redirects to `/monitoring?tab=logs`.
+- Polling: `useIntervalWhenVisible`; background tasks via `trackBackgroundTask` (task state lives in `useBackgroundTaskState`, so action-only consumers do not re-render). Live data via `openMonitoringStream` (StreamHandle); the MonitoringPage timer only asks the server when the stream failed or went silent.
+- Data of the active node: every loader goes through `useLatestRequest(activeNodeId)`, so late answers of the previous node are dropped.
+- `eslint-disable-next-line react-hooks/exhaustive-deps` only with a trailing `-- reason` comment.
 
 ## ANTI-PATTERNS
 - Never add unguarded privileged UI: keep the role redirect or `embedded` bypass on every admin page (backend enforces too, but UI relies on this pattern).
@@ -27,5 +28,5 @@
 - No `as any`, no direct `localStorage`/`document.title` manipulation.
 
 ## HOTSPOTS
-- `NodesPage.tsx` 2076 (many dialogs, bulk actions, one stale-closure eslint-disable), `MonitoringPage.tsx` 1690 (tab hub, lazily mounts Traffic/Logs/ServerMonitor), `LogsPage.tsx` 1115 (dual responsive render paths — cover both variants), `EditFilesPage.tsx` 1031, `PortalPage.tsx` 915 (unauthenticated surface — security-relevant), `ServerMonitorPage.tsx` 765, `DashboardPage.tsx` 605.
-- No colocated tests for pages; regressions caught by typecheck/lint/build.
+- Biggest first: `NodesPage.tsx` (many dialogs, bulk actions), `MonitoringPage.tsx` (tab hub, lazily mounts Traffic/Logs/ServerMonitor), `TrafficPage.tsx` (period and retention logic), `UsersPage.tsx`, `EditFilesPage.tsx`, `LogsPage.tsx` (each tab loads and fails on its own), `ServerMonitorPage.tsx`, `PortalPage.tsx` (unauthenticated surface — security-relevant).
+- Page tests are colocated (`<Page>.test.tsx`); add a case there, not a new file.

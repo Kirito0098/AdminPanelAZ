@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
-import { useProgress } from '@/context/ProgressContext'
+import { useBackgroundTaskState, useProgress } from '@/context/ProgressContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import type {
   VpnNetworkPortStatus,
@@ -99,7 +99,8 @@ function orderPublishModes(modes: VpnNetworkPublishMode[]): VpnNetworkPublishMod
 
 export default function VpnNetworkTab() {
   const { error: notifyError } = useNotifications()
-  const { trackBackgroundTask, backgroundTaskPolling } = useProgress()
+  const { trackBackgroundTask } = useProgress()
+  const { backgroundTaskPolling } = useBackgroundTaskState()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
   const { confirm, dialogProps } = useConfirmDialog()

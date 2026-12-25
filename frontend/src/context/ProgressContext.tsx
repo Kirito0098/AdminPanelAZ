@@ -15,12 +15,17 @@ interface ProgressContextValue {
   startGlobal: () => void
   doneGlobal: () => void
   withInline: <T>(fn: () => Promise<T>, label?: string) => Promise<T>
-  backgroundTask: BackgroundTask | null
-  backgroundTaskPolling: boolean
   trackBackgroundTask: (taskId: string, options?: TrackBackgroundTaskOptions) => void
 }
 
+interface BackgroundTaskState {
+  backgroundTask: BackgroundTask | null
+  backgroundTaskPolling: boolean
+}
+
 const ProgressContext = createContext<ProgressContextValue | null>(null)
+/** Отдельно от действий: состояние задачи меняется каждые 1,5 с и нужно трём экранам из трёх десятков. */
+const BackgroundTaskStateContext = createContext<BackgroundTaskState | null>(null)
 
 export function ProgressProvider({ children }: { children: React.ReactNode }) {
   const [globalActive, setGlobalActive] = useState(false)
@@ -65,8 +70,12 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ startGlobal, doneGlobal, withInline, backgroundTask, backgroundTaskPolling, trackBackgroundTask }),
-    [startGlobal, doneGlobal, withInline, backgroundTask, backgroundTaskPolling, trackBackgroundTask],
+    () => ({ startGlobal, doneGlobal, withInline, trackBackgroundTask }),
+    [startGlobal, doneGlobal, withInline, trackBackgroundTask],
+  )
+  const taskState = useMemo(
+    () => ({ backgroundTask, backgroundTaskPolling }),
+    [backgroundTask, backgroundTaskPolling],
   )
 
   return (
@@ -74,7 +83,7 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
       <GlobalProgressBar active={globalActive} />
       <InlineProgressBar active={inline.active} label={inline.label} />
       <BackgroundTaskProgress task={backgroundTask} />
-      {children}
+      <BackgroundTaskStateContext.Provider value={taskState}>{children}</BackgroundTaskStateContext.Provider>
     </ProgressContext.Provider>
   )
 }
@@ -82,5 +91,11 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
 export function useProgress() {
   const ctx = useContext(ProgressContext)
   if (!ctx) throw new Error('useProgress must be used within ProgressProvider')
+  return ctx
+}
+
+export function useBackgroundTaskState() {
+  const ctx = useContext(BackgroundTaskStateContext)
+  if (!ctx) throw new Error('useBackgroundTaskState must be used within ProgressProvider')
   return ctx
 }

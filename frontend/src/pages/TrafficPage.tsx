@@ -367,6 +367,8 @@ export default function TrafficPage() {
   const requests = useLatestRequest(activeNodeId)
   // Отдельный счётчик для графика: его запросы не должны отменять загрузку обзора.
   const chartRequests = useLatestRequest(activeNodeId)
+  const deletedRequests = useLatestRequest(activeNodeId)
+  const neverConnectedRequests = useLatestRequest(activeNodeId)
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { isEnabled } = useFeatureModules()
@@ -398,7 +400,11 @@ export default function TrafficPage() {
   const [appliedFrom, setAppliedFrom] = useState('')
   const [appliedTo, setAppliedTo] = useState('')
   const [retentionDays, setRetentionDays] = useState<number | null>(null)
-  const [retentionSettled, setRetentionSettled] = useState(false)
+  // Через ref: срок хранения приходит вместе с самим ответом и не должен запускать загрузку заново.
+  const retentionDaysRef = useRef<number | null>(null)
+  retentionDaysRef.current = retentionDays
+  /** Узел, для которого срок хранения уже запрошен (undefined — ни для какого). */
+  const [retentionSettledFor, setRetentionSettledFor] = useState<number | null | undefined>(undefined)
   const [loading, setLoading] = useState(true)
   const [liveLoading, setLiveLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -430,6 +436,9 @@ export default function TrafficPage() {
   const [neverConnectedExpanded, setNeverConnectedExpanded] = useState(false)
   const [maintenanceLoading, setMaintenanceLoading] = useState(false)
   const prevRetentionDaysRef = useRef<number | null>(null)
+
+  // Свой период без нажатого «Применить» ещё не действует: показываем прежний готовый.
+  const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
 
   const load = useCallback(
     async (initial = false, manual = false) => {
@@ -474,7 +483,7 @@ export default function TrafficPage() {
           })
       }
 
-      const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
+      const retentionDays = retentionDaysRef.current
       const effectiveOverviewPreset = clampOverviewPreset(overviewPreset, retentionDays)
       try {
         const opts = usingCustom
@@ -485,7 +494,7 @@ export default function TrafficPage() {
         // Ответ устаревшего запроса не должен гасить/показывать состояние живого.
         if (!isCurrent()) return
         let failure: unknown = err
-        if (isTrafficPeriodHttpError(err) && overviewMode === 'custom' && appliedFrom && appliedTo) {
+        if (isTrafficPeriodHttpError(err) && usingCustom) {
           const fallback = clampOverviewPreset('30d', retentionDays)
           setAppliedFrom('')
           setAppliedTo('')
@@ -500,7 +509,7 @@ export default function TrafficPage() {
           } catch (retryErr) {
             failure = retryErr
           }
-        } else if (isTrafficPeriodHttpError(err) && overviewMode === 'preset') {
+        } else if (isTrafficPeriodHttpError(err)) {
           const fallback: OverviewPreset =
             retentionDays != null ? clampOverviewPreset('30d', retentionDays) : '1d'
           if (fallback !== effectiveOverviewPreset) {
@@ -534,11 +543,10 @@ export default function TrafficPage() {
     [
       activeNodeId,
       requests,
-      overviewMode,
+      usingCustom,
       overviewPreset,
       appliedFrom,
       appliedTo,
-      retentionDays,
       startGlobal,
       doneGlobal,
       notifyError,
@@ -605,6 +613,7 @@ export default function TrafficPage() {
       return
     }
     setChartLoading(true)
+    const retentionDays = retentionDaysRef.current
     const fallbackPreset = clampChartPreset(chartPreset || '30d', retentionDays)
     // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
     const protocol = selectedProtocol
@@ -670,7 +679,6 @@ export default function TrafficPage() {
     chartPreset,
     chartAppliedFrom,
     chartAppliedTo,
-    retentionDays,
     notifyError,
     notifyWarning,
   ])
@@ -682,6 +690,7 @@ export default function TrafficPage() {
     stateNodeIdRef.current = activeNodeId
     setData(null)
     setRetentionDays(null)
+    retentionDaysRef.current = null
     setDeletedRows([])
     setDeletedSummary(null)
     setNeverConnectedRows([])
@@ -692,15 +701,15 @@ export default function TrafficPage() {
   }, [activeNodeId])
 
   useEffect(() => {
-    if (nodeLoading || !retentionSettled) return
+    if (nodeLoading || (isAdmin && retentionSettledFor !== activeNodeId)) return
     load(true)
-  }, [load, nodeLoading, activeNode?.id, retentionSettled])
+  }, [load, nodeLoading, isAdmin, activeNodeId, retentionSettledFor])
 
   // Seed retention before the first overview so the default preset fits the stored window.
+  // Настройка доступна только администратору; остальным срок приходит вместе с обзором.
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !isAdmin) return
     let cancelled = false
-    setRetentionSettled(false)
     void getRetentionSettings()
       .then((cfg) => {
         if (cancelled) return
@@ -711,35 +720,41 @@ export default function TrafficPage() {
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setRetentionSettled(true)
+        if (!cancelled) setRetentionSettledFor(activeNodeId)
       })
     return () => {
       cancelled = true
     }
-  }, [nodeLoading, activeNode?.id])
+  }, [nodeLoading, isAdmin, activeNodeId])
 
   const loadDeletedClients = useCallback(async () => {
     if (!isAdmin) return
+    const isCurrent = deletedRequests.begin()
     try {
       const result = await getDeletedClientTraffic()
+      if (!isCurrent()) return
       setDeletedRows(result.rows)
       setDeletedSummary(result.summary)
     } catch {
+      if (!isCurrent()) return
       setDeletedRows([])
       setDeletedSummary(null)
     }
-  }, [isAdmin])
+  }, [isAdmin, deletedRequests])
 
   const loadNeverConnectedClients = useCallback(async () => {
+    const isCurrent = neverConnectedRequests.begin()
     try {
       const result = await getNeverConnectedClientTraffic()
+      if (!isCurrent()) return
       setNeverConnectedRows(result.rows)
       setNeverConnectedSummary(result.summary)
     } catch {
+      if (!isCurrent()) return
       setNeverConnectedRows([])
       setNeverConnectedSummary(null)
     }
-  }, [])
+  }, [neverConnectedRequests])
 
   useEffect(() => {
     if (nodeLoading) return

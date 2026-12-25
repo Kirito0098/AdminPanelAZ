@@ -1,4 +1,5 @@
 import type { BackgroundTask } from '@/types'
+import { taskResult } from '@/lib/taskResult'
 import { protocolLabel } from '@/lib/vpnTypes'
 
 type HaHostCopy = {
@@ -113,16 +114,6 @@ function formatHostEntry(key: string, value: string): string {
 function formatOpenVpnUnit(unit: string): string {
   const label = OPENVPN_UNIT_LABELS[unit] || unit.replace('openvpn-server@', '')
   return label
-}
-
-function parseTaskOutput(task: BackgroundTask | null | undefined): unknown {
-  const raw = task?.output
-  if (!raw) return null
-  try {
-    return JSON.parse(raw) as unknown
-  } catch {
-    return null
-  }
 }
 
 function buildFailedReplicaSection(items: HaFailedReplica[] | undefined): HaSyncResultSection | null {
@@ -406,7 +397,7 @@ function payloadReportsFailure(parsed: unknown): boolean {
 }
 
 export function isHaSyncTaskFailed(task: BackgroundTask | null | undefined): boolean {
-  return task?.status === 'failed' || payloadReportsFailure(parseTaskOutput(task))
+  return task?.status === 'failed' || payloadReportsFailure(taskResult(task))
 }
 
 function resolveVariant(sections: HaSyncResultSection[], task?: BackgroundTask | null): HaSyncResultVariant {
@@ -429,7 +420,7 @@ function pushSection(sections: HaSyncResultSection[], section: HaSyncResultSecti
 export function parseHaSyncTaskResult(
   task: BackgroundTask | null | undefined,
 ): HaSyncResultView | null {
-  const parsed = parseTaskOutput(task)
+  const parsed = taskResult(task)
   const sections: HaSyncResultSection[] = []
   let title = task?.message?.trim() || 'Синхронизация завершена'
   let mode: 'setup' | 'domain' | 'push' | undefined

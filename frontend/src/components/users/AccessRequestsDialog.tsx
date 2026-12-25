@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import DatePickerField from '@/components/ui/DatePickerField'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useNotificationCenter } from '@/context/NotificationCenterContext'
+import { usePendingRequestsCount } from '@/context/NotificationCenterContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { accessDateToIso } from '@/lib/accessUntil'
@@ -52,7 +52,7 @@ export default function AccessRequestsDialog({
   onUsersChanged,
   onApproveNewUser,
 }: AccessRequestsDialogProps) {
-  const { pendingRequestsCount } = useNotificationCenter()
+  const pendingRequestsCount = usePendingRequestsCount()
   const { success, warning, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
 

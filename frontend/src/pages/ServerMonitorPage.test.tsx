@@ -234,6 +234,23 @@ describe('ServerMonitorPage обновление и ошибки', () => {
     expect(screen.queryByText('Метрики недоступны')).toBeNull()
     expect(screen.getByText(/host-A/)).toBeTruthy()
   })
+
+  it('«Обновить» оставляет выбранный интерфейс, хотя основной другой', async () => {
+    renderPage()
+    await waitForInitialLoad()
+    // Основным стал другой интерфейс, а выбранный остался в списке.
+    api.getServerInterfaces.mockResolvedValue({
+      interfaces: ['tun0', 'eth0'],
+      groups: {},
+      primary_interface: 'tun0',
+    })
+    api.getBandwidthChart.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: /Обновить/ }))
+
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+    expect(api.getBandwidthChart.mock.calls).toEqual([['eth0', '1d']])
+  })
 })
 
 describe('ServerMonitorPage WebSocket', () => {

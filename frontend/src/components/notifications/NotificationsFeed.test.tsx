@@ -27,6 +27,7 @@ const center = vi.hoisted(() => ({
   loadMore: vi.fn(),
   markAllRead: vi.fn(),
   setState: vi.fn(),
+  openFeed: () => () => {},
 }))
 
 const api = vi.hoisted(() => ({

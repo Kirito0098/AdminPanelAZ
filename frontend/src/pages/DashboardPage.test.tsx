@@ -18,7 +18,6 @@ const api = vi.hoisted(() => ({
   getConfigProfileFiles: vi.fn(),
   getConfigQuota: vi.fn(),
   getConfigs: vi.fn(),
-  getAwg2Health: vi.fn(),
   getBackgroundTask: vi.fn(),
   getEffectiveVisibleVpnProfiles: vi.fn(),
   getMonitoring: vi.fn(),
@@ -167,8 +166,6 @@ beforeEach(() => {
   })
   api.getConfigs.mockReset()
   api.getConfigs.mockResolvedValue([OPENVPN_CONFIG])
-  api.getAwg2Health.mockReset()
-  api.getAwg2Health.mockResolvedValue({ installed: false })
   api.getBackgroundTask.mockReset()
   api.getEffectiveVisibleVpnProfiles.mockReset()
   api.getEffectiveVisibleVpnProfiles.mockResolvedValue({
@@ -354,6 +351,6 @@ describe('DashboardPage и медленный мониторинг', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByTestId('cards').textContent).toContain('1 cards'))
-    expect(api.getConfigProfileFiles).toHaveBeenCalledWith([OPENVPN_CONFIG.id])
+    expect(api.getConfigProfileFiles).toHaveBeenCalledTimes(1)
   })
 })

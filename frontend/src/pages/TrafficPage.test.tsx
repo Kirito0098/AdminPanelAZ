@@ -63,12 +63,15 @@ progress.value = {
   },
 }
 
+const auth = vi.hoisted(() => ({ user: { role: 'admin' } }))
+
 vi.mock('@/api/client', () => api)
-vi.mock('@/api/settings', () => ({
+const settingsApi = vi.hoisted(() => ({
   getRetentionSettings: vi.fn(async () => ({ traffic_sample_retention_days: 30 })),
 }))
+vi.mock('@/api/settings', () => settingsApi)
 vi.mock('@/context/AuthContext', () => ({
-  useAuth: () => ({ user: { role: 'admin' } }),
+  useAuth: () => ({ user: auth.user }),
 }))
 vi.mock('@/context/NodeContext', () => ({
   useNode: () => ({ activeNode: nodeCtx.activeNode, loading: nodeCtx.loading }),
@@ -267,10 +270,35 @@ describe('TrafficPage смена активного узла', () => {
 
   afterEach(() => {
     nodeCtx.activeNode = null
+    auth.user = { role: 'admin' }
     api.getTrafficOverview.mockReset()
     api.getTrafficActiveClients.mockReset()
     if (overviewDefault) api.getTrafficOverview.mockImplementation(overviewDefault)
     if (activeClientsDefault) api.getTrafficActiveClients.mockImplementation(activeClientsDefault)
+  })
+
+  it.each([
+    { role: 'admin', retentionRequests: 1 },
+    { role: 'user', retentionRequests: 0 },
+  ])('$role: обзор загружается один раз, хотя срок хранения приходит в ответе', async ({ role, retentionRequests }) => {
+    auth.user = { role }
+    settingsApi.getRetentionSettings.mockClear()
+    api.getTrafficOverview.mockResolvedValue({ ...overviewFor(1, 'client-a'), retention_days: 45 })
+    api.getTrafficActiveClients.mockResolvedValue({
+      active_clients: [],
+      timestamp: '2026-01-01T00:00:00',
+      node_id: 1,
+      node_name: 'node-a',
+    })
+
+    renderPage()
+    expect((await screen.findAllByText('client-a')).length).toBeGreaterThan(0)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(api.getTrafficOverview).toHaveBeenCalledTimes(1)
+    expect(settingsApi.getRetentionSettings).toHaveBeenCalledTimes(retentionRequests)
   })
 
   it('не показывает строки прежнего узла, если его ответ пришёл после ответа нового', async () => {

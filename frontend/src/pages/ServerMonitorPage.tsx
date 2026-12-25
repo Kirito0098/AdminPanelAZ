@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowDownToLine,
@@ -232,6 +232,92 @@ function LiveMetricCard({ label, value, icon: Icon, direction }: LiveMetricProps
   )
 }
 
+interface BandwidthPoint {
+  label: string
+  rx: number
+  tx: number
+}
+
+function bandwidthPoints(chart: BandwidthChart | null, range: '1d' | '7d' | '30d'): BandwidthPoint[] {
+  return (
+    chart?.labels?.flatMap((label, i) => {
+      const timestamp = chart.timestamps?.[i] ?? ''
+      if (!label && !timestamp) return []
+      return [
+        {
+          label: bandwidthPointLabel(range, label, timestamp),
+          rx: chart.rx_mbps[i] ?? 0,
+          tx: chart.tx_mbps[i] ?? 0,
+        },
+      ]
+    }) ?? []
+  )
+}
+
+/** Отдельно от страницы: живые показатели обновляют её каждые пару секунд, а график при этом тот же. */
+const BandwidthAreaChart = memo(function BandwidthAreaChart({ data }: { data: BandwidthPoint[] }) {
+  return (
+    <ChartResponsive height={300}>
+      {({ width, height }) => (
+        <AreaChart width={width} height={height} data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <defs>
+            <linearGradient id="bwRx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor={CHART_RX} stopOpacity={0.35} />
+              <stop offset="95%" stopColor={CHART_RX} stopOpacity={0.02} />
+            </linearGradient>
+            <linearGradient id="bwTx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor={CHART_TX} stopOpacity={0.35} />
+              <stop offset="95%" stopColor={CHART_TX} stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 3" opacity={0.15} vertical={false} />
+          <XAxis
+            dataKey="label"
+            tick={{ fontSize: 11 }}
+            tickLine={false}
+            axisLine={false}
+            interval="preserveStartEnd"
+          />
+          <YAxis
+            tick={{ fontSize: 11 }}
+            tickLine={false}
+            axisLine={false}
+            unit=" Mbps"
+            width={56}
+          />
+          <Tooltip
+            cursor={{ stroke: 'hsl(var(--muted-foreground))', strokeWidth: 1, strokeDasharray: '4 4' }}
+            formatter={(value, name) => [
+              `${Number(value ?? 0).toFixed(2)} Mbps`,
+              name === 'rx' ? 'Приём (RX)' : 'Передача (TX)',
+            ]}
+            labelFormatter={(label) => `Период: ${label}`}
+          />
+          <Legend formatter={(value) => (value === 'rx' ? 'Приём (RX)' : 'Передача (TX)')} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
+          <Area
+            type="monotone"
+            dataKey="rx"
+            name="rx"
+            stroke={CHART_RX}
+            fill="url(#bwRx)"
+            strokeWidth={2}
+            activeDot={{ r: 5, strokeWidth: 2, stroke: 'hsl(var(--background))' }}
+          />
+          <Area
+            type="monotone"
+            dataKey="tx"
+            name="tx"
+            stroke={CHART_TX}
+            fill="url(#bwTx)"
+            strokeWidth={2}
+            activeDot={{ r: 5, strokeWidth: 2, stroke: 'hsl(var(--background))' }}
+          />
+        </AreaChart>
+      )}
+    </ChartResponsive>
+  )
+})
+
 type LiveHostSnapshot = {
   diskPercent: number | null
   memoryUsed: number | null
@@ -289,10 +375,11 @@ export default function ServerMonitorPage() {
       setInterfaceGroups(ifData.groups || {})
       setPrimaryInterface(ifData.primary_interface ?? null)
       setIface((current) => {
+        // «Обновить» не должно менять выбор: основной интерфейс берём, только если выбора ещё нет.
+        if (list.includes(current)) return current
         const preferred = ifData.primary_interface
         if (preferred && list.includes(preferred)) return preferred
-        if (list.length && (!current || !list.includes(current))) return list[0]
-        return current || list[0] || ''
+        return list[0] ?? current
       })
       return true
     } catch (err) {
@@ -370,6 +457,7 @@ export default function ServerMonitorPage() {
     if (stateNodeIdRef.current === activeNodeId) return
     stateNodeIdRef.current = activeNodeId
     setMetrics(null)
+    setIface('')
     setBwChart(null)
     setBwChartKey(null)
     setBwError(null)
@@ -576,6 +664,11 @@ export default function ServerMonitorPage() {
     }
   }
 
+  const bwKey = `${activeNodeId}|${iface}|${range}`
+  const activeBwChart = bwChartKey === bwKey ? bwChart : null
+  const activeBwError = bwError?.key === bwKey ? bwError.message : null
+  const chartData = useMemo(() => bandwidthPoints(activeBwChart, range), [activeBwChart, range])
+
   if (loading) {
     return <Spinner label="Загрузка метрик сервера..." className="py-8" />
   }
@@ -597,21 +690,6 @@ export default function ServerMonitorPage() {
   const uptime = liveHost?.uptime ?? metrics?.uptime
   const snapshotTimestamp = liveHost?.timestamp ?? metrics?.timestamp
 
-  const bwKey = `${activeNodeId}|${iface}|${range}`
-  const activeBwChart = bwChartKey === bwKey ? bwChart : null
-  const activeBwError = bwError?.key === bwKey ? bwError.message : null
-  const chartData =
-    activeBwChart?.labels?.flatMap((label, i) => {
-      const timestamp = activeBwChart.timestamps?.[i] ?? ''
-      if (!label && !timestamp) return []
-      return [
-        {
-          label: bandwidthPointLabel(range, label, timestamp),
-          rx: activeBwChart.rx_mbps[i] ?? 0,
-          tx: activeBwChart.tx_mbps[i] ?? 0,
-        },
-      ]
-    }) ?? []
   const bandwidthAxisCaption =
     activeBwChart?.timestamps?.length && activeBwChart.time_base === 'node_local'
       ? range === '1d'
@@ -831,64 +909,7 @@ export default function ServerMonitorPage() {
                 />
               ) : chartData.length > 0 ? (
                 <>
-                  <ChartResponsive height={300}>
-                    {({ width, height }) => (
-                  <AreaChart width={width} height={height} data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="bwRx" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={CHART_RX} stopOpacity={0.35} />
-                        <stop offset="95%" stopColor={CHART_RX} stopOpacity={0.02} />
-                      </linearGradient>
-                      <linearGradient id="bwTx" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={CHART_TX} stopOpacity={0.35} />
-                        <stop offset="95%" stopColor={CHART_TX} stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.15} vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval="preserveStartEnd"
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11 }}
-                      tickLine={false}
-                      axisLine={false}
-                      unit=" Mbps"
-                      width={56}
-                    />
-                    <Tooltip
-                      cursor={{ stroke: 'hsl(var(--muted-foreground))', strokeWidth: 1, strokeDasharray: '4 4' }}
-                      formatter={(value, name) => [
-                        `${Number(value ?? 0).toFixed(2)} Mbps`,
-                        name === 'rx' ? 'Приём (RX)' : 'Передача (TX)',
-                      ]}
-                      labelFormatter={(label) => `Период: ${label}`}
-                    />
-                    <Legend formatter={(value) => (value === 'rx' ? 'Приём (RX)' : 'Передача (TX)')} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
-                    <Area
-                      type="monotone"
-                      dataKey="rx"
-                      name="rx"
-                      stroke={CHART_RX}
-                      fill="url(#bwRx)"
-                      strokeWidth={2}
-                      activeDot={{ r: 5, strokeWidth: 2, stroke: 'hsl(var(--background))' }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="tx"
-                      name="tx"
-                      stroke={CHART_TX}
-                      fill="url(#bwTx)"
-                      strokeWidth={2}
-                      activeDot={{ r: 5, strokeWidth: 2, stroke: 'hsl(var(--background))' }}
-                    />
-                  </AreaChart>
-                    )}
-                  </ChartResponsive>
+                  <BandwidthAreaChart data={chartData} />
                   {bandwidthAxisCaption && <p className="mt-2 text-xs text-muted-foreground">{bandwidthAxisCaption}</p>}
                 </>
               ) : (

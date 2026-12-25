@@ -59,6 +59,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
+import { pluralRu } from '@/lib/plural'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
@@ -885,8 +886,7 @@ export default function EditFilesPage() {
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-xs">
                   <Badge variant="outline" className="tabular-nums">
-                    {stats.lines}{' '}
-                    {stats.lines === 1 ? 'запись' : stats.lines < 5 ? 'записи' : 'записей'}
+                    {stats.lines} {pluralRu(stats.lines, ['запись', 'записи', 'записей'])}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
                     {formatBytes(stats.bytes)}

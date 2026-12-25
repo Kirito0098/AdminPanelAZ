@@ -18,7 +18,6 @@ import {
   getConfigProfileFiles,
   getConfigQuota,
   getConfigs,
-  getAwg2Health,
   getEffectiveVisibleVpnProfiles,
   getMonitoring,
   getUsers,
@@ -124,7 +123,6 @@ export default function DashboardPage() {
   const [summaryLoading, setSummaryLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [awg2Installed, setAwg2Installed] = useState(false)
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [policies, setPolicies] = useState<Record<string, ClientPoliciesResponseEntry>>({})
   const [policiesError, setPoliciesError] = useState<string | null>(null)
@@ -137,10 +135,9 @@ export default function DashboardPage() {
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
   const [quotaLoaded, setQuotaLoaded] = useState(false)
   const [quotaError, setQuotaError] = useState<string | null>(null)
+  // Состояние узла видит только администратор; остальным об отсутствии слоя ответит сервер (409).
+  const awg2Installed = awg2ToggleOn && (!isAdmin || activeNode?.awg2_installed === true)
   const awg2CreateEnabled = awg2Visible && awg2Installed
-  const dialogAwg2Installed = isAdmin
-    ? activeNode?.awg2_installed === true
-    : awg2Installed
   const {
     subscriptionExpired,
     quotaReached,
@@ -160,6 +157,8 @@ export default function DashboardPage() {
   }, [trafficPeriod])
 
   useEffect(() => {
+    // Ограничение видимости действует только на обычных пользователей.
+    if (isAdmin) return
     setVisibilityLoaded(false)
     setVisibilityError(null)
     let cancelled = false
@@ -183,31 +182,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true
     }
-  }, [user?.id, notifyError])
-
-  useEffect(() => {
-    if (!awg2ToggleOn) {
-      setAwg2Installed(false)
-      return
-    }
-    // Health is admin-only; users with visibility rely on backend 409 if layer missing.
-    if (!isAdmin) {
-      setAwg2Installed(true)
-      return
-    }
-    if (nodeLoading) return
-    let cancelled = false
-    void getAwg2Health()
-      .then((health) => {
-        if (!cancelled) setAwg2Installed(Boolean(health.installed))
-      })
-      .catch(() => {
-        if (!cancelled) setAwg2Installed(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [awg2ToggleOn, isAdmin, nodeLoading, activeNode?.id])
+  }, [user?.id, isAdmin, notifyError])
 
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
@@ -220,7 +195,7 @@ export default function DashboardPage() {
     const isFilesCurrent = profileFilesRequests.begin()
     setLoadingFiles(true)
     try {
-      const filesMap = await getConfigProfileFiles(configsData.map((c) => c.id))
+      const filesMap = await getConfigProfileFiles()
       if (!isFilesCurrent()) return
       setConfigs((prev) =>
         prev.map((config) => ({
@@ -571,7 +546,7 @@ export default function DashboardPage() {
 
       <HaReplicaBanner />
 
-      {(importPolling || importTask || csvImporting) && user?.role === 'admin' && (
+      {(importPolling || csvImporting) && user?.role === 'admin' && (
         <SettingsAlert variant="info" title="Импорт CSV">
           {importTask?.progress_stage || importTask?.message || 'Импорт выполняется…'}
           {importTask?.progress_percent != null ? ` (${importTask.progress_percent}%)` : ''}
@@ -675,7 +650,7 @@ export default function DashboardPage() {
         openvpnEnabled={openvpnEnabled}
         wireguardEnabled={wireguardEnabled}
         awg2CreateEnabled={awg2Visible}
-        awg2Installed={dialogAwg2Installed}
+        awg2Installed={awg2Installed}
         isAdmin={isAdmin}
         currentUserId={user?.id}
         panelUsers={panelUsers}

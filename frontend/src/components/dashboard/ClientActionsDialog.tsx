@@ -426,7 +426,7 @@ export default function ClientActionsDialog({
   const wgCertExpired = Boolean(policy?.expired) || blockMode === 'expired'
   const hasTrafficLimit = Boolean(policy?.traffic_limit_human || policy?.traffic_limit_bytes)
   const trafficLimitExceeded = Boolean(policy?.traffic_limit_exceeded) || blockMode === 'traffic_limit'
-  const status = getConfigStatus(config, tab, policy)
+  const status = getConfigStatus(config, policy)
   const StatusIcon = statusIcons[status.variant]
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
