@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, true
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -405,7 +405,7 @@ class TrafficMaintenanceService:
             for common_name, profile in self.db.query(TrafficSessionState.common_name, TrafficSessionState.profile)
             .filter(
                 TrafficSessionState.node_id == self.node_id,
-                TrafficSessionState.is_active.is_(True),
+                TrafficSessionState.is_active == true(),
                 TrafficSessionState.common_name.in_(names),
             )
             .all()

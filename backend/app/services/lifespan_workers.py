@@ -24,6 +24,7 @@ from app.services.node_key_rotation import run_node_key_rotation_loop
 from app.services.panel_resource_metrics_worker import run_panel_resource_metrics_loop
 from app.services.resource_metrics_worker import run_resource_metrics_loop
 from app.services.connection_history_worker import run_connection_history_loop
+from app.services.db_compaction import run_db_compaction_loop
 from app.services.retention_worker import run_retention_loop
 from app.services.traffic.worker import run_traffic_collector_loop
 from app.services.wg_policy_sync_worker import run_wg_policy_sync_loop
@@ -175,6 +176,7 @@ def spawn_background_tasks(
     if plan.get("openvpn_buffer_guard"):
         _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop())
 
+    _spawn("db_compaction", run_db_compaction_loop())
     _spawn("webhook_delivery", run_webhook_delivery_loop())
     _spawn("panel_update_check", run_panel_update_check_loop())
     _spawn("telegram_polling", run_telegram_polling_loop())

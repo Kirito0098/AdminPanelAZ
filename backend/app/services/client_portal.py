@@ -43,6 +43,7 @@ from app.services.profile_download_name import build_profile_download_filename, 
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
+from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic_limit import (
     AMNEZIAWG2_PROTOCOL,
     TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
@@ -1093,6 +1094,7 @@ def _traffic_by_protocol_for_clients(
     sample_expr = func.coalesce(UserTrafficSample.delta_received, 0) + func.coalesce(
         UserTrafficSample.delta_sent, 0
     )
+    created_at = created_at_not_indexed()
     for chunk in _name_chunks(all_variants):
         for stored_name, protocol_type, total in (
             db.query(
@@ -1128,8 +1130,8 @@ def _traffic_by_protocol_for_clients(
                 .filter(
                     UserTrafficSample.node_id == node_id,
                     UserTrafficSample.common_name.in_(chunk),
-                    UserTrafficSample.created_at >= since,
-                    UserTrafficSample.created_at < until,
+                    created_at >= since,
+                    created_at < until,
                 )
                 .group_by(
                     UserTrafficSample.common_name,

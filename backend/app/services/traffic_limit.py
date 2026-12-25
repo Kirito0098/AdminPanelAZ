@@ -76,13 +76,17 @@ def consumed_bytes_by_names(
     if not sinces_by_key:
         return {}
 
-    stored_by_key: dict[str, list[str]] = {}
-    for (stored_name,) in db.query(UserTrafficStatProtocol.common_name).distinct():
+    stored_by_key: dict[str, set[str]] = {}
+    node_ids: set[int] = set()
+    for stored_node_id, stored_name in db.query(
+        UserTrafficStatProtocol.node_id, UserTrafficStatProtocol.common_name
+    ).distinct():
         if not (stored_name or "").strip():
             continue
         key = normalize_identity(stored_name)
         if key in sinces_by_key:
-            stored_by_key.setdefault(key, []).append(stored_name)
+            stored_by_key.setdefault(key, set()).add(stored_name)
+            node_ids.add(stored_node_id)
     if not stored_by_key:
         return {}
 
@@ -117,7 +121,8 @@ def consumed_bytes_by_names(
         )
         rows = (
             db.query(*columns)
-            .filter(model.common_name.in_(stored_names))
+            # Always name the nodes: samples are indexed by (node_id, common_name, ...).
+            .filter(model.node_id.in_(sorted(node_ids)), model.common_name.in_(sorted(stored_names)))
             .group_by(model.common_name)
             .all()
         )
@@ -320,6 +325,7 @@ def get_client_consumed_traffic_bytes(
     from sqlalchemy import func
 
     from app.models import UserTrafficSample, UserTrafficStatProtocol
+    from app.services.traffic.sample_query import created_at_not_indexed
 
     normalize_identity = normalize_identity or (lambda name: (name or "").strip().lower())
     target = normalize_identity(client_name)
@@ -334,16 +340,19 @@ def get_client_consumed_traffic_bytes(
 
     # Totals hold every (node, name) the collector ever sampled and are tiny,
     # unlike user_traffic_sample (~1M rows).
-    names_query = db.query(UserTrafficStatProtocol.common_name).distinct()
+    names_query = db.query(UserTrafficStatProtocol.node_id, UserTrafficStatProtocol.common_name).distinct()
     if node_id is not None:
         names_query = names_query.filter(UserTrafficStatProtocol.node_id == node_id)
-    matched = [
-        stored_name
-        for (stored_name,) in names_query.all()
+    stored = [
+        (stored_node_id, stored_name)
+        for stored_node_id, stored_name in names_query.all()
         if (stored_name or "").strip() and normalize_identity(stored_name) == target
     ]
-    if not matched:
+    if not stored:
         return 0
+    matched = sorted({stored_name for _node, stored_name in stored})
+    # Always name the nodes: samples are indexed by (node_id, common_name, ...).
+    matched_nodes = sorted({stored_node_id for stored_node_id, _name in stored})
 
     if since is not None:
         # Пользовательский лимит считает от traffic_counter_reset_at: только creada_at >= since,
@@ -353,11 +362,9 @@ def get_client_consumed_traffic_bytes(
         total_expr = func.coalesce(model.delta_received, 0) + func.coalesce(model.delta_sent, 0)
         query = db.query(func.coalesce(func.sum(total_expr), 0)).filter(
             model.common_name.in_(matched),
-            model.created_at >= since_dt,
+            model.node_id.in_(matched_nodes),
+            created_at_not_indexed() >= since_dt,
         )
-        if node_id is not None:
-            # "+ 0" keeps SQLite on (common_name, created_at).
-            query = query.filter(model.node_id + 0 == node_id)
     elif period_days in TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED:
         now = datetime.now(timezone.utc)
         period_start, period_end = get_traffic_limit_period_bounds(period_days, now=now)
@@ -367,13 +374,10 @@ def get_client_consumed_traffic_bytes(
         total_expr = func.coalesce(model.delta_received, 0) + func.coalesce(model.delta_sent, 0)
         query = db.query(func.coalesce(func.sum(total_expr), 0)).filter(
             model.common_name.in_(matched),
-            model.created_at >= since_dt,
-            model.created_at < until_dt,
+            model.node_id.in_(matched_nodes),
+            created_at_not_indexed() >= since_dt,
+            created_at_not_indexed() < until_dt,
         )
-        if node_id is not None:
-            # "+ 0" keeps SQLite on (common_name, created_at): the (node_id, created_at)
-            # index would walk every client's samples of the node in the period.
-            query = query.filter(model.node_id + 0 == node_id)
     else:
         model = UserTrafficStatProtocol
         total_expr = func.coalesce(model.total_received, 0) + func.coalesce(model.total_sent, 0)

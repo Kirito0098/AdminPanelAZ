@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, true
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
@@ -121,7 +121,7 @@ from app.services.notify_time import effective_user_timezone, get_client_timezon
 from app.services.node_manager import get_adapter_for_node, node_metadata_dict
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
-from app.services.traffic.ha_aggregate import resolve_traffic_scope
+from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import apply_user_block, format_user_block_warning, lift_user_block
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
@@ -533,18 +533,15 @@ def _user_list_online(db: Session, users: list[User]) -> dict[int, bool]:
     if not all_names:
         return {}
     threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
-    rows = (
-        db.query(TrafficSessionState.common_name)
-        .filter(
-            TrafficSessionState.common_name.in_(all_names),
-            TrafficSessionState.is_active.is_(True),
-            TrafficSessionState.last_seen_at.isnot(None),
-            TrafficSessionState.last_seen_at >= threshold,
+    # Few sessions are active but the history is long: read the active ones through the partial index
+    # (needs ``= 1`` and no filter by name) and match names here.
+    active_names = {
+        name
+        for name, last_seen_at in db.query(TrafficSessionState.common_name, TrafficSessionState.last_seen_at).filter(
+            TrafficSessionState.is_active == true()
         )
-        .distinct()
-        .all()
-    )
-    active_names = {row[0] for row in rows}
+        if last_seen_at is not None and last_seen_at >= threshold
+    }
     return {u.id: bool(names_by_user.get(u.id, set()) & active_names) for u in users}
 
 
@@ -2234,93 +2231,7 @@ def user_stats(
     until_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     since_utc = until_utc - timedelta(days=days)
 
-    totals = UserTrafficTotals()
-    rows: list[UserTrafficStatRow] = []
-    configs = (
-        db.query(VpnConfig)
-        .filter(VpnConfig.owner_id == user_id, VpnConfig.ha_primary_config_id.is_(None))
-        .order_by(VpnConfig.client_name, VpnConfig.node_id)
-        .all()
-    )
-    for config in configs:
-        scope = resolve_traffic_scope(db, config.node_id)
-        scope_ids = scope.node_ids
-        stats = (
-            db.query(UserTrafficStatProtocol)
-            .filter(
-                UserTrafficStatProtocol.node_id.in_(scope_ids),
-                UserTrafficStatProtocol.common_name == config.client_name,
-            )
-            .all()
-        )
-        rx = tx = rx_vpn = tx_vpn = rx_az = tx_az = sessions = 0
-        first_seen: datetime | None = None
-        last_seen: datetime | None = None
-        for row in stats:
-            rx += int(row.total_received or 0)
-            tx += int(row.total_sent or 0)
-            rx_vpn += int(row.total_received_vpn or 0)
-            tx_vpn += int(row.total_sent_vpn or 0)
-            rx_az += int(row.total_received_antizapret or 0)
-            tx_az += int(row.total_sent_antizapret or 0)
-            sessions += int(row.total_sessions or 0)
-            if row.first_seen_at is not None and (first_seen is None or row.first_seen_at < first_seen):
-                first_seen = row.first_seen_at
-            if row.last_seen_at is not None and (last_seen is None or row.last_seen_at > last_seen):
-                last_seen = row.last_seen_at
-        samples = (
-            db.query(UserTrafficSample)
-            .filter(
-                UserTrafficSample.node_id.in_(scope_ids),
-                UserTrafficSample.common_name == config.client_name,
-                UserTrafficSample.created_at >= since_utc,
-                UserTrafficSample.created_at < until_utc,
-            )
-            .all()
-        )
-        period_received = 0
-        period_sent = 0
-        daily: dict[str, int] = {}
-        for sample in samples:
-            rx_sample = int(sample.delta_received or 0)
-            tx_sample = int(sample.delta_sent or 0)
-            period_received += rx_sample
-            period_sent += tx_sample
-            day = sample.created_at.date().isoformat()
-            daily[day] = daily.get(day, 0) + rx_sample + tx_sample
-        period_bytes = period_received + period_sent
-        rows.append(
-            UserTrafficStatRow(
-                node_id=config.node_id,
-                client_name=config.client_name,
-                vpn_type=config.vpn_type.value,
-                total_received=rx,
-                total_sent=tx,
-                total_bytes=rx + tx,
-                total_received_vpn=rx_vpn,
-                total_sent_vpn=tx_vpn,
-                total_received_antizapret=rx_az,
-                total_sent_antizapret=tx_az,
-                total_sessions=sessions,
-                period_bytes=period_bytes,
-                period_received=period_received,
-                period_sent=period_sent,
-                first_seen_at=first_seen,
-                last_seen_at=last_seen,
-                daily=[{"date": d, "bytes": b} for d, b in sorted(daily.items())],
-            )
-        )
-        totals.received += rx
-        totals.sent += tx
-        totals.received_vpn += rx_vpn
-        totals.sent_vpn += tx_vpn
-        totals.received_antizapret += rx_az
-        totals.sent_antizapret += tx_az
-        totals.sessions += sessions
-        totals.period_bytes += period_bytes
-        totals.period_received += period_received
-        totals.period_sent += period_sent
-    totals.bytes = totals.received + totals.sent
+    rows, totals = collect_user_traffic(db, user_id, since_utc=since_utc, until_utc=until_utc)
     return UserStatsResponse(user_id=user_id, period_days=days, rows=rows, totals=totals)
 
 

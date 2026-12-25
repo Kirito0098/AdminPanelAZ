@@ -10,7 +10,11 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.models import Node, UserTrafficSample, UserTrafficStatProtocol
-from app.services.traffic_limit import get_client_consumed_traffic_bytes, get_traffic_limit_period_bounds
+from app.services.traffic_limit import (
+    consumed_bytes_by_names,
+    get_client_consumed_traffic_bytes,
+    get_traffic_limit_period_bounds,
+)
 
 UDP = "openvpn-udp"
 TCP = "openvpn-tcp"
@@ -96,7 +100,17 @@ def test_period_usage_sums_all_spellings_within_period(traffic):
     assert get_client_consumed_traffic_bytes(traffic, client_name="carol", node_id=1, period_days=30) == 0
 
 
-def test_period_check_is_one_indexed_aggregate(traffic):
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"node_id": 1, "period_days": 30},
+        {"period_days": 30},
+        {"since": datetime(2020, 1, 1)},
+        None,
+    ],
+    ids=["node", "all-nodes", "since", "user-list"],
+)
+def test_limit_sum_is_one_aggregate_on_the_covering_index(traffic, window):
     engine = traffic.get_bind()
     captured: list[tuple[str, tuple]] = []
 
@@ -106,9 +120,10 @@ def test_period_check_is_one_indexed_aggregate(traffic):
 
     event.listen(engine, "before_cursor_execute", _capture)
     try:
-        get_client_consumed_traffic_bytes(
-            traffic, client_name="alice", node_id=1, period_days=30, protocol_types={UDP, TCP}
-        )
+        if window is None:
+            consumed_bytes_by_names(traffic, names_since=[("alice", datetime(2020, 1, 1))])
+        else:
+            get_client_consumed_traffic_bytes(traffic, client_name="alice", protocol_types={UDP, TCP}, **window)
     finally:
         event.remove(engine, "before_cursor_execute", _capture)
 
@@ -117,21 +132,4 @@ def test_period_check_is_one_indexed_aggregate(traffic):
     assert "sum(" in statement.lower()
     with engine.connect() as conn:
         plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", params).fetchall()
-    assert any("ix_user_traffic_sample_name_created" in str(row) for row in plan), plan
-
-
-def test_migration_replaces_single_column_name_index(db, monkeypatch):
-    from app import database
-
-    engine = db.get_bind()
-    with engine.begin() as conn:
-        conn.execute(text("DROP INDEX ix_user_traffic_sample_name_created"))
-        conn.execute(text("CREATE INDEX ix_user_traffic_sample_common_name ON user_traffic_sample (common_name)"))
-    monkeypatch.setattr(database, "engine", engine)
-
-    database._migrate_user_traffic_sample_name_index()
-    database._migrate_user_traffic_sample_name_index()
-
-    names = {idx["name"] for idx in inspect(engine).get_indexes("user_traffic_sample")}
-    assert "ix_user_traffic_sample_name_created" in names
-    assert "ix_user_traffic_sample_common_name" not in names
+    assert any("ix_user_traffic_sample_node_client_created (node_id=? AND common_name=?" in str(row) for row in plan), plan

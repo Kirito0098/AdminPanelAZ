@@ -41,6 +41,7 @@ from app.services.openvpn_group import (
     WIREGUARD_PROTOCOL,
 )
 from app.services.shared_helpers import as_utc
+from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic_limit import (
     AMNEZIAWG2_PROTOCOL,
     TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
@@ -577,6 +578,7 @@ class AccessPolicyService:
         since_dt = _as_utc(period_start).replace(tzinfo=None)
         until_dt = _as_utc(period_end).replace(tzinfo=None)
         total_expr = func.coalesce(UserTrafficSample.delta_received, 0) + func.coalesce(UserTrafficSample.delta_sent, 0)
+        created_at = created_at_not_indexed()
         result: dict[str, dict[str, int]] = {}
         for chunk in _chunks(sorted(stored_to_identity)):
             query = self.db.query(
@@ -585,12 +587,10 @@ class AccessPolicyService:
                 func.sum(total_expr),
             ).filter(
                 UserTrafficSample.common_name.in_(chunk),
-                UserTrafficSample.created_at >= since_dt,
-                UserTrafficSample.created_at < until_dt,
+                UserTrafficSample.node_id == self.node_id,
+                created_at >= since_dt,
+                created_at < until_dt,
             )
-            if self.node_id is not None:
-                # "+ 0" keeps SQLite on (common_name, created_at), as in traffic_limit.
-                query = query.filter(UserTrafficSample.node_id + 0 == self.node_id)
             for stored_name, protocol_type, total in query.group_by(
                 UserTrafficSample.common_name, UserTrafficSample.protocol_type
             ).all():

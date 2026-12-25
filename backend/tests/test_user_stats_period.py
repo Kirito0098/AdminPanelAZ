@@ -22,6 +22,7 @@ from app.models import (
     VpnType,
 )
 from app.routers import users as users_router
+from app.services.traffic.user_stats import collect_user_traffic
 
 
 @pytest.fixture
@@ -132,3 +133,29 @@ def test_user_stats_totals_split_period_and_all_time(db):
     assert row["period_received"] == 3 * gb
     assert row["period_sent"] == 2 * gb
     assert row["period_bytes"] == 5 * gb
+
+
+def test_same_name_in_several_protocols_is_counted_once(db):
+    node = Node(
+        name="node-1", host="127.0.0.1", port=9100, api_key_hash="", api_key_encrypted="", is_local=True, node_metadata="{}"
+    )
+    user = User(username="alice", password_hash="x", role=UserRole.user)
+    db.add_all([node, user])
+    db.commit()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    traffic = {"openvpn-udp": 100, "openvpn-tcp": 10, "wireguard": 200, "amneziawg2": 400}
+    for vpn_type in (VpnType.openvpn, VpnType.wireguard, VpnType.amneziawg2):
+        db.add(VpnConfig(node_id=node.id, client_name="alice", vpn_type=vpn_type, owner_id=user.id))
+    for protocol, amount in traffic.items():
+        names = {"node_id": node.id, "common_name": "alice", "protocol_type": protocol}
+        db.add(UserTrafficStatProtocol(**names, total_received=amount, total_sent=0, total_sessions=1))
+        db.add(UserTrafficSample(**names, delta_received=amount, delta_sent=0, created_at=now - timedelta(days=1)))
+    db.commit()
+
+    rows, totals = collect_user_traffic(db, user.id, since_utc=now - timedelta(days=30), until_utc=now)
+
+    expected = {"openvpn": 110, "wireguard": 200, "amneziawg2": 400}
+    assert {row.vpn_type: row.total_bytes for row in rows} == expected
+    assert {row.vpn_type: row.period_bytes for row in rows} == expected
+    assert {row.vpn_type: [day["bytes"] for day in row.daily] for row in rows} == {k: [v] for k, v in expected.items()}
+    assert (totals.bytes, totals.period_bytes, totals.sessions) == (710, 710, 4)

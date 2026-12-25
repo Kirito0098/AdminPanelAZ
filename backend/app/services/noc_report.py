@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, true
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -127,7 +127,7 @@ def _query_period_sessions(db: Session, *, since: datetime) -> list[TrafficSessi
         db.query(TrafficSessionState)
         .filter(
             or_(
-                TrafficSessionState.is_active.is_(True),
+                TrafficSessionState.is_active == true(),
                 TrafficSessionState.ended_at >= since_n,
                 TrafficSessionState.last_seen_at >= since_n,
             )
@@ -296,7 +296,7 @@ def build_noc_summary(db: Session) -> dict:
             TrafficSessionState.profile,
             func.count(TrafficSessionState.id),
         )
-        .filter(TrafficSessionState.is_active.is_(True))
+        .filter(TrafficSessionState.is_active == true())
         .group_by(TrafficSessionState.node_id, TrafficSessionState.profile)
         .all()
     )

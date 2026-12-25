@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Literal, TypeVar
 
 from fastapi import HTTPException
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -502,7 +503,7 @@ def _openvpn_clients_from_sessions(db: Session, node_id: int) -> list[OpenVpnCli
     """
     rows = (
         db.query(TrafficSessionState)
-        .filter(TrafficSessionState.node_id == node_id, TrafficSessionState.is_active.is_(True))
+        .filter(TrafficSessionState.node_id == node_id, TrafficSessionState.is_active == true())
         .all()
     )
     return [

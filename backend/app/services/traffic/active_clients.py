@@ -6,6 +6,7 @@ import logging
 import time
 from threading import Lock
 
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from app.models import Node, TrafficSessionState
@@ -35,7 +36,7 @@ def db_active_names_by_protocol(db: Session, node_id: int) -> dict[str, set[str]
     """Active session names split by protocol, derived from the session profile."""
     rows = (
         db.query(TrafficSessionState.common_name, TrafficSessionState.profile)
-        .filter(TrafficSessionState.node_id == node_id, TrafficSessionState.is_active.is_(True))
+        .filter(TrafficSessionState.node_id == node_id, TrafficSessionState.is_active == true())
         .distinct()
         .all()
     )

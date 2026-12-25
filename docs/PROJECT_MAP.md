@@ -351,6 +351,7 @@
 - `run_node_key_rotation_loop` — ротация ключей узлов
 - `run_cert_sync_loop` — синхронизация сертификатов
 - `run_retention_loop` — очистка старых данных
+- `run_db_compaction_loop` — ночью (02:00–06:00 по времени сервера) возвращает диску место, освобождённое очисткой: `services/db_compaction.py`
 - `run_user_reminder_loop`, `run_access_expiry_loop`, `run_awg2_expire_loop` — напоминания и истечение сроков доступа
 - `run_noc_report_scheduler_loop` — NOC-сводки в Telegram
 - `run_alert_rules_loop` — правила алертов
