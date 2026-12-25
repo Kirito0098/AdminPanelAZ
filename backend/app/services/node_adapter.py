@@ -1036,6 +1036,16 @@ class LocalNodeAdapter(NodeAdapter):
             return self._awg2.get_profile_files(client_name)
         return self._service.get_profile_files(client_name, vpn_type)
 
+    def get_profile_files_batch(
+        self,
+        clients: list[tuple[str, VpnType]],
+    ) -> dict[str, list[dict[str, str]]]:
+        files = self._service.get_profile_files_batch([item for item in clients if item[1] != VpnType.amneziawg2])
+        for name, vpn_type in clients:
+            if vpn_type == VpnType.amneziawg2:
+                files[profile_files_batch_key(name, vpn_type)] = self._awg2.get_profile_files(name)
+        return files
+
     def read_profile_file(self, path: str) -> str:
         if is_awg2_profile_path(path):
             return self._awg2.read_profile_file(path)
