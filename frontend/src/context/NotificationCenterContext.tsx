@@ -43,8 +43,10 @@ const EMPTY_NOTIFICATION_COUNTS: NotificationCounts = {
 const PAGE_SIZE = 50
 /** Сколько карточек видно в панели колокола. */
 export const BELL_PREVIEW_LIMIT = 8
-/** Запрашиваем с запасом: отложенные отсеиваются уже в панели и не должны съедать слоты. */
-const BELL_FETCH_LIMIT = 12
+/** С большим запасом: по этому же ответу панель напоминает об отложенном, даже если ленту не открывали. */
+const BELL_FETCH_LIMIT = 40
+/** Возврат в окно не перечитывает уведомления, если они только что загружены: новое принесёт поток. */
+const FOCUS_REFRESH_MIN_GAP_MS = 15_000
 
 const SSE_REFRESH_DEBOUNCE_MS = 300
 const STREAM_FALLBACK_POLL_MS = 60_000
@@ -61,7 +63,6 @@ interface NotificationCenterValue {
   bellItems: NotificationItem[]
   counts: NotificationCounts
   unreadCount: number
-  pendingRequestsCount: number
   query: NotificationQuery
   setQuery: (patch: Partial<NotificationQuery>) => void
   loading: boolean
@@ -81,9 +82,13 @@ interface NotificationCenterValue {
   markAllRead: (allEnabled?: boolean) => Promise<void>
   setState: (id: number, patch: NotificationStatePatch) => Promise<void>
   refetchAll: () => Promise<void>
+  /** Лента на экране: пока она закрыта, её запросы не идут. Возвращает функцию закрытия. */
+  openFeed: () => () => void
 }
 
 const NotificationCenterContext = createContext<NotificationCenterValue | null>(null)
+/** Число заявок отдельно: меню слева не перерисовывается при каждой загрузке уведомлений. */
+const PendingRequestsContext = createContext<number | null>(null)
 
 interface TrackedSnooze {
   id: number
@@ -222,7 +227,7 @@ export function NotificationCenterProvider({ children }: { children: React.React
   const [bellItems, setBellItems] = useState<NotificationItem[]>([])
   const [counts, setCounts] = useState<NotificationCounts>(EMPTY_NOTIFICATION_COUNTS)
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   const [bellLoading, setBellLoading] = useState(false)
@@ -245,6 +250,8 @@ export function NotificationCenterProvider({ children }: { children: React.React
   const streamRef = useRef<StreamHandle | null>(null)
   const knownMaxNotificationIdRef = useRef(0)
   const restPendingCountRef = useRef(0)
+  const feedOpenRef = useRef(0)
+  const refreshedAtRef = useRef(0)
   const snoozeTrackRef = useRef<Map<number, TrackedSnooze>>(new Map())
 
   const knownItems = useMemo(() => {
@@ -317,22 +324,15 @@ export function NotificationCenterProvider({ children }: { children: React.React
       for (const item of data.items) {
         if (item.id > knownMaxNotificationIdRef.current) knownMaxNotificationIdRef.current = item.id
       }
-      restPendingCountRef.current = data.pending_requests_count
       setItems(data.items)
       applyCounts(data.counts, countsSeq)
       setHasMore(data.items.length >= PAGE_SIZE)
-      setPendingRequestsCount(data.pending_requests_count)
-      const prev = prevPendingRef.current
-      if (prev != null && data.pending_requests_count > prev) {
-        info(`Новых заявок на доступ: ${data.pending_requests_count - prev}`)
-      }
-      prevPendingRef.current = data.pending_requests_count
     } catch {
       if (generation === feedGenerationRef.current) setFeedError(true)
     } finally {
       if (generation === feedGenerationRef.current) setLoading(false)
     }
-  }, [applyCounts, buildParams, info, isAdmin])
+  }, [applyCounts, buildParams, isAdmin])
 
   const refetchBell = useCallback(async () => {
     if (!isAdmin) return
@@ -353,6 +353,12 @@ export function NotificationCenterProvider({ children }: { children: React.React
         restPendingCountRef.current = data.pending_requests_count
         setBellItems(data.items)
         applyCounts(data.counts, countsSeq)
+        setPendingRequestsCount(data.pending_requests_count)
+        const prev = prevPendingRef.current
+        if (prev != null && data.pending_requests_count > prev) {
+          info(`Новых заявок на доступ: ${data.pending_requests_count - prev}`)
+        }
+        prevPendingRef.current = data.pending_requests_count
       }
     } catch {
       // Колокол — вторичный список: при сбое остаются прошлые карточки, тост не поднимаем.
@@ -361,11 +367,20 @@ export function NotificationCenterProvider({ children }: { children: React.React
       // Устаревший ответ не должен гасить скелетон свежего запроса.
       if (generation === bellGenerationRef.current) setBellLoading(false)
     }
-  }, [applyCounts, isAdmin])
+  }, [applyCounts, info, isAdmin])
 
   const refetchAll = useCallback(async () => {
-    await Promise.all([refetch(), refetchBell()])
+    refreshedAtRef.current = Date.now()
+    await Promise.all([feedOpenRef.current > 0 ? refetch() : undefined, refetchBell()])
   }, [refetch, refetchBell])
+
+  const openFeed = useCallback(() => {
+    feedOpenRef.current += 1
+    void refetch()
+    return () => {
+      feedOpenRef.current -= 1
+    }
+  }, [refetch])
 
   const setQuery = useCallback(
     (patch: Partial<NotificationQuery>) => {
@@ -412,11 +427,7 @@ export function NotificationCenterProvider({ children }: { children: React.React
 
   useEffect(() => {
     if (!isAdmin) return
-    void refetch()
-  }, [isAdmin, refetch])
-
-  useEffect(() => {
-    if (!isAdmin) return
+    refreshedAtRef.current = Date.now()
     void refetchBell()
   }, [isAdmin, refetchBell])
 
@@ -452,7 +463,9 @@ export function NotificationCenterProvider({ children }: { children: React.React
       },
     )
     streamRef.current = stream
-    const onFocus = () => void refetchAll()
+    const onFocus = () => {
+      if (Date.now() - refreshedAtRef.current >= FOCUS_REFRESH_MIN_GAP_MS) void refetchAll()
+    }
     window.addEventListener('focus', onFocus)
     return () => {
       window.removeEventListener('focus', onFocus)
@@ -644,7 +657,6 @@ export function NotificationCenterProvider({ children }: { children: React.React
       bellItems,
       counts,
       unreadCount: counts.unread,
-      pendingRequestsCount,
       query,
       setQuery,
       loading,
@@ -661,12 +673,12 @@ export function NotificationCenterProvider({ children }: { children: React.React
       markAllRead,
       setState,
       refetchAll,
+      openFeed,
     }),
     [
       items,
       bellItems,
       counts,
-      pendingRequestsCount,
       query,
       setQuery,
       loading,
@@ -683,11 +695,14 @@ export function NotificationCenterProvider({ children }: { children: React.React
       markAllRead,
       setState,
       refetchAll,
+      openFeed,
     ],
   )
 
   return (
-    <NotificationCenterContext.Provider value={value}>{children}</NotificationCenterContext.Provider>
+    <NotificationCenterContext.Provider value={value}>
+      <PendingRequestsContext.Provider value={pendingRequestsCount}>{children}</PendingRequestsContext.Provider>
+    </NotificationCenterContext.Provider>
   )
 }
 
@@ -695,6 +710,15 @@ export function useNotificationCenter(): NotificationCenterValue {
   const ctx = useContext(NotificationCenterContext)
   if (!ctx) {
     throw new Error('useNotificationCenter must be used within NotificationCenterProvider')
+  }
+  return ctx
+}
+
+/** Число заявок на доступ, ждущих решения. */
+export function usePendingRequestsCount(): number {
+  const ctx = useContext(PendingRequestsContext)
+  if (ctx === null) {
+    throw new Error('usePendingRequestsCount must be used within NotificationCenterProvider')
   }
   return ctx
 }

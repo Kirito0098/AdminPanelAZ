@@ -38,7 +38,6 @@ from app.services.admin_notify import (
 )
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.feature_guards import get_feature_service, module_disabled_message
-from app.services.notify_time import effective_user_timezone
 from app.services.panel_publish_info import resolve_published_url_root
 from app.services.telegram import send_tg_message
 from app.services.telegram_api import (
@@ -62,7 +61,6 @@ from app.services.telegram_transport import RELAY_NODES_SETTING, parse_relay_nod
 
 logger = logging.getLogger(__name__)
 
-LOOPBACK_ROOTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def normalize_bot_username(value: str) -> str:

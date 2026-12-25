@@ -381,6 +381,9 @@ class BulkUsersRequest(BaseModel):
     show_reason: bool = False
     notify_telegram: bool = False
     traffic_limit_bytes: int | None = Field(default=None, ge=0)
+    # Обязательны для action="delete": число абонентов и слово-подтверждение.
+    confirm_count: int | None = Field(default=None, ge=0)
+    confirm_phrase: str | None = Field(default=None, max_length=32)
 
 
 class BulkNotifyRequest(BaseModel):
@@ -1153,6 +1156,7 @@ class BackupEntry(BaseModel):
     components: list[str] = []
     summary: str = ""
     encrypted: bool = False
+    warnings: list[str] = []
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
 

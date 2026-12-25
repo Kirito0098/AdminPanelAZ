@@ -41,7 +41,6 @@ _toggle_error_lock = threading.Lock()
 _toggle_error_logged = False
 _stats_lock = threading.Lock()
 _overflow_drops = 0
-_in_flight_jobs = 0
 _send_meta = threading.local()
 _sleep = time.sleep
 _send_pool = ThreadPoolExecutor(max_workers=_OUTBOUND_CONCURRENCY, thread_name_prefix="telegram-sender")
@@ -436,19 +435,20 @@ def _backoff_seconds() -> float:
 
 
 def _worker_loop() -> None:
-    global _failed_batches, _in_flight_jobs
+    global _failed_batches
     while True:
         pause = _backoff_seconds()
         if pause:
             _sleep(pause)
-        batch = [_outbound_queue.get()]
+        jobs = _outbound_queue
+        batch = [jobs.get()]
         deadline = time.monotonic() + _BATCH_SETTLE_SECONDS
         while len(batch) < _BATCH_MAX:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             try:
-                batch.append(_outbound_queue.get(timeout=remaining))
+                batch.append(jobs.get(timeout=remaining))
             except queue.Empty:
                 break
         try:
@@ -456,8 +456,6 @@ def _worker_loop() -> None:
         except Exception:  # noqa: BLE001 - настройка недоступна: отправим напрямую, без батчевого снимка
             logger.warning("Telegram relay settings read failed, sending per request", exc_info=True)
             node_ids = None
-        with _stats_lock:
-            _in_flight_jobs += len(batch)
         futures = [_send_pool.submit(_deliver_with_retries, job, node_ids) for job in batch]
         batch_ok = False
         for job, future in zip(batch, futures):
@@ -467,9 +465,7 @@ def _worker_loop() -> None:
                 logger.warning("Telegram outbound job failed: %s", job[0], exc_info=True)
                 ok = False
             batch_ok = batch_ok or ok
-            with _stats_lock:
-                _in_flight_jobs = max(0, _in_flight_jobs - 1)
-            _outbound_queue.task_done()
+            jobs.task_done()
         with _failures_lock:
             _failed_batches = 0 if batch_ok else _failed_batches + 1
 

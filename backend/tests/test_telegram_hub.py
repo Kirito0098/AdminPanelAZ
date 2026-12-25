@@ -333,7 +333,6 @@ _MESSAGE_ACTIONS = {
 def _all_items(monkeypatch, role: str) -> list[list[str]]:
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
-    user = _admin_user() if role == "admin" else _plain_user() if role == "user" else None
     items = hub._menu_items(_FakeDb(), role, 0)
     if role == "admin":
         items = items + hub._more_items()

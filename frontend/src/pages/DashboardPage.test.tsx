@@ -18,7 +18,6 @@ const api = vi.hoisted(() => ({
   getConfigProfileFiles: vi.fn(),
   getConfigQuota: vi.fn(),
   getConfigs: vi.fn(),
-  getAwg2Health: vi.fn(),
   getBackgroundTask: vi.fn(),
   getEffectiveVisibleVpnProfiles: vi.fn(),
   getMonitoring: vi.fn(),
@@ -167,8 +166,6 @@ beforeEach(() => {
   })
   api.getConfigs.mockReset()
   api.getConfigs.mockResolvedValue([OPENVPN_CONFIG])
-  api.getAwg2Health.mockReset()
-  api.getAwg2Health.mockResolvedValue({ installed: false })
   api.getBackgroundTask.mockReset()
   api.getEffectiveVisibleVpnProfiles.mockReset()
   api.getEffectiveVisibleVpnProfiles.mockResolvedValue({
@@ -345,5 +342,15 @@ describe('DashboardPage импорт CSV', () => {
     expect(warningMessage).toContain('ivan')
     expect(warningMessage).toContain('уже существует')
     expect(notif.success).not.toHaveBeenCalled()
+  })
+})
+
+describe('DashboardPage и медленный мониторинг', () => {
+  it('показывает клиентов и грузит файлы, не дожидаясь опроса узлов', async () => {
+    api.getMonitoring.mockReturnValueOnce(new Promise(() => {}))
+    renderPage()
+
+    await waitFor(() => expect(screen.getByTestId('cards').textContent).toContain('1 cards'))
+    expect(api.getConfigProfileFiles).toHaveBeenCalledTimes(1)
   })
 })

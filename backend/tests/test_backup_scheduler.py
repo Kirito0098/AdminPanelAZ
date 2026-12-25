@@ -1,3 +1,4 @@
+import contextlib
 import inspect
 import sqlite3
 from pathlib import Path
@@ -14,10 +15,27 @@ def test_scheduler_loop_accepts_cidr_db_path():
     assert "cidr_db_path" in params
 
 
-def test_lifespan_passes_cidr_db_path_into_scheduler():
-    source = inspect.getsource(lifespan_workers.spawn_background_tasks)
-    assert "resolve_cidr_db_path" in source
-    assert "cidr_db_path=" in source
+def test_lifespan_passes_cidr_db_path_into_scheduler(tmp_path, monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_loop(**kwargs):
+        calls.append(kwargs)
+
+    def run_until_backup(coro):
+        with contextlib.suppress(StopIteration):
+            if coro.cr_code is fake_loop.__code__:
+                coro.send(None)
+        coro.close()
+        return MagicMock()
+
+    monkeypatch.setattr(lifespan_workers, "run_backup_scheduler_loop", fake_loop)
+    monkeypatch.setattr(lifespan_workers, "resolve_cidr_db_path", lambda: tmp_path / "cidr.db")
+
+    lifespan_workers.spawn_background_tasks(
+        app_root=tmp_path, db_path=tmp_path / "panel.db", env_path=tmp_path / ".env", create_task=run_until_backup
+    )
+
+    assert [call["cidr_db_path"] for call in calls] == [tmp_path / "cidr.db"]
 
 
 def test_cli_build_manager_sets_cidr_db_path(tmp_path: Path, monkeypatch):
@@ -122,18 +140,6 @@ def test_collect_awg2_backup_archive_exports_when_installed(monkeypatch):
     assert backup_scheduler.collect_awg2_backup_archive(MagicMock()) == b"awg2-bytes"
 
 
-def test_scheduler_and_create_include_awg2_overlay():
-    create_src = inspect.getsource(backup_scheduler._run_auto_backup_once)
-    from app.routers import backups as backups_mod
-
-    router_src = inspect.getsource(backups_mod._create_backup_with_optional_telegram)
-    assert "backup_awg2_enabled" in create_src
-    assert "collect_awg2_backup_archive" in create_src
-    assert "awg2_archive=" in create_src
-    assert "include_awg2_backup" in router_src
-    assert "collect_awg2_backup_archive" in router_src
-
-
 def test_cli_include_awg2_exports_overlay(tmp_path: Path, monkeypatch):
     import importlib.util
 
@@ -150,15 +156,6 @@ def test_cli_include_awg2_exports_overlay(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("app.services.awg2.Awg2Service", FakeService)
     assert module._load_awg2_archive(True) == b"cli-awg2"
     assert module._load_awg2_archive(False) is None
-
-
-def test_backup_telegram_sends_synchronously():
-    create_src = inspect.getsource(backup_scheduler._send_archive_to_telegram)
-    from app.routers import backups as backups_mod
-
-    router_src = inspect.getsource(backups_mod._create_backup_with_optional_telegram)
-    assert "run_async=False" in create_src
-    assert "run_async=False" in router_src
 
 
 def test_collect_awg2_backup_archive_reports_export_failure(monkeypatch):
@@ -184,19 +181,20 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     from sqlalchemy.pool import StaticPool
 
     from app.database import Base
-    from app.models import AppSetting
+    from app.models import AppSetting, Node
     from app.services.admin_notify import admin_notify_service
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False)  # as in app.database
     db = factory()
     for key, value in {
         "backup_auto_enabled": "true",
         "backup_awg2_enabled": "true",
-        "backup_az_enabled": "false",
+        "backup_az_enabled": "true",
     }.items():
         db.add(AppSetting(key=key, value=value))
+    db.add(Node(name="n", host="127.0.0.1", port=9100, api_key_hash="", api_key_encrypted=""))
     db.commit()
     db.close()
 
@@ -208,12 +206,16 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
 
     def _collect(_db, failures=None):
         failures.append("RuntimeError: node down")
+        return b"partial-awg2"
 
     monkeypatch.setattr(backup_scheduler, "SessionLocal", factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: manager)
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
     monkeypatch.setattr(backup_scheduler, "collect_awg2_backup_archive", _collect)
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
+    adapter = MagicMock()
+    adapter.create_antizapret_backup.side_effect = RuntimeError("client.sh failed")
+    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
     monkeypatch.setattr(admin_notify_service, "send_settings_change", lambda _db, **kw: notices.append(kw))
 
     backup_scheduler._run_auto_backup_once(
@@ -224,6 +226,11 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
         cidr_db_path=None,
     )
 
-    assert [n["settings_key"] for n in notices] == ["settings_backup_awg2_skipped"]
+    assert manager.create_backup.call_args.kwargs["awg2_archive"] == b"partial-awg2"
+    assert [n["settings_key"] for n in notices] == ["settings_backup_incomplete"]
     assert "node down" in notices[0]["details"]
+    assert "client.sh failed" in notices[0]["details"]
+    db = factory()
+    assert backup_scheduler._should_run("backup_auto_last_run", 7, db) is False
+    db.close()
     engine.dispose()

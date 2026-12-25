@@ -61,6 +61,7 @@ UNLINKED = (
 )
 
 UNKNOWN_COMMAND = "Неизвестная команда. Откройте меню или /help"
+EDITED_MESSAGE_IGNORED = "✏️ Правка не учтена. Отправьте исправленный текст новым сообщением."
 UNKNOWN_TEXT = "Не понял сообщение.\n\nВыберите раздел в меню внизу или отправьте /start."
 ADMIN_ONLY = "Команда доступна только администратору."
 VALUE_EMPTY = "Значение не может быть пустым."
@@ -396,6 +397,8 @@ CONFIG_CHOOSE_NODE = (
     "Выберите конфигурацию:"
 )
 CONFIG_NODE_UNAVAILABLE = "⚠️ Узел конфигурации недоступен. Проверьте связь с сервером."
+CONFIG_NODE_UNAVAILABLE_USER = "⚠️ Сервер сейчас не отвечает. Попробуйте через несколько минут."
+CONFIGS_NODES_SKIPPED = "\n\n⚠️ Не отвечают: <b>{nodes}</b>. Конфиги этих серверов в списке не показаны."
 CONFIG_PICK_FILE = (
     "📄 <b>{name}</b>\n"
     "🌍 Узел: <b>{node}</b>\n"
@@ -813,12 +816,12 @@ AN_BAD_TG_ID = "Telegram ID должен быть числом или «-» дл
 AN_TG_ID_SAVED = "✅ Telegram ID сохранён: {tg_id}"
 AN_TG_ID_SET = "✅ Telegram ID: {tg_id}"
 AN_TG_ID_CLEARED = "✅ Telegram ID очищен."
-AN_EXAMPLE_TOKEN_EMPTY = "(нет включённых событий)"
 
 BK_BTN_CREATE_CONFIRM = "✅ Создать"
 BK_BTN_DELETE_CONFIRM = "✅ Удалить"
 BK_BTN_RESTORE_CONFIRM = "✅ Восстановить"
 BK_CREATED = "✅ Бэкап создан: {file_name}"
+BK_INCOMPLETE = "⚠️ Не всё вошло в бэкап: {warnings}"
 BK_DELETED = "✅ Удалён: {file_name}"
 BK_RESTORED = "✅ Восстановлено: {file_name}\n{restart_message}"
 BK_RESTORED_WARNINGS = (
@@ -848,7 +851,6 @@ SETTINGS_TG_BTN_CONFIRM_TOKEN = "✅ Подтвердить"
 SETTINGS_TG_USERNAME_SAVED = "✅ Username сохранён."
 SETTINGS_TG_CHAT_SAVED = "✅ Chat ID сохранён."
 SETTINGS_TG_AGE_SAVED = "✅ Max auth age: {age} сек."
-SETTINGS_TG_TEST_SENT = "✅ Тестовое сообщение отправлено в chat_id."
 SETTINGS_TG_WEBHOOK_REGISTERED = "✅ Webhook зарегистрирован."
 SETTINGS_TG_WEBHOOK_DELETED = "✅ Webhook удалён."
 SETTINGS_TG_WEBHOOK_URL_UNREADABLE_ERROR = "Неизвестная ошибка Telegram API."

@@ -21,7 +21,6 @@ import {
   MONITORING_CHART_HEIGHT,
   MONITORING_LEGEND_LABEL_STYLE,
   MONITORING_PROTOCOL_COLORS,
-  monitoringChartTooltipProps,
   getProtocolBarColor,
 } from '@/components/monitoring/monitoringChartTheme'
 import {
@@ -148,7 +147,7 @@ export default function MonitoringCharts({
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip {...monitoringChartTooltipProps} />
+                <Tooltip />
                 <Legend labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
                 <Line
                   type="monotone"
@@ -197,7 +196,7 @@ export default function MonitoringCharts({
               <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
               <XAxis dataKey="name" tick={{ fontSize: 11 }} />
               <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-              <Tooltip {...monitoringChartTooltipProps} />
+              <Tooltip />
               <Bar dataKey="count" name="Клиенты" radius={[4, 4, 0, 0]}>
                 {connectionsBar.map((entry) => (
                   <Cell key={entry.id} fill={getProtocolBarColor(entry.id)} />

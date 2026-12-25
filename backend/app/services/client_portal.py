@@ -43,6 +43,7 @@ from app.services.profile_download_name import build_profile_download_filename, 
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
+from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic_limit import (
     AMNEZIAWG2_PROTOCOL,
     TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
@@ -1093,6 +1094,7 @@ def _traffic_by_protocol_for_clients(
     sample_expr = func.coalesce(UserTrafficSample.delta_received, 0) + func.coalesce(
         UserTrafficSample.delta_sent, 0
     )
+    created_at = created_at_not_indexed()
     for chunk in _name_chunks(all_variants):
         for stored_name, protocol_type, total in (
             db.query(
@@ -1128,8 +1130,8 @@ def _traffic_by_protocol_for_clients(
                 .filter(
                     UserTrafficSample.node_id == node_id,
                     UserTrafficSample.common_name.in_(chunk),
-                    UserTrafficSample.created_at >= since,
-                    UserTrafficSample.created_at < until,
+                    created_at >= since,
+                    created_at < until,
                 )
                 .group_by(
                     UserTrafficSample.common_name,
@@ -1308,8 +1310,16 @@ def _portal_brand_title(db: Session) -> str:
     return _setting_value(db, "portal_title") or "Подключение"
 
 
-def _portal_file_id(path: str) -> str:
-    """Opaque public identifier for an allowed profile path (the path itself stays internal)."""
+def _portal_file_id(node_id: int, path: str) -> str:
+    """Opaque public identifier of a profile (the path itself stays internal).
+
+    Includes the server: AWG 2.0 paths of one client are the same on every node.
+    """
+    return "f_" + hashlib.sha256(f"{node_id}:{path}".encode()).hexdigest()[:24]
+
+
+def _legacy_portal_file_id(path: str) -> str:
+    """Identifier from links issued before 2.27.3: says nothing about the server."""
     return "f_" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
 
 
@@ -1319,10 +1329,10 @@ def _portal_download_url(*, base: str, token: str, file_id: str) -> str:
     return f"{base}/api/public/portal/{token}/download?{urlencode(params, quote_via=quote)}"
 
 
-def _portal_file_entries(*, base: str, token: str, files_meta: list[dict]) -> list[dict]:
+def _portal_file_entries(*, base: str, token: str, node_id: int, files_meta: list[dict]) -> list[dict]:
     files = []
     for item in files_meta:
-        file_id = _portal_file_id(item["path"])
+        file_id = _portal_file_id(node_id, item["path"])
         download_url = _portal_download_url(base=base, token=token, file_id=file_id)
         entry = {
             "file_id": file_id,
@@ -1411,6 +1421,7 @@ def _build_node_portal_entries(
         files = _portal_file_entries(
             base=base,
             token=token,
+            node_id=node_id,
             files_meta=client_files,
         )
         client_policy_rows = policies_by_client.get(client_name)
@@ -1616,6 +1627,7 @@ def _read_client_portal_profile(
     path: str | None = None,
     file_id: str | None = None,
     owner_id: int | None = None,
+    accept_legacy_id: bool = True,
 ) -> tuple[str, str | bytes]:
     path = (path or "").strip()
     file_id = (file_id or "").strip()
@@ -1635,7 +1647,12 @@ def _read_client_portal_profile(
         allowed_files = _list_files_for_configs(db, configs)
         if file_id:
             path = next(
-                (item["path"] for item in allowed_files if _portal_file_id(item["path"]) == file_id),
+                (
+                    item["path"]
+                    for item in allowed_files
+                    if _portal_file_id(node_id, item["path"]) == file_id
+                    or (accept_legacy_id and _legacy_portal_file_id(item["path"]) == file_id)
+                ),
                 None,
             )
             if path is None:
@@ -1704,6 +1721,8 @@ def read_portal_profile(
                 path=path,
                 file_id=file_id,
                 owner_id=resolution.user_row.user_id,
+                # An old link does not name the server: with several it could give the wrong one.
+                accept_legacy_id=len({item[0] for item in targets}) == 1,
             )
         except HTTPException as exc:
             if exc.status_code == status.HTTP_404_NOT_FOUND or exc.status_code >= 500:

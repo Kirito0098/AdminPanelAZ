@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-import time
+import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.database as database_module
 from app.database import Base
-from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus
+from app.models import Node, NodeStatus, NodeSyncGroup, ReplicaPendingChange, SyncStatus
 from app.services.background_tasks import background_task_service
-from app.services.node_sync import replica_apply
+from app.services.node_sync import client_sync, replica_apply, verify
+from app.services.node_sync.dissolve import clear_shadow_links_for_group
+from app.services.node_sync.verify import _replica_change_mismatches
 
 
 @pytest.fixture()
@@ -78,78 +81,148 @@ def _capture_task(monkeypatch):
     return captured
 
 
-def test_enqueue_returns_before_the_slow_replica_is_touched(topology, monkeypatch):
+class _Adapter:
+    """Replica agent that records DNS calls; ``error`` makes them fail."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.error: str | None = None
+        self.answer: dict = {}
+
+    def apply_dns_servers(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.answer
+
+
+@pytest.fixture()
+def dns_change(topology, monkeypatch, tmp_path):
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
     captured = _capture_task(monkeypatch)
-    calls: list[float] = []
+    adapter = _Adapter()
+    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda node: adapter)
 
-    def _slow(_adapter):
-        calls.append(time.monotonic())
-        time.sleep(0.3)
+    def _change(**params):
+        task_id = replica_apply.enqueue_replica_apply(topology.db, topology.primary.id, "dns_servers", params)
+        return task_id, captured.get("callable")
 
-    started = time.monotonic()
-    task_id = replica_apply.enqueue_replica_apply(
-        topology.db,
-        topology.primary.id,
-        _slow,
-        label="DNS-серверы",
-        created_by_username="admin",
-    )
-    elapsed = time.monotonic() - started
+    return SimpleNamespace(change=_change, adapter=adapter, captured=captured)
+
+
+def _unapplied(topology) -> list[tuple[int, str, str | None]]:
+    with topology.factory() as fresh:
+        return [(row.node_id, row.operation, row.error) for row in fresh.query(ReplicaPendingChange)]
+
+
+def test_enqueue_returns_before_the_replica_is_touched(topology, dns_change):
+    task_id, _run = dns_change.change(antizapret="1", vpn="2")
 
     assert task_id == "task-replica"
-    assert captured["task_type"] == "replica_apply"
-    assert elapsed < 0.2
-    assert calls == []
+    assert dns_change.captured["task_type"] == "replica_apply"
+    assert dns_change.adapter.calls == []
 
 
-def test_background_runner_applies_and_marks_group_failed_on_error(topology, monkeypatch):
-    captured = _capture_task(monkeypatch)
-    replica_adapter = SimpleNamespace(calls=[])
+def test_a_change_the_replica_missed_is_kept_until_it_is_applied(topology, dns_change):
+    """The nodes cannot be compared by DNS: without the record the group looked ready."""
+    dns_change.adapter.error = "узел занят"
+    _task_id, run = dns_change.change(antizapret="1", vpn="2")
 
-    def _boom(adapter):
-        raise RuntimeError("узел занят")
-
-    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda node: replica_adapter)
-
-    replica_apply.enqueue_replica_apply(
-        topology.db, topology.primary.id, _boom, label="DNS-серверы"
-    )
-    result = captured["callable"]()
+    result = run()
 
     assert result["success"] is False
     assert "узел занят" in result["warnings"][0]
+    assert _unapplied(topology) == [(topology.replica.id, "dns_servers", "узел занят")]
     with topology.factory() as fresh:
         group = fresh.query(NodeSyncGroup).one()
         assert group.sync_status == SyncStatus.failed
-        assert "узел занят" in (group.last_sync_error or "")
+        found = _replica_change_mismatches(fresh, group)
+        assert [item["kind"] for item in found[topology.replica.id]] == ["replica_change"]
+
+        dns_change.adapter.error = None
+        assert replica_apply.heal_replica_changes(fresh, group)["errors"] == []
+    assert _unapplied(topology) == []
 
 
-def test_background_runner_reports_success(topology, monkeypatch):
-    captured = _capture_task(monkeypatch)
-    replica_adapter = SimpleNamespace(calls=[])
-    replica_adapter.apply_dns_servers = lambda **kwargs: replica_adapter.calls.append(kwargs) or {}
-    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda node: replica_adapter)
+def test_a_replica_without_a_connection_does_not_stop_the_others(topology, dns_change, monkeypatch):
+    second = Node(name="second", host="10.0.0.3", port=9100, api_key_hash="hash", node_kind="vpn", node_metadata="{}")
+    topology.db.add(second)
+    topology.db.commit()
+    topology.db.query(NodeSyncGroup).one().replica_node_ids = json.dumps([topology.replica.id, second.id])
+    topology.db.commit()
 
-    replica_apply.enqueue_replica_apply(
-        topology.db,
-        topology.primary.id,
-        lambda adapter: adapter.apply_dns_servers(antizapret="1.1.1.1", vpn="9.9.9.9"),
-        label="DNS-серверы",
-    )
-    result = captured["callable"]()
+    def _connect(node):
+        if node.id == topology.replica.id:
+            raise HTTPException(status_code=503, detail="нет ключа")
+        return dns_change.adapter
 
-    assert result["success"] is True
-    assert replica_adapter.calls == [{"antizapret": "1.1.1.1", "vpn": "9.9.9.9"}]
+    monkeypatch.setattr(replica_apply, "get_adapter_for_node", _connect)
+    _task_id, run = dns_change.change(antizapret="1", vpn="2")
+
+    assert run()["success"] is False
+    assert dns_change.adapter.calls == [{"antizapret": "1", "vpn": "2"}]
+    assert _unapplied(topology) == [(topology.replica.id, "dns_servers", "нет ключа")]
 
 
-def test_manual_full_group_is_not_scheduled(topology, monkeypatch):
-    captured = _capture_task(monkeypatch)
+def test_leaving_auto_mode_forgets_missed_changes(topology, dns_change):
+    """Kept, the old choice would overwrite the newer one after a return to auto."""
+    dns_change.change(antizapret="1", vpn="2")
+
+    clear_shadow_links_for_group(topology.db, topology.db.query(NodeSyncGroup).one())
+    topology.db.commit()
+
+    assert _unapplied(topology) == []
+
+
+def test_background_runner_applies_the_latest_choice_once(topology, dns_change):
+    _task_id, first = dns_change.change(antizapret="1", vpn=None)
+    _task_id, second = dns_change.change(antizapret=None, vpn="9")
+
+    assert first()["success"] is True
+    assert second()["success"] is True
+    assert dns_change.adapter.calls == [{"antizapret": "1", "vpn": "9"}]
+    assert _unapplied(topology) == []
+
+
+def test_a_warning_from_the_replica_is_not_a_missed_change(topology, dns_change):
+    dns_change.adapter.answer = {"warnings": ["проверьте порт"]}
+    _task_id, run = dns_change.change(antizapret="1", vpn="2")
+
+    assert run()["success"] is False
+    assert _unapplied(topology) == []
+
+
+def test_manual_full_group_is_not_scheduled(topology, dns_change):
     topology.db.query(NodeSyncGroup).update({"sync_mode": "manual_full"})
     topology.db.commit()
 
-    task_id = replica_apply.enqueue_replica_apply(
-        topology.db, topology.primary.id, lambda adapter: None, label="DNS-серверы"
-    )
+    task_id, run = dns_change.change(antizapret="1", vpn="2")
 
     assert task_id is None
-    assert "callable" not in captured
+    assert run is None
+    assert _unapplied(topology) == []
+
+
+def test_retry_sends_settings_only_where_they_differ_and_verifies(topology, dns_change, monkeypatch):
+    dns_change.change(antizapret="1", vpn="2")
+    group = topology.db.query(NodeSyncGroup).one()
+    group.last_verify_result = json.dumps(
+        {
+            "replicas": [
+                {"node_id": topology.replica.id, "mismatches": [{"kind": "antizapret_settings"}]},
+                {"node_id": 99, "mismatches": [{"kind": "openvpn_clients"}]},
+            ]
+        }
+    )
+    topology.db.commit()
+    healed = []
+    monkeypatch.setattr(
+        replica_apply, "heal_antizapret_drift", lambda _db, _group, *, replica_ids: healed.append(replica_ids) or {}
+    )
+    verified = []
+    monkeypatch.setattr(verify, "verify_sync_group", lambda _db, item: verified.append(item.id) or {"summary": "ok"})
+
+    assert replica_apply.make_retry_settings_callable(group.id)()["success"] is True
+    assert healed == [{topology.replica.id}]
+    assert dns_change.adapter.calls == [{"antizapret": "1", "vpn": "2"}]
+    assert verified == [group.id]

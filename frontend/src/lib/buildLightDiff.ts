@@ -48,13 +48,17 @@ function buildIndexedDiff(baseLines: string[], currentLines: string[]): DiffOp[]
   return ops
 }
 
+/** Точный алгоритм помнит каждый шаг: дальше этого числа правок память и время растут как квадрат. */
+const MAX_EDIT_STEPS = 1000
+
 /**
  * Myers shortest-edit-script diff with correct backtracking
  * (jcoglan / Myers 1986). The previous Map-based port mishandled
  * reconstruction and produced empty "L0" ops for common cases like
  * replacing a trailing-newline-only file with real content.
+ * Returns null when the files differ by more than MAX_EDIT_STEPS lines.
  */
-function buildMyersDiff(baseLines: string[], currentLines: string[]): DiffOp[] {
+function buildMyersDiff(baseLines: string[], currentLines: string[]): DiffOp[] | null {
   const n = baseLines.length
   const m = currentLines.length
 
@@ -73,10 +77,12 @@ function buildMyersDiff(baseLines: string[], currentLines: string[]): DiffOp[] {
     }))
   }
 
-  const max = n + m
-  const offset = max
-  const v = new Array<number>(2 * max + 1).fill(0)
+  const max = Math.min(n + m, MAX_EDIT_STEPS)
+  const offset = max + 1
+  const v = new Array<number>(2 * offset + 1).fill(0)
+  // trace[d] хранит только диагонали -d…d: индекс диагонали k — это k + d.
   const trace: number[][] = []
+  let found = false
 
   outer: for (let d = 0; d <= max; d += 1) {
     for (let k = -d; k <= d; k += 2) {
@@ -96,12 +102,14 @@ function buildMyersDiff(baseLines: string[], currentLines: string[]): DiffOp[] {
       v[k + offset] = x
 
       if (x >= n && y >= m) {
-        trace.push(v.slice())
+        trace.push(v.slice(offset - d, offset + d + 1))
+        found = true
         break outer
       }
     }
-    trace.push(v.slice())
+    trace.push(v.slice(offset - d, offset + d + 1))
   }
+  if (!found) return null
 
   const ops: DiffOp[] = []
   let x = n
@@ -112,13 +120,13 @@ function buildMyersDiff(baseLines: string[], currentLines: string[]): DiffOp[] {
     const k = x - y
 
     let prevK: number
-    if (k === -d || (k !== d && vSnap[k - 1 + offset] < vSnap[k + 1 + offset])) {
+    if (k === -d || (k !== d && vSnap[k - 1 + d] < vSnap[k + 1 + d])) {
       prevK = k + 1
     } else {
       prevK = k - 1
     }
 
-    const prevX = vSnap[prevK + offset]
+    const prevX = vSnap[prevK + d]
     const prevY = prevX - prevK
 
     while (x > prevX && y > prevY) {
@@ -152,18 +160,9 @@ export function buildLightDiff(baseValue: string, currentValue: string): DiffRes
   const baseLines = splitLines(baseValue)
   const currentLines = splitLines(currentValue)
 
-  const complexity = baseLines.length * currentLines.length
-  if (complexity > 220000) {
-    return {
-      mode: 'indexed',
-      ops: buildIndexedDiff(baseLines, currentLines),
-    }
-  }
-
-  return {
-    mode: 'myers',
-    ops: buildMyersDiff(baseLines, currentLines),
-  }
+  const exact = buildMyersDiff(baseLines, currentLines)
+  if (exact) return { mode: 'myers', ops: exact }
+  return { mode: 'indexed', ops: buildIndexedDiff(baseLines, currentLines) }
 }
 
 export function countDiffOps(ops: DiffOp[]): DiffCounts {

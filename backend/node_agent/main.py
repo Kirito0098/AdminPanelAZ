@@ -238,21 +238,6 @@ async def _iter_process_sse_events(
     yield done
 
 
-def _acquire_awg2_install_lock():
-    lock_path = awg2_lib.AWG2_INSTALL_LOCK
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_path.open("a+", encoding="utf-8")
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    except OSError:
-        handle.close()
-        raise
-    return handle
-
-
 def _upload_too_large_error() -> HTTPException:
     limit_mb = MAX_ARCHIVE_UPLOAD_BYTES // (1024 * 1024)
     return HTTPException(
@@ -1228,14 +1213,13 @@ def profile_files(client_name: str, vpn_type: str, _: None = Depends(verify_api_
 
 @app.post("/profiles/files/batch")
 def profile_files_batch(payload: ProfileFilesBatchRequest, _: None = Depends(verify_api_key)):
-    files_by_client: dict[str, list] = {}
-    for item in payload.clients:
-        key = profile_files_batch_key(item.client_name, item.vpn_type)
-        vt = _parse_vpn_type(item.vpn_type)
+    clients = [(item.client_name, _parse_vpn_type(item.vpn_type)) for item in payload.clients]
+    files_by_client: dict[str, list] = service.get_profile_files_batch(
+        [client for client in clients if client[1] != VpnType.amneziawg2]
+    )
+    for client_name, vt in clients:
         if vt == VpnType.amneziawg2:
-            files_by_client[key] = Awg2Service().get_profile_files(item.client_name)
-        else:
-            files_by_client[key] = service.get_profile_files(item.client_name, vt)
+            files_by_client[profile_files_batch_key(client_name, vt)] = Awg2Service().get_profile_files(client_name)
     return {"files_by_client": files_by_client}
 
 

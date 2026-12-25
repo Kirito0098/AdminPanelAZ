@@ -119,7 +119,7 @@ function metricsFor(hostname: string): ServerMetrics {
     memory_used: 1,
     memory_total: 4,
     disk_percent: 56,
-    uptime: '1д 1ч 1м',
+    uptime: `1д ${hostname}`,
     load_average: { load_1m: 0.1, load_5m: 0.2, load_15m: 0.3 },
     timestamp: '2026-12-17T09:00:00Z',
     node_name: hostname,
@@ -134,9 +134,11 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function renderPage(embedded = false) {
+function renderPage() {
   return render(
-    <MemoryRouter>{embedded ? <ServerMonitorPage embedded /> : <ServerMonitorPage />}</MemoryRouter>,
+    <MemoryRouter>
+      <ServerMonitorPage />
+    </MemoryRouter>,
   )
 }
 
@@ -231,6 +233,23 @@ describe('ServerMonitorPage обновление и ошибки', () => {
     expect(await screen.findByText('Агент перезапускается')).toBeTruthy()
     expect(screen.queryByText('Метрики недоступны')).toBeNull()
     expect(screen.getByText(/host-A/)).toBeTruthy()
+  })
+
+  it('«Обновить» оставляет выбранный интерфейс, хотя основной другой', async () => {
+    renderPage()
+    await waitForInitialLoad()
+    // Основным стал другой интерфейс, а выбранный остался в списке.
+    api.getServerInterfaces.mockResolvedValue({
+      interfaces: ['tun0', 'eth0'],
+      groups: {},
+      primary_interface: 'tun0',
+    })
+    api.getBandwidthChart.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: /Обновить/ }))
+
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+    expect(api.getBandwidthChart.mock.calls).toEqual([['eth0', '1d']])
   })
 })
 

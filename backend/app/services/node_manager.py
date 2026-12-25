@@ -113,28 +113,28 @@ def hash_api_key(api_key: str) -> str:
 
 
 def store_api_key(api_key: str) -> tuple[str, str]:
-    return hash_api_key(api_key), encrypt_secret(api_key, settings.secret_key)
+    return hash_api_key(api_key), encrypt_secret(api_key, get_settings().secret_key)
 
 
 def get_api_key_plain(node: Node) -> str | None:
     if node.is_local or not node.api_key_encrypted:
         return None
     try:
-        return decrypt_secret(node.api_key_encrypted, settings.secret_key)
+        return decrypt_secret(node.api_key_encrypted, get_settings().secret_key)
     except InvalidToken:
         logger.warning("node %s: api key does not decrypt with current SECRET_KEY", node.id)
         return None
 
 
 def store_pending_api_key(node: Node, api_key: str) -> None:
-    node.api_key_pending_encrypted = encrypt_secret(api_key, settings.secret_key)
+    node.api_key_pending_encrypted = encrypt_secret(api_key, get_settings().secret_key)
 
 
 def get_pending_api_key_plain(node: Node) -> str | None:
     if not node.api_key_pending_encrypted:
         return None
     try:
-        return decrypt_secret(node.api_key_pending_encrypted, settings.secret_key)
+        return decrypt_secret(node.api_key_pending_encrypted, get_settings().secret_key)
     except InvalidToken:
         logger.warning("node %s: pending api key does not decrypt with current SECRET_KEY", node.id)
         return None

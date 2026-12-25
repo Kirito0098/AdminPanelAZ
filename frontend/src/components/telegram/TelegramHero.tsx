@@ -2,7 +2,9 @@ import { RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { DOCS } from '@/lib/docsUrls'
 import { cn } from '@/lib/utils'
 import type { TelegramSettingsHook } from './useTelegramSettings'
@@ -34,8 +36,23 @@ function overallStatus(tg: TelegramSettingsHook) {
 }
 
 export default function TelegramHero({ tg }: TelegramHeroProps) {
+  const { confirm, dialogProps } = useConfirmDialog()
   const status = overallStatus(tg)
   const botLabel = tg.botUsername ? `@${tg.botUsername.replace(/^@/, '')}` : null
+
+  const refresh = () => {
+    if (!tg.hasUnsavedChanges) {
+      void tg.load()
+      return
+    }
+    confirm({
+      title: 'Обновить и потерять изменения?',
+      description: 'Несохранённые настройки Telegram будут заменены данными с сервера.',
+      confirmLabel: 'Сбросить и обновить',
+      destructive: true,
+      onConfirm: () => void tg.load(),
+    })
+  }
 
   return (
     <PageSectionHeader
@@ -77,7 +94,8 @@ export default function TelegramHero({ tg }: TelegramHeroProps) {
       docsHref={DOCS.telegram}
       actions={
         <>
-          <Button variant="outline" size="sm" onClick={() => void tg.load()} disabled={tg.loading}>
+          <ConfirmDialogHost dialogProps={dialogProps} />
+          <Button variant="outline" size="sm" onClick={refresh} disabled={tg.loading}>
             <RefreshCw className={cn('mr-1.5 h-4 w-4', tg.loading && 'animate-spin')} />
             {tg.loadError ? 'Повторить' : 'Обновить'}
           </Button>

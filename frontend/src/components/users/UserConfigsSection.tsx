@@ -111,12 +111,12 @@ export default function UserConfigsSection({
   const configKey = (entry: ConfigEntry) => String(entry.config_id ?? entry.node_id)
   const isLoading = (key: string) => actionLoading.has(key) || filesLoading.has(key)
 
-  const loadFiles = async (entry: ConfigEntry): Promise<UserConfigFile[]> => {
+  const loadFiles = async (entry: ConfigEntry): Promise<UserConfigFile[] | null> => {
     if (!entry.config_id) return []
     const key = configKey(entry)
     const cached = filesByEntry[key]
     if (cached?.length) return cached
-    if (filesLoading.has(key)) return []
+    if (filesLoading.has(key)) return null
     setFilesLoading((prev) => new Set([...prev, key]))
     try {
       const data = await getUserConfigFiles(userId, entry.config_id)
@@ -125,7 +125,7 @@ export default function UserConfigsSection({
       return files
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Не удалось получить файлы профиля')
-      return []
+      return null
     } finally {
       setFilesLoading((prev) => {
         const next = new Set(prev)
@@ -137,7 +137,7 @@ export default function UserConfigsSection({
 
   const runDownload = async (entry: ConfigEntry, file: UserConfigFile) => {
     if (!entry.config_id) return
-    const key = `dl-${configKey(entry)}`
+    const key = configKey(entry)
     setActionLoading((prev) => new Set([...prev, key]))
     try {
       const res = await downloadUserConfigFile(userId, entry.config_id, file.path)
@@ -161,6 +161,8 @@ export default function UserConfigsSection({
   const openFileAction = async (entry: ConfigEntry) => {
     if (!entry.config_id) return
     const files = await loadFiles(entry)
+    // null — ошибка узла уже показана; «нет файлов» значило бы другое.
+    if (files === null) return
     if (!files.length) {
       notifyError('Нет файлов профиля на узле')
       return
@@ -181,7 +183,7 @@ export default function UserConfigsSection({
 
   const handleAccessToggle = async (entry: ConfigEntry, op: 'block_temp' | 'block_perm' | 'unblock') => {
     if (!entry.config_id) return
-    const key = `acc-${configKey(entry)}-${op}`
+    const key = configKey(entry)
     setActionLoading((prev) => new Set([...prev, key]))
     try {
       await setUserConfigAccessOp(userId, entry.config_id, {
@@ -363,7 +365,7 @@ export default function UserConfigsSection({
                                       type="button"
                                       size="sm"
                                       variant="outline"
-                                      disabled={!created}
+                                      disabled={!created || isLoading(loadingKey)}
                                       aria-label="Доступ к конфигу"
                                     >
                                       Доступ

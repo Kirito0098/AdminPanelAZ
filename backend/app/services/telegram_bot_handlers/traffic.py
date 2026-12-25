@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Node, User
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_node
 from app.services.config_access import accessible_client_names
 from app.services.telegram_api import send_message
@@ -66,6 +67,7 @@ def _format_top_lines(top: list[dict], *, limit: int = _TOP_LIMIT) -> str:
     return "\n".join(lines) if lines else i18n.TRAFFIC_TOP_EMPTY
 
 
+@node_quick_read()
 def collect_traffic(db: Session, user: User) -> tuple[list[dict], Node, str]:
     """Агрегированные клиенты + узел. ``reason``: ``none`` | ``nostats`` | ``""``."""
 

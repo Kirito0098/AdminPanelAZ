@@ -33,10 +33,21 @@ interface NodeContextValue {
   deleteNode: (id: number) => Promise<void>
 }
 
+/** Возврат на вкладку не перечитывает список узлов, если он только что загружен. */
+const VISIBLE_NODES_MIN_GAP_MS = 15_000
+
+/** Опрос чаще всего приносит те же данные: прежний объект не даёт страницам перерисоваться впустую. */
+function keepIfSame<T>(prev: T, next: T): T {
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+}
+
 const NodeContext = createContext<NodeContextValue | null>(null)
 
 export function NodeProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
+  // Тема, пояс и другие поля пользователя к узлам не относятся.
+  const userId = user?.id ?? null
+  const isAdmin = user?.role === 'admin'
   const [activeNode, setActiveNode] = useState<Node | null>(null)
   const [activeNodeHa, setActiveNodeHa] = useState<NodeHaContext | null>(null)
   const [changedElsewhere, setChangedElsewhere] = useState<ActiveNodeState | null>(null)
@@ -47,63 +58,67 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [syncGroupsError, setSyncGroupsError] = useState<string | null>(null)
   const syncGroupsRef = useRef<NodeSyncGroup[]>([])
   const nodesRequestRef = useRef(0)
+  const nodesRequestedAtRef = useRef(0)
   const syncGroupsRequestRef = useRef(0)
   const [resolvedForUserId, setResolvedForUserId] = useState<number | null>(null)
   const [nodesResolvedForUserId, setNodesResolvedForUserId] = useState<number | null>(null)
   // Pages mount in the same render the user appears, before refresh() runs — loading must already be true then.
-  const loading = user != null && resolvedForUserId !== user.id
-  const nodesLoading = user != null && nodesResolvedForUserId !== user.id
+  const loading = userId != null && resolvedForUserId !== userId
+  const nodesLoading = userId != null && nodesResolvedForUserId !== userId
   // A request started for the previous user may settle after logout → login.
   const currentUserIdRef = useRef<number | null>(null)
-  currentUserIdRef.current = user?.id ?? null
+  currentUserIdRef.current = userId
 
   const showActiveNode = useCallback((state: ActiveNodeState) => {
     trackerRef.current.show(state.node?.id ?? null)
-    setActiveNode(state.node)
-    setActiveNodeHa(state.ha)
+    setActiveNode((prev) => keepIfSame(prev, state.node))
+    setActiveNodeHa((prev) => keepIfSame(prev, state.ha))
     setChangedElsewhere(null)
   }, [])
 
   const refresh = useCallback(async () => {
-    if (!user) {
+    if (userId == null) {
       showActiveNode({ node: null, ha: null })
       setResolvedForUserId(null)
       return
     }
-    const isCurrentUser = () => currentUserIdRef.current === user.id
+    const isCurrentUser = () => currentUserIdRef.current === userId
     try {
       const result = await refreshActiveNode(trackerRef.current, api.getActiveNode)
       if (!isCurrentUser()) return
       if (result.outcome !== 'show' && result.outcome !== 'changed-elsewhere') return
       const state = { node: result.active.node, ha: result.active.ha ?? null }
-      if (result.outcome === 'changed-elsewhere') setChangedElsewhere(state)
+      if (result.outcome === 'changed-elsewhere') setChangedElsewhere((prev) => keepIfSame(prev, state))
       else showActiveNode(state)
     } finally {
-      if (isCurrentUser()) setResolvedForUserId(user.id)
+      if (isCurrentUser()) setResolvedForUserId(userId)
     }
-  }, [user, showActiveNode])
+  }, [userId, showActiveNode])
 
   const refreshNodes = useCallback(async () => {
-    if (!user || user.role !== 'admin') {
+    if (!isAdmin) {
       nodesRequestRef.current += 1
       setNodes([])
-      setNodesResolvedForUserId(user?.id ?? null)
+      setNodesResolvedForUserId(userId)
       return
     }
     const requestId = ++nodesRequestRef.current
-    const isCurrentUser = () => currentUserIdRef.current === user.id
+    nodesRequestedAtRef.current = Date.now()
+    const isCurrentUser = () => currentUserIdRef.current === userId
     try {
       const list = await api.getNodes()
-      if (requestId === nodesRequestRef.current && isCurrentUser()) setNodes(list)
+      if (requestId === nodesRequestRef.current && isCurrentUser()) {
+        setNodes((prev) => keepIfSame(prev, list))
+      }
     } finally {
       if (requestId === nodesRequestRef.current && isCurrentUser()) {
-        setNodesResolvedForUserId(user.id)
+        setNodesResolvedForUserId(userId)
       }
     }
-  }, [user])
+  }, [userId, isAdmin])
 
   const refreshSyncGroups = useCallback(async () => {
-    if (!user || user.role !== 'admin') {
+    if (!isAdmin) {
       syncGroupsRequestRef.current += 1
       syncGroupsRef.current = []
       setSyncGroups([])
@@ -112,7 +127,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       return
     }
     const requestId = ++syncGroupsRequestRef.current
-    const isCurrentUser = () => currentUserIdRef.current === user.id
+    const isCurrentUser = () => currentUserIdRef.current === userId
     try {
       const groups = await api.getNodeSyncGroups()
       if (requestId !== syncGroupsRequestRef.current || !isCurrentUser()) return
@@ -130,7 +145,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       }
       throw err
     }
-  }, [user])
+  }, [userId, isAdmin])
 
   const applySyncGroups = useCallback(
     (groups: NodeSyncGroup[]) => {
@@ -198,18 +213,21 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   useIntervalWhenVisible(
     () => {
       void refresh()
-      if (user?.role === 'admin') {
+      if (isAdmin) {
         void refreshNodes().catch(() => {})
         if (!syncGroupsLoaded) void refreshSyncGroups().catch(() => {})
       }
     },
     45_000,
     {
-      enabled: Boolean(user),
+      enabled: userId != null,
       onBecomeVisible: () => {
+        // Активный узел проверяем всегда: его могли сменить в соседней вкладке.
         void refresh()
-        if (user?.role === 'admin') {
-          void refreshNodes().catch(() => {})
+        if (isAdmin) {
+          if (Date.now() - nodesRequestedAtRef.current >= VISIBLE_NODES_MIN_GAP_MS) {
+            void refreshNodes().catch(() => {})
+          }
           if (!syncGroupsLoaded) void refreshSyncGroups().catch(() => {})
         }
       },

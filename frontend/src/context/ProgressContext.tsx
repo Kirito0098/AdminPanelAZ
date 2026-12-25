@@ -12,27 +12,26 @@ interface InlineProgress {
 type TrackBackgroundTaskOptions = BackgroundTaskPollOptions
 
 interface ProgressContextValue {
-  globalActive: boolean
   startGlobal: () => void
   doneGlobal: () => void
-  inline: InlineProgress
-  startInline: (label?: string) => void
-  doneInline: () => void
-  withGlobal: <T>(fn: () => Promise<T>) => Promise<T>
   withInline: <T>(fn: () => Promise<T>, label?: string) => Promise<T>
+  trackBackgroundTask: (taskId: string, options?: TrackBackgroundTaskOptions) => void
+}
+
+interface BackgroundTaskState {
   backgroundTask: BackgroundTask | null
   backgroundTaskPolling: boolean
-  trackBackgroundTask: (taskId: string, options?: TrackBackgroundTaskOptions) => void
-  stopBackgroundTask: () => void
 }
 
 const ProgressContext = createContext<ProgressContextValue | null>(null)
+/** Отдельно от действий: состояние задачи меняется каждые 1,5 с и нужно трём экранам из трёх десятков. */
+const BackgroundTaskStateContext = createContext<BackgroundTaskState | null>(null)
 
 export function ProgressProvider({ children }: { children: React.ReactNode }) {
   const [globalActive, setGlobalActive] = useState(false)
   const [inline, setInline] = useState<InlineProgress>({ active: false })
   const globalCountRef = useRef(0)
-  const { task: backgroundTask, polling: backgroundTaskPolling, startPoll, stopPoll } = useBackgroundTaskPoll()
+  const { task: backgroundTask, polling: backgroundTaskPolling, startPoll } = useBackgroundTaskPoll()
 
   const startGlobal = useCallback(() => {
     globalCountRef.current += 1
@@ -46,41 +45,14 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const startInline = useCallback((label?: string) => {
+  const withInline = useCallback(async <T,>(fn: () => Promise<T>, label?: string): Promise<T> => {
     setInline({ active: true, label })
+    try {
+      return await fn()
+    } finally {
+      setInline({ active: false })
+    }
   }, [])
-
-  const doneInline = useCallback(() => {
-    setInline({ active: false })
-  }, [])
-
-  const withGlobal = useCallback(
-    async <T,>(fn: () => Promise<T>): Promise<T> => {
-      startGlobal()
-      try {
-        return await fn()
-      } finally {
-        doneGlobal()
-      }
-    },
-    [startGlobal, doneGlobal],
-  )
-
-  const withInline = useCallback(
-    async <T,>(fn: () => Promise<T>, label?: string): Promise<T> => {
-      startInline(label)
-      try {
-        return await fn()
-      } finally {
-        doneInline()
-      }
-    },
-    [startInline, doneInline],
-  )
-
-  const stopBackgroundTask = useCallback(() => {
-    stopPoll()
-  }, [stopPoll])
 
   const trackBackgroundTask = useCallback(
     (taskId: string, options: TrackBackgroundTaskOptions = {}) => {
@@ -98,34 +70,12 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({
-      globalActive,
-      startGlobal,
-      doneGlobal,
-      inline,
-      startInline,
-      doneInline,
-      withGlobal,
-      withInline,
-      backgroundTask,
-      backgroundTaskPolling,
-      trackBackgroundTask,
-      stopBackgroundTask,
-    }),
-    [
-      globalActive,
-      startGlobal,
-      doneGlobal,
-      inline,
-      startInline,
-      doneInline,
-      withGlobal,
-      withInline,
-      backgroundTask,
-      backgroundTaskPolling,
-      trackBackgroundTask,
-      stopBackgroundTask,
-    ],
+    () => ({ startGlobal, doneGlobal, withInline, trackBackgroundTask }),
+    [startGlobal, doneGlobal, withInline, trackBackgroundTask],
+  )
+  const taskState = useMemo(
+    () => ({ backgroundTask, backgroundTaskPolling }),
+    [backgroundTask, backgroundTaskPolling],
   )
 
   return (
@@ -133,7 +83,7 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
       <GlobalProgressBar active={globalActive} />
       <InlineProgressBar active={inline.active} label={inline.label} />
       <BackgroundTaskProgress task={backgroundTask} />
-      {children}
+      <BackgroundTaskStateContext.Provider value={taskState}>{children}</BackgroundTaskStateContext.Provider>
     </ProgressContext.Provider>
   )
 }
@@ -141,5 +91,11 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
 export function useProgress() {
   const ctx = useContext(ProgressContext)
   if (!ctx) throw new Error('useProgress must be used within ProgressProvider')
+  return ctx
+}
+
+export function useBackgroundTaskState() {
+  const ctx = useContext(BackgroundTaskStateContext)
+  if (!ctx) throw new Error('useBackgroundTaskState must be used within ProgressProvider')
   return ctx
 }

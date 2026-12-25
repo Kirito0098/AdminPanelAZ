@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -37,29 +35,20 @@ def _reset_cache():
     system_router._UPDATE_STATUS_CACHE["expires"] = 0.0
 
 
-def _fetch_calls(calls: list[list[str]]) -> int:
-    return len([args for args in calls if args[:2] == ["git", "fetch"]])
-
-
 def test_updates_status_is_cached_and_force_refetches(db, monkeypatch, tmp_path):
-    calls: list[list[str]] = []
+    import app.services.node_update as node_update
 
-    def fake_run(args, **kwargs):
-        calls.append(list(args))
-        if args[:2] == ["git", "rev-parse"]:
-            return SimpleNamespace(returncode=0, stdout="abc1234\n", stderr="")
-        if args[:2] == ["git", "rev-list"]:
-            return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    calls: list[object] = []
 
-    monkeypatch.setattr(system_router, "subprocess", SimpleNamespace(run=fake_run))
+    def fake_check(repo):
+        calls.append(repo)
+        return {"path": str(repo), "local_hash": "abc", "remote_hash": "abc", "updates_available": False}
+
+    monkeypatch.setattr(node_update, "check_git_updates", fake_check)
     monkeypatch.setattr(system_router, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(
         system_router, "fetch_remote_changelog_content", lambda repo: ("changelog", "remote")
     )
-    import app.services.node_update as node_update
-
-    monkeypatch.setattr(node_update, "resolve_update_ref", lambda repo: ("origin/release/2.27.2", None))
 
     admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
     db.add(admin)
@@ -71,40 +60,14 @@ def test_updates_status_is_cached_and_force_refetches(db, monkeypatch, tmp_path)
     client = TestClient(app)
 
     assert client.get("/api/system/updates").status_code == 200
-    assert _fetch_calls(calls) == 1
+    assert len(calls) == 1
 
     assert client.get("/api/system/updates").status_code == 200
-    assert _fetch_calls(calls) == 1
+    assert len(calls) == 1
 
     assert client.get("/api/system/updates?force=true").status_code == 200
-    assert _fetch_calls(calls) == 2
+    assert len(calls) == 2
 
     calls.clear()
     assert client.get("/api/system/latest-changelog").status_code == 200
-    assert _fetch_calls(calls) == 0
-
-
-def test_update_status_sets_timeout_on_every_git_call(monkeypatch, tmp_path):
-    calls: list[tuple[list[str], dict]] = []
-    rev_parse_results = iter(["aaa1111\n", "bbb2222\n"])
-
-    def fake_run(args, **kwargs):
-        calls.append((list(args), dict(kwargs)))
-        if args[:2] == ["git", "rev-parse"]:
-            return SimpleNamespace(returncode=0, stdout=next(rev_parse_results), stderr="")
-        if args[:2] == ["git", "rev-list"]:
-            return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(system_router, "subprocess", SimpleNamespace(run=fake_run))
-    import app.services.node_update as node_update
-
-    monkeypatch.setattr(node_update, "resolve_update_ref", lambda repo: ("origin/release/2.27.2", None))
-
-    status = system_router._git_update_status(tmp_path)
-
-    assert status["local_hash"] == "aaa1111"
-    assert status["remote_hash"] == "bbb2222"
-    git_calls = [(args, kwargs) for args, kwargs in calls if args[:1] == ["git"]]
-    assert git_calls
-    assert all(kwargs.get("timeout") == 30 for _args, kwargs in git_calls), git_calls
+    assert len(calls) == 0

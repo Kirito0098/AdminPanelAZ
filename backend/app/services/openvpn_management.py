@@ -508,7 +508,9 @@ class OpenVpnManagementService:
         }
 
     def disconnect_client(self, client_name: str) -> dict:
-        """Try kill on all profiles where client is connected."""
+        """Kill every session of the client, on all profiles where it is connected."""
+        killed: list[dict] = []
+        failed: list[dict] = []
         for profile_key in OPENVPN_PROFILES:
             source = self.read_status_source(profile_key)
             if not source.get("raw"):
@@ -517,7 +519,16 @@ class OpenVpnManagementService:
             if any(c.common_name == client_name for c in clients):
                 result = self.kill_client(profile_key, client_name)
                 if result.get("success"):
-                    return result
+                    killed.append(result)
+                elif "not found" not in str(result.get("message") or "").lower():
+                    # «not found»: файл статуса отстал, сессии в этом профиле уже нет.
+                    failed.append({"profile": profile_key, **result})
+        if failed:
+            details = "; ".join(f"{item['profile']}: {item.get('message')}" for item in failed)
+            prefix = "Клиент отключён не везде" if killed else "Не удалось отключить клиента"
+            return {**failed[0], "success": False, "client_name": client_name, "message": f"{prefix}: {details}"}
+        if killed:
+            return {**killed[0], "profile": ", ".join(item["profile"] for item in killed)}
         return {"success": False, "message": f"Клиент {client_name} не найден среди подключённых"}
 
     def collect_global_stats(self) -> dict[str, Any]:

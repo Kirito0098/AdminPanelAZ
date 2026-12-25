@@ -50,6 +50,7 @@ from app.models import (
     VpnType,
     WebAuthnCredential,
 )
+from app.services.access_policy import RESTRICTED_CONFIG_DETAIL, has_own_restriction
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import _submit_in_current_context, background_task_service
 from app.services.client_names import (
@@ -464,7 +465,7 @@ def plan_add_index(db: Session, user: User) -> int:
 
 
 def plan_remove_index(
-    db: Session, user: User, index: int, *, confirm_deletions: bool = False
+    db: Session, user: User, index: int, *, confirm_deletions: bool = False, allow_restricted: bool = False
 ) -> None:
     """Удалить имя плана по индексу.
 
@@ -492,6 +493,18 @@ def plan_remove_index(
                 "message": "Последнее имя плана нельзя удалить — удалите пользователя или очистите план",
             },
         )
+
+    if not allow_restricted:
+        # Not from compute_plan(): it lists no deletions while the owner's access is expired.
+        name = plan_name_for_index(user.client_base_name, index)
+        # HA replicas are skipped: their policy rows may lag behind the primary.
+        configs = db.query(VpnConfig).filter(
+            VpnConfig.owner_id == user.id,
+            VpnConfig.ha_primary_config_id.is_(None),
+            func.lower(VpnConfig.client_name) == name.lower(),
+        )
+        if any(has_own_restriction(db, config) for config in configs.all()):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=RESTRICTED_CONFIG_DETAIL)
 
     original = user.plan_config_indexes
     user.plan_config_indexes = json.dumps([item for item in indexes if item != index])
@@ -739,7 +752,7 @@ def _apply_delete(
     try:
         config = session.get(VpnConfig, item.config_id)
         if config is not None:
-            deprovision_config(session, config=config, actor=actor, notify=False)
+            deprovision_config(session, config=config, actor_username=actor.username, notify=False)
     except Exception as exc:
         result["status"] = "error"
         result["error"] = str(exc)
@@ -1024,7 +1037,7 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
         errors: list[str] = []
         for config in in_plan:
             try:
-                deprovision_config(db, config=config, actor=actor, notify=False)
+                deprovision_config(db, config=config, actor_username=actor.username, notify=False)
             except Exception as exc:  # не гасим всё удаление из-за одного конфига
                 errors.append(f"{config.client_name} (node {config.node_id}): {exc}")
 

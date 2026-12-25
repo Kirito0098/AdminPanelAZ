@@ -11,6 +11,9 @@ const RU_LOCALE = 'ru-RU'
 
 let activeTimeZone: string | undefined
 
+/** Создание форматтера в десятки раз дороже самого форматирования, а дат на странице сотни. */
+const displayFormatters = new Map<string, Intl.DateTimeFormat>()
+
 export function getBrowserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -23,6 +26,7 @@ export function getBrowserTimeZone(): string {
 export function setActiveTimeZone(tz: string | null | undefined): void {
   const value = (tz ?? '').trim()
   activeTimeZone = value || undefined
+  displayFormatters.clear()
 }
 
 /** The timezone actually used for formatting (resolves to browser when unset). */
@@ -58,8 +62,43 @@ export function parseTimestamp(value: string | number | Date | null | undefined)
   return toDate(value)
 }
 
-function withTz(opts?: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions {
-  return activeTimeZone ? { timeZone: activeTimeZone, ...opts } : { ...opts }
+const DATE_FIELDS = ['weekday', 'year', 'month', 'day'] as const
+const TIME_FIELDS = ['dayPeriod', 'hour', 'minute', 'second'] as const
+const DATE_DEFAULTS = { year: 'numeric', month: 'numeric', day: 'numeric' } as const
+const TIME_DEFAULTS = { hour: 'numeric', minute: 'numeric', second: 'numeric' } as const
+
+type DisplayKind = 'datetime' | 'date' | 'time'
+
+/** Те же поля по умолчанию, что у toLocaleString / toLocaleDateString / toLocaleTimeString. */
+function displayOptions(kind: DisplayKind, opts?: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions {
+  const options: Intl.DateTimeFormatOptions = activeTimeZone ? { timeZone: activeTimeZone, ...opts } : { ...opts }
+  if (options.dateStyle || options.timeStyle) return options
+  const hasDate = DATE_FIELDS.some((field) => options[field] !== undefined)
+  const hasTime = TIME_FIELDS.some((field) => options[field] !== undefined)
+  if (kind === 'date') return hasDate ? options : { ...options, ...DATE_DEFAULTS }
+  if (kind === 'time') return hasTime ? options : { ...options, ...TIME_DEFAULTS }
+  return hasDate || hasTime ? options : { ...options, ...DATE_DEFAULTS, ...TIME_DEFAULTS }
+}
+
+function formatDisplay(
+  kind: DisplayKind,
+  value: DateInput,
+  opts: Intl.DateTimeFormatOptions | undefined,
+  fallback: string,
+): string {
+  const d = toDate(value)
+  if (!d) return fallback
+  try {
+    const key = opts ? `${kind}|${JSON.stringify(opts)}` : kind
+    let formatter = displayFormatters.get(key)
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(RU_LOCALE, displayOptions(kind, opts))
+      displayFormatters.set(key, formatter)
+    }
+    return formatter.format(d)
+  } catch {
+    return fallback
+  }
 }
 
 type DateInput = string | number | Date | null | undefined
@@ -147,7 +186,7 @@ export function activeZoneIsoDate(instant: Date = new Date()): string {
 
 /** `<input type="date">` (`YYYY-MM-DD`) → ISO конца этого дня в активном поясе панели. */
 export function endOfDayIso(value: string): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim())
   if (!match) return null
   const year = Number(match[1])
   const month = Number(match[2])
@@ -166,35 +205,17 @@ export function endOfDayIso(value: string): string | null {
 
 /** Full date + time, e.g. "18.06.2026, 11:45:00" in the active timezone. */
 export function formatDateTime(value: DateInput, opts?: Intl.DateTimeFormatOptions, fallback = '—'): string {
-  const d = toDate(value)
-  if (!d) return fallback
-  try {
-    return d.toLocaleString(RU_LOCALE, withTz(opts))
-  } catch {
-    return fallback
-  }
+  return formatDisplay('datetime', value, opts, fallback)
 }
 
 /** Date only, e.g. "18.06.2026". */
 export function formatDate(value: DateInput, opts?: Intl.DateTimeFormatOptions, fallback = '—'): string {
-  const d = toDate(value)
-  if (!d) return fallback
-  try {
-    return d.toLocaleDateString(RU_LOCALE, withTz(opts))
-  } catch {
-    return fallback
-  }
+  return formatDisplay('date', value, opts, fallback)
 }
 
 /** Time only, e.g. "11:45:00". */
 export function formatTime(value: DateInput, opts?: Intl.DateTimeFormatOptions, fallback = '—'): string {
-  const d = toDate(value)
-  if (!d) return fallback
-  try {
-    return d.toLocaleTimeString(RU_LOCALE, withTz(opts))
-  } catch {
-    return fallback
-  }
+  return formatDisplay('time', value, opts, fallback)
 }
 
 const MINUTE_MS = 60_000

@@ -15,7 +15,7 @@ import { ApiError } from '@/api/client'
 import { getMessageUnreadCount } from '@/api/messages'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
-import { useNotificationCenter } from '@/context/NotificationCenterContext'
+import { usePendingRequestsCount } from '@/context/NotificationCenterContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useTheme } from '@/context/ThemeContext'
 import {
@@ -117,7 +117,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   }
   const { theme, toggleTheme } = useTheme()
   // Живой счётчик из общего SSE-потока: не застывает до перезагрузки страницы.
-  const { pendingRequestsCount } = useNotificationCenter()
+  const pendingRequestsCount = usePendingRequestsCount()
   const location = useLocation()
   // Свёрнутость групп: одна точка хранения на весь сайдбар.
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>(() =>

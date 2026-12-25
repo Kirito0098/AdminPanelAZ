@@ -79,7 +79,7 @@ def _run_scheduler(monkeypatch, tmp_path, session_factory, archive, send, *, las
     notices: list[dict] = []
     monkeypatch.setattr(backup_scheduler, "SessionLocal", session_factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: FakeManager(archive))
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
     monkeypatch.setattr(backup_scheduler, "get_setting_chat_ids", lambda _get: ["101"])
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
     monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())

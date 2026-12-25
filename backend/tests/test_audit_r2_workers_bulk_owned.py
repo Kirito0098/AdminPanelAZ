@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import Node, NodeStatus, User, UserNodeAssignment, UserRole, VpnConfig, VpnType
-from app.services import admin_notify, background_gate, bulk_user_nodes, bulk_user_nodes_notify, lifespan_workers, worker_lifecycle
+from app.services import admin_notify, background_gate, bulk_user_nodes, bulk_user_nodes_notify, lifespan_workers
 from app.services.bulk_user_nodes import (
     BulkNodesScope,
     apply_bulk_user_node,
@@ -239,7 +239,7 @@ def test_apply_remove_rolls_back_failed_session_between_configs(db, monkeypatch)
     _config(db, old, alice, "ivan", VpnType.wireguard)
     _config(db, old, bob, "foreign", VpnType.openvpn)
 
-    def fake_deprovision(session, *, config, actor, notify):
+    def fake_deprovision(session, *, config, actor_username, notify):
         if config.vpn_type == VpnType.openvpn:
             session.add(
                 VpnConfig(
@@ -462,9 +462,6 @@ def test_takeover_retries_start_failure_after_releasing_lock(monkeypatch):
 
 
 def test_spawn_background_tasks_cancels_started_tasks_when_spawn_fails(monkeypatch):
-    monkeypatch.setattr(
-        lifespan_workers, "get_worker_startup_plan", lambda: {"traffic_collector": True, "cert_sync": True}
-    )
     created: list[SimpleNamespace] = []
 
     def fake_create_task(coro):
@@ -578,16 +575,6 @@ def test_stop_leader_workers_waits_for_gated_thread_before_lock_release(tmp_path
 
 
 def test_resource_monitor_is_always_spawned_and_reevaluated_per_tick(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        worker_lifecycle,
-        "get_feature_service",
-        lambda: SimpleNamespace(is_enabled=lambda _key: False),
-    )
-    assert worker_lifecycle.should_start_resource_monitor() is True
-
-    monkeypatch.setattr(
-        lifespan_workers, "get_worker_startup_plan", lambda: {"resource_monitor": True}
-    )
     created = []
 
     def fake_create_task(coro):

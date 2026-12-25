@@ -21,10 +21,6 @@ export interface NodeTransportSshFields {
   ssh_host_key_fingerprint?: string | null
 }
 
-export interface NodeSshHostKeyProbeResult {
-  fingerprint: string
-}
-
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
   transport: NodeTransportId
 }
@@ -656,6 +652,8 @@ export interface BackupEntry {
   summary: string
   /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
   encrypted?: boolean
+  /** Что не вошло в только что созданную копию. */
+  warnings?: string[]
   restore_message?: string | null
   restore_detail?: BackupRestoreDetail | null
 }
@@ -954,6 +952,19 @@ export interface TgMeConfigNode {
   config_id: number
 }
 
+/** Свой конфиг в Mini App: без владельца и служебных полей панели. */
+export type TgMeConfigDetails = Pick<
+  VpnConfig,
+  | 'id'
+  | 'client_name'
+  | 'vpn_type'
+  | 'description'
+  | 'cert_expire_days'
+  | 'cert_expires_at'
+  | 'cert_days_left'
+  | 'cert_renew_warning'
+>
+
 export interface TgMeConfig {
   name: string
   nodes: TgMeConfigNode[]
@@ -1200,6 +1211,13 @@ export interface CloudflareProxyRefreshResponse {
   message: string | null
   error: string | null
   state: CloudflareProxySettings
+}
+
+/** CIDR и ASN, добавленные вручную к провайдеру: обновление базы их не удаляет. */
+export interface ManualCidrEntries {
+  provider_key: string
+  cidrs: string[]
+  asns: number[]
 }
 
 export interface CidrProviderInfo {
@@ -2856,11 +2874,6 @@ interface UserTrafficStatRow {
   daily: Array<{ date: string; bytes: number }>
 }
 
-export interface TelegramLinkCodeResponse {
-  code: string
-  expires_in_seconds: number
-}
-
 export interface PresetBase {
   name: string
   node_ids: number[]
@@ -2977,6 +2990,9 @@ export interface BulkUsersRequest {
   show_reason?: boolean
   notify_telegram?: boolean
   traffic_limit_bytes?: number | null
+  /** Обязательны для delete: сколько абонентов удаляется и слово-подтверждение. */
+  confirm_count?: number
+  confirm_phrase?: string
 }
 
 interface BulkUsersFailure {

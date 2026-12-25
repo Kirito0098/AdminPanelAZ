@@ -7,7 +7,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -57,7 +57,7 @@ from app.services.kresd_dns_choice import DnsServersUnsupportedError
 from app.services.kresd_subnets import ClientSubnetsUnsupportedError
 from app.services.openvpn_tuning import OpenVpnTuningUnsupportedError
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
-from app.services.node_update import apply_node_update, check_agent_updates, resolve_repo_root
+from app.services.node_update import apply_node_update, resolve_repo_root
 from app.services.openvpn_management import openvpn_management_service
 from app.services.openvpn_ban_hook import ensure_openvpn_ban_check
 from app.services.openvpn_buffer_guard import fetch_unit_journal, normalize_watch_unit
@@ -81,6 +81,11 @@ _settings = get_settings()
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 120.0
+# A switched-off node must fail fast even when the operation itself may run for minutes.
+NODE_CONNECT_TIMEOUT_SECONDS = 10.0
+# Status screens (monitoring, bot): a hung node must not hold the caller and the node slot.
+QUICK_READ_CONNECT_SECONDS = 5.0
+QUICK_READ_TIMEOUT_SECONDS = 20.0
 _STREAM_CHUNK_SIZE = 1024 * 1024
 _TELEGRAM_OIDC_RELAY_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 MAX_AGENT_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -92,7 +97,8 @@ _AWG2_ROUTES_OLD_AGENT_DETAIL = (
     "на удалённом узле поддерживается с node agent 1.18.2"
 )
 
-_request_timeout_cap: ContextVar[float | None] = ContextVar("node_request_timeout_cap", default=None)
+# (connect, everything else)
+_request_timeout_cap: ContextVar[tuple[float, float] | None] = ContextVar("node_request_timeout_cap", default=None)
 
 
 def url_host(host: str) -> str:
@@ -105,31 +111,35 @@ def url_host(host: str) -> str:
 
 
 @contextmanager
-def node_request_timeout_cap(seconds: float) -> Iterator[None]:
+def node_request_timeout_cap(seconds: float, *, connect: float | None = None) -> Iterator[None]:
     """Caps every agent request timeout in this context, explicit ``timeout=`` included."""
-    token = _request_timeout_cap.set(seconds)
+    token = _request_timeout_cap.set((seconds if connect is None else connect, seconds))
     try:
         yield
     finally:
         _request_timeout_cap.reset(token)
 
 
-def _capped(value: float | None, cap: float) -> float:
+def node_quick_read() -> AbstractContextManager[None]:
+    """Short limits for read-only status requests. Never wrap calls that change the node."""
+    return node_request_timeout_cap(QUICK_READ_TIMEOUT_SECONDS, connect=QUICK_READ_CONNECT_SECONDS)
+
+
+def _capped(value: float | None, cap: float | None) -> float | None:
+    if cap is None:
+        return value
     return cap if value is None else min(float(value), cap)
 
 
-def _effective_timeout(timeout: float | httpx.Timeout | None) -> float | httpx.Timeout | None:
-    cap = _request_timeout_cap.get()
-    if cap is None:
-        return timeout
-    if isinstance(timeout, httpx.Timeout):
-        return httpx.Timeout(
-            connect=_capped(timeout.connect, cap),
-            read=_capped(timeout.read, cap),
-            write=_capped(timeout.write, cap),
-            pool=_capped(timeout.pool, cap),
-        )
-    return _capped(timeout, cap)
+def _effective_timeout(timeout: float | httpx.Timeout | None) -> httpx.Timeout:
+    parts = timeout if isinstance(timeout, httpx.Timeout) else httpx.Timeout(timeout)
+    connect_cap, cap = _request_timeout_cap.get() or (NODE_CONNECT_TIMEOUT_SECONDS, None)
+    return httpx.Timeout(
+        connect=_capped(parts.connect, min(connect_cap, NODE_CONNECT_TIMEOUT_SECONDS)),
+        read=_capped(parts.read, cap),
+        write=_capped(parts.write, cap),
+        pool=_capped(parts.pool, cap),
+    )
 
 
 # Requests allowed to run for minutes (patch build, backups, config apply, node update)
@@ -569,12 +579,6 @@ class NodeAdapter(ABC):
 
     @abstractmethod
     def sync_cidr_providers(self) -> dict: ...
-
-    @abstractmethod
-    def read_route_file(self, file_key: str) -> dict: ...
-
-    @abstractmethod
-    def write_route_file(self, file_key: str, content: str) -> dict: ...
 
     @abstractmethod
     def get_route_result_files(self) -> dict: ...
@@ -1026,6 +1030,16 @@ class LocalNodeAdapter(NodeAdapter):
             return self._awg2.get_profile_files(client_name)
         return self._service.get_profile_files(client_name, vpn_type)
 
+    def get_profile_files_batch(
+        self,
+        clients: list[tuple[str, VpnType]],
+    ) -> dict[str, list[dict[str, str]]]:
+        files = self._service.get_profile_files_batch([item for item in clients if item[1] != VpnType.amneziawg2])
+        for name, vpn_type in clients:
+            if vpn_type == VpnType.amneziawg2:
+                files[profile_files_batch_key(name, vpn_type)] = self._awg2.get_profile_files(name)
+        return files
+
     def read_profile_file(self, path: str) -> str:
         if is_awg2_profile_path(path):
             return self._awg2.read_profile_file(path)
@@ -1224,12 +1238,6 @@ class LocalNodeAdapter(NodeAdapter):
 
     def sync_cidr_providers(self) -> dict:
         return self._cidr.sync_providers()
-
-    def read_route_file(self, file_key: str) -> dict:
-        return self._cidr.read_route_file(file_key)
-
-    def write_route_file(self, file_key: str, content: str) -> dict:
-        return self._cidr.write_route_file(file_key, content)
 
     def get_route_result_files(self) -> dict:
         return self._cidr.get_result_files()
@@ -2207,12 +2215,6 @@ class RemoteNodeAdapter(NodeAdapter):
     def sync_cidr_providers(self) -> dict:
         return self._request("POST", "/routing/sync")
 
-    def read_route_file(self, file_key: str) -> dict:
-        return self._request("GET", f"/routing/files/{file_key}")
-
-    def write_route_file(self, file_key: str, content: str) -> dict:
-        return self._request("PUT", f"/routing/files/{file_key}", json={"content": content})
-
     def get_route_result_files(self) -> dict:
         return self._request("GET", "/routing/results")
 
@@ -2451,7 +2453,7 @@ class RemoteNodeAdapter(NodeAdapter):
                 f"{self.base_url}{path}",
                 headers=self._headers(),
                 params=params,
-                timeout=httpx.Timeout(timeout, connect=30.0),
+                timeout=httpx.Timeout(timeout, connect=NODE_CONNECT_TIMEOUT_SECONDS),
                 **self._client_kwargs(),
             ) as response:
                 if response.status_code >= 400:

@@ -188,3 +188,29 @@ def test_agent_client_kill_endpoint_passes_the_session_id(agent):
 
     assert response.status_code == 200
     kill_by_id.assert_called_once_with("antizapret-udp", 1041)
+
+
+@pytest.mark.parametrize(
+    ("answers", "success"),
+    [
+        ({"antizapret-udp": "SUCCESS: killed", "vpn-tcp": "SUCCESS: killed"}, True),
+        # Файл статуса отстал: сессии уже нет.
+        ({"antizapret-udp": "ERROR: common name 'bob' not found", "vpn-tcp": "SUCCESS: killed"}, True),
+        ({"antizapret-udp": "SUCCESS: killed", "vpn-tcp": "ERROR: timeout"}, False),
+    ],
+)
+def test_disconnect_kills_the_client_on_every_profile(service, monkeypatch, answers, success):
+    svc, _sent = service
+    asked: list[str] = []
+    monkeypatch.setattr(svc, "openvpn_socket_path", lambda profile: MagicMock(profile=profile))
+    monkeypatch.setattr(svc, "read_status_source", lambda profile: {"raw": "x" if profile in answers else ""})
+    monkeypatch.setattr(svc, "parse_clients_from_status_raw", lambda _raw, _p: [MagicMock(common_name="bob")])
+
+    def _query(path, _command, *args, **kwargs):
+        asked.append(path.profile)
+        return answers[path.profile]
+
+    monkeypatch.setattr(svc, "query_openvpn_management_socket", _query)
+
+    assert svc.disconnect_client("bob")["success"] is success
+    assert sorted(asked) == sorted(answers)

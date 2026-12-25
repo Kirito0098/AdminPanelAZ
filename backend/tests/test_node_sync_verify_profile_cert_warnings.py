@@ -11,8 +11,17 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
-from app.services.node_sync import reconcile_worker, verify
+import pytest
+
+from app.services.node_sync import client_sync, reconcile_worker, verify
 from app.services.openvpn_pki import ProfileCertIssue, ProfileValidationResult
+
+
+@pytest.fixture(autouse=True)
+def _no_replica_sync_in_progress(monkeypatch):
+    """Reconcile looks for running tasks through the global SessionLocal, i.e. in the panel's real database."""
+    monkeypatch.setattr(client_sync.background_task_service, "find_active_task", lambda *_a, **_k: None)
+
 
 ISSUE = ProfileCertIssue(
     client_name="bob",

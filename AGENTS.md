@@ -5,7 +5,7 @@
 **Branch:** release/2.27.2
 
 ## OVERVIEW
-AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, Telegram bot + Mini App, CIDR route pipeline. FastAPI + SQLAlchemy 2 (sync, SQLite WAL: backend/data/adminpanel.db + cidr/cidr.db, no Alembic - hand-rolled idempotent startup migrations), React 18 + Vite 6 + Tailwind 3 + shadcn/Radix. Panel 2.27.x, node agent 1.18.2. Deployment: install.sh + systemd + nginx (scripts/*.sh).
+AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, Telegram bot + Mini App, CIDR route pipeline. FastAPI + SQLAlchemy 2 (sync, SQLite WAL: backend/data/adminpanel.db + cidr/cidr.db, no Alembic - hand-rolled idempotent startup migrations), React 18 + Vite 6 + Tailwind 3 + shadcn/Radix. Panel 2.27.x, node agent 1.18.3. Deployment: install.sh + systemd + nginx (scripts/*.sh).
 
 **LIVE PRODUCTION SERVER** - this checkout IS the running deployment (serves frontend/dist directly). Never run install.sh, scripts/*.sh (except run-shell-tests.sh), systemctl, nginx, migrations, npm run build / build:all. Build into /tmp; never write backend/data, /root/antizapret, /etc/nginx; never restart adminpanelaz* units without explicit request.
 
@@ -48,6 +48,7 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 | _API_PREFIX | runtime mount | backend/app/routers/ | panel may live under ACCESS_PATH; never literal /api |
 
 ## CONVENTIONS
+- **Архитектура — не истина.** Часть решений в проекте могла быть выбрана неудачно. Если причина проблемы в самом устройстве, скажи об этом сразу и прямо: что не так, как правильно, сколько стоит переделка, стоит ли она того при нынешнем парке. Не ограничивайся заплаткой внутри старой схемы и не выдавай «так устроено» за довод. Прежде чем менять, посмотри в git и `docs/`, почему сделали так. Крупную переделку начинай только после согласия пользователя. LIVE PRODUCTION SERVER (в OVERVIEW) и раздел ANTI-PATTERNS — ограничения, а не архитектура: их меняет только пользователь.
 - Free project with many user installs: this host is one atypical install, "works here" is not done. Fix in the repo and ship via install + CLI update + web update, never by hand on this host; check other OS/install types/scenarios/publish modes/old DBs/older node agents (az-all-installs skill).
 - Thin routers; all logic in backend/app/services/. Frontend calls API only via frontend/src/api/client.ts.
 - Routers mount with runtime _API_PREFIX; /api/nodes is ALWAYS_ALLOWED - self-checks feature toggles at handler level.
@@ -66,7 +67,6 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 - Holding DB transactions across network calls; per-worker rate limiters are NOT global.
 - Cloudflare origin lock via allow/deny - it uses a geo map (realip rewrites before access phase).
 - Private names (_get_setting, node_sync/CIDR underscore helpers) are public API in practice - renames cross-cut.
-- Known cleanup debt (tg-mini.css dead sections, duplicated nodesMissingAwg2): do not extend it; fix only when the task touches it.
 
 ## UNIQUE STYLES
 - Two databases (main + cidr) with separate engines; CIDR pipeline keeps route budget + atomic artifacts.

@@ -129,7 +129,6 @@ def test_lifespan_tightens_backup_dir(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(main, "restrict_sensitive_file_permissions", lambda _paths: None)
     monkeypatch.setattr(main, "spawn_background_tasks", lambda **_kw: {})
     monkeypatch.setattr(main, "run_leader_startup_actions", lambda: None)
-    monkeypatch.setattr(main, "should_start_resource_monitor", lambda: False)
 
     async def scenario():
         async with main.lifespan(main.app):

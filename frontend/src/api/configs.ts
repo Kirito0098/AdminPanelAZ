@@ -41,11 +41,8 @@ export async function getEffectiveVisibleVpnProfiles() {
   return apiFetch<EffectiveVisibleVpnProfilesResponse>('/configs/visible-vpn-profiles')
 }
 
-export async function getConfigProfileFiles(ids?: number[]) {
-  const query = ids?.length ? `?ids=${ids.join(',')}` : ''
-  return apiFetch<Record<string, VpnConfig['profile_files']>>(
-    `/configs/profile-files${query}`,
-  )
+export async function getConfigProfileFiles() {
+  return apiFetch<Record<string, VpnConfig['profile_files']>>('/configs/profile-files')
 }
 
 export async function createConfig(data: {

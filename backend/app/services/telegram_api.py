@@ -165,16 +165,6 @@ def _build_bot_api_sync_client() -> httpx.Client:
     return httpx.Client(timeout=_TIMEOUT)
 
 
-def reset_bot_api_sync_client_for_tests() -> None:
-    global _bot_api_sync_client
-    with _bot_api_sync_client_lock:
-        client = _bot_api_sync_client
-        _bot_api_sync_client = None
-    if client is None:
-        return
-    client.close()
-
-
 def _get_bot_api_sync_client() -> httpx.Client:
     global _bot_api_sync_client
     client = _bot_api_sync_client

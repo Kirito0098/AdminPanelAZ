@@ -14,12 +14,6 @@ class NodeMtlsMaterialsError(RuntimeError):
     """mTLS is enabled for a node but the required panel/agent certificates are missing."""
 
 
-def node_agent_mtls_enabled() -> bool:
-    """Deprecated global flag; prefer per-node ``Node.mtls_enabled``."""
-    settings = get_settings()
-    return settings.node_agent_mtls_enabled
-
-
 _ssl_context_cache: dict[tuple, ssl.SSLContext] = {}
 _ssl_context_lock = threading.Lock()
 
@@ -30,11 +24,6 @@ def _file_revision(path: Path) -> tuple[str, int, int]:
     except OSError:
         return (str(path), -1, -1)
     return (str(path), stat.st_mtime_ns, stat.st_size)
-
-
-def clear_node_agent_ssl_context_cache() -> None:
-    with _ssl_context_lock:
-        _ssl_context_cache.clear()
 
 
 def _context_key(

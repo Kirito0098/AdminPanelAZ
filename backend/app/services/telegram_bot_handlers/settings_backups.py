@@ -383,7 +383,10 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
                 ),
                 _actor(ctx),
             )
-            await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_CREATED.format(file_name=entry.file_name))
+            text = i18n.BK_CREATED.format(file_name=entry.file_name)
+            if entry.warnings:
+                text += "\n" + i18n.BK_INCOMPLETE.format(warnings=escape("; ".join(entry.warnings)))
+            await send_message(ctx.bot_token, ctx.chat_id, text)
             await handle_settings_backups(ctx)
             return
 

@@ -200,3 +200,15 @@ def test_panel_update_status_compares_with_the_branch_upstream(repos):
     status = _git_update_status(panel)
     assert status["updates_available"] is True
     assert status["commits_behind"] == 1
+
+
+def test_panel_update_status_reports_unreachable_origin(repos, tmp_path):
+    from app.routers.system import _git_update_status
+
+    _upstream, panel = repos
+    _git(panel, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+
+    status = _git_update_status(panel)
+
+    assert status["error"]
+    assert status["updates_available"] is False

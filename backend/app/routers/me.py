@@ -106,7 +106,13 @@ def remove_me_plan_config(
             status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для управления конфигами"
         )
 
-    plan_remove_index(db, user, index, confirm_deletions=confirm_deletions)
+    plan_remove_index(
+        db,
+        user,
+        index,
+        confirm_deletions=confirm_deletions,
+        allow_restricted=current_user.role == UserRole.admin,
+    )
     task = enqueue_user_provision(
         db,
         user_id=user.id,

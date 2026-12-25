@@ -312,29 +312,6 @@ def test_admin_telegram_backend_logs_queue_rejection(caplog, monkeypatch):
     assert "42" in caplog.text
 
 
-def test_start_monitor_is_idempotent(monkeypatch):
-    service = AdminNotifyService()
-    service._monitor_enabled = lambda: True
-    started: list[object] = []
-
-    class _Thread:
-        def __init__(self, **_kwargs):
-            pass
-
-        def start(self):
-            started.append(self)
-
-        def is_alive(self):
-            return bool(started)
-
-    monkeypatch.setattr(admin_notify.threading, "Thread", _Thread)
-
-    service.start_monitor()
-    service.start_monitor()
-
-    assert len(started) == 1
-
-
 def test_can_send_admin_telegram_requires_feature_switch_and_token(db, monkeypatch):
     db.add(AppSetting(key="telegram_notify_enabled", value="false"))
     db.add(AppSetting(key="telegram_bot_token", value="token"))

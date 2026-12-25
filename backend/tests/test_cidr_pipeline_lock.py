@@ -7,6 +7,7 @@ the stale watchdog kept writing for minutes.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -16,20 +17,12 @@ import pytest
 from fastapi import HTTPException
 
 from app.routers import cidr_db
-from app.services.cidr import cidr_tasks
+from app.services.cidr import cidr_scheduler, cidr_tasks
 from app.services.cidr.cidr_scheduler import run_nightly_cidr_pipeline
 from app.services.node_sync import groups
 
 
-@pytest.fixture(autouse=True)
-def _memory_tasks(monkeypatch):
-    """Drive the task bookkeeping without DB wiring; real code paths otherwise."""
-    monkeypatch.setattr(cidr_tasks, "_USE_MEMORY", True)
-    monkeypatch.setattr(cidr_tasks, "_CIDR_TASKS", {})
-    for task_id in list(cidr_tasks._CANCEL_REQUESTED):
-        cidr_tasks.clear_cancel(task_id)
-    yield
-    cidr_tasks._CIDR_TASKS.clear()
+pytestmark = pytest.mark.usefixtures("cidr_task_store")
 
 
 @pytest.fixture
@@ -63,20 +56,6 @@ def test_mutating_route_rejects_other_active_task(primary_only):
 
     assert excinfo.value.status_code == 409
     assert "cidr_deploy" in str(excinfo.value.detail)
-
-
-def test_same_task_type_still_answers_queued(primary_only):
-    active_id = cidr_tasks.create_cidr_task("cidr_db_refresh", "refresh is running")
-
-    response = cidr_db.cidr_db_refresh(
-        cidr_db.CidrDbRefreshRequest(),
-        user=_admin(),
-        db=MagicMock(),
-        cidr_db=MagicMock(),
-    )
-
-    assert response["queued"] is True
-    assert response["task_id"] == active_id
 
 
 @pytest.mark.parametrize(
@@ -128,7 +107,11 @@ def test_stale_task_requests_cancel_and_runner_stops():
         return {"success": True}
 
     cidr_tasks.start_cidr_task(task_id, runner)
-    final = _wait_terminal(task_id)
+    # finished_at is already set by the stale check, so wait for the runner itself to let go.
+    deadline = time.monotonic() + 3
+    while cidr_tasks.is_cancel_requested(task_id) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    final = cidr_tasks.get_cidr_task(task_id)
 
     assert reached_end == []
     assert final["status"] == "failed"
@@ -196,3 +179,30 @@ def test_ha_replica_rejects_mutating_route(monkeypatch):
 
     assert excinfo.value.status_code == 403
     assert "replica" in str(excinfo.value.detail)
+
+
+def test_cron_claims_the_pipeline_and_repeats_the_last_manual_build(monkeypatch):
+    options = {"selected_files": ["akamai-ips.txt"], "filter_by_antifilter": True, "dropped_option": 1}
+    monkeypatch.setattr(cidr_scheduler, "_get_setting", lambda _db, _key, _default="": json.dumps(options))
+    monkeypatch.setattr(cidr_scheduler, "CidrDbUpdaterService", MagicMock())
+    monkeypatch.setattr(cidr_scheduler, "compute_artifact_stamp", lambda: "stamp")
+    built = []
+
+    def ingest(_db, *, triggered_by, progress_callback):
+        with pytest.raises(HTTPException):
+            cidr_tasks.start_pipeline_task("cidr_generate_from_db", "manual build at night")
+        return {"status": "ok"}
+
+    def compile_(*, progress_callback, **kwargs):
+        built.append(kwargs)
+        return {"success": True}
+
+    monkeypatch.setattr(cidr_scheduler, "run_ingest", ingest)
+    monkeypatch.setattr(cidr_scheduler, "run_compile", compile_)
+    settings = SimpleNamespace(cidr_db_compile_after_refresh=True, cidr_db_deploy_after_compile=False)
+
+    summary = run_nightly_cidr_pipeline(MagicMock(), settings)
+
+    assert summary["compile"] == {"success": True}
+    assert built == [{"selected_files": ["akamai-ips.txt"], "filter_by_antifilter": True}]
+    assert cidr_tasks.find_active_pipeline_task() is None

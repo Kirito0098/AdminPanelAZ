@@ -107,35 +107,6 @@ def test_restore_response_has_no_warnings_for_full_success():
     assert response.detail["warnings"] == []
 
 
-def test_restore_backup_records_audit_after_db_replace(monkeypatch):
-    order: list[str] = []
-
-    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: object())
-    monkeypatch.setattr(
-        backup_operations,
-        "_restore_panel_and_restart",
-        lambda manager, file_name, db, password=None: order.append("restore") or {
-            "restored": ["db"],
-            "file_name": file_name,
-        },
-    )
-    monkeypatch.setattr(
-        backup_operations,
-        "_record_backup_restore_side_effects",
-        lambda **kwargs: order.append(f"audit:{kwargs['details']}"),
-    )
-
-    response = backups_mod.restore_backup(
-        MagicMock(file_name="panel.tar.gz"),
-        MagicMock(),
-        MagicMock(),
-        MagicMock(id=1, username="admin"),
-    )
-
-    assert order == ["restore", "audit:panel.tar.gz"]
-    assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
-
-
 def test_record_backup_restore_side_effects_uses_fresh_session(monkeypatch):
     """After dispose+replace, request-scoped db is stale — open SessionLocal."""
     fake_db = MagicMock()

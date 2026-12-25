@@ -7,7 +7,7 @@ import {
   setWarperDomainList,
 } from '@/api/client'
 import StatusPanel from '@/components/noc/StatusPanel'
-import EmptyState from '@/components/ui/EmptyState'
+import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -57,6 +57,8 @@ export default function DomainsTab({
 
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
+  /** Список узла получен: до этого поле нельзя править — «Сохранить» заменил бы весь список. */
+  const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -73,6 +75,7 @@ export default function DomainsTab({
   savedTextRef.current = savedText
 
   useEffect(() => {
+    setLoaded(false)
     setSavedText('')
     setDraftText('')
     setLoadError(null)
@@ -91,6 +94,7 @@ export default function DomainsTab({
       payloadRef.current = listsData
       setSavedText(content)
       if (!hasDraft) setDraftText(content)
+      setLoaded(true)
       setListStatus({
         gemini: listsData.lists?.gemini ?? false,
         chatgpt: listsData.lists?.chatgpt ?? false,
@@ -145,6 +149,9 @@ export default function DomainsTab({
           lists: listStatus,
         })
       ) {
+        setLoaded(true)
+        setLoadError(null)
+        setLoading(false)
         return
       }
       requests.begin()
@@ -216,7 +223,9 @@ export default function DomainsTab({
 
   return (
     <div className="space-y-4">
-      {loadError && <EmptyState title="Ошибка загрузки" description={loadError} />}
+      {loadError && (
+        <LoadError title="Не удалось загрузить домены" message={loadError} onRetry={() => void load()} />
+      )}
 
       <StatusPanel title="Встроенные списки" icon={Bot}>
         <p className="mb-3 text-sm text-muted-foreground">
@@ -282,14 +291,14 @@ export default function DomainsTab({
         <Textarea
           value={draftText}
           onChange={(e) => setDraftText(e.target.value)}
-          disabled={disabled || saving}
+          disabled={disabled || saving || !loaded}
           spellCheck={false}
           className="min-h-[20rem] resize-y font-mono text-xs leading-relaxed"
           placeholder={'# Пользовательские домены:\nexample.com\n*.cdn.example.com'}
         />
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button disabled={disabled || saving || !dirty} onClick={() => void handleSave()}>
+          <Button disabled={disabled || saving || !loaded || !dirty} onClick={() => void handleSave()}>
             <Save className="mr-1.5 h-4 w-4" />
             {saving ? 'Сохранение…' : 'Сохранить'}
           </Button>

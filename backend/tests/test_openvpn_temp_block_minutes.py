@@ -44,25 +44,6 @@ def _service(db, tmp_path: Path, monkeypatch) -> tuple[AccessPolicyService, list
     return service, reconciled
 
 
-def test_temp_block_minutes_blocks_until_the_deadline(db, tmp_path, monkeypatch):
-    service, reconciled = _service(db, tmp_path, monkeypatch)
-    before = datetime.now(timezone.utc).replace(tzinfo=None)
-
-    state = service.openvpn_temp_block_minutes("bob", 15, actor="admin")
-
-    row = db.query(OpenVpnAccessPolicy).filter_by(node_id=1, client_name="bob").one()
-    assert row.is_temp_blocked is True
-    assert row.is_permanent_blocked is False
-    assert row.block_reason == "manual_temp"
-    assert row.block_days is None
-    assert row.updated_by == "admin"
-    assert row.block_until is not None
-    seconds = (row.block_until - before).total_seconds()
-    assert 890 <= seconds <= 910
-    assert state["is_blocked"] is True
-    assert reconciled == ["bob"]
-
-
 def test_temp_block_until_keeps_the_explicit_deadline(db, tmp_path, monkeypatch):
     service, reconciled = _service(db, tmp_path, monkeypatch)
     until = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=7)
@@ -71,15 +52,10 @@ def test_temp_block_until_keeps_the_explicit_deadline(db, tmp_path, monkeypatch)
 
     row = db.query(OpenVpnAccessPolicy).filter_by(node_id=1, client_name="bob").one()
     assert row.block_until == until
+    assert row.is_temp_blocked is True
+    assert row.is_permanent_blocked is False
+    assert row.block_reason == "manual_temp"
+    assert row.updated_by == "admin"
     assert row.block_days is None
     assert state["is_blocked"] is True
     assert reconciled == ["bob"]
-
-
-def test_temp_block_minutes_rejects_a_zero_window(db, tmp_path, monkeypatch):
-    service, reconciled = _service(db, tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError):
-        service.openvpn_temp_block_minutes("bob", 0)
-
-    assert reconciled == []

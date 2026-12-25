@@ -16,7 +16,6 @@ _city_reader: geoip2.database.Reader | None = None
 _asn_reader: geoip2.database.Reader | None = None
 _loaded_city_path: str | None = None
 _loaded_asn_path: str | None = None
-_init_attempted = False
 
 
 def _resolve_mmdb_path(path: Path, *, app_root: Path | None = None) -> Path:
@@ -49,7 +48,7 @@ def try_load_geoip_databases(
     app_root: Path | None = None,
 ) -> bool:
     """Open MMDB readers when files exist. Returns True if city DB is loaded."""
-    global _city_reader, _asn_reader, _loaded_city_path, _loaded_asn_path, _init_attempted
+    global _city_reader, _asn_reader, _loaded_city_path, _loaded_asn_path
 
     resolved_city = _resolve_mmdb_path(city_path, app_root=app_root)
     resolved_asn = _resolve_mmdb_path(asn_path, app_root=app_root) if asn_path else None
@@ -63,7 +62,6 @@ def try_load_geoip_databases(
             return True
 
         _close_readers()
-        _init_attempted = True
 
         if not resolved_city.is_file():
             logger.debug("GeoIP city MMDB not found: %s", resolved_city)

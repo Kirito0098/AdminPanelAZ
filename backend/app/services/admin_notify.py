@@ -13,7 +13,6 @@ import os
 import re
 import tempfile
 import threading
-import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -180,7 +179,7 @@ SETTINGS_TG_TITLES = {
     "settings_backup_delete": "Бэкапы",
     "settings_backup_auto_failed": "Ошибка авто-бэкапа",
     "settings_backup_telegram_failed": "Бэкап не отправлен в Telegram",
-    "settings_backup_awg2_skipped": "Бэкап без слоя AWG 2.0",
+    "settings_backup_incomplete": "Неполный бэкап",
     "settings_backup_test_telegram": "Тест бэкапа в Telegram",
     "settings_monitor_update": "Монитор ресурсов",
     "settings_retention_update": "Хранение данных",
@@ -757,7 +756,6 @@ class AdminNotifyService:
     def __init__(self, *, logger_instance: logging.Logger | None = None):
         self.logger = logger_instance or logger
         self._monitor_lock = threading.Lock()
-        self._monitor_thread: threading.Thread | None = None
 
     def send_tg_login_unlinked(
         self,
@@ -1377,21 +1375,6 @@ class AdminNotifyService:
             return cfg.panel_resource_metrics_interval_seconds
         return cfg.monitor_check_interval_seconds
 
-    def start_monitor(self) -> None:
-        with self._monitor_lock:
-            if self._monitor_thread is not None and self._monitor_thread.is_alive():
-                return
-            if not self._monitor_enabled():
-                self.logger.info("Resource monitor disabled (MONITOR_ENABLED=false)")
-                return
-            thread = threading.Thread(
-                target=self._monitor_loop,
-                daemon=True,
-                name="resource-monitor",
-            )
-            self._monitor_thread = thread
-            thread.start()
-
     def _monitor_enabled(self) -> bool:
         return get_feature_service().is_enabled("resource_monitor")
 
@@ -1753,24 +1736,6 @@ class AdminNotifyService:
             )
 
         return None
-
-    def _monitor_loop(self) -> None:
-        time.sleep(15)
-        psutil.cpu_percent(interval=None)
-        time.sleep(1)
-        while True:
-            try:
-                if not self._monitor_enabled():
-                    time.sleep(60)
-                    continue
-
-                _collect_host_monitor_sample()
-                interval_sec = get_settings().monitor_check_interval_seconds
-                time.sleep(max(9, interval_sec - 1))
-            except Exception as exc:
-                self.logger.warning("Resource monitor error: %s", exc)
-                time.sleep(60)
-
 
 def _collect_host_monitor_sample() -> None:
     """Persist one host CPU/RAM snapshot and run sustained resource alerts."""

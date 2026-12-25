@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Общие функции для настройки Nginx (AdminPanelAZ, по образцу AdminAntizapret ssl_setup.sh)
 
+# shellcheck source=scripts/system-packages.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system-packages.sh"
+
 nginx_common_init() {
   : "${ROOT_DIR:?ROOT_DIR не задан}"
   : "${ENV_FILE:?ENV_FILE не задан}"
@@ -77,36 +80,6 @@ nginx_normalize_host() {
   host="${host,,}"
   host="${host%.}"
   echo "$host"
-}
-
-nginx_suggest_portal_domain() {
-  local host labels first rest
-  host="$(nginx_normalize_host "${1:-}")"
-  [[ -n "$host" ]] || { printf ''; return 0; }
-  if [[ "$host" == portal.* ]]; then
-    rest="${host#portal.}"
-    if [[ -n "$rest" ]]; then
-      printf 'clients.%s' "$rest"
-    else
-      printf ''
-    fi
-    return 0
-  fi
-  IFS='.' read -r -a labels <<<"$host"
-  first="${labels[0]:-}"
-  if ((${#labels[@]} >= 3)) && [[ "$first" =~ ^(panel|admin|app|ui|cp|manage)$ ]]; then
-    printf 'portal.%s' "${host#${first}.}"
-    return 0
-  fi
-  printf 'portal.%s' "$host"
-}
-
-nginx_is_nested_portal_host() {
-  local portal panel
-  portal="$(nginx_normalize_host "${1:-}")"
-  panel="$(nginx_normalize_host "${2:-}")"
-  [[ -n "$portal" && -n "$panel" ]] || return 1
-  [[ "$portal" == "portal.${panel}" ]]
 }
 
 # Сообщение о конфликте DOMAIN с AZ hosts; 0 = ок, 1 = конфликт (текст в stdout).
@@ -200,8 +173,8 @@ nginx_resolve_existing_ssl_paths() {
   fi
 
   if [[ -n "$domain" ]]; then
-    cert="/etc/letsencrypt/live/${domain}/fullchain.pem"
-    key="/etc/letsencrypt/live/${domain}/privkey.pem"
+    cert="$(nginx_letsencrypt_dir)/live/${domain}/fullchain.pem"
+    key="$(nginx_letsencrypt_dir)/live/${domain}/privkey.pem"
     if [[ -f "$cert" && -f "$key" ]]; then
       SSL_CERT="$cert"
       SSL_KEY="$key"
@@ -261,6 +234,10 @@ nginx_sites_enabled_dir() {
 
 nginx_acme_webroot() {
   printf '%s' "${NGINX_ACME_WEBROOT:-/var/www/html}"
+}
+
+nginx_letsencrypt_dir() {
+  printf '%s' "${LETSENCRYPT_DIR:-/etc/letsencrypt}"
 }
 
 nginx_conf_d_dir() {
@@ -694,7 +671,7 @@ nginx_ensure_certbot() {
     ln -sf /snap/bin/certbot /usr/bin/certbot >/dev/null 2>&1 || true
   fi
   if ! command -v certbot >/dev/null 2>&1; then
-    apt-get install -y -qq certbot --no-install-recommends >/dev/null 2>&1 || return 1
+    ap_apt_get install -y -qq certbot --no-install-recommends >/dev/null 2>&1 || return 1
   fi
   command -v certbot >/dev/null 2>&1
 }
@@ -703,8 +680,8 @@ nginx_ensure_nginx() {
   if command -v nginx >/dev/null 2>&1; then
     return 0
   fi
-  apt-get update -qq
-  apt-get install -y -qq nginx >/dev/null 2>&1
+  ap_apt_get update -qq
+  ap_apt_get install -y -qq nginx >/dev/null 2>&1
 }
 
 nginx_https_redirect_suffix() {
@@ -985,11 +962,6 @@ nginx_cloudflare_snippets_apply() {
   fi
 }
 
-nginx_cloudflare_realip_apply() {
-  local new_file="$1"
-  nginx_cloudflare_snippets_apply "$new_file"
-}
-
 nginx_root_panel_location_blocks() {
   local backend_port="$1"
   local upload_item upload_path upload_limit
@@ -1233,11 +1205,6 @@ nginx_has_foreign_vhost_for_domain() {
   nginx_find_foreign_vhost_for_domain "$domain" >/dev/null
 }
 
-nginx_is_foreign_vhost_for_domain() {
-  local domain="$1"
-  nginx_has_foreign_vhost_for_domain "$domain"
-}
-
 nginx_remove_our_dedicated_sites_for_domain() {
   local domain="$1"
   local path base
@@ -1402,13 +1369,13 @@ nginx_cleanup_subpath_snippets_for_domain() {
   [[ -n "$domain" ]] || return 0
 
   mkdir -p "$(nginx_backups_dir)"
-  local target stamp backup
+  local target stamp backup domain_slug snippet include
+  domain_slug="$(nginx_conf_basename "$domain")"
+  # Имя домена в include: на одном сервере подпутём могут стоять и другие домены панели.
+  include="include snippets/adminpanelaz-${domain_slug}-"
   while IFS= read -r target; do
     [[ -n "$target" && -f "$target" ]] || continue
-    if ! grep -qF "$domain" "$target"; then
-      continue
-    fi
-    if ! grep -qF 'include snippets/adminpanelaz-' "$target"; then
+    if ! grep -qF "$include" "$target"; then
       continue
     fi
     stamp="$(date +%Y%m%d%H%M%S)"
@@ -1416,12 +1383,10 @@ nginx_cleanup_subpath_snippets_for_domain() {
     cp "$target" "$backup"
     nginx_install_txn_remember_contents "$target"
     # Без --follow-symlinks sed -i заменил бы симлинк sites-enabled → sites-available копией файла.
-    sed -i --follow-symlinks '\|include snippets/adminpanelaz-|d' "$target"
+    sed -i --follow-symlinks "\\|${include}|d" "$target"
     nginx_log "Удалён subpath include из ${target} (бэкап: ${backup})"
   done < <(grep -Rsl "server_name" "$(nginx_sites_enabled_dir)" "$(nginx_sites_available_dir)" 2>/dev/null || true)
 
-  local domain_slug snippet
-  domain_slug="$(nginx_conf_basename "$domain")"
   shopt -s nullglob
   for snippet in "$(nginx_snippets_dir)"/adminpanelaz-"${domain_slug}"-*.conf; do
     nginx_install_txn_remember "$snippet"
@@ -1505,10 +1470,9 @@ nginx_render_template() {
     -e "s|__HTTP_PORT__|${http_port}|g" \
     -e "s|__SSL_CERT__|${ssl_cert}|g" \
     -e "s|__SSL_KEY__|${ssl_key}|g" \
-    -e "s|__UVICORN_PORT__|${backend_port}|g" \
     "$template")" || { nginx_warn "Не удалось сформировать vhost из $template"; return 1; }
   [[ -n "$rendered" ]] || { nginx_warn "Пустой vhost из $template"; return 1; }
-  ACCESS_PATH="$access_path" PANEL_BLOCKS="$panel_blocks" RENDERED="$rendered" python3 - <<'PY'
+  PANEL_BLOCKS="$panel_blocks" RENDERED="$rendered" python3 - <<'PY'
 import os
 print(os.environ["RENDERED"].replace("__PANEL_LOCATION_BLOCKS__", os.environ["PANEL_BLOCKS"]), end="")
 PY
@@ -1530,7 +1494,7 @@ nginx_count_other_enabled_sites() {
   for path in "${files[@]}"; do
     [[ -f "$path" ]] || continue
     name="$(basename "$path")"
-    [[ -n "$base" && "$name" == "$base" ]] && continue
+    [[ -n "$base" && "$name" == "$base" ]] && nginx_is_our_panel_vhost_file "$path" && continue
     case "$name" in
       default | default.conf | adminpanelaz-* | 00-adminpanelaz-*) continue ;;
     esac
@@ -1543,10 +1507,18 @@ nginx_count_other_enabled_sites() {
 # Убрать vhost панели и остановить nginx, если других сайтов нет.
 # Редирект 443 → uvicorn больше не создаём — в режиме uvicorn панель слушает сама.
 nginx_disable_for_direct_publish() {
-  local domain="${1:-}"
+  local domain="${1:-}" portal
 
-  if [[ -n "$domain" ]]; then
-    nginx_remove_site "$domain"
+  nginx_retire_site "$domain" || true
+  # Портал публикует только nginx: оставленный vhost проксировал бы на порт, где панель уже отвечает иначе,
+  # и считался бы чужим сайтом, из-за которого nginx не останавливается.
+  portal="$(nginx_normalize_host "$(nginx_env_get PORTAL_DOMAIN)")"
+  if [[ -n "$portal" && "$portal" != "$domain" ]]; then
+    nginx_conf_paths "$portal"
+    if nginx_is_our_panel_vhost_file "$NGINX_CONF_FILE"; then
+      nginx_retire_site "$portal" || true
+      nginx_warn "Сайт клиентского портала ${portal} отключён вместе с nginx: ссылки портала не открываются. Верните публикацию через nginx и настройте портал заново на странице «Подписка»"
+    fi
   fi
   # В режиме uvicorn панель сама слушает HTTPS-порт: сервер по умолчанию nginx занял бы его.
   nginx_remove_default_deny
@@ -1702,12 +1674,39 @@ nginx_remove_all_vhosts_for_domain() {
   done < <(nginx_list_vhosts_for_domain "$domain")
 }
 
+# nginx_vhost_ssl_value <ssl_certificate|ssl_certificate_key> <файл vhost> — первое значение директивы.
+nginx_vhost_ssl_value() {
+  sed -n "s/^[[:space:]]*$1[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p" "$2" | sed -n 1p
+}
+
+# Сертификат из файла vhost, если оба файла на месте. Для nginx_custom это единственное место, где записан
+# путь: режим nginx убирает SSL_CERT/SSL_KEY из .env, чтобы панель не включила HTTPS у себя.
+nginx_use_vhost_ssl_paths() {
+  local file="$1" cert key
+  [[ -f "$file" ]] || return 1
+  cert="$(nginx_vhost_ssl_value ssl_certificate "$file")"
+  key="$(nginx_vhost_ssl_value ssl_certificate_key "$file")"
+  [[ -n "$cert" && -n "$key" && -f "$cert" && -f "$key" ]] || return 1
+  NGINX_SSL_CERT="$cert"
+  NGINX_SSL_KEY="$key"
+}
+
+# Вызывать до удаления vhost'ов домена: сертификат берётся и из них.
 # shellcheck disable=SC2034 # NGINX_SSL_CERT / NGINX_SSL_KEY читает вызывающий (nginx-repair.sh)
 nginx_resolve_panel_ssl_cert_paths() {
   local domain="$1"
-  local le_cert="/etc/letsencrypt/live/${domain}/fullchain.pem"
-  local le_key="/etc/letsencrypt/live/${domain}/privkey.pem"
-  local cert key
+  local le_cert le_key cert key path mode
+  le_cert="$(nginx_letsencrypt_dir)/live/${domain}/fullchain.pem"
+  le_key="$(nginx_letsencrypt_dir)/live/${domain}/privkey.pem"
+  mode="$(nginx_env_get PUBLISH_MODE)"
+
+  # Действующий сайт панели важнее: в nginx_custom его сертификат нельзя подменять найденным рядом.
+  if [[ -n "$mode" && "$mode" != nginx_le ]]; then
+    nginx_conf_paths "$domain"
+    if nginx_is_our_panel_vhost_file "$NGINX_CONF_FILE" && nginx_use_vhost_ssl_paths "$NGINX_CONF_FILE"; then
+      return 0
+    fi
+  fi
 
   if [[ -f "$le_cert" && -f "$le_key" ]]; then
     NGINX_SSL_CERT="$le_cert"
@@ -1722,6 +1721,13 @@ nginx_resolve_panel_ssl_cert_paths() {
     NGINX_SSL_KEY="$key"
     return 0
   fi
+
+  while IFS= read -r path; do
+    nginx_use_vhost_ssl_paths "$path" || continue
+    if nginx_is_our_panel_vhost_file "$path" || nginx_cert_covers_host "$NGINX_SSL_CERT" "$domain"; then
+      return 0
+    fi
+  done < <(nginx_list_vhosts_for_domain "$domain")
 
   if [[ -f "$NGINX_SELF_SIGNED_CERT" && -f "$NGINX_SELF_SIGNED_KEY" ]]; then
     NGINX_SSL_CERT="$NGINX_SELF_SIGNED_CERT"
@@ -2165,81 +2171,98 @@ nginx_certbot_standalone() {
   return "$rc"
 }
 
-nginx_obtain_letsencrypt_cert() {
-  local domain="$1"
-  local email="$2"
-  local cert_path="/etc/letsencrypt/live/${domain}/fullchain.pem"
+# Запас до конца срока, при котором сертификат выпускается заново: рабочее автопродление до него не доводит.
+NGINX_LE_MIN_LEFT_SECONDS=259200
 
-  if [ -f "$cert_path" ]; then
-    nginx_log "Сертификат Let's Encrypt для $domain уже существует"
-    return 0
-  fi
-
-  nginx_ensure_certbot || nginx_die "Не удалось установить certbot"
-  mkdir -p "$(nginx_acme_webroot)/.well-known/acme-challenge"
-
-  local certbot_ok=false
-  local http_acme_port
-  http_acme_port="${HTTP_ACME_PORT:-$(nginx_env_get HTTP_ACME_PORT)}"
-  http_acme_port="${http_acme_port:-80}"
-
-  if systemctl is-active nginx >/dev/null 2>&1; then
-    nginx_install_temp_acme_http_vhost "$domain" "$http_acme_port" || true
-    nginx_log "Пробуем certbot webroot (nginx остаётся запущенным)…"
-    if [[ -n "$email" ]]; then
-      certbot certonly --webroot -w "$(nginx_acme_webroot)" --non-interactive --agree-tos -m "$email" -d "$domain" && certbot_ok=true || true
-    else
-      certbot certonly --webroot -w "$(nginx_acme_webroot)" --non-interactive --agree-tos --register-unsafely-without-email -d "$domain" && certbot_ok=true || true
-    fi
-  fi
-
-  if [[ "$certbot_ok" == "true" && -f "$cert_path" ]]; then
-    nginx_remove_temp_acme_http_vhost "$domain"
-    nginx_log "Сертификат Let's Encrypt получен через webroot"
-    return 0
-  fi
-
-  nginx_remove_temp_acme_http_vhost "$domain"
-  nginx_log "Webroot не сработал — certbot standalone (nginx будет остановлен)…"
-  local -a email_args=(--register-unsafely-without-email)
-  [[ -z "$email" ]] || email_args=(-m "$email")
-  if ! nginx_certbot_standalone "$http_acme_port" certonly --standalone --non-interactive --agree-tos "${email_args[@]}" -d "$domain"; then
-    systemctl start nginx 2>/dev/null || true
-    if [[ "${NGINX_FAIL_SOFT:-false}" == true ]]; then
-      nginx_warn "Не удалось получить сертификат Let's Encrypt"
-      return 1
-    fi
-    nginx_die "Не удалось получить сертификат Let's Encrypt"
-  fi
-
-  systemctl start nginx 2>/dev/null || true
-  [ -f "$cert_path" ] || nginx_die "Сертификат не найден после certbot: $cert_path"
+# nginx_cert_valid_for <файл> <секунд> — сертификат читается и проживёт ещё столько.
+nginx_cert_valid_for() {
+  openssl x509 -in "$1" -noout -checkend "$2" >/dev/null 2>&1
 }
 
+# Способ продления, записанный certbot для домена: webroot, standalone, nginx, dns-*, manual; пусто — не certbot.
+nginx_le_renewal_method() {
+  local conf
+  conf="$(nginx_letsencrypt_dir)/renewal/$1.conf"
+  [[ -f "$conf" ]] || return 0
+  sed -n 's/^authenticator[[:space:]]*=[[:space:]]*//p' "$conf" | tail -n 1
+}
+
+nginx_install_certbot_deploy_hook() {
+  bash "$ROOT_DIR/scripts/certbot-deploy-hook.sh" --install >&2 \
+    || nginx_warn "Hook certbot не установлен: после продления сертификата перезагрузите nginx (или панель) вручную"
+}
+
+# nginx_le_align_renewal <домен> <webroot|standalone> — после смены способа публикации certbot продолжал бы
+# продлевать прежним: standalone не займёт порт 80 при работающем nginx, webroot не ответит без него.
+# certbot reconfigure сначала делает пробное продление и сохраняет новый способ, только если оно прошло.
+# DNS и ручные способы от публикации не зависят — их не трогаем.
+nginx_le_align_renewal() {
+  local domain="$1" method="$2" current
+  local -a args=(--standalone)
+  current="$(nginx_le_renewal_method "$domain")"
+  case "$current" in
+    standalone | webroot) ;;
+    nginx) [[ "$method" != webroot ]] || return 0 ;;
+    *) return 0 ;;
+  esac
+  [[ "$current" != "$method" ]] || return 0
+  [[ "$method" != webroot ]] || args=(--webroot -w "$(nginx_acme_webroot)")
+  nginx_log "Сертификат ${domain}: способ продления ${current} → ${method} (пробное продление)…"
+  if ! ADMINPANELAZ_CERT_ISSUE=1 certbot reconfigure --cert-name "$domain" --non-interactive "${args[@]}"; then
+    nginx_warn "Способ продления сертификата ${domain} не изменён (${current}): автопродление может не сработать. Проверьте порт 80 и DNS, затем: certbot renew --cert-name ${domain} --dry-run"
+  fi
+}
+
+nginx_obtain_letsencrypt_cert() {
+  nginx_obtain_letsencrypt_cert_hosts "$2" "$1"
+}
+
+# Убрать сайт панели или портала. Файл называется по домену, и на том же домене может лежать чужой сайт.
 nginx_remove_site() {
   local domain="$1"
   [ -n "$domain" ] || return 0
   nginx_conf_paths "$domain"
-  rm -f "$NGINX_CONF_FILE" "$NGINX_ENABLED_LINK"
-  if command -v nginx >/dev/null 2>&1; then
-    nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
+  if [[ -f "$NGINX_CONF_FILE" ]] && ! nginx_is_our_panel_vhost_file "$NGINX_CONF_FILE"; then
+    nginx_warn "Сайт ${NGINX_CONF_FILE} создан не панелью — оставлен как есть"
+    return 0
+  fi
+  nginx_install_txn_remember "$NGINX_CONF_FILE"
+  nginx_install_txn_remember "$NGINX_ENABLED_LINK"
+  rm -f "$NGINX_CONF_FILE"
+  # Без файла сайта остаётся висячая ссылка, из-за которой nginx -t не проходит.
+  if [[ -L "$NGINX_ENABLED_LINK" && ! -e "$NGINX_ENABLED_LINK" ]] || nginx_is_our_panel_vhost_file "$NGINX_ENABLED_LINK"; then
+    rm -f "$NGINX_ENABLED_LINK"
   fi
 }
 
-# Добавить origin в CORS_ORIGINS (.env), не затирая существующие.
-nginx_cors_add_origin() {
-  local origin="$1"
-  [[ -n "$origin" ]] || return 0
-  local current
-  current="$(nginx_env_get CORS_ORIGINS)"
-  if [[ -z "$current" ]]; then
-    nginx_env_set CORS_ORIGINS "$origin"
-    return 0
+# nginx_retire_site <домен> — снять панель или портал с домена целиком: свой сайт и include в чужом.
+# Новый конфиг проверяется; если nginx -t не проходит именно из-за удаления, файлы возвращаются (код 1).
+nginx_retire_site() {
+  local domain="$1" was_ok=false
+  [[ -n "$domain" ]] || return 0
+  if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+    was_ok=true
   fi
-  case ",${current}," in
-    *",${origin},"*) return 0 ;;
-  esac
-  nginx_env_set CORS_ORIGINS "${current},${origin}"
+  nginx_cleanup_subpath_snippets_for_domain "$domain"
+  nginx_remove_site "$domain"
+  if [[ "$was_ok" == true ]] && ! nginx -t >/dev/null 2>&1; then
+    nginx_install_txn_rollback
+    nginx_warn "nginx -t не проходит после удаления сайта ${domain} — файлы возвращены, проверьте: sudo nginx -t"
+    return 1
+  fi
+  nginx_install_txn_commit
+  ! systemctl is-active --quiet nginx 2>/dev/null || systemctl reload nginx 2>/dev/null || true
+}
+
+# nginx_retire_previous_site <прежний домен> <новый домен> — после успешной публикации на новом домене.
+nginx_retire_previous_site() {
+  local old new
+  old="$(nginx_normalize_host "$1")"
+  new="$(nginx_normalize_host "$2")"
+  [[ -n "$old" && "$old" != "$new" ]] || return 0
+  if nginx_retire_site "$old"; then
+    nginx_log "Прежний адрес ${old} снят с публикации"
+  fi
 }
 
 # 0 = cert covers hostname (CN or SAN).
@@ -2258,87 +2281,121 @@ nginx_cert_covers_host() {
 }
 
 # Let's Encrypt for one or more -d names. First domain is the cert lineage directory name.
-nginx_obtain_letsencrypt_cert_hosts() {
-  local email="$1"
+# Имён в SAN сертификата, по одному в строке.
+nginx_cert_names() {
+  openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | grep -oE 'DNS:[^,[:space:]]+' | cut -d: -f2 || true
+}
+
+# nginx_certbot_issue <email> <аргументы certbot> — webroot при работающем nginx, иначе standalone. Хосты — в NGINX_LE_HOSTS.
+nginx_certbot_issue() {
+  local email="$1" h http_acme_port ok=false rc=0
+  local -a common=(certonly --non-interactive --agree-tos)
   shift
-  local -a hosts=("$@")
-  [[ ${#hosts[@]} -ge 1 ]] || nginx_die "nginx_obtain_letsencrypt_cert_hosts: нет доменов"
-  local primary="${hosts[0]}"
-  local cert_path="/etc/letsencrypt/live/${primary}/fullchain.pem"
-  local -a d_args=()
-  local h
-  for h in "${hosts[@]}"; do
-    h="$(nginx_normalize_host "$h")"
-    [[ -n "$h" ]] || continue
-    d_args+=(-d "$h")
-  done
-  [[ ${#d_args[@]} -ge 1 ]] || nginx_die "nginx_obtain_letsencrypt_cert_hosts: пустые домены"
-
-  local need_issue=true
-  if [[ -f "$cert_path" ]]; then
-    need_issue=false
-    for h in "${hosts[@]}"; do
-      h="$(nginx_normalize_host "$h")"
-      if ! nginx_cert_covers_host "$cert_path" "$h"; then
-        need_issue=true
-        break
-      fi
-    done
+  if [[ -n "$email" ]]; then
+    common+=(-m "$email")
+  else
+    common+=(--register-unsafely-without-email)
   fi
-  if [[ "$need_issue" != "true" ]]; then
-    nginx_log "Сертификат Let's Encrypt уже покрывает (выпуск не нужен): ${hosts[*]}"
-    return 0
-  fi
-
-  nginx_ensure_certbot || nginx_die "Не удалось установить certbot"
-  mkdir -p "$(nginx_acme_webroot)/.well-known/acme-challenge"
-
-  local certbot_ok=false
-  local expand_flag=()
-  local http_acme_port
-  [[ -f "$cert_path" ]] && expand_flag=(--expand)
+  common+=("$@")
   http_acme_port="${HTTP_ACME_PORT:-$(nginx_env_get HTTP_ACME_PORT)}"
   http_acme_port="${http_acme_port:-80}"
+  mkdir -p "$(nginx_acme_webroot)/.well-known/acme-challenge"
 
   if systemctl is-active nginx >/dev/null 2>&1; then
-    for h in "${hosts[@]}"; do
-      h="$(nginx_normalize_host "$h")"
-      [[ -n "$h" ]] || continue
+    for h in "${NGINX_LE_HOSTS[@]}"; do
       nginx_install_temp_acme_http_vhost "$h" "$http_acme_port" || true
     done
-    nginx_log "certbot webroot для: ${hosts[*]}"
-    if [[ -n "$email" ]]; then
-      certbot certonly --webroot -w "$(nginx_acme_webroot)" --non-interactive --agree-tos -m "$email" \
-        "${expand_flag[@]}" "${d_args[@]}" && certbot_ok=true || true
-    else
-      certbot certonly --webroot -w "$(nginx_acme_webroot)" --non-interactive --agree-tos --register-unsafely-without-email \
-        "${expand_flag[@]}" "${d_args[@]}" && certbot_ok=true || true
-    fi
-  fi
-
-  if [[ "$certbot_ok" == "true" && -f "$cert_path" ]]; then
-    for h in "${hosts[@]}"; do
+    nginx_log "certbot webroot (nginx остаётся запущенным): ${NGINX_LE_HOSTS[*]}"
+    ADMINPANELAZ_CERT_ISSUE=1 certbot "${common[@]}" --webroot -w "$(nginx_acme_webroot)" && ok=true
+    for h in "${NGINX_LE_HOSTS[@]}"; do
       nginx_remove_temp_acme_http_vhost "$h"
     done
-    nginx_log "Let's Encrypt получен (webroot): ${hosts[*]}"
+    [[ "$ok" != true ]] || return 0
+    nginx_log "Webroot не сработал — certbot standalone (nginx будет остановлен)…"
+  fi
+
+  ADMINPANELAZ_CERT_ISSUE=1 nginx_certbot_standalone "$http_acme_port" "${common[@]}" --standalone || rc=$?
+  systemctl start nginx 2>/dev/null || true
+  return "$rc"
+}
+
+# Сертификат Let's Encrypt на один или несколько хостов; каталог сертификата называется по первому.
+# Действующий сертификат не перевыпускается (лимиты Let's Encrypt), просроченный и почти просроченный — выпускается.
+# NGINX_LE_EXACT_HOSTS=true — ровно эти имена: лишние из прежнего сертификата убираются.
+nginx_obtain_letsencrypt_cert_hosts() {
+  local email="$1" h primary cert_path reason="" name
+  local -a NGINX_LE_HOSTS=() d_args=()
+  shift
+  for h in "$@"; do
+    h="$(nginx_normalize_host "$h")"
+    [[ -z "$h" ]] || NGINX_LE_HOSTS+=("$h")
+  done
+  [[ ${#NGINX_LE_HOSTS[@]} -ge 1 ]] || nginx_die "nginx_obtain_letsencrypt_cert_hosts: нет доменов"
+  primary="${NGINX_LE_HOSTS[0]}"
+  cert_path="$(nginx_letsencrypt_dir)/live/${primary}/fullchain.pem"
+
+  if [[ ! -f "$cert_path" ]]; then
+    reason="сертификата ещё нет"
+  elif ! nginx_cert_valid_for "$cert_path" "$NGINX_LE_MIN_LEFT_SECONDS"; then
+    reason="срок действия истёк или истекает"
+  else
+    for h in "${NGINX_LE_HOSTS[@]}"; do
+      nginx_cert_covers_host "$cert_path" "$h" || reason="в сертификате нет ${h}"
+    done
+  fi
+  if [[ -f "$cert_path" ]]; then
+    while IFS= read -r name; do
+      if [[ "${NGINX_LE_EXACT_HOSTS:-false}" == true ]]; then
+        [[ " ${NGINX_LE_HOSTS[*]} " == *" $name "* ]] || reason="в сертификате лишнее имя ${name}"
+      # Прежние имена остаются: на них может работать другой сайт. Wildcard по HTTP не подтвердить.
+      elif [[ "$name" != \** && " ${NGINX_LE_HOSTS[*]} " != *" $name "* ]]; then
+        NGINX_LE_HOSTS+=("$name")
+      fi
+    done < <(nginx_cert_names "$cert_path")
+  fi
+  if [[ -z "$reason" ]]; then
+    nginx_log "Сертификат Let's Encrypt для ${primary} действует, выпуск не нужен"
+    nginx_install_certbot_deploy_hook
     return 0
   fi
 
-  for h in "${hosts[@]}"; do
-    nginx_remove_temp_acme_http_vhost "$h"
-  done
+  nginx_log "Let's Encrypt для ${primary}: ${reason}"
+  nginx_ensure_certbot || nginx_die "Не удалось установить certbot"
+  local rc=0
+  case "$(nginx_le_renewal_method "$primary")" in
+    "" | standalone | webroot | nginx)
+      for h in "${NGINX_LE_HOSTS[@]}"; do
+        d_args+=(-d "$h")
+      done
+      # --cert-name: перевыпуск в тот же каталог, а не в «<домен>-0001».
+      # Подоболочка: занятый порт 80 — отказ в выпуске, а решение, продолжать ли с прежним сертификатом, ниже.
+      (trap - EXIT; nginx_certbot_issue "$email" --cert-name "$primary" --renew-with-new-domains "${d_args[@]}") || rc=$?
+      ;;
+    *)
+      # Сертификат владельца сервера (DNS, вручную): продлеваем его же способом, список имён не меняем.
+      if [[ "$reason" == "срок действия"* ]]; then
+        ADMINPANELAZ_CERT_ISSUE=1 certbot renew --cert-name "$primary" --non-interactive || rc=$?
+      else
+        nginx_warn "Сертификат ${primary} выпущен способом $(nginx_le_renewal_method "$primary") — нужные имена добавьте в него сами"
+        rc=1
+      fi
+      ;;
+  esac
 
-  nginx_log "Webroot не сработал — certbot standalone для: ${hosts[*]}"
-  local -a email_args=(--register-unsafely-without-email)
-  [[ -z "$email" ]] || email_args=(-m "$email")
-  if ! nginx_certbot_standalone "$http_acme_port" certonly --standalone --non-interactive --agree-tos "${email_args[@]}" \
-    "${expand_flag[@]}" "${d_args[@]}"; then
-    systemctl start nginx 2>/dev/null || true
-    nginx_die "Не удалось получить сертификат Let's Encrypt для ${hosts[*]}"
+  if [[ "$rc" -eq 0 && -f "$cert_path" ]] && nginx_cert_valid_for "$cert_path" 0; then
+    nginx_log "Сертификат Let's Encrypt получен: ${NGINX_LE_HOSTS[*]}"
+    nginx_install_certbot_deploy_hook
+    return 0
   fi
-
-  systemctl start nginx 2>/dev/null || true
-  [[ -f "$cert_path" ]] || nginx_die "Сертификат не найден после certbot: $cert_path"
+  if [[ "$reason" == "срок действия"* ]] && nginx_cert_valid_for "$cert_path" 0; then
+    nginx_warn "Сертификат ${primary} скоро истекает, а продлить его не удалось — публикуем с прежним. Проверьте DNS и порт 80: certbot renew --dry-run"
+    return 0
+  fi
+  if [[ "${NGINX_FAIL_SOFT:-false}" == true ]]; then
+    nginx_warn "Не удалось получить сертификат Let's Encrypt для ${primary}"
+    return 1
+  fi
+  nginx_die "Не удалось получить сертификат Let's Encrypt для ${NGINX_LE_HOSTS[*]}"
 }
 
 nginx_generate_selfsigned_hosts() {
@@ -2404,7 +2461,6 @@ nginx_render_portal_template() {
     -e "s|__HTTP_PORT__|${http_port}|g" \
     -e "s|__SSL_CERT__|${ssl_cert}|g" \
     -e "s|__SSL_KEY__|${ssl_key}|g" \
-    -e "s|__UVICORN_PORT__|${backend_port}|g" \
     "$template")" || { nginx_warn "Не удалось сформировать vhost портала"; return 1; }
   [[ -n "$rendered" ]] || { nginx_warn "Пустой vhost портала"; return 1; }
   PANEL_BLOCKS="$portal_blocks" RENDERED="$rendered" python3 - <<'PY'
@@ -2436,6 +2492,8 @@ nginx_provision_portal_domain() {
   local panel_domain
   panel_domain="$(nginx_normalize_host "$(nginx_env_get DOMAIN)")"
   [[ -z "$panel_domain" ]] && panel_domain="$(nginx_normalize_host "${DOMAIN:-}")"
+  local old_portal
+  old_portal="$(nginx_normalize_host "$(nginx_env_get PORTAL_DOMAIN)")"
 
   if [[ -n "$panel_domain" && "$portal_domain" == "$panel_domain" ]]; then
     nginx_die "Хост портала не должен совпадать с доменом панели (${panel_domain})"
@@ -2465,9 +2523,10 @@ nginx_provision_portal_domain() {
     nginx_le)
       nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
       nginx_obtain_letsencrypt_cert_hosts "$email" "$portal_domain"
-      ssl_cert="/etc/letsencrypt/live/${portal_domain}/fullchain.pem"
-      ssl_key="/etc/letsencrypt/live/${portal_domain}/privkey.pem"
+      ssl_cert="$(nginx_letsencrypt_dir)/live/${portal_domain}/fullchain.pem"
+      ssl_key="$(nginx_letsencrypt_dir)/live/${portal_domain}/privkey.pem"
       nginx_install_portal_vhost "$portal_domain" "$backend_port" "$ssl_cert" "$ssl_key" "$https_port" "$http_port"
+      nginx_le_align_renewal "$portal_domain" webroot
       ;;
     nginx_selfsigned)
       nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
@@ -2481,6 +2540,11 @@ nginx_provision_portal_domain() {
       ;;
     nginx_custom)
       nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
+      if [[ -z "$ssl_cert" || -z "$ssl_key" ]] && [[ -n "$panel_domain" ]] \
+        && nginx_resolve_panel_ssl_cert_paths "$panel_domain"; then
+        ssl_cert="$NGINX_SSL_CERT"
+        ssl_key="$NGINX_SSL_KEY"
+      fi
       [[ -n "$ssl_cert" && -n "$ssl_key" ]] || nginx_die "Для nginx_custom нужны SSL_CERT и SSL_KEY"
       [[ -f "$ssl_cert" && -f "$ssl_key" ]] || nginx_die "Файлы сертификата не найдены: $ssl_cert / $ssl_key"
       if ! nginx_cert_covers_host "$ssl_cert" "$portal_domain"; then
@@ -2491,8 +2555,8 @@ nginx_provision_portal_domain() {
     uvicorn_le)
       [[ -n "$panel_domain" ]] || nginx_die "DOMAIN панели обязателен для uvicorn_le + портал"
       nginx_obtain_letsencrypt_cert_hosts "$email" "$panel_domain" "$portal_domain"
-      ssl_cert="/etc/letsencrypt/live/${panel_domain}/fullchain.pem"
-      ssl_key="/etc/letsencrypt/live/${panel_domain}/privkey.pem"
+      ssl_cert="$(nginx_letsencrypt_dir)/live/${panel_domain}/fullchain.pem"
+      ssl_key="$(nginx_letsencrypt_dir)/live/${panel_domain}/privkey.pem"
       nginx_env_set SSL_CERT "$ssl_cert"
       nginx_env_set SSL_KEY "$ssl_key"
       nginx_log "SAN-сертификат обновлён для uvicorn; перезапустите панель"
@@ -2525,6 +2589,9 @@ nginx_provision_portal_domain() {
   esac
 
   nginx_env_set PORTAL_DOMAIN "$portal_domain"
+  if [[ -n "$old_portal" && "$old_portal" != "$panel_domain" ]]; then
+    nginx_retire_previous_site "$old_portal" "$portal_domain"
+  fi
   local access_url
   if [[ "$mode" == "http_direct" || -z "$mode" ]]; then
     access_url="http://${portal_domain}:${backend_port}/"
@@ -2537,4 +2604,52 @@ nginx_provision_portal_domain() {
   fi
   echo "PORTAL_ACCESS_URL=${access_url}"
   nginx_log "Портал настроен: ${portal_domain} (режим ${mode:-http_direct})"
+}
+
+# nginx_remove_portal — снять клиентский портал: сайт, сертификат, PORTAL_DOMAIN. Код 1 — снято не всё.
+nginx_remove_portal() {
+  local portal="$1" panel mode cert conf name rc=0 in_use=false
+  local -a names=()
+  panel="$(nginx_normalize_host "$(nginx_env_get DOMAIN)")"
+  mode="$(nginx_env_get PUBLISH_MODE)"
+  [[ "$portal" != "$panel" ]] || nginx_die "${portal} — домен панели, а не портала"
+
+  nginx_conf_paths "$portal"
+  conf="$NGINX_CONF_FILE"
+  if [[ -f "$conf" ]]; then
+    nginx_retire_site "$portal" || return 1
+    [[ ! -f "$conf" ]] || return 1
+    nginx_log "Сайт портала снят: ${portal}"
+  else
+    nginx_log "Сайта портала ${portal} в nginx нет"
+  fi
+
+  cert="$(nginx_letsencrypt_dir)/live/${portal}"
+  if [[ -n "$(nginx_le_renewal_method "$portal")" ]]; then
+    ! grep -RqsF -- "$cert/" "$(nginx_sites_enabled_dir)" "$(nginx_conf_d_dir)" || in_use=true
+    if [[ "$in_use" == true || "$(nginx_cert_names "$cert/fullchain.pem")" != "$portal" ]]; then
+      nginx_warn "Сертификат ${portal} используется не только порталом — оставлен"
+    elif certbot delete --cert-name "$portal" --non-interactive; then
+      nginx_log "Сертификат ${portal} удалён"
+    else
+      nginx_warn "Сертификат ${portal} не удалён: certbot delete --cert-name ${portal}"
+      rc=1
+    fi
+  fi
+  # Общий сертификат панели: когда DNS портала исчезнет, certbot не продлит его целиком, вместе с именем панели.
+  cert="$(nginx_letsencrypt_dir)/live/${panel}/fullchain.pem"
+  if [[ "$mode" == uvicorn_le && -n "$panel" ]] && nginx_cert_names "$cert" | grep -Fxq -- "$portal"; then
+    names=("$panel")
+    while IFS= read -r name; do
+      [[ "$name" == "$panel" || "$name" == "$portal" ]] || names+=("$name")
+    done < <(nginx_cert_names "$cert")
+    if (trap - EXIT; NGINX_LE_EXACT_HOSTS=true nginx_obtain_letsencrypt_cert_hosts "" "${names[@]}"); then
+      nginx_log "Сертификат панели выпущен без имени портала; примените: systemctl restart ${SERVICE_NAME:-adminpanelaz}"
+    else
+      nginx_warn "Имя ${portal} осталось в сертификате панели: пока его DNS не ведёт сюда, автопродление не пройдёт"
+      rc=1
+    fi
+  fi
+  nginx_env_unset PORTAL_DOMAIN
+  return "$rc"
 }

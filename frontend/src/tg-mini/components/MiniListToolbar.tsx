@@ -17,7 +17,6 @@ interface MiniListToolbarProps {
   protocolCounts?: ProtocolCounts
   /** When set, only these protocol chips are shown (plus any implied by counts). */
   protocolOptions?: ProtocolFilter[]
-  className?: string
 }
 
 const PROTOCOL_OPTIONS: Array<{ value: ProtocolFilter; label: string }> = [

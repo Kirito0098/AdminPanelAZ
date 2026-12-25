@@ -141,18 +141,21 @@ describe('MaintenanceTab retention', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
   })
 
-  it('does not send a patch while the draft is invalid', async () => {
+  it('the autopurge switch saves only itself and keeps the unsaved periods in the form', async () => {
     api.getRetentionSettings.mockResolvedValue({ ...snapshot, enabled: true })
+    api.updateRetentionSettings.mockResolvedValue({ ...snapshot, enabled: false })
     render(<MaintenanceTab settings={null} />)
     fireEvent.click(await screen.findByText('Хранение и карта'))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
-    const traffic = await screen.findByLabelText('Трафик, дн.')
 
-    fireEvent.change(traffic, { target: { value: '0' } })
+    fireEvent.change(await screen.findByLabelText('Трафик, дн.'), { target: { value: '7' } })
     fireEvent.click(toggle)
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+    expect(api.updateRetentionSettings).toHaveBeenCalledWith({ enabled: false })
 
-    expect(api.updateRetentionSettings).not.toHaveBeenCalled()
-    expect(notif.error).toHaveBeenCalled()
+    api.updateRetentionSettings.mockResolvedValue({ ...snapshot, enabled: true })
+    fireEvent.click(toggle)
+    expect(((await screen.findByLabelText('Трафик, дн.')) as HTMLInputElement).value).toBe('7')
   })
 
   it('validates the retention bounds and rejects zero', () => {

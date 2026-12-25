@@ -19,10 +19,14 @@ const ACTIONS: { id: BulkUsersAction; label: string; hint: string }[] = [
   { id: 'delete', label: 'Удалить', hint: 'необратимо' },
 ]
 
+const DELETE_PHRASE = 'УДАЛИТЬ'
+
 interface BulkUsersActionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   userIds: number[]
+  /** Абоненты отмечены галочками; false — это весь текущий фильтр, удалять его нельзя. */
+  explicitSelection: boolean
   onDone: () => void
 }
 
@@ -30,6 +34,7 @@ export default function BulkUsersActionDialog({
   open,
   onOpenChange,
   userIds,
+  explicitSelection,
   onDone,
 }: BulkUsersActionDialogProps) {
   const { error: notifyError, success } = useNotifications()
@@ -40,6 +45,8 @@ export default function BulkUsersActionDialog({
   const [notifyTelegram, setNotifyTelegram] = useState(true)
   const [limitGb, setLimitGb] = useState('')
   const [targetIds, setTargetIds] = useState<number[]>(userIds)
+  const [canDelete, setCanDelete] = useState(explicitSelection)
+  const [deletePhrase, setDeletePhrase] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<BulkUsersResult | null>(null)
 
@@ -47,14 +54,19 @@ export default function BulkUsersActionDialog({
   useEffect(() => {
     if (open && !wasOpen.current) {
       setTargetIds(userIds)
+      setCanDelete(explicitSelection)
+      setAction('extend')
+      setDeletePhrase('')
       setResult(null)
       setSubmitting(false)
     }
     wasOpen.current = open
-  }, [open, userIds])
+  }, [open, userIds, explicitSelection])
 
   const limitParse = parseTrafficLimitGb(limitGb)
   const limitInvalid = action === 'set_traffic_limit' && limitParse.kind === 'invalid'
+  const deleteBlocked =
+    action === 'delete' && (!canDelete || result !== null || deletePhrase.trim() !== DELETE_PHRASE)
 
   const buildRequest = (): BulkUsersRequest => {
     const base: BulkUsersRequest = { action, user_ids: targetIds }
@@ -68,11 +80,15 @@ export default function BulkUsersActionDialog({
     if (action === 'set_traffic_limit') {
       base.traffic_limit_bytes = limitParse.kind === 'bytes' ? limitParse.bytes : null
     }
+    if (action === 'delete') {
+      base.confirm_count = targetIds.length
+      base.confirm_phrase = deletePhrase.trim()
+    }
     return base
   }
 
   const handleSubmit = async () => {
-    if (targetIds.length === 0 || limitInvalid) return
+    if (targetIds.length === 0 || limitInvalid || deleteBlocked) return
     setSubmitting(true)
     try {
       const res = await bulkUsers(buildRequest())
@@ -175,10 +191,25 @@ export default function BulkUsersActionDialog({
           </div>
         )}
 
-        {action === 'delete' && (
+        {action === 'delete' && !canDelete && (
           <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-            Удаление необратимо: {targetIds.length} абонент(ов) и их конфиги будут удалены.
+            Удалить весь фильтр нельзя. Закройте окно и отметьте нужных абонентов галочками.
           </p>
+        )}
+        {action === 'delete' && canDelete && (
+          <div className="space-y-2">
+            <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+              Удаление необратимо: {targetIds.length} абонент(ов) и их VPN-конфиги будут удалены.
+            </p>
+            <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
+            <Input
+              id="bulkDeletePhrase"
+              value={deletePhrase}
+              onChange={(e) => setDeletePhrase(e.target.value)}
+              autoComplete="off"
+              className="h-9"
+            />
+          </div>
         )}
 
         {result && (
@@ -218,9 +249,9 @@ export default function BulkUsersActionDialog({
             type="button"
             variant={action === 'delete' ? 'destructive' : 'default'}
             onClick={() => void handleSubmit()}
-            disabled={submitting || targetIds.length === 0 || limitInvalid}
+            disabled={submitting || targetIds.length === 0 || limitInvalid || deleteBlocked}
           >
-            {submitting ? 'Выполнение…' : 'Применить'}
+            {submitting ? 'Выполнение…' : action === 'delete' ? `Удалить: ${targetIds.length}` : 'Применить'}
           </Button>
         </div>
         {targetIds.length === 0 && (

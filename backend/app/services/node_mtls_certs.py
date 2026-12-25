@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -344,15 +343,6 @@ def generate_agent_cert_for_node(
 
 def agent_cert_path_for_node(node_id: int, root: Path | None = None) -> Path:
     return _agent_paths(node_id, root).agent_cert
-
-
-def agent_cert_sha256_for_node(node_id: int, root: Path | None = None) -> str | None:
-    """SHA-256 of the node agent certificate (DER) used to pin the agent identity."""
-    path = agent_cert_path_for_node(node_id, root)
-    if not path.is_file():
-        return None
-    cert = x509.load_pem_x509_certificate(path.read_bytes())
-    return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
 def read_agent_bundle_for_node(node_id: int) -> MtlsProvisionBundle:

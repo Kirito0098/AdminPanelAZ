@@ -227,11 +227,7 @@ export default function LoginPage() {
       const needsCaptcha =
         err instanceof ApiError &&
         (err.status === 400 || msg.toLowerCase().includes('капч'))
-      try {
-        notifyError(msg)
-      } catch {
-        console.error('Login failed:', msg)
-      }
+      notifyError(msg)
       if (needsCaptcha) {
         setCaptchaRequired(true)
         await refreshCaptcha()

@@ -511,6 +511,12 @@ describe('MonitoringPage: поток и автообновление', () => {
     await waitFor(() => expect(streamState.onError).toBeTypeOf('function'))
     await waitFor(() => expect(api.getMonitoring).toHaveBeenCalledTimes(1))
 
+    // Пока поток исправен, таймер тех же данных не запрашивает.
+    await act(async () => {
+      uiState.autoRefresh?.onAutoRefresh?.()
+    })
+    expect(api.getMonitoring).toHaveBeenCalledTimes(1)
+
     await act(async () => {
       streamState.onError?.('поток мониторинга упал')
     })

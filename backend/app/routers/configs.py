@@ -33,7 +33,8 @@ from app.services.self_service import (
 from app.services.client_portal import revoke_client_portal_links
 from app.services.config_access import can_mutate_config, can_view_config, list_accessible_configs
 from app.services.client_names import validate_new_client_name
-from app.services.config_provisioning import deprovision_config, provision_config
+from app.services.config_management import delete_managed_config, update_managed_config
+from app.services.config_provisioning import provision_config
 from app.services.user_provisioning import is_in_plan_config, user_has_plan
 from app.services.background_tasks import background_task_service
 from app.services.config_csv_ops import (
@@ -177,25 +178,6 @@ def _can_access_config(user: User, config: VpnConfig, db: Session | None = None)
             return True
         return config.owner_id == user.id
     return can_view_config(user, config, db)
-
-
-def _can_mutate_config(user: User, config: VpnConfig) -> bool:
-    return can_mutate_config(user, config)
-
-
-def _raise_if_cannot_mutate(user: User, config: VpnConfig) -> None:
-    if _can_mutate_config(user, config):
-        return
-    if (
-        user.role == UserRole.user
-        and config.owner_id == user.id
-        and not bool(getattr(user, "can_manage_configs", False))
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Управление конфигурациями отключено администратором",
-        )
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
 
 
 def _to_response(
@@ -758,74 +740,13 @@ def update_config(
     config = _get_config_for_active_node(db, config_id)
     if not config or not _can_access_config(current_user, config, db):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Конфигурация не найдена")
-    if current_user.role != UserRole.admin and is_in_plan_config(db, current_user, config):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Конфиг из плана нельзя менять напрямую — удалите конфиг целиком в Мои конфиги или обратитесь к администратору",
-        )
-    _raise_if_cannot_mutate(current_user, config)
-
-    require_ha_primary_for_client_ops(db)
-
-    metadata_changed = False
-    cert_renewed = False
-    renewed_days: int | None = None
-    cert_renew_warning: str | None = None
-
-    if payload.description is not None:
-        config.description = payload.description
-        metadata_changed = True
-    if payload.owner_id is not None:
-        if current_user.role != UserRole.admin:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Только администратор может менять владельца")
-        owner = db.query(User).filter(User.id == payload.owner_id).first()
-        if not owner:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Владелец не найден")
-        previous_owner_id = config.owner_id
-        config.owner_id = payload.owner_id
-        if previous_owner_id != payload.owner_id:
-            revoke_client_portal_links(db, node_id=config.node_id, client_name=config.client_name)
-        metadata_changed = True
-    if payload.cert_expire_days is not None and config.vpn_type == VpnType.openvpn:
-        adapter = get_active_adapter(db)
-        days = openvpn_cert_days_for_actor(current_user, payload.cert_expire_days)
-        adapter.add_openvpn_client(config.client_name, days)
-        finalize_openvpn_profiles_after_add(
-            adapter,
-            client_names=[config.client_name],
-            hosts=load_node_remote_hosts(db, config.node_id),
-        )
-        config.cert_expire_days = days
-        refresh_config_cert_expiry(config, adapter)
-        cert_renew_warning = revoke_superseded_client_certs(adapter, config.client_name)
-        cert_renewed = True
-        renewed_days = days
-
-    db.commit()
-    db.refresh(config)
-
-    node = get_active_node(db)
-    ha_sync_task_id: str | None = None
-    if cert_renewed and renewed_days is not None:
-        queued = enqueue_maybe_replicate_cert_renew(
-            db,
-            node_id=node.id,
-            primary_config=config,
-            cert_expire_days=renewed_days,
-            created_by_username=current_user.username,
-        )
-        if queued:
-            ha_sync_task_id = str(queued.get("task_id") or "") or None
-    if metadata_changed:
-        maybe_replicate_config_metadata(db, node_id=node.id, primary_config=config)
-
-    log_action(
+    ha_sync_task_id, cert_renew_warning = update_managed_config(
         db,
-        action="config_update",
-        user_id=current_user.id,
-        username=current_user.username,
-        remote_addr=_remote_addr(request),
-        details=f"id={config.id}, client={config.client_name}, owner={config.owner_id}",
+        config=config,
+        actor=current_user,
+        payload=payload,
+        guard_node=get_active_node(db),
+        request=request,
     )
     return _to_response(
         config,
@@ -851,37 +772,8 @@ def delete_config(
     config = _get_config_for_active_node(db, config_id)
     if not config or not _can_access_config(current_user, config, db):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Конфигурация не найдена")
-    if current_user.role != UserRole.admin and is_in_plan_config(db, current_user, config):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Конфиг из плана нельзя удалять напрямую — удалите конфиг целиком в Мои конфиги или обратитесь к администратору",
-        )
-    _raise_if_cannot_mutate(current_user, config)
-
-    require_ha_primary_for_client_ops(db)
-    deleted_id = config.id
-    client_name = config.client_name
-    owner = db.get(User, config.owner_id)
-    was_in_plan = owner is not None and is_in_plan_config(db, owner, config)
-    deprovision_config(db, config=config, actor=current_user, notify=True, request=request)
-    if was_in_plan and owner is not None:
-        from app.services.user_provisioning import enqueue_user_provision, recompute_provision_state
-
-        owner.provision_state = recompute_provision_state(db, owner)
-        db.commit()
-        enqueue_user_provision(
-            db,
-            user_id=owner.id,
-            actor_username=current_user.username,
-            confirm_deletions=False,
-        )
-    log_action(
-        db,
-        action="config_delete",
-        user_id=current_user.id,
-        username=current_user.username,
-        remote_addr=_remote_addr(request),
-        details=f"id={deleted_id}, client={client_name}",
+    client_name = delete_managed_config(
+        db, config=config, actor=current_user, guard_node=get_active_node(db), request=request
     )
     return MessageResponse(message=f"Клиент '{client_name}' удалён")
 

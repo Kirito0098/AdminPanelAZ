@@ -21,7 +21,6 @@ import type { Node } from '@/types'
 type GitStatus = {
   updates_available?: boolean
   commits_behind?: number
-  commits_ahead?: number
   diverged?: boolean
   local_hash?: string
   remote_hash?: string

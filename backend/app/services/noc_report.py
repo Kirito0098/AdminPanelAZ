@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, true
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -127,7 +127,7 @@ def _query_period_sessions(db: Session, *, since: datetime) -> list[TrafficSessi
         db.query(TrafficSessionState)
         .filter(
             or_(
-                TrafficSessionState.is_active.is_(True),
+                TrafficSessionState.is_active == true(),
                 TrafficSessionState.ended_at >= since_n,
                 TrafficSessionState.last_seen_at >= since_n,
             )
@@ -296,7 +296,7 @@ def build_noc_summary(db: Session) -> dict:
             TrafficSessionState.profile,
             func.count(TrafficSessionState.id),
         )
-        .filter(TrafficSessionState.is_active.is_(True))
+        .filter(TrafficSessionState.is_active == true())
         .group_by(TrafficSessionState.node_id, TrafficSessionState.profile)
         .all()
     )
@@ -973,22 +973,6 @@ def generate_weekly_image_bytes(db: Session, *, since: datetime | None = None, u
 
     report_data = build_weekly_report_data(db, since=since, until=until)
     return generate_weekly_image(report_data)
-
-
-def generate_weekly_image_file(
-    db: Session,
-    output_dir: Path | None = None,
-    *,
-    since: datetime | None = None,
-    until: datetime | None = None,
-) -> Path:
-    """Write weekly NOC PNG to disk and return its path."""
-    target_dir = output_dir or Path("data/reports")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    stamp = (_as_utc(until) or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-    path = target_dir / f"noc-weekly-{stamp}.png"
-    path.write_bytes(generate_weekly_image_bytes(db, since=since, until=until))
-    return path
 
 
 def send_weekly_image_report(

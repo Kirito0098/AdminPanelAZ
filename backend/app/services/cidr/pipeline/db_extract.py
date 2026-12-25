@@ -10,7 +10,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlparse
 
-from app.services.cidr.pipeline.parsers import _extract_bgp_tools_ipv4, _normalize_single_cidr
+from app.services.cidr.pipeline.parsers import _normalize_single_cidr
 
 ASN_TOKEN_PATTERN = re.compile(r"\bAS(\d{1,10})\b", re.IGNORECASE)
 SOURCE_NAME_ASN_PATTERN = re.compile(r"(?:^|[^0-9])as(\d{1,10})(?:[^0-9]|$)", re.IGNORECASE)
@@ -67,15 +67,6 @@ def _extract_asns_from_source_name(name):
     return asns
 
 
-def _extract_asns_from_text(text_data):
-    asns = set()
-    for token in ASN_TOKEN_PATTERN.findall(str(text_data or "")):
-        asn = _normalize_asn(token)
-        if asn is not None:
-            asns.add(asn)
-    return asns
-
-
 def _extract_asns_from_sources(sources):
     """Collect ASNs explicitly referenced in provider source names and URLs."""
     asns = set()
@@ -100,16 +91,6 @@ def _extract_cidrs_with_meta(text_data, source_format):
                 continue
             cidr = _normalize_single_cidr(line)
             if cidr:
-                items.append({"cidr": cidr, "region": None, "countries": None})
-        return items
-
-    if source_format == "cidr_text_scan":
-        candidates = _extract_bgp_tools_ipv4(text_data)
-        seen = set()
-        for raw in candidates:
-            cidr = _normalize_single_cidr(raw)
-            if cidr and cidr not in seen:
-                seen.add(cidr)
                 items.append({"cidr": cidr, "region": None, "countries": None})
         return items
 

@@ -235,14 +235,27 @@ export default function BackupTab() {
   const passwordResolverRef = useRef<((value: string | null) => void) | null>(null)
   const pendingRestoreRef = useRef(false)
 
-  const load = useCallback(async () => {
-    const [list, cfg, preRestore] = await Promise.all([getBackups(), getBackupSettings(), getPreRestoreSnapshots()])
+  const loadLists = useCallback(async () => {
+    const [list, preRestore] = await Promise.all([getBackups(), getPreRestoreSnapshots()])
     setBackups(list)
     setSnapshots(preRestore)
+  }, [])
+
+  /** После действия с копией: форма настроек не трогается, а сбой чтения списка не выдаётся за сбой действия. */
+  const refreshLists = useCallback(async () => {
+    try {
+      await loadLists()
+    } catch {
+      warning('Действие выполнено, но список копий не обновился — откройте раздел заново')
+    }
+  }, [loadLists, warning])
+
+  const load = useCallback(async () => {
+    const [cfg] = await Promise.all([getBackupSettings(), loadLists()])
     setSettings(cfg)
     setSettingsDraft(cfg)
     setLoadError(null)
-  }, [])
+  }, [loadLists])
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -343,15 +356,24 @@ export default function BackupTab() {
     return files
   }, [includeAntizapretBackup, includeAwg2Backup])
 
+  const warnIncomplete = (entry: BackupEntry) => {
+    const warnings = entry.warnings ?? []
+    if (warnings.length === 0) return false
+    warning(`Копия создана, но в неё вошло не всё: ${warnings.join('; ')}`)
+    return true
+  }
+
   const handleSendTelegram = async () => {
     if (backupBusyRef.current) return
     backupBusyRef.current = true
     setBackupBusy(true)
     try {
-      await withInline(async () => {
-        await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
-        await load()
+      const entry = await withInline(async () => {
+        const created = await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
+        await refreshLists()
+        return created
       }, 'Создание и отправка в Telegram...')
+      if (warnIncomplete(entry)) return
       success(
         includeAntizapretBackup
           ? 'В Telegram отправлены 2 файла: AdminPanel и AntiZapret'
@@ -370,10 +392,12 @@ export default function BackupTab() {
     backupBusyRef.current = true
     setBackupBusy(true)
     try {
-      await withInline(async () => {
-        await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
-        await load()
+      const entry = await withInline(async () => {
+        const created = await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
+        await refreshLists()
+        return created
       }, 'Создание копии...')
+      if (warnIncomplete(entry)) return
       success('Резервная копия создана')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось создать копию')
@@ -481,7 +505,7 @@ export default function BackupTab() {
       onConfirm: async () => {
         try {
           await deletePreRestoreSnapshot(snapshot.snapshot_id)
-          await load()
+          await refreshLists()
           success('Копия удалена')
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
@@ -521,7 +545,7 @@ export default function BackupTab() {
       try {
         const uploaded = await withInline(async () => {
           const entry = await uploadBackup(file, restoreAfterUpload, uploadPassword)
-          if (!restoreAfterUpload) await load()
+          if (!restoreAfterUpload) await refreshLists()
           return entry
         }, restoreAfterUpload ? 'Загрузка, восстановление и перезапуск...' : 'Загрузка архива...')
         if (restoreAfterUpload) {
@@ -568,7 +592,7 @@ export default function BackupTab() {
       onConfirm: async () => {
         try {
           await deleteBackup(fileName)
-          await load()
+          await refreshLists()
           success('Архив удалён')
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')

@@ -409,23 +409,3 @@ def test_replicas_in_all_online_target_are_not_deployed_twice(monkeypatch, ha_en
 
 
 # --- background task wiring -------------------------------------------------
-
-
-def test_task_routing_apply_uses_ips_only():
-    adapter = MagicMock()
-    adapter.sync_cidr_providers.return_value = {"restored": []}
-    adapter.apply_config_changes.return_value = "doall ok"
-
-    result = background_task_service.task_routing_apply(adapter, recreate_profiles=False)
-
-    adapter.apply_config_changes.assert_called_once_with(ips_only=True)
-    assert result["message"] == "Маршрутизация применена (doall.sh)"
-
-
-def test_task_run_doall_uses_full_apply():
-    adapter = MagicMock()
-    adapter.apply_config_changes.return_value = "doall ok"
-
-    background_task_service.task_run_doall(adapter, recreate_profiles=False)
-
-    adapter.apply_config_changes.assert_called_once_with(ips_only=False)

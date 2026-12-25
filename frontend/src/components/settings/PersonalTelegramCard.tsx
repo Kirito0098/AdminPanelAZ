@@ -213,7 +213,7 @@ export default function PersonalTelegramCard() {
               </div>
             ) : (
               <div className="space-y-3">
-                <TelegramLinkCodeForm idPrefix="personal-telegram" onRequest={handleGetLinkCode} />
+                <TelegramLinkCodeForm onRequest={handleGetLinkCode} />
                 {botUrl ? (
                   <Button type="button" variant="outline" className="gap-1.5" asChild>
                     <a href={botUrl} target="_blank" rel="noreferrer">

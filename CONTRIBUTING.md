@@ -16,7 +16,7 @@
 4. **Фичи:** учитывать feature toggles и активный узел (`FeatureModulesContext`, `NodeContext`).
 5. **Секреты:** `.env`, ключи, `*.pem`, GeoIP `*.mmdb` — только локально.
 6. **Проверки:** как в CI — ruff, bandit, eslint (advisory), shellcheck `-S warning` для `install.sh` и `scripts/*.sh`.
-7. **Ключ NodeSource:** `install.sh` принимает ключ репозитория NodeSource только с отпечатком `NODESOURCE_KEY_FINGERPRINT`. Если NodeSource сменит ключ, установка Node.js остановится с ошибкой «Ключ NodeSource не совпал». Тогда сверить новый отпечаток с [инструкцией NodeSource](https://github.com/nodesource/distributions) и обновить `NODESOURCE_KEY_FINGERPRINT` в `install.sh` и `NODESOURCE_FPR` в `scripts/test-install-nodejs-lts.sh`.
+7. **Ключ NodeSource:** `install.sh` принимает ключ репозитория NodeSource только с отпечатком `NODESOURCE_KEY_FINGERPRINT`. Если NodeSource сменит ключ, установка Node.js остановится с ошибкой «Ключ NodeSource не совпал». Тогда сверить новый отпечаток с [инструкцией NodeSource](https://github.com/nodesource/distributions) и обновить `NODESOURCE_KEY_FINGERPRINT` в `scripts/node-runtime.sh` и `NODESOURCE_FPR` в `scripts/test-install-nodejs-lts.sh`.
 8. **Ветки релиза и Dependabot:** изменения идут в `release/X.Y.Z`, в `main` — одним PR, когда релиз готов. В `.github/dependabot.yml` всегда остаётся `target-branch: "main"`: Dependabot читает этот файл только из `main`, поэтому переключать его на ветку релиза бесполезно. PR Dependabot, которые не входят в ближайший релиз, закрывайте без merge.
 
 Security-критичные зоны (auth, middleware, public download, telegram webhook, rate limit) — правки с отдельным ревью безопасности.

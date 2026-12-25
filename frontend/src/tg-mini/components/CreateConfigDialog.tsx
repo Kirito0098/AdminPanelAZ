@@ -32,7 +32,7 @@ import {
 import { AWG2_TTL_OPTIONS } from '@/components/awg2/utils'
 import { PROTOCOL_ORDER, protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
-import type { SelfServiceQuota, User, VpnType } from '@/types'
+import type { User, VpnType } from '@/types'
 
 async function setTrafficLimitForProtocol(
   protocol: VpnType,
@@ -55,12 +55,10 @@ async function setTrafficLimitForProtocol(
 interface CreateConfigDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  isAdmin: boolean
   currentUserId?: number
   openvpnEnabled: boolean
   wireguardEnabled: boolean
   awg2Enabled: boolean
-  quota: SelfServiceQuota | null
   users: User[]
   onCreated: () => void
 }
@@ -68,12 +66,10 @@ interface CreateConfigDialogProps {
 export default function CreateConfigDialog({
   open,
   onOpenChange,
-  isAdmin,
   currentUserId,
   openvpnEnabled,
   wireguardEnabled,
   awg2Enabled,
-  quota,
   users,
   onCreated,
 }: CreateConfigDialogProps) {
@@ -157,7 +153,7 @@ export default function CreateConfigDialog({
     protocol: VpnType,
     dateValue: string,
   ): Promise<string | null> => {
-    if (!isAdmin || !dateValue) return null
+    if (!dateValue) return null
     const iso = accessDateToIso(dateValue)
     if (!iso) return 'некорректная дата доступа'
     try {
@@ -197,7 +193,6 @@ export default function CreateConfigDialog({
     }
     const parsedCertDays = Number(certDays)
     if (
-      isAdmin &&
       selectedProtocols.includes('openvpn') &&
       (!Number.isFinite(parsedCertDays) || parsedCertDays < 1 || parsedCertDays > 3650)
     ) {
@@ -206,7 +201,7 @@ export default function CreateConfigDialog({
     }
     let parsedLimit: number | null = null
     let period: number | null = null
-    if (isAdmin && trafficLimitEnabled) {
+    if (trafficLimitEnabled) {
       parsedLimit = Number.parseFloat(limitValue)
       if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
         setError('Укажите корректный лимит трафика')
@@ -231,10 +226,10 @@ export default function CreateConfigDialog({
           await createConfig({
             client_name: trimmedName,
             vpn_type: vpnType,
-            cert_expire_days: isAdmin && vpnType === 'openvpn' ? parsedCertDays : undefined,
+            cert_expire_days: vpnType === 'openvpn' ? parsedCertDays : undefined,
             description: description.trim() || undefined,
-            owner_id: isAdmin && ownerId ? ownerId : undefined,
-            ttl: isAdmin && vpnType === 'amneziawg2' && ttl !== 'none' ? ttl : undefined,
+            owner_id: ownerId ? ownerId : undefined,
+            ttl: vpnType === 'amneziawg2' && ttl !== 'none' ? ttl : undefined,
           })
           created.push(vpnType)
           const nextAccessErr = await applyAccessUntilAfterCreate(
@@ -285,8 +280,6 @@ export default function CreateConfigDialog({
     }
   }
 
-  const quotaReached = quota != null && !quota.unlimited && !quota.can_create
-  const busy = submitting
   const createLabel =
     selectedProtocols.length > 1 ? `Создать · ${selectedProtocols.length}` : 'Создать'
 
@@ -304,13 +297,6 @@ export default function CreateConfigDialog({
           </DialogHeader>
 
           <div className="tg-mini-config-sheet-body space-y-4">
-            {quota && !quota.unlimited && (
-              <p className="text-xs text-muted-foreground">
-                Использовано {quota.used} из {quota.limit}
-                {quotaReached ? ' — лимит достигнут' : ''}
-              </p>
-            )}
-
             <div className="space-y-2">
               <Label htmlFor="tg-mini-client-name">Имя конфига</Label>
               <Input
@@ -319,7 +305,7 @@ export default function CreateConfigDialog({
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="client_01"
                 autoComplete="off"
-                disabled={busy || quotaReached}
+                disabled={submitting}
               />
             </div>
 
@@ -335,7 +321,7 @@ export default function CreateConfigDialog({
                     <button
                       key={type}
                       type="button"
-                      disabled={busy || quotaReached}
+                      disabled={submitting}
                       onClick={() => toggleProtocol(type)}
                       aria-pressed={checked}
                       className={cn(
@@ -353,7 +339,7 @@ export default function CreateConfigDialog({
               </div>
             </div>
 
-            {isAdmin && selectedProtocols.includes('openvpn') && (
+            {selectedProtocols.includes('openvpn') && (
               <div className="space-y-2">
                 <Label htmlFor="tg-mini-cert-days">Срок сертификата OpenVPN (дней)</Label>
                 <Input
@@ -363,15 +349,15 @@ export default function CreateConfigDialog({
                   max={3650}
                   value={certDays}
                   onChange={(e) => setCertDays(e.target.value)}
-                  disabled={busy || quotaReached}
+                  disabled={submitting}
                 />
               </div>
             )}
 
-            {isAdmin && selectedProtocols.includes('amneziawg2') && (
+            {selectedProtocols.includes('amneziawg2') && (
               <div className="space-y-2">
                 <Label htmlFor="tg-mini-awg2-ttl">TTL {protocolLabel('amneziawg2')}</Label>
-                <Select value={ttl} onValueChange={setTtl} disabled={busy || quotaReached}>
+                <Select value={ttl} onValueChange={setTtl} disabled={submitting}>
                   <SelectTrigger id="tg-mini-awg2-ttl">
                     <SelectValue />
                   </SelectTrigger>
@@ -386,86 +372,82 @@ export default function CreateConfigDialog({
               </div>
             )}
 
-            {isAdmin && (
-              <div className="space-y-3 rounded-lg border border-border/80 p-3">
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    className="mt-1 h-4 w-4 rounded border-input"
-                    checked={trafficLimitEnabled}
-                    onChange={(e) => setTrafficLimitEnabled(e.target.checked)}
-                    disabled={busy || quotaReached}
-                  />
-                  <span>
-                    <span className="block text-sm font-medium">Лимит трафика</span>
-                    <span className="text-xs text-muted-foreground">
-                      На все выбранные конфигурации. Без периода — на весь срок; с периодом —
-                      обновление каждый день, раз в 7 дней или месяц.
-                    </span>
+            <div className="space-y-3 rounded-lg border border-border/80 p-3">
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  className="mt-1 h-4 w-4 rounded border-input"
+                  checked={trafficLimitEnabled}
+                  onChange={(e) => setTrafficLimitEnabled(e.target.checked)}
+                  disabled={submitting}
+                />
+                <span>
+                  <span className="block text-sm font-medium">Лимит трафика</span>
+                  <span className="text-xs text-muted-foreground">
+                    На все выбранные конфигурации. Без периода — на весь срок; с периодом —
+                    обновление каждый день, раз в 7 дней или месяц.
                   </span>
-                </label>
-                {trafficLimitEnabled && (
-                  <div className="space-y-3">
-                    <div className="space-y-2">
-                      <Label htmlFor="tg-mini-limit-value">Объём</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="tg-mini-limit-value"
-                          type="number"
-                          min={0.01}
-                          step="any"
-                          value={limitValue}
-                          onChange={(e) => setLimitValue(e.target.value)}
-                          disabled={busy || quotaReached}
-                        />
-                        <select
-                          className="w-[5.5rem] shrink-0 rounded-md border border-input bg-background px-2 text-sm"
-                          value={limitUnit}
-                          onChange={(e) => setLimitUnit(e.target.value)}
-                          disabled={busy || quotaReached}
-                        >
-                          <option value="MB">MB</option>
-                          <option value="GB">GB</option>
-                          <option value="TB">TB</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="tg-mini-limit-period">Период</Label>
+                </span>
+              </label>
+              {trafficLimitEnabled && (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="tg-mini-limit-value">Объём</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="tg-mini-limit-value"
+                        type="number"
+                        min={0.01}
+                        step="any"
+                        value={limitValue}
+                        onChange={(e) => setLimitValue(e.target.value)}
+                        disabled={submitting}
+                      />
                       <select
-                        id="tg-mini-limit-period"
-                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        value={limitPeriodDays}
-                        onChange={(e) => setLimitPeriodDays(e.target.value)}
-                        disabled={busy || quotaReached}
+                        className="w-[5.5rem] shrink-0 rounded-md border border-input bg-background px-2 text-sm"
+                        value={limitUnit}
+                        onChange={(e) => setLimitUnit(e.target.value)}
+                        disabled={submitting}
                       >
-                        <option value="">Всё время (без сброса)</option>
-                        <option value="1">1 день (календарный)</option>
-                        <option value="7">7 дней (пн–вс)</option>
-                        <option value="30">30 дней (месяц)</option>
+                        <option value="MB">MB</option>
+                        <option value="GB">GB</option>
+                        <option value="TB">TB</option>
                       </select>
                     </div>
                   </div>
-                )}
-              </div>
-            )}
+                  <div className="space-y-2">
+                    <Label htmlFor="tg-mini-limit-period">Период</Label>
+                    <select
+                      id="tg-mini-limit-period"
+                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      value={limitPeriodDays}
+                      onChange={(e) => setLimitPeriodDays(e.target.value)}
+                      disabled={submitting}
+                    >
+                      <option value="">Всё время (без сброса)</option>
+                      <option value="1">1 день (календарный)</option>
+                      <option value="7">7 дней (пн–вс)</option>
+                      <option value="30">30 дней (месяц)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
 
-            {isAdmin && (
-              <div className="space-y-2">
-                <Label htmlFor="tg-mini-access-until">Доступ до</Label>
-                <Input
-                  id="tg-mini-access-until"
-                  type="date"
-                  value={accessUntilDate}
-                  min={localIsoDate()}
-                  onChange={(e) => setAccessUntilDate(e.target.value)}
-                  disabled={busy || quotaReached}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Необязательно. Одна дата для всех выбранных конфигураций.
-                </p>
-              </div>
-            )}
+            <div className="space-y-2">
+              <Label htmlFor="tg-mini-access-until">Доступ до</Label>
+              <Input
+                id="tg-mini-access-until"
+                type="date"
+                value={accessUntilDate}
+                min={localIsoDate()}
+                onChange={(e) => setAccessUntilDate(e.target.value)}
+                disabled={submitting}
+              />
+              <p className="text-xs text-muted-foreground">
+                Необязательно. Одна дата для всех выбранных конфигураций.
+              </p>
+            </div>
 
             <div className="space-y-2">
               <Label htmlFor="tg-mini-description">Описание</Label>
@@ -474,20 +456,18 @@ export default function CreateConfigDialog({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Необязательно"
-                disabled={busy || quotaReached}
+                disabled={submitting}
               />
             </div>
 
-            {isAdmin && (
-              <ConfigOwnerSelect
-                id="tg-mini-config-owner"
-                users={users}
-                value={ownerId}
-                onChange={setOwnerId}
-                disabled={busy || quotaReached}
-                description="Владелец увидит все конфиги"
-              />
-            )}
+            <ConfigOwnerSelect
+              id="tg-mini-config-owner"
+              users={users}
+              value={ownerId}
+              onChange={setOwnerId}
+              disabled={submitting}
+              description="Владелец увидит все конфиги"
+            />
 
             {error && <p className="text-destructive text-sm">{error}</p>}
           </div>
@@ -497,7 +477,7 @@ export default function CreateConfigDialog({
               type="submit"
               className="w-full gap-2"
               size="lg"
-              disabled={busy || quotaReached || selectedProtocols.length === 0}
+              disabled={submitting || selectedProtocols.length === 0}
             >
               {submitting ? (
                 <Loader2 size={18} className="animate-spin" aria-hidden />

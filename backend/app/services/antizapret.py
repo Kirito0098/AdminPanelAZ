@@ -1,3 +1,4 @@
+import functools
 import io
 import logging
 import os
@@ -23,7 +24,7 @@ from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
 from app.services.path_stash import stashed
-from app.services.profile_files import iter_client_profile_paths, script_profile_name
+from app.services.profile_files import ProfileDirIndex, profile_files_batch_key, script_profile_name
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -569,6 +570,24 @@ class AntiZapretService:
         return AntizapretBackupService(install_dir=self.base_path).get_config_file_fingerprints()
 
     def get_profile_files(self, client_name: str, vpn_type: VpnType) -> list[dict[str, str]]:
+        return self._profile_files(client_name, vpn_type, ProfileDirIndex(), self._wg_clients_by_address)
+
+    def get_profile_files_batch(self, clients: list[tuple[str, VpnType]]) -> dict[str, list[dict[str, str]]]:
+        """Same answers as ``get_profile_files``, with each directory and server config read once."""
+        index = ProfileDirIndex()
+        wg_clients = functools.cache(self._wg_clients_by_address)
+        return {
+            profile_files_batch_key(name, vpn_type): self._profile_files(name, vpn_type, index, wg_clients)
+            for name, vpn_type in clients
+        }
+
+    def _profile_files(
+        self,
+        client_name: str,
+        vpn_type: VpnType,
+        index: ProfileDirIndex,
+        wg_clients: Callable[[str], dict[str, list[str]]],
+    ) -> list[dict[str, str]]:
         files: list[dict[str, str]] = []
         if vpn_type == VpnType.openvpn:
             search_dirs = [
@@ -581,7 +600,7 @@ class AntiZapretService:
             ]
             for proto, variant, label, suffix in search_dirs:
                 directory = self.client_dir / proto / variant
-                for path in self._client_profile_paths(directory, client_name, suffix, _openvpn_profile_owner):
+                for path in self._client_profile_paths(index, directory, client_name, suffix, _openvpn_profile_owner):
                     files.append({
                         "protocol": "openvpn",
                         "variant": label,
@@ -597,7 +616,11 @@ class AntiZapretService:
             ]:
                 directory = self.client_dir / proto / variant
                 for path in self._client_profile_paths(
-                    directory, client_name, suffix, lambda content, iface=variant: self._wg_profile_owner(content, iface)
+                    index,
+                    directory,
+                    client_name,
+                    suffix,
+                    lambda content, iface=variant: self._wg_profile_owner(content, wg_clients(iface)),
                 ):
                     files.append({
                         "protocol": proto,
@@ -609,19 +632,23 @@ class AntiZapretService:
 
     @staticmethod
     def _client_profile_paths(
-        directory: Path, client_name: str, suffix: str, owner_of: Callable[[str], str | None]
+        index: ProfileDirIndex,
+        directory: Path,
+        client_name: str,
+        suffix: str,
+        owner_of: Callable[[str], str | None],
     ) -> list[Path]:
         """Profiles of one client, including those whose name ``client.sh`` shortened.
 
         ``antizapret-client`` and ``client`` share one file, so a shortened name is accepted only when
         the profile itself proves whose it is.
         """
-        paths = iter_client_profile_paths(directory, client_name, suffix)
+        paths = index.paths(directory, client_name, suffix)
         short_name = script_profile_name(client_name)
         if paths or not short_name or short_name == client_name:
             return paths
         owned: list[Path] = []
-        for path in iter_client_profile_paths(directory, short_name, suffix):
+        for path in index.paths(directory, short_name, suffix):
             try:
                 owner = owner_of(path.read_text(encoding="utf-8", errors="replace"))
             except OSError as exc:
@@ -631,16 +658,24 @@ class AntiZapretService:
                 owned.append(path)
         return owned
 
-    def _wg_profile_owner(self, content: str, interface: str) -> str | None:
-        """Client whose tunnel address on ``interface`` is the profile's ``Address``."""
-        from app.services.client_local_ip import normalize_tunnel_ip, parse_wireguard_allowed_ips_by_client
+    def _wg_clients_by_address(self, interface: str) -> dict[str, list[str]]:
+        """Clients of the server config of ``interface`` by tunnel address."""
+        from app.services.client_local_ip import parse_wireguard_allowed_ips_by_client
+
+        clients: dict[str, list[str]] = {}
+        for name, ips in parse_wireguard_allowed_ips_by_client(self.read_wireguard_server_config(interface)).items():
+            for address in set(ips):
+                clients.setdefault(address, []).append(name)
+        return clients
+
+    @staticmethod
+    def _wg_profile_owner(content: str, clients_by_address: dict[str, list[str]]) -> str | None:
+        """Client whose tunnel address is the profile's ``Address``; shared addresses prove nothing."""
+        from app.services.client_local_ip import normalize_tunnel_ip
 
         match = _WG_ADDRESS_RE.search(content)
         address = normalize_tunnel_ip(match.group(1)) if match else None
-        if not address:
-            return None
-        clients = parse_wireguard_allowed_ips_by_client(self.read_wireguard_server_config(interface))
-        owners = [name for name, ips in clients.items() if address in ips]
+        owners = clients_by_address.get(address, []) if address else []
         return owners[0] if len(owners) == 1 else None
 
     def read_profile_file(self, path: str) -> str:
@@ -1290,7 +1325,8 @@ class AntiZapretService:
             for path, (old, _new) in wg_patches.items():
                 path.write_text(old, encoding="utf-8")
             rollback_errors: list[str] = []
-            for unit in restarted:
+            # Упавшая служба тоже: с прежним конфигом она должна подняться.
+            for unit in units[: len(restarted) + 1]:
                 try:
                     self.restart_service(unit)
                 except HTTPException as rollback_exc:

@@ -7,8 +7,6 @@ import hmac
 import json
 import logging
 import re
-import threading
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -294,16 +292,3 @@ def _safe_delivery_error(exc: Exception, url: str) -> str:
 
 
 event_webhook_service = EventWebhookService()
-
-
-def run_webhook_delivery_loop(stop_event: threading.Event | None = None) -> None:
-    while True:
-        if stop_event and stop_event.is_set():
-            return
-        try:
-            event_webhook_service.process_pending_deliveries()
-        except Exception:
-            logger.exception("Webhook loop iteration failed")
-        if stop_event and stop_event.is_set():
-            return
-        time.sleep(max(5, int(get_settings().event_webhook_retry_interval_seconds)))

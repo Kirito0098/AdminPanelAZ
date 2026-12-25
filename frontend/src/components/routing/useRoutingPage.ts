@@ -105,8 +105,6 @@ export function useRoutingPage() {
     confirmAction: confirm.confirmAction,
     setConfirmAction: confirm.setConfirmAction,
     load: routing.load,
-    withPipelineAction: actions.withPipelineAction,
-    withAction: actions.withAction,
     executeConfirm: confirm.executeConfirm,
     toggleProvider: actions.toggleProvider,
     refreshCidrDb: actions.refreshCidrDb,
@@ -127,6 +125,7 @@ export function useRoutingPage() {
     setCustomWizardOpen: actions.setCustomWizardOpen,
     customWizardLoading: actions.customWizardLoading,
     submitCustomProvider: actions.submitCustomProvider,
+    removeManualEntry: actions.removeManualEntry,
     clearCidrDbData: actions.clearCidrDbData,
   }
 }

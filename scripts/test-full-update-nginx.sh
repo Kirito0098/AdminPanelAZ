@@ -22,7 +22,8 @@ cat >"$INSTALL/scripts/refresh-systemd-units.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "refresh SYSTEMD_UNIT_DIR=$SYSTEMD_UNIT_DIR" >>"$CALLS"
 EOF
-chmod +x "$TMP/venv/bin/pip"
+printf '#!/usr/bin/env bash\necho 3.12.3\n' >"$TMP/venv/bin/python"
+chmod +x "$TMP/venv/bin/pip" "$TMP/venv/bin/python"
 NGINX_ENV='DOMAIN=panel.example.com
 PORTAL_DOMAIN=portal.example.com
 PUBLISH_MODE=nginx_le

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -132,13 +133,27 @@ def _load_awg2_archive(include: bool) -> bytes | None:
         return None
 
 
+def _panel_retention(manager: BackupManager) -> int:
+    """How many archives the panel keeps; nothing is pruned when the setting cannot be read."""
+    try:
+        conn = sqlite3.connect(f"{manager.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = 'backup_retention'").fetchone()
+        finally:
+            conn.close()
+        return max(1, int(row[0] or 5)) if row else 5
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"WARN: не удалось прочитать срок хранения, старые архивы не удаляются: {exc}", file=sys.stderr)
+        return len(manager.list_backups()) + 1
+
+
 def cmd_create(args: argparse.Namespace) -> int:
     install_dir = os.path.abspath(args.install_dir)
     manager = _build_manager(install_dir)
     if not args.keep_running:
         _service_control("stop", install_dir=install_dir, allow_failure=True)
     try:
-        retention = len(manager.list_backups()) + 1 if args.no_prune else 5
+        retention = len(manager.list_backups()) + 1 if args.no_prune else _panel_retention(manager)
         result = manager.create_backup(
             include_configs=args.include_configs,
             config_contents=_load_config_contents(args.include_configs, install_dir=install_dir),

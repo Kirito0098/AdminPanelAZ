@@ -1,4 +1,5 @@
-import { apiFetch } from './http'
+import { apiFetch, SERVER_UNREACHABLE_MESSAGE } from './http'
+import { apiBase } from '@/lib/panelBase'
 import type { PortalAppLinks } from '@/lib/portalAppDownloads'
 import type { ClosedAccessView, PortalLinkResponse } from '@/types'
 
@@ -111,11 +112,8 @@ export async function rotateUserPortalLink(userId: number) {
   })
 }
 
-import { SERVER_UNREACHABLE_MESSAGE } from './http'
-
 /** Публичные вызовы портала без auth: сетевой обрыв приводим к русскому тексту. */
 async function publicFetch(path: string, init: RequestInit): Promise<Response> {
-  const { apiBase } = await import('../lib/panelBase')
   try {
     return await fetch(`${apiBase}${path}`, init)
   } catch {

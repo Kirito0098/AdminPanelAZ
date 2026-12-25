@@ -7,7 +7,9 @@ from typing import Any
 
 # conntrack -L style (nf_conntrack):
 # tcp 6 100 ESTABLISHED src=1.2.3.4 dst=5.6.7.8 sport=12345 dport=443 \
-#   src=9.9.9.9 dst=5.6.7.8 sport=50443 dport=12345 [ASSURED] ...
+#   src=9.9.9.9 dst=5.6.7.8 sport=50443 dport=23456 [ASSURED] ...
+# The first tuple is what the client sent, the second is the reply the proxy expects from the
+# VPN server: its dport is the source port the server sees (kept equal to sport when free).
 _TUPLE_RE = re.compile(
     r"src=(?P<src>\d{1,3}(?:\.\d{1,3}){3})\s+"
     r"dst=(?P<dst>\d{1,3}(?:\.\d{1,3}){3})\s+"
@@ -38,10 +40,11 @@ def parse_conntrack_mappings(text: str) -> list[dict[str, Any]]:
         dest_port = None
         proxy_sport = None
         if reply:
-            # For DNAT, reply src is usually the real destination
             dest_ip = reply["src"]
             dest_port = int(reply["sport"])
-            proxy_sport = int(orig["dport"])
+            # Without DNAT the connection ends on the proxy itself (SSH, panel): nobody behind it.
+            if dest_ip != orig["dst"]:
+                proxy_sport = int(reply["dport"])
         key = (client_ip, client_port, dest_ip, dest_port, proxy_sport)
         if key in seen:
             continue

@@ -22,6 +22,7 @@ import {
   protocolFilterForVpnType,
   protocolFiltersForPolicy,
 } from '@/tg-mini/lib/vpnVisibility'
+import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getConfigQuota } from '@/api/configs'
 import {
@@ -29,6 +30,7 @@ import {
   deleteTgMePlanConfig,
   getTgConfigFiles,
   getTgMeConfigs,
+  getTgMeTask,
   redeemTgMeCode,
   sendTgConfig,
 } from '@/tg-mini/api'
@@ -76,6 +78,30 @@ export default function Configs() {
   )
 }
 
+interface Feedback {
+  tone: 'success' | 'error' | 'info'
+  text: string
+}
+
+const PLAN_POLL_INTERVAL_MS = 2000
+const PLAN_POLL_TIMEOUT_MS = 180_000
+
+function FeedbackLine({ feedback }: { feedback: Feedback }) {
+  return (
+    <p
+      role="status"
+      className={cn(
+        'text-xs',
+        feedback.tone === 'error' && 'text-destructive',
+        feedback.tone === 'success' && 'text-emerald-600 dark:text-emerald-400',
+        feedback.tone === 'info' && 'text-muted-foreground',
+      )}
+    >
+      {feedback.text}
+    </p>
+  )
+}
+
 function UserConfigs() {
   const { isAdmin, settings, features } = useTgAuth()
   const [configs, setConfigs] = useState<TgMeConfig[]>([])
@@ -83,7 +109,7 @@ function UserConfigs() {
   const [planNames, setPlanNames] = useState<TgMePlanName[]>([])
   const [planDelete, setPlanDelete] = useState<TgMePlanName | null>(null)
   const [planDeleting, setPlanDeleting] = useState(false)
-  const [planFeedback, setPlanFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [planFeedback, setPlanFeedback] = useState<Feedback | null>(null)
   const [quota, setQuota] = useState<SelfServiceQuota | null>(null)
   const [status, setStatus] = useState<TgMeStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -101,6 +127,8 @@ function UserConfigs() {
   const [planAdding, setPlanAdding] = useState(false)
   const [redeemCode, setRedeemCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
+  const [redeemFeedback, setRedeemFeedback] = useState<Feedback | null>(null)
+  const { polling: planApplying, startPoll } = useBackgroundTaskPoll()
 
   const load = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent ?? false
@@ -277,13 +305,40 @@ function UserConfigs() {
     }
   }
 
+  /** План применяется на серверах в фоне: итог показываем, когда задача закончилась. */
+  const watchPlanTask = (taskId: string, progress: string, done: string) => {
+    setPlanFeedback({ tone: 'info', text: progress })
+    startPoll(taskId, {
+      fetchTask: getTgMeTask,
+      showProgress: false,
+      intervalMs: PLAN_POLL_INTERVAL_MS,
+      timeoutMs: PLAN_POLL_TIMEOUT_MS,
+      onComplete: () => {
+        setPlanFeedback({ tone: 'success', text: done })
+        void load({ silent: true })
+      },
+      onError: (task, message) => {
+        setPlanFeedback(
+          task?.status === 'failed'
+            ? { tone: 'error', text: message }
+            : { tone: 'info', text: 'Изменения ещё применяются. Обновите список через минуту.' },
+        )
+        void load({ silent: true })
+      },
+    })
+  }
+
   const handlePlanAdd = async () => {
     setPlanAdding(true)
+    setPlanFeedback(null)
     try {
-      await createTgMePlanConfig()
-      void load({ silent: true })
+      const { task_id } = await createTgMePlanConfig()
+      watchPlanTask(task_id, 'Создаём конфиг на серверах…', 'Конфиг добавлен')
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Ошибка добавления конфига')
+      setPlanFeedback({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Ошибка добавления конфига',
+      })
     } finally {
       setPlanAdding(false)
     }
@@ -294,10 +349,13 @@ function UserConfigs() {
     setPlanDeleting(true)
     setPlanFeedback(null)
     try {
-      await deleteTgMePlanConfig(planDelete.index, true)
-      setPlanFeedback({ tone: 'success', text: `Имя «${planDelete.name}» удалено` })
+      const { task_id } = await deleteTgMePlanConfig(planDelete.index, true)
+      watchPlanTask(
+        task_id,
+        `Удаляем «${planDelete.name}» с серверов…`,
+        `Имя «${planDelete.name}» удалено`,
+      )
       setPlanDelete(null)
-      void load({ silent: true })
     } catch (err) {
       setPlanFeedback({
         tone: 'error',
@@ -321,17 +379,17 @@ function UserConfigs() {
     const code = redeemCode.trim()
     if (!code || redeeming) return
     setRedeeming(true)
-    setFeedback(null)
+    setRedeemFeedback(null)
     try {
       const result = await redeemTgMeCode(code)
       setRedeemCode('')
-      setFeedback({
+      setRedeemFeedback({
         tone: 'success',
         text: `Ключ принят: доступ продлён на ${result.grant_days} дн.`,
       })
       void load({ silent: true })
     } catch (err) {
-      setFeedback({
+      setRedeemFeedback({
         tone: 'error',
         text: err instanceof ApiError ? err.message : 'Не удалось активировать ключ',
       })
@@ -488,6 +546,8 @@ function UserConfigs() {
         </div>
       )}
 
+      {redeemFeedback && <FeedbackLine feedback={redeemFeedback} />}
+
       {planNames.length > 0 && (
         <Card>
           <CardContent className="space-y-2 p-3">
@@ -504,7 +564,7 @@ function UserConfigs() {
                       type="button"
                       aria-label={`Удалить имя ${item.name}`}
                       className="text-muted-foreground hover:text-destructive"
-                      disabled={planDeleting}
+                      disabled={planDeleting || planApplying}
                       onClick={() => {
                         setPlanDelete(item)
                         setPlanFeedback(null)
@@ -541,26 +601,16 @@ function UserConfigs() {
                 </div>
               </div>
             )}
-            {planFeedback && (
-              <p
-                role="status"
-                className={
-                  planFeedback.tone === 'error'
-                    ? 'text-xs text-destructive'
-                    : 'text-xs text-emerald-600 dark:text-emerald-400'
-                }
-              >
-                {planFeedback.text}
-              </p>
-            )}
           </CardContent>
         </Card>
       )}
 
+      {planFeedback && <FeedbackLine feedback={planFeedback} />}
+
       {!isAdmin && canCreate && (
-        <Button type="button" className="w-full gap-2" onClick={handlePlanAdd} disabled={planAdding}>
+        <Button type="button" className="w-full gap-2" onClick={handlePlanAdd} disabled={planAdding || planApplying}>
           <Plus size={18} aria-hidden />
-          {planAdding ? 'Добавление…' : 'Добавить конфиг'}
+          {planAdding || planApplying ? 'Применяем изменения…' : 'Добавить конфиг'}
         </Button>
       )}
 

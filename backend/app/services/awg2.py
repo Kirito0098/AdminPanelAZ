@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from collections.abc import Sequence
@@ -31,6 +32,7 @@ from fastapi import HTTPException, status
 from app.config import get_settings
 from app.services.client_names import CLIENT_NAME_RE
 from app.services.ip_geo import is_local_geoip_loaded, parse_client_endpoint
+from app.services.path_stash import stashed
 from app.services.shared_helpers import read_kv_file as _read_kv_file
 
 logger = logging.getLogger(__name__)
@@ -631,9 +633,27 @@ def _validate_narrow_backup_members(members: list[tarfile.TarInfo]) -> None:
             raise ValueError(f"AWG2 narrow backup contains unexpected member: {name}")
 
 
-def _replace_tree_from_snapshot(source: Path, target: Path) -> None:
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
+@contextmanager
+def client_lock() -> Iterator[None]:
+    """Same lock as ``awg-client add/del/regen-all`` so peers and profiles don't race."""
+    try:
+        AWG2_CLIENT_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(AWG2_CLIENT_LOCK, "a+", encoding="utf-8")
+    except OSError:
+        logger.warning("awg2: cannot open client lock, continuing unlocked", exc_info=True)
+        yield
+        return
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def _copy_tree_from_snapshot(source: Path, target: Path) -> None:
     if source.is_dir():
         shutil.copytree(source, target)
     else:
@@ -656,13 +676,13 @@ def _replace_awg2_snapshot(
             "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
         )
 
-    _replace_tree_from_snapshot(source_amnezia, AWG2_AMNEZIA_DIR)
-    _replace_tree_from_snapshot(source_clients, AWG2_CLIENT_DIR)
-    if source_expiry.is_file():
-        AWG2_EXPIRY_TSV.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_expiry, AWG2_EXPIRY_TSV)
-    else:
-        AWG2_EXPIRY_TSV.unlink(missing_ok=True)
+    # Сбой копирования (например, кончилось место) возвращает прежние конфиги и ключи.
+    with client_lock(), stashed([AWG2_AMNEZIA_DIR, AWG2_CLIENT_DIR, AWG2_EXPIRY_TSV]):
+        _copy_tree_from_snapshot(source_amnezia, AWG2_AMNEZIA_DIR)
+        _copy_tree_from_snapshot(source_clients, AWG2_CLIENT_DIR)
+        if source_expiry.is_file():
+            AWG2_EXPIRY_TSV.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_expiry, AWG2_EXPIRY_TSV)
 
 
 def _stats_db_path() -> Path:

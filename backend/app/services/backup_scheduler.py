@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.database import SessionLocal
+from app.models import Node
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.admin_notify import admin_notify_service
 from app.services.backup_manager import BackupManager
@@ -99,7 +100,15 @@ def _should_run(last_run_key: str, interval_days: int, db) -> bool:
     return elapsed >= interval_days * 86400
 
 
-def collect_backup_config_contents(db) -> dict[str, str] | None:
+def layer_failure(layer: str, exc: Exception) -> str:
+    return f"{layer}: {getattr(exc, 'detail', None) or exc or type(exc).__name__}"
+
+
+def _has_nodes(db) -> bool:
+    return db.query(Node.id).first() is not None
+
+
+def collect_backup_config_contents(db, failures: list[str] | None = None) -> dict[str, str] | None:
     try:
         adapter = get_active_adapter(db)
         return {
@@ -108,6 +117,8 @@ def collect_backup_config_contents(db) -> dict[str, str] | None:
         }
     except Exception as exc:
         logger.warning("Could not read AntiZapret lists for auto-backup: %s", exc)
+        if failures is not None and _has_nodes(db):
+            failures.append(layer_failure("списки AntiZapret", exc))
         return None
 
 
@@ -128,7 +139,7 @@ def collect_awg2_backup_archive(db, failures: list[str] | None = None) -> bytes 
     except Exception as exc:
         logger.warning("Could not export AZ-AWG2 overlay for backup: %s", exc)
         if failures is not None:
-            failures.append(f"{type(exc).__name__}: {exc}")
+            failures.append(layer_failure("AWG 2.0", exc))
         return None
 
 
@@ -158,11 +169,11 @@ def _run_auto_backup_once(
             cidr_db_path=cidr_db_path,
         )
         retention = int(_get_setting(db, "backup_retention", "5") or "5")
-        config_contents = collect_backup_config_contents(db)
+        layer_failures: list[str] = []
+        config_contents = collect_backup_config_contents(db, layer_failures)
         awg2_archive = None
-        awg2_failures: list[str] = []
         if _get_setting(db, "backup_awg2_enabled", "true") == "true":
-            awg2_archive = collect_awg2_backup_archive(db, awg2_failures)
+            awg2_archive = collect_awg2_backup_archive(db, layer_failures)
         try:
             result = manager.create_backup(
                 include_configs=bool(config_contents),
@@ -176,6 +187,8 @@ def _run_auto_backup_once(
         now_str = datetime.now(timezone.utc).isoformat()
         _set_setting(db, "backup_auto_last_run", now_str)
         _set_setting(db, _LAST_ERROR_KEY, "")
+        # Архив уже создан: сбой отправки или уведомления не должен запускать бэкап заново через час.
+        db.commit()
         telegram_errors: list[str] = []
         if _get_setting(db, "backup_telegram_enabled", "false") == "true":
             from app.services.feature_guards import get_feature_service
@@ -221,11 +234,13 @@ def _run_auto_backup_once(
                                 telegram_errors.append(error)
             except Exception as exc:
                 logger.warning("Auto AntiZapret backup (client.sh 8) failed: %s", exc)
-        if awg2_failures:
+                if _has_nodes(db):
+                    layer_failures.append(layer_failure("бэкап AntiZapret", exc))
+        if layer_failures:
             _record_auto_backup_error(
                 db,
-                "; ".join(awg2_failures + telegram_errors),
-                settings_key="settings_backup_awg2_skipped",
+                "; ".join(layer_failures + telegram_errors),
+                settings_key="settings_backup_incomplete",
             )
         elif telegram_errors:
             _record_auto_backup_error(db, "; ".join(telegram_errors), settings_key="settings_backup_telegram_failed")

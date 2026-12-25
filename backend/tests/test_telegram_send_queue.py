@@ -168,7 +168,8 @@ def test_overlong_html_message_is_truncated_with_closed_tag(monkeypatch):
 def test_flush_outbound_queue_waits_for_unfinished_jobs(monkeypatch):
     fresh: queue.Queue = queue.Queue()
     monkeypatch.setattr(telegram, "_outbound_queue", fresh)
-    fresh.put_nowait(("message", "bot", "1", "x"))
+    # Counter only: workers started by earlier tests would take a real job from the queue.
+    fresh.unfinished_tasks = 1
     assert telegram.flush_outbound_queue(0.05) is False
     fresh.task_done()
     assert telegram.flush_outbound_queue(0.05) is True

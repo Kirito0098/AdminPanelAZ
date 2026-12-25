@@ -416,4 +416,25 @@ describe('useTelegramSettings: сохранение уведомлений', () 
 
     expect(api.updateAdminNotifySettings.mock.calls[0][0]).toMatchObject({ node_offline_grace_seconds: 300 })
   })
+
+  it('частичный сбой и повтор списка админов не стирают несохранённые поля бота', async () => {
+    const { result } = renderHook(() => useTelegramSettings())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasUnsavedChanges).toBe(false)
+
+    act(() => result.current.setBotUsername('draft_bot'))
+    expect(result.current.hasUnsavedChanges).toBe(true)
+    await act(async () => {
+      await result.current.loadUsers()
+    })
+    api.updateAdminNotifySettings.mockRejectedValueOnce(new api.ApiError('Сбой'))
+    await act(async () => {
+      await result.current.handleSaveAdminNotify({
+        preventDefault: () => {},
+      } as unknown as FormEvent)
+    })
+
+    expect(api.getTelegramSettings).toHaveBeenCalledTimes(2)
+    expect(result.current.botUsername).toBe('draft_bot')
+  })
 })

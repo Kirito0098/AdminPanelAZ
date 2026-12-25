@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import * as api from '@/api/client'
 import { refreshAccessToken } from '@/api/http'
 import { useSessionHeartbeat } from '@/hooks/useSessionHeartbeat'
-import { clearAccessToken, getAccessToken, migrateLegacyAccessToken, setAccessToken } from '@/lib/accessToken'
+import { accessTokenAgeMs, clearAccessToken, getAccessToken, migrateLegacyAccessToken, setAccessToken } from '@/lib/accessToken'
 import { loadSessionUser, reduceAuthSession, type AuthSessionState } from '@/lib/authBoot'
 import { onSessionLost } from '@/lib/sessionLost'
 import { setActiveTimeZone } from '@/lib/datetime'
@@ -10,6 +10,8 @@ import { applyThemeClass, getStoredTheme } from '@/lib/theme'
 import type { User } from '@/types'
 
 const REFRESH_INTERVAL_MS = 25 * 60 * 1000
+/** Возврат на вкладку обновляет сессию, только если токен старше: каждое обновление пишет в базу. */
+const VISIBLE_REFRESH_MIN_AGE_MS = 10 * 60 * 1000
 
 interface AuthContextValue {
   user: User | null
@@ -91,6 +93,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshTimer.current = setInterval(silentRefresh, REFRESH_INTERVAL_MS)
     const onVisible = () => {
       if (document.hidden) return
+      const age = accessTokenAgeMs()
+      // Отрицательный возраст — часы перевели назад, ему верить нельзя.
+      if (age >= 0 && age < VISIBLE_REFRESH_MIN_AGE_MS) return
       void silentRefresh()
     }
     document.addEventListener('visibilitychange', onVisible)

@@ -89,7 +89,7 @@ function deferred<T>() {
 function renderPage(path = '/monitoring?log=openvpn-events') {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <LogsPage embedded />
+      <LogsPage />
     </MemoryRouter>,
   )
 }
@@ -162,7 +162,7 @@ describe('LogsPage смена активного узла', () => {
     nodeCtx.activeNode = NODE_B
     view.rerender(
       <MemoryRouter initialEntries={['/monitoring?log=openvpn-events']}>
-        <LogsPage embedded />
+        <LogsPage />
       </MemoryRouter>,
     )
     await waitFor(() => expect(api.getOpenVpnEvents).toHaveBeenCalledTimes(2))
@@ -191,7 +191,7 @@ describe('LogsPage смена активного узла', () => {
     await waitFor(() => expect(api.getOpenVpnEvents).toHaveBeenCalledTimes(2))
   })
 
-  it('перезагружает журнал действий и сокеты для нового узла', async () => {
+  it('перезагружает журнал действий для нового узла и не опрашивает закрытую вкладку сокетов', async () => {
     api.getOpenVpnEvents
       .mockResolvedValueOnce(eventsFor('node-a-marker'))
       .mockResolvedValueOnce(eventsFor('node-b-marker'))
@@ -206,18 +206,30 @@ describe('LogsPage смена активного узла', () => {
     const view = renderPage()
     expect(await screen.findByText(/node-a-marker/)).toBeTruthy()
     await waitFor(() => expect(api.getActionLogs).toHaveBeenCalledTimes(1))
-    expect(api.getOpenVpnSockets).toHaveBeenCalledTimes(1)
 
     nodeCtx.activeNode = NODE_B
     view.rerender(
       <MemoryRouter initialEntries={['/monitoring?log=openvpn-events']}>
-        <LogsPage embedded />
+        <LogsPage />
       </MemoryRouter>,
     )
 
     expect(await screen.findByText(/node-b-marker/)).toBeTruthy()
     await waitFor(() => expect(api.getActionLogs).toHaveBeenCalledTimes(2))
-    expect(api.getOpenVpnSockets).toHaveBeenCalledTimes(2)
+    expect(api.getOpenVpnSockets).not.toHaveBeenCalled()
     expect(screen.queryByText(/node-a-marker/)).toBeNull()
+  })
+
+  it('недоступный узел не закрывает журнал действий', async () => {
+    api.getOpenVpnEvents.mockRejectedValue(new api.ApiError('Узел недоступен'))
+    api.getActionLogs.mockResolvedValue([
+      { id: 1, username: 'admin', action: 'user_update', details: 'who-did-it', created_at: '2026-12-16T10:00:00' },
+    ])
+
+    renderPage()
+    expect(await screen.findByText('Узел недоступен')).toBeTruthy()
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /Действия/ }))
+    expect((await screen.findAllByText(/who-did-it/)).length).toBeGreaterThan(0)
   })
 })

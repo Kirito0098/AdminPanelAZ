@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import io
-import os
 import tarfile
 import time
 from pathlib import Path
@@ -38,14 +37,6 @@ def _tar_gz(files: dict[str, bytes]) -> bytes:
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content))
     return buffer.getvalue()
-
-
-def _forbid_full_read(agent_main, monkeypatch) -> None:
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("the upload must not be read into memory as a whole")
-
-    monkeypatch.setattr(agent_main, "_read_upload_bytes", forbidden, raising=False)
-    monkeypatch.setattr(agent_main, "_read_request_body_limited", forbidden, raising=False)
 
 
 # --- 44: disable mTLS contract -------------------------------------------------
@@ -235,12 +226,11 @@ def test_cert_status_adapter_timeout_outlives_agent_budget(monkeypatch):
 # --- 74: archive imports stream from a temp file, never whole RAM -------------
 
 
-def test_easyrsa3_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path):
+def test_easyrsa3_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path, no_full_read):
     from app.services import antizapret as antizapret_lib
 
     root = tmp_path / "easyrsa3"
     monkeypatch.setattr(antizapret_lib, "EASYRSA3_ROOT", root)
-    _forbid_full_read(agent_main, monkeypatch)
     payload = _tar_gz({"easyrsa3/pki/index.txt": b"V\t2030\t\tserial\tunknown\t/CN=alice\n"})
 
     response = TestClient(agent_main.app, raise_server_exceptions=False).post(
@@ -260,10 +250,9 @@ def test_easyrsa3_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path)
         pytest.param("/profiles/openvpn/import", "openvpn/antizapret/alice.ovpn", id="openvpn"),
     ],
 )
-def test_profile_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path, endpoint, subpath):
+def test_profile_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path, endpoint, subpath, no_full_read):
     service = SimpleNamespace(client_dir=tmp_path / "client")
     monkeypatch.setattr(agent_main, "service", service)
-    _forbid_full_read(agent_main, monkeypatch)
     payload = _tar_gz({f"client/{subpath}": b"profile-body\n"})
 
     response = TestClient(agent_main.app, raise_server_exceptions=False).post(
@@ -298,7 +287,7 @@ def test_profile_import_streams_to_temp_file(agent_main, monkeypatch, tmp_path, 
 )
 def test_empty_profile_archive_clears_target_dirs(
     agent_main, monkeypatch, tmp_path, endpoint, targets, untouched
-):
+, no_full_read):
     service = SimpleNamespace(client_dir=tmp_path / "client")
     for sub in targets:
         path = service.client_dir / sub / "antizapret" / f"stale-{sub}"
@@ -309,7 +298,6 @@ def test_empty_profile_archive_clears_target_dirs(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("keep", encoding="utf-8")
     monkeypatch.setattr(agent_main, "service", service)
-    _forbid_full_read(agent_main, monkeypatch)
 
     response = TestClient(agent_main.app, raise_server_exceptions=False).post(
         endpoint,
@@ -376,7 +364,7 @@ def _configure_awg2_paths(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path
     return overlay, amnezia, expiry
 
 
-def test_awg2_restore_streams_upload_to_temp_file(agent_main, monkeypatch, tmp_path):
+def test_awg2_restore_streams_upload_to_temp_file(agent_main, monkeypatch, tmp_path, no_full_read):
     overlay, amnezia, expiry = _configure_awg2_paths(tmp_path, monkeypatch)
     applied: list[bool] = []
 
@@ -386,7 +374,6 @@ def test_awg2_restore_streams_upload_to_temp_file(agent_main, monkeypatch, tmp_p
             return {"success": True}
 
     monkeypatch.setattr(agent_main, "Awg2Service", FakeAwg2Service)
-    _forbid_full_read(agent_main, monkeypatch)
     payload = _tar_gz(
         {
             "MANIFEST": b"kind=az-awg2-narrow-backup\n",
@@ -409,9 +396,8 @@ def test_awg2_restore_streams_upload_to_temp_file(agent_main, monkeypatch, tmp_p
     assert expiry.read_text(encoding="utf-8").startswith("alice")
 
 
-def test_awg2_state_archive_streams_body_to_temp_file(agent_main, monkeypatch, tmp_path):
+def test_awg2_state_archive_streams_body_to_temp_file(agent_main, monkeypatch, tmp_path, no_full_read):
     overlay, amnezia, expiry = _configure_awg2_paths(tmp_path, monkeypatch)
-    _forbid_full_read(agent_main, monkeypatch)
     payload = _tar_gz(
         {
             "amneziawg/server.conf": b"[Interface]\n",

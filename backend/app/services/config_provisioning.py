@@ -16,7 +16,11 @@ logger = logging.getLogger(__name__)
 
 from app.config import get_settings
 from app.models import Node, User, UserRole, VpnConfig, VpnType
-from app.services.access_policy import AccessPolicyService, forget_deleted_openvpn_client
+from app.services.access_policy import (
+    AccessPolicyService,
+    forget_deleted_openvpn_client,
+    reapply_wireguard_blocks,
+)
 from app.services.admin_notify import admin_notify_service
 from app.services.awg2 import compute_expires_at, require_awg2_installed
 from app.services.client_names import (
@@ -204,7 +208,11 @@ def provision_config(
                 f"Не удалось сохранить конфигурацию «{client_name}»: клиент остался на узле — "
                 "удалите его в разделе клиентов и повторите создание"
             )
+        if vpn_type == VpnType.wireguard:
+            reapply_wireguard_blocks(db, node, adapter)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
+    if vpn_type == VpnType.wireguard:
+        reapply_wireguard_blocks(db, node, adapter)
     db.refresh(config)
 
     inherit = inherit_owner_access_restrictions(
@@ -250,12 +258,14 @@ def deprovision_config(
     db: Session,
     *,
     config: VpnConfig,
-    actor: User,
+    actor_username: str,
     notify: bool,
     request: Request | None = None,
+    reapply_blocks: bool = True,
 ) -> str | None:
     """Delete a client profile on its own node. Never consults the active node.
 
+    ``reapply_blocks=False`` is for bulk deletion: the caller re-applies WireGuard blocks once.
     Returns optional ``ha_sync_task_id`` when HA disk sync was queued.
     """
     node = db.get(Node, config.node_id)
@@ -278,6 +288,7 @@ def deprovision_config(
 
     client_name = config.client_name
     vpn_type = config.vpn_type.value
+    config_is_wireguard = config.vpn_type == VpnType.wireguard
     ha_sync_task_id: str | None = None
 
     sync_group = find_sync_group_for_primary(db, node.id)
@@ -287,7 +298,7 @@ def deprovision_config(
                 db,
                 node_id=node.id,
                 primary_config=config,
-                created_by_username=actor.username,
+                created_by_username=actor_username,
             )
             if queued:
                 ha_sync_task_id = str(queued.get("task_id") or "") or None
@@ -308,11 +319,13 @@ def deprovision_config(
                 "повторите удаление"
             ),
         ) from exc
+    if config_is_wireguard and reapply_blocks:
+        reapply_wireguard_blocks(db, node, adapter)
 
     if notify:
         admin_notify_service.send_config_delete(
             db,
-            actor_username=actor.username,
+            actor_username=actor_username,
             target_name=client_name,
             target_type=vpn_type,
             node_id=node.id,

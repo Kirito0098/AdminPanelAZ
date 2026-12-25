@@ -10,7 +10,6 @@ import {
   HardDrive,
   Loader2,
   MoreHorizontal,
-  Network,
   RotateCcw,
   Search,
   TrendingUp,
@@ -44,11 +43,8 @@ import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import ShareBar from '@/components/shared/ShareBar'
 import ViewModeToggle from '@/components/shared/ViewModeToggle'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
-import { NodeBadge } from '@/components/NodeSelector'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import EmptyState from '@/components/ui/EmptyState'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
-import { DOCS } from '@/lib/docsUrls'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import Spinner from '@/components/ui/Spinner'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -364,18 +360,15 @@ function DeletedTrafficCard({ row, onDelete, disabled }: DeletedTrafficCardProps
   )
 }
 
-type TrafficPageProps = {
-  /** Внутри «Наблюдения»: без своего заголовка и отступов страницы. */
-  embedded?: boolean
-}
-
-export default function TrafficPage({ embedded = false }: TrafficPageProps) {
+export default function TrafficPage() {
   const { activeNode, loading: nodeLoading } = useNode()
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к текущему не применяются.
   const requests = useLatestRequest(activeNodeId)
   // Отдельный счётчик для графика: его запросы не должны отменять загрузку обзора.
   const chartRequests = useLatestRequest(activeNodeId)
+  const deletedRequests = useLatestRequest(activeNodeId)
+  const neverConnectedRequests = useLatestRequest(activeNodeId)
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { isEnabled } = useFeatureModules()
@@ -407,7 +400,11 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const [appliedFrom, setAppliedFrom] = useState('')
   const [appliedTo, setAppliedTo] = useState('')
   const [retentionDays, setRetentionDays] = useState<number | null>(null)
-  const [retentionSettled, setRetentionSettled] = useState(false)
+  // Через ref: срок хранения приходит вместе с самим ответом и не должен запускать загрузку заново.
+  const retentionDaysRef = useRef<number | null>(null)
+  retentionDaysRef.current = retentionDays
+  /** Узел, для которого срок хранения уже запрошен (undefined — ни для какого). */
+  const [retentionSettledFor, setRetentionSettledFor] = useState<number | null | undefined>(undefined)
   const [loading, setLoading] = useState(true)
   const [liveLoading, setLiveLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -439,6 +436,9 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   const [neverConnectedExpanded, setNeverConnectedExpanded] = useState(false)
   const [maintenanceLoading, setMaintenanceLoading] = useState(false)
   const prevRetentionDaysRef = useRef<number | null>(null)
+
+  // Свой период без нажатого «Применить» ещё не действует: показываем прежний готовый.
+  const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
 
   const load = useCallback(
     async (initial = false, manual = false) => {
@@ -483,7 +483,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           })
       }
 
-      const usingCustom = overviewMode === 'custom' && Boolean(appliedFrom && appliedTo)
+      const retentionDays = retentionDaysRef.current
       const effectiveOverviewPreset = clampOverviewPreset(overviewPreset, retentionDays)
       try {
         const opts = usingCustom
@@ -494,7 +494,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
         // Ответ устаревшего запроса не должен гасить/показывать состояние живого.
         if (!isCurrent()) return
         let failure: unknown = err
-        if (isTrafficPeriodHttpError(err) && overviewMode === 'custom' && appliedFrom && appliedTo) {
+        if (isTrafficPeriodHttpError(err) && usingCustom) {
           const fallback = clampOverviewPreset('30d', retentionDays)
           setAppliedFrom('')
           setAppliedTo('')
@@ -509,7 +509,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
           } catch (retryErr) {
             failure = retryErr
           }
-        } else if (isTrafficPeriodHttpError(err) && overviewMode === 'preset') {
+        } else if (isTrafficPeriodHttpError(err)) {
           const fallback: OverviewPreset =
             retentionDays != null ? clampOverviewPreset('30d', retentionDays) : '1d'
           if (fallback !== effectiveOverviewPreset) {
@@ -543,11 +543,10 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     [
       activeNodeId,
       requests,
-      overviewMode,
+      usingCustom,
       overviewPreset,
       appliedFrom,
       appliedTo,
-      retentionDays,
       startGlobal,
       doneGlobal,
       notifyError,
@@ -614,6 +613,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       return
     }
     setChartLoading(true)
+    const retentionDays = retentionDaysRef.current
     const fallbackPreset = clampChartPreset(chartPreset || '30d', retentionDays)
     // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
     const protocol = selectedProtocol
@@ -679,7 +679,6 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     chartPreset,
     chartAppliedFrom,
     chartAppliedTo,
-    retentionDays,
     notifyError,
     notifyWarning,
   ])
@@ -691,6 +690,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
     stateNodeIdRef.current = activeNodeId
     setData(null)
     setRetentionDays(null)
+    retentionDaysRef.current = null
     setDeletedRows([])
     setDeletedSummary(null)
     setNeverConnectedRows([])
@@ -701,15 +701,15 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   }, [activeNodeId])
 
   useEffect(() => {
-    if (nodeLoading || !retentionSettled) return
+    if (nodeLoading || (isAdmin && retentionSettledFor !== activeNodeId)) return
     load(true)
-  }, [load, nodeLoading, activeNode?.id, retentionSettled])
+  }, [load, nodeLoading, isAdmin, activeNodeId, retentionSettledFor])
 
   // Seed retention before the first overview so the default preset fits the stored window.
+  // Настройка доступна только администратору; остальным срок приходит вместе с обзором.
   useEffect(() => {
-    if (nodeLoading) return
+    if (nodeLoading || !isAdmin) return
     let cancelled = false
-    setRetentionSettled(false)
     void getRetentionSettings()
       .then((cfg) => {
         if (cancelled) return
@@ -720,35 +720,41 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setRetentionSettled(true)
+        if (!cancelled) setRetentionSettledFor(activeNodeId)
       })
     return () => {
       cancelled = true
     }
-  }, [nodeLoading, activeNode?.id])
+  }, [nodeLoading, isAdmin, activeNodeId])
 
   const loadDeletedClients = useCallback(async () => {
     if (!isAdmin) return
+    const isCurrent = deletedRequests.begin()
     try {
       const result = await getDeletedClientTraffic()
+      if (!isCurrent()) return
       setDeletedRows(result.rows)
       setDeletedSummary(result.summary)
     } catch {
+      if (!isCurrent()) return
       setDeletedRows([])
       setDeletedSummary(null)
     }
-  }, [isAdmin])
+  }, [isAdmin, deletedRequests])
 
   const loadNeverConnectedClients = useCallback(async () => {
+    const isCurrent = neverConnectedRequests.begin()
     try {
       const result = await getNeverConnectedClientTraffic()
+      if (!isCurrent()) return
       setNeverConnectedRows(result.rows)
       setNeverConnectedSummary(result.summary)
     } catch {
+      if (!isCurrent()) return
       setNeverConnectedRows([])
       setNeverConnectedSummary(null)
     }
-  }, [])
+  }, [neverConnectedRequests])
 
   useEffect(() => {
     if (nodeLoading) return
@@ -1164,7 +1170,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   if (loading && !data) {
-    return <Spinner label="Загрузка статистики трафика..." className={embedded ? 'py-8' : 'py-16'} />
+    return <Spinner label="Загрузка статистики трафика..." className="py-8" />
   }
 
   const hasRows = (data?.rows?.length ?? 0) > 0
@@ -1216,41 +1222,26 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   return (
-    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+    <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
-      ) : (
-        <PageSectionHeader
-          icon={Network}
-          title="Мониторинг трафика"
-          docsHref={DOCS.traffic}
-          titleAddon={
-            <>
-              <NodeBadge name={activeNode?.name ?? data?.node_name} status={activeNode?.status} />
-              {liveLoading && (
-                <Badge variant="secondary" className="gap-1 text-[10px]">
-                  <Loader2 size={10} className="animate-spin" />
-                  Live-статус
-                </Badge>
-              )}
-              {summary?.db_is_stale && (
-                <Badge variant="warning" className="gap-1 text-[10px]">
-                  <Database size={10} />
-                  БД устарела ({summary.db_age_seconds}с)
-                </Badge>
-              )}
-            </>
-          }
-          description={
-            <>
-              Накопленная статистика RX/TX по клиентам VPN и AntiZapret
-              {data?.timestamp && <> · обновлено {formatDateTime(data.timestamp)}</>}
-            </>
-          }
-          actions={headerActions}
-        />
-      )}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="mr-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {data?.timestamp && <span>Обновлено {formatDateTime(data.timestamp)}</span>}
+          {liveLoading && (
+            <Badge variant="secondary" className="gap-1 text-[10px]">
+              <Loader2 size={10} className="animate-spin" />
+              Live-статус
+            </Badge>
+          )}
+          {summary?.db_is_stale && (
+            <Badge variant="warning" className="gap-1 text-[10px]">
+              <Database size={10} />
+              Данные не обновлялись {summary.db_age_seconds} с
+            </Badge>
+          )}
+        </div>
+        {headerActions}
+      </div>
 
       {data?.ha_context ? (
         <SettingsAlert variant="info" title="Суммарный трафик HA-группы">
@@ -1374,7 +1365,6 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                   preset={overviewPreset}
                   customFrom={draftFrom}
                   customTo={draftTo}
-                  showApply
                   onPresetChange={(p) => {
                     if (p === '1h') return
                     handleOverviewPresetChange(p)

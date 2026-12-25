@@ -13,7 +13,6 @@ interface MiniConfirmDialogProps {
   title: string
   description: string
   confirmLabel: string
-  cancelLabel?: string
   busy?: boolean
   onConfirm: () => void | Promise<unknown>
   onCancel: () => void
@@ -24,7 +23,6 @@ export default function MiniConfirmDialog({
   title,
   description,
   confirmLabel,
-  cancelLabel = 'Отмена',
   busy = false,
   onConfirm,
   onCancel,
@@ -83,7 +81,7 @@ export default function MiniConfirmDialog({
             disabled={isBusy}
             onClick={onCancel}
           >
-            {cancelLabel}
+            Отмена
           </Button>
         </div>
       </DialogContent>

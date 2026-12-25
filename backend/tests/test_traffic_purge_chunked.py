@@ -41,6 +41,7 @@ def test_purge_deletes_all_rows_across_chunks(monkeypatch):
         db.add(UserTrafficSample(node_id=node.id, common_name="other", created_at=now))
     db.add(TrafficSessionState(node_id=node.id, session_key="s1", common_name="reused_name"))
     db.add(UserTrafficStatProtocol(node_id=node.id, common_name="reused_name"))
+    db.commit()
 
     deleted = maintenance.purge_traffic_history_for_reused_name(
         db, node_id=node.id, client_name="reused_name"

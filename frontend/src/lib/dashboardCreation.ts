@@ -13,7 +13,6 @@ export interface DashboardCreateAvailability {
   createBlocked: boolean
   createDisabledByAdmin: boolean
   quotaFailed: boolean
-  quotaUnknown: boolean
 }
 
 export function resolveDashboardCreateAvailability({
@@ -29,7 +28,6 @@ export function resolveDashboardCreateAvailability({
       createBlocked: false,
       createDisabledByAdmin: false,
       quotaFailed: false,
-      quotaUnknown: false,
     }
   }
   const subscriptionExpired = quota?.subscription_expired === true
@@ -53,6 +51,5 @@ export function resolveDashboardCreateAvailability({
     createBlocked,
     createDisabledByAdmin,
     quotaFailed,
-    quotaUnknown: !quotaFailed && !quotaLoaded,
   }
 }

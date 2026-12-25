@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import AdminPanelNotification, AppSetting, User, UserConfigAccess, UserRole
+from app.models import AdminPanelNotification, User, UserConfigAccess, UserRole
 from app.services import privacy_upgrade
 from app.services.app_setting_store import _get_setting, _set_setting
 

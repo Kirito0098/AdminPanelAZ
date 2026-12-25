@@ -38,10 +38,6 @@ def notify_stream_update() -> None:
     _stream_update_event.set()
 
 
-def wait_for_stream_update(timeout: float) -> bool:
-    return _stream_update_event.wait(timeout)
-
-
 def clear_stream_update() -> None:
     _stream_update_event.clear()
 

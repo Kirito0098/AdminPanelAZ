@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+from contextlib import nullcontext
+
+from fastapi import HTTPException
 
 from app.config import get_settings
 from app.database import SessionLocal
@@ -11,6 +14,11 @@ from app.services.node_manager import check_node_health, update_node_from_health
 from app.services.background_gate import run_background_step
 
 logger = logging.getLogger(__name__)
+
+# After this many skipped polls in a row the check waits for the node slot: constant
+# monitoring requests would otherwise hide a dead node for as long as someone watches.
+MAX_BUSY_SKIPS = 2
+_busy_skips: dict[int, int] = {}
 
 
 def _is_node_health_sync_enabled() -> bool:
@@ -35,8 +43,24 @@ async def run_node_health_loop():
         await asyncio.sleep(interval)
 
 
-def _poll_all_nodes():
+def _probe(node: Node) -> dict:
+    """Health of one node; ``NodeHttpBusy`` when its slot is taken."""
     from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
+    from app.services.node_link_errors import CODE_BUSY, parse_link_error_from_http_detail
+
+    wait = _busy_skips.get(node.id, 0) >= MAX_BUSY_SKIPS
+    try:
+        with nullcontext() if wait else node_http_gate_nonblocking():
+            return check_node_health(node)
+    except HTTPException as exc:
+        parsed = parse_link_error_from_http_detail(exc.detail)
+        if parsed and parsed["code"] == CODE_BUSY:
+            raise NodeHttpBusy(node.name) from exc
+        raise
+
+
+def _poll_all_nodes():
+    from app.services.node_http_gate import NodeHttpBusy
 
     db = SessionLocal()
     try:
@@ -45,8 +69,8 @@ def _poll_all_nodes():
         db.commit()
         for node in nodes:
             try:
-                with node_http_gate_nonblocking():
-                    health = check_node_health(node)
+                health = _probe(node)
+                _busy_skips.pop(node.id, None)
                 if node.api_key_pending_encrypted and (
                     health.get("status") == "online" or health.get("error_code") == "node_auth"
                 ):
@@ -55,6 +79,7 @@ def _poll_all_nodes():
                 _replay_user_blocks(db, node)
                 db.commit()
             except NodeHttpBusy:
+                _busy_skips[node.id] = _busy_skips.get(node.id, 0) + 1
                 logger.debug("Node health skipped for %s: agent slot busy", node.name)
             except Exception as exc:  # noqa: BLE001 - one node must not stop the rest of the tick
                 db.rollback()

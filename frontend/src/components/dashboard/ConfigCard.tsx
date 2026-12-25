@@ -24,6 +24,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { ClientAccessPolicy, UserRole, VpnConfig } from '@/types'
 import {
+  accessTone,
   buildAccessMeta,
   formatAccessExpiryBadge,
   formatCertExpiry,
@@ -482,10 +483,10 @@ export default function ConfigCard({
   const status =
     policyUnavailable && !policy
       ? { label: 'Не загружено', variant: 'secondary' as const }
-      : getConfigStatus(config, tab, policy)
+      : getConfigStatus(config, policy)
   const StatusIcon = statusIcons[status.variant]
   const trafficGroup = tab === 'openvpn' ? openvpnGroup : null
-  const { tone } = buildAccessMeta(config, tab, policy, trafficGroup)
+  const tone = accessTone(config, policy)
   const vpnFile = pickVpnFile(config, tab)
   const azFile = pickAzFile(config, tab)
   const primaryFile = pickPrimaryFile(config, tab)

@@ -121,7 +121,6 @@ def mini_update_admin_notify(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_tg_mini_user),
 ):
-    from app.routers import tg_mini as root
 
     is_admin = current_user.role == UserRole.admin
     if payload.telegram_id is not None:

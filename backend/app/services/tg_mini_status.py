@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.services.cidr.cidr_tasks import find_any_active_pipeline_task
 from app.services.cidr.pipeline.deploy import list_compile_artifacts
 from app.services.cidr.task_summary import summarize_last_compile, summarize_last_deploy
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_adapter, get_active_node
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def _awg2_top_traffic(clients: list[Any], *, limit: int = 3) -> list[dict[str, A
     return [row for _, row in ranked[:limit]]
 
 
+@node_quick_read()
 def build_awg2_status_payload(db: Session) -> dict:
     """Health + short monitoring overview for bot `/awg2` and Mini App."""
     node = get_active_node(db)
@@ -142,6 +144,7 @@ def _warper_status_text(raw_status: dict[str, Any]) -> str:
     return "—"
 
 
+@node_quick_read()
 def build_warper_status_payload(db: Session) -> dict:
     node = get_active_node(db)
     adapter = get_active_adapter(db)

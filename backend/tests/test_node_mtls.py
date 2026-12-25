@@ -215,7 +215,6 @@ def test_generate_agent_cert_regenerates_half_written_pair(tmp_path, monkeypatch
     assert result.agent_cert.is_file() and result.agent_key.is_file()
     assert "BEGIN CERTIFICATE" in result.agent_cert.read_text(encoding="utf-8")
     assert "PRIVATE KEY" in result.agent_key.read_text(encoding="utf-8")
-    assert node_mtls_certs.agent_cert_sha256_for_node(1, tmp_path)
 
 
 def test_certificates_are_backdated_for_clock_skew(tmp_path, monkeypatch):

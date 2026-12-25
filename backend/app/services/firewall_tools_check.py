@@ -14,8 +14,7 @@ RunCmd = Callable[[list[str], float], subprocess.CompletedProcess]
 FIREWALL_COMMANDS = ("iptables", "ipset")
 FIREWALL_DEB_PACKAGES = ("iptables", "ipset")
 
-# Security settings are read on every request (IP-restriction middleware); the probe
-# spawns dpkg/iptables/ipset, and the packages only change on a manual apt install.
+# The probe spawns dpkg/iptables/ipset, and the packages only change on a manual apt install.
 FIREWALL_TOOLS_STATUS_TTL_SECONDS = 60.0
 
 _status_lock = Lock()
@@ -41,13 +40,18 @@ class FirewallToolsStatus:
 
 
 def _default_run_cmd(args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"нет ответа за {timeout:g} с")
+    except OSError as exc:
+        return subprocess.CompletedProcess(args, 127, "", str(exc))
 
 
 def _dpkg_installed(package: str, run_cmd: RunCmd) -> bool:

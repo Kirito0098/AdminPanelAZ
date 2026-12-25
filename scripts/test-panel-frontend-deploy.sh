@@ -25,15 +25,17 @@ url="" out=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
-    --max-time) shift 2 ;;
+    --max-time | --connect-timeout | --retry | --retry-max-time | -w) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 name="${url##*/}"
 echo "$url" >>"$CURL_LOG"
-[[ -f "$CURL_FILES/$name" ]] || exit 22
+[[ "${CURL_DOWN:-0}" != 1 ]] || { printf 000; exit 7; }
+[[ -f "$CURL_FILES/$name" ]] || { printf 404; exit 22; }
 cp "$CURL_FILES/$name" "$out"
+printf 200
 EOF
 chmod +x "$BIN/id" "$BIN/systemctl" "$BIN/curl"
 SYSTEMCTL_LOG="$TMP/systemctl.log"
@@ -193,6 +195,18 @@ rc=$?
 set -e
 [[ "$rc" == 3 ]] || fail "ожидался код 3 (нет сборки), получен $rc: $(cat "$TMP/out")"
 [[ "$(cat "$TMP/install/frontend/dist/index.html")" == old ]] || fail "интерфейс подменён без сборки"
+echo "  OK"
+
+echo "[test] канал: сборку ждут все попытки, а без связи с GitHub — выход сразу с кодом 4"
+for case in "0 3 3" "1 1 4"; do
+  read -r down tries want <<<"$case"
+  : >"$CURL_LOG"
+  rc=0
+  CURL_DOWN="$down" FRONTEND_ARTIFACT_ATTEMPTS=3 \
+    bash "$SCRIPT" --commit HEAD --dir "$TMP/install" --no-restart >"$TMP/out" 2>&1 || rc=$?
+  [[ "$rc" == "$want" && "$(wc -l <"$CURL_LOG")" == "$tries" ]] \
+    || fail "down=$down: код $rc (ожидался $want), попыток $(wc -l <"$CURL_LOG") (ожидалось $tries): $(cat "$TMP/out")"
+done
 echo "  OK"
 
 echo "[test] канал: у ассета нет .sha256 — отказ (код 1), сборка не ставится"

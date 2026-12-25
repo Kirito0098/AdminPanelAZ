@@ -28,7 +28,7 @@ const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 vi.mock('@/api/client', () => api)
 vi.mock('@/api/users', () => usersApi)
 vi.mock('@/context/NotificationCenterContext', () => ({
-  useNotificationCenter: () => ({ pendingRequestsCount: center.count }),
+  usePendingRequestsCount: () => center.count,
 }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/context/ProgressContext', () => ({

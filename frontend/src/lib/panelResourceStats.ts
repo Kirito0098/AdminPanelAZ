@@ -2,16 +2,12 @@ import type { PanelResourceCurrent, PanelResourceHistoryPoint, ScenarioPresetIte
 
 export interface PanelResourceSummary {
   hasData: boolean
-  sampleCount: number
-  localNodeOnHost: boolean
   panelMbNow: number | null
   nodeAgentMbNow: number | null
   managedVpnMbNow: number | null
   nodeMbNow: number | null
   stackMbNow: number | null
   stackMbAvg7d: number | null
-  stackMbPeak7d: number | null
-  hostTotalGb: number | null
   hostCpuNow: number | null
   hostDiskNow: number | null
 }
@@ -30,10 +26,6 @@ const PRESET_LABELS: Record<(typeof PRESET_ORDER)[number], string> = {
   panel_only: 'Только панель',
   home: 'Домашнее',
   commercial: 'Коммерческое',
-}
-
-function mbToGb(mb: number): number {
-  return Math.round((mb / 1024) * 10) / 10
 }
 
 function avg(values: number[]): number | null {
@@ -96,22 +88,17 @@ export function summarizePanelResources(
   const nodeMbNow = readNodeTotal(live, latest, nodeAgentMbNow, managedVpnMbNow)
   const stackMbNow =
     live?.total_stack_memory_mb ?? latest?.total_stack_memory_mb ?? (panelMbNow != null ? panelMbNow + (nodeMbNow ?? 0) : null)
-  const hostTotalMb = live?.host_memory_total_mb ?? latest?.host_memory_total_mb ?? null
   const hostCpuNow = live?.host_cpu_percent ?? latest?.host_cpu_percent ?? null
   const hostDiskNow = live?.host_disk_percent ?? latest?.host_disk_percent ?? null
 
   return {
     hasData: points.length > 0 || live != null,
-    sampleCount: points.length,
-    localNodeOnHost: live?.local_node_on_host ?? (nodeMbNow != null && nodeMbNow > 0),
     panelMbNow: roundMb(panelMbNow),
     nodeAgentMbNow: roundMb(nodeAgentMbNow),
     managedVpnMbNow: roundMb(managedVpnMbNow),
     nodeMbNow: roundMb(nodeMbNow),
     stackMbNow: roundMb(stackMbNow),
     stackMbAvg7d: roundMb(avg(stackMbs)),
-    stackMbPeak7d: stackMbs.length ? roundMb(Math.max(...stackMbs)) : null,
-    hostTotalGb: hostTotalMb != null ? mbToGb(hostTotalMb) : null,
     hostCpuNow,
     hostDiskNow,
   }

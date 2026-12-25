@@ -19,7 +19,8 @@ CIDR routing pipeline: provider list CRUD (`cidr/` root) + compile/deploy/apply 
 - Concurrency is in-process (`threading` locks), valid for single uvicorn worker only.
 - Result dicts with Russian user-facing text; `HTTPException` only for API/validation (404/409/400).
 - `provider_meta.refresh_status`: `ok`/`partial`/`error`/`running`/`never`. `running` is written before a pool replacement; compile and antifilter readers accept only `ok`/`partial`, everything else is treated as unusable. `partial` also covers a failed direct source while another source of the same provider returned data.
-- `provider_cidr.region_scope`/`country_codes`: NULL means "no geo data", `''` is legacy and normalized by the startup backfill in `run_cidr_db_migrations`. Geo selection, antifilter filtering and the counts budget live once (`_select_scoped_cidrs`, `_apply_antifilter`, `_apply_total_route_limit_counts`) and are shared by build and preview.
+- `provider_cidr.region_scope`/`country_codes`: NULL means "no geo data", `''` is legacy and normalized by the startup backfill in `run_cidr_db_migrations`. Geo selection, antifilter filtering and the counts budget live once (`_select_scoped_cidrs`, `_apply_antifilter`) and build and estimate share one plan (`_plan_cidr_files`).
+- Manual CIDRs live in `provider_manual_cidr` (main DB, `pipeline/manual_entries.py`), never only in the pool or in `custom-ips.txt`: the pool is replaced and the file is a build result. Write list files through `list_files.py`.
 - Lazy imports inside functions to break cycles.
 
 ## ANTI-PATTERNS (THIS PROJECT)

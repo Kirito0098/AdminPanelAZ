@@ -62,7 +62,6 @@ type Props = {
   presets?: { id: TrafficPeriodPreset; label: string }[]
   customFrom?: string // YYYY-MM-DD
   customTo?: string
-  showApply?: boolean // true for overview / chart custom Apply
   onPresetChange: (p: TrafficPeriodPreset) => void
   onCustomChange: (from: string, to: string) => void
   onApplyCustom?: () => void
@@ -89,7 +88,6 @@ export default function TrafficPeriodControls({
   presets = OVERVIEW_PERIOD_PRESETS,
   customFrom,
   customTo,
-  showApply = false,
   onPresetChange,
   onCustomChange,
   onApplyCustom,
@@ -216,10 +214,6 @@ export default function TrafficPeriodControls({
       onCustomChange(formatLocalDate(range.from), '')
       return
     }
-    if (!showApply) {
-      if (validateAndMaybeApply(range.from, range.to)) setOpen(false)
-      return
-    }
     emitRange(range.from, range.to)
   }
 
@@ -269,16 +263,14 @@ export default function TrafficPeriodControls({
             />
             <div className="mt-2 flex items-center justify-between gap-2 px-1">
               <span className={cn('text-xs text-muted-foreground')}>{rangeLabel}</span>
-              {showApply && (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={disabled || !customFrom || !customTo}
-                  onClick={handleApply}
-                >
-                  Применить
-                </Button>
-              )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={disabled || !customFrom || !customTo}
+                onClick={handleApply}
+              >
+                Применить
+              </Button>
             </div>
           </div>,
           document.body,

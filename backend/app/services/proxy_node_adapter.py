@@ -79,9 +79,9 @@ class ProxyNodeAdapter:
         return {"X-Node-Key": self.api_key}
 
     def _request(self, method: str, path: str, **kwargs) -> Any:
-        from app.services.node_adapter import node_agent_request
+        from app.services.node_adapter import _effective_timeout, node_agent_request
 
-        timeout = kwargs.pop("timeout", HTTP_TIMEOUT)
+        timeout = _effective_timeout(kwargs.pop("timeout", HTTP_TIMEOUT))
         return node_agent_request(
             method,
             f"{self.base_url}{path}",

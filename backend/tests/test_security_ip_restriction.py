@@ -7,6 +7,7 @@ back to the panel as ``ip_restriction_ineffective`` instead of failing silently.
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +21,11 @@ from app.auth import get_password_hash
 from app.database import Base, get_db
 from app.models import AppSetting, User, UserRole
 from app.routers import security as security_router
+from app.services import firewall_tools_check
 from app.services import security as security_module
+from app.services import security_operations
+from app.services.ip_restriction import ip_restriction_service
+from app.services.scanner_firewall_store import ScannerFirewallStore
 from app.services.security import SecurityService
 
 @pytest.fixture
@@ -30,7 +35,7 @@ def db_factory(monkeypatch):
     factory = sessionmaker(bind=engine)
 
     monkeypatch.setattr(
-        security_module,
+        security_operations,
         "cached_firewall_tools_status",
         lambda: SimpleNamespace(fully_ready=False, operational_detail=""),
     )
@@ -205,3 +210,69 @@ def test_ipv6_zone_entry_is_rejected_like_in_the_panel_form(client, db_factory):
 
     assert response.status_code == 400
     assert security_module.parse_allowed_network("fe80::1%eth0") is None
+
+
+@pytest.fixture
+def ban_store(tmp_path, monkeypatch):
+    commands: list[list[str]] = []
+
+    def _run(args, _timeout):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    store = ScannerFirewallStore(
+        tmp_path / "bans.json", firewall_enabled=True, dry_run=False, runner=_run, excluded_networks=list
+    )
+    monkeypatch.setattr(ip_restriction_service, "_firewall", store)
+    store.commands = commands
+    return store
+
+
+@pytest.mark.parametrize(
+    ("banned", "path", "payload"),
+    [
+        ("203.0.113.7", "/api/security", {"allowed_ips": ["203.0.113.0/24"]}),
+        ("2001:db8:1::/64", "/api/security", {"allowed_ips": ["2001:db8:1::5"]}),
+        ("203.0.113.7", "/api/security/temp-whitelist", {"ip": "203.0.113.7", "hours": 1}),
+    ],
+)
+def test_allowing_an_address_lifts_its_server_ban(client, ban_store, banned, path, payload):
+    for ip in (banned, "198.51.100.9"):
+        ban_store.register_ban(ip, reason="rate_limit", short_ban_seconds=600)
+    ban_store.commands.clear()
+
+    method = client.post if path.endswith("whitelist") else client.patch
+    assert method(path, json=payload).status_code == 200
+
+    assert [row["ip"] for row in ban_store.get_active_bans()] == ["198.51.100.9"]
+    assert any(cmd[:2] == ["ipset", "del"] and banned in cmd for cmd in ban_store.commands)
+
+
+def test_short_daily_visits_to_the_denied_page_do_not_add_up_to_a_ban(ban_store, db_factory, monkeypatch):
+    clock = SimpleNamespace(now=1_800_000_000.0)
+    monkeypatch.setattr("app.services.ip_restriction.time.time", lambda: clock.now)
+    db = _service_db(db_factory)
+    _store(db, "security_ip_restriction", "true")
+    _store(db, "security_allowed_ips", "10.0.0.0/8")
+
+    for _day in range(3):
+        assert ip_restriction_service.touch_ip_blocked_presence(db, "203.0.113.7")["banned"] is False
+        clock.now += 86400
+
+    # Кто не уходит со страницы, банится как раньше.
+    banned = False
+    for _ping in range(30):
+        banned = ip_restriction_service.touch_ip_blocked_presence(db, "203.0.113.7")["banned"]
+        clock.now += 5
+    db.close()
+    assert banned is True
+
+
+def test_hung_firewall_probe_does_not_break_requests(monkeypatch):
+    def _hang(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(firewall_tools_check.shutil, "which", lambda name: f"/usr/sbin/{name}")
+    monkeypatch.setattr(firewall_tools_check.subprocess, "run", _hang)
+
+    assert firewall_tools_check.check_firewall_tools().fully_ready is False

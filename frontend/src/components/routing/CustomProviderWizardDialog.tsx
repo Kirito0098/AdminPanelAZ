@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
+import { X } from 'lucide-react'
+import { getManualCidrEntries } from '@/api/client'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import type { CidrProviderInfo } from '@/types'
+import type { CidrProviderInfo, ManualCidrEntries } from '@/types'
 
 const CUSTOM_PROVIDER_FILENAME = 'custom-ips.txt'
 
@@ -19,6 +21,87 @@ interface CustomProviderWizardDialogProps {
     cidrs_text: string
     asns_text: string
   }) => Promise<void>
+  onRemoveEntry: (
+    providerKey: string,
+    entry: { cidrs?: string[]; asns?: number[] },
+  ) => Promise<boolean>
+}
+
+const VISIBLE_ENTRIES = 200
+
+/** What the user already added by hand: these entries stay in the pool after every refresh. */
+function ManualEntries({
+  providerKey,
+  disabled,
+  onRemoveEntry,
+}: {
+  providerKey: string
+  disabled?: boolean
+  onRemoveEntry: CustomProviderWizardDialogProps['onRemoveEntry']
+}) {
+  const [entries, setEntries] = useState<ManualCidrEntries | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [removing, setRemoving] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    setEntries(null)
+    setFailed(false)
+    getManualCidrEntries(providerKey)
+      .then((data) => active && setEntries(data))
+      .catch(() => active && setFailed(true))
+    return () => {
+      active = false
+    }
+  }, [providerKey])
+
+  if (failed) {
+    return <p className="text-xs text-destructive">Не удалось загрузить добавленные ранее записи</p>
+  }
+  if (!entries) return null
+
+  const rows = [
+    ...entries.asns.map((asn) => ({ label: `AS${asn}`, entry: { asns: [asn] } })),
+    ...entries.cidrs.map((cidr) => ({ label: cidr, entry: { cidrs: [cidr] } })),
+  ]
+  if (rows.length === 0) return null
+
+  const remove = async (row: (typeof rows)[number]) => {
+    setRemoving(true)
+    if (await onRemoveEntry(providerKey, row.entry)) {
+      setEntries({
+        ...entries,
+        cidrs: entries.cidrs.filter((cidr) => cidr !== row.label),
+        asns: entries.asns.filter((asn) => `AS${asn}` !== row.label),
+      })
+    }
+    setRemoving(false)
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label>Уже добавлено вручную: {rows.length}</Label>
+      <ul className="max-h-40 divide-y overflow-y-auto rounded-md border font-mono text-xs">
+        {rows.slice(0, VISIBLE_ENTRIES).map((row) => (
+          <li key={row.label} className="flex items-center justify-between gap-2 px-3 py-1">
+            {row.label}
+            <button
+              type="button"
+              className="rounded p-1 text-muted-foreground hover:text-destructive"
+              aria-label={`Удалить ${row.label}`}
+              disabled={disabled || removing}
+              onClick={() => void remove(row)}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rows.length > VISIBLE_ENTRIES && (
+        <p className="text-xs text-muted-foreground">Показаны первые {VISIBLE_ENTRIES}</p>
+      )}
+    </div>
+  )
 }
 
 function parseAsnLines(text: string): string[] {
@@ -34,13 +117,15 @@ export default function CustomProviderWizardDialog({
   providers,
   loading,
   onSubmit,
+  onRemoveEntry,
 }: CustomProviderWizardDialogProps) {
   const existingProviders = useMemo(
     () => providers.filter((p) => p.filename !== CUSTOM_PROVIDER_FILENAME),
     [providers],
   )
   const [mode, setMode] = useState<WizardMode>('custom')
-  const [providerKey, setProviderKey] = useState(existingProviders[0]?.filename ?? '')
+  const [chosenKey, setProviderKey] = useState('')
+  const providerKey = chosenKey || (existingProviders[0]?.filename ?? '')
   const [cidrsText, setCidrsText] = useState('')
   const [asnsText, setAsnsText] = useState('')
 
@@ -49,8 +134,8 @@ export default function CustomProviderWizardDialog({
     setMode('custom')
     setCidrsText('')
     setAsnsText('')
-    setProviderKey(existingProviders[0]?.filename ?? '')
-  }, [open, existingProviders])
+    setProviderKey('')
+  }, [open])
 
   const cidrCount = useMemo(
     () => cidrsText.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length,
@@ -75,8 +160,6 @@ export default function CustomProviderWizardDialog({
           cidrs_text: cidrsText,
           asns_text: asnsText,
         })
-        setCidrsText('')
-        setAsnsText('')
       }}
     >
       <div className="space-y-4 py-2">
@@ -136,6 +219,10 @@ export default function CustomProviderWizardDialog({
               ))}
             </select>
           </div>
+        )}
+
+        {open && resolvedKey && (
+          <ManualEntries providerKey={resolvedKey} disabled={loading} onRemoveEntry={onRemoveEntry} />
         )}
 
         <div className="space-y-2">

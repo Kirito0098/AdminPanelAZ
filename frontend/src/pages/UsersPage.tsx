@@ -20,7 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { ApiError, getBackgroundTask, updateUser } from '@/api/client'
+import { ApiError, updateUser } from '@/api/client'
 import {
   approveRequest,
   createProvisionedUser,
@@ -57,7 +57,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
-import { useProgress } from '@/context/ProgressContext'
+import { taskResult } from '@/lib/taskResult'
+import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
+import { useBackgroundTaskState, useProgress } from '@/context/ProgressContext'
 import { useUsersList } from '@/hooks/useUsersList'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -139,7 +141,8 @@ export default function UsersPage() {
   const isAdmin = authUser?.role === 'admin'
   const { isEnabled } = useFeatureModules()
   const { success, warning, error: notifyError } = useNotifications()
-  const { backgroundTask, trackBackgroundTask } = useProgress()
+  const { trackBackgroundTask } = useProgress()
+  const { backgroundTask } = useBackgroundTaskState()
   // Деструктив списка подтверждаем модальным диалогом с последствием.
   const { confirm, dialogProps: confirmProps } = useConfirmDialog()
   const { nodes } = useNode()
@@ -304,8 +307,30 @@ export default function UsersPage() {
   const handleBulkStarted = (taskId: string) => {
     success('Массовая операция запущена')
     trackBackgroundTask(taskId, {
-      onComplete: (task) => success(task.message || 'Массовая операция завершена'),
-      onError: (_task, message) => notifyError(message),
+      onComplete: (task) => {
+        void reloadUsers()
+        const message = task.message || 'Массовая операция завершена'
+        const failed = taskResult<{ failed_count: number }>(task)?.failed_count ?? 0
+        if (failed > 0) warning(message)
+        else success(message)
+      },
+      onError: (_task, message) => {
+        void reloadUsers()
+        notifyError(message)
+      },
+    })
+  }
+
+  /** Очистка на серверах идёт в фоне: по её итогу список перечитывается. */
+  const trackDeleteTask = (taskId: string) => {
+    trackBackgroundTask(taskId, {
+      // Панель могла перезапуститься во время очистки: следующий опрос спросит ещё раз.
+      isTransientPollError: (err) => !(err instanceof ApiError) || err.status === 0 || err.status >= 500,
+      onComplete: () => void reloadUsers(),
+      onError: (_task, message) => {
+        void reloadUsers()
+        notifyError(message)
+      },
     })
   }
 
@@ -398,6 +423,21 @@ export default function UsersPage() {
     void navigate('/users', { replace: true })
   }, [navigate])
 
+  const cardDirtyRef = useRef(false)
+  const requestCloseDetail = () => {
+    if (!cardDirtyRef.current) {
+      closeDetail()
+      return
+    }
+    confirm({
+      title: 'Закрыть карточку?',
+      description: 'План конфигов изменён, но не сохранён. Изменения будут потеряны.',
+      confirmLabel: 'Закрыть без сохранения',
+      destructive: true,
+      onConfirm: closeDetail,
+    })
+  }
+
   const openDetail = useCallback(
     (id: number) => {
       void navigate(`/users/${id}`)
@@ -421,10 +461,7 @@ export default function UsersPage() {
       )
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
-      if (result.task_id) {
-        await waitForDeleteTask(result.task_id)
-        await reloadUsers()
-      }
+      if (result.task_id) trackDeleteTask(result.task_id)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && isUserDeleteNodesOffline(err.payload)) {
         setTransferOffer({ user, message: err.message })
@@ -462,7 +499,7 @@ export default function UsersPage() {
     try {
       const result = await deleteProvisionedUser(user.id)
       success(`Удаление «${user.username}» запущено заново`)
-      if (result.task_id) await waitForDeleteTask(result.task_id)
+      if (result.task_id) trackDeleteTask(result.task_id)
       await reloadUsers()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось повторить удаление')
@@ -1117,7 +1154,7 @@ export default function UsersPage() {
       <AppDialog
         open={detailId != null}
         onOpenChange={(open) => {
-          if (!open) closeDetail()
+          if (!open) requestCloseDetail()
         }}
         title="Профиль абонента"
         description="Доступ, конфиги и учётная запись"
@@ -1130,6 +1167,9 @@ export default function UsersPage() {
             key={detailId}
             userId={detailId}
             onBack={closeDetail}
+            onDirtyChange={(dirty) => {
+              cardDirtyRef.current = dirty
+            }}
             onSave={(id, data, message) => handleSaveUser(id, data, message)}
             onDelete={(user, options) =>
               void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
@@ -1191,6 +1231,7 @@ export default function UsersPage() {
           open={bulkActionOpen}
           onOpenChange={setBulkActionOpen}
           userIds={bulkTargetIds}
+          explicitSelection={selectedIds.length > 0}
           onDone={() => {
             void reloadUsers()
             setSelectedIds([])
@@ -1261,38 +1302,25 @@ export default function UsersPage() {
   )
 }
 
-/** Карточка абонента внутри диалога (маршрут /users/:id). */
-export const PROVISION_POLL_BASE_MS = 1500
-export const PROVISION_POLL_MAX_MS = 60_000
-export const PROVISION_POLL_MAX_ATTEMPTS = 40
+const PROVISION_POLL_BASE_MS = 1500
+const PROVISION_POLL_MAX_MS = 60_000
+const PROVISION_POLL_MAX_ATTEMPTS = 40
 
-export function nextPollDelayMs(attempt: number): number {
+function nextPollDelayMs(attempt: number): number {
   return Math.min(PROVISION_POLL_BASE_MS * 2 ** attempt, PROVISION_POLL_MAX_MS)
 }
 
-/** Ждёт завершения фоновой очистки удаления: фиксированная пауза 2.5 с гонялась с перезапуском. */
-async function waitForDeleteTask(taskId: string): Promise<void> {
-  for (let attempt = 0; attempt < PROVISION_POLL_MAX_ATTEMPTS; attempt += 1) {
-    await new Promise((resolve) => {
-      window.setTimeout(resolve, nextPollDelayMs(attempt))
-    })
-    try {
-      const task = await getBackgroundTask(taskId)
-      if (task.status === 'completed' || task.status === 'failed') return
-    } catch {
-      // Панель могла перезапуститься в процессе очистки — следующий шаг повторит опрос.
-    }
-  }
-}
-
+/** Карточка абонента внутри диалога (маршрут /users/:id). */
 function UserCardView({
   userId,
   onBack,
+  onDirtyChange,
   onSave,
   onDelete,
 }: {
   userId: number
   onBack: () => void
+  onDirtyChange: (dirty: boolean) => void
   onSave: (
     id: number,
     data: Partial<UserUpdatePayload>,
@@ -1360,6 +1388,7 @@ function UserCardView({
           timer = window.setTimeout(resolve, nextPollDelayMs(attempt))
         })
         if (cancelled) return
+        if (isDocumentHidden()) continue
         await load({ silent: true })
         if (cancelled) return
         if (cardRef.current?.user.provision_state !== 'pending') return
@@ -1386,7 +1415,8 @@ function UserCardView({
           return ok
         }}
         onDelete={onDelete}
-        onRefresh={() => void load()}
+        onRefresh={() => void load({ silent: true })}
+        onDirtyChange={onDirtyChange}
       />
     </div>
   )

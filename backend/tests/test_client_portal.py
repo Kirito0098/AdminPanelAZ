@@ -1093,7 +1093,7 @@ def test_user_payload_caps_node_request_timeout_only_inside_portal():
     seen: list = []
 
     def entry():
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return _user_entry(1, "a")
 
     payload = _run_user_payload(targets=[(1, "a")], entries={(1, "a"): entry}, labels={1: "DE"})
@@ -1101,18 +1101,18 @@ def test_user_payload_caps_node_request_timeout_only_inside_portal():
     assert seen == [10.0]
     assert portal.PORTAL_NODE_TIMEOUT_SECONDS == 10.0
     assert [n["node_id"] for n in payload["nodes"]] == [1]
-    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT) == node_adapter.HTTP_TIMEOUT
+    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read == node_adapter.HTTP_TIMEOUT
 
 
 def test_portal_download_caps_node_request_timeout():
     seen: list = []
 
     def fake_list(_db, _configs):
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return [{"path": "/tmp/alice.conf"}]
 
     def fake_read(_adapter, _paths, _hosts):
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return ["[Interface]\n"]
 
     with (
@@ -1130,7 +1130,7 @@ def test_portal_download_caps_node_request_timeout():
 
     assert content == "[Interface]\n"
     assert seen == [10.0, 10.0]
-    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT) == node_adapter.HTTP_TIMEOUT
+    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read == node_adapter.HTTP_TIMEOUT
 
 
 def test_user_payload_logs_traceback_only_for_unexpected_errors(caplog):
@@ -1244,6 +1244,7 @@ def test_portal_file_entries_expose_opaque_id_not_absolute_path():
     files = portal._portal_file_entries(
         base="https://sub.example.com",
         token="tok",
+        node_id=1,
         files_meta=[
             {
                 "path": "/srv/antizapret/client/openvpn/AZ-test.ovpn",
@@ -1256,7 +1257,7 @@ def test_portal_file_entries_expose_opaque_id_not_absolute_path():
 
     entry = files[0]
     assert "path" not in entry
-    assert entry["file_id"] == portal._portal_file_id("/srv/antizapret/client/openvpn/AZ-test.ovpn")
+    assert entry["file_id"] == portal._portal_file_id(1, "/srv/antizapret/client/openvpn/AZ-test.ovpn")
     assert f"file_id={entry['file_id']}" in entry["download_url"]
     assert "node_id=" not in entry["download_url"]
     assert "client_name=" not in entry["download_url"]
@@ -1267,6 +1268,7 @@ def test_portal_file_entries_expose_client_name_and_transport_when_known():
     files = portal._portal_file_entries(
         base="https://sub.example.com",
         token="tok",
+        node_id=1,
         files_meta=[
             {
                 "path": "/c/openvpn/antizapret-udp/a.ovpn",
@@ -1346,7 +1348,7 @@ def test_read_client_portal_profile_downloads_by_file_id():
     with (
         patch("app.services.client_portal._list_files_for_configs", return_value=[{"path": path}]),
         patch("app.services.client_portal._adapter_for_node_id", return_value=MagicMock()),
-        patch("app.services.client_portal.load_node_remote_hosts", return_value=[]),
+        patch("app.services.client_portal.load_node_remote_hosts", return_value=["198.51.100.7"]),
         patch(
             "app.services.client_portal.read_profile_files_for_delivery",
             return_value=[b"client\n"],
@@ -1356,42 +1358,17 @@ def test_read_client_portal_profile_downloads_by_file_id():
             db,
             node_id=1,
             client_name="alice",
-            file_id=portal._portal_file_id(path),
+            file_id=portal._portal_file_id(1, path),
         )
 
     assert content == b"client\n"
     assert filename.endswith(".ovpn")
     read_file.assert_called_once()
     assert read_file.call_args.args[1] == [path]
+    assert read_file.call_args.args[2] == ["198.51.100.7"]
 
 
-def test_portal_single_file_delivery_goes_through_the_batch_reader():
-    path = "/srv/antizapret/client/openvpn/AZ-test.ovpn"
-    db = _portal_files_db()
-    with (
-        patch("app.services.client_portal._list_files_for_configs", return_value=[{"path": path}]),
-        patch("app.services.client_portal._adapter_for_node_id", return_value=MagicMock()),
-        patch("app.services.client_portal.load_node_remote_hosts", return_value=["198.51.100.7"]),
-        patch(
-            "app.services.client_portal.read_profile_files_for_delivery",
-            return_value=[b"client\n"],
-        ) as read_files,
-    ):
-        filename, content = portal._read_client_portal_profile(
-            db,
-            node_id=1,
-            client_name="alice",
-            path=path,
-        )
-
-    assert content == b"client\n"
-    assert filename.endswith(".ovpn")
-    read_files.assert_called_once()
-    assert read_files.call_args.args[1] == [path]
-    assert read_files.call_args.args[2] == ["198.51.100.7"]
-
-
-@pytest.mark.parametrize("file_id", ["f_deadbeefdeadbeefdeadbeef", portal._portal_file_id("/srv/other/client.conf")])
+@pytest.mark.parametrize("file_id", ["f_deadbeefdeadbeefdeadbeef", portal._portal_file_id(1, "/srv/other/client.conf")])
 def test_read_client_portal_profile_rejects_foreign_or_forged_file_id(file_id):
     db = _portal_files_db()
     with (
@@ -1495,7 +1472,7 @@ def test_user_portal_download_resolves_file_id_without_client_hints(portal_downl
         filename, content = portal.read_portal_profile(
             db,
             _user_resolution(owner.id),
-            file_id=portal._portal_file_id(path),
+            file_id=portal._portal_file_id(2, path),
         )
 
     assert content == f"content:{path}".encode()
@@ -1512,13 +1489,13 @@ def test_user_portal_download_refuses_file_of_foreign_client(portal_download_db)
             portal.read_portal_profile(
                 db,
                 _user_resolution(owner.id),
-                file_id=portal._portal_file_id(_PORTAL_DOWNLOAD_PATHS[3]),
+                file_id=portal._portal_file_id(3, _PORTAL_DOWNLOAD_PATHS[3]),
             )
         with pytest.raises(HTTPException) as hinted:
             portal.read_portal_profile(
                 db,
                 _user_resolution(owner.id),
-                file_id=portal._portal_file_id(_PORTAL_DOWNLOAD_PATHS[3]),
+                file_id=portal._portal_file_id(3, _PORTAL_DOWNLOAD_PATHS[3]),
                 node_id=3,
                 client_name="eve",
             )
@@ -1535,7 +1512,7 @@ def test_client_portal_download_ignores_query_node_and_client(portal_download_db
         _filename, content = portal.read_portal_profile(
             db,
             _client_resolution(),
-            file_id=portal._portal_file_id(own_path),
+            file_id=portal._portal_file_id(1, own_path),
             node_id=2,
             client_name="bob",
         )
@@ -1551,13 +1528,39 @@ def test_client_portal_download_refuses_other_clients_file_with_hints(portal_dow
             portal.read_portal_profile(
                 db,
                 _client_resolution(),
-                file_id=portal._portal_file_id(_PORTAL_DOWNLOAD_PATHS[2]),
+                file_id=portal._portal_file_id(2, _PORTAL_DOWNLOAD_PATHS[2]),
                 node_id=2,
                 client_name="bob",
             )
 
     assert exc.value.status_code == 404
     read_file.assert_not_called()
+
+
+def test_same_path_on_two_servers_downloads_from_the_chosen_one(portal_download_db):
+    """AWG 2.0 paths of one client are equal on every node, so the id must name the node."""
+    db, owner = portal_download_db
+    path = "/srv/awg2/antizapret/antizapret-alice-am.conf"
+    adapters = {1: "server-1", 2: "server-2"}
+
+    with (
+        patch("app.services.client_portal._list_files_for_configs", return_value=[{"path": path}]),
+        patch("app.services.client_portal._adapter_for_node_id", side_effect=lambda _db, node_id: adapters[node_id]),
+        patch("app.services.client_portal.load_node_remote_hosts", return_value=[]),
+        patch(
+            "app.services.client_portal.read_profile_files_for_delivery",
+            side_effect=lambda adapter, _paths, _hosts: [adapter],
+        ),
+    ):
+        for node_id, server in adapters.items():
+            _filename, content = portal.read_portal_profile(
+                db, _user_resolution(owner.id), file_id=portal._portal_file_id(node_id, path)
+            )
+            assert content == server
+        legacy = portal._legacy_portal_file_id(path)
+        assert portal.read_portal_profile(db, _client_resolution(), file_id=legacy)[1] == "server-1"
+        with pytest.raises(HTTPException):
+            portal.read_portal_profile(db, _user_resolution(owner.id), file_id=legacy)
 
 
 # --- G3: same-origin guard on public portal writes --------------------------

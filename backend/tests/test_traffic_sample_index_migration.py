@@ -16,7 +16,6 @@ REDUNDANT = "ix_user_traffic_sample_node_id"
 KEPT = {
     "ix_user_traffic_sample_node_created",
     "ix_user_traffic_sample_created_at",
-    "ix_user_traffic_sample_name_created",
     "ix_user_traffic_sample_node_client_created",
     "ix_user_traffic_sample_node_name_norm",
 }
@@ -61,7 +60,11 @@ def legacy_engine(tmp_path: Path, monkeypatch):
     engine.dispose()
 
 
-def test_legacy_database_loses_only_the_redundant_index(legacy_engine):
+def test_legacy_database_loses_only_redundant_indexes(legacy_engine):
+    with legacy_engine.begin() as conn:
+        conn.execute(
+            text("CREATE INDEX ix_user_traffic_sample_name_created ON user_traffic_sample (common_name, created_at)")
+        )
     assert REDUNDANT in _sample_indexes(legacy_engine)
 
     Base.metadata.create_all(bind=database.engine)

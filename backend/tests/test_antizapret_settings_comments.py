@@ -49,6 +49,7 @@ def test_update_settings_preserves_inline_comment_hash(tmp_path: Path):
     )
 
     assert result["changes"] == 2
+    assert result["needs_apply"] is True
     content = setup.read_text(encoding="utf-8")
     assert "OPENVPN_BACKUP_TCP=y # резерв\n" in content
     assert "OPENVPN_HOST=vpn2.example.com # main\n" in content
@@ -64,6 +65,7 @@ def test_update_settings_same_value_keeps_line_untouched(tmp_path: Path):
     result = antizapret_settings.update_antizapret_settings(setup, {"OPENVPN_BACKUP_TCP": True})
 
     assert result["changes"] == 0
+    assert result["needs_apply"] is False
     assert setup.read_text(encoding="utf-8") == original
 
 

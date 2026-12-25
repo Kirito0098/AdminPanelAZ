@@ -5,8 +5,8 @@ Installer helpers, nginx publishing, systemd installation, update/deploy, emerge
 ## LAYERS
 | Layer | Files |
 |-------|-------|
-| Sourced libraries (never run directly) | `nginx-common.sh` (154 functions, the nginx SDK), `env-file.sh`, `env_defaults.sh`, `python-runtime.sh`, `install-ui.sh`, `install-port-check.sh`, `install-reboot-check.sh`, `backend-health-check.sh`, `console-command.sh`, `lib-agent-key.sh`, `systemd-unit-lib.sh`, `systemd-exec-agent.sh`, `update-preview.sh` |
-| Entry points | `install-wizard.sh`, `adminpanel-menu.sh` (symlinked as `adminpanelaz`), `nginx-setup.sh`/`-repair`/`-default-deny`/`-setup-portal`, `full-update.sh`, `uninstall.sh`, `panel-frontend-deploy.sh`, `ddns-update.sh`, `disable-ip-whitelist.sh`, `host-guard-cmd.sh`, `systemd-exec-{panel,node,proxy}.sh`, `run-shell-tests.sh`, `site-diagnostics.sh` |
+| Sourced libraries (never run directly) | `nginx-common.sh` (154 functions, the nginx SDK), `env-file.sh`, `env_defaults.sh`, `python-runtime.sh`, `node-runtime.sh`, `install-ui.sh`, `install-port-check.sh`, `install-reboot-check.sh`, `backend-health-check.sh`, `console-command.sh`, `lib-agent-key.sh`, `systemd-unit-lib.sh`, `systemd-exec-agent.sh`, `update-preview.sh` |
+| Entry points | `install-wizard.sh`, `adminpanel-menu.sh` (symlinked as `adminpanelaz`), `nginx-setup.sh`/`-repair`/`-default-deny`/`-setup-portal`, `full-update.sh`, `uninstall.sh`, `panel-frontend-deploy.sh`, `ddns-update.sh`, `certbot-deploy-hook.sh` (copied call into `/etc/letsencrypt/renewal-hooks/deploy`), `disable-ip-whitelist.sh`, `host-guard-cmd.sh`, `systemd-exec-{panel,node,proxy}.sh`, `run-shell-tests.sh`, `site-diagnostics.sh` |
 | Python CLIs (import `app.*` after `sys.path.insert(backend)`) | `backup-cli.py`, `disable-ip-whitelist.py`, `apply-scenario-preset.py`, `seed-admin-user.py`, `seed-wizard-db.py`, `sync-scenario-db.py`, `reset-password.py`, `site-diagnostics-cli.py` |
 
 ## CONVENTIONS
@@ -35,4 +35,4 @@ shellcheck -S warning -x install.sh scripts/*.sh
 ./scripts/run-shell-tests.sh                       # all scripts/test-*.sh, host-guarded
 ./scripts/run-shell-tests.sh scripts/test-env-file.sh   # single test
 ```
-`host-guard-cmd.sh` is symlinked as `systemctl nginx iptables ipset ufw certbot sudo` for tests; non-read-only host calls exit 97. Tests never read the live `backend/.env` — set a temp `ENV_FILE`. Hand-rolled harness style: `ok()`/`bad()` counters, stubs on `$TMP/bin` PATH, `mktemp -d` + EXIT trap.
+`host-guard-cmd.sh` is symlinked as `systemctl nginx iptables ipset ufw certbot apt-get sudo` for tests; non-read-only host calls exit 97. Tests never read the live `backend/.env` — set a temp `ENV_FILE`. Hand-rolled harness style: `ok()`/`bad()` counters, stubs on `$TMP/bin` PATH, `mktemp -d` + EXIT trap.

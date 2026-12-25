@@ -16,7 +16,7 @@ from app.services.access_policy import (
     forget_deleted_openvpn_client,
     register_cooldown_ban,
 )
-from app.services.node_sync import replicate
+from app.services.node_sync import client_sync
 
 
 @pytest.fixture()
@@ -122,8 +122,8 @@ def test_delete_route_unbans_the_openvpn_name(db):
 
     with (
         patch.object(configs_router, "_get_config_for_active_node", return_value=config),
-        patch.object(configs_router, "_can_mutate_config", return_value=True),
-        patch.object(configs_router, "require_ha_primary_for_client_ops"),
+        patch("app.services.config_management.can_mutate_config", return_value=True),
+        patch("app.services.config_management.require_ha_primary_for_client_ops"),
         patch("app.services.config_provisioning.get_adapter_for_node", return_value=adapter),
         patch("app.services.config_provisioning.find_sync_group_for_primary", return_value=None),
         patch("app.services.config_provisioning.admin_notify_service"),
@@ -149,8 +149,8 @@ def test_bulk_delete_unbans_the_openvpn_name(db, session_factory, tmp_path):
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
         patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
-        patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
-        patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
+        patch("app.services.config_provisioning.get_adapter_for_node", return_value=adapter),
+        patch("app.services.config_provisioning.find_sync_group_for_primary", return_value=None),
     ):
         result = bulk_config_ops._run_single_op(
             operation="delete",
@@ -171,21 +171,20 @@ def test_replica_delete_unbans_the_name_on_the_replica(db):
     owner = _owner(db)
     primary = _node(db, name="primary", port=9100)
     replica_node = _node(db, name="replica", port=9101)
-    primary_config = _config(db, primary, owner, "mira")
-    shadow = _config(db, replica_node, owner, "mira", ha_primary_config_id=primary_config.id)
-    primary_adapter = _ban_adapter("mira\n")
-    replica_adapter = _ban_adapter("mira\nother\n")
+    _config(db, replica_node, owner, "mira")
+    adapters = {primary.id: _ban_adapter("mira\n"), replica_node.id: _ban_adapter("mira\nother\n")}
 
     with (
-        patch.object(replicate, "_primary_adapter", return_value=primary_adapter),
-        patch.object(replicate, "get_shadow_configs", return_value=[shadow]),
-        patch.object(replicate, "get_adapter_for_node", return_value=replica_adapter),
-        patch.object(replicate, "sync_vpn_crypto_from_primary"),
+        patch.object(client_sync, "get_replica_nodes", return_value=[replica_node]),
+        patch.object(client_sync, "get_adapter_for_node", side_effect=lambda node: adapters[node.id]),
+        patch.object(client_sync, "sync_vpn_crypto_from_primary"),
+        patch.object(client_sync, "finalize_replicate_outcome"),
     ):
-        result = replicate._handle_client_delete(db, SimpleNamespace(id=7), {"primary_config": primary_config})
-    db.commit()
+        result = client_sync._sync_delete_to_replicas_disk(
+            db, SimpleNamespace(id=7), node_id=primary.id, client_name="mira", vpn_type=VpnType.openvpn
+        )
 
-    assert result.errors == []
-    replica_adapter.write_config_file.assert_called_once_with("banned_clients", "other\n")
-    primary_adapter.write_config_file.assert_not_called()
+    assert result["errors"] == []
+    adapters[replica_node.id].write_config_file.assert_called_once_with("banned_clients", "other\n")
+    adapters[primary.id].write_config_file.assert_not_called()
     assert db.query(VpnConfig).filter_by(node_id=replica_node.id).count() == 0

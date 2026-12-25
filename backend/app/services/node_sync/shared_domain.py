@@ -188,9 +188,7 @@ def _apply_shared_domain_to_members_locked(
             get_adapter_for_node(node).update_antizapret_settings(updates)
             # Remotes list wins on disk patch/download — replace with domain only
             # so foreign hosts from another HA/proxy do not stay in .ovpn.
-            aligned = align_remote_hosts_to_domain(
-                openvpn_host, parse_hosts_json(info["openvpn_remote_hosts"])
-            )
+            aligned = align_remote_hosts_to_domain(openvpn_host)
             hosts_json = hosts_to_json(aligned)
             node.openvpn_remote_hosts = hosts_json
             info["openvpn_remote_hosts"] = hosts_json

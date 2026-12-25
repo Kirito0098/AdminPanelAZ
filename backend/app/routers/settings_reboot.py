@@ -12,7 +12,6 @@ from app.schemas import (
 )
 from app.services import admin_maintenance_operations
 from app.services.admin_action_context import actor_from_request
-from app.services.admin_notify import admin_notify_service
 from app.services.node_manager import get_adapter_for_node
 from app.services.server_reboot import list_pending
 

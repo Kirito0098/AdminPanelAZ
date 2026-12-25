@@ -2,6 +2,9 @@
 # Установка vnStat и регистрация VPN-интерфейсов для мониторинга трафика.
 set -euo pipefail
 
+# shellcheck source=scripts/system-packages.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system-packages.sh"
+
 log() { echo "[setup-vnstat] $*"; }
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -12,8 +15,8 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 if ! command -v vnstat >/dev/null 2>&1; then
   log "Установка vnstat..."
-  apt-get update -qq
-  apt-get install -y vnstat
+  ap_apt_get update -qq
+  ap_apt_get install -y vnstat
 fi
 
 systemctl enable vnstat >/dev/null 2>&1 || true

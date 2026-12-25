@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import UsersPage, { nextPollDelayMs } from '@/pages/UsersPage'
+import UsersPage from '@/pages/UsersPage'
 import type { User, UserProvisioningCard } from '@/types'
 
 const api = vi.hoisted(() => {
@@ -59,7 +59,8 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ nodes: [] }) }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({ backgroundTask: null, trackBackgroundTask: vi.fn() }),
+  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+  useBackgroundTaskState: () => ({ backgroundTask: null, backgroundTaskPolling: false }),
 }))
 vi.mock('@/hooks/useUsersList', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useUsersList')>()
@@ -102,7 +103,14 @@ vi.mock('@/components/users/UsersTable', () => ({ default: nullComponent }))
 vi.mock('@/components/users/SubscriberRulesPanel', () => ({ default: nullComponent }))
 vi.mock('@/components/dashboard/UnlockCodeCreateDialog', () => ({ default: nullComponent }))
 vi.mock('@/components/users/UserCard', () => ({
-  default: () => <div data-testid="user-card" />,
+  default: ({ onRefresh }: { onRefresh: () => void }) => (
+    <div data-testid="user-card">
+      <input aria-label="draft" />
+      <button type="button" onClick={onRefresh}>
+        refresh
+      </button>
+    </div>
+  ),
 }))
 vi.mock('@/components/users/SubscriberCard', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/users/SubscriberCard')>()
@@ -291,15 +299,6 @@ describe('UsersPage: деструктив из списка подтвержда
   })
 })
 
-describe('nextPollDelayMs', () => {
-  it('растёт по экспоненте и упирается в предел', () => {
-    expect(nextPollDelayMs(0)).toBe(1500)
-    expect(nextPollDelayMs(1)).toBe(3000)
-    expect(nextPollDelayMs(2)).toBe(6000)
-    expect(nextPollDelayMs(20)).toBe(60_000)
-  })
-})
-
 describe('Карточка абонента: опрос pending', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -363,5 +362,21 @@ describe('Карточка абонента: опрос pending', () => {
     })
 
     expect(usersApi.getProvisioning).toHaveBeenCalledTimes(1)
+  })
+
+  it('действие в карточке перечитывает её, не стирая набранное', async () => {
+    usersApi.getProvisioning.mockResolvedValue(cardFor('ok'))
+    renderPage('/users/7')
+    const settle = async () => {
+      for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve())
+    }
+    await settle()
+    fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'заметка' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
+    await settle()
+
+    expect(usersApi.getProvisioning).toHaveBeenCalledTimes(2)
+    expect((screen.getByLabelText('draft') as HTMLInputElement).value).toBe('заметка')
   })
 })

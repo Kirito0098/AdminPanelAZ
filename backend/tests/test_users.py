@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -23,7 +22,6 @@ from app.models import (
     NodeStatus,
     User,
     UserAccessRequest,
-    UserActionLog,
     UserNodeAssignment,
     UserRole,
     VpnConfig,

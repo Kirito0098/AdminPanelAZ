@@ -11,16 +11,22 @@ import math
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.auth import get_tg_mini_user
 from app.database import get_db
-from app.models import Node, User, VpnConfig
+from app.models import Node, User, VpnConfig, VpnType
+from app.schemas import MessageResponse, VpnConfigUpdate
+from app.services.background_tasks import background_task_service
+from app.services.config_management import delete_managed_config, update_managed_config
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.client_names import parse_plan_indexes, plan_name_for_index
 from app.services.node_manager import get_adapter_for_node
+from app.services.openvpn_cert import days_remaining_until
 from app.services.profile_download_name import enrich_profile_files
+from app.services.user_provisioning import TASK_TYPE as PROVISION_TASK_TYPE
 from app.services.vpn_profile_visibility import (
     EMPTY_CATALOG_MESSAGE,
     filter_profile_files,
@@ -140,6 +146,101 @@ def me_configs(
         "status": _user_status(db, current_user),
         "plan_names": plan_names,
     }
+
+
+class MeConfigDetails(BaseModel):
+    id: int
+    client_name: str
+    vpn_type: VpnType
+    description: str | None = None
+    cert_expire_days: int | None = None
+    cert_expires_at: datetime | None = None
+    cert_days_left: int | None = None
+    cert_renew_warning: str | None = None
+
+
+def _config_details(config: VpnConfig, *, cert_renew_warning: str | None = None) -> MeConfigDetails:
+    return MeConfigDetails(
+        id=config.id,
+        client_name=config.client_name,
+        vpn_type=config.vpn_type,
+        description=config.description,
+        cert_expire_days=config.cert_expire_days,
+        cert_expires_at=config.cert_expires_at,
+        cert_days_left=days_remaining_until(config.cert_expires_at),
+        cert_renew_warning=cert_renew_warning,
+    )
+
+
+@router.get("/me/configs/{config_id}", response_model=MeConfigDetails)
+def me_config_details(
+    config_id: int,
+    current_user: User = Depends(get_tg_mini_user),
+    db: Session = Depends(get_db),
+):
+    """Свой конфиг на любом узле (``/configs/{id}`` видит только активный узел панели)."""
+    return _config_details(_owned_primary_config_or_404(db, config_id, current_user))
+
+
+@router.patch("/me/configs/{config_id}", response_model=MeConfigDetails)
+def me_update_config(
+    config_id: int,
+    payload: VpnConfigUpdate,
+    request: Request,
+    current_user: User = Depends(get_tg_mini_user),
+    db: Session = Depends(get_db),
+):
+    config = _owned_primary_config_or_404(db, config_id, current_user)
+    _task_id, warning = update_managed_config(
+        db,
+        config=config,
+        actor=current_user,
+        payload=payload,
+        guard_node=_node_for_config(db, config),
+        request=request,
+    )
+    return _config_details(config, cert_renew_warning=warning)
+
+
+@router.delete("/me/configs/{config_id}", response_model=MessageResponse)
+def me_delete_config(
+    config_id: int,
+    request: Request,
+    current_user: User = Depends(get_tg_mini_user),
+    db: Session = Depends(get_db),
+):
+    config = _owned_primary_config_or_404(db, config_id, current_user)
+    client_name = delete_managed_config(
+        db,
+        config=config,
+        actor=current_user,
+        guard_node=_node_for_config(db, config),
+        request=request,
+    )
+    return MessageResponse(message=f"Клиент '{client_name}' удалён")
+
+
+class MeTaskStatus(BaseModel):
+    task_id: str
+    task_type: str
+    status: str
+    message: str | None = None
+
+
+@router.get("/me/tasks/{task_id}", response_model=MeTaskStatus)
+def me_provision_task(task_id: str, current_user: User = Depends(get_tg_mini_user)):
+    """Ход применения собственного плана. Чужие и служебные задачи — 404, подробности узлов не отдаём."""
+    task = background_task_service.get_task(task_id)
+    if task is None or task.task_type != PROVISION_TASK_TYPE or task.subject_key != f"user:{current_user.id}":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задача не найдена")
+    if task.status == "failed":
+        return MeTaskStatus(
+            task_id=task.id,
+            task_type=task.task_type,
+            status="failed",
+            message="Изменения применились не на всех серверах — напишите администратору",
+        )
+    return MeTaskStatus(task_id=task.id, task_type=task.task_type, status=task.status)
 
 
 @router.get("/me/configs/{config_id}/files")

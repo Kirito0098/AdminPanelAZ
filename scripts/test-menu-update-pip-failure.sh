@@ -23,7 +23,8 @@ cat >"$TMP/install/scripts/refresh-systemd-units.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "refresh-systemd-units" >>"$CALLS"
 EOF
-chmod +x "$TMP/venv/bin/pip" "$TMP/bin/npm" "$TMP/install/scripts/refresh-systemd-units.sh"
+printf '#!/usr/bin/env bash\necho 3.12.3\n' >"$TMP/venv/bin/python"
+chmod +x "$TMP/venv/bin/pip" "$TMP/venv/bin/python" "$TMP/bin/npm" "$TMP/install/scripts/refresh-systemd-units.sh"
 
 pass=0
 fail=0

@@ -21,7 +21,12 @@ def reconcile_traffic_limit_policies(db: Session, *, node_id: int | None = None)
         for node in db.query(Node).all():
             if not is_vpn_node(node):
                 continue
-            result = _reconcile_for_node(db, node)
+            try:
+                result = _reconcile_for_node(db, node)
+            except Exception as exc:  # noqa: BLE001 - an unreachable node must not stop the other nodes
+                db.rollback()
+                logger.warning("Traffic limit reconcile failed for a node: %s", exc)
+                continue
             total_changed += int(result.get("changed") or 0)
         result: dict = {
             "traffic_limit_reconcile": "ok",

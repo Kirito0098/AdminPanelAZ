@@ -1,9 +1,14 @@
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+import bcrypt
 import pytest
+from sqlalchemy.orm import sessionmaker
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
@@ -13,6 +18,41 @@ if str(BACKEND_ROOT) not in sys.path:
 _LIVE_ENV_FILES = frozenset(
     (BACKEND_ROOT / name).resolve() for name in (".env", "node_agent.env", "proxy_agent.env")
 )
+
+
+# Read at import; the defaults are the client lock, the ban list and the firewall of the live server.
+_TEST_STATE_DIR = tempfile.mkdtemp(prefix="adminpanel-tests-")
+atexit.register(shutil.rmtree, _TEST_STATE_DIR, ignore_errors=True)
+os.environ["AWG2_CLIENT_LOCK"] = os.path.join(_TEST_STATE_DIR, "awg-client.lock")
+os.environ["SCANNER_BLOCKS_FILE"] = os.path.join(_TEST_STATE_DIR, "scanner_blocks.json")
+os.environ["IP_SCANNER_FIREWALL_DRY_RUN"] = "true"
+
+
+def _sessions_like_production() -> None:
+    """Default every test sessionmaker to ``autoflush=False``, as ``app.database.SessionLocal`` has it.
+
+    With autoflush on, tests miss a whole class of bugs: a row added twice, a query that does not see
+    the pending change.
+    """
+    original = sessionmaker.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("autoflush", False)
+        original(self, *args, **kwargs)
+
+    sessionmaker.__init__ = init
+
+
+_sessions_like_production()
+
+
+def _cheap_bcrypt() -> None:
+    """Hash test passwords at the lowest cost; production keeps the library default."""
+    original = bcrypt.gensalt
+    bcrypt.gensalt = lambda rounds=4, prefix=b"2b": original(rounds, prefix)
+
+
+_cheap_bcrypt()
 
 
 def _refuse_live(path) -> None:
@@ -93,3 +133,55 @@ def _refuse_host_system_writes(monkeypatch):
         wrap(shutil, name, lambda src, dst, *a, **k: (dst,))
     wrap(tarfile.TarFile, "extract", lambda self, member, path="", *a, **k: (path or ".",))
     wrap(tarfile.TarFile, "extractall", lambda self, path=".", *a, **k: (path,))
+
+
+@pytest.fixture
+def no_full_read(monkeypatch):
+    """Fail when an uploaded archive or a raw request body is read into memory as a whole."""
+    import tempfile
+
+    from starlette.requests import Request
+
+    real_read = tempfile.SpooledTemporaryFile.read
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("the upload must not be read into memory as a whole")
+
+    def chunked_read(self, size=-1, *_args):
+        if size is None or not 0 < size <= 4 * 1024 * 1024:
+            forbidden()
+        return real_read(self, size)
+
+    monkeypatch.setattr("fastapi.UploadFile.read", forbidden)
+    monkeypatch.setattr(Request, "body", forbidden)
+    monkeypatch.setattr(tempfile.SpooledTemporaryFile, "read", chunked_read)
+
+
+@pytest.fixture
+def cidr_task_store(tmp_path, monkeypatch):
+    """CIDR tasks in a real SQLite file, as in production; returns the session factory."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import Base
+    from app.services import background_tasks
+    from app.services.cidr import cidr_tasks
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'cidr-tasks.db'}", connect_args={"check_same_thread": False, "timeout": 30}
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(background_tasks, "SessionLocal", factory)
+    for task_id in list(cidr_tasks._CANCEL_REQUESTED):
+        cidr_tasks.clear_cancel(task_id)
+    yield factory
+    engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _node_js_present(monkeypatch):
+    """Тесты обновления не зависят от того, стоит ли Node.js на машине, где они идут."""
+    from app.services import system_update
+
+    monkeypatch.setattr(system_update, "local_build_node_error", lambda: None)
