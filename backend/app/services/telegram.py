@@ -441,14 +441,15 @@ def _worker_loop() -> None:
         pause = _backoff_seconds()
         if pause:
             _sleep(pause)
-        batch = [_outbound_queue.get()]
+        jobs = _outbound_queue
+        batch = [jobs.get()]
         deadline = time.monotonic() + _BATCH_SETTLE_SECONDS
         while len(batch) < _BATCH_MAX:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             try:
-                batch.append(_outbound_queue.get(timeout=remaining))
+                batch.append(jobs.get(timeout=remaining))
             except queue.Empty:
                 break
         try:
@@ -469,7 +470,7 @@ def _worker_loop() -> None:
             batch_ok = batch_ok or ok
             with _stats_lock:
                 _in_flight_jobs = max(0, _in_flight_jobs - 1)
-            _outbound_queue.task_done()
+            jobs.task_done()
         with _failures_lock:
             _failed_batches = 0 if batch_ok else _failed_batches + 1
 
