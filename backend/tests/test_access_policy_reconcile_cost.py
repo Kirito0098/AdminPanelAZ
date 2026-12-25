@@ -254,5 +254,5 @@ def test_creating_and_deleting_a_wireguard_client_keeps_other_blocks(db, tmp_pat
     )
     assert runtime_node.live == {"alive", "fresh"}
 
-    config_provisioning.deprovision_config(session, config=config, actor=admin, notify=False)
+    config_provisioning.deprovision_config(session, config=config, actor_username=admin.username, notify=False)
     assert runtime_node.live == {"alive"}

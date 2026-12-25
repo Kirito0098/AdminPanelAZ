@@ -952,6 +952,19 @@ export interface TgMeConfigNode {
   config_id: number
 }
 
+/** Свой конфиг в Mini App: без владельца и служебных полей панели. */
+export type TgMeConfigDetails = Pick<
+  VpnConfig,
+  | 'id'
+  | 'client_name'
+  | 'vpn_type'
+  | 'description'
+  | 'cert_expire_days'
+  | 'cert_expires_at'
+  | 'cert_days_left'
+  | 'cert_renew_warning'
+>
+
 export interface TgMeConfig {
   name: string
   nodes: TgMeConfigNode[]

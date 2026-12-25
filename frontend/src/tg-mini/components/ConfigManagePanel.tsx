@@ -24,8 +24,8 @@ import {
   wgUnblock,
 } from '@/api/vpnAccess'
 import { deleteConfig, updateConfig } from '@/api/configs'
-import { getTgConfig } from '@/tg-mini/api'
-import type { ClientAccessPolicy, TgMiniConfig, User, VpnType } from '@/types'
+import { deleteTgMeConfig, getTgConfig, getTgMeConfig, updateTgMeConfig } from '@/tg-mini/api'
+import type { ClientAccessPolicy, TgMeConfigDetails, TgMiniConfig, User, VpnConfig, VpnType } from '@/types'
 import type { ReactNode } from 'react'
 
 interface ConfigManagePanelProps {
@@ -77,6 +77,13 @@ async function fetchClientPolicy(
   if (vpnType === 'openvpn') return entry.openvpn
   if (vpnType === 'amneziawg2') return entry.amneziawg2 ?? null
   return entry.wireguard
+}
+
+type ManagedConfig = TgMeConfigDetails & Partial<Pick<VpnConfig, 'owner_id' | 'owner_username'>>
+
+/** Абонент управляет своим конфигом на любом сервере, админ — списком активного узла. */
+function loadConfig(configId: number, isAdmin: boolean): Promise<ManagedConfig> {
+  return isAdmin ? getTgConfig(configId) : getTgMeConfig(configId)
 }
 
 function ManageSection({
@@ -148,14 +155,14 @@ export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, o
     setConfirmPermBlock(false)
     setFeedback(null)
     void Promise.all([
-      getTgConfig(config.id),
+      loadConfig(config.id, isAdmin),
       isAdmin ? fetchClientPolicy(config.client_name, vpnType) : Promise.resolve(null),
     ])
       .then(([details, policyData]) => {
         setDescription(details.description ?? '')
         setCertDays(String(details.cert_expire_days ?? 3650))
         setCertExpiry(formatCertExpiry(details))
-        setOwnerId(details.owner_id)
+        setOwnerId(details.owner_id ?? null)
         setOwnerUsername(details.owner_username ?? undefined)
         setPolicy(policyData)
       })
@@ -168,11 +175,14 @@ export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, o
       .finally(() => setLoading(false))
   }, [config.id, config.client_name, isAdmin, vpnType])
 
+  const saveConfig = isAdmin ? updateConfig : updateTgMeConfig
+  const removeConfig = isAdmin ? deleteConfig : deleteTgMeConfig
+
   const handleSaveDescription = async () => {
     setBusy('save')
     setFeedback(null)
     try {
-      await updateConfig(config.id, { description: description.trim() || '' })
+      await saveConfig(config.id, { description: description.trim() || '' })
       setFeedback({ tone: 'success', text: 'Описание сохранено' })
       onUpdated()
     } catch (err) {
@@ -209,7 +219,7 @@ export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, o
     setBusy('renew')
     setFeedback(null)
     try {
-      const updated = await updateConfig(config.id, { cert_expire_days: days })
+      const updated = await saveConfig(config.id, { cert_expire_days: days })
       setCertExpiry(formatCertExpiry(updated))
       setFeedback({ tone: 'success', text: 'Сертификат обновлён' })
       onUpdated()
@@ -284,7 +294,7 @@ export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, o
     setBusy('delete')
     setFeedback(null)
     try {
-      await deleteConfig(config.id)
+      await removeConfig(config.id)
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       onDeleted()
     } catch (err) {
@@ -495,7 +505,7 @@ export default function ConfigManagePanel({ config, isAdmin, users, onDeleted, o
       <ManageSection title="Удаление" summary="Безвозвратно" defaultOpen={false} tone="danger">
         <div className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            Конфиг и файлы профиля будут удалены с активного узла
+            Конфиг и файлы профиля будут удалены с сервера
           </p>
           <Button
             type="button"

@@ -20,6 +20,7 @@ import {
 import type { MessageLimits } from '@/tg-mini/lib/messageLimits'
 import type {
   AdminNotifySettings,
+  BackgroundTask,
   ClosedAccessView,
   InstallPlatform,
   MessageThread,
@@ -31,6 +32,7 @@ import type {
   TgMiniConfig,
   TgMiniConfigFile,
   TgMeConfig,
+  TgMeConfigDetails,
   TgMeStatus,
   TgMiniNodeActionResponse,
   TgMiniNodesResponse,
@@ -202,6 +204,30 @@ export async function deleteTgMePlanConfig(
   return apiFetch<{ task_id: string }>(`/me/plan-configs/${index}${qs}`, {
     method: 'DELETE',
   })
+}
+
+/** Ход применения собственного плана; чужие задачи сервер не отдаёт. */
+export async function getTgMeTask(taskId: string): Promise<BackgroundTask> {
+  return tgFetch<BackgroundTask>(`/me/tasks/${encodeURIComponent(taskId)}`)
+}
+
+/** Свой конфиг на любом узле: панельный /configs/{id} видит только активный узел. */
+export async function getTgMeConfig(configId: number): Promise<TgMeConfigDetails> {
+  return tgFetch<TgMeConfigDetails>(`/me/configs/${configId}`)
+}
+
+export async function updateTgMeConfig(
+  configId: number,
+  data: { description?: string; cert_expire_days?: number },
+): Promise<TgMeConfigDetails> {
+  return tgFetch<TgMeConfigDetails>(`/me/configs/${configId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+}
+
+export async function deleteTgMeConfig(configId: number): Promise<void> {
+  await tgFetch(`/me/configs/${configId}`, { method: 'DELETE' })
 }
 
 export async function getTgConfigFiles(configId: number): Promise<{ files: TgMiniConfigFile[] }> {

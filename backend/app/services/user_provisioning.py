@@ -739,7 +739,7 @@ def _apply_delete(
     try:
         config = session.get(VpnConfig, item.config_id)
         if config is not None:
-            deprovision_config(session, config=config, actor=actor, notify=False)
+            deprovision_config(session, config=config, actor_username=actor.username, notify=False)
     except Exception as exc:
         result["status"] = "error"
         result["error"] = str(exc)
@@ -1024,7 +1024,7 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
         errors: list[str] = []
         for config in in_plan:
             try:
-                deprovision_config(db, config=config, actor=actor, notify=False)
+                deprovision_config(db, config=config, actor_username=actor.username, notify=False)
             except Exception as exc:  # не гасим всё удаление из-за одного конфига
                 errors.append(f"{config.client_name} (node {config.node_id}): {exc}")
 

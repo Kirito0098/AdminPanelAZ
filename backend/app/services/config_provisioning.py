@@ -258,12 +258,14 @@ def deprovision_config(
     db: Session,
     *,
     config: VpnConfig,
-    actor: User,
+    actor_username: str,
     notify: bool,
     request: Request | None = None,
+    reapply_blocks: bool = True,
 ) -> str | None:
     """Delete a client profile on its own node. Never consults the active node.
 
+    ``reapply_blocks=False`` is for bulk deletion: the caller re-applies WireGuard blocks once.
     Returns optional ``ha_sync_task_id`` when HA disk sync was queued.
     """
     node = db.get(Node, config.node_id)
@@ -296,7 +298,7 @@ def deprovision_config(
                 db,
                 node_id=node.id,
                 primary_config=config,
-                created_by_username=actor.username,
+                created_by_username=actor_username,
             )
             if queued:
                 ha_sync_task_id = str(queued.get("task_id") or "") or None
@@ -317,13 +319,13 @@ def deprovision_config(
                 "повторите удаление"
             ),
         ) from exc
-    if config_is_wireguard:
+    if config_is_wireguard and reapply_blocks:
         reapply_wireguard_blocks(db, node, adapter)
 
     if notify:
         admin_notify_service.send_config_delete(
             db,
-            actor_username=actor.username,
+            actor_username=actor_username,
             target_name=client_name,
             target_type=vpn_type,
             node_id=node.id,

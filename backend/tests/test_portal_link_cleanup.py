@@ -98,7 +98,7 @@ def test_recreated_client_gets_new_link(factory, monkeypatch):
 
 
 def test_delete_config_route_revokes_link(factory, monkeypatch):
-    monkeypatch.setattr(configs_router, "require_ha_primary_for_client_ops", lambda _db: None)
+    monkeypatch.setattr("app.services.config_management.require_ha_primary_for_client_ops", lambda *_a, **_k: None)
     monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", lambda _node: MagicMock())
     monkeypatch.setattr("app.services.config_provisioning.find_sync_group_for_primary", lambda *_a, **_k: None)
     monkeypatch.setattr(
@@ -127,7 +127,7 @@ def test_bulk_delete_revokes_link(factory, monkeypatch):
         _link(db, "alice", "c_alice")
     monkeypatch.setattr(bulk_config_ops, "SessionLocal", factory)
     monkeypatch.setattr(bulk_config_ops, "get_adapter_for_node", lambda _node: MagicMock())
-    monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", lambda _node: MagicMock())
 
     result = bulk_config_ops._run_single_op(
         operation="delete",

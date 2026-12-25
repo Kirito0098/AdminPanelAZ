@@ -12,24 +12,19 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Node, User, VpnConfig, VpnType
-from app.services.access_policy import (
-    forget_deleted_openvpn_client,
-    policy_service_for_node,
-    reapply_wireguard_blocks,
-)
+from app.services.access_policy import policy_service_for_node, reapply_wireguard_blocks
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import background_task_service
-from app.services.client_portal import cleanup_deleted_client_records, revoke_client_portal_links
+from app.services.client_portal import revoke_client_portal_links
+from app.services.config_provisioning import deprovision_config
 from app.services.config_tags import resolve_config_ids_by_tags
 from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.client_sync import (
     enqueue_maybe_replicate_cert_renew,
-    enqueue_maybe_replicate_delete,
     maybe_replicate_config_metadata,
-    purge_ha_shadow_configs,
 )
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
-from app.services.node_sync.groups import find_sync_group_for_primary, require_ha_primary_for_client_ops
+from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.openvpn_cert import refresh_config_cert_expiry, revoke_superseded_client_certs
 from app.services.openvpn_profile_repair import finalize_openvpn_profiles_after_add
 from app.services.profile_delivery import load_node_remote_hosts
@@ -66,6 +61,33 @@ def _maybe_replicate_bulk_policy(
         op=policy_op,
         **kwargs,
     )
+
+
+_BULK_DELETE_NAMES_SHOWN = 10
+
+
+def _notify_bulk_delete(node_id: int, names: list[str], *, actor_username: str) -> None:
+    """Одно уведомление на всю операцию вместо сообщения о каждом клиенте."""
+    target = ", ".join(names[:_BULK_DELETE_NAMES_SHOWN])
+    if len(names) > _BULK_DELETE_NAMES_SHOWN:
+        target += f" и ещё {len(names) - _BULK_DELETE_NAMES_SHOWN}"
+    if len(names) > 1:
+        target = f"{len(names)} шт.: {target}"
+    db = SessionLocal()
+    try:
+        node = db.get(Node, node_id)
+        admin_notify_service.send_config_delete(
+            db,
+            actor_username=actor_username,
+            target_name=target,
+            target_type="",
+            node_id=node_id,
+            node_name=node.name if node is not None else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - клиенты уже удалены, сбой уведомления не меняет итог
+        logger.warning("bulk delete notification failed: %s", exc)
+    finally:
+        db.close()
 
 
 def _run_single_op(
@@ -164,33 +186,13 @@ def _run_single_op(
             if renew_warning:
                 return {"config_id": config_id, "client_name": name, "ok": True, "warning": renew_warning}
         elif operation == "delete":
-            if config.vpn_type == VpnType.openvpn:
-                adapter.delete_openvpn_client(name)
-                forget_deleted_openvpn_client(db, adapter, node_id=node_id, client_name=name)
-            elif config.vpn_type == VpnType.amneziawg2:
-                adapter.awg2_delete_client(name)
-            else:
-                adapter.delete_wireguard_client(name)
-            sync_group = find_sync_group_for_primary(db, node.id)
-            if sync_group:
-                enqueue_maybe_replicate_delete(
-                    db,
-                    node_id=node.id,
-                    primary_config=config,
-                    created_by_username=actor_username,
-                )
-            purge_ha_shadow_configs(db, config.id)
-            admin_notify_service.send_config_delete(
+            deprovision_config(
                 db,
+                config=config,
                 actor_username=actor_username,
-                target_name=name,
-                target_type=config.vpn_type.value,
-                node_id=node.id,
-                node_name=node.name,
+                notify=False,
+                reapply_blocks=False,
             )
-            db.query(VpnConfig).filter(VpnConfig.id == config.id).delete(synchronize_session=False)
-            cleanup_deleted_client_records(db, config)
-            db.commit()
         else:
             return {"config_id": config_id, "ok": False, "error": f"unknown op {operation}"}
 
@@ -278,6 +280,9 @@ def run_bulk_config_op(
 
     if operation == "delete":
         _reapply_blocks_after_bulk(node_id)
+        deleted = sorted(str(item["client_name"]) for item in succeeded)
+        if deleted:
+            _notify_bulk_delete(node_id, deleted, actor_username=actor_username)
 
     summary = {
         "operation": operation,

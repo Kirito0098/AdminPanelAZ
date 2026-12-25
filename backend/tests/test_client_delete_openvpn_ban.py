@@ -122,8 +122,8 @@ def test_delete_route_unbans_the_openvpn_name(db):
 
     with (
         patch.object(configs_router, "_get_config_for_active_node", return_value=config),
-        patch.object(configs_router, "_can_mutate_config", return_value=True),
-        patch.object(configs_router, "require_ha_primary_for_client_ops"),
+        patch("app.services.config_management.can_mutate_config", return_value=True),
+        patch("app.services.config_management.require_ha_primary_for_client_ops"),
         patch("app.services.config_provisioning.get_adapter_for_node", return_value=adapter),
         patch("app.services.config_provisioning.find_sync_group_for_primary", return_value=None),
         patch("app.services.config_provisioning.admin_notify_service"),
@@ -149,8 +149,8 @@ def test_bulk_delete_unbans_the_openvpn_name(db, session_factory, tmp_path):
     with (
         patch.object(bulk_config_ops, "SessionLocal", session_factory),
         patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
-        patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
-        patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
+        patch("app.services.config_provisioning.get_adapter_for_node", return_value=adapter),
+        patch("app.services.config_provisioning.find_sync_group_for_primary", return_value=None),
     ):
         result = bulk_config_ops._run_single_op(
             operation="delete",

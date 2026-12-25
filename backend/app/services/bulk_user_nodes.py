@@ -604,7 +604,7 @@ def _apply_remove(
         if not is_in_plan_config(db, user, config):
             continue  # off-plan конфиги не трогаем
         try:
-            deprovision_config(db, config=config, actor=actor, notify=False)
+            deprovision_config(db, config=config, actor_username=actor.username, notify=False)
             deleted += 1
         except Exception as exc:
             db.rollback()

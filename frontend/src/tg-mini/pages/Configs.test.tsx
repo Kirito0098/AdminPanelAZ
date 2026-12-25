@@ -43,6 +43,7 @@ const api = vi.hoisted(() => ({
   redeemTgMeCode: vi.fn(),
   createTgMePlanConfig: vi.fn(),
   deleteTgMePlanConfig: vi.fn(async () => ({ task_id: 'task-1' })),
+  getTgMeTask: vi.fn(async () => ({ task_id: 'task-1', task_type: 'user_provision', status: 'completed' })),
 }))
 
 vi.mock('@/tg-mini/api', () => api)
@@ -120,5 +121,36 @@ describe('UserConfigs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
     await waitFor(() => expect(api.deleteTgMePlanConfig).toHaveBeenCalledWith(2, true))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Удалить' })).toBeNull())
+  })
+
+  it('reports the failure of the background task instead of an early success', async () => {
+    api.createTgMePlanConfig.mockResolvedValueOnce({ index: 3, task_id: 'task-2' })
+    api.getTgMeTask.mockResolvedValueOnce({
+      task_id: 'task-2',
+      task_type: 'user_provision',
+      status: 'failed',
+      message: 'сервер не ответил',
+    } as never)
+    render(<Configs />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Добавить конфиг/ }))
+
+    expect(await screen.findByText('сервер не ответил')).toBeTruthy()
+    expect(api.getTgMeTask).toHaveBeenCalledWith('task-2')
+  })
+
+  it('shows why an unlock key was refused without opening a config', async () => {
+    const view = await api.getTgMeConfigs()
+    api.getTgMeConfigs.mockResolvedValueOnce({
+      ...view,
+      closed_access: { state: 'expired' },
+    } as never)
+    api.redeemTgMeCode.mockRejectedValueOnce(new ApiError('Ключ уже использован', 400))
+    render(<Configs />)
+
+    fireEvent.change(await screen.findByLabelText('Unlock-ключ продления'), { target: { value: 'K-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Продлить' }))
+
+    expect(await screen.findByText('Ключ уже использован')).toBeTruthy()
   })
 })

@@ -239,7 +239,7 @@ def test_apply_remove_rolls_back_failed_session_between_configs(db, monkeypatch)
     _config(db, old, alice, "ivan", VpnType.wireguard)
     _config(db, old, bob, "foreign", VpnType.openvpn)
 
-    def fake_deprovision(session, *, config, actor, notify):
+    def fake_deprovision(session, *, config, actor_username, notify):
         if config.vpn_type == VpnType.openvpn:
             session.add(
                 VpnConfig(

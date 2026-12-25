@@ -2197,7 +2197,7 @@ def config_delete(
     require_ha_primary_for_client_ops(db, node=node)
     user = db.get(User, user_id)
     plan_delete = is_in_plan_config(db, user, op_config)
-    deprovision_config(db, config=op_config, actor=current_user, notify=True, request=request)
+    deprovision_config(db, config=op_config, actor_username=current_user.username, notify=True, request=request)
     if plan_delete:
         user.provision_state = recompute_provision_state(db, user)
         db.commit()
@@ -2339,7 +2339,7 @@ def _deprovision_configs_before_delete(
     targets = _delete_config_targets(db, user)
     for config, node in targets:
         require_ha_primary_for_client_ops(db, node=node)
-        deprovision_config(db, config=config, actor=current_user, notify=False, request=request)
+        deprovision_config(db, config=config, actor_username=current_user.username, notify=False, request=request)
     return len(targets)
 
 

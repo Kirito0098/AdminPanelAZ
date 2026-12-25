@@ -5,7 +5,7 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, status
@@ -16,11 +16,22 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import create_user_access_token, get_tg_mini_user
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import (
+    BackgroundTask,
+    Node,
+    NodeStatus,
+    User,
+    UserNodeAssignment,
+    UserRole,
+    VpnConfig,
+    VpnType,
+)
 from app.routers.tg_mini.configs import router as mini_configs_router
 from app.routers.tg_mini.me_configs import router as me_configs_router
 from app.routers import me as me_router
 from app.services.admin_notify import admin_notify_service
+from app.services.node_manager import set_active_node_id
+from app.services.telegram_config_send import send_config_for_user
 
 
 @pytest.fixture()
@@ -379,3 +390,102 @@ def test_me_configs_exposes_plan_names_for_self_service_removal(tg_client, db):
         {"index": 1, "name": "ivan"},
         {"index": 2, "name": "ivan-2"},
     ]
+
+
+# --- управление своим конфигом на любом узле ---
+
+def test_me_manage_works_on_the_config_node_and_only_for_the_owner(tg_client, db, nodes, monkeypatch):
+    active, other = nodes
+    set_active_node_id(db, active.id)
+    db.commit()
+    ivan = _me_user(db, can_manage=True, plan=False)
+    stranger = _me_user(db, username="petr", can_manage=True, telegram_id="222", plan=False)
+    readonly = _me_user(db, username="olga", can_manage=False, telegram_id="333", plan=False)
+    config_id = _config(db, ivan, other, "ivan").id
+    readonly_id = _config(db, readonly, other, "olga").id
+    adapter = MagicMock()
+    used_nodes: list[int] = []
+
+    def fake_adapter(node):
+        used_nodes.append(node.id)
+        return adapter
+
+    monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", fake_adapter)
+    monkeypatch.setattr("app.services.config_provisioning.reapply_wireguard_blocks", lambda *_a: None)
+    monkeypatch.setattr(admin_notify_service, "send", lambda *a, **k: None)
+    url = f"/api/tg-mini/me/configs/{config_id}"
+
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: stranger
+    assert tg_client.get(url).status_code == 404
+    assert tg_client.patch(url, json={"description": "x"}).status_code == 404
+    assert tg_client.delete(url).status_code == 404
+
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: readonly
+    own = f"/api/tg-mini/me/configs/{readonly_id}"
+    assert tg_client.patch(own, json={"description": "x"}).status_code == 403
+    assert tg_client.delete(own).status_code == 403
+
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    assert tg_client.patch(url, json={"owner_id": stranger.id}).status_code == 403
+    assert tg_client.patch(url, json={"description": "дом"}).json()["description"] == "дом"
+    assert tg_client.get(url).json()["description"] == "дом"
+    assert tg_client.delete(url).status_code == 200
+    adapter.delete_wireguard_client.assert_called_once_with("ivan")
+    assert used_nodes == [other.id]
+    db.expire_all()
+    assert db.get(VpnConfig, config_id) is None
+
+
+def test_me_manage_refuses_plan_configs(tg_client, db, nodes):
+    ivan = _me_user(db, can_manage=True)
+    db.add(UserNodeAssignment(user_id=ivan.id, node_id=nodes[1].id))
+    db.commit()
+    config = _config(db, ivan, nodes[1], "ivan")
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    url = f"/api/tg-mini/me/configs/{config.id}"
+
+    assert tg_client.patch(url, json={"description": "x"}).status_code == 403
+    assert tg_client.delete(url).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("task_type", "subject", "code"),
+    [("user_provision", "own", 200), ("user_provision", "user:999", 404), ("panel_update", "own", 404)],
+)
+def test_me_task_status_is_limited_to_the_own_plan(tg_client, db, monkeypatch, task_type, subject, code):
+    monkeypatch.setattr("app.services.background_tasks.SessionLocal", sessionmaker(bind=db.bind))
+    ivan = _me_user(db)
+    db.add(
+        BackgroundTask(
+            id="task-1",
+            task_type=task_type,
+            status="failed",
+            subject_key=f"user:{ivan.id}" if subject == "own" else subject,
+            error="узел 10.0.0.5: timeout",
+        )
+    )
+    db.commit()
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+
+    response = tg_client.get("/api/tg-mini/me/tasks/task-1")
+
+    assert response.status_code == code
+    assert "10.0.0.5" not in response.text
+    if code == 200:
+        assert response.json()["status"] == "failed"
+
+
+def test_send_is_refused_while_downloads_are_disabled(tg_client, db, admin, nodes, monkeypatch):
+    set_active_node_id(db, nodes[0].id)
+    config = _config(db, admin, nodes[0], "ivan")
+    features = SimpleNamespace(is_enabled=lambda key: key != "qr_downloads")
+    monkeypatch.setattr("app.routers.tg_mini.configs.get_feature_service", lambda: features)
+    monkeypatch.setattr("app.services.telegram_config_send.get_feature_service", lambda: features)
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: admin
+
+    response = tg_client.post(f"/api/tg-mini/configs/{config.id}/send", json={"path": "client.conf"})
+
+    assert response.status_code == 403
+    # Бот и inline-режим идут мимо маршрута: запрет должен стоять и в самой отправке.
+    sent, error = send_config_for_user(db, config, admin, bot_token="t", chat_id_override=1)
+    assert sent == 0 and error
