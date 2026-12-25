@@ -15,6 +15,8 @@ ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 INSTALL_DIR="${INSTALL_DIR:-$ROOT_DIR}"
 # shellcheck source=scripts/env-file.sh
 source "$ROOT_DIR/scripts/env-file.sh"
+# shellcheck source=scripts/node-runtime.sh
+source "$ROOT_DIR/scripts/node-runtime.sh"
 SERVICE_NAME="${SERVICE_NAME:-adminpanelaz}"
 VENV_PATH="${VENV_PATH:-$ROOT_DIR/backend/.venv}"
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -557,13 +559,30 @@ panel_frontend_allow_local_build() {
   return 1
 }
 
+# Node.js для сборки на сервере: нет, старый или без npm — ставится тем же способом, что при установке.
+panel_frontend_ensure_node() {
+  node_runtime_ready && return 0
+  ui_info "Для сборки интерфейса нужен Node.js ${NODE_MIN_MAJOR}+ с npm — установка…"
+  install_nodejs
+}
+
+# Проверка до смены кода: иначе панель осталась бы на новом коде со старым интерфейсом.
+panel_frontend_preflight_node() {
+  panel_frontend_ensure_node && return 0
+  ui_fail "Обновление не начато: интерфейс придётся собирать на сервере, а Node.js ${NODE_MIN_MAJOR}+ поставить не удалось"
+  return 1
+}
+
 # Проверка до git merge: есть ли готовая сборка для коммита и переживёт ли сервер локальную.
 # 0 — продолжать можно; 1 — обновление не начинать (на диске ещё ничего не изменено).
 panel_frontend_preflight() {
   local commit="$1" status
-  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" || "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" \
-    || "${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" == "1" ]]; then
+  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" ]]; then
     return 0
+  fi
+  if [[ "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" ]]; then
+    panel_frontend_preflight_node
+    return
   fi
   status="$(panel_frontend_artifact_status "$commit")"
   case "$status" in
@@ -571,8 +590,15 @@ panel_frontend_preflight() {
       ui_ok "Готовая сборка интерфейса для ${commit:0:12} есть на GitHub"
       return 0
       ;;
-    unmanaged) return 0 ;;
+    unmanaged)
+      panel_frontend_preflight_node
+      return
+      ;;
   esac
+  if [[ "${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" == "1" ]]; then
+    panel_frontend_preflight_node
+    return
+  fi
   case "$status" in
     missing)
       PANEL_FRONTEND_PREFLIGHTED=1
@@ -589,13 +615,15 @@ panel_frontend_preflight() {
     ui_info "Интерфейс придётся собрать на сервере"
   fi
   if panel_frontend_allow_local_build "готовой сборки для ${commit:0:12} нет"; then
-    return 0
+    panel_frontend_preflight_node
+    return
   fi
   if [[ ! -t 0 || "${NON_INTERACTIVE:-false}" == true || "${ACCEPT_DEFAULTS:-false}" == true \
     || "${FU_ASSUME_YES:-false}" == true ]] && ! frontend_local_build_risky; then
     ui_info "Без вопросов: собираем на сервере, запаса RAM хватает"
     PANEL_FRONTEND_LOCAL_BUILD_CONSENT=1
-    return 0
+    panel_frontend_preflight_node
+    return
   fi
   ui_fail "Обновление не начато: нет готовой сборки интерфейса, сборка на сервере не разрешена"
   ui_info "Повторите, когда CI опубликует сборку, или разрешите сборку: sudo PANEL_FRONTEND_ALLOW_LOCAL_BUILD=1 $INSTALL_DIR/install.sh --update"
@@ -662,15 +690,9 @@ panel_build_frontend() {
       return 1
     fi
   fi
-  # Установщик объявляет install_nodejs; меню и full-update Node не ставят — только подсказывают.
-  if ! command -v npm >/dev/null 2>&1 && declare -F install_nodejs >/dev/null 2>&1; then
-    ui_info "Для сборки нужен Node.js ${NODE_MIN_MAJOR:-22}+ — установка…"
-    install_nodejs
-  fi
-  if ! command -v npm >/dev/null 2>&1; then
-    ui_fail "npm не найден — интерфейс не пересобран"
-    ui_info "Обновитесь установщиком, он поставит Node.js: sudo $INSTALL_DIR/install.sh --update"
-    ui_info "Или поставьте готовый архив: bash $INSTALL_DIR/scripts/panel-frontend-deploy.sh --tag vX.Y.Z"
+  if ! panel_frontend_ensure_node; then
+    ui_fail "Нет Node.js ${NODE_MIN_MAJOR}+ и npm — интерфейс не пересобран"
+    ui_info "Поставьте готовый архив: bash $INSTALL_DIR/scripts/panel-frontend-deploy.sh --tag vX.Y.Z"
     return 1
   fi
   local ok=true failed_stage=""

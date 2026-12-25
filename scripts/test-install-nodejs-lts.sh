@@ -13,9 +13,10 @@ export NODESOURCE_APT_SOURCES="$TMP/apt/sources.list.d/nodesource.sources"
 export NODESOURCE_APT_PIN="$TMP/apt/preferences.d/nodejs"
 NODESOURCE_FPR="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
 
-FNS="$(grep -E '^(NODE_(MIN|INSTALL)_MAJOR|NODESOURCE_[A-Z_]+)=' "$ROOT_DIR/install.sh")"$'\n'"$(
-  for fn in node_major_version node_apt_candidate_major nodesource_add_repo install_nodejs; do
-    sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/install.sh"
+FNS="$(grep -E '^(NODE_(MIN|INSTALL)_MAJOR|NODESOURCE_[A-Z_]+)=' "$ROOT_DIR/scripts/node-runtime.sh")"$'\n'"$(
+  for fn in node_runtime_log node_runtime_fail node_major_version node_apt_candidate_major \
+    nodesource_add_repo node_runtime_ready install_nodejs; do
+    sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/scripts/node-runtime.sh"
   done
 )"
 
@@ -24,6 +25,7 @@ run_install() {
   local before="$1" candidate="$2" after="$3" npm_bundled="${4:-true}" fpr="${5:-$NODESOURCE_FPR}"
   : >"$LOG"
   rm -f "$NPM_FILE"
+  [[ "${NPM_BEFORE:-false}" != true ]] || : >"$NPM_FILE"
   rm -rf "$TMP/apt" "$TMP/keyrings"
   mkdir -p "$TMP/apt/sources.list.d" "$TMP/apt/preferences.d"
   printf 'deb https://deb.nodesource.com/node_20.x nodistro main\n' >"$TMP/apt/sources.list.d/nodesource.list"
@@ -99,15 +101,15 @@ nodesource_repo_ok() {
 
 echo "[test] поддерживаемая LTS уже стоит — ничего не ставим"
 for v in v22.12.0 v24.4.1; do
-  run_install "$v" none "$v" || fail "$v отклонена"
+  NPM_BEFORE=true run_install "$v" none "$v" || fail "$v отклонена"
   ! grep -q "^apt-get\|^curl" "$LOG" || fail "$v: лишняя установка"
 done
 echo "  OK"
 
-echo "[test] Node 20 обновляется через репозиторий NodeSource до 24.x"
-run_install v20.20.2 18.19.1+dfsg-6ubuntu5 v24.4.1 || fail "обновление не прошло"
+echo "[test] Node 20 с npm обновляется через репозиторий NodeSource до 24.x"
+NPM_BEFORE=true run_install v20.20.2 18.19.1+dfsg-6ubuntu5 v24.4.1 || fail "обновление не прошло"
 nodesource_repo_ok
-grep -q "^WARN .*v20.20.2" "$LOG" || fail "нет предупреждения про устаревшую версию"
+grep -q "^LOG .*v20.20.2" "$LOG" || fail "нет предупреждения про устаревшую версию"
 echo "  OK"
 
 echo "[test] нет node — ставится 24.x из репозитория NodeSource"

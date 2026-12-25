@@ -86,6 +86,20 @@ run_setup setup_node_env
 [[ "$(stat -c %a "$NODE_ENV_FILE")" == 600 ]] || fail "node_agent.env должен быть 600"
 echo "  OK"
 
+echo "[test] порт, каталог состояния и список IP панели переживают повторную установку"
+printf 'NODE_AGENT_API_KEY=live-node-key-0123456789abcdef\nNODE_AGENT_PORT=9777\nNODE_AGENT_STATE_DIR=/srv/node\nNODE_AGENT_ALLOWED_IPS=10.0.0.5\n' >"$NODE_ENV_FILE"
+run_setup setup_node_env
+[[ "$(key_of "$NODE_ENV_FILE" NODE_AGENT_PORT)" == 9777 ]] || fail "порт сброшен"
+[[ "$(key_of "$NODE_ENV_FILE" NODE_AGENT_STATE_DIR)" == /srv/node ]] || fail "каталог состояния сброшен"
+[[ "$(key_of "$NODE_ENV_FILE" NODE_AGENT_ALLOWED_IPS)" == 10.0.0.5 ]] || fail "агент открыт всем: список IP потерян"
+WIZ_NODE_AGENT_ALLOWED_IPS=- run_setup setup_node_env
+[[ -z "$(key_of "$NODE_ENV_FILE" NODE_AGENT_ALLOWED_IPS)" ]] || fail "«-» в мастере не снял ограничение"
+printf 'PROXY_AGENT_API_KEY=live-proxy-key-0123456789abcd\nPROXY_AGENT_PORT=9778\nPROXY_AGENT_ALLOWED_IPS=10.0.0.5\n' >"$PROXY_ENV_FILE"
+run_setup setup_proxy_env
+[[ "$(key_of "$PROXY_ENV_FILE" PROXY_AGENT_PORT)" == 9778 && "$(key_of "$PROXY_ENV_FILE" PROXY_AGENT_ALLOWED_IPS)" == 10.0.0.5 ]] \
+  || fail "порт или список IP прокси потерян"
+echo "  OK"
+
 echo "[test] явно переданный ключ важнее сохранённого"
 mtls_env "$PKI/agent.crt" "$PKI/agent.key" >"$NODE_ENV_FILE"
 NODE_AGENT_API_KEY=explicit-key-0123456789abcdef01 run_setup setup_node_env
@@ -167,9 +181,11 @@ ROOT_DIR="$FAKE_ROOT" bash -c '
   ensure_executable_scripts() { :; }
   backup_env_for_reinstall() { :; }
   run_install_flow() { :; }
-  offer_restore_env_backup() { :; }
+  detect_installed_panel() { :; }
+  run_wizard_if_needed() { :; }
   NON_INTERACTIVE=true
   ACCEPT_DEFAULTS=false
+  FORCE=false PANEL_WAS_INSTALLED=false KEEP_PANEL_SETTINGS=false ENV_BACKUP_DIR=x
   eval "$1"
   run_reinstall_action
 ' bash "$(extract "$ROOT_DIR/install.sh" run_reinstall_action)"

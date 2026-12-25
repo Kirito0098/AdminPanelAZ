@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -36,6 +37,9 @@ LOW_MEMORY_BUILD_ERROR = (
     "На сервере мало RAM/swap: локальная сборка интерфейса может упасть (JavaScript heap out of memory). "
     "Дождитесь готовой сборки из GitHub или разрешите локальную сборку осознанно."
 )
+# Тот же минимум, что NODE_MIN_MAJOR в scripts/node-runtime.sh.
+NODE_MIN_MAJOR = 22
+NODE_VERSION_TIMEOUT = 10.0
 RESTART_DELAY_SECONDS = 2.0
 
 
@@ -79,6 +83,26 @@ def _run_command(
         return {"success": False, "returncode": None, "output": "", "error": str(exc)}
 
 
+def local_build_node_error() -> str | None:
+    """Почему интерфейс нельзя собрать на сервере: нет npm, нет Node.js или он старый. None — можно.
+
+    Node.js ставит только обновление из терминала: здесь менять пакеты системы нельзя.
+    """
+    hint = "Выполните на сервере: sudo ./install.sh --update — Node.js установится сам"
+    if shutil.which("npm") is None or shutil.which("node") is None:
+        return f"Для сборки интерфейса нужен Node.js {NODE_MIN_MAJOR}+ с npm, на сервере его нет. {hint}"
+    result = _run_command(["node", "-v"], cwd=Path("/"), timeout=NODE_VERSION_TIMEOUT, label="node -v")
+    version = str(result.get("output") or "").strip()
+    major = version.removeprefix("v").split(".", 1)[0]
+    if result["success"] and major.isdigit() and int(major) >= NODE_MIN_MAJOR:
+        return None
+    return f"Для сборки интерфейса нужен Node.js {NODE_MIN_MAJOR}+, на сервере {version or 'неизвестная версия'}. {hint}"
+
+
+def _node_error_result(error: str) -> dict[str, Any]:
+    return {"success": False, "skipped": False, "returncode": None, "output": "", "error": error}
+
+
 def install_backend_requirements(repo_root: Path) -> dict[str, Any]:
     venv_pip = repo_root / "backend" / ".venv" / "bin" / "pip"
     requirements = repo_root / "backend" / "requirements.txt"
@@ -102,6 +126,9 @@ def install_frontend_requirements(repo_root: Path) -> dict[str, Any]:
     reused = frontend_build_reused(repo_root)
     if reused:
         return {"skipped": True, "success": True, "output": f"{reused} — npm ci пропущен"}
+    node_error = local_build_node_error()
+    if node_error:
+        return _node_error_result(node_error)
     result = _run_command(
         ["npm", "ci"],
         cwd=frontend_dir,
@@ -132,6 +159,9 @@ def build_frontend(repo_root: Path, *, force: bool = False, allow_low_memory: bo
             "error": LOW_MEMORY_BUILD_ERROR,
             "memory": memory,
         }
+    node_error = local_build_node_error()
+    if node_error:
+        return _node_error_result(node_error)
     result = _run_command(
         ["npm", "run", "build:all"],
         cwd=frontend_dir,
@@ -312,7 +342,7 @@ def update_frontend_preflight(
     """Проверка до git pull: есть ли готовый интерфейс для целевого коммита.
 
     blocked=True — обновление начинать нельзя: на диске ещё ничего не изменено.
-    unmanaged (origin не на GitHub) не блокирует: там сборка на сервере — единственный путь.
+    unmanaged (origin не на GitHub) сам по себе не блокирует: там сборка на сервере — единственный путь.
     """
     frontend = repo_root / "frontend"
     if not (frontend / "package.json").is_file() or not (frontend / "dist").is_dir():
@@ -349,7 +379,14 @@ def update_frontend_preflight(
         "memory": memory,
         "reason": artifact["reason"],
     }
-    if artifact["status"] == "unmanaged" or artifact["ready"] or allow_local_build:
+    if artifact["ready"]:
+        return result
+    if artifact["status"] == "unmanaged" or allow_local_build:
+        # Собирать придётся здесь: без Node.js панель осталась бы на новом коде со старым интерфейсом.
+        node_error = local_build_node_error()
+        if node_error:
+            result["blocked"] = True
+            result["reason"] = node_error
         return result
     result["blocked"] = True
     if memory["risky"]:

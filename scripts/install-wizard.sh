@@ -735,7 +735,7 @@ wizard_ask_node_agent() {
   fi
 
   print_info "Порт ${WIZ_NODE_AGENT_PORT} лучше закрыть firewall: пускать только IP панели."
-  wiz_prompt "IP панели для доступа к агенту (через запятую, пусто — без ограничения)" ""
+  wiz_prompt "IP панели для доступа к агенту (через запятую, «-» — без ограничения)" "${WIZ_NODE_AGENT_ALLOWED_IPS:-}"
   WIZ_NODE_AGENT_ALLOWED_IPS="$REPLY"
   echo
 }
@@ -777,7 +777,7 @@ wizard_ask_proxy_agent() {
   fi
 
   print_info "Порт ${WIZ_PROXY_AGENT_PORT} лучше закрыть firewall: пускать только IP панели."
-  wiz_prompt "IP панели для доступа к агенту (через запятую, пусто — без ограничения)" ""
+  wiz_prompt "IP панели для доступа к агенту (через запятую, «-» — без ограничения)" "${WIZ_PROXY_AGENT_ALLOWED_IPS:-}"
   WIZ_PROXY_AGENT_ALLOWED_IPS="$REPLY"
   echo
 }

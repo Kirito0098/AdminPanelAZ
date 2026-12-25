@@ -112,3 +112,11 @@ def _refuse_host_system_writes(monkeypatch):
         wrap(shutil, name, lambda src, dst, *a, **k: (dst,))
     wrap(tarfile.TarFile, "extract", lambda self, member, path="", *a, **k: (path or ".",))
     wrap(tarfile.TarFile, "extractall", lambda self, path=".", *a, **k: (path,))
+
+
+@pytest.fixture(autouse=True)
+def _node_js_present(monkeypatch):
+    """Тесты обновления не зависят от того, стоит ли Node.js на машине, где они идут."""
+    from app.services import system_update
+
+    monkeypatch.setattr(system_update, "local_build_node_error", lambda: None)

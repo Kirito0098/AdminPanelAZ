@@ -11,7 +11,7 @@ NPM_LOG="$TMP/npm.log"
 mkdir -p "$TMP/git-only-bin" "$TMP/npm-bin"
 ln -s "$(command -v git)" "$TMP/git-only-bin/git"
 # Меню и обновлённый --after-pull используют базовые coreutils; npm в этом окружении нет.
-for tool in readlink dirname sed head; do
+for tool in bash readlink dirname sed head awk cut mktemp rm; do
   ln -s "$(command -v "$tool")" "$TMP/git-only-bin/$tool"
 done
 # npm — отдельная программа: шаги после git pull выполняет уже обновлённый скрипт в новом процессе bash.
@@ -20,7 +20,14 @@ cat >"$TMP/npm-bin/npm" <<'EOF'
 echo "npm $* @ $PWD" >>"$NPM_LOG"
 [[ "$*" != "${NPM_FAIL_ON:-none}" ]]
 EOF
-chmod +x "$TMP/npm-bin/npm"
+printf '#!/usr/bin/env bash\necho "${NODE_FAKE_VERSION:-v24.0.0}"\n' >"$TMP/npm-bin/node"
+# Установка Node.js здесь не удаётся: проверяется, что без неё обновление не начинается.
+printf '#!/usr/bin/env bash\necho "apt-get $*" >>"$NPM_LOG"\nexit 1\n' >"$TMP/npm-bin/apt-get"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/npm-bin/curl"
+chmod +x "$TMP/npm-bin/"*
+for tool in apt-get curl; do
+  ln -s "$TMP/npm-bin/$tool" "$TMP/git-only-bin/$tool"
+done
 
 git_q() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
 
@@ -33,7 +40,8 @@ setup_repos() {
   mkdir -p "$TMP/dev/frontend/src" "$TMP/dev/scripts"
   echo '{"name":"x"}' >"$TMP/dev/frontend/package.json"
   echo 'export {}' >"$TMP/dev/frontend/src/main.ts"
-  cp "$ROOT_DIR/scripts/adminpanel-menu.sh" "$ROOT_DIR/scripts/env-file.sh" "$TMP/dev/scripts/"
+  cp "$ROOT_DIR/scripts/adminpanel-menu.sh" "$ROOT_DIR/scripts/env-file.sh" \
+    "$ROOT_DIR/scripts/node-runtime.sh" "$TMP/dev/scripts/"
   echo v1 >"$TMP/dev/version"
   git_q -C "$TMP/dev" add -A
   git_q -C "$TMP/dev" commit -m v1
@@ -182,6 +190,22 @@ for step in "ci" "run build:all"; do
     || fail "нет команды для ручной пересборки: $(cat "$TMP/out")"
   ! grep -q "Перезапустите панель" "$TMP/out" || fail "после сбоя предложен перезапуск"
 done
+echo "  OK"
+
+echo "[test] сборка на сервере, а Node.js старый и не обновляется: код не меняется, npm не вызывается"
+setup_repos
+build_dist
+new_upstream_commit
+before="$(cat "$TMP/install/version")"
+: >"$NPM_LOG"
+set +e
+NODE_FAKE_VERSION=v20.20.2 run_update >"$TMP/out" 2>&1
+rc=$?
+set -e
+[[ "$rc" != 0 ]] || fail "обновление со старым Node.js прошло"
+[[ "$(cat "$TMP/install/version")" == "$before" ]] || fail "код сменился до проверки Node.js"
+! grep -q "^npm" "$NPM_LOG" || fail "npm вызван на старом Node.js"
+grep -q "Обновление не начато" "$TMP/out" || fail "нет причины отказа: $(cat "$TMP/out")"
 echo "  OK"
 
 echo "[test] npm не установлен, а интерфейс собирался: ошибка"

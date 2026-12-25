@@ -285,15 +285,11 @@ fu_nginx_published() {
   esac
 }
 
-fu_vhost_ssl_value() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p" "$2" | sed -n 1p
-}
-
 # Сертификаты — из действующего vhost: полное обновление их не выбирает заново и не выпускает.
 fu_nginx_render() {
   local kind="$1" host="$2" file="$3" cert key backend https http
-  cert="$(fu_vhost_ssl_value ssl_certificate "$file")"
-  key="$(fu_vhost_ssl_value ssl_certificate_key "$file")"
+  cert="$(nginx_vhost_ssl_value ssl_certificate "$file")"
+  key="$(nginx_vhost_ssl_value ssl_certificate_key "$file")"
   if [[ -z "$cert" || -z "$key" ]]; then
     nginx_warn "В $file нет ssl_certificate / ssl_certificate_key"
     return 1
@@ -492,6 +488,8 @@ fu_firewall_args() {
         nginx=true
         https="$FIREWALL_UNINSTALL_BACKEND_PORT"
         http=0
+        # Let's Encrypt проверяет домен по порту 80 при каждом продлении.
+        [[ "$(nginx_env_get PUBLISH_MODE)" != uvicorn_le ]] || http=80
         ;;
       *) backend="$FIREWALL_UNINSTALL_BACKEND_PORT" ;;
     esac
@@ -610,7 +608,7 @@ fu_preflight_frontend() {
   local ref rev
   [[ " ${FU_STEPS[*]} " == *" frontend "* ]] || return 0
   [[ -f "$INSTALL_DIR/frontend/package.json" && -d "$INSTALL_DIR/frontend/dist" ]] || return 0
-  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" || "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" ]]; then
+  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" ]]; then
     return 0
   fi
   # Без связи с origin код всё равно не обновится — это покажет шаг «Код»; здесь не блокируем.
