@@ -131,6 +131,11 @@ if [[ "$DO_PROXY" == "1" && -f "$PROXY_UNIT" ]]; then
   refreshed=1
 fi
 
+# Общая точка обновлений из терминала и из панели: старые установки получают hook certbot здесь.
+if [[ "$DO_PANEL" == "1" && "$PREVIEW" != 1 && -f "$PANEL_UNIT" ]]; then
+  bash "$ROOT_DIR/scripts/certbot-deploy-hook.sh" --install || log "Hook certbot не установлен"
+fi
+
 if [[ "$refreshed" -eq 0 ]]; then
   log "Установленных unit’ов не найдено — пропуск"
 else

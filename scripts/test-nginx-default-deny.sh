@@ -62,7 +62,8 @@ ok() { pass=$((pass + 1)); echo "  OK  $1"; }
 bad() { fail=$((fail + 1)); echo "  FAIL $1" >&2; }
 check() { if eval "$1"; then ok "$2"; else bad "$2"; fi; }
 
-PANEL_CONF='server {
+PANEL_CONF='# AdminPanelAZ — vhost
+server {
     listen 8080;
     server_name panel.example.com;
     return 301 https://$host$request_uri;

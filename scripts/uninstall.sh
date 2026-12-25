@@ -255,9 +255,16 @@ remove_nginx_site_if_present() {
 
   local conf_base="${domain//./_}"
   local removed=false
+  local site="${nginx_dir}/sites-available/${conf_base}" link="${nginx_dir}/sites-enabled/${conf_base}"
   NGINX_CHANGED=false
-  for path in "${nginx_dir}/sites-available/${conf_base}" "${nginx_dir}/sites-enabled/${conf_base}" \
-    "${nginx_dir}/sites-available/00-adminpanelaz-default-deny" "${nginx_dir}/sites-enabled/00-adminpanelaz-default-deny"; do
+  # Файл называется по домену: на том же домене может лежать чужой сайт.
+  if [[ -f "$site" ]] && ! grep -q 'AdminPanelAZ —' "$site"; then
+    warn "Сайт $site создан не панелью — оставлен"
+  elif [[ -f "$site" || -L "$link" ]]; then
+    rm -f "$site" "$link"
+    removed=true
+  fi
+  for path in "${nginx_dir}/sites-available/00-adminpanelaz-default-deny" "${nginx_dir}/sites-enabled/00-adminpanelaz-default-deny"; do
     if [[ -f "$path" || -L "$path" ]]; then
       rm -f "$path"
       removed=true
@@ -517,6 +524,9 @@ main() {
 
   stop_all_services
   remove_nginx_site_if_present
+  if ! bash "$ROOT_DIR/scripts/certbot-deploy-hook.sh" --remove; then
+    warn "Hook certbot не удалён: /etc/letsencrypt/renewal-hooks/deploy/adminpanelaz.sh"
+  fi
   remove_ddns_timer
   remove_systemd_unit "adminpanelaz"
   remove_systemd_unit "adminpanelaz-node"
