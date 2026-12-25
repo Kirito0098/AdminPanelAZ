@@ -6,7 +6,7 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 | Task | Location |
 |------|----------|
 | HTTP calls | `api.ts` — ~37 request functions + `getTgToken/clearTgToken/refreshTgSessionFromInitData`; routes through shared `@/api/http` (`apiFetchAtBase`, `setApiTransport`); 13 importers |
-| Auth/feature flags | `context/TgAuthContext.tsx` — `useTgAuth` (14 files): `{status, error, settings, features, featuresReady, isAdmin, retryAuth, refreshSettings, refreshFeatures}` |
+| Auth/feature flags | `context/TgAuthContext.tsx` — `useTgAuth` (14 files): `{status, error, settings, features, featuresReady, isAdmin, retryAuth}` |
 | Route guards | `AdminGate.tsx` (admin-only routes), `FeatureGate.tsx` |
 | Pages | `pages/` — every screen is lazy via `lazyWithRetry` (entry stays neutral for anonymous visitors): `Configs` dispatches `AdminConfigs` (lazy) vs `UserConfigs` by role, plus `AccessRequests`, `Clients`, `Messages`, `Settings`, `UnlockCodes` |
 | Shared mini UI | `components/` — `MiniPageHeader` (8 importers; contract: `onRefresh`, `refreshing`, `title`, `subtitle`), `MiniListToolbar`, `MiniBottomNav`, `ConfigManagePanel` 540, `CreateConfigDialog` 514, `PortalLinkCard` |
@@ -33,4 +33,4 @@ Second bundle of the same Vite config (`--mode tg-mini`, `tg-mini.html` → `mai
 - Form resets read `defaultProtocolsRef.current` so a background feature refresh does not wipe user selections (`AccessRequests`, `Clients`).
 
 ## HOTSPOTS
-`pages/TrafficPage.tsx` 1539 (note: panel page, mounted with `embedded`; "all protocols" requested so awg2-enabled UI renders `amneziawg2_bytes`), `pages/UsersPage.tsx` 1214 (~20 dialogs), `ConfigManagePanel.tsx` 540, `CreateConfigDialog.tsx` 514, `api.ts` 344, `tg-mini.css` 1279 (dead page sections at ~1073–1122 and a duplicate `.tg-mini-empty-inline` block are known cleanup debt; 18 `!important` for bottom-sheet layout).
+`pages/TrafficPage.tsx` 1539 (note: panel page, "all protocols" requested so awg2-enabled UI renders `amneziawg2_bytes`), `pages/UsersPage.tsx` 1214 (~20 dialogs), `ConfigManagePanel.tsx` 540, `CreateConfigDialog.tsx` 514, `api.ts` 344, `tg-mini.css` 1279 (18 `!important` for bottom-sheet layout).

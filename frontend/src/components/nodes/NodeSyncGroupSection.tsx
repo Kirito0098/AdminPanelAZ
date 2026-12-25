@@ -397,10 +397,10 @@ function SyncGroupCard({
   )
 }
 
-function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
+function AutoSyncModeDescription() {
   const [expanded, setExpanded] = useState(false)
 
-  if (compact && !expanded) {
+  if (!expanded) {
     return (
       <p className="text-xs text-muted-foreground">
         Правки на основном узле автоматически реплицируются на реплику (клиенты, конфиги, маршрутизация, CIDR).{' '}
@@ -416,7 +416,7 @@ function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
   }
 
   return (
-    <SettingsAlert variant="info" className={compact ? 'p-3' : undefined}>
+    <SettingsAlert variant="info" className="p-3">
       <p className="font-medium">Авто: операции на основном узле автоматически реплицируются на реплику.</p>
       <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm">
         {AUTO_SYNC_OPERATIONS.map((item) => (
@@ -428,15 +428,13 @@ function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
         ANTIZAPRET_WARP / VPN_WARP из «Конфиг AntiZapret» — они синхронизируются).
         {HA_PUSH_FULL} — первичное выравнивание и восстановление после рассинхрона.
       </p>
-      {compact ? (
-        <button
-          type="button"
-          className="mt-2 text-xs text-primary underline-offset-2 hover:underline"
-          onClick={() => setExpanded(false)}
-        >
-          Свернуть
-        </button>
-      ) : null}
+      <button
+        type="button"
+        className="mt-2 text-xs text-primary underline-offset-2 hover:underline"
+        onClick={() => setExpanded(false)}
+      >
+        Свернуть
+      </button>
     </SettingsAlert>
   )
 }
@@ -1279,7 +1277,7 @@ export default function NodeSyncGroupSection({
                       Изменения на реплике только по кнопке «Синхронизировать».
                     </p>
                   ) : syncMode === 'auto' ? (
-                    <AutoSyncModeDescription key={String(dialogOpen)} compact />
+                    <AutoSyncModeDescription key={String(dialogOpen)} />
                   ) : null}
                 </div>
                 {!editing ? (

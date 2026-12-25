@@ -1,7 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, Link } from 'react-router-dom'
 import {
-  Activity,
   ArrowDownToLine,
   ChevronDown,
   ChevronRight,
@@ -25,15 +23,12 @@ import {
   getOpenVpnEvents,
   getOpenVpnSockets,
 } from '@/api/client'
-import { NodeBadge } from '@/components/NodeSelector'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { copyText } from '@/lib/clipboard'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import EmptyState from '@/components/ui/EmptyState'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
-import { DOCS } from '@/lib/docsUrls'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import Spinner from '@/components/ui/Spinner'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -91,10 +86,6 @@ const levelLineStyles: Record<'error' | 'warn' | 'info', string> = {
   info: 'text-sky-400',
 }
 
-function downloadText(filename: string, text: string) {
-  triggerFileDownload(text, filename)
-}
-
 type LogViewerProps = {
   lines: string[]
   emptyTitle: string
@@ -110,7 +101,6 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
   const [followTail, setFollowTail] = useState(true)
   const [page, setPage] = useState(0)
   const logEndRef = useRef<HTMLDivElement>(null)
-  const logContainerRef = useRef<HTMLDivElement>(null)
 
   const filteredLines = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -157,7 +147,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
     if (filteredLines.length === 0) return
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
     const name = profileName ? `openvpn-${profileName}-${stamp}.log` : `openvpn-events-${stamp}.log`
-    downloadText(name, filteredLines.join('\n'))
+    triggerFileDownload(filteredLines.join('\n'), name)
     success('Файл логов загружен')
   }
 
@@ -283,7 +273,6 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
         />
       ) : (
         <div
-          ref={logContainerRef}
           className="max-h-[28rem] overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed"
         >
           {pageLines.map((line, idx) => {
@@ -493,15 +482,7 @@ function ActionLogGroupTableRows({ group, expanded, onToggle }: ActionLogGroupTa
 
 type LogTab = 'openvpn-events' | 'actions' | 'openvpn-sockets' | 'notifications'
 
-type LogsPageProps = {
-  /**
-   * Внутри «Наблюдения»: без своего заголовка и отступов страницы, вкладки живут
-   * в `?log=`, права проверяет MonitoringPage.
-   */
-  embedded?: boolean
-}
-
-export default function LogsPage({ embedded = false }: LogsPageProps) {
+export default function LogsPage() {
   const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
   const logsDashboardEnabled = isEnabled('logs_dashboard')
@@ -542,7 +523,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
 
   const [activeTab, setActiveTab] = usePageTab<LogTab>({
     tabs: availableLogTabs,
-    param: embedded ? 'log' : 'tab',
+    param: 'log',
     fallback: showEventsTab ? 'openvpn-events' : 'actions',
   })
   const activeTabRef = useRef<LogTab>(activeTab)
@@ -729,10 +710,6 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
     }
   }
 
-  if (!embedded && user?.role !== 'admin') {
-    return <Navigate to="/" replace />
-  }
-
   if (availableLogTabs.length === 0) {
     return (
       <EmptyState
@@ -745,59 +722,11 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
   }
 
   if (loading && events.length === 0 && actions.length === 0) {
-    return <Spinner label="Загрузка логов..." className={embedded ? 'py-8' : 'py-16'} />
+    return <Spinner label="Загрузка логов..." className="py-8" />
   }
 
   return (
-    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
-      {!embedded &&
-        (activeTab === 'notifications' ? (
-          <PageSectionHeader
-            icon={Bell}
-            title="Уведомления"
-            description={
-              <>
-                События панели по всем узлам: заявки, безопасность, серверы и сеть, задачи. Колокол в
-                шапке показывает последние уведомления, непрочитанные — выше.
-              </>
-            }
-          />
-        ) : (
-          <>
-            <PageSectionHeader
-              icon={ScrollText}
-              title="Журналы"
-              docsHref={DOCS.logs}
-              titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
-              description="События OpenVPN и действия администраторов"
-              actions={autoRefreshControl}
-            />
-
-            <SettingsAlert variant="info" title="Данные активного узла">
-              Логи собираются с <strong>{activeNode?.name ?? 'активного узла'}</strong>
-              {activeNode?.is_local ? ' (локальный controller)' : ' (удалённый node agent)'}.
-              Переключите узел в шапке или на странице «Узлы», чтобы смотреть другой сервер.
-            </SettingsAlert>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-              <Link
-                to="/monitoring"
-                className="inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline"
-              >
-                <Activity size={13} aria-hidden />
-                Живые подключения — в NOC-мониторинге
-              </Link>
-              <Link
-                to="/settings/config_delivery"
-                className="inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline"
-              >
-                <Download size={13} aria-hidden />
-                Выдача профилей — в настройках
-              </Link>
-            </div>
-          </>
-        ))}
-
+    <div className="space-y-4">
       {activeTab !== 'notifications' && (
         <>
           {nodeOffline && (
@@ -813,7 +742,7 @@ export default function LogsPage({ embedded = false }: LogsPageProps) {
             </SettingsAlert>
           )}
 
-          {embedded && <div className="flex flex-wrap items-center justify-end gap-2">{autoRefreshControl}</div>}
+          <div className="flex flex-wrap items-center justify-end gap-2">{autoRefreshControl}</div>
 
           <InlineProgressBar active={refreshing} label="Обновление логов..." />
         </>

@@ -31,11 +31,9 @@ const { featureModules } = vi.hoisted(() => {
   return {
     featureModules: {
       features: {},
-      frontendPaths: {},
       settingsTabs: {},
       loading: false,
       isEnabled,
-      isPathEnabled: () => true,
       isSettingsTabEnabled: () => true,
       refresh: async () => {},
     },

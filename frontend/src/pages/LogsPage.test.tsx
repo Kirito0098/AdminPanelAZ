@@ -89,7 +89,7 @@ function deferred<T>() {
 function renderPage(path = '/monitoring?log=openvpn-events') {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <LogsPage embedded />
+      <LogsPage />
     </MemoryRouter>,
   )
 }
@@ -162,7 +162,7 @@ describe('LogsPage смена активного узла', () => {
     nodeCtx.activeNode = NODE_B
     view.rerender(
       <MemoryRouter initialEntries={['/monitoring?log=openvpn-events']}>
-        <LogsPage embedded />
+        <LogsPage />
       </MemoryRouter>,
     )
     await waitFor(() => expect(api.getOpenVpnEvents).toHaveBeenCalledTimes(2))
@@ -211,7 +211,7 @@ describe('LogsPage смена активного узла', () => {
     nodeCtx.activeNode = NODE_B
     view.rerender(
       <MemoryRouter initialEntries={['/monitoring?log=openvpn-events']}>
-        <LogsPage embedded />
+        <LogsPage />
       </MemoryRouter>,
     )
 

@@ -350,12 +350,12 @@ export async function markTgMeMessagesRead(): Promise<{ marked: number }> {
   return tgFetch<{ marked: number }>('/me/messages/read', { method: 'POST' })
 }
 
-/** Админ: список диалогов (поиск по логину, только непрочитанные). */
+/** Админ: список диалогов (поиск по логину). */
 export async function getTgMessageThreads(
-  params: { q?: string; unread?: boolean } = {},
+  params: { q?: string } = {},
 ): Promise<MessageThread[]> {
   return tgFetch<MessageThread[]>(
-    `/messages/threads${queryString({ q: params.q, unread: params.unread ? 1 : undefined })}`,
+    `/messages/threads${queryString({ q: params.q })}`,
   )
 }
 

@@ -1,7 +1,6 @@
 /** Лимиты поля чата Mini App из `GET /me/messages/limits`. */
 export interface MessageLimits {
   message_max_len: number
-  admin_reply_prefix: string
   admin_reply_max_len: number
 }
 

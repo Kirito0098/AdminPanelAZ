@@ -23,7 +23,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { AWG2_PRESETS, AWG2_TEMPLATES } from './utils'
 
 export const AWG2_MAX_LOG_LINES = 2000
-export const AWG2_STALL_TIMEOUT_MS = 90_000
+const AWG2_STALL_TIMEOUT_MS = 90_000
 
 export function appendLogLine(lines: string[], line: string, max = AWG2_MAX_LOG_LINES): string[] {
   if (lines.length < max) return [...lines, line]

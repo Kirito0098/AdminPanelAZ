@@ -105,8 +105,6 @@ export function useRoutingPage() {
     confirmAction: confirm.confirmAction,
     setConfirmAction: confirm.setConfirmAction,
     load: routing.load,
-    withPipelineAction: actions.withPipelineAction,
-    withAction: actions.withAction,
     executeConfirm: confirm.executeConfirm,
     toggleProvider: actions.toggleProvider,
     refreshCidrDb: actions.refreshCidrDb,

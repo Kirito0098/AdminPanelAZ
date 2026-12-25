@@ -330,9 +330,7 @@ export function useCidrPipelineActions({
   return {
     actionLoading,
     pipelineBusy,
-    readonly,
     replicaTasks,
-    guardMutation,
     filterAntifilter,
     setFilterAntifilter,
     customWizardOpen,

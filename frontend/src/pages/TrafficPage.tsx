@@ -10,7 +10,6 @@ import {
   HardDrive,
   Loader2,
   MoreHorizontal,
-  Network,
   RotateCcw,
   Search,
   TrendingUp,
@@ -44,11 +43,8 @@ import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import ShareBar from '@/components/shared/ShareBar'
 import ViewModeToggle from '@/components/shared/ViewModeToggle'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
-import { NodeBadge } from '@/components/NodeSelector'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import EmptyState from '@/components/ui/EmptyState'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
-import { DOCS } from '@/lib/docsUrls'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import Spinner from '@/components/ui/Spinner'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -364,12 +360,7 @@ function DeletedTrafficCard({ row, onDelete, disabled }: DeletedTrafficCardProps
   )
 }
 
-type TrafficPageProps = {
-  /** Внутри «Наблюдения»: без своего заголовка и отступов страницы. */
-  embedded?: boolean
-}
-
-export default function TrafficPage({ embedded = false }: TrafficPageProps) {
+export default function TrafficPage() {
   const { activeNode, loading: nodeLoading } = useNode()
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к текущему не применяются.
@@ -1164,7 +1155,7 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   if (loading && !data) {
-    return <Spinner label="Загрузка статистики трафика..." className={embedded ? 'py-8' : 'py-16'} />
+    return <Spinner label="Загрузка статистики трафика..." className="py-8" />
   }
 
   const hasRows = (data?.rows?.length ?? 0) > 0
@@ -1216,41 +1207,26 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
   )
 
   return (
-    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+    <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
-      ) : (
-        <PageSectionHeader
-          icon={Network}
-          title="Мониторинг трафика"
-          docsHref={DOCS.traffic}
-          titleAddon={
-            <>
-              <NodeBadge name={activeNode?.name ?? data?.node_name} status={activeNode?.status} />
-              {liveLoading && (
-                <Badge variant="secondary" className="gap-1 text-[10px]">
-                  <Loader2 size={10} className="animate-spin" />
-                  Live-статус
-                </Badge>
-              )}
-              {summary?.db_is_stale && (
-                <Badge variant="warning" className="gap-1 text-[10px]">
-                  <Database size={10} />
-                  БД устарела ({summary.db_age_seconds}с)
-                </Badge>
-              )}
-            </>
-          }
-          description={
-            <>
-              Накопленная статистика RX/TX по клиентам VPN и AntiZapret
-              {data?.timestamp && <> · обновлено {formatDateTime(data.timestamp)}</>}
-            </>
-          }
-          actions={headerActions}
-        />
-      )}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="mr-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {data?.timestamp && <span>Обновлено {formatDateTime(data.timestamp)}</span>}
+          {liveLoading && (
+            <Badge variant="secondary" className="gap-1 text-[10px]">
+              <Loader2 size={10} className="animate-spin" />
+              Live-статус
+            </Badge>
+          )}
+          {summary?.db_is_stale && (
+            <Badge variant="warning" className="gap-1 text-[10px]">
+              <Database size={10} />
+              Данные не обновлялись {summary.db_age_seconds} с
+            </Badge>
+          )}
+        </div>
+        {headerActions}
+      </div>
 
       {data?.ha_context ? (
         <SettingsAlert variant="info" title="Суммарный трафик HA-группы">
@@ -1374,7 +1350,6 @@ export default function TrafficPage({ embedded = false }: TrafficPageProps) {
                   preset={overviewPreset}
                   customFrom={draftFrom}
                   customTo={draftTo}
-                  showApply
                   onPresetChange={(p) => {
                     if (p === '1h') return
                     handleOverviewPresetChange(p)

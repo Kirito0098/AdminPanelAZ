@@ -119,7 +119,7 @@ function metricsFor(hostname: string): ServerMetrics {
     memory_used: 1,
     memory_total: 4,
     disk_percent: 56,
-    uptime: '1д 1ч 1м',
+    uptime: `1д ${hostname}`,
     load_average: { load_1m: 0.1, load_5m: 0.2, load_15m: 0.3 },
     timestamp: '2026-12-17T09:00:00Z',
     node_name: hostname,
@@ -134,9 +134,11 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function renderPage(embedded = false) {
+function renderPage() {
   return render(
-    <MemoryRouter>{embedded ? <ServerMonitorPage embedded /> : <ServerMonitorPage />}</MemoryRouter>,
+    <MemoryRouter>
+      <ServerMonitorPage />
+    </MemoryRouter>,
   )
 }
 

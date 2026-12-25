@@ -107,14 +107,12 @@ interface ActionItem {
   icon: React.ReactNode
   onClick: () => void
   hidden?: boolean
-  destructive?: boolean
   title?: string
 }
 
 interface AccessUntilConflictState {
   requestedIso: string | null
   userAccessUntil: string | null
-  clientAccessUntil: string | null
   /** Заполнено, когда конфликт пришёл из WG-флоу «Продлить срок». */
   extendDays?: number
 }
@@ -585,7 +583,6 @@ export default function ClientActionsDialog({
         setAccessUntilConflict({
           requestedIso: nextIso,
           userAccessUntil: conflict.user_access_until,
-          clientAccessUntil: conflict.client_access_until,
         })
         return
       }
@@ -606,7 +603,6 @@ export default function ClientActionsDialog({
       setAccessUntilConflict({
         requestedIso: conflict.client_access_until,
         userAccessUntil: conflict.user_access_until,
-        clientAccessUntil: conflict.client_access_until,
         extendDays: days,
       })
       return
@@ -914,7 +910,6 @@ export default function ClientActionsDialog({
       label: 'Блокировать навсегда',
       icon: <Ban size={14} />,
           hidden: !canManage || isBlocked || haReplicaReadonly,
-      destructive: true,
       onClick: () =>
         askConfirm(
           'Бессрочная блокировка',
@@ -930,7 +925,6 @@ export default function ClientActionsDialog({
       label: 'Удалить профиль',
       icon: <Trash2 size={14} />,
       hidden: !canDelete || haReplicaReadonly,
-      destructive: true,
       onClick: () =>
         askConfirm('Подтверждение удаления', `Удалить профиль «${config.client_name}»?`, async () => {
           await deleteConfig(config.id)

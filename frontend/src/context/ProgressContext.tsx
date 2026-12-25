@@ -12,18 +12,12 @@ interface InlineProgress {
 type TrackBackgroundTaskOptions = BackgroundTaskPollOptions
 
 interface ProgressContextValue {
-  globalActive: boolean
   startGlobal: () => void
   doneGlobal: () => void
-  inline: InlineProgress
-  startInline: (label?: string) => void
-  doneInline: () => void
-  withGlobal: <T>(fn: () => Promise<T>) => Promise<T>
   withInline: <T>(fn: () => Promise<T>, label?: string) => Promise<T>
   backgroundTask: BackgroundTask | null
   backgroundTaskPolling: boolean
   trackBackgroundTask: (taskId: string, options?: TrackBackgroundTaskOptions) => void
-  stopBackgroundTask: () => void
 }
 
 const ProgressContext = createContext<ProgressContextValue | null>(null)
@@ -32,7 +26,7 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   const [globalActive, setGlobalActive] = useState(false)
   const [inline, setInline] = useState<InlineProgress>({ active: false })
   const globalCountRef = useRef(0)
-  const { task: backgroundTask, polling: backgroundTaskPolling, startPoll, stopPoll } = useBackgroundTaskPoll()
+  const { task: backgroundTask, polling: backgroundTaskPolling, startPoll } = useBackgroundTaskPoll()
 
   const startGlobal = useCallback(() => {
     globalCountRef.current += 1
@@ -46,41 +40,14 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const startInline = useCallback((label?: string) => {
+  const withInline = useCallback(async <T,>(fn: () => Promise<T>, label?: string): Promise<T> => {
     setInline({ active: true, label })
+    try {
+      return await fn()
+    } finally {
+      setInline({ active: false })
+    }
   }, [])
-
-  const doneInline = useCallback(() => {
-    setInline({ active: false })
-  }, [])
-
-  const withGlobal = useCallback(
-    async <T,>(fn: () => Promise<T>): Promise<T> => {
-      startGlobal()
-      try {
-        return await fn()
-      } finally {
-        doneGlobal()
-      }
-    },
-    [startGlobal, doneGlobal],
-  )
-
-  const withInline = useCallback(
-    async <T,>(fn: () => Promise<T>, label?: string): Promise<T> => {
-      startInline(label)
-      try {
-        return await fn()
-      } finally {
-        doneInline()
-      }
-    },
-    [startInline, doneInline],
-  )
-
-  const stopBackgroundTask = useCallback(() => {
-    stopPoll()
-  }, [stopPoll])
 
   const trackBackgroundTask = useCallback(
     (taskId: string, options: TrackBackgroundTaskOptions = {}) => {
@@ -98,34 +65,8 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({
-      globalActive,
-      startGlobal,
-      doneGlobal,
-      inline,
-      startInline,
-      doneInline,
-      withGlobal,
-      withInline,
-      backgroundTask,
-      backgroundTaskPolling,
-      trackBackgroundTask,
-      stopBackgroundTask,
-    }),
-    [
-      globalActive,
-      startGlobal,
-      doneGlobal,
-      inline,
-      startInline,
-      doneInline,
-      withGlobal,
-      withInline,
-      backgroundTask,
-      backgroundTaskPolling,
-      trackBackgroundTask,
-      stopBackgroundTask,
-    ],
+    () => ({ startGlobal, doneGlobal, withInline, backgroundTask, backgroundTaskPolling, trackBackgroundTask }),
+    [startGlobal, doneGlobal, withInline, backgroundTask, backgroundTaskPolling, trackBackgroundTask],
   )
 
   return (

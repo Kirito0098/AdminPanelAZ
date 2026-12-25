@@ -4,8 +4,6 @@ import { reloadOnChunkError } from '@/lib/lazyWithRetry'
 
 type Props = {
   children: ReactNode
-  /** Optional label for the failed section (shown in the fallback). */
-  label?: string
   /** A caught error is cleared when this value changes (e.g. the route pathname). */
   resetOn?: unknown
 }
@@ -47,11 +45,9 @@ export default class ErrorBoundary extends Component<Props, State> {
       return <Fragment key={this.state.resetKey}>{this.props.children}</Fragment>
     }
 
-    const section = this.props.label ? ` (${this.props.label})` : ''
-
     return (
       <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3 px-4 text-center">
-        <p className="text-base font-medium text-foreground">Не удалось отобразить раздел{section}</p>
+        <p className="text-base font-medium text-foreground">Не удалось отобразить раздел</p>
         <p className="max-w-md text-sm text-muted-foreground">
           Произошла ошибка в интерфейсе. Можно попробовать снова или перезагрузить страницу.
         </p>

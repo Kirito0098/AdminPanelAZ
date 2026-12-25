@@ -66,7 +66,6 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 - Holding DB transactions across network calls; per-worker rate limiters are NOT global.
 - Cloudflare origin lock via allow/deny - it uses a geo map (realip rewrites before access phase).
 - Private names (_get_setting, node_sync/CIDR underscore helpers) are public API in practice - renames cross-cut.
-- Known cleanup debt (tg-mini.css dead sections, duplicated nodesMissingAwg2): do not extend it; fix only when the task touches it.
 
 ## UNIQUE STYLES
 - Two databases (main + cidr) with separate engines; CIDR pipeline keeps route budget + atomic artifacts.

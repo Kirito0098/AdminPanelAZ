@@ -86,7 +86,7 @@ vi.mock('@/context/ProgressContext', () => ({
 function renderPage() {
   return render(
     <MemoryRouter>
-      <TrafficPage embedded />
+      <TrafficPage />
     </MemoryRouter>,
   )
 }
@@ -98,7 +98,7 @@ function switchActiveNode(view: ReturnType<typeof render>, node: typeof NODE_A) 
   nodeCtx.activeNode = node
   view.rerender(
     <MemoryRouter>
-      <TrafficPage embedded />
+      <TrafficPage />
     </MemoryRouter>,
   )
 }

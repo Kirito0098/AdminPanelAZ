@@ -27,9 +27,6 @@ import {
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { MONITORING_LEGEND_LABEL_STYLE } from '@/components/monitoring/monitoringChartTheme'
 import ResourceHistoryCharts from '@/components/monitoring/ResourceHistoryCharts'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
-import { DOCS } from '@/lib/docsUrls'
-import { Navigate } from 'react-router-dom'
 import {
   ApiError,
   getBandwidthChart,
@@ -38,7 +35,6 @@ import {
   getServerMetrics,
   getStreamTicket,
 } from '@/api/client'
-import { NodeBadge } from '@/components/NodeSelector'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
@@ -53,7 +49,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
@@ -163,10 +158,6 @@ function getUsageTextColor(percent: number) {
   return 'text-emerald-500'
 }
 
-function formatSize(bytes: number) {
-  return formatBytes(bytes)
-}
-
 function getInterfaceGroups(
   iface: string,
   groups: Record<string, string[]> | undefined,
@@ -241,11 +232,6 @@ function LiveMetricCard({ label, value, icon: Icon, direction }: LiveMetricProps
   )
 }
 
-type ServerMonitorPageProps = {
-  /** Внутри «Наблюдения» (чип «Хост»): без своего заголовка, права проверяет родитель. */
-  embedded?: boolean
-}
-
 type LiveHostSnapshot = {
   diskPercent: number | null
   memoryUsed: number | null
@@ -255,9 +241,7 @@ type LiveHostSnapshot = {
   timestamp: string | null
 }
 
-export default function ServerMonitorPage({ embedded = false }: ServerMonitorPageProps) {
-  const { user } = useAuth()
-  const canLoad = embedded || user?.role === 'admin'
+export default function ServerMonitorPage() {
   const { activeNode, loading: nodeLoading } = useNode()
   const { isEnabled } = useFeatureModules()
   const resourceCollectionEnabled = isEnabled('resource_monitor') && isEnabled('resource_metrics')
@@ -288,7 +272,6 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   const [bwChart, setBwChart] = useState<BandwidthChart | null>(null)
   const [bwChartKey, setBwChartKey] = useState<string | null>(null)
   const [bwError, setBwError] = useState<{ key: string; message: string } | null>(null)
-  const wsRef = useRef<WebSocket | null>(null)
   // Ответы, начатые для прежнего узла/интерфейса/периода, к текущему экрану не относятся.
   const nodeRequests = useLatestRequest(activeNodeId)
   const bwRequests = useLatestRequest(`${activeNodeId}|${iface}|${range}`)
@@ -403,7 +386,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   }, [activeNodeId])
 
   useEffect(() => {
-    if (!canLoad || nodeLoading) return
+    if (nodeLoading) return
     startGlobal()
     const startedForNode = activeNodeId
     loadMetrics()
@@ -413,17 +396,17 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
         // Счётчик прогресса парный к startGlobal: снимать всегда.
         doneGlobal()
       })
-  }, [canLoad, nodeLoading, loadMetrics, activeNodeId, startGlobal, doneGlobal])
+  }, [nodeLoading, loadMetrics, activeNodeId, startGlobal, doneGlobal])
 
   useEffect(() => {
-    if (!canLoad || !iface) return
+    if (!iface) return
     loadBandwidth(iface, range)
-  }, [canLoad, iface, range, loadBandwidth, activeNodeId])
+  }, [iface, range, loadBandwidth, activeNodeId])
 
   useEffect(() => {
-    if (!canLoad || nodeLoading) return
+    if (nodeLoading) return
     loadResourceHistory(resourcePeriod)
-  }, [canLoad, nodeLoading, loadResourceHistory, resourcePeriod, activeNodeId])
+  }, [nodeLoading, loadResourceHistory, resourcePeriod, activeNodeId])
 
   useEffect(() => {
     setLiveCpu(null)
@@ -432,7 +415,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     setLiveHost(null)
     setWsError(null)
     setWsConnected(false)
-    if (!canLoad || !iface) return
+    if (!iface) return
 
     let ws: WebSocket | null = null
     let attempt = 0
@@ -458,7 +441,6 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     const closeSocket = () => {
       const current = ws
       ws = null
-      wsRef.current = null
       if (current) {
         current.onclose = null
         current.onerror = null
@@ -494,7 +476,6 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       if (disposed || current !== attempt) return
       const socket = new WebSocket(buildServerMonitorWsUrl({ ticket, iface }))
       ws = socket
-      wsRef.current = socket
 
       socket.onopen = () => {
         attempt = 0
@@ -504,7 +485,6 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
         setWsConnected(false)
         if (ws === socket) {
           ws = null
-          wsRef.current = null
         }
         scheduleReconnect()
       }
@@ -577,7 +557,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
       setWsConnected(false)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [canLoad, iface, activeNode?.id, notifyError])
+  }, [iface, activeNode?.id, notifyError])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -596,12 +576,8 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
     }
   }
 
-  if (!embedded && user?.role !== 'admin') {
-    return <Navigate to="/" replace />
-  }
-
   if (loading) {
-    return <Spinner label="Загрузка метрик сервера..." className={embedded ? 'py-8' : 'py-16'} />
+    return <Spinner label="Загрузка метрик сервера..." className="py-8" />
   }
 
   const nodeOffline = activeNode?.status === 'offline'
@@ -615,7 +591,7 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   const memoryTotal = liveHost?.memoryTotal ?? metrics?.memory_total ?? null
   const ramSub =
     memoryUsed !== null && memoryTotal !== null
-      ? `${formatSize(memoryUsed)} / ${formatSize(memoryTotal)}`
+      ? `${formatBytes(memoryUsed)} / ${formatBytes(memoryTotal)}`
       : undefined
   const loadAverage = liveHost?.loadAverage ?? metrics?.load_average
   const uptime = liveHost?.uptime ?? metrics?.uptime
@@ -664,41 +640,14 @@ export default function ServerMonitorPage({ embedded = false }: ServerMonitorPag
   )
 
   return (
-    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {wsBadge}
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-            <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
-            Обновить
-          </Button>
-        </div>
-      ) : (
-        <PageSectionHeader
-          card
-          icon={Cpu}
-          title="Сервер"
-          titleAddon={
-            <>
-              <NodeBadge name={activeNode?.name ?? metrics?.node_name} status={activeNode?.status} />
-              {wsBadge}
-            </>
-          }
-          description={
-            <>
-              CPU, RAM, диск и трафик vnStat · Live RX/TX через WebSocket
-              {metrics?.hostname ? ` · ${metrics.hostname}` : ''}
-            </>
-          }
-          docsHref={DOCS.serverMonitor}
-          actions={
-            <Button variant="outline" className="w-full sm:w-auto" onClick={handleRefresh} disabled={refreshing}>
-              <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
-              Обновить
-            </Button>
-          }
-        />
-      )}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {wsBadge}
+        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
+          <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+          Обновить
+        </Button>
+      </div>
 
       <SettingsAlert variant="info" title="Данные активного узла">
         Метрики собираются с <strong>{activeNode?.name ?? metrics?.node_name ?? 'активного узла'}</strong>

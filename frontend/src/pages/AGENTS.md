@@ -7,7 +7,7 @@
 |------|----------|
 | Feature availability | route level only — `FeatureGuardRoute feature=…` in AppShell; pages must NOT duplicate |
 | Admin-only gating | in-component redirect: `if (user?.role !== 'admin') return <Navigate …/>` (AntizapretConfig→/routing, OpenVpnPanel/ProxyHub→/) |
-| Embeddable page | accept `{ embedded?: boolean }` (ServerMonitorPage, LogsPage, TrafficPage, SubscriptionPage): skip auth redirect, tighter spacing |
+| Embeddable page | accept `{ embedded?: boolean }` (SubscriptionPage): skip auth redirect, tighter spacing |
 | Testable page logic | extract to `@/lib/*` (dashboardSummary, portalNodes, profileDownloadName) |
 
 ## CONVENTIONS
@@ -27,5 +27,5 @@
 - No `as any`, no direct `localStorage`/`document.title` manipulation.
 
 ## HOTSPOTS
-- `NodesPage.tsx` 2076 (many dialogs, bulk actions, one stale-closure eslint-disable), `MonitoringPage.tsx` 1690 (tab hub, lazily mounts Traffic/Logs/ServerMonitor with `embedded`), `LogsPage.tsx` 1115 (dual responsive render paths — cover both variants), `EditFilesPage.tsx` 1031, `PortalPage.tsx` 915 (unauthenticated surface — security-relevant), `ServerMonitorPage.tsx` 765, `DashboardPage.tsx` 605.
+- `NodesPage.tsx` 2076 (many dialogs, bulk actions, one stale-closure eslint-disable), `MonitoringPage.tsx` 1690 (tab hub, lazily mounts Traffic/Logs/ServerMonitor), `LogsPage.tsx` 1115 (dual responsive render paths — cover both variants), `EditFilesPage.tsx` 1031, `PortalPage.tsx` 915 (unauthenticated surface — security-relevant), `ServerMonitorPage.tsx` 765, `DashboardPage.tsx` 605.
 - No colocated tests for pages; regressions caught by typecheck/lint/build.

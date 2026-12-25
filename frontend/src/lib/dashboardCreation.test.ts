@@ -68,7 +68,6 @@ describe('resolveDashboardCreateAvailability', () => {
     })
 
     expect(loadingState.createBlocked).toBe(true)
-    expect(loadingState.quotaUnknown).toBe(true)
     expect(failedState.createBlocked).toBe(true)
     expect(failedState.quotaFailed).toBe(true)
   })

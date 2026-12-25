@@ -34,8 +34,6 @@ const PERCENT_SERIES: PercentAreaSeries[] = [
   { key: 'disk', color: NODE_RESOURCE_COLORS.disk, name: 'Диск', gradientId: 'resDisk' },
 ]
 
-const PERCENT_LEGEND_LABELS: Record<string, string> = { CPU: 'CPU', RAM: 'RAM', Диск: 'Диск' }
-
 type ResourceHistoryChartsProps = {
   data: ResourceHistory | null
   loading: boolean
@@ -162,9 +160,8 @@ export default function ResourceHistoryCharts({
                     data={chartData}
                     height={280}
                     series={PERCENT_SERIES}
-                    unit="%"
                     domain={[0, 100]}
-                    legendLabels={PERCENT_LEGEND_LABELS}
+                    showLegend
                     hoverHighlight
                   />
                 </div>

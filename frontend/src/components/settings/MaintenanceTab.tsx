@@ -259,9 +259,8 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const rebootCountdown = (reboot: ServerRebootPendingItem) =>
     Math.max(0, Math.ceil((new Date(reboot.execute_at).getTime() - nowMs) / 1000))
 
-  const vpnNodes = nodes
   const pendingNodeIds = new Set(pendingReboots.map((reboot) => reboot.node_id))
-  const selectedRebootNode = vpnNodes.find((n) => n.id === rebootNodeId) ?? null
+  const selectedRebootNode = nodes.find((n) => n.id === rebootNodeId) ?? null
 
   const handlePurgeChatPhotos = () => {
     confirm({
@@ -440,7 +439,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <SettingsStatCard
           label="VPN-узлы"
-          value={nodesError ? '—' : vpnNodes.length}
+          value={nodesError ? '—' : nodes.length}
           hint="доступны для перезагрузки ОС"
           icon={Server}
         />
@@ -908,13 +907,13 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 Повторить
               </Button>
             </div>
-          ) : vpnNodes.length === 0 ? (
+          ) : nodes.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border/80 px-3 py-4 text-center text-sm text-muted-foreground">
               VPN-узлы не найдены
             </p>
           ) : (
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {vpnNodes.map((node) => (
+              {nodes.map((node) => (
                 <button
                   key={node.id}
                   type="button"

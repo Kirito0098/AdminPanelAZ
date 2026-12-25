@@ -1806,7 +1806,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('traffic') && (
           <TabsContent value="traffic" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка статистики трафика..." className="py-16" />}>
-              <TrafficPage embedded />
+              <TrafficPage />
             </Suspense>
           </TabsContent>
         )}
@@ -1850,7 +1850,7 @@ export default function MonitoringPage() {
             )}
             {resourceScope === 'host' && (
               <Suspense fallback={<Spinner label="Загрузка метрик сервера..." className="py-16" />}>
-                <ServerMonitorPage embedded />
+                <ServerMonitorPage />
               </Suspense>
             )}
           </TabsContent>
@@ -1859,7 +1859,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('logs') && (
           <TabsContent value="logs" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка журналов..." className="py-16" />}>
-              <LogsPage embedded />
+              <LogsPage />
             </Suspense>
           </TabsContent>
         )}

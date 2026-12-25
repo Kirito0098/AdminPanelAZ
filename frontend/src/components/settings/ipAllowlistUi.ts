@@ -1,9 +1,9 @@
-export interface AllowlistParse {
+interface AllowlistParse {
   entries: string[]
   invalid: string[]
 }
 
-export const EMPTY_ALLOWLIST_ERROR =
+const EMPTY_ALLOWLIST_ERROR =
   'Список разрешённых адресов пуст: ограничение не действует, панель открыта всем. Добавьте хотя бы один IP или подсеть.'
 
 const INVALID_ALLOWLIST_PREFIX = 'Некорректные адреса: '

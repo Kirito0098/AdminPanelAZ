@@ -11,7 +11,6 @@ import MonitoringChartCard, { MonitoringChartEmpty } from '@/components/monitori
 import {
   getMonitoringSliceColor,
   getMonitoringSliceDotClass,
-  monitoringChartTooltipProps,
 } from '@/components/monitoring/monitoringChartTheme'
 import { cn } from '@/lib/utils'
 import type { OpenVpnClient, WireGuardPeer } from '@/types'
@@ -114,7 +113,7 @@ function GeoDonutCard({ title, description, icon, slices, total }: GeoDonutCardP
                     ))}
                   </Pie>
                   <Tooltip
-                    {...monitoringChartTooltipProps}
+                   
                     formatter={(value, _name, item) => {
                       const n = Number(value ?? 0)
                       const percent = total > 0 ? Math.round((n / total) * 100) : 0

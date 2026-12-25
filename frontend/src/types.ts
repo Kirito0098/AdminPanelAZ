@@ -21,10 +21,6 @@ export interface NodeTransportSshFields {
   ssh_host_key_fingerprint?: string | null
 }
 
-export interface NodeSshHostKeyProbeResult {
-  fingerprint: string
-}
-
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
   transport: NodeTransportId
 }
@@ -2861,11 +2857,6 @@ interface UserTrafficStatRow {
   first_seen_at: string | null
   last_seen_at: string | null
   daily: Array<{ date: string; bytes: number }>
-}
-
-export interface TelegramLinkCodeResponse {
-  code: string
-  expires_in_seconds: number
 }
 
 export interface PresetBase {

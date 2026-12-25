@@ -19,9 +19,6 @@ const MONITORING_SLICE_COLORS = [
   'hsl(210, 16%, 46%)',
 ]
 
-/** Recharts tooltip styling lives in index.css (.recharts-default-tooltip). */
-export const monitoringChartTooltipProps = {}
-
 /** Текст легенды читаемый (AA): Recharts по умолчанию красит его цветом серии; маркер остаётся индикатором. */
 export const MONITORING_LEGEND_LABEL_STYLE: CSSProperties = {
   color: 'hsl(var(--foreground))',
