@@ -77,6 +77,7 @@ def nodes(db):
     db.refresh(germany)
     db.refresh(usa)
     set_active_node_id(db, germany.id)
+    db.commit()
     return germany, usa
 
 

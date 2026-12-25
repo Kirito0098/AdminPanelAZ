@@ -1191,6 +1191,7 @@ export default function UsersPage() {
           open={bulkActionOpen}
           onOpenChange={setBulkActionOpen}
           userIds={bulkTargetIds}
+          explicitSelection={selectedIds.length > 0}
           onDone={() => {
             void reloadUsers()
             setSelectedIds([])

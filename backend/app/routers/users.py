@@ -650,7 +650,9 @@ def create_provisioned_user(
                 detail="Пароль обязателен, когда вход в панель включён",
             )
         password = payload.password
-    validate_password(password, username=payload.username)
+    # A generated password is strong enough, but it may contain no digits at all.
+    if payload.password:
+        validate_password(password, username=payload.username)
     assert_telegram_id_available(db, payload.telegram_id)
 
     user = User(
@@ -2555,6 +2557,22 @@ def _bulk_action_notify_text(payload: BulkUsersRequest) -> str:
     return "Доступ возобновлён."
 
 
+_BULK_DELETE_PHRASE = "УДАЛИТЬ"
+
+
+def _require_bulk_delete_confirmation(payload: BulkUsersRequest) -> None:
+    if (payload.confirm_phrase or "").strip() != _BULK_DELETE_PHRASE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Подтвердите удаление: введите слово «{_BULK_DELETE_PHRASE}». Обновите страницу, если поля нет.",
+        )
+    if payload.confirm_count != len(set(payload.user_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Число абонентов в подтверждении не совпадает с выборкой — откройте окно удаления заново",
+        )
+
+
 def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
     action = payload.action
     warning: str | None = None
@@ -2617,6 +2635,8 @@ def bulk_users(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail=module_disabled_message("user_provisioning")
         )
+    if payload.action == "delete":
+        _require_bulk_delete_confirmation(payload)
     failed: list[BulkUsersFailure] = []
     warnings: list[str] = []
     notify_ids: list[int] = []

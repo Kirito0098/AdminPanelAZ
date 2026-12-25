@@ -247,6 +247,7 @@ export default function ClientActionsDialog({
 
   useEffect(() => {
     setTagsState(config?.tags ?? [])
+    setPortalUrl(null)
     // Only a different config resets the chips: the saved set comes from the API response of
     // the last tag click, and a parent refresh may still hand over the pre-click snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset on config switch, not on every prop identity change

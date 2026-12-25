@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from sqlalchemy.orm import sessionmaker
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
@@ -13,6 +14,24 @@ if str(BACKEND_ROOT) not in sys.path:
 _LIVE_ENV_FILES = frozenset(
     (BACKEND_ROOT / name).resolve() for name in (".env", "node_agent.env", "proxy_agent.env")
 )
+
+
+def _sessions_like_production() -> None:
+    """Default every test sessionmaker to ``autoflush=False``, as ``app.database.SessionLocal`` has it.
+
+    With autoflush on, tests miss a whole class of bugs: a row added twice, a query that does not see
+    the pending change.
+    """
+    original = sessionmaker.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("autoflush", False)
+        original(self, *args, **kwargs)
+
+    sessionmaker.__init__ = init
+
+
+_sessions_like_production()
 
 
 def _refuse_live(path) -> None:

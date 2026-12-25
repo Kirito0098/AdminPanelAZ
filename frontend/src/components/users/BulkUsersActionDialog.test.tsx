@@ -45,7 +45,7 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
   it('повторное применение после очистки выбора шлёт исходных абонентов, а не весь фильтр', async () => {
     const onDone = vi.fn()
     const view = render(
-      <BulkUsersActionDialog open onOpenChange={vi.fn()} userIds={[1, 2]} onDone={onDone} />,
+      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1, 2]} onDone={onDone} />,
     )
 
     expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
@@ -59,7 +59,7 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
     expect(await screen.findByText(/Успешно: 2/)).toBeTruthy()
 
     view.rerender(
-      <BulkUsersActionDialog open onOpenChange={vi.fn()} userIds={[1, 2, 3, 4]} onDone={onDone} />,
+      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1, 2, 3, 4]} onDone={onDone} />,
     )
 
     expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
@@ -75,7 +75,7 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
 describe('BulkUsersActionDialog: лимит трафика', () => {
   function renderLimit(initial = '') {
     const view = render(
-      <BulkUsersActionDialog open onOpenChange={vi.fn()} userIds={[1]} onDone={vi.fn()} />,
+      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1]} onDone={vi.fn()} />,
     )
     fireEvent.change(screen.getByLabelText('Действие'), {
       target: { value: 'set_traffic_limit' },
@@ -118,5 +118,42 @@ describe('BulkUsersActionDialog: лимит трафика', () => {
       user_ids: [1],
       traffic_limit_bytes: null,
     })
+  })
+})
+
+describe('BulkUsersActionDialog: удаление', () => {
+  const chooseDelete = () =>
+    fireEvent.change(screen.getByLabelText('Действие'), { target: { value: 'delete' } })
+  const submitButton = () =>
+    screen.getByRole('button', { name: /^Удалить/ }) as HTMLButtonElement
+
+  it('отправляет число и фразу только после ввода фразы, а при новом открытии сбрасывает действие', async () => {
+    const props = { onOpenChange: vi.fn(), userIds: [1, 2], onDone: vi.fn(), explicitSelection: true }
+    const view = render(<BulkUsersActionDialog open {...props} />)
+    chooseDelete()
+    expect(submitButton().disabled).toBe(true)
+
+    fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
+    expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
+      action: 'delete',
+      user_ids: [1, 2],
+      confirm_count: 2,
+      confirm_phrase: 'УДАЛИТЬ',
+    })
+
+    view.rerender(<BulkUsersActionDialog open={false} {...props} />)
+    view.rerender(<BulkUsersActionDialog open {...props} />)
+    expect((screen.getByLabelText('Действие') as HTMLSelectElement).value).toBe('extend')
+  })
+
+  it('не даёт удалить весь фильтр без отмеченных абонентов', () => {
+    render(
+      <BulkUsersActionDialog open onOpenChange={vi.fn()} userIds={[1, 2]} explicitSelection={false} onDone={vi.fn()} />,
+    )
+    chooseDelete()
+    expect(submitButton().disabled).toBe(true)
+    expect(document.getElementById('bulkDeletePhrase')).toBeNull()
   })
 })

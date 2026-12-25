@@ -1194,7 +1194,9 @@ def _create_user_for_request(
         if not requested_password:
             raise ValueError("Пароль обязателен, когда вход в панель включён")
         password = requested_password
-    validate_password(password, username=username)
+    # A generated password is strong enough, but it may contain no digits at all.
+    if requested_password:
+        validate_password(password, username=username)
     user = User(
         username=username,
         password_hash=get_password_hash(password),

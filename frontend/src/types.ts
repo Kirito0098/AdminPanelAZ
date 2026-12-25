@@ -2977,6 +2977,9 @@ export interface BulkUsersRequest {
   show_reason?: boolean
   notify_telegram?: boolean
   traffic_limit_bytes?: number | null
+  /** Обязательны для delete: сколько абонентов удаляется и слово-подтверждение. */
+  confirm_count?: number
+  confirm_phrase?: string
 }
 
 interface BulkUsersFailure {
