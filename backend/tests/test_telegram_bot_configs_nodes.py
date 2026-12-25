@@ -62,6 +62,13 @@ def db():
         engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_files_cache():
+    handler._files_cache.clear()
+    yield
+    handler._files_cache.clear()
+
+
 @pytest.fixture()
 def nodes(db):
     germany = Node(
@@ -152,12 +159,13 @@ def test_profile_groups_are_read_from_the_config_node(ctx, nodes, configs, monke
     assert [group.key for group in groups] == ["ovpn"]
 
 
-def test_profile_groups_are_empty_when_the_node_is_gone(ctx, nodes, configs, monkeypatch):
+def test_profile_groups_report_a_missing_node(ctx, nodes, configs, monkeypatch):
     _local, remote = configs
     remote.node_id = 999
     monkeypatch.setattr(handler, "get_adapter_for_node", lambda _node: pytest.fail("узла нет"))
 
-    assert handler._load_profile_groups(ctx, remote) == []
+    with pytest.raises(handler._ConfigNodeError):
+        handler._load_profile_groups(ctx, remote)
 
 
 def test_config_file_is_sent_from_the_config_node(ctx, nodes, configs, monkeypatch):
@@ -347,12 +355,14 @@ def test_profile_groups_merge_wg_awg_and_keep_awg2_separate():
 
 def test_protocol_counts_use_one_bucket_per_config():
     counts = handler._count_by_protocol(
+        [SimpleNamespace(id=item) for item in (1, 2, 3, 4)],
         {
             1: frozenset({"wg_awg"}),
             2: frozenset({"wg_awg"}),
             3: frozenset({"awg2"}),
             4: frozenset(),
-        }
+            5: frozenset({"ovpn"}),  # конфиг другого узла в счётчик не входит
+        },
     )
 
     assert counts == {"ovpn": 0, "wg_awg": 2, "awg2": 1}
@@ -393,6 +403,29 @@ def test_selecting_a_node_without_files_explains_why(ctx, nodes, configs, monkey
     # Абоненту не показываем технические инструкции администратора.
     assert sent and "Напишите администратору" in sent[0]
     assert "Пересоздать профили" not in sent[0]
+
+
+def test_unavailable_node_is_named_instead_of_no_files(ctx, nodes, configs, monkeypatch):
+    germany, usa = nodes
+    adapters = {germany.id: FakeAdapter("Germany"), usa.id: BatchFailingAdapter("USA", TimeoutError())}
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: adapters[node.id])
+    monkeypatch.setattr(handler, "resolve_effective_visible_vpn_profiles", lambda db, user: _policy())
+    shown: list[str] = []
+
+    async def fake_edit(_ctx, text, **_kwargs):
+        shown.append(text)
+
+    async def fake_send(_token, _chat, text, **_kwargs):
+        shown.append(text)
+
+    monkeypatch.setattr(handler, "send_or_edit", fake_edit)
+    monkeypatch.setattr(handler, "send_message", fake_send)
+
+    asyncio.run(handler.handle_configs(ctx))
+    asyncio.run(handler.handle_configs(ctx, node_id=usa.id))
+
+    assert "USA" in shown[0] and "Germany" not in shown[0].split("\n")[-1]
+    assert shown[1] == handler.i18n.CONFIG_NODE_UNAVAILABLE_USER
 
 
 def test_configs_preview_numbers_rows_from_one(nodes, configs):
@@ -454,7 +487,7 @@ def _policy():
 @pytest.mark.parametrize(
     ("error", "expected_calls", "expected_groups"),
     [
-        (TimeoutError("agent timeout"), [], frozenset()),
+        (TimeoutError("agent timeout"), [], None),
         (
             HTTPException(status_code=404, detail={"code": "node_error", "message": "Not Found"}),
             [("ivan-usa", VpnType.openvpn)],
@@ -473,7 +506,7 @@ def test_batch_failure_handling(ctx, nodes, configs, monkeypatch, error, expecte
     protocol_map = handler._load_config_protocol_map(ctx, [remote])
 
     assert adapter.calls == expected_calls
-    assert protocol_map[remote.id] == expected_groups
+    assert protocol_map.get(remote.id) == expected_groups
 
 
 def test_handle_configs_filters_by_the_selected_node(ctx, nodes, configs, monkeypatch):
@@ -584,7 +617,7 @@ def test_config_file_send_reports_node_read_error(ctx, nodes, configs, monkeypat
 
     asyncio.run(handler.handle_config_file_send(ctx, remote.id, 0))
 
-    assert sent_messages == [handler.i18n.CONFIG_NODE_UNAVAILABLE]
+    assert sent_messages == [handler.i18n.CONFIG_NODE_UNAVAILABLE_USER]
 
 
 def test_config_file_send_passes_preloaded_files_and_fetches_once(ctx, nodes, configs, monkeypatch):
@@ -654,6 +687,8 @@ def test_bot_reads_from_the_node_are_short(ctx, nodes, configs, monkeypatch):
     monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: Adapter(node.name))
 
     handler._fetch_profile_files(ctx, configs[0])
+    # Список опрашивает оба узла один раз; повторное открытие страницы узлы не трогает.
+    handler._load_config_protocol_map(ctx, list(configs))
     handler._load_config_protocol_map(ctx, list(configs))
 
     assert limits == [node_adapter.QUICK_READ_TIMEOUT_SECONDS] * 3

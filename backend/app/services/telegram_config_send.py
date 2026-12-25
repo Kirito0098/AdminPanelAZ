@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Node, User, VpnConfig, VpnType
 from app.services import telegram_bot_i18n as i18n
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename
@@ -181,6 +182,8 @@ def send_config_for_user(
     files: list[dict] | None = None,
 ) -> tuple[int, str | None]:
     """Resolve destination chat and send config files (personal telegram_id only)."""
+    if not get_feature_service().is_enabled("qr_downloads"):
+        return 0, module_disabled_message("qr_downloads")
     if chat_id_override is not None:
         chat_id = str(chat_id_override).strip()
     elif destination == "owner":

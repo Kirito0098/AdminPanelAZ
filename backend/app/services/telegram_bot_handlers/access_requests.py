@@ -9,12 +9,13 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from sqlalchemy.orm import Session
 
 from app.models import User, UserAccessRequest
 from app.services.rate_limit.sliding_window import RateLimitExceeded
-from app.services.telegram_api import answer_callback_query, edit_message_reply_markup, send_message
+from app.services.telegram_api import edit_message_reply_markup, send_message
 from app.services.telegram_bot_handlers.base import (
     BotContext,
     inline_button,
@@ -45,14 +46,9 @@ from app.services.user_access_requests import (
 SETTING_BOT_TOKEN = "telegram_bot_token"
 
 
-async def _tg_answer(bot_token: str, callback_id: str, **kwargs: object) -> None:
-    """Ответить на callback_query; ошибки Telegram (повторный ответ) не критичны."""
-    if not callback_id:
-        return
-    try:
-        await answer_callback_query(bot_token, callback_id, **kwargs)
-    except Exception:  # noqa: BLE001 — повторный/просроченный callback не должен ломать хендлер
-        logger.debug("telegram callback answer failed", exc_info=True)
+async def _reply(ctx: BotContext, text: str) -> None:
+    """Ответ сообщением: на нажатие кнопки бот уже ответил, второй ответ Telegram не показывает."""
+    await send_message(ctx.bot_token, ctx.chat_id, escape(text, quote=False))
 
 
 def _panel_request_markup(ctx: BotContext, request_id: int) -> dict | None:
@@ -269,7 +265,6 @@ async def handle_admin_request_callback(
     data: str,
     *,
     message_id: int | None,
-    callback_id: str = "",
 ) -> bool:
     """Админские callback по заявке: ar:a:{id} / ar:r:{id} / ar:e30:{id} / ar:e60:{id} / ar:ec:{id}."""
     if not data.startswith("ar:"):
@@ -278,7 +273,6 @@ async def handle_admin_request_callback(
     if data == "ar:ext":
         if ctx.user is None:
             await send_message(ctx.bot_token, ctx.chat_id, i18n.UNLINKED)
-            await _tg_answer(ctx.bot_token, callback_id)
             return True
         await _submit_and_reply(
             ctx,
@@ -287,10 +281,9 @@ async def handle_admin_request_callback(
             user_id=ctx.user.id,
             requested_count=1,
         )
-        await _tg_answer(ctx.bot_token, callback_id)
         return True
     if not is_admin(ctx.user):
-        await _tg_answer(ctx.bot_token, callback_id, text=i18n.ADMIN_NO_RIGHTS, show_alert=True)
+        await _reply(ctx, i18n.ADMIN_NO_RIGHTS)
         return True
     parts = data.split(":")
     if len(parts) != 3 or not parts[2].isdigit():
@@ -304,28 +297,21 @@ async def handle_admin_request_callback(
             await edit_message_reply_markup(
                 ctx.bot_token, ctx.chat_id, message_id, reply_markup={"inline_keyboard": []}
             )
-        await _tg_answer(ctx.bot_token, callback_id, text=i18n.REQUEST_ALREADY_DECIDED, show_alert=True)
+        await _reply(ctx, i18n.REQUEST_ALREADY_DECIDED)
         return True
 
     if action == "ec":
         if request.request_type != "extend_access":
-            await _tg_answer(
-                ctx.bot_token, callback_id, text="Это заявка не на продление", show_alert=True
-            )
+            await _reply(ctx, "Это заявка не на продление")
             return True
         await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_EXTEND_CUSTOM_TEXT)
         await _send_open_in_panel(ctx, request_id)
-        await _tg_answer(ctx.bot_token, callback_id)
         return True
     if action == "a" and request.request_type not in ("new_user", "add_config"):
-        await _tg_answer(
-            ctx.bot_token, callback_id, text="Это заявка не на выдачу конфига", show_alert=True
-        )
+        await _reply(ctx, "Это заявка не на выдачу конфига")
         return True
     if action in ("e30", "e60") and request.request_type != "extend_access":
-        await _tg_answer(
-            ctx.bot_token, callback_id, text="Это заявка не на продление", show_alert=True
-        )
+        await _reply(ctx, "Это заявка не на продление")
         return True
     if action not in ("a", "r", "e30", "e60"):
         return True
@@ -345,15 +331,14 @@ async def handle_admin_request_callback(
             await edit_message_reply_markup(
                 ctx.bot_token, ctx.chat_id, message_id, reply_markup={"inline_keyboard": []}
             )
-        await _tg_answer(ctx.bot_token, callback_id, text=i18n.REQUEST_ALREADY_DECIDED, show_alert=True)
+        await _reply(ctx, i18n.REQUEST_ALREADY_DECIDED)
         return True
     except PresetRequired:
         await _send_open_in_panel(ctx, request_id, i18n.REQUEST_NEED_PRESET)
-        await _tg_answer(ctx.bot_token, callback_id)
         return True
     except TelegramAlreadyBound as exc:
         # E1: администратору — чёткий admin_detail (и только ему), заявляющему — нейтральный текст.
-        await _tg_answer(ctx.bot_token, callback_id, text=exc.admin_detail, show_alert=True)
+        await _reply(ctx, exc.admin_detail)
         try:
             await send_message(ctx.bot_token, str(request.telegram_id), i18n.REQUEST_E1)
         except Exception:  # noqa: BLE001 — уведомление requester'а не ломает решение
@@ -362,8 +347,7 @@ async def handle_admin_request_callback(
             )
         return True
     except ValueError as exc:
-        await _tg_answer(ctx.bot_token, callback_id, text=str(exc), show_alert=True)
+        await _reply(ctx, str(exc))
         return True
 
-    await answer_callback_query(ctx.bot_token, callback_id)
     return True

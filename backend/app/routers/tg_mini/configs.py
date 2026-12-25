@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.auth import get_tg_mini_user
 from app.database import get_db
 from app.models import User, UserRole, VpnConfig
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.vpn_profile_visibility import (
@@ -88,6 +89,8 @@ def mini_send_config(
     current_user: User = Depends(get_tg_mini_user),
     db: Session = Depends(get_db),
 ):
+    if not get_feature_service().is_enabled("qr_downloads"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("qr_downloads"))
     config = _get_accessible_config(db, config_id, current_user)
     adapter = get_active_adapter(db)
     client_name = config.client_name
