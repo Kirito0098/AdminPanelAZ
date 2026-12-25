@@ -14,10 +14,14 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.services.panel_paths import get_ip_blocked_paths, with_access_path
 from app.services.scanner_firewall_store import scanner_firewall_store
-from app.services.security import SecurityService
+from app.services.security import SecurityService, parse_allowed_network
 from app.services.shared_state import get_state, is_shared, mutate_state
 
 settings = get_settings()
+
+# Browsers slow a background tab's timers down to one ping a minute; a longer silence means the
+# visitor left, and the next visit is counted from zero.
+DWELL_MAX_GAP_SECONDS = 90
 LOGIN_ATTEMPTS: dict[str, dict[str, Any]] = {}
 LOGIN_ATTEMPTS_NAMESPACE = "login_attempts"
 LOGIN_LOCK = threading.Lock()
@@ -133,6 +137,12 @@ class IpRestrictionService:
             ),
         }
 
+    def release_allowed(self, entries: list[str]) -> list[str]:
+        """Lift server-level bans from addresses that have just been allowed."""
+        networks = [net for net in map(parse_allowed_network, entries) if net is not None]
+        with self._scanner_lock:
+            return self._firewall.unban_networks(networks)
+
     def _scanner_ban_keys(self, client_ip: str) -> list[str]:
         ip_key = self._normalize_ip(client_ip)
         if not ip_key:
@@ -219,9 +229,11 @@ class IpRestrictionService:
                     "ban_remaining_seconds": max(0, int(ban_until - now)),
                     "server_block": True,
                 }
-            first_seen = self._firewall.touch_ip_blocked(ip_key, now=now)
-            if first_seen is None:
-                return {"banned": False, "tracking": False}
+            first_seen = self._firewall.touch_ip_blocked(
+                ip_key,
+                max_gap_seconds=min(DWELL_MAX_GAP_SECONDS, scanner_settings["ip_blocked_dwell_seconds"]),
+                now=now,
+            )
             if self._firewall.is_in_unban_grace(ip_key, now=now):
                 return {
                     "banned": False,

@@ -203,9 +203,6 @@ def _security_settings_gate(monkeypatch):
 
     monkeypatch.setattr(database, "SessionLocal", factory)
     monkeypatch.setattr(main_module.ip_restriction_service, "get_client_ip", lambda _r: "203.0.113.9")
-    monkeypatch.setattr(security_module, "cached_firewall_tools_status", lambda: SimpleNamespace(
-        fully_ready=False, operational_detail=""
-    ))
     monkeypatch.setattr(SecurityService, "is_whitelist_port_firewall_applicable", lambda self: False)
 
     state = SimpleNamespace(get_settings_calls=0, app_settings_selects=0)

@@ -808,7 +808,7 @@ def twofa_status(current_user: User = Depends(get_current_user)):
         try:
             from app.services.crypto import decrypt_secret
 
-            codes = json.loads(decrypt_secret(current_user.totp_backup_codes_encrypted, settings.secret_key))
+            codes = json.loads(decrypt_secret(current_user.totp_backup_codes_encrypted, get_settings().secret_key))
             remaining = len(codes)
         except Exception:
             remaining = 0

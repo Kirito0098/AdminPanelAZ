@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app.config import get_settings
 from app.database import Base
 from app.models import AppSetting, Node, RefreshToken, User, UserRole
+from app.services import node_manager
 from app.services import secrets_rotation as sr
 from app.services.crypto import decrypt_secret, encrypt_secret
 
@@ -242,3 +243,13 @@ def test_env_write_failure_after_commit_keeps_the_db_on_the_new_key(db, rotate, 
     db.refresh(node)
     assert decrypt_secret(node.api_key_encrypted, NEW_KEY) == "agent-key"
     assert rotate_env.read_text(encoding="utf-8") == f"SECRET_KEY={OLD_KEY}\n"
+
+
+def test_node_keys_work_without_a_restart_after_rotation(db, rotate):
+    node = _ssh_node(db)
+
+    rotate()
+
+    db.refresh(node)
+    assert node_manager.get_api_key_plain(node) == "agent-key"
+    assert decrypt_secret(node_manager.store_api_key("added-later")[1], NEW_KEY) == "added-later"
