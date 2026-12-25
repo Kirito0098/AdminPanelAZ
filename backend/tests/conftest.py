@@ -1,5 +1,8 @@
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,6 +18,14 @@ if str(BACKEND_ROOT) not in sys.path:
 _LIVE_ENV_FILES = frozenset(
     (BACKEND_ROOT / name).resolve() for name in (".env", "node_agent.env", "proxy_agent.env")
 )
+
+
+# Read at import; the defaults are the client lock, the ban list and the firewall of the live server.
+_TEST_STATE_DIR = tempfile.mkdtemp(prefix="adminpanel-tests-")
+atexit.register(shutil.rmtree, _TEST_STATE_DIR, ignore_errors=True)
+os.environ["AWG2_CLIENT_LOCK"] = os.path.join(_TEST_STATE_DIR, "awg-client.lock")
+os.environ["SCANNER_BLOCKS_FILE"] = os.path.join(_TEST_STATE_DIR, "scanner_blocks.json")
+os.environ["IP_SCANNER_FIREWALL_DRY_RUN"] = "true"
 
 
 def _sessions_like_production() -> None:

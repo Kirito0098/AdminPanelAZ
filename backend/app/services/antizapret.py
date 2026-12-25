@@ -1325,7 +1325,8 @@ class AntiZapretService:
             for path, (old, _new) in wg_patches.items():
                 path.write_text(old, encoding="utf-8")
             rollback_errors: list[str] = []
-            for unit in restarted:
+            # Упавшая служба тоже: с прежним конфигом она должна подняться.
+            for unit in units[: len(restarted) + 1]:
                 try:
                     self.restart_service(unit)
                 except HTTPException as rollback_exc:

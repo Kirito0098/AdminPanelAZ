@@ -284,7 +284,7 @@ IP прокси должен быть в `allow-ips.txt` на VPN-сервере
 
 Флаг в БД **не пропадает** после `setup.sh` (`bash <(wget … setup.sh)`). Именно `setup.sh` затирает `/etc/openvpn/server/*.conf` стоковыми шаблонами без `multihome`. `doall.sh` списки обновляет и **не** переписывает эти server conf.
 
-Восстановление из панели: откройте **Конфиг AntiZapret → OpenVPN (панель)** — если флаг включён, а на диске директивы нет, панель **сама** снова пропишет `multihome` и перезапустит только **включённые** в `setup` OpenVPN-службы (`OPENVPN_UDP_ENABLE` / `OPENVPN_TCP_ENABLE`; при `OPENVPN_TCP_ENABLE=n` TCP unit’ы не трогает). Есть и кнопка **«Восстановить»**. Скрипты AntiZapret панель не меняет. WireGuard для multi-IP не требует `multihome`.
+Восстановление из панели: откройте **Конфиг AntiZapret → OpenVPN (панель)**. Если флаг включён, а на диске директивы нет, панель покажет «не на диске» и кнопку **«Восстановить»**. После подтверждения она снова пропишет `multihome` и перезапустит только **включённые** в `setup` OpenVPN-службы (`OPENVPN_UDP_ENABLE` / `OPENVPN_TCP_ENABLE`; при `OPENVPN_TCP_ENABLE=n` TCP unit’ы не трогает). Клиенты OpenVPN при этом переподключатся, поэтому без подтверждения панель этого не делает. Скрипты AntiZapret панель не меняет. WireGuard для multi-IP не требует `multihome`.
 
 API: `GET/PUT /nodes/{id}/openvpn-multihome`.
 
