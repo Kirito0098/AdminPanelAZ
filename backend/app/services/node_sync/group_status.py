@@ -58,6 +58,12 @@ def mark_group_sync_failed(
     return True
 
 
+def has_open_problem(group: NodeSyncGroup) -> bool:
+    """A recorded failure or drift. One operation that went well says nothing about it:
+    only a verify that compares the nodes (or a full sync) may clear it."""
+    return group.sync_status in (SyncStatus.failed, SyncStatus.drift)
+
+
 def group_is_pending(db: Session, group: NodeSyncGroup) -> bool:
     """Committed status, not the loaded copy: a setup / Push full may have started meanwhile."""
     status = db.query(NodeSyncGroup.sync_status).filter(NodeSyncGroup.id == group.id).scalar()

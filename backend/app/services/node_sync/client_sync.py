@@ -8,7 +8,10 @@ import os
 import tempfile
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -25,7 +28,7 @@ from app.services.node_sync.groups import (
     get_replica_nodes,
     is_auto_sync_enabled,
 )
-from app.services.node_sync.group_status import group_is_pending
+from app.services.node_sync.group_status import ACTIVE_TASK_STATUSES, group_is_pending
 from app.services.node_sync.manual_link import link_primary_config_to_group
 from app.services.node_sync.replicate import (
     ReplicateOperation,
@@ -37,12 +40,30 @@ from app.services.node_sync.replicate import (
 from app.services.node_sync.vpn_state_sync import (
     ReplicaRuntimeError,
     replicate_primary_crypto_to_replicas,
+    shared_crypto_sync,
     sync_vpn_crypto_from_primary,
 )
 
 logger = logging.getLogger(__name__)
 
 HA_CLIENT_SYNC_TASK = "ha_client_sync"
+REPLICA_APPLY_TASK = "replica_apply"
+# A hung task must not switch the parity checks off for good.
+_ACTIVE_SYNC_MAX_AGE = timedelta(minutes=30)
+
+
+def ha_group_subject_key(group_id: int) -> str:
+    return f"ha-group:{group_id}"
+
+
+def replica_sync_in_progress(group_id: int) -> bool:
+    """Changes are on their way to the replicas: a difference found now proves nothing."""
+    for task_type in (HA_CLIENT_SYNC_TASK, REPLICA_APPLY_TASK):
+        task = background_task_service.find_active_task(task_type, subject_key=ha_group_subject_key(group_id))
+        if task is not None and datetime.utcnow() - task.created_at < _ACTIVE_SYNC_MAX_AGE:
+            return True
+    return False
+
 
 HA_GROUP_LOCK_DIR = Path(os.environ.get("HA_GROUP_LOCK_DIR", "/run/adminpanelaz/ha-locks"))
 _PENDING_WAIT_SECONDS = 900
@@ -172,6 +193,41 @@ def _group_is_pending_now(group_id: int) -> bool:
         check_db.close()
 
 
+@dataclass
+class _ClientSyncBatch:
+    """Client operations of one group that share a task until it starts copying."""
+
+    payloads: list[dict[str, Any]]
+    task: BackgroundTask | None = None
+
+
+_open_batches: dict[int, _ClientSyncBatch] = {}
+_open_batches_lock = threading.RLock()
+
+
+def _close_batch(group_id: int, batch: _ClientSyncBatch) -> list[dict[str, Any]]:
+    """Later operations go to a new batch: this one is about to read the primary."""
+    with _open_batches_lock:
+        if _open_batches.get(group_id) is batch:
+            del _open_batches[group_id]
+        return list(batch.payloads)
+
+
+def _join_open_batch(group_id: int, payload: dict[str, Any]) -> BackgroundTask | None:
+    batch = _open_batches.get(group_id)
+    if batch is None or batch.task is None:
+        return None
+    task = background_task_service.get_task(batch.task.id)
+    if task is None or task.status not in ACTIVE_TASK_STATUSES:
+        # The task ended without running (panel busy with a restore): do not add to a dead batch.
+        return None
+    batch.payloads.append(payload)
+    background_task_service.update_background_task(
+        task.id, message=f"HA sync: в очереди операций с клиентами — {len(batch.payloads)}"
+    )
+    return task
+
+
 def _enqueue_ha_client_sync(
     *,
     group_id: int,
@@ -180,29 +236,73 @@ def _enqueue_ha_client_sync(
     queued_message: str,
     payload: dict[str, Any],
 ) -> BackgroundTask:
-    subject_key = f"ha-group:{group_id}"
+    """One waiting task per group: a mass operation must not take every background thread."""
+    with _open_batches_lock:
+        joined = _join_open_batch(group_id, payload)
+        if joined is not None:
+            return joined
 
-    def _callable(progress_updater=None) -> dict[str, Any]:
-        if progress_updater:
-            progress_updater(20, f"HA sync ({op})…")
-        deadline = time.monotonic() + _PENDING_WAIT_SECONDS
-        while True:
-            with _ha_group_lock(group_id):
-                if not _group_is_pending_now(group_id):
-                    return _run_ha_client_sync_payload(payload)
-            if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"HA-группа {group_id} остаётся в статусе pending — повторите синхронизацию клиента"
-                )
-            time.sleep(0.5)
+        batch = _ClientSyncBatch(payloads=[payload])
 
-    return background_task_service.enqueue_background_task(
-        HA_CLIENT_SYNC_TASK,
-        _callable,
-        created_by_username=created_by_username,
-        queued_message=queued_message,
-        subject_key=subject_key,
-    )
+        def _callable(progress_updater=None) -> dict[str, Any]:
+            if progress_updater:
+                progress_updater(20, f"HA sync ({op})…")
+            deadline = time.monotonic() + _PENDING_WAIT_SECONDS
+            try:
+                while True:
+                    with _ha_group_lock(group_id):
+                        if not _group_is_pending_now(group_id):
+                            return _run_ha_client_sync_batch(_close_batch(group_id, batch))
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"HA-группа {group_id} остаётся в статусе pending — повторите синхронизацию клиента"
+                        )
+                    time.sleep(0.5)
+            finally:
+                _close_batch(group_id, batch)
+
+        _open_batches[group_id] = batch
+        try:
+            batch.task = background_task_service.enqueue_background_task(
+                HA_CLIENT_SYNC_TASK,
+                _callable,
+                created_by_username=created_by_username,
+                queued_message=queued_message,
+                subject_key=ha_group_subject_key(group_id),
+            )
+        except Exception:
+            _close_batch(group_id, batch)
+            raise
+        return batch.task
+
+
+def _client_key(payload: dict[str, Any]) -> tuple[str, str]:
+    return str(payload["vpn_type"]), str(payload["client_name"]).lower()
+
+
+def _run_ha_client_sync_batch(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(payloads) == 1:
+        return _run_ha_client_sync_payload(payloads[0])
+
+    last_delete = {_client_key(item): index for index, item in enumerate(payloads) if item["op"] == "delete"}
+    # A client created and deleted while waiting is only a delete by now: its row is gone.
+    todo = [
+        item
+        for index, item in enumerate(payloads)
+        if item["op"] == "delete" or index > last_delete.get(_client_key(item), -1)
+    ]
+    failures: list[str] = []
+    with shared_crypto_sync(Counter(VpnType(item["vpn_type"]) for item in todo)):
+        for item in todo:
+            try:
+                _run_ha_client_sync_payload(item)
+            except Exception as exc:  # noqa: BLE001 - one client must not drop the rest of the batch
+                failures.append(f"«{item['client_name']}»: {exc}")
+    if failures:
+        shown = "; ".join(failures[:5])
+        more = f"; и ещё {len(failures) - 5}" if len(failures) > 5 else ""
+        raise RuntimeError(f"Не синхронизировано клиентов: {len(failures)} из {len(todo)}. {shown}{more}")
+    return {"ok": True, "op": "batch", "count": len(todo)}
 
 
 def _run_ha_client_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -410,6 +510,8 @@ def enqueue_maybe_replicate_create(
             "op": "create",
             "group_id": group.id,
             "primary_config_id": primary_config.id,
+            "client_name": primary_config.client_name,
+            "vpn_type": primary_config.vpn_type.value,
         },
     )
     return {"task_id": task.id, "queued": True}
@@ -462,6 +564,8 @@ def enqueue_maybe_replicate_cert_renew(
             "op": "renew_cert",
             "group_id": group.id,
             "primary_config_id": primary_config.id,
+            "client_name": primary_config.client_name,
+            "vpn_type": primary_config.vpn_type.value,
             "cert_expire_days": cert_expire_days,
         },
     )

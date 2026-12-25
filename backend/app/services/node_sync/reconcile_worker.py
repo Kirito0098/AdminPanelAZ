@@ -14,7 +14,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import NodeSyncGroup, SyncStatus
 from app.services.node_sync.antizapret_sync import heal_antizapret_drift
-from app.services.node_sync.client_sync import ha_group_lock
+from app.services.node_sync.client_sync import ha_group_lock, replica_sync_in_progress
 from app.services.node_sync.config_sync import heal_config_drift
 from app.services.node_sync.group_status import group_is_pending, recover_stuck_pending_groups
 from app.services.node_sync.groups import (
@@ -24,6 +24,7 @@ from app.services.node_sync.groups import (
     is_auto_sync_enabled,
 )
 from app.services.node_sync.policy_sync import heal_policy_drift
+from app.services.node_sync.replica_apply import heal_replica_changes
 from app.services.node_sync.vpn_state_sync import heal_crypto_drift
 from app.services.node_sync.verify import verify_sync_group
 from app.services.background_gate import background_pause_requested, run_background_step
@@ -63,7 +64,11 @@ def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool
                 actions.add("crypto_sync")
                 has_healable = True
                 continue
-            if kind == "host_settings":
+            if kind == "replica_change":
+                actions.add("replica_changes")
+                has_healable = True
+                continue
+            if kind in {"host_settings", "antizapret_settings"}:
                 actions.add("antizapret")
                 has_healable = True
                 continue
@@ -169,6 +174,7 @@ def _attempt_incremental_heal(
         ("config", heal_config_drift),
         ("antizapret", heal_antizapret_drift),
         ("policy", heal_policy_drift),
+        ("replica_changes", heal_replica_changes),
     )
     for action, heal in heal_calls:
         if action not in actions:
@@ -203,12 +209,14 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
             prior_verify = None
     prior_failures = _read_heal_failure_count(prior_verify)
 
+    if replica_sync_in_progress(group.id):
+        return None, False
     # A ready check drops the failure count inside verify_sync_group.
     result = verify_sync_group(db, group)
 
     if result.get("ready"):
         return None, False
-    if group_is_pending(db, group):
+    if group_is_pending(db, group) or replica_sync_in_progress(group.id):
         return None, False
 
     max_failures = auto_heal_max_failures(settings)

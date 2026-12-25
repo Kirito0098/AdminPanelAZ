@@ -559,7 +559,7 @@ def test_handle_client_renew_cert_syncs_openvpn_pki(monkeypatch):
         lambda _node: replica_adapter,
     )
     sync_mock = MagicMock()
-    monkeypatch.setattr("app.services.node_sync.replicate.sync_openvpn_pki_from_primary", sync_mock)
+    monkeypatch.setattr("app.services.node_sync.replicate.sync_vpn_crypto_from_primary", sync_mock)
 
     result = _handle_client_renew_cert(
         db,
@@ -570,6 +570,7 @@ def test_handle_client_renew_cert_syncs_openvpn_pki(monkeypatch):
     sync_mock.assert_called_once_with(
         primary_adapter,
         replica_adapter,
+        VpnType.openvpn,
         openvpn_multihome=False,
         db=db,
         replica_node=replica_node,
@@ -771,6 +772,23 @@ def test_reconcile_runtime_drift_keeps_group_drift_without_counter(db, monkeypat
     stored = json.loads(stored_group.last_verify_result)
     assert stored["auto_heal_failures"] == 0
     assert stored_group.last_sync_error
+
+
+@pytest.mark.parametrize(("age_minutes", "checked"), [(1, False), (45, True)], ids=["active", "hung"])
+def test_reconcile_waits_for_client_changes_on_their_way(db, monkeypatch, age_minutes, checked):
+    from app.services.node_sync import client_sync
+
+    primary, replica = _make_node(db, name="primary"), _make_node(db, name="replica")
+    _ha_group(db, primary, [replica])
+    task = SimpleNamespace(created_at=datetime.utcnow() - timedelta(minutes=age_minutes))
+    monkeypatch.setattr(client_sync.background_task_service, "find_active_task", lambda *_a, **_k: task)
+    verify = MagicMock(return_value={"ready": True})
+    monkeypatch.setattr(reconcile_worker, "verify_sync_group", verify)
+    monkeypatch.setattr(reconcile_worker, "SessionLocal", lambda: db)
+
+    reconcile_worker.reconcile_sync_groups_once()
+
+    assert verify.called is checked
 
 
 def test_reconcile_continues_after_group_error(db, monkeypatch):

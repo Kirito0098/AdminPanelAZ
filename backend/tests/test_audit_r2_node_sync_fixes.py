@@ -207,12 +207,11 @@ def test_replica_apply_late_warning_does_not_overwrite_newer_sync(db, monkeypatc
         return SimpleNamespace(id="replica-task")
 
     monkeypatch.setattr(background_task_service, "enqueue_background_task", fake_enqueue)
-    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda _node: object())
+    adapter = MagicMock()
+    adapter.apply_dco.side_effect = RuntimeError("late replica warning")
+    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda _node: adapter)
 
-    def _boom(_adapter):
-        raise RuntimeError("late replica warning")
-
-    replica_apply.enqueue_replica_apply(db, primary.id, _boom, label="DNS")
+    replica_apply.enqueue_replica_apply(db, primary.id, "openvpn_dco", {"enabled": True})
     with factory() as fresh:
         g = fresh.get(NodeSyncGroup, group.id)
         g.sync_status = SyncStatus.synced
@@ -242,14 +241,15 @@ def test_replica_apply_warnings_mark_group_failed(db, monkeypatch):
         return SimpleNamespace(id="replica-task")
 
     monkeypatch.setattr(background_task_service, "enqueue_background_task", fake_enqueue)
-    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda _node: object())
+    adapter = MagicMock()
+    adapter.apply_dco.return_value = {
+        "success": True,
+        "warnings": ["warn-200"],
+        "applied": [{"ok": False, "unit": "u1", "error": "boom"}],
+    }
+    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda _node: adapter)
 
-    replica_apply.enqueue_replica_apply(
-        db,
-        primary.id,
-        lambda _adapter: {"success": True, "warnings": ["warn-200"], "applied": [{"ok": False, "unit": "u1", "error": "boom"}]},
-        label="DNS",
-    )
+    replica_apply.enqueue_replica_apply(db, primary.id, "openvpn_dco", {"enabled": True})
     result = captured["callable"]()
 
     assert result["success"] is False
@@ -678,31 +678,18 @@ def test_push_full_host_settings_write_failure_marks_replica_failed(db):
     assert result["restored"] == []
 
 
-def test_apply_on_replicas_parses_returned_warnings_and_tuple():
-    node = SimpleNamespace(id=1, name="replica-1")
-    db = MagicMock()
-    db.get.return_value = node
-    adapter = object()
+def test_replica_answer_parses_warnings_and_tuple():
+    answer = (
+        {
+            "success": True,
+            "warnings": ["warn-1"],
+            "applied": [{"unit": "u1", "ok": False, "error": "bad unit"}],
+        },
+        {"success": False, "message": "second failed"},
+    )
 
-    def apply(_adapter):
-        return (
-            {
-                "success": True,
-                "warnings": ["warn-1"],
-                "applied": [{"unit": "u1", "ok": False, "error": "bad unit"}],
-            },
-            {"success": False, "message": "second failed"},
-        )
-
-    with patch.object(replica_apply, "get_adapter_for_node", return_value=adapter):
-        warnings = replica_apply.apply_on_replicas(
-            db, [1], apply, label="DNS"
-        )
-
-    joined = " | ".join(warnings)
-    assert "warn-1" in joined
-    assert "bad unit" in joined
-    assert "second failed" in joined
+    assert replica_apply._result_warnings(answer) == ["warn-1", "u1: bad unit", "second failed"]
+    assert replica_apply._result_warnings(answer, failures_only=True) == ["u1: bad unit", "second failed"]
 
 
 def test_provider_deploy_keeps_partial_stage_errors(db, monkeypatch):
@@ -1008,7 +995,7 @@ def test_handle_client_renew_cert_creates_missing_shadow(db, monkeypatch):
     db.commit()
     db.refresh(config)
     monkeypatch.setattr(replicate, "get_adapter_for_node", lambda _node: MagicMock())
-    monkeypatch.setattr(replicate, "sync_openvpn_pki_from_primary", MagicMock())
+    monkeypatch.setattr(replicate, "sync_vpn_crypto_from_primary", MagicMock())
 
     result = replicate._handle_client_renew_cert(
         db,

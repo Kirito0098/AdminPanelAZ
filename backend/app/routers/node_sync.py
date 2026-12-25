@@ -47,6 +47,8 @@ from app.services.node_sync.groups import (
 from app.services.node_sync.dissolve import clear_shadow_links_for_group, dissolve_sync_group
 from app.services.node_sync.group_status import mark_group_sync_failed, try_claim_pending
 from app.services.node_sync.manual_link import link_primary_configs_to_group
+from app.services.node_sync.client_sync import ha_group_subject_key
+from app.services.node_sync.replica_apply import RETRY_SETTINGS_TASK, make_retry_settings_callable
 from app.services.node_sync.setup import make_group_setup_callable
 from app.services.node_sync.shadow_link import link_shadow_configs_for_group
 from app.services.node_sync.shared_domain import make_shared_domain_callable
@@ -645,3 +647,47 @@ def verify_sync_group_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
     result = verify_sync_group(db, group)
     return NodeSyncVerifyResponse(**result)
+
+
+@router.post(
+    "/{group_id}/retry-settings",
+    response_model=NodeSyncPushFullResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_replica_settings_endpoint(
+    group_id: int,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    request: Request = None,
+):
+    """Send the settings that did not reach the replicas once more, then verify."""
+    _require_nodes_module(db)
+    group = db.get(NodeSyncGroup, group_id)
+    if not group:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+    _reject_if_pending(group)
+    subject_key = ha_group_subject_key(group.id)
+    task = background_task_service.find_active_task(RETRY_SETTINGS_TASK, subject_key=subject_key)
+    if task is None:
+        task = background_task_service.enqueue_background_task(
+            RETRY_SETTINGS_TASK,
+            make_retry_settings_callable(group.id),
+            created_by_username=admin.username,
+            queued_message="Повтор настроек на репликах поставлен в очередь",
+            subject_key=subject_key,
+        )
+        _log_group_action(
+            db,
+            action="node_sync_group_retry_settings",
+            admin=admin,
+            details=f"group_id={group.id}, name={group.name}, task_id={task.id}",
+            request=request,
+        )
+    payload = background_task_service.build_accepted_payload(task, "Отправляем настройки на реплики")
+    return NodeSyncPushFullResponse(
+        task_id=task.id,
+        group_id=group.id,
+        message=payload["message"],
+        queued=payload["queued"],
+        status_url=payload["status_url"],
+    )

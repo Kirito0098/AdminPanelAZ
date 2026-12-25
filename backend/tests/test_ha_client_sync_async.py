@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, User, UserRole, VpnType
+from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
 from app.services import config_provisioning
 from app.services.node_sync import client_sync
 from app.services.openvpn_profile_repair import finalize_openvpn_profiles_after_add
@@ -198,7 +199,7 @@ def test_ha_group_lock_serializes_same_group(tmp_path, monkeypatch):
 
 def test_enqueue_create_uses_ha_group_subject_key(monkeypatch):
     group = SimpleNamespace(id=7, sync_mode="auto")
-    config = SimpleNamespace(id=11, client_name="c1")
+    config = SimpleNamespace(id=11, client_name="c1", vpn_type=VpnType.openvpn)
     captured: dict = {}
 
     def fake_enqueue(**kwargs):
@@ -565,3 +566,71 @@ def test_openvpn_disconnect_is_not_unknown_operation(db, node):
     assert result.skipped is True
     db.refresh(group)
     assert group.sync_status == SyncStatus.synced
+
+
+def test_mass_operation_copies_the_state_once_per_replica(db, node, monkeypatch, tmp_path):
+    """Every client used to take its own background thread and a full copy to each replica."""
+    from app.models import NodeSyncGroup, SyncStatus
+    from app.services.node_sync import vpn_state_sync
+
+    replicas = []
+    for name in ("replica-1", "replica-2"):
+        replica = Node(name=name, host=name, port=9100, status=NodeStatus.online, node_metadata="{}")
+        db.add(replica)
+        replicas.append(replica)
+    db.commit()
+    group = NodeSyncGroup(
+        name="g",
+        shared_domain="vpn.example",
+        primary_node_id=node.id,
+        replica_node_ids=json.dumps([replica.id for replica in replicas]),
+        sync_mode="auto",
+        sync_status=SyncStatus.synced,
+    )
+    owner = User(username="mass-owner", password_hash="x", role=UserRole.user)
+    db.add_all([group, owner])
+    db.commit()
+    configs = [
+        VpnConfig(node_id=node.id, client_name=f"c{index}", vpn_type=VpnType.wireguard, owner_id=owner.id)
+        for index in range(4)
+    ]
+    db.add_all(configs)
+    db.commit()
+
+    tasks = []
+
+    def fake_enqueue(_type, task_callable, **_kwargs):
+        tasks.append(task_callable)
+        return SimpleNamespace(id=f"task-{len(tasks)}")
+
+    service = client_sync.background_task_service
+    monkeypatch.setattr(service, "enqueue_background_task", fake_enqueue)
+    monkeypatch.setattr(service, "get_task", lambda task_id: SimpleNamespace(id=task_id, status="queued"))
+    monkeypatch.setattr(service, "update_background_task", lambda *_a, **_k: None)
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    monkeypatch.setattr(client_sync, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr("app.services.node_sync.replicate.get_adapter_for_node", lambda _node: MagicMock())
+    replica_ids = [replica.id for replica in replicas]
+    copied = []
+    monkeypatch.setattr(
+        vpn_state_sync, "_copy_vpn_crypto", lambda *_a, replica_node, **_k: copied.append(replica_node.id)
+    )
+
+    for config in configs:
+        client_sync.enqueue_maybe_replicate_create(db, node_id=node.id, primary_config=config)
+    # Created and deleted while the batch was waiting: its row is already gone.
+    client_sync.enqueue_maybe_replicate_delete(db, node_id=node.id, primary_config=configs[0])
+    db.delete(configs[0])
+    db.commit()
+    assert len(tasks) == 1
+
+    monkeypatch.setattr(client_sync, "get_adapter_for_node", lambda _node: MagicMock())
+    assert tasks[0]() == {"ok": True, "op": "batch", "count": 4}
+
+    assert sorted(copied) == replica_ids
+    shadows = db.query(VpnConfig).filter(VpnConfig.ha_primary_config_id.isnot(None)).all()
+    assert sorted((row.node_id, row.client_name) for row in shadows) == [
+        (replica_id, f"c{index}") for replica_id in replica_ids for index in (1, 2, 3)
+    ]
+    client_sync.enqueue_maybe_replicate_create(db, node_id=node.id, primary_config=configs[1])
+    assert len(tasks) == 2

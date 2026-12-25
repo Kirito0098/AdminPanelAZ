@@ -338,6 +338,26 @@ class NodeSyncGroup(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class ReplicaPendingChange(Base):
+    """DNS / OpenVPN tuning change of the primary that a replica has not confirmed yet."""
+
+    __tablename__ = "replica_pending_changes"
+    __table_args__ = (
+        UniqueConstraint("group_id", "node_id", "operation", name="uq_replica_pending_change"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(Integer)
+    node_id: Mapped[int] = mapped_column(Integer)
+    operation: Mapped[str] = mapped_column(String(32))
+    params: Mapped[str] = mapped_column(Text)
+    # Grows with every new choice, so a finished attempt cannot remove a newer one.
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    # Empty until an attempt fails.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class Node(Base):
     __tablename__ = "nodes"
 

@@ -32,6 +32,7 @@ type HaVerifyResultDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   result: HaVerifyResultView | null
+  onRetrySettings: () => void
 }
 
 function VerifyFileGroupList({ group }: { group: HaVerifyFileGroup }) {
@@ -57,7 +58,12 @@ function VerifyFileGroupList({ group }: { group: HaVerifyFileGroup }) {
   )
 }
 
-export default function HaVerifyResultDialog({ open, onOpenChange, result }: HaVerifyResultDialogProps) {
+export default function HaVerifyResultDialog({
+  open,
+  onOpenChange,
+  result,
+  onRetrySettings,
+}: HaVerifyResultDialogProps) {
   if (!result) return null
 
   const { icon: HeaderIcon, iconClass, badge } = variantStyles[result.variant]
@@ -211,6 +217,11 @@ export default function HaVerifyResultDialog({ open, onOpenChange, result }: HaV
         </div>
 
         <DialogFooter className="shrink-0 border-t px-6 py-4 sm:justify-end">
+          {result.canRetrySettings ? (
+            <Button type="button" variant="outline" onClick={onRetrySettings}>
+              Повторить
+            </Button>
+          ) : null}
           <Button type="button" onClick={() => onOpenChange(false)}>
             Закрыть
           </Button>

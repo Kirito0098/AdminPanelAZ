@@ -26,7 +26,7 @@ from app.services.node_sync.groups import (
     is_auto_sync_enabled,
     require_ha_primary_for_config_ops,
 )
-from app.services.node_sync.replica_apply import enqueue_replica_apply
+from app.services.node_sync.replica_apply import enqueue_replica_apply, setup_tuning_updates
 
 logger = logging.getLogger(__name__)
 
@@ -40,19 +40,10 @@ def _proxy_node_error() -> HTTPException:
     )
 
 
-
-def _setup_tuning_updates(duplicate: bool, logs: bool) -> dict[str, str]:
-    """Ключи setup AntiZapret: их читает установщик, поэтому переустановка повторит выбор панели."""
-    return {
-        "OPENVPN_DUPLICATE": "y" if duplicate else "n",
-        "OPENVPN_LOG": "y" if logs else "n",
-    }
-
-
 def _write_setup_tuning(adapter, duplicate: bool, logs: bool) -> list[str]:
     """Best-effort: без записи setup следующий setup.sh вернёт значения по умолчанию."""
     try:
-        adapter.update_antizapret_settings(_setup_tuning_updates(duplicate, logs))
+        adapter.update_antizapret_settings(setup_tuning_updates(duplicate, logs))
     except Exception as exc:  # noqa: BLE001 — конфиги уже изменены, это только страховка на переустановку
         logger.warning("openvpn tuning: setup keys not written: %s", exc)
         return [
@@ -136,17 +127,11 @@ def apply_openvpn_tuning(
         *(result.get("warnings") or []),
         *_write_setup_tuning(get_active_adapter(db), payload.duplicate, payload.logs),
     ]
-    replica_task_id = enqueue_replica_apply(
+    replica_task_id = _enqueue_replica_apply(
         db,
-        get_active_node(db).id,
-        lambda adapter: (
-            adapter.apply_openvpn_tuning(duplicate=payload.duplicate, logs=payload.logs),
-            adapter.update_antizapret_settings(
-                _setup_tuning_updates(payload.duplicate, payload.logs)
-            ),
-        ),
-        label="OpenVPN: профили и логи",
-        created_by_username=current_user.username,
+        "openvpn_tuning",
+        {"duplicate": payload.duplicate, "logs": payload.logs},
+        current_user.username,
     )
     _store_tuning_intent(db, payload.duplicate, payload.logs)
     log_action(
@@ -162,14 +147,10 @@ def apply_openvpn_tuning(
     return _tuning_response(db, result, ha_task_id=replica_task_id)
 
 
-def _enqueue_replica_apply(db: Session, apply_to_replica, label: str, username: str | None) -> str | None:
+def _enqueue_replica_apply(db: Session, operation: str, params: dict, username: str | None) -> str | None:
     """Реплики обходятся фоновой задачей: реплика за файрволом не держит HTTP-запрос."""
     return enqueue_replica_apply(
-        db,
-        get_active_node(db).id,
-        apply_to_replica,
-        label=label,
-        created_by_username=username,
+        db, get_active_node(db).id, operation, params, created_by_username=username
     )
 
 
@@ -189,8 +170,8 @@ def apply_mtu(
 
     replica_task_id = _enqueue_replica_apply(
         db,
-        lambda adapter: adapter.apply_mtu(openvpn_mtu=payload.openvpn, wireguard_mtu=payload.wireguard),
-        "OpenVPN: MTU",
+        "openvpn_mtu",
+        {"openvpn_mtu": payload.openvpn, "wireguard_mtu": payload.wireguard},
         current_user.username,
     )
     log_action(
@@ -219,7 +200,7 @@ def apply_dco(
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, lambda adapter: adapter.apply_dco(payload.enabled), "OpenVPN: DCO", current_user.username
+        db, "openvpn_dco", {"enabled": payload.enabled}, current_user.username
     )
     log_action(
         db,
@@ -244,7 +225,7 @@ def apply_protocols(
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, lambda adapter: adapter.apply_protocols(payload.units), "OpenVPN: протоколы", current_user.username
+        db, "openvpn_protocols", {"units": payload.units}, current_user.username
     )
     log_action(
         db,
@@ -269,7 +250,7 @@ def apply_openvpn_patch(
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, lambda adapter: adapter.apply_openvpn_patch(payload.algorithm), "OpenVPN: патч", current_user.username
+        db, "openvpn_patch", {"algorithm": payload.algorithm}, current_user.username
     )
     log_action(
         db,

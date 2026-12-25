@@ -74,6 +74,6 @@ def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate)
     return enqueue_replica_apply(
         db,
         node_id,
-        lambda adapter: adapter.apply_dns_servers(antizapret=payload.antizapret, vpn=payload.vpn),
-        label="DNS-серверы",
+        "dns_servers",
+        {"antizapret": payload.antizapret, "vpn": payload.vpn},
     )

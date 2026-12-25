@@ -159,7 +159,7 @@ def test_client_renew_cert_reaches_healthy_replica(cluster, monkeypatch, with_sh
     shadows = [_shadow(2, VpnType.openvpn), _shadow(3, VpnType.openvpn)] if with_shadows else []
     monkeypatch.setattr(replicate, "get_shadow_configs", lambda *_: shadows)
     sync = MagicMock()
-    monkeypatch.setattr(replicate, "sync_openvpn_pki_from_primary", sync)
+    monkeypatch.setattr(replicate, "sync_vpn_crypto_from_primary", sync)
 
     result = replicate._handle_client_renew_cert(
         cluster.db,
@@ -410,7 +410,6 @@ def _reachable_replicas(cluster, monkeypatch) -> None:
 def test_client_runtime_failure_is_drift_in_all_client_handlers(cluster, monkeypatch):
     runtime_error = vpn_state_sync.ReplicaRuntimeError("файлы скопированы, runtime не применён")
     monkeypatch.setattr(replicate, "sync_vpn_crypto_from_primary", MagicMock(side_effect=runtime_error))
-    monkeypatch.setattr(replicate, "sync_openvpn_pki_from_primary", MagicMock(side_effect=runtime_error))
     shadows = [_shadow(2, VpnType.openvpn), _shadow(3, VpnType.openvpn)]
     monkeypatch.setattr(replicate, "get_shadow_configs", lambda *_: shadows)
     _reachable_replicas(cluster, monkeypatch)
@@ -434,7 +433,7 @@ def test_client_runtime_failure_is_drift_in_all_client_handlers(cluster, monkeyp
 
 def test_renew_cert_runtime_failure_sets_group_drift(cluster, monkeypatch):
     runtime_error = vpn_state_sync.ReplicaRuntimeError("файлы скопированы, runtime не применён")
-    monkeypatch.setattr(replicate, "sync_openvpn_pki_from_primary", MagicMock(side_effect=runtime_error))
+    monkeypatch.setattr(replicate, "sync_vpn_crypto_from_primary", MagicMock(side_effect=runtime_error))
     monkeypatch.setattr(replicate, "get_shadow_configs", lambda *_: [_shadow(2, VpnType.openvpn)])
     monkeypatch.setattr(replicate, "group_is_pending", lambda _db, _group: False)
     monkeypatch.setattr(replicate, "notify_replica_drift", MagicMock())
@@ -534,3 +533,41 @@ def test_push_full_continues_after_unreachable_replica(cluster, monkeypatch, rep
     for call in reblock.call_args_list:
         node, adapter = call.args[1], call.args[2]
         assert adapters_by_node[node.id] is adapter
+
+
+@pytest.mark.parametrize("status", [SyncStatus.failed, SyncStatus.drift])
+def test_a_client_operation_does_not_clear_an_earlier_failure(cluster, monkeypatch, status):
+    monkeypatch.setattr(replicate, "group_is_pending", lambda _db, _group: False)
+    cluster.group.sync_status = status
+    cluster.group.last_sync_error = "DNS не применён"
+
+    replicate.finalize_replicate_outcome(
+        cluster.db,
+        cluster.group,
+        replicate.ReplicateResult(operation=replicate.ReplicateOperation.CLIENT_CREATE),
+    )
+
+    assert (cluster.group.sync_status, cluster.group.last_sync_error) == (status, "DNS не применён")
+
+
+@pytest.mark.parametrize(
+    ("sync_mode", "replica_settings", "expected"),
+    [
+        ("auto", {"route_all": "y", "torrent_guard": "y"}, ["torrent_guard"]),
+        ("auto", {"route_all": "y", "torrent_guard": "n"}, None),
+        # An older agent does not report the key: unknown is not a difference.
+        ("auto", {"route_all": "y"}, None),
+        # The panel does not copy settings in this mode, so they may differ on purpose.
+        ("manual_full", {"route_all": "y", "torrent_guard": "y"}, None),
+    ],
+    ids=["differs", "same", "old-agent", "manual"],
+)
+def test_verify_compares_the_settings_the_panel_replicates(cluster, sync_mode, replica_settings, expected):
+    cluster.group.sync_mode = sync_mode
+    env_of = {param["key"]: param["env"] for param in verify.ANTIZAPRET_PARAMS}
+
+    found = verify._setup_settings_mismatch(
+        cluster.group, {"route_all": "y", "torrent_guard": "n"}, replica_settings
+    )
+
+    assert (found and found["path"].split(",")) == (expected and [env_of[key] for key in expected])

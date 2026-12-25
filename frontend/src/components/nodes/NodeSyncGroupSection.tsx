@@ -18,6 +18,7 @@ import {
   createNodeSyncGroup,
   deleteNodeSyncGroup,
   getNodeSyncGroups,
+  retryNodeSyncGroupSettings,
   setupNodeSyncGroup,
   updateNodeSyncGroup,
   verifyNodeSyncGroup,
@@ -462,6 +463,7 @@ export default function NodeSyncGroupSection({
   const [submitting, setSubmitting] = useState(false)
   const [verifyDialogView, setVerifyDialogView] = useState<HaVerifyResultView | null>(null)
   const [verifyDialogOpen, setVerifyDialogOpen] = useState(false)
+  const [verifyDialogGroup, setVerifyDialogGroup] = useState<NodeSyncGroup | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<NodeSyncGroup | null>(null)
   const [setupTarget, setSetupTarget] = useState<NodeSyncGroup | null>(null)
   const [domainApplyTarget, setDomainApplyTarget] = useState<NodeSyncGroup | null>(null)
@@ -692,6 +694,7 @@ export default function NodeSyncGroupSection({
   }
 
   const showVerifyResult = useCallback((group: NodeSyncGroup, result: NodeSyncVerifyResult) => {
+    setVerifyDialogGroup(group)
     setVerifyDialogView(parseHaVerifyResult(result, group.name, group.sync_mode))
     setVerifyDialogOpen(true)
   }, [])
@@ -835,6 +838,34 @@ export default function NodeSyncGroupSection({
     },
     [actionsLocked, load, notifyError, notifyWarning, pollToCompletion, showSyncResult, success],
   )
+
+  const handleRetrySettings = async (group: NodeSyncGroup) => {
+    if (actionsLocked) {
+      notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+      return
+    }
+    setVerifyDialogOpen(false)
+    setActionLoading(group.id)
+    setSetupStage(`Повтор настроек на репликах «${group.name}»…`)
+    try {
+      const accepted = await retryNodeSyncGroupSettings(group.id)
+      await pollToCompletion(accepted.task_id)
+      const fresh = await fetchGroups()
+      applyGroups(fresh)
+      const updated = fresh.find((item) => item.id === group.id)
+      if (updated?.ready) {
+        success('Настройки применены на репликах, расхождений нет')
+      } else if (updated?.last_verify_result) {
+        showVerifyResult(updated, updated.last_verify_result)
+      }
+    } catch (err) {
+      notifyError(err instanceof Error && err.message ? err.message : 'Не удалось повторить настройки')
+      await load()
+    } finally {
+      setSetupStage(null)
+      setActionLoading(null)
+    }
+  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -1427,6 +1458,9 @@ export default function NodeSyncGroupSection({
         open={verifyDialogOpen}
         onOpenChange={setVerifyDialogOpen}
         result={verifyDialogView}
+        onRetrySettings={() => {
+          if (verifyDialogGroup) void handleRetrySettings(verifyDialogGroup)
+        }}
       />
 
       <ConfirmDialog

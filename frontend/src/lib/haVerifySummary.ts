@@ -39,6 +39,8 @@ export interface HaVerifyResultView {
   primaryProfileIssues?: HaVerifyMismatchView[]
   replicas: HaVerifyReplicaView[]
   nextStep?: string
+  /** Настройки не дошли до реплики: их можно отправить ещё раз без полной синхронизации. */
+  canRetrySettings: boolean
 }
 
 const VERIFY_CHECKS = [
@@ -51,6 +53,7 @@ const VERIFY_CHECKS = [
   'сертификаты в файлах .ovpn (не отозваны)',
   'OpenVPN перезапущен после смены сертификата сервера',
   'файлы настроек AntiZapret (config/)',
+  'настройки DNS и OpenVPN, сделанные в панели, дошли до реплики',
 ] as const
 
 const PROFILE_CERT_STATUS_LABELS: Record<string, string> = {
@@ -289,6 +292,22 @@ function formatVerifyMismatch(mismatch: NodeSyncMismatch): HaVerifyMismatchView 
     }
   }
 
+  if (mismatch.kind === 'antizapret_settings' || mismatch.kind === 'host_settings') {
+    return {
+      title: 'Настройки AntiZapret на реплике другие',
+      details: mismatch.detail ? mismatch.detail.split('; ') : [],
+      hint: 'Нажмите «Повторить»: панель запишет на реплику значения основного узла и применит их.',
+    }
+  }
+
+  if (mismatch.kind === 'replica_change') {
+    return {
+      title: 'Изменение не дошло до реплики',
+      details: mismatch.detail ? [mismatch.detail] : [],
+      hint: 'Устраните причину на реплике и нажмите «Повторить».',
+    }
+  }
+
   if (mismatch.kind === 'fingerprint') {
     const path = mismatch.path || ''
     const label = FINGERPRINT_LABELS[path] || path || 'Файлы на диске'
@@ -393,6 +412,12 @@ export function parseHaVerifyResult(
 
   let nextStep: string | undefined
   const manualMode = syncMode === 'manual_full'
+  const kinds = new Set(
+    (result.replicas ?? []).flatMap((replica) => replica.mismatches.map((mismatch) => mismatch.kind)),
+  )
+  const canRetrySettings =
+    kinds.has('replica_change') ||
+    (!manualMode && (kinds.has('antizapret_settings') || kinds.has('host_settings')))
   if (result.ready) {
     nextStep = 'Настройте DNS: A-записи домена на IP всех узлов и health-check у провайдера (кнопка «Настройка DNS»).'
   } else if (offlineReplicas.length) {
@@ -419,5 +444,6 @@ export function parseHaVerifyResult(
     primaryProfileIssues: formatPrimaryProfileIssues(result.openvpn_profile_certs?.primary_issues),
     replicas,
     nextStep,
+    canRetrySettings,
   }
 }

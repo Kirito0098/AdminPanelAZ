@@ -16,11 +16,10 @@ from app.services.action_log import log_action
 from app.services.access_policy import delete_client_access_policies, forget_deleted_openvpn_client
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import get_replica_nodes, is_auto_sync_enabled
-from app.services.node_sync.group_status import group_is_pending, notify_replica_drift
+from app.services.node_sync.group_status import group_is_pending, has_open_problem, notify_replica_drift
 from app.services.node_sync.vpn_state_sync import (
     ReplicaRuntimeError,
     _error_detail,
-    sync_openvpn_pki_from_primary,
     sync_vpn_crypto_from_primary,
 )
 from app.services.policy_import import copy_single_client_policy
@@ -264,9 +263,10 @@ def _handle_client_renew_cert(db: Session, group: NodeSyncGroup, payload: dict[s
         db.commit()
         shadow = shadow_by_node_id.get(replica_node.id)
         try:
-            sync_openvpn_pki_from_primary(
+            sync_vpn_crypto_from_primary(
                 primary_adapter,
                 get_adapter_for_node(replica_node),
+                VpnType.openvpn,
                 openvpn_multihome=replica_node.openvpn_multihome,
                 db=db,
                 replica_node=replica_node,
@@ -423,10 +423,9 @@ def finalize_replicate_outcome(
             notify_drift = group.sync_status != SyncStatus.drift
             group.sync_status = SyncStatus.drift
             group.last_sync_error = result.drifts[0]["error"]
-        elif set_synced_on_success:
-            group.sync_status = SyncStatus.synced
-            group.last_sync_error = None
-        else:
+        elif not has_open_problem(group):
+            if set_synced_on_success:
+                group.sync_status = SyncStatus.synced
             group.last_sync_error = None
 
     db.commit()

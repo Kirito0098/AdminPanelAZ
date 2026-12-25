@@ -16,6 +16,9 @@ HA sync-group replication: primary → replicas for clients, policies, configs, 
 - New replication ops register in `_OPERATION_REGISTRY`, not in `replicate_to_replicas` branches.
 - `make_*_callable(group_id)` background-task convention returning `{"message", "output", "success"}`; progress `(percent, stage, message|None)`.
 - Cross-process group lock: flock `/run/adminpanelaz/ha-locks/group-N.lock` (`HA_GROUP_LOCK_DIR` overridable).
+- A successful operation never clears `failed`/`drift` (`has_open_problem`); only verify or a full sync does.
+- DNS / OpenVPN tuning goes through `replica_apply.REPLICA_OPERATIONS`; the change stays in `replica_pending_changes` until the replica accepts it, because verify cannot read it from disk.
+- Client operations of a group share one waiting task; `shared_crypto_sync` copies the state once per replica and protocol.
 - Node access only via `get_adapter_for_node`; no direct shell/systemd.
 
 ## ANTI-PATTERNS (THIS PROJECT)
