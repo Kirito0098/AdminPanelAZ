@@ -26,7 +26,7 @@ ProgressCallback = Callable[[int, str], None] | None
 PIP_TIMEOUT = 300.0
 NPM_INSTALL_TIMEOUT = 600.0
 NPM_BUILD_TIMEOUT = 900.0
-# Скрипт сам ждёт свежую сборку до 2 минут (FRONTEND_ARTIFACT_ATTEMPTS × FRONTEND_ARTIFACT_RETRY_DELAY).
+# Скрипт сам ждёт свежую сборку до 4 минут, а без связи с GitHub выходит сразу (FRONTEND_ARTIFACT_ATTEMPTS × FRONTEND_ARTIFACT_RETRY_DELAY).
 FRONTEND_ARTIFACT_TIMEOUT = 300.0
 # Проверка ассета до изменений: один HEAD-запрос, без скачивания.
 FRONTEND_ARTIFACT_PROBE_TIMEOUT = 10.0

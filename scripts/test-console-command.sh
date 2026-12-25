@@ -14,7 +14,8 @@ OTHER="$TMP/other"
 for dir in "$INSTALL" "$OTHER"; do
   mkdir -p "$dir/scripts"
   cp "$ROOT_DIR/scripts/adminpanel-menu.sh" "$ROOT_DIR/scripts/console-command.sh" \
-    "$ROOT_DIR/scripts/env-file.sh" "$ROOT_DIR/scripts/node-runtime.sh" "$dir/scripts/"
+    "$ROOT_DIR/scripts/env-file.sh" "$ROOT_DIR/scripts/node-runtime.sh" \
+    "$ROOT_DIR/scripts/python-runtime.sh" "$ROOT_DIR/scripts/system-packages.sh" "$dir/scripts/"
 done
 
 pass=0

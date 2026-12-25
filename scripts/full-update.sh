@@ -185,6 +185,10 @@ fu_apt_packages() {
     printf '%s\n' "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
   fi
   mm="$(ap_python_mm "$(ap_venv_report_version "$VENV_PATH" || true)" || true)"
+  # После обновления ОС прежний Python удалён и окружение не запускается: нужны пакеты ветки этой ОС.
+  if [[ -z "$mm" ]]; then
+    mm="$(ap_python_candidate_versions | sed -n 1p)"
+  fi
   if [[ -n "$mm" ]]; then
     ap_python_apt_packages_for "$mm" | tr ' ' '\n'
   fi
@@ -215,8 +219,8 @@ fu_step_apt() {
     return 0
   fi
   ui_info "Доустановка: ${missing[*]}"
-  if DEBIAN_FRONTEND=noninteractive apt-get update -qq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade "${missing[@]}"; then
+  if DEBIAN_FRONTEND=noninteractive ap_apt_get update -qq \
+    && DEBIAN_FRONTEND=noninteractive ap_apt_get install -y --no-upgrade "${missing[@]}"; then
     fu_row apt ok "доустановлено: ${#missing[@]} (${missing[*]})"
     return 0
   fi
@@ -233,6 +237,11 @@ fu_sync_scenario_db() {
 
 fu_step_pip() {
   local pip="$VENV_PATH/bin/pip"
+  if [[ -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]] && ! (ap_ensure_venv "$VENV_PATH"); then
+    ui_fail "Окружение Python не пересоздано: $VENV_PATH"
+    fu_row pip ошибка "окружение Python не пересоздано"
+    return 1
+  fi
   if [[ ! -x "$pip" ]]; then
     ui_fail "Нет $pip — виртуальное окружение Python не найдено"
     fu_row pip ошибка "нет $pip"

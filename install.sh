@@ -29,6 +29,13 @@ else
   _script_dir=""
 fi
 
+# Имена переменных установщика для sudo: -E в sudo-rs (Ubuntu 25.10+) может не действовать, а значения
+# в аргументах (sudo env ИМЯ=…) попали бы в журнал вместе с паролями.
+sudo_env_names() {
+  compgen -e | grep -E '^(WIZ_|INSTALL_|ADMINPANELAZ_|PANEL_FRONTEND_|NODE_AGENT_|PROXY_AGENT_|https?_proxy$|HTTPS?_PROXY$|no_proxy$|NO_PROXY$|NO_COLOR$|LANG$|LC_ALL$|TERM$)' \
+    | paste -sd, -
+}
+
 bootstrap_remote_install() {
   if [[ -n "$_script_dir" && -f "$_script_dir/scripts/install-ui.sh" && -f "$_script_dir/scripts/install-wizard.sh" && -f "$_script_dir/scripts/uninstall.sh" && -f "$_script_dir/backend/requirements.txt" && -f "$_script_dir/systemd/adminpanelaz.service" && -f "$_script_dir/backend/.env.example" ]]; then
     return 0
@@ -43,8 +50,12 @@ bootstrap_remote_install() {
     if [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
       echo "[install] git не найден — установка через apt..."
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq
-      apt-get install -y git
+      # Репозитория ещё нет, общей ap_apt_get тоже: занятый списками пакетов apt ждём до минуты.
+      for _ in {1..12}; do
+        apt-get update -qq && break
+        sleep 5
+      done
+      apt-get install -y git -o DPkg::Lock::Timeout=300
     fi
   fi
   if ! command -v git >/dev/null 2>&1; then
@@ -56,7 +67,7 @@ bootstrap_remote_install() {
     if command -v sudo >/dev/null 2>&1; then
       echo "[install] Перезапуск с sudo для клонирования в $target ..."
       # $0 ненадёжен при curl|bash / bash -s — клонируем через sudo и запускаем install.sh из каталога
-      exec sudo -E env INSTALL_FROM_GIT="$git_url" INSTALL_TARGET="$target" bash -s "$@" <<'BOOTSTRAP'
+      exec sudo "--preserve-env=$(sudo_env_names)" env INSTALL_FROM_GIT="$git_url" INSTALL_TARGET="$target" bash -s "$@" <<'BOOTSTRAP'
 set -euo pipefail
 git_url="${INSTALL_FROM_GIT}"
 target="${INSTALL_TARGET}"
@@ -766,7 +777,7 @@ require_root() {
   if [[ "$(id -u)" -ne 0 ]]; then
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       log "Перезапуск с sudo..."
-      exec sudo -E "$0" "$@"
+      exec sudo "--preserve-env=$(sudo_env_names)" "$0" "$@"
     fi
     die "Запустите от root: sudo $0"
   fi
@@ -927,11 +938,11 @@ install_system_deps() {
   local py_bin py_mm
   ui_progress_start "Установка системных зависимостей"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
+  ap_apt_get update -qq
   # Backend: Ubuntu 24.04 → python3.12; Ubuntu 26.04 → python3.14; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
-  apt-get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"
+  ap_apt_get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"
   if install_proxy_selected; then
-    apt-get install -y "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
+    ap_apt_get install -y "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
   fi
 
   if ! py_mm="$(ap_apt_install_python)"; then

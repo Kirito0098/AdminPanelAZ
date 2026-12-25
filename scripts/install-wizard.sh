@@ -92,8 +92,9 @@ wiz_set_total_steps() {
       WIZ_TOTAL_STEPS=3
       ;;
     controller)
-      # тип → сеть → сценарий → сервисы → админ
+      # тип → сеть → сценарий → сервисы → админ (→ node agent)
       WIZ_TOTAL_STEPS=5
+      ! wizard_install_node || WIZ_TOTAL_STEPS=6
       ;;
     *)
       # тип → сеть → admin → node agent → paths
@@ -457,6 +458,10 @@ wizard_ask_install_type() {
       1)
         WIZ_INSTALL_TYPE="controller"
         WIZ_REQUIRE_ANTIZAPRET=false
+        if [[ "${WITH_NODE_AGENT:-false}" == true ]]; then
+          WITH_NODE_AGENT=false
+          print_info "Агент узла не ставим: ему нужен AntiZapret на этом сервере (вариант 2)."
+        fi
         ;;
       2)
         WIZ_INSTALL_TYPE="controller"
@@ -656,7 +661,7 @@ wizard_ask_admin() {
 }
 
 wizard_ask_node_agent() {
-  if [[ "$WIZ_INSTALL_TYPE" == "controller" || "$WIZ_INSTALL_TYPE" == "proxy" ]]; then
+  if ! wizard_install_node; then
     return 0
   fi
 
@@ -668,6 +673,9 @@ wizard_ask_node_agent() {
   echo
   if [[ "$WIZ_INSTALL_TYPE" == "node" ]]; then
     print_info "Порт node agent: ${WIZ_NODE_AGENT_PORT} (задан на шаге сети)"
+  else
+    wiz_prompt_port "Порт node agent" "$WIZ_NODE_AGENT_PORT" "Node agent" "any"
+    WIZ_NODE_AGENT_PORT="$REPLY"
   fi
 
   local existing_key
@@ -861,7 +869,6 @@ wizard_apply_run_mode_flags() {
   local cli_with_systemd="${WITH_SYSTEMD:-false}"
 
   WITH_SYSTEMD=false
-  WITH_NODE_AGENT=false
 
   if [[ "$WIZ_RUN_MODE" == "systemd" ]]; then
     WITH_SYSTEMD=true
@@ -874,7 +881,8 @@ wizard_apply_run_mode_flags() {
   # shellcheck disable=SC2034 # WITH_NODE_AGENT читает install.sh (install_node_selected)
   case "$WIZ_INSTALL_TYPE" in
     node) WITH_NODE_AGENT=true ;;
-    proxy) ;;
+    proxy) WITH_NODE_AGENT=false ;;
+    controller) ;; # агент рядом с панелью — только по --with-node-agent
   esac
 
   export ADMINPANELAZ_STATE_DIR="$WIZ_STATE_DIR"
@@ -1011,7 +1019,7 @@ wizard_show_summary() {
     ui_summary_row "Каталог бэкапов" "$WIZ_BACKUP_ROOT"
   fi
 
-  if [[ "$WIZ_INSTALL_TYPE" == "node" ]]; then
+  if wizard_install_node; then
     wiz_summary_section "Node agent"
     ui_summary_row "Порт" "$WIZ_NODE_AGENT_PORT"
     ui_summary_row "API-ключ" "${WIZ_NODE_AGENT_API_KEY:0:8}... (полностью — в конце установки)"
@@ -1104,6 +1112,7 @@ wizard_install_controller() {
 wizard_install_node() {
   case "$WIZ_INSTALL_TYPE" in
     node) return 0 ;;
+    controller) [[ "${WITH_NODE_AGENT:-false}" == true ]] ;;
     *) return 1 ;;
   esac
 }

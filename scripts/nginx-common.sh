@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Общие функции для настройки Nginx (AdminPanelAZ, по образцу AdminAntizapret ssl_setup.sh)
 
+# shellcheck source=scripts/system-packages.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system-packages.sh"
+
 nginx_common_init() {
   : "${ROOT_DIR:?ROOT_DIR не задан}"
   : "${ENV_FILE:?ENV_FILE не задан}"
@@ -668,7 +671,7 @@ nginx_ensure_certbot() {
     ln -sf /snap/bin/certbot /usr/bin/certbot >/dev/null 2>&1 || true
   fi
   if ! command -v certbot >/dev/null 2>&1; then
-    apt-get install -y -qq certbot --no-install-recommends >/dev/null 2>&1 || return 1
+    ap_apt_get install -y -qq certbot --no-install-recommends >/dev/null 2>&1 || return 1
   fi
   command -v certbot >/dev/null 2>&1
 }
@@ -677,8 +680,8 @@ nginx_ensure_nginx() {
   if command -v nginx >/dev/null 2>&1; then
     return 0
   fi
-  apt-get update -qq
-  apt-get install -y -qq nginx >/dev/null 2>&1
+  ap_apt_get update -qq
+  ap_apt_get install -y -qq nginx >/dev/null 2>&1
 }
 
 nginx_https_redirect_suffix() {

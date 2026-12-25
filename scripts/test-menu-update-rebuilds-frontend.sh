@@ -41,7 +41,8 @@ setup_repos() {
   echo '{"name":"x"}' >"$TMP/dev/frontend/package.json"
   echo 'export {}' >"$TMP/dev/frontend/src/main.ts"
   cp "$ROOT_DIR/scripts/adminpanel-menu.sh" "$ROOT_DIR/scripts/env-file.sh" \
-    "$ROOT_DIR/scripts/node-runtime.sh" "$TMP/dev/scripts/"
+    "$ROOT_DIR/scripts/node-runtime.sh" "$ROOT_DIR/scripts/python-runtime.sh" \
+    "$ROOT_DIR/scripts/system-packages.sh" "$TMP/dev/scripts/"
   echo v1 >"$TMP/dev/version"
   git_q -C "$TMP/dev" add -A
   git_q -C "$TMP/dev" commit -m v1

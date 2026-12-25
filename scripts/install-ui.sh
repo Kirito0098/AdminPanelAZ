@@ -309,12 +309,13 @@ AdminPanelAZ — веб-панель управления AntiZapret VPN.
   Либо передайте явные флаги (минимальная установка панели):
       sudo ./install.sh --non-interactive --with-systemd -y
 
-  Для production задайте настройки через переменные WIZ_* перед запуском:
+  Для production задайте настройки через переменные WIZ_* — от root (sudo -i),
+  потому что sudo может не передать их установщику:
       WIZ_APP_ENV=production WIZ_NGINX_MODE=le WIZ_NGINX_DOMAIN=panel.example.com \
       WIZ_NGINX_EMAIL=admin@example.com WIZ_CONFIGURE_FIREWALL=true \
       WIZ_ADMIN_USERNAME=admin WIZ_ADMIN_PASSWORD=... WIZ_BACKEND_PORT=8000 \
       WIZ_INSTALL_TYPE=controller \
-        sudo -E ./install.sh --non-interactive --with-systemd -y
+        ./install.sh --non-interactive --with-systemd -y
 
 ================================================================
   ПРИМЕРЫ

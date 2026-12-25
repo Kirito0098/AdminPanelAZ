@@ -18,6 +18,8 @@ FNS="$(grep -E '^(NODE_(MIN|INSTALL)_MAJOR|NODESOURCE_[A-Z_]+)=' "$ROOT_DIR/scri
     nodesource_add_repo node_runtime_ready install_nodejs; do
     sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/scripts/node-runtime.sh"
   done
+  # Ожидание занятого apt проверяет test-python-runtime-os.sh.
+  echo 'ap_apt_get() { apt-get "$@"; }'
 )"
 
 # run_install <node до установки|none> <кандидат apt|none> <node после установки> [npm в пакете nodejs] [отпечаток ключа]

@@ -17,6 +17,8 @@ INSTALL_DIR="${INSTALL_DIR:-$ROOT_DIR}"
 source "$ROOT_DIR/scripts/env-file.sh"
 # shellcheck source=scripts/node-runtime.sh
 source "$ROOT_DIR/scripts/node-runtime.sh"
+# shellcheck source=scripts/python-runtime.sh
+source "$ROOT_DIR/scripts/python-runtime.sh"
 SERVICE_NAME="${SERVICE_NAME:-adminpanelaz}"
 VENV_PATH="${VENV_PATH:-$ROOT_DIR/backend/.venv}"
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -633,18 +635,20 @@ panel_frontend_preflight() {
 # Готовый интерфейс из GitHub для коммита (канал frontend-builds), без npm. Возвращает коды
 # scripts/panel-frontend-deploy.sh: 0 — поставлено, 3 — сборки нет, 4 — канал недоступен, 1 — не прошло проверку.
 panel_frontend_from_channel() {
-  local commit="$1" deploy="$INSTALL_DIR/scripts/panel-frontend-deploy.sh" out rc=0 line
+  local commit="$1" deploy="$INSTALL_DIR/scripts/panel-frontend-deploy.sh" rc=0 line
+  local attempts="${FRONTEND_ARTIFACT_ATTEMPTS:-12}"
   if [[ ! -f "$deploy" ]]; then
     ui_info "Готовый интерфейс: $deploy не найден"
     return 3
   fi
   ui_info "Загрузка готового интерфейса из GitHub (коммит ${commit:0:12})…"
-  out="$(mktemp)"
-  bash "$deploy" --commit "$commit" --dir "$INSTALL_DIR" --no-restart >"$out" 2>&1 || rc=$?
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && ui_info "  $line"
-  done <"$out"
-  rm -f "$out"
+  # Сборку на сервере уже разрешили: сборки в канале нет, и ждать её незачем.
+  [[ "${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" != 1 ]] || attempts=1
+  FRONTEND_ARTIFACT_ATTEMPTS="$attempts" \
+    bash "$deploy" --commit "$commit" --dir "$INSTALL_DIR" --no-restart 2>&1 \
+    | while IFS= read -r line; do
+      [[ -z "$line" ]] || ui_info "  $line"
+    done || rc="${PIPESTATUS[0]}"
   return "$rc"
 }
 
@@ -1045,6 +1049,11 @@ menu_install_command() {
 
 # Шаги после git pull; вызывается из panel_update уже обновлённым скриптом.
 panel_after_pull() {
+  # После обновления ОС (Ubuntu 24.04 → 26.04) прежнего Python нет, и окружение не запускается.
+  if [[ "$(menu_mode)" != none && -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]] && ! (ap_ensure_venv "$VENV_PATH"); then
+    ui_fail "Окружение Python не пересоздано. Запустите полное обновление, оно поставит нужные пакеты: sudo $INSTALL_DIR/install.sh --update"
+    return 1
+  fi
   if [[ -x "$VENV_PATH/bin/pip" && -f "$ROOT_DIR/backend/requirements.txt" ]]; then
     ui_info "Обновление Python-зависимостей…"
     if ! "$VENV_PATH/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt"; then
@@ -1088,11 +1097,27 @@ panel_restart_and_wait() {
 }
 
 panel_offer_restart() {
-  if ! menu_confirm "Перезапустить панель сейчас?" y; then
-    ui_info "Панель не перезапущена: $0 --restart"
+  local unit rc=0
+  local -a agents=()
+  mapfile -t agents < <(menu_agent_units)
+  if [[ "${#agents[@]}" -eq 0 ]]; then
+    if ! menu_confirm "Перезапустить панель сейчас?" y; then
+      ui_info "Панель не перезапущена: $0 --restart"
+      return 0
+    fi
+    panel_restart_and_wait
+    return
+  fi
+  # Агент на этом же сервере работает из того же кода: без перезапуска он остался бы на прежнем.
+  if ! menu_confirm "Перезапустить панель и ${agents[*]} сейчас?" y; then
+    ui_info "Не перезапущено: systemctl restart $SERVICE_NAME ${agents[*]}"
     return 0
   fi
-  panel_restart_and_wait
+  panel_restart_and_wait || rc=1
+  for unit in "${agents[@]}"; do
+    agent_restart "$unit" || rc=1
+  done
+  return "$rc"
 }
 
 panel_update_interactive() {

@@ -3,6 +3,9 @@
 # (scripts/adminpanel-menu.sh, scripts/full-update.sh). Не запускать напрямую — source.
 # Сообщения идут через функции вызывающего: log/die установщика или ui_info/ui_fail меню.
 
+# shellcheck source=scripts/system-packages.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system-packages.sh"
+
 node_runtime_log() {
   if declare -F log >/dev/null 2>&1; then log "$*"; else ui_info "$*"; fi
 }
@@ -45,7 +48,7 @@ node_apt_candidate_major() {
 # только с известным отпечатком, apt проверяет им пакеты (Signed-By).
 nodesource_add_repo() {
   local tmp fingerprint
-  command -v gpg >/dev/null 2>&1 || apt-get install -y gnupg || return 1
+  command -v gpg >/dev/null 2>&1 || ap_apt_get install -y gnupg || return 1
   tmp="$(mktemp -d)"
   if ! curl -fsSL "$NODESOURCE_KEY_URL" >"$tmp/key.asc"; then
     rm -rf "$tmp"
@@ -73,7 +76,7 @@ Components: main
 Signed-By: ${NODESOURCE_KEYRING}
 EOF
   printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' >"$NODESOURCE_APT_PIN"
-  apt-get update -qq
+  ap_apt_get update -qq
 }
 
 # Есть и поддерживаемый Node.js, и npm: старая версия с npm собирает интерфейс с ошибками.
@@ -99,8 +102,8 @@ install_nodejs() {
 
   if [[ "$(node_apt_candidate_major)" -ge "$NODE_MIN_MAJOR" ]]; then
     # nodejs из NodeSource уже содержит npm, и пакет npm Debian с ним конфликтует.
-    apt-get install -y nodejs || true
-    command -v npm >/dev/null 2>&1 || apt-get install -y npm || true
+    ap_apt_get install -y nodejs || true
+    command -v npm >/dev/null 2>&1 || ap_apt_get install -y npm || true
     if node_runtime_ready; then
       node_runtime_log "Node.js $(node -v) установлен из apt"
       return 0
@@ -109,7 +112,7 @@ install_nodejs() {
 
   node_runtime_log "Подключение репозитория NodeSource (Node.js ${NODE_INSTALL_MAJOR}.x)..."
   nodesource_add_repo || return 1
-  apt-get install -y nodejs || true
+  ap_apt_get install -y nodejs || true
   if ! node_runtime_ready; then
     node_runtime_fail "Не удалось установить Node.js ${NODE_MIN_MAJOR}+ (текущая версия: $(node -v 2>/dev/null || echo 'нет'))"
     return 1

@@ -134,7 +134,8 @@ run_setup setup_proxy_env
 [[ "$(key_of "$PROXY_ENV_FILE" PROXY_AGENT_API_KEY)" == live-proxy-key-0123456789abcd ]] || fail "ключ прокси сменился"
 echo "  OK"
 
-WIZARD_FNS="$(extract "$ROOT_DIR/scripts/install-wizard.sh" wizard_ask_node_agent wizard_ask_proxy_agent)"
+WIZARD_FNS="$(extract "$ROOT_DIR/scripts/install-wizard.sh" wizard_install_node wizard_ask_node_agent \
+  wizard_ask_proxy_agent)"
 run_wizard() {
   local fn="$1" answers="$2"
   NODE_ENV_FILE="$NODE_ENV_FILE" PROXY_ENV_FILE="$PROXY_ENV_FILE" ANSWERS="$answers" \
