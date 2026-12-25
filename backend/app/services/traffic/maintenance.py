@@ -395,139 +395,43 @@ class TrafficMaintenanceService:
             "deactivated_sessions": deactivated_sessions,
         }
 
-    def rebuild_user_traffic_stats_from_samples(
-        self,
-        seed_users: set[str] | None = None,
-        now: datetime | None = None,
-    ) -> dict:
-        now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-        self.db.query(UserTrafficStatProtocol).filter(
-            UserTrafficStatProtocol.node_id == self.node_id
-        ).delete(synchronize_session=False)
-
-        stats_map_by_protocol: dict[tuple[str, str], dict] = {}
-        wireguard_only_clients = self.collect_wireguard_only_client_names_lower()
-
-        samples = (
-            self.db.query(UserTrafficSample)
-            .filter(UserTrafficSample.node_id == self.node_id)
-            .order_by(UserTrafficSample.created_at.asc())
+    def seed_zero_stats_for_active_clients(self, seed_users: set[str], protocol_scope: str, now: datetime) -> int:
+        """Zero rows for clients online right now, so a reset does not turn them into "never connected"."""
+        names = sorted(name for name in seed_users if name)
+        if not names:
+            return 0
+        keys = {
+            (common_name, protocol_type_from_profile(profile))
+            for common_name, profile in self.db.query(TrafficSessionState.common_name, TrafficSessionState.profile)
+            .filter(
+                TrafficSessionState.node_id == self.node_id,
+                TrafficSessionState.is_active.is_(True),
+                TrafficSessionState.common_name.in_(names),
+            )
             .all()
+            if _profile_matches_protocol_scope(profile, protocol_scope)
+        }
+        existing = {
+            (common_name, protocol_type)
+            for common_name, protocol_type in self.db.query(
+                UserTrafficStatProtocol.common_name, UserTrafficStatProtocol.protocol_type
+            ).filter(
+                UserTrafficStatProtocol.node_id == self.node_id,
+                UserTrafficStatProtocol.common_name.in_(names),
+            )
+        }
+        missing = sorted(keys - existing)
+        self.db.add_all(
+            UserTrafficStatProtocol(
+                node_id=self.node_id,
+                common_name=common_name,
+                protocol_type=protocol_type,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            for common_name, protocol_type in missing
         )
-
-        for sample in samples:
-            common_name = (sample.common_name or "").strip()
-            if not common_name:
-                continue
-
-            protocol = (sample.protocol_type or "openvpn").strip().lower()
-            if protocol.startswith("openvpn"):
-                pass
-            elif protocol not in ("wireguard", "amneziawg2"):
-                protocol = "openvpn"
-            if protocol.startswith("openvpn") and common_name.strip().lower() in wireguard_only_clients:
-                protocol = "wireguard"
-
-            sample_dt = sample.created_at or now
-            protocol_key = (common_name, protocol)
-            protocol_stat = stats_map_by_protocol.get(protocol_key)
-            if protocol_stat is None:
-                protocol_stat = {
-                    "total_received": 0,
-                    "total_sent": 0,
-                    "total_received_vpn": 0,
-                    "total_sent_vpn": 0,
-                    "total_received_antizapret": 0,
-                    "total_sent_antizapret": 0,
-                    "first_seen_at": sample_dt,
-                    "last_seen_at": sample_dt,
-                }
-                stats_map_by_protocol[protocol_key] = protocol_stat
-
-            delta_rx = max(int(sample.delta_received or 0), 0)
-            delta_tx = max(int(sample.delta_sent or 0), 0)
-            network_type = (sample.network_type or "vpn").strip().lower()
-
-            protocol_stat["total_received"] += delta_rx
-            protocol_stat["total_sent"] += delta_tx
-            if network_type == "antizapret":
-                protocol_stat["total_received_antizapret"] += delta_rx
-                protocol_stat["total_sent_antizapret"] += delta_tx
-            else:
-                protocol_stat["total_received_vpn"] += delta_rx
-                protocol_stat["total_sent_vpn"] += delta_tx
-            if sample_dt < protocol_stat["first_seen_at"]:
-                protocol_stat["first_seen_at"] = sample_dt
-            if sample_dt > protocol_stat["last_seen_at"]:
-                protocol_stat["last_seen_at"] = sample_dt
-
-        for (common_name, protocol_type), stat in stats_map_by_protocol.items():
-            self.db.add(
-                UserTrafficStatProtocol(
-                    node_id=self.node_id,
-                    common_name=common_name,
-                    protocol_type=protocol_type,
-                    total_received=stat["total_received"],
-                    total_sent=stat["total_sent"],
-                    total_received_vpn=stat["total_received_vpn"],
-                    total_sent_vpn=stat["total_sent_vpn"],
-                    total_received_antizapret=stat["total_received_antizapret"],
-                    total_sent_antizapret=stat["total_sent_antizapret"],
-                    total_sessions=0,
-                    first_seen_at=stat["first_seen_at"] or now,
-                    last_seen_at=stat["last_seen_at"] or now,
-                )
-            )
-
-        seeded_only = 0
-        seed_names = sorted({(name or "").strip() for name in (seed_users or set()) if (name or "").strip()})
-        seed_protocols_by_name: dict[str, set[str]] = defaultdict(set)
-        if seed_names:
-            seed_sessions = (
-                self.db.query(TrafficSessionState)
-                .filter(
-                    TrafficSessionState.node_id == self.node_id,
-                    TrafficSessionState.common_name.in_(seed_names),
-                )
-                .all()
-            )
-            for state_row in seed_sessions:
-                protocol_type = protocol_type_from_profile(state_row.profile)
-                seed_protocols_by_name[(state_row.common_name or "").strip()].add(protocol_type)
-
-        active_identities = {
-            normalize_traffic_client_identity(name)
-            for name, _ in stats_map_by_protocol
-        }
-        for common_name in seed_names:
-            if normalize_traffic_client_identity(common_name) in active_identities:
-                continue
-            for protocol_type in sorted(seed_protocols_by_name.get(common_name, {"openvpn"})):
-                if (common_name, protocol_type) in stats_map_by_protocol:
-                    continue
-                self.db.add(
-                    UserTrafficStatProtocol(
-                        node_id=self.node_id,
-                        common_name=common_name,
-                        protocol_type=protocol_type,
-                        total_received=0,
-                        total_sent=0,
-                        total_received_vpn=0,
-                        total_sent_vpn=0,
-                        total_received_antizapret=0,
-                        total_sent_antizapret=0,
-                        total_sessions=0,
-                        first_seen_at=now,
-                        last_seen_at=now,
-                    )
-                )
-                seeded_only += 1
-
-        return {
-            "rebuilt_users": len({name for name, _ in stats_map_by_protocol}),
-            "rebuilt_users_protocol_rows": len(stats_map_by_protocol),
-            "seeded_only_users": seeded_only,
-        }
+        return len(missing)
 
     def reset_persisted_traffic_data(self, protocol_scope: str, adapter) -> tuple[bool, str, dict]:
         scope = normalize_traffic_protocol_scope(protocol_scope)
@@ -548,22 +452,30 @@ class TrafficMaintenanceService:
                 except Exception as exc:  # noqa: BLE001 - узел недоступен: статистику всё равно очищаем
                     baseline_warning = f"Точку отсчёта снять не удалось: {exc}"
 
+            wireguard_only_clients = self.collect_wireguard_only_client_names_lower() if scope == "wireguard" else set()
             deleted_info = self.delete_persisted_traffic_rows_by_scope(scope)
+            # Накопленные итоги других протоколов не пересчитываются: замеры старше срока хранения уже удалены.
             stats_query = self.db.query(UserTrafficStatProtocol).filter(
                 UserTrafficStatProtocol.node_id == self.node_id
             )
             if scope == "openvpn":
                 stats_query = stats_query.filter(UserTrafficStatProtocol.protocol_type.like("openvpn%"))
             elif scope == "wireguard":
-                stats_query = stats_query.filter(UserTrafficStatProtocol.protocol_type == "wireguard")
+                stats_query = stats_query.filter(
+                    (UserTrafficStatProtocol.protocol_type == "wireguard")
+                    | (
+                        (UserTrafficStatProtocol.protocol_type != "amneziawg2")
+                        & func.lower(UserTrafficStatProtocol.common_name).in_(sorted(wireguard_only_clients))
+                    )
+                )
             elif scope == "amneziawg2":
                 stats_query = stats_query.filter(UserTrafficStatProtocol.protocol_type == "amneziawg2")
             stats_query.delete(synchronize_session=False)
 
             baseline_info = self.seed_traffic_session_baseline_for_scope(status_rows, scope, now=now)
-            rebuilt_info = self.rebuild_user_traffic_stats_from_samples(
-                seed_users=baseline_info.get("seeded_users", set()),
-                now=now,
+            self.db.flush()
+            seeded_rows = self.seed_zero_stats_for_active_clients(
+                baseline_info.get("seeded_users", set()), scope, now
             )
             self.db.commit()
 
@@ -573,7 +485,7 @@ class TrafficMaintenanceService:
                     "active_sessions": baseline_info.get("active_sessions", 0),
                     "seeded_users": len(baseline_info.get("seeded_users", set())),
                 },
-                "rebuilt": rebuilt_info,
+                "seeded_rows": seeded_rows,
             }
             if baseline_warning:
                 detail["baseline_warning"] = baseline_warning

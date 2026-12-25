@@ -176,6 +176,8 @@ def _run_auto_backup_once(
         now_str = datetime.now(timezone.utc).isoformat()
         _set_setting(db, "backup_auto_last_run", now_str)
         _set_setting(db, _LAST_ERROR_KEY, "")
+        # Архив уже создан: сбой отправки или уведомления не должен запускать бэкап заново через час.
+        db.commit()
         telegram_errors: list[str] = []
         if _get_setting(db, "backup_telegram_enabled", "false") == "true":
             from app.services.feature_guards import get_feature_service

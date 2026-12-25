@@ -189,7 +189,7 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False)  # as in app.database
     db = factory()
     for key, value in {
         "backup_auto_enabled": "true",
@@ -226,4 +226,7 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
 
     assert [n["settings_key"] for n in notices] == ["settings_backup_awg2_skipped"]
     assert "node down" in notices[0]["details"]
+    db = factory()
+    assert backup_scheduler._should_run("backup_auto_last_run", 7, db) is False
+    db.close()
     engine.dispose()
