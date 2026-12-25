@@ -7,8 +7,8 @@ import logging
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import ClientTemplate, User, UserRole, VpnConfig, VpnType
-from app.services.access_policy import AccessPolicyService
+from app.models import ClientTemplate, Node, User, UserRole, VpnConfig, VpnType
+from app.services.access_policy import AccessPolicyService, reapply_wireguard_blocks
 from app.services.awg2 import require_awg2_installed
 from app.services.client_names import validate_new_client_name
 from app.services.client_portal import cleanup_deleted_client_records
@@ -152,6 +152,8 @@ def _rollback_created_config(db: Session, adapter, config: VpnConfig) -> bool:
         db.commit()
     try:
         _delete_client_on_node(adapter, vpn_type, client_name)
+        if vpn_type == VpnType.wireguard:
+            reapply_wireguard_blocks(db, db.get(Node, node_id), adapter)
         return True
     except Exception as exc:  # noqa: BLE001 — the limit error is the one to report; the leftover client is logged
         logger.warning(
@@ -236,6 +238,8 @@ def apply_template(
     purge_traffic_history_for_reused_name(db, node_id=node.id, client_name=client_name)
     db.add(config)
     db.commit()
+    if template.vpn_type == VpnType.wireguard:
+        reapply_wireguard_blocks(db, node, adapter)
     db.refresh(config)
 
     if limit_bytes is not None:

@@ -301,3 +301,45 @@ def test_bulk_renew_revokes_superseded_certs(
     config_adapter.add_openvpn_client.assert_called_once_with("ivan", 30)
     config_adapter.revoke_superseded_openvpn_certs.assert_called_once_with("ivan")
     assert bool(result.get("warning")) is expect_warning
+
+
+@pytest.mark.parametrize("operation", ["bulk", "csv"])
+def test_queued_task_works_after_the_request_session_is_closed(session_factory, monkeypatch, nodes, operation):
+    """The worker thread may start after the request committed (expiring its objects) and closed the session."""
+    from app.services import config_csv_ops
+
+    session = session_factory()
+    actor = User(username="boss", password_hash="x", role=UserRole.admin)
+    session.add(actor)
+    session.commit()
+    actor_id = actor.id
+    node = session.get(Node, nodes[0].id)
+    node_id = node.id
+    config = _config(session, node, "ivan", VpnType.wireguard)
+    module = bulk_config_ops if operation == "bulk" else config_csv_ops
+    queued: list = []
+    ran: list[dict] = []
+    monkeypatch.setattr(
+        module.background_task_service,
+        "enqueue_background_task",
+        lambda _type, task, **_kw: queued.append(task) or SimpleNamespace(id="t1"),
+    )
+    if operation == "bulk":
+        monkeypatch.setattr(module, "get_active_node", lambda _db: node)
+        monkeypatch.setattr(module, "run_bulk_config_op", lambda **kw: ran.append(kw))
+        module.enqueue_bulk_config_op(
+            session, operation="block_perm", config_ids=[config.id], tag_ids=[], block_days=1,
+            renew_cert_days=1, owner_id=None, actor=actor,
+        )
+    else:
+        monkeypatch.setattr(module, "run_config_csv_import", lambda **kw: ran.append(kw))
+        module.enqueue_config_csv_import(rows=[{}], node_id=node_id, actor=actor)
+    session.commit()
+    session.close()
+
+    queued[0]()
+
+    assert ran[0]["node_id"] == node_id
+    assert ran[0]["actor_username"] == "boss"
+    if operation == "csv":
+        assert ran[0]["default_owner_id"] == actor_id

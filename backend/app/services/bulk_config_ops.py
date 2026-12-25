@@ -12,7 +12,11 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Node, User, VpnConfig, VpnType
-from app.services.access_policy import forget_deleted_openvpn_client, policy_service_for_node
+from app.services.access_policy import (
+    forget_deleted_openvpn_client,
+    policy_service_for_node,
+    reapply_wireguard_blocks,
+)
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import background_task_service
 from app.services.client_portal import cleanup_deleted_client_records, revoke_client_portal_links
@@ -199,6 +203,19 @@ def _run_single_op(
         db.close()
 
 
+def _reapply_blocks_after_bulk(node_id: int) -> None:
+    """One re-block per operation: deleting WireGuard clients returns blocked peers to the interface."""
+    db = SessionLocal()
+    try:
+        node = db.get(Node, node_id)
+        if node is not None:
+            reapply_wireguard_blocks(db, node, get_adapter_for_node(node))
+    except Exception as exc:  # noqa: BLE001 - the operation itself is done; the periodic policy sync retries
+        logger.warning("WireGuard blocks were not re-applied on node %s: %s", node_id, exc)
+    finally:
+        db.close()
+
+
 def run_bulk_config_op(
     *,
     operation: str,
@@ -259,6 +276,9 @@ def run_bulk_config_op(
                 pct = int(done * 100 / total)
                 progress_updater(pct, f"{label} ({done}/{total})")
 
+    if operation == "delete":
+        _reapply_blocks_after_bulk(node_id)
+
     summary = {
         "operation": operation,
         "total": total,
@@ -304,23 +324,27 @@ def enqueue_bulk_config_op(
         "change_owner": "Массовая смена владельца",
     }
 
+    # The task outlives the request session, so it must not touch ORM objects.
+    node_id = node.id
+    actor_username = actor.username
+
     def task_callable(progress_updater=None):
         return run_bulk_config_op(
             operation=operation,
             config_ids=config_ids,
             tag_ids=tag_ids,
-            node_id=node.id,
+            node_id=node_id,
             block_days=block_days,
             renew_cert_days=renew_cert_days,
             owner_id=owner_id,
-            actor_username=actor.username,
+            actor_username=actor_username,
             progress_updater=progress_updater,
         )
 
     task = background_task_service.enqueue_background_task(
         "config_bulk_op",
         task_callable,
-        created_by_username=actor.username,
+        created_by_username=actor_username,
         queued_message=f"{op_labels.get(operation, operation)}: {len(targets)} конфиг.",
     )
     return task.id

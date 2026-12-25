@@ -911,6 +911,7 @@ def test_wg_policy_sync_startup_retries_until_all_nodes_ok(monkeypatch):
         [
             None,
             {"wg_policy_sync": "ok", "nodes_failed": 1, "pending_node_ids": [2]},
+            None,
             {"wg_policy_sync": "ok", "nodes_failed": 0, "pending_node_ids": []},
         ]
     )
@@ -921,7 +922,7 @@ def test_wg_policy_sync_startup_retries_until_all_nodes_ok(monkeypatch):
         return next(results)
 
     async def fake_sleep(_seconds):
-        if len(calls) >= 3:
+        if len(calls) >= 4:
             raise asyncio.CancelledError()
 
     monkeypatch.setattr(worker, "run_background_step", fake_step)
@@ -933,6 +934,7 @@ def test_wg_policy_sync_startup_retries_until_all_nodes_ok(monkeypatch):
     assert calls == [
         {"sync_all_runtime": True, "node_ids": None},
         {"sync_all_runtime": True, "node_ids": None},
+        {"sync_all_runtime": False, "exclude_node_ids": {2}},
         {"sync_all_runtime": True, "node_ids": {2}},
     ]
     assert worker._startup_full_sync_done is True
@@ -972,11 +974,11 @@ def test_wg_reconcile_commits_before_runtime_even_without_row_changes(db):
     in_tx: list[bool] = []
     adapter = MagicMock()
 
-    def _block(client_name):
+    def _block(client_names):
         in_tx.append(db.in_transaction())
-        return {"success": True}
+        return {name: {"success": True} for name in client_names}
 
-    adapter.block_wireguard_client_runtime.side_effect = _block
+    adapter.block_wireguard_clients_runtime.side_effect = _block
     svc = AccessPolicyService(
         db,
         antizapret_path=MagicMock(),

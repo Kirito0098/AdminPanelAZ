@@ -369,10 +369,12 @@ def test_reconcile_all_wg_raises_when_per_client_runtime_fails(db):
     )
     db.commit()
     adapter = MagicMock()
-    adapter.block_wireguard_client_runtime.return_value = {
-        "success": False,
-        "error_count": 1,
-        "errors": [{"stderr": "wg set failed"}],
+    adapter.block_wireguard_clients_runtime.return_value = {
+        "blocked": {
+            "success": False,
+            "error_count": 1,
+            "errors": [{"stderr": "wg set failed"}],
+        }
     }
     service = AccessPolicyService(
         db, antizapret_path=Path("/tmp"), node_id=node.id, adapter=adapter
