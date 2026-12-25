@@ -82,8 +82,17 @@ def get_mappings_for_proxy(
         except Exception:  # noqa: BLE001 - enrichment is optional; the overview must still build
             logger.debug("proxy mappings fetch failed for node_id=%s", node_id, exc_info=True)
             return []
-        raw = payload.get("mappings") if isinstance(payload, dict) else None
-        return [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
+        if not isinstance(payload, dict):
+            return []
+        if payload.get("error"):
+            logger.warning("Client IPs behind proxy node %s are unknown: %s", node_id, payload["error"])
+        raw = payload.get("mappings")
+        mappings = [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
+        if "error" not in payload:
+            # Agents before 1.1.2 report their listen port as proxy_sport. The kernel keeps the
+            # client port when it is free, so that one is the best guess.
+            mappings = [{**m, "proxy_sport": m.get("client_port")} for m in mappings]
+        return mappings
 
     mappings, _from_cache = get_cached_monitoring_overview(
         f"proxy:mappings:{node_id}", PROXY_MAPPINGS_CACHE_TTL_SEC, _fetch, share_build=True

@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -192,6 +193,8 @@ def _status_from_rules(rules_text: str) -> dict:
         detail = "Правила AntiZapret proxy (DNAT на известные порты / SNAT) не найдены"
     elif not dest:
         detail = "Прокси-правила есть, но DESTINATION IP не определён"
+    elif shutil.which("conntrack") is None:
+        detail = "Не установлен пакет conntrack: адреса клиентов за прокси не видны (apt install conntrack)"
     return {
         "installed": installed,
         "destination_ip": dest,
@@ -304,7 +307,7 @@ def proxy_destination(payload: DestinationBody, _: None = Depends(verify_api_key
 
 @app.get("/proxy/mappings")
 def proxy_mappings(_: None = Depends(verify_api_key)):
-    """Best-effort conntrack mappings; empty list if conntrack unavailable."""
+    """Conntrack mappings; ``error`` says why the list could not be read."""
     try:
         proc = subprocess.run(
             ["conntrack", "-L"],
@@ -313,11 +316,13 @@ def proxy_mappings(_: None = Depends(verify_api_key)):
             text=True,
             timeout=15,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return {"mappings": []}
+    except FileNotFoundError:
+        return {"mappings": [], "error": "на прокси не установлен пакет conntrack"}
+    except subprocess.TimeoutExpired:
+        return {"mappings": [], "error": "conntrack не ответил за 15 с"}
     if proc.returncode != 0:
-        return {"mappings": []}
-    return {"mappings": parse_conntrack_mappings(proc.stdout or "")}
+        return {"mappings": [], "error": f"conntrack: {(proc.stderr or '').strip()[:200] or proc.returncode}"}
+    return {"mappings": parse_conntrack_mappings(proc.stdout or ""), "error": None}
 
 
 def _resolve_listen_tls() -> bool:

@@ -935,6 +935,9 @@ install_system_deps() {
   apt-get update -qq
   # Backend: Ubuntu 24.04 → python3.12; Ubuntu 26.04 → python3.14; Debian 13 → python3.13 (см. scripts/python-runtime.sh)
   apt-get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"
+  if install_proxy_selected; then
+    apt-get install -y "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
+  fi
 
   if ! py_mm="$(ap_apt_install_python)"; then
     die "Не удалось установить Python из apt (нужен 3.12 на Ubuntu 24.04, 3.14 на Ubuntu 26.04 или 3.13 на Debian 13: python3.XX{,-venv,-dev}). Либо задайте ADMINPANELAZ_PYTHON_BIN"

@@ -146,14 +146,21 @@ def test_parse_conntrack_mappings_shape():
 
     sample = (
         "tcp      6 431999 ESTABLISHED src=192.0.2.10 dst=198.51.100.1 sport=40000 dport=443 "
-        "src=203.0.113.10 dst=198.51.100.1 sport=50443 dport=40000 [ASSURED] mark=0 use=1\n"
+        "src=203.0.113.10 dst=198.51.100.1 sport=50443 dport=40123 [ASSURED] mark=0 use=1\n"
+        "udp      17 29 src=192.0.2.11 dst=198.51.100.1 sport=5000 dport=443 [UNREPLIED] "
+        "src=203.0.113.10 dst=198.51.100.1 sport=50443 dport=5000 mark=0 use=1\n"
+        "tcp      6 431999 ESTABLISHED src=192.0.2.99 dst=198.51.100.1 sport=40123 dport=22 "
+        "src=198.51.100.1 dst=192.0.2.99 sport=22 dport=40123 [ASSURED] mark=0 use=1\n"
     )
     mappings = parse_conntrack_mappings(sample)
-    assert len(mappings) == 1
     m = mappings[0]
     assert m["client_ip"] == "192.0.2.10"
     assert m["client_port"] == 40000
-    assert m["proxy_sport"] == 443
+    # The port the VPN server sees, not the one the proxy listens on.
+    assert m["proxy_sport"] == 40123
+    assert mappings[1]["proxy_sport"] == 5000
+    # SSH to the proxy itself is not a VPN client.
+    assert "proxy_sport" not in mappings[2]
     assert m["dest_ip"] == "203.0.113.10"
     assert m["dest_port"] == 50443
     assert parse_conntrack_mappings("") == []
@@ -467,3 +474,23 @@ def test_proxy_agent_health_listen_tls_is_fixed_at_startup(monkeypatch, tmp_path
 
     with TestClient(proxy_main.app) as client:
         assert client.get("/health", headers=headers).json()["listen_tls"] is True
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"mappings": [{"client_ip": "192.0.2.10", "client_port": 40000, "proxy_sport": 40000}], "error": None},
+        # Agent before 1.1.2: proxy_sport is its listen port.
+        {"mappings": [{"client_ip": "192.0.2.10", "client_port": 40000, "proxy_sport": 443}]},
+    ],
+    ids=["current-agent", "old-agent"],
+)
+def test_home_ip_is_found_by_the_port_the_vpn_server_sees(payload, monkeypatch):
+    from app.services import node_remote_cache, proxy_noc_enrich
+
+    monkeypatch.setattr(node_remote_cache, "_overview_cache", {})
+    adapter = SimpleNamespace(mappings=lambda: payload)
+    mappings = proxy_noc_enrich.get_mappings_for_proxy(lambda _node_id: adapter, 1)
+
+    found = proxy_noc_enrich.match_client_ip("198.51.100.1:40000", mappings, {"198.51.100.1"})
+    assert found == ("192.0.2.10", True, True)

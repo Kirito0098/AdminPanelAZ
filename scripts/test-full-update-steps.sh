@@ -105,6 +105,12 @@ INSTALLED="${BASE% vnstat}" APT_FAIL=1 run 'fu_run apt fu_step_apt; echo "stoppe
 [[ "$(row apt)" == "ошибка|не доустановлено: vnstat python3.12 python3.12-venv python3.12-dev" ]] \
   && grep -qx "stopped=false" "$TMP/out" && ok "предупреждение без стопа" || bad "итог: $(row apt); $(cat "$TMP/out")"
 
+echo "[test] apt: на RU-прокси доустанавливается conntrack"
+touch "$INSTALL/backend/proxy_agent.env"
+INSTALLED="$BASE python3.12 python3.12-venv python3.12-dev" run 'fu_run apt fu_step_apt'
+rm -f "$INSTALL/backend/proxy_agent.env"
+[[ "$(row apt)" == "ok|доустановлено: 1 (conntrack)" ]] && ok "conntrack" || bad "итог: $(row apt)"
+
 echo "[test] apt: список пакетов общий с install.sh"
 grep -qF 'apt-get install -y "${ADMINPANELAZ_APT_PACKAGES[@]}"' "$ROOT_DIR/install.sh" \
   && ok "install_system_deps ставит ADMINPANELAZ_APT_PACKAGES" || bad "install.sh не использует общий список"

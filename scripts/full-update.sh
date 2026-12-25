@@ -181,6 +181,9 @@ full_update_reexec() {
 fu_apt_packages() {
   local mm
   printf '%s\n' "${ADMINPANELAZ_APT_PACKAGES[@]}"
+  if [[ -f "$INSTALL_DIR/backend/proxy_agent.env" ]]; then
+    printf '%s\n' "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
+  fi
   mm="$(ap_python_mm "$(ap_venv_report_version "$VENV_PATH" || true)" || true)"
   if [[ -n "$mm" ]]; then
     ap_python_apt_packages_for "$mm" | tr ' ' '\n'
