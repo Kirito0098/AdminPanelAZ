@@ -1093,7 +1093,7 @@ def test_user_payload_caps_node_request_timeout_only_inside_portal():
     seen: list = []
 
     def entry():
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return _user_entry(1, "a")
 
     payload = _run_user_payload(targets=[(1, "a")], entries={(1, "a"): entry}, labels={1: "DE"})
@@ -1101,18 +1101,18 @@ def test_user_payload_caps_node_request_timeout_only_inside_portal():
     assert seen == [10.0]
     assert portal.PORTAL_NODE_TIMEOUT_SECONDS == 10.0
     assert [n["node_id"] for n in payload["nodes"]] == [1]
-    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT) == node_adapter.HTTP_TIMEOUT
+    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read == node_adapter.HTTP_TIMEOUT
 
 
 def test_portal_download_caps_node_request_timeout():
     seen: list = []
 
     def fake_list(_db, _configs):
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return [{"path": "/tmp/alice.conf"}]
 
     def fake_read(_adapter, _paths, _hosts):
-        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT))
+        seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return ["[Interface]\n"]
 
     with (
@@ -1130,7 +1130,7 @@ def test_portal_download_caps_node_request_timeout():
 
     assert content == "[Interface]\n"
     assert seen == [10.0, 10.0]
-    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT) == node_adapter.HTTP_TIMEOUT
+    assert node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read == node_adapter.HTTP_TIMEOUT
 
 
 def test_user_payload_logs_traceback_only_for_unexpected_errors(caplog):

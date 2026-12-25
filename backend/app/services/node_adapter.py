@@ -7,7 +7,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +81,11 @@ _settings = get_settings()
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 120.0
+# A switched-off node must fail fast even when the operation itself may run for minutes.
+NODE_CONNECT_TIMEOUT_SECONDS = 10.0
+# Status screens (monitoring, bot): a hung node must not hold the caller and the node slot.
+QUICK_READ_CONNECT_SECONDS = 5.0
+QUICK_READ_TIMEOUT_SECONDS = 20.0
 _STREAM_CHUNK_SIZE = 1024 * 1024
 _TELEGRAM_OIDC_RELAY_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 MAX_AGENT_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -92,7 +97,8 @@ _AWG2_ROUTES_OLD_AGENT_DETAIL = (
     "на удалённом узле поддерживается с node agent 1.18.2"
 )
 
-_request_timeout_cap: ContextVar[float | None] = ContextVar("node_request_timeout_cap", default=None)
+# (connect, everything else)
+_request_timeout_cap: ContextVar[tuple[float, float] | None] = ContextVar("node_request_timeout_cap", default=None)
 
 
 def url_host(host: str) -> str:
@@ -105,31 +111,35 @@ def url_host(host: str) -> str:
 
 
 @contextmanager
-def node_request_timeout_cap(seconds: float) -> Iterator[None]:
+def node_request_timeout_cap(seconds: float, *, connect: float | None = None) -> Iterator[None]:
     """Caps every agent request timeout in this context, explicit ``timeout=`` included."""
-    token = _request_timeout_cap.set(seconds)
+    token = _request_timeout_cap.set((seconds if connect is None else connect, seconds))
     try:
         yield
     finally:
         _request_timeout_cap.reset(token)
 
 
-def _capped(value: float | None, cap: float) -> float:
+def node_quick_read() -> AbstractContextManager[None]:
+    """Short limits for read-only status requests. Never wrap calls that change the node."""
+    return node_request_timeout_cap(QUICK_READ_TIMEOUT_SECONDS, connect=QUICK_READ_CONNECT_SECONDS)
+
+
+def _capped(value: float | None, cap: float | None) -> float | None:
+    if cap is None:
+        return value
     return cap if value is None else min(float(value), cap)
 
 
-def _effective_timeout(timeout: float | httpx.Timeout | None) -> float | httpx.Timeout | None:
-    cap = _request_timeout_cap.get()
-    if cap is None:
-        return timeout
-    if isinstance(timeout, httpx.Timeout):
-        return httpx.Timeout(
-            connect=_capped(timeout.connect, cap),
-            read=_capped(timeout.read, cap),
-            write=_capped(timeout.write, cap),
-            pool=_capped(timeout.pool, cap),
-        )
-    return _capped(timeout, cap)
+def _effective_timeout(timeout: float | httpx.Timeout | None) -> httpx.Timeout:
+    parts = timeout if isinstance(timeout, httpx.Timeout) else httpx.Timeout(timeout)
+    connect_cap, cap = _request_timeout_cap.get() or (NODE_CONNECT_TIMEOUT_SECONDS, None)
+    return httpx.Timeout(
+        connect=_capped(parts.connect, min(connect_cap, NODE_CONNECT_TIMEOUT_SECONDS)),
+        read=_capped(parts.read, cap),
+        write=_capped(parts.write, cap),
+        pool=_capped(parts.pool, cap),
+    )
 
 
 # Requests allowed to run for minutes (patch build, backups, config apply, node update)
@@ -2451,7 +2461,7 @@ class RemoteNodeAdapter(NodeAdapter):
                 f"{self.base_url}{path}",
                 headers=self._headers(),
                 params=params,
-                timeout=httpx.Timeout(timeout, connect=30.0),
+                timeout=httpx.Timeout(timeout, connect=NODE_CONNECT_TIMEOUT_SECONDS),
                 **self._client_kwargs(),
             ) as response:
                 if response.status_code >= 400:

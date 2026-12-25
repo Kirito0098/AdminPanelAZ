@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 
 from app.models import Node, User, VpnConfig, VpnType
 from app.services.long_task_executor import run_long_task
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.telegram_api import send_message
@@ -112,6 +113,7 @@ class _ConfigNodeError(Exception):
     pass
 
 
+@node_quick_read()
 def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict[int, frozenset[str]]:
     if not configs:
         return {}
@@ -432,6 +434,7 @@ async def _get_accessible_config(ctx: BotContext, config_id: int) -> VpnConfig |
     return config
 
 
+@node_quick_read()
 def _fetch_profile_files(ctx: BotContext, config: VpnConfig) -> list[dict]:
     adapter = _node_adapter(ctx.db, config.node_id)
     if adapter is None:

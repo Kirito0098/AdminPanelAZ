@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import time
-from threading import Lock
 from typing import Any, Callable
 
 from app.services.ip_geo import parse_client_endpoint
+from app.services.node_remote_cache import get_cached_monitoring_overview
 
 logger = logging.getLogger(__name__)
 
 PROXY_MAPPINGS_CACHE_TTL_SEC = 45
-
-_cache_lock = Lock()
-# node_id -> (expires_at_monotonic, mappings)
-_mappings_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
-
 
 
 def normalize_proxy_host(host: str) -> str | None:
@@ -79,31 +73,19 @@ def match_client_ip(
 def get_mappings_for_proxy(
     adapter_factory: Callable[[int], Any],
     node_id: int,
-    *,
-    now: float | None = None,
 ) -> list[dict]:
     """Fetch proxy mappings with a process-local TTL cache (best-effort)."""
-    ttl = PROXY_MAPPINGS_CACHE_TTL_SEC
-    ts = time.monotonic() if now is None else now
 
-    if ttl > 0:
-        with _cache_lock:
-            entry = _mappings_cache.get(node_id)
-            if entry is not None and ts < entry[0]:
-                return entry[1]
-
-    mappings: list[dict] = []
-    try:
-        adapter = adapter_factory(node_id)
-        payload = adapter.mappings()
+    def _fetch() -> list[dict]:
+        try:
+            payload = adapter_factory(node_id).mappings()
+        except Exception:  # noqa: BLE001 - enrichment is optional; the overview must still build
+            logger.debug("proxy mappings fetch failed for node_id=%s", node_id, exc_info=True)
+            return []
         raw = payload.get("mappings") if isinstance(payload, dict) else None
-        if isinstance(raw, list):
-            mappings = [m for m in raw if isinstance(m, dict)]
-    except Exception:
-        logger.debug("proxy mappings fetch failed for node_id=%s", node_id, exc_info=True)
-        mappings = []
+        return [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
 
-    if ttl > 0:
-        with _cache_lock:
-            _mappings_cache[node_id] = (ts + ttl, mappings)
+    mappings, _from_cache = get_cached_monitoring_overview(
+        f"proxy:mappings:{node_id}", PROXY_MAPPINGS_CACHE_TTL_SEC, _fetch, share_build=True
+    )
     return mappings

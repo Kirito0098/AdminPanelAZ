@@ -319,14 +319,16 @@ export default function DashboardPage() {
         setPolicies({})
         setPoliciesError(null)
       }
-      const monitoring = await monitoringPromise
-      if (!isCurrent()) return
       if (user?.role !== 'admin') {
         setConnectionMap(null)
       }
-      setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
+      // Мониторинг опрашивает все узлы: список клиентов и файлы его не ждут.
       setLoadError(null)
+      if (!opts.silent) setLoading(false)
       void loadProfileFiles(configsData)
+      const monitoring = await monitoringPromise
+      if (!isCurrent()) return
+      setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
     } catch (err) {
       if (!isCurrent()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций'

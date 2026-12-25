@@ -347,3 +347,13 @@ describe('DashboardPage импорт CSV', () => {
     expect(notif.success).not.toHaveBeenCalled()
   })
 })
+
+describe('DashboardPage и медленный мониторинг', () => {
+  it('показывает клиентов и грузит файлы, не дожидаясь опроса узлов', async () => {
+    api.getMonitoring.mockReturnValueOnce(new Promise(() => {}))
+    renderPage()
+
+    await waitFor(() => expect(screen.getByTestId('cards').textContent).toContain('1 cards'))
+    expect(api.getConfigProfileFiles).toHaveBeenCalledWith([OPENVPN_CONFIG.id])
+  })
+})

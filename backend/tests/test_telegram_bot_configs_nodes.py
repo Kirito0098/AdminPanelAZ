@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
-from app.services import telegram_bot_data
+from app.services import node_adapter, telegram_bot_data
 from app.services.node_manager import set_active_node_id
 from app.services.profile_files import profile_files_batch_key
 from app.services.telegram_bot_handlers import configs as handler
@@ -640,3 +640,20 @@ def test_send_config_commits_before_node_profile_read(db, nodes, configs, monkey
 
     assert (sent, error) == (1, None)
     assert seen == [False]
+
+
+def test_bot_reads_from_the_node_are_short(ctx, nodes, configs, monkeypatch):
+    """All bot updates share one queue: a hung node must not hold it for the full HTTP timeout."""
+    limits: list[float] = []
+
+    class Adapter(FakeAdapter):
+        def _files(self, client_name):
+            limits.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
+            return super()._files(client_name)
+
+    monkeypatch.setattr(handler, "get_adapter_for_node", lambda node: Adapter(node.name))
+
+    handler._fetch_profile_files(ctx, configs[0])
+    handler._load_config_protocol_map(ctx, list(configs))
+
+    assert limits == [node_adapter.QUICK_READ_TIMEOUT_SECONDS] * 3

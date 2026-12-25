@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Node, NodeStatus, NodeSyncGroup, TrafficSessionState, VpnConfig, VpnType
 from app.schemas import (
     HaNodePresence,
@@ -31,6 +35,7 @@ from app.services.client_owners import (
 from app.services.feature_toggles import is_awg2_enabled, is_proxy_nodes_enabled
 from app.services.node_sync.groups import build_ha_metadata
 from app.services.ip_geo import is_local_geoip_loaded, lookup_ips_geo, parse_client_endpoint
+from app.services.node_adapter import node_quick_read
 from app.services.node_health_score import compute_node_health_score
 from app.services.node_manager import (
     NODE_KIND_PROXY,
@@ -38,6 +43,7 @@ from app.services.node_manager import (
     get_active_node,
     get_adapter_for_node,
     get_proxy_adapter,
+    node_metadata_dict,
 )
 from app.services.node_compare_metrics import extract_cidr_routes_count, get_traffic_totals_by_node
 from app.services.proxy_noc_enrich import get_mappings_for_proxy, match_client_ip, normalize_proxy_host
@@ -47,6 +53,9 @@ from app.services.wireguard_status import wireguard_peer_is_online as _wg_is_onl
 logger = logging.getLogger(__name__)
 
 HaMode = Literal["dedupe", "raw"]
+T = TypeVar("T")
+
+MAX_PARALLEL_NODES = 4
 
 
 def resolve_geoip_mode() -> Literal["local_mmdb", "ip_api", "none"]:
@@ -61,6 +70,8 @@ def _node_status_value(node: Node) -> str:
 
 def _exc_message(exc: BaseException) -> str:
     detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict) and detail.get("message"):
+        return str(detail["message"])
     if detail is not None:
         return str(detail)
     return str(exc)
@@ -113,12 +124,80 @@ def _load_awg2_peers_for_node(db: Session, adapter: Any) -> list[WireGuardPeer]:
     return fetch_awg2_peers_for_adapter(adapter)
 
 
+def _known_offline(node: Node) -> bool:
+    """The health check already marked the node offline; asking again would only cost a timeout."""
+    return (
+        not node.is_local
+        and node.status == NodeStatus.offline
+        and get_settings().node_health_sync_enabled
+    )
+
+
+def _ask_nodes(nodes: list[Node], ask: Callable[[Node], T]) -> list[T]:
+    """Run ``ask`` for several nodes at once; one hung node must not delay the others.
+
+    ``ask`` runs in worker threads: it must not touch the DB session and must not raise.
+    """
+
+    def _ask(node: Node) -> T:
+        with node_quick_read():
+            return ask(node)
+
+    if len(nodes) <= 1:
+        return [_ask(node) for node in nodes]
+    with ThreadPoolExecutor(
+        max_workers=min(MAX_PARALLEL_NODES, len(nodes)), thread_name_prefix="node-monitoring"
+    ) as pool:
+        # The node gate and the timeout cap live in context variables.
+        futures = [pool.submit(contextvars.copy_context().run, _ask, node) for node in nodes]
+        return [future.result() for future in futures]
+
+
+def _ask_node_state(node: Node, *, awg2_enabled: bool) -> dict[str, Any]:
+    try:
+        if not is_vpn_node(node):
+            services, error, server_ip = _probe_proxy_node(node)
+            return {"services": services, "error": error, "server_ip": server_ip}
+        adapter = get_adapter_for_node(node)
+        ovpn_clients, _ = adapter.get_openvpn_status_snapshot()
+        return {
+            "ovpn_clients": ovpn_clients,
+            "wireguard_peers": adapter.parse_wireguard_status(),
+            "amneziawg2_peers": fetch_awg2_peers_for_adapter(adapter) if awg2_enabled else [],
+            "services": adapter.get_service_status(),
+            "server_ip": adapter.get_server_ip(),
+            "cidr_routes_count": extract_cidr_routes_count(adapter, node_id=node.id),
+        }
+    except Exception as exc:  # noqa: BLE001 - shown on the node card; other nodes keep working
+        return {"error": _exc_message(exc)}
+
+
 def _collect_nodes_monitoring_data(db: Session) -> list[dict]:
     nodes = db.query(Node).order_by(Node.id.asc()).all()
     latest_metrics = get_latest_samples_by_node(db)
     traffic_totals = get_traffic_totals_by_node(db)
-    node_payloads: list[dict] = []
+    awg2_enabled = is_awg2_enabled(db)
+    proxy_enabled = is_proxy_nodes_enabled(db)
 
+    states: dict[int, dict[str, Any]] = {}
+    to_ask: list[Node] = []
+    for node in nodes:
+        if not is_vpn_node(node) and not proxy_enabled:
+            # Module off: keep the card visible, do not hit proxy_agent.
+            states[node.id] = {
+                "services": [
+                    _proxy_service_from_cache(node, active=False, detail="модуль proxy_nodes выключен")
+                ],
+                "server_ip": node.host,
+            }
+        elif _known_offline(node):
+            states[node.id] = {"error": node_metadata_dict(node).get("last_error") or "Узел недоступен"}
+        else:
+            to_ask.append(node)
+    answers = _ask_nodes(to_ask, lambda node: _ask_node_state(node, awg2_enabled=awg2_enabled))
+    states.update({node.id: answer for node, answer in zip(to_ask, answers, strict=True)})
+
+    node_payloads: list[dict] = []
     for node in nodes:
         sample = latest_metrics.get(node.id)
         payload = {
@@ -133,51 +212,16 @@ def _collect_nodes_monitoring_data(db: Session) -> list[dict]:
             "memory_percent": round(sample.memory_percent, 1) if sample else None,
             "total_traffic_bytes": traffic_totals.get(node.id),
             "cidr_routes_count": None,
+            **states[node.id],
         }
-        try:
-            if not is_vpn_node(node):
-                if not is_proxy_nodes_enabled(db):
-                    # Module off: keep the card visible, do not hit proxy_agent.
-                    payload["services"] = [
-                        _proxy_service_from_cache(
-                            node,
-                            active=False,
-                            detail="модуль proxy_nodes выключен",
-                        )
-                    ]
-                    payload["server_ip"] = node.host
-                else:
-                    services, error, server_ip = _probe_proxy_node(node)
-                    payload["services"] = services
-                    payload["error"] = error
-                    payload["server_ip"] = server_ip
-            else:
-                adapter = get_adapter_for_node(node)
-                ovpn_clients, _ = adapter.get_openvpn_status_snapshot()
-                ovpn_clients = _merge_openvpn_status_with_sessions(db, node.id, ovpn_clients)
-                wireguard_peers = adapter.parse_wireguard_status()
-                amneziawg2_peers = _load_awg2_peers_for_node(db, adapter)
-                payload.update(
-                    {
-                        "ovpn_clients": ovpn_clients,
-                        "wireguard_peers": wireguard_peers,
-                        "amneziawg2_peers": amneziawg2_peers,
-                        "services": adapter.get_service_status(),
-                        "server_ip": adapter.get_server_ip(),
-                        "cidr_routes_count": extract_cidr_routes_count(adapter, node_id=node.id),
-                    }
+        if is_vpn_node(node):
+            try:
+                payload["ovpn_clients"] = _merge_openvpn_status_with_sessions(
+                    db, node.id, payload["ovpn_clients"]
                 )
-        except Exception as exc:
-            payload["error"] = _exc_message(exc)
-            if is_vpn_node(node) and not payload["ovpn_clients"]:
-                try:
-                    payload["ovpn_clients"] = _merge_openvpn_status_with_sessions(
-                        db, node.id, []
-                    )
-                except Exception:
-                    logger.debug(
-                        "openvpn session fallback failed node_id=%s", node.id, exc_info=True
-                    )
+            except Exception as exc:  # noqa: BLE001 - keep what the node itself reported
+                logger.debug("openvpn session merge failed node_id=%s", node.id, exc_info=True)
+                payload["error"] = payload["error"] or _exc_message(exc)
         node_payloads.append(payload)
 
     return node_payloads
@@ -229,21 +273,19 @@ def _load_proxy_noc_context(db: Session) -> tuple[set[str], dict[str, list[dict[
     if not is_proxy_nodes_enabled(db):
         return set(), {}
 
-    proxy_nodes = db.query(Node).filter(Node.node_kind == NODE_KIND_PROXY).all()
-    proxy_ips: set[str] = set()
-    mappings_by_proxy_ip: dict[str, list[dict[str, Any]]] = {}
-
-    for proxy_node in proxy_nodes:
-        proxy_ip = normalize_proxy_host(proxy_node.host)
-        if not proxy_ip:
-            continue
-        proxy_ips.add(proxy_ip)
-
-        def _factory(_node_id: int, node: Node = proxy_node):
-            return get_proxy_adapter(node)
-
+    by_ip = {
+        proxy_ip: node
+        for node in db.query(Node).filter(Node.node_kind == NODE_KIND_PROXY).all()
+        if (proxy_ip := normalize_proxy_host(node.host))
+    }
+    online = {proxy_ip: node for proxy_ip, node in by_ip.items() if not _known_offline(node)}
+    mappings = _ask_nodes(
+        list(online.values()),
         # Copy list — get_mappings_for_proxy may return a shared cached reference.
-        mappings_by_proxy_ip[proxy_ip] = list(get_mappings_for_proxy(_factory, proxy_node.id))
+        lambda node: list(get_mappings_for_proxy(lambda _node_id: get_proxy_adapter(node), node.id)),
+    )
+    proxy_ips = set(by_ip)
+    mappings_by_proxy_ip = {proxy_ip: [] for proxy_ip in by_ip} | dict(zip(online, mappings, strict=True))
 
     return proxy_ips, mappings_by_proxy_ip
 
@@ -505,6 +547,7 @@ def _merge_openvpn_status_with_sessions(
     return merged
 
 
+@node_quick_read()
 def build_monitoring_overview_for_node(db: Session, node: Node) -> MonitoringOverview:
     if not is_vpn_node(node):
         try:

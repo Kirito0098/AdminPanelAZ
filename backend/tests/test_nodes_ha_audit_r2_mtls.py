@@ -99,8 +99,8 @@ def test_proxy_adapter_uses_per_node_gate_and_long_timeouts(monkeypatch):
 
     assert captured[0]["force_slot"] is True
     assert captured[0]["gate_key"] == "10.0.0.9:9101"
-    assert captured[0]["timeout"] > 30 + 60
-    assert captured[1]["timeout"] > 30
+    assert captured[0]["timeout"].read > 30 + 60
+    assert captured[1]["timeout"].read > 30
 
 
 def test_proxy_adapter_waits_on_node_http_gate(monkeypatch):
