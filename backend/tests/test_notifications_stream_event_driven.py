@@ -81,7 +81,7 @@ def test_stream_passes_viewer_id_and_does_not_wait_in_to_thread(monkeypatch):
     monkeypatch.setattr(asyncio, "to_thread", tracking_to_thread)
 
     async def main():
-        response = await notifications.notifications_stream(_Request(), ticket="t")
+        response = notifications.notifications_stream(_Request(), ticket="t")
         generator = response.body_iterator
         first = await asyncio.wait_for(generator.__anext__(), 2)
         assert first.startswith("event: update")
@@ -121,7 +121,7 @@ def test_stream_emits_update_again_after_tick_error(monkeypatch):
     monkeypatch.setattr(notifications, "notifications_stream_snapshot", snapshot)
 
     async def main():
-        response = await notifications.notifications_stream(_Request(), ticket="t")
+        response = notifications.notifications_stream(_Request(), ticket="t")
         generator = response.body_iterator
         first = await asyncio.wait_for(generator.__anext__(), 2)
         assert first.startswith("event: update")

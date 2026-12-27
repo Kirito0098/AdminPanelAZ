@@ -78,15 +78,19 @@ async def monitor_ws(websocket: WebSocket):
     from app.database import SessionLocal
 
     ticket = websocket.query_params.get("ticket", "")
-    auth_db = SessionLocal()
+
+    def _redeem_ticket() -> dict | None:
+        auth_db = SessionLocal()
+        try:
+            return stream_ticket_context(admin_from_stream_ticket(auth_db, ticket, "server_monitor"))
+        finally:
+            auth_db.close()
+
     try:
-        stream_admin = admin_from_stream_ticket(auth_db, ticket, "server_monitor")
-        stream_ctx = stream_ticket_context(stream_admin)
+        stream_ctx = await asyncio.to_thread(_redeem_ticket)
     except HTTPException:
         await websocket.close(code=1008)
         return
-    finally:
-        auth_db.close()
     iface = (websocket.query_params.get("iface") or "eth0").strip() or "eth0"
 
     def _stream_access_ok() -> bool:

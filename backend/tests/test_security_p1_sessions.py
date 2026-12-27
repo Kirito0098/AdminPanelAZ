@@ -283,7 +283,7 @@ def test_monitoring_stream_closes_after_session_revocation(tmp_path, monkeypatch
             return False
 
     async def _run():
-        response = await monitoring.monitoring_stream(_Request(), ticket=ticket, scope="node", ha_mode="dedupe")
+        response = monitoring.monitoring_stream(_Request(), ticket=ticket, scope="node", ha_mode="dedupe")
         generator = response.body_iterator
         first = await asyncio.wait_for(generator.__anext__(), 2)
         assert first.startswith("data:")

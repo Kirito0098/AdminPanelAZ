@@ -3,7 +3,7 @@
 HTTP boundary only: 45+ modules, 250+ routes, all mounted in `main.py` under runtime `_API_PREFIX`. Handlers validate/authorize and delegate to `app.services.*`. Child: `tg_mini/AGENTS.md` (Telegram Mini App API + static UI).
 
 ## CONVENTIONS
-- Sync `def` handlers with `db: Session = Depends(get_db)`; async only for streaming/WebSocket (`awg2`, `notifications`, `server_monitor`, `warper_updates_stream`, `telegram_webhook`).
+- Sync `def` handlers with `db: Session = Depends(get_db)`; async only for WebSocket (`server_monitor`), `telegram_webhook` and Mini App `send_my_message`. SSE endpoints are sync `def` that return an async generator: DB calls must not run on the event loop.
 - Auth deps: `require_admin` (admin-only), `get_current_user` (any), `get_tg_mini_user`/`require_tg_mini_admin` (mini-app). `users`/`unlock_codes` accept either admin session or mini-app token via decorators.
 - Every mutating admin handler calls `log_action(...)` (`app.services.action_log`).
 - Feature gating per handler: `get_feature_service()` + `module_disabled_message()` via `app.services.feature_guards`; `require_vpn_type` for protocol-scoped modules.

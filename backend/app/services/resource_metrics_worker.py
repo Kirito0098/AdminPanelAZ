@@ -6,6 +6,8 @@ import logging
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Node
+from app.services.monitoring_overview import _known_offline
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import is_vpn_node, get_adapter_for_node
 from app.services.admin_notify import admin_notify_service
 from app.services.resource_metrics import persist_sample, purge_old_samples
@@ -38,10 +40,10 @@ def _collect_all_nodes():
         from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
 
         for node in nodes:
-            if not is_vpn_node(node):
+            if not is_vpn_node(node) or _known_offline(node):
                 continue
             try:
-                with node_http_gate_nonblocking():
+                with node_quick_read(), node_http_gate_nonblocking():
                     adapter = get_adapter_for_node(node)
                     metrics = adapter.get_server_metrics()
                 # Sample and alert write to the DB: keep them out of the node slot.

@@ -1,6 +1,6 @@
 """Threads for long scheduled jobs: auto-backup, CIDR refresh, retention purge.
 
-``asyncio.to_thread`` uses the default executor (min(32, CPUs + 4) threads), which every
+``asyncio.to_thread`` uses the default executor (set in ``main.lifespan``), which every
 monitoring loop shares. A job that archives the DB or downloads provider lists for minutes
 would hold those threads and delay monitoring updates.
 """

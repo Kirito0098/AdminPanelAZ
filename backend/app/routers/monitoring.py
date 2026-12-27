@@ -154,7 +154,7 @@ def monitoring_incidents(
 
 
 @router.get("/stream")
-async def monitoring_stream(
+def monitoring_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
     scope: str = Query(default="node", pattern="^(node|all)$"),

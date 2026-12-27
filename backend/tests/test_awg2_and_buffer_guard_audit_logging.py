@@ -224,7 +224,7 @@ class _StreamRequest:
 
 
 async def _consume_awg2_stream(**kwargs):
-    response = await awg2_router.awg2_install_stream(
+    response = awg2_router.awg2_install_stream(
         request=_StreamRequest(),
         ticket="ticket",
         **kwargs,
@@ -248,15 +248,13 @@ def test_awg2_install_stream_on_replica_is_forbidden(db, topology, monkeypatch):
     _wire_install_stream(monkeypatch, db, replica, adapter, admin)
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(
-            awg2_router.awg2_install_stream(
-                request=SimpleNamespace(),
-                ticket="ticket",
-                mode="install",
-                preset=None,
-                template=None,
-                mtu=None,
-            )
+        awg2_router.awg2_install_stream(
+            request=SimpleNamespace(),
+            ticket="ticket",
+            mode="install",
+            preset=None,
+            template=None,
+            mtu=None,
         )
 
     assert exc.value.status_code == 403

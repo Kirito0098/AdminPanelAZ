@@ -804,7 +804,7 @@ def _iter_warper_update_sse(adapter) -> Iterator[str]:
 
 
 @router.get("/updates/stream")
-async def warper_updates_stream(
+def warper_updates_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
 ):
@@ -825,11 +825,17 @@ async def warper_updates_stream(
         finally:
             check_db.close()
 
+    def _open_adapter():
+        adapter_db = SessionLocal()
+        try:
+            return get_active_adapter(adapter_db)
+        finally:
+            adapter_db.close()
+
     async def event_generator():
-        db = SessionLocal()
         last_auth_check = 0.0
         try:
-            adapter = get_active_adapter(db)
+            adapter = await asyncio.to_thread(_open_adapter)
             chunks = iterate_in_thread(_iter_warper_update_sse(adapter))
             try:
                 async for chunk in chunks:
@@ -844,8 +850,6 @@ async def warper_updates_stream(
                 await chunks.aclose()
         except Exception as exc:
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
-        finally:
-            db.close()
 
     return StreamingResponse(
         event_generator(),

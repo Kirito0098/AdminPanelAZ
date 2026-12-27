@@ -10,7 +10,8 @@ from typing import Literal
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models import ActiveWebSession, User, UserRole
+from app.auth import web_session_revoked
+from app.models import User, UserRole
 from app.services.shared_state import pop_state, put_state
 
 StreamName = Literal[
@@ -22,17 +23,6 @@ _NAMESPACE = "stream_ticket"
 
 def _key(ticket: str) -> str:
     return hashlib.sha256(ticket.encode("utf-8")).hexdigest()
-
-
-def _session_revoked(db: Session, session_id: str | None) -> bool:
-    if not isinstance(session_id, str) or not session_id:
-        return False
-    return (
-        db.query(ActiveWebSession.id)
-        .filter(ActiveWebSession.session_id == session_id, ActiveWebSession.revoked_at.isnot(None))
-        .first()
-        is not None
-    )
 
 
 def issue_stream_ticket(user: User, stream: StreamName, *, session_id: str | None = None) -> str:
@@ -64,7 +54,7 @@ def redeem_stream_ticket_context(db: Session, ticket: str, stream: StreamName) -
     if token_version != (user.token_version or 0):
         return None
     sid = data.get("sid")
-    if isinstance(sid, str) and sid and _session_revoked(db, sid):
+    if isinstance(sid, str) and sid and web_session_revoked(db, sid):
         return None
     context = {"user_id": user_id, "tv": token_version, "sid": sid if isinstance(sid, str) and sid else None}
     setattr(user, "_stream_ticket_context", context)
@@ -102,7 +92,7 @@ def stream_access_allowed(db: Session, context: dict | None, *, require_admin: b
         return False
     if getattr(user, "must_change_password", False):
         return False
-    if _session_revoked(db, context.get("sid")):
+    if web_session_revoked(db, context.get("sid")):
         return False
     return True
 

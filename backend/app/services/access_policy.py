@@ -729,7 +729,7 @@ class AccessPolicyService:
             self.db.flush()
         return row
 
-    def _ovpn_target_reason(self, state: dict, row=None) -> str | None:
+    def _target_reason(self, state: dict, row=None) -> str | None:
         """Target block_reason: sticky user-level reasons win over computed block_mode."""
         sticky = _sticky_reason(row) if row is not None else None
         if sticky:
@@ -786,7 +786,7 @@ class AccessPolicyService:
             **self._traffic_human_fields(traffic_state),
         })
 
-    def _cleanup_ovpn_temp_block(self, row: OpenVpnAccessPolicy, now: datetime) -> bool:
+    def _cleanup_temp_block(self, row, now: datetime) -> bool:
         if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
             row.is_temp_blocked = False
             row.block_until = None
@@ -963,14 +963,14 @@ class AccessPolicyService:
                 banned.discard(client_name)
             return
         now = _now()
-        self._cleanup_ovpn_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             row.block_reason = None
         traffic_state = self._ovpn_traffic_state(row) if traffic_state is None else traffic_state
         self._cleanup_ovpn_traffic_limit(row, traffic_state, traffic_limit_changed=traffic_limit_changed)
         state = self._ovpn_state(row, now, traffic_state=traffic_state)
-        target_reason = self._ovpn_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         if state["is_blocked"] or self._openvpn_runtime_ban_active(node_id, client_name, row):
@@ -1161,34 +1161,6 @@ class AccessPolicyService:
             self.db.flush()
         return row
 
-    def _wg_target_reason(self, state: dict, row=None) -> str | None:
-        sticky = _sticky_reason(row) if row is not None else None
-        if sticky:
-            return sticky
-        if not state["is_blocked"]:
-            return None
-        mode = state["block_mode"]
-        if mode == "access_expired":
-            return "access_expired"
-        if mode == "permanent":
-            return "manual_permanent"
-        if mode == "temp":
-            return "manual_temp"
-        if mode == "traffic_limit":
-            return "traffic_limit"
-        return None
-
-    def _cleanup_wg_temp_block(self, row: WgAccessPolicy, now: datetime) -> bool:
-        if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
-            row.is_temp_blocked = False
-            row.block_until = None
-            row.block_days = None
-            if row.block_reason == "manual_temp":
-                row.block_reason = None
-            row.block_started_at = None
-            return True
-        return False
-
     # ── AmneziaWG2 ───────────────────────────────────────────────────────
 
     def _get_awg2(self, client_name: str) -> AmneziaWg2AccessPolicy:
@@ -1204,17 +1176,6 @@ class AccessPolicyService:
             self.db.add(row)
             self.db.flush()
         return row
-
-    def _cleanup_awg2_temp_block(self, row: AmneziaWg2AccessPolicy, now: datetime) -> bool:
-        if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
-            row.is_temp_blocked = False
-            row.block_until = None
-            row.block_days = None
-            if row.block_reason == "manual_temp":
-                row.block_reason = None
-            row.block_started_at = None
-            return True
-        return False
 
     def _apply_awg2_client_runtime(self, client_name: str, *, is_blocked: bool) -> dict | None:
         normalized = client_name.strip().lower()
@@ -1388,23 +1349,6 @@ class AccessPolicyService:
             consumed_bytes=consumed,
         )
 
-    def _awg2_target_reason(self, state: dict, row=None) -> str | None:
-        sticky = _sticky_reason(row) if row is not None else None
-        if sticky:
-            return sticky
-        if not state["is_blocked"]:
-            return None
-        mode = state["block_mode"]
-        if mode == "access_expired":
-            return "access_expired"
-        if mode == "permanent":
-            return "manual_permanent"
-        if mode == "temp":
-            return "manual_temp"
-        if mode == "traffic_limit":
-            return "traffic_limit"
-        return None
-
     def _awg2_state(
         self,
         row: AmneziaWg2AccessPolicy,
@@ -1467,7 +1411,7 @@ class AccessPolicyService:
             traffic_state = self._awg2_traffic_state(row)
         before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
-        self._cleanup_awg2_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
@@ -1496,7 +1440,7 @@ class AccessPolicyService:
             row.is_permanent_blocked = False
             row.block_reason = None
         state = self._awg2_state(row, now, traffic_state=traffic_state)
-        target_reason = self._awg2_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         after_blocked = bool(state["is_blocked"])
@@ -1770,7 +1714,7 @@ class AccessPolicyService:
             traffic_state = self._wg_traffic_state(row)
         before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
-        self._cleanup_wg_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
@@ -1799,7 +1743,7 @@ class AccessPolicyService:
             row.is_permanent_blocked = False
             row.block_reason = None
         state = self._wg_state(row, now, traffic_state=traffic_state)
-        target_reason = self._wg_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         after_blocked = bool(state["is_blocked"])
@@ -2109,11 +2053,11 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            self._cleanup_wg_temp_block(row, now)
+            self._cleanup_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
             state = self._wg_state(row, now, traffic_state=traffic_state)
-            target_reason = self._wg_target_reason(state, row=row)
+            target_reason = self._target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
             after_blocked = bool(state["is_blocked"])
@@ -2215,11 +2159,11 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            self._cleanup_awg2_temp_block(row, now)
+            self._cleanup_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
             state = self._awg2_state(row, now, traffic_state=traffic_state)
-            target_reason = self._awg2_target_reason(state, row=row)
+            target_reason = self._target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
             after_blocked = bool(state["is_blocked"])

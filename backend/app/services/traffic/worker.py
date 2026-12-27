@@ -11,6 +11,8 @@ from app.database import SessionLocal
 from app.models import Node
 from app.services.awg2_noc import fetch_awg2_peers_for_adapter
 from app.services.feature_toggles import is_awg2_enabled
+from app.services.monitoring_overview import _known_offline
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import is_vpn_node, get_adapter_for_node
 from app.services.traffic.collector import TrafficCollectorService, build_status_rows
 from app.services.background_gate import run_background_step
@@ -64,14 +66,14 @@ def _collect_all_nodes():
         from app.services.node_http_gate import NodeHttpBusy, node_http_gate_nonblocking
 
         for node in nodes:
-            if not is_vpn_node(node):
+            if not is_vpn_node(node) or _known_offline(node):
                 continue
             node_name = node.name
             node_started = time.perf_counter()
             wg_runtime_calls = 0
             clients_changed = 0
             try:
-                with node_http_gate_nonblocking():
+                with node_quick_read(), node_http_gate_nonblocking():
                     adapter = get_adapter_for_node(node)
                     ovpn = adapter.parse_openvpn_status()
                     wg = adapter.parse_wireguard_status()

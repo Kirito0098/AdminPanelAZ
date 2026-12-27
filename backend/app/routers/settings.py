@@ -1,5 +1,4 @@
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -63,12 +62,6 @@ _SETTINGS_FIELD_TO_FILE_KEY: dict[str, str] = {
 }
 
 
-def _read_config_files_parallel(adapter, filenames: tuple[str, ...]) -> dict[str, str]:
-    with ThreadPoolExecutor(max_workers=len(filenames)) as pool:
-        contents = list(pool.map(adapter.read_config_file, filenames))
-    return dict(zip(filenames, contents, strict=True))
-
-
 def _settings_response(
     current_user: User,
     *,
@@ -107,7 +100,8 @@ def get_settings(
     node = get_active_node(db)
     file_contents: dict[str, str] = {}
     if is_admin:
-        file_contents = _read_config_files_parallel(get_active_adapter(db), _CONFIG_FILE_NAMES)
+        adapter = get_active_adapter(db)
+        file_contents = {name: adapter.read_config_file(name) for name in _CONFIG_FILE_NAMES}
 
     return _settings_response(
         current_user,

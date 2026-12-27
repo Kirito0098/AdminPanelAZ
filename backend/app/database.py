@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 _is_sqlite = settings.database_url.startswith("sqlite")
 connect_args = {"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+# A request keeps its connection while it waits for a node: the default 15 let one hung node stall the panel.
+engine = create_engine(settings.database_url, connect_args=connect_args, pool_size=10, max_overflow=60)
 
 
 WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024

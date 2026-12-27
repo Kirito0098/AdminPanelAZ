@@ -21,6 +21,7 @@ from app.services.monitoring_overview import (
     _merge_openvpn_status_with_sessions,
     _openvpn_session_identity,
 )
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import is_vpn_node, get_active_node, get_adapter_for_node
 from app.services.shared_helpers import utcnow_naive as _utcnow
 from app.services.wireguard_status import wireguard_peer_is_online
@@ -92,6 +93,7 @@ def _awg2_peers_or_raise(adapter: Any) -> list[WireGuardPeer]:
         raise
 
 
+@node_quick_read()
 def _collect_node_payload(
     db: Session,
     node: Node,

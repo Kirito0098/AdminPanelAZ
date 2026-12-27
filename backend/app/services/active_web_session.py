@@ -11,6 +11,7 @@ from fastapi import Request
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.auth import web_session_revoked
 from app.config import get_settings
 from app.models import ActiveWebSession, RefreshToken
 from app.services.ip_restriction import ip_restriction_service
@@ -135,11 +136,7 @@ class ActiveWebSessionService:
             _touch_cache[session_id] = now_ts
 
     def is_session_revoked(self, db: Session, session_id: str) -> bool:
-        session_id = (session_id or "").strip()
-        if not session_id:
-            return False
-        row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()
-        return row is not None and row.revoked_at is not None
+        return web_session_revoked(db, (session_id or "").strip())
 
     def list_active_sessions(self, db: Session) -> list[ActiveWebSession]:
         if not self.is_enabled():

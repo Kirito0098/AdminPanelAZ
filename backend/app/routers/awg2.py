@@ -274,7 +274,7 @@ def apply_obfuscation(
 
 
 @router.get("/install/stream")
-async def awg2_install_stream(
+def awg2_install_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
     mode: str = Query(..., pattern="^(install|update)$"),
@@ -335,12 +335,18 @@ async def awg2_install_stream(
         finally:
             log_db.close()
 
+    def _open_adapter():
+        adapter_db = SessionLocal()
+        try:
+            return get_active_adapter(adapter_db)
+        finally:
+            adapter_db.close()
+
     async def event_generator():
-        db = SessionLocal()
         last_auth_check = 0.0
         outcome = "cancelled"
         try:
-            adapter = get_active_adapter(db)
+            adapter = await asyncio.to_thread(_open_adapter)
             chunks = iterate_in_thread(
                 _iter_awg2_install_sse(
                     adapter,
@@ -369,7 +375,6 @@ async def awg2_install_stream(
             outcome = "error"
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
         finally:
-            db.close()
             _log_stream_complete(outcome)
 
     return StreamingResponse(

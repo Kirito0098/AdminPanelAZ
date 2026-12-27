@@ -1,7 +1,9 @@
+import asyncio
 import fcntl
 import logging
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
@@ -396,6 +398,10 @@ async def lifespan(_: FastAPI):
     from app.services.health_checks import mark_app_started
 
     mark_app_started()
+    # The default is CPUs + 4: on a one-core VPS a few hung nodes would hold every shared thread.
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=32, thread_name_prefix="shared")
+    )
     seed_database()
     app_root = Path(__file__).resolve().parents[1]
     db_path = resolve_main_db_path()
