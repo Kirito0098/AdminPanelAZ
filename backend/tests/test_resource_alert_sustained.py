@@ -255,3 +255,25 @@ def test_migration_adds_and_backfills_sample_source(tmp_path, monkeypatch):
         (2, PANEL_SAMPLE_SOURCE_FULL),
     ]
     engine.dispose()
+
+
+def test_panel_cpu_is_measured_once_per_process(monkeypatch):
+    """A second reading in the same sample covers microseconds and shows 0%."""
+    from types import SimpleNamespace
+
+    from app.services import panel_resource_collector as collector
+
+    readings = iter([40.0])
+    process = SimpleNamespace(
+        cpu_percent=lambda interval=None: next(readings, 0.0),
+        memory_info=lambda: SimpleNamespace(rss=200 * 1024 * 1024),
+        cmdline=lambda: ["uvicorn", "app.main:app"],
+    )
+    monkeypatch.setattr(
+        collector, "_scan_stack_processes", lambda: {"panel": [process], "node_agent": [], "managed_vpn": []}
+    )
+
+    metrics = collector.collect_panel_metrics()
+
+    assert metrics["backend_cpu_percent"] == 40.0
+    assert metrics["total_panel_memory_mb"] == 200

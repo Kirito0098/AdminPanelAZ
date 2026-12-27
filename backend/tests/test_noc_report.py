@@ -125,3 +125,80 @@ def test_noc_period_session_stats_exclude_awg2(db):
     assert stats_by_node[node.id]["openvpn"] == 1.0
     assert stats_by_node[node.id]["wireguard"] == 1.0
     assert fleet_peaks["openvpn_peak"] == 1
+
+
+class _Scheduler:
+    """Runs ticks for one admin with a 09:00 UTC report."""
+
+    def __init__(self, monkeypatch, *, weekly: bool = False):
+        from types import SimpleNamespace
+
+        from app.services import noc_report_scheduler as scheduler
+
+        self.store: dict[str, str] = {}
+        self.sent: list[tuple[str, str]] = []
+        self.online = True
+        self.tick_fn = scheduler.process_user_noc_tick
+        self.user = SimpleNamespace(
+            id=1,
+            noc_daily_time=None if weekly else "09:00",
+            noc_weekly_dow="1" if weekly else None,
+            noc_weekly_time="09:00" if weekly else None,
+        )
+        self.settings = SimpleNamespace(
+            noc_report_daily_cron="", noc_report_weekly_cron="", noc_report_weekly_image_enabled=False
+        )
+        monkeypatch.setattr(scheduler, "_last_attempts", {})
+        monkeypatch.setattr("app.services.noc_schedule.effective_user_timezone", lambda _user: "UTC")
+        monkeypatch.setattr(scheduler, "_get_setting", lambda _db, key, default="": self.store.get(key, default))
+        monkeypatch.setattr(scheduler, "_set_setting", lambda _db, key, value, commit=False: self.store.update({key: value}))
+        monkeypatch.setattr(scheduler, "send_noc_report", self._send)
+
+    def _send(self, _db, *, period, recipients):
+        self.sent.append((period, self.now.strftime("%H:%M")))
+        return {"status": "sent", "sent": int(self.online)}
+
+    def tick(self, *clock: int, day: int = 7) -> None:
+        self.now = datetime(2026, 12, day, *clock, tzinfo=timezone.utc)
+        self.tick_fn(None, self.user, now=self.now, settings=self.settings)
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_noc_report_missed_at_its_minute_is_sent_once_later(monkeypatch, weekly):
+    # 7 December 2026 is a Monday.
+    run = _Scheduler(monkeypatch, weekly=weekly)
+    run.tick(8, 59, 59)
+    run.tick(9, 1, 0)
+    run.tick(9, 2, 0)
+    run.tick(11, 0, 0)
+
+    assert run.sent == [("weekly" if weekly else "daily", "09:01")]
+
+
+def test_noc_report_retries_with_a_pause_until_delivered(monkeypatch):
+    run = _Scheduler(monkeypatch)
+    run.online = False
+    for minute in range(0, 15):
+        run.tick(9, minute, 0)
+    run.online = True
+    for minute in range(15, 40):
+        run.tick(9, minute, 0)
+
+    assert run.sent == [("daily", "09:00"), ("daily", "09:10"), ("daily", "09:20")]
+
+
+def test_noc_report_is_not_sent_hours_late(monkeypatch):
+    run = _Scheduler(monkeypatch)
+    run.tick(12, 1, 0)
+
+    assert run.sent == []
+
+
+def test_noc_report_env_cron_is_caught_up(monkeypatch):
+    run = _Scheduler(monkeypatch)
+    run.user.noc_daily_time = None
+    run.settings.noc_report_daily_cron = "0 9 * * *"
+    run.tick(9, 5, 0)
+    run.tick(9, 6, 0)
+
+    assert run.sent == [("daily", "09:05")]

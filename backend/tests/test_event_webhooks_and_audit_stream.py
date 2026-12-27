@@ -355,3 +355,51 @@ def test_rotation_catalog_and_preview_do_not_leak_secret_edges(db, monkeypatch):
     assert preview["new_value"] not in preview["masked_new_value"]
     assert preview["new_value"][:4] not in preview["masked_new_value"]
     assert preview["new_value"][-4:] not in preview["masked_new_value"]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        (204, "delivered"),
+        (302, "failed"),
+        (401, "failed"),
+        (404, "failed"),
+        (408, "pending"),
+        (429, "pending"),
+        (503, "pending"),
+    ],
+)
+def test_receiver_refusal_is_not_a_delivery(db, monkeypatch, status_code, expected):
+    class _Client:
+        def __init__(self, **_kwargs): ...
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            return SimpleNamespace(status_code=status_code, text="body")
+
+    session_factory = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr(event_webhooks_mod, "SessionLocal", session_factory)
+    monkeypatch.setattr(event_webhooks_mod.httpx, "Client", _Client)
+    db.add(
+        WebhookDelivery(
+            event_action="login_success",
+            payload_json="{}",
+            url=f"https://{PUBLIC_IP}/hook",
+            destination_type="http",
+            status="pending",
+            attempts=0,
+            next_retry_at=event_webhooks_mod.datetime.now(event_webhooks_mod.timezone.utc),
+        )
+    )
+    db.commit()
+
+    event_webhook_service.process_pending_deliveries()
+
+    db.expire_all()
+    row = db.query(WebhookDelivery).one()
+    assert (row.status, row.last_status_code) == (expected, status_code)

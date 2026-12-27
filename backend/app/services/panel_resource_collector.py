@@ -186,6 +186,7 @@ def _scan_stack_processes() -> dict[StackRole, list[psutil.Process]]:
 
 
 def _proc_stats(procs: list[psutil.Process]) -> dict[str, Any]:
+    """Call once per process and sample: ``cpu_percent`` counts from the previous call."""
     cpu = 0.0
     rss = 0
     for proc in procs:
@@ -294,13 +295,14 @@ def collect_panel_metrics() -> dict[str, Any]:
     _ensure_cpu()
     stacks = _scan_stack_processes()
 
-    panel_stats = _proc_stats(stacks["panel"])
     node_agent_stats = _proc_stats(stacks["node_agent"])
     managed_vpn_stats = _proc_stats(stacks["managed_vpn"])
 
     backend_stats, workers, watchdog_mb, nginx_mb, frontend_dev_mb = _split_panel_stats(stacks["panel"])
 
-    total_panel_memory_mb = panel_stats["memory_mb"]
+    total_panel_memory_mb = (
+        backend_stats["memory_mb"] + (watchdog_mb or 0) + (nginx_mb or 0) + (frontend_dev_mb or 0)
+    )
     node_agent_memory_mb = node_agent_stats["memory_mb"]
     managed_vpn_memory_mb = managed_vpn_stats["memory_mb"]
     local_node_memory_mb = node_agent_memory_mb + managed_vpn_memory_mb

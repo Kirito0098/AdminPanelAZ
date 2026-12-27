@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -13,14 +13,13 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.noc_report import send_noc_report, send_weekly_image_report
-from app.services.noc_schedule import (
-    local_now_for_user,
-    should_run_daily,
-    should_run_weekly,
-)
+from app.services.noc_schedule import due_daily_slot, due_weekly_slot
 from app.services.background_gate import run_background_step
 
 logger = logging.getLogger(__name__)
+
+RETRY_PAUSE = timedelta(minutes=10)
+_last_attempts: dict[str, datetime] = {}
 
 
 def _is_telegram_enabled() -> bool:
@@ -34,24 +33,28 @@ def _last_run_key(period: str, user_id: int) -> str:
     return f"noc_report_{period}_last_run:{user_id}"
 
 
-def _already_ran_local_minute(db: Session, key: str, local_now: datetime) -> bool:
+def _already_sent(db: Session, key: str, slot: datetime) -> bool:
     last_raw = _get_setting(db, key, "")
     if not last_raw:
         return False
     try:
         last = datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=timezone.utc)
-        last_local = last.astimezone(local_now.tzinfo)
-        return (
-            last_local.year == local_now.year
-            and last_local.month == local_now.month
-            and last_local.day == local_now.day
-            and last_local.hour == local_now.hour
-            and last_local.minute == local_now.minute
-        )
     except ValueError:
         return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return last >= slot
+
+
+def _should_attempt(db: Session, key: str, slot: datetime | None, now: datetime) -> bool:
+    """True once per slot; a failed delivery is retried after a pause."""
+    if slot is None or _already_sent(db, key, slot):
+        return False
+    previous = _last_attempts.get(key)
+    if previous is not None and previous >= slot and now - previous < RETRY_PAUSE:
+        return False
+    _last_attempts[key] = now
+    return True
 
 
 def _actually_delivered(result: dict | None) -> bool:
@@ -72,28 +75,27 @@ def process_user_noc_tick(
     settings: Any,
 ) -> list[dict]:
     results: list[dict] = []
-    local = local_now_for_user(user, now)
 
-    if should_run_daily(user, now_utc=now, env_daily_cron=settings.noc_report_daily_cron):
-        key = _last_run_key("daily", user.id)
-        if not _already_ran_local_minute(db, key, local):
-            result = send_noc_report(db, period="daily", recipients=[user])
-            # Only stamp dedup on real delivery — skipped/zero-sent remain retryable.
-            if _actually_delivered(result):
-                _set_setting(db, key, now.isoformat(), commit=True)
-            results.append({"user_id": user.id, "period": "daily", **result})
+    key = _last_run_key("daily", user.id)
+    slot = due_daily_slot(user, now_utc=now, env_daily_cron=settings.noc_report_daily_cron)
+    if _should_attempt(db, key, slot, now):
+        result = send_noc_report(db, period="daily", recipients=[user])
+        # Only stamp dedup on real delivery — skipped/zero-sent remain retryable.
+        if _actually_delivered(result):
+            _set_setting(db, key, now.isoformat(), commit=True)
+        results.append({"user_id": user.id, "period": "daily", **result})
 
-    if should_run_weekly(user, now_utc=now, env_weekly_cron=settings.noc_report_weekly_cron):
-        key = _last_run_key("weekly", user.id)
-        if not _already_ran_local_minute(db, key, local):
-            result = send_noc_report(db, period="weekly", recipients=[user])
-            if settings.noc_report_weekly_image_enabled:
-                img = send_weekly_image_report(db, recipients=[user])
-                result["image"] = img
-            # Stamp if text OR weekly image was actually sent.
-            if _actually_delivered(result) or _actually_delivered(result.get("image")):
-                _set_setting(db, key, now.isoformat(), commit=True)
-            results.append({"user_id": user.id, "period": "weekly", **result})
+    key = _last_run_key("weekly", user.id)
+    slot = due_weekly_slot(user, now_utc=now, env_weekly_cron=settings.noc_report_weekly_cron)
+    if _should_attempt(db, key, slot, now):
+        result = send_noc_report(db, period="weekly", recipients=[user])
+        if settings.noc_report_weekly_image_enabled:
+            img = send_weekly_image_report(db, recipients=[user])
+            result["image"] = img
+        # Stamp if text OR weekly image was actually sent.
+        if _actually_delivered(result) or _actually_delivered(result.get("image")):
+            _set_setting(db, key, now.isoformat(), commit=True)
+        results.append({"user_id": user.id, "period": "weekly", **result})
 
     return results
 

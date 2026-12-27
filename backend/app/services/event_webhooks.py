@@ -63,6 +63,11 @@ WEBHOOK_EVENT_LABELS: dict[str, str] = {
 }
 
 
+def _is_permanent_refusal(status_code: int | None) -> bool:
+    """A redirect or a 4xx will not change on retry, except timeouts and rate limits."""
+    return status_code is not None and 300 <= status_code < 500 and status_code not in {408, 425, 429}
+
+
 class EventWebhookService:
     def get_settings(self, db: Session) -> dict[str, Any]:
         events_raw = _get_setting(db, WEBHOOK_SETTING_KEYS["events"], "[]")
@@ -202,9 +207,7 @@ class EventWebhookService:
                 response = client.post(url, content=body, headers=headers)
             if 200 <= response.status_code < 300:
                 return True, response.status_code, None
-            if response.status_code >= 500:
-                return False, response.status_code, response.text[:500]
-            return True, response.status_code, None
+            return False, response.status_code, response.text[:500]
         except Exception as exc:
             return False, None, _safe_delivery_error(exc, url)
 
@@ -235,12 +238,12 @@ class EventWebhookService:
                 if ok:
                     row.status = "delivered"
                     row.delivered_at = datetime.now(timezone.utc)
-                elif row.attempts >= max_attempts:
+                elif row.attempts >= max_attempts or _is_permanent_refusal(status_code):
                     row.status = "failed"
                 else:
                     row.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=retry_interval)
                 processed += 1
-            if rows:
+                # Per row: an interrupted batch must not resend what was already delivered.
                 db.commit()
             self._purge_delivered(db)
         except Exception:

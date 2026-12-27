@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -269,3 +269,33 @@ def test_connection_count_deduped_columns_migration_is_idempotent(tmp_path, monk
         "wireguard_deduped_count",
         "amneziawg2_deduped_count",
     } <= columns
+
+
+def _raising(exc):
+    def call(*_args):
+        raise exc
+
+    return call
+
+
+@pytest.mark.parametrize(
+    ("status", "awg2_error", "written"),
+    [
+        (NodeStatus.offline, None, 0),
+        (NodeStatus.online, HTTPException(status_code=504, detail="timeout"), 0),
+        (NodeStatus.online, HTTPException(status_code=409, detail="not installed"), 1),
+        (NodeStatus.online, HTTPException(status_code=404, detail="old agent"), 1),
+    ],
+)
+def test_unanswered_poll_is_a_gap_not_zero_clients(factory, monkeypatch, status, awg2_error, written):
+    with factory() as db:
+        db.add(Node(id=1, name="node-a", host="h1", is_local=False, status=status, node_kind="vpn"))
+        db.commit()
+        adapter = _adapter()
+        adapter.get_awg2_monitoring = _raising(awg2_error)
+        monkeypatch.setattr(connection_history, "is_awg2_enabled", lambda _db: True)
+        monkeypatch.setattr(connection_history, "is_vpn_node", lambda _node: True)
+        monkeypatch.setattr(connection_history, "get_adapter_for_node", lambda _node: adapter)
+
+        assert connection_history.collect_connection_samples(db) == written
+        assert db.query(ConnectionCountSample).count() == written

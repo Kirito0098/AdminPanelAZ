@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.services.cron_schedule import cron_matches_now, cron_weekday_value
 from app.services.notify_time import effective_user_timezone
+
+# A report missed at its minute (restart, no Telegram) is still sent within this time.
+CATCH_UP_WINDOW = timedelta(hours=3)
 
 
 def parse_hhmm(raw: str | None) -> tuple[int, int] | None:
@@ -40,20 +43,49 @@ def local_now_for_user(user: Any, now_utc: datetime) -> datetime:
     return now_utc.astimezone(ZoneInfo(tz_name))
 
 
-def should_run_daily(user: Any, *, now_utc: datetime, env_daily_cron: str) -> bool:
+def _last_local_slot(local: datetime, hour: int, minute: int, *, dow: int | None = None) -> datetime:
+    # fold=0: when the clock goes back, the repeated hour is still the same slot.
+    slot = local.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+    days_back = 0 if dow is None else (cron_weekday_value(local) - dow) % 7
+    slot -= timedelta(days=days_back)
+    if slot > local:
+        slot -= timedelta(days=1 if dow is None else 7)
+    return slot
+
+
+def _last_cron_slot(cron_expr: str, now_utc: datetime) -> datetime | None:
+    slot = now_utc.replace(second=0, microsecond=0)
+    while now_utc - slot <= CATCH_UP_WINDOW:
+        if cron_matches_now(cron_expr, slot):
+            return slot
+        slot -= timedelta(minutes=1)
+    return None
+
+
+def _within_window(slot: datetime | None, now_utc: datetime) -> datetime | None:
+    if slot is None:
+        return None
+    slot_utc = slot.astimezone(timezone.utc)
+    return slot_utc if now_utc - slot_utc <= CATCH_UP_WINDOW else None
+
+
+def due_daily_slot(user: Any, *, now_utc: datetime, env_daily_cron: str) -> datetime | None:
+    """UTC time the current daily report was planned for; None when nothing is due."""
+    local = local_now_for_user(user, now_utc)
+    now_utc = local.astimezone(timezone.utc)
     parsed = parse_hhmm(getattr(user, "noc_daily_time", None))
-    if parsed is not None:
-        local = local_now_for_user(user, now_utc)
-        hour, minute = parsed
-        return local.hour == hour and local.minute == minute
-    return cron_matches_now(env_daily_cron, now_utc if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc))
+    slot = _last_local_slot(local, *parsed) if parsed is not None else _last_cron_slot(env_daily_cron, now_utc)
+    return _within_window(slot, now_utc)
 
 
-def should_run_weekly(user: Any, *, now_utc: datetime, env_weekly_cron: str) -> bool:
+def due_weekly_slot(user: Any, *, now_utc: datetime, env_weekly_cron: str) -> datetime | None:
+    """UTC time the current weekly report was planned for; None when nothing is due."""
+    local = local_now_for_user(user, now_utc)
+    now_utc = local.astimezone(timezone.utc)
     dow = parse_cron_dow(getattr(user, "noc_weekly_dow", None))
     parsed = parse_hhmm(getattr(user, "noc_weekly_time", None))
     if dow is not None and parsed is not None:
-        local = local_now_for_user(user, now_utc)
-        hour, minute = parsed
-        return cron_weekday_value(local) == dow and local.hour == hour and local.minute == minute
-    return cron_matches_now(env_weekly_cron, now_utc if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc))
+        slot = _last_local_slot(local, *parsed, dow=dow)
+    else:
+        slot = _last_cron_slot(env_weekly_cron, now_utc)
+    return _within_window(slot, now_utc)

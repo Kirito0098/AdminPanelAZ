@@ -6,12 +6,14 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import ConnectionCountSample, Node, NodeStatus, VpnType
 from app.schemas import OpenVpnClient, WireGuardPeer
-from app.services.awg2_noc import fetch_awg2_peers_for_adapter
+from app.services.awg2 import Awg2NotInstalledError
+from app.services.awg2_noc import peers_from_awg2_monitoring
 from app.services.feature_toggles import is_awg2_enabled
 from app.services.monitoring_overview import (
     _aggregation_key_for_client,
@@ -78,16 +80,16 @@ def persist_connection_sample(
     return sample
 
 
-def _empty_payload(node: Node) -> dict[str, Any]:
-    return {
-        "node": node,
-        "openvpn_clients": [],
-        "wireguard_peers": [],
-        "amneziawg2_peers": [],
-        "openvpn_count": 0,
-        "wireguard_count": 0,
-        "amneziawg2_count": 0,
-    }
+def _awg2_peers_or_raise(adapter: Any) -> list[WireGuardPeer]:
+    try:
+        return peers_from_awg2_monitoring(adapter.get_awg2_monitoring())
+    except Awg2NotInstalledError:
+        return []
+    except HTTPException as exc:
+        # 409: AZ-AWG2 is not installed there; 404/405: the agent predates it.
+        if exc.status_code in (404, 405, 409):
+            return []
+        raise
 
 
 def _collect_node_payload(
@@ -95,13 +97,14 @@ def _collect_node_payload(
     node: Node,
     *,
     awg2_enabled: bool,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
+    """None when the node did not answer: a zero would read as "everyone disconnected"."""
     try:
         adapter = get_adapter_for_node(node)
         ovpn_clients, _ = adapter.get_openvpn_status_snapshot()
         ovpn_clients = _merge_openvpn_status_with_sessions(db, node.id, ovpn_clients)
         wg_peers = adapter.parse_wireguard_status()
-        awg2_peers = fetch_awg2_peers_for_adapter(adapter) if awg2_enabled else []
+        awg2_peers = _awg2_peers_or_raise(adapter) if awg2_enabled else []
         return {
             "node": node,
             "openvpn_clients": ovpn_clients,
@@ -115,7 +118,7 @@ def _collect_node_payload(
         }
     except Exception as exc:
         logger.warning("connection history: sample failed node_id=%s: %s", node.id, exc)
-        return _empty_payload(node)
+        return None
 
 
 def _deduped_wireguard_counts(
@@ -212,9 +215,10 @@ def collect_connection_samples(db: Session) -> int:
             continue
         status = node.status.value if hasattr(node.status, "value") else str(node.status)
         if status != NodeStatus.online.value and status != "online":
-            payloads.append(_empty_payload(node))
             continue
-        payloads.append(_collect_node_payload(db, node, awg2_enabled=awg2_enabled))
+        payload = _collect_node_payload(db, node, awg2_enabled=awg2_enabled)
+        if payload is not None:
+            payloads.append(payload)
     deduped = _deduped_counts_by_node(db, payloads)
     written = 0
     for payload in payloads:
