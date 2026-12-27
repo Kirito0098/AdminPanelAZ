@@ -12,6 +12,7 @@ interface CsvImportSummary {
   total?: unknown
   succeeded?: unknown
   failed?: unknown
+  truncated?: { succeeded?: number; failed?: number }
 }
 
 interface CsvImportFailure {
@@ -46,9 +47,10 @@ function noticeFromSummary(
   const summaryMessage = message.trim() || 'Импорт CSV завершён'
   if (failed.length === 0) return { type: 'success', message: summaryMessage }
   const shown = failed.slice(0, 3).map(failureLabel)
-  const more = failed.length > 3 ? ` и ещё ${failed.length - 3}` : ''
+  const failedCount = failed.length + (summary?.truncated?.failed ?? 0)
+  const more = failedCount > 3 ? ` и ещё ${failedCount - 3}` : ''
   return {
-    type: succeeded.length > 0 ? 'warning' : 'error',
+    type: succeeded.length > 0 || summary?.truncated?.succeeded ? 'warning' : 'error',
     message: `${summaryMessage}. Не импортировано: ${shown.join('; ')}${more}`,
   }
 }

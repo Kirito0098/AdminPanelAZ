@@ -286,3 +286,33 @@ def test_bulk_delete_with_confirmation_deletes(client, db):
     assert r.status_code == 200, r.text
     assert r.json()["succeeded"] == 1
     assert db.query(User).filter(User.username == "gone").count() == 0
+
+
+def test_bulk_failure_leaves_no_half_done_changes(client, db, monkeypatch):
+    first, second = _user(db, "first"), _user(db, "second")
+    first_id, second_id = first.id, second.id
+
+    def _delete(session, user, *_args, **_kwargs):
+        user.is_active = False
+        session.flush()
+        if user.id == first_id:
+            raise RuntimeError("boom")
+        session.commit()
+
+    monkeypatch.setattr(users_router, "_delete_user_core", _delete)
+
+    r = client.post(
+        "/api/users/bulk",
+        json={
+            "action": "delete",
+            "user_ids": [first_id, second_id],
+            "confirm_phrase": "УДАЛИТЬ",
+            "confirm_count": 2,
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    assert [item["username"] for item in r.json()["failed"]] == ["first"]
+    db.expire_all()
+    assert db.get(User, first_id).is_active is True
+    assert db.get(User, second_id).is_active is False

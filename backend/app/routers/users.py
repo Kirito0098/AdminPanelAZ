@@ -2553,6 +2553,7 @@ def bulk_users(
         if user is None:
             failed.append(BulkUsersFailure(user_id=uid, username="", error="Пользователь не найден"))
             continue
+        username = user.username
         try:
             warning = _apply_bulk_action(db, user, payload, current_user, request)
             succeeded += 1
@@ -2563,13 +2564,16 @@ def bulk_users(
             ):
                 notify_ids.append(user.id)
             if warning:
-                warnings.append(f"{user.username}: {warning}")
+                warnings.append(f"{username}: {warning}")
         except HTTPException as exc:
+            # Otherwise the next user's commit would save this one's half-done changes.
+            db.rollback()
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-            failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=detail))
+            failed.append(BulkUsersFailure(user_id=uid, username=username, error=detail))
         except Exception as exc:  # noqa: BLE001 — не прерывать остальных
-            logger.exception("bulk users action=%s user=%s failed", payload.action, user.id)
-            failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=str(exc)))
+            db.rollback()
+            logger.exception("bulk users action=%s user=%s failed", payload.action, uid)
+            failed.append(BulkUsersFailure(user_id=uid, username=username, error=str(exc)))
     # Одна фоновая рассылка на всю операцию: раньше на каждого абонента создавался
     # отдельный демон-поток send_tg_message, а токен читался из БД в цикле.
     notified = 0

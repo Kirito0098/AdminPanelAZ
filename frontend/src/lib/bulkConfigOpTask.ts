@@ -19,6 +19,8 @@ interface BulkOpResult {
   total?: unknown
   succeeded?: unknown
   failed?: unknown
+  /** Сколько записей сервер убрал из каждого списка, чтобы итог поместился. */
+  truncated?: { succeeded?: number; failed?: number }
 }
 
 function failedLabel(entry: BulkOpEntry): string {
@@ -46,14 +48,16 @@ export function describeBulkConfigOpTask(
   const succeeded = Array.isArray(result?.succeeded) ? (result.succeeded as BulkOpEntry[]) : []
   const total =
     typeof result?.total === 'number' ? result.total : succeeded.length + failed.length
-  const missing = Math.max(0, total - succeeded.length - failed.length)
+  const failedCount = failed.length + (result?.truncated?.failed ?? 0)
+  const succeededCount = succeeded.length + (result?.truncated?.succeeded ?? 0)
+  const missing = Math.max(0, total - succeededCount - failedCount)
   if (failed.length > 0 || missing > 0) {
     const shown = failed.slice(0, 3).map(failedLabel)
     if (missing > 0) shown.push(`без результата: ${missing}`)
-    const more = failed.length > 3 ? ` и ещё ${failed.length - 3}` : ''
+    const more = failedCount > 3 ? ` и ещё ${failedCount - 3}` : ''
     const details = `. Не выполнено: ${shown.join('; ')}${more}`
     return {
-      type: succeeded.length > 0 ? 'warning' : 'error',
+      type: succeededCount > 0 ? 'warning' : 'error',
       message: `${summary}${details}`,
     }
   }

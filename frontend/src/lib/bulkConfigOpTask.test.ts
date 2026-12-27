@@ -34,6 +34,22 @@ describe('describeBulkConfigOpTask', () => {
     expect(notice.message).toContain('not found')
   })
 
+  it('does not report entries dropped from an oversized result as missing', () => {
+    const notice = describeBulkConfigOpTask(
+      task({
+        message: 'Обработано 2000/2000, ошибок: 0',
+        result: {
+          total: 2000,
+          succeeded: [{ config_id: 1, client_name: 'alice', ok: true }],
+          failed: [],
+          truncated: { succeeded: 1999 },
+        },
+      }),
+    )
+
+    expect(notice).toEqual({ type: 'success', message: 'Обработано 2000/2000, ошибок: 0' })
+  })
+
   it('reports an error when every operation failed', () => {
     const notice = describeBulkConfigOpTask(
       task({

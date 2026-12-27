@@ -727,6 +727,7 @@ def _apply_create(
         if isinstance(outcome, tuple) and outcome:
             result["config_id"] = outcome[0].id
     except Exception as exc:
+        session.rollback()
         result["status"] = "error"
         result["error"] = str(exc)
         if _is_node_unreachable(exc):
@@ -754,6 +755,7 @@ def _apply_delete(
         if config is not None:
             deprovision_config(session, config=config, actor_username=actor.username, notify=False)
     except Exception as exc:
+        session.rollback()
         result["status"] = "error"
         result["error"] = str(exc)
         if _is_node_unreachable(exc):
@@ -1036,10 +1038,12 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
 
         errors: list[str] = []
         for config in in_plan:
+            label = f"{config.client_name} (node {config.node_id})"
             try:
                 deprovision_config(db, config=config, actor_username=actor.username, notify=False)
             except Exception as exc:  # не гасим всё удаление из-за одного конфига
-                errors.append(f"{config.client_name} (node {config.node_id}): {exc}")
+                db.rollback()
+                errors.append(f"{label}: {exc}")
 
         if errors:
             db.commit()

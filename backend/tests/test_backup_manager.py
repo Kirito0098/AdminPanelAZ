@@ -397,3 +397,37 @@ def test_retention_counts_only_archives_with_metadata(tmp_path: Path):
     assert {second, third} <= left
     assert first not in left
     assert stale_partial.name not in left
+
+
+def test_restore_does_not_load_the_database_into_memory(tmp_path: Path):
+    import tracemalloc
+
+    mgr = _manager(tmp_path)
+    mgr.db_path.unlink()
+    conn = sqlite3.connect(mgr.db_path)
+    conn.execute("CREATE TABLE t(x BLOB)")
+    conn.executemany("INSERT INTO t VALUES (zeroblob(?))", [(1024 * 1024,)] * 30)
+    conn.commit()
+    conn.close()
+    name = mgr.create_backup()["file_name"]
+
+    tracemalloc.start()
+    try:
+        applied = mgr.restore_backup(name)
+        mgr.apply_restore_payload(mgr.load_pre_restore_payload(Path(applied["pre_restore_snapshot"]).name))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 10 * 1024 * 1024
+    assert not list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+
+def test_abandoned_restore_payload_leaves_no_database_copy(tmp_path: Path):
+    mgr = _manager(tmp_path)
+    payload = mgr.load_restore_payload(mgr.create_backup()["file_name"])
+    assert list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+    del payload
+
+    assert not list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))

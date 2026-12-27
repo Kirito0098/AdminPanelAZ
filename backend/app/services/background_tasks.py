@@ -149,6 +149,58 @@ class BackgroundTaskCallable(Protocol):
         ...
 
 
+def _is_problem_entry(item: Any) -> bool:
+    return isinstance(item, dict) and bool(
+        item.get("error")
+        or item.get("warning")
+        or item.get("ok") is False
+        or item.get("success") is False
+        or item.get("status") in ("failed", "error")
+    )
+
+
+def _shrink_json_result(text: str, limit: int) -> str | None:
+    """Drop list entries until the result fits, successful ones first; None if that is impossible.
+
+    ``truncated`` tells how many entries each list lost.
+    """
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    truncated: dict[str, int] = {}
+    while len(text) > limit:
+        lists: list[tuple[int, int, dict[str, Any], str]] = []
+        for holder in [payload, *(value for value in payload.values() if isinstance(value, dict))]:
+            for key, value in holder.items():
+                if isinstance(value, list) and value:
+                    plain = sum(not _is_problem_entry(item) for item in value)
+                    lists.append((plain, len(value), holder, key))
+        if lists:
+            plain, size, holder, key = max(lists, key=lambda entry: entry[:2])
+            keep = (plain or size) // 2
+            kept: list[Any] = []
+            for item in holder[key]:
+                if plain and _is_problem_entry(item):
+                    kept.append(item)
+                elif keep > 0:
+                    kept.append(item)
+                    keep -= 1
+            truncated[key] = truncated.get(key, 0) + size - len(kept)
+            holder[key] = kept
+            payload["truncated"] = truncated
+        else:
+            strings = {key: value for key, value in payload.items() if isinstance(value, str)}
+            longest = max(strings, key=lambda key: len(strings[key]), default=None)
+            if longest is None or len(strings[longest]) < 100:
+                return None
+            payload[longest] = strings[longest][: len(strings[longest]) // 2] + "…"
+        text = json.dumps(payload, ensure_ascii=False)
+    return text
+
+
 class BackgroundTaskService:
     def _commit_with_retry(self, db: Session, apply_changes: Callable[[], None]) -> None:
         for attempt in range(_COMMIT_RETRY_ATTEMPTS):
@@ -168,7 +220,9 @@ class BackgroundTaskService:
         text = (value or "").strip()
         if len(text) <= MAX_OUTPUT_CHARS:
             return text
-        return text[:MAX_OUTPUT_CHARS] + "\n...[truncated]"
+        # A result cut in the middle is not JSON any more and the UI would lose it whole.
+        shrunk = _shrink_json_result(text, MAX_OUTPUT_CHARS)
+        return shrunk if shrunk is not None else text[:MAX_OUTPUT_CHARS] + "\n...[truncated]"
 
     def _parse_result_from_output(self, task_type: str, output: str | None) -> dict[str, Any] | None:
         if task_type == "vpn_network_publish" and output:
@@ -845,17 +899,6 @@ class BackgroundTaskService:
         )
 
         restart_cmd = panel_restart_command()
-        panel_restarted = False
-        requires_manual_restart = True
-
-        if progress_updater:
-            progress_updater(90, "Перезапуск панели…")
-
-        if _systemd_unit_installed():
-            schedule_controller_restart(PROJECT_ROOT)
-            panel_restarted = True
-            requires_manual_restart = False
-
         log_output = "\n".join(part for part in [stdout, stderr] if part).strip()
         access_url = ""
         for line in log_output.splitlines():
@@ -875,10 +918,6 @@ class BackgroundTaskService:
         message = f"Публикация применена: {mode_labels.get(mode, mode)}"
         if access_url:
             message += f". Откройте: {access_url}"
-        if panel_restarted:
-            message += ". Панель перезапускается через несколько секунд"
-        elif requires_manual_restart:
-            message += f". Перезапустите панель: {restart_cmd}"
 
         portal_access_url = ""
         if payload.get("configure_portal"):
@@ -900,6 +939,7 @@ class BackgroundTaskService:
                             "ssl_key": resolved_key,
                         },
                         None,
+                        restart_panel=False,
                     )
                     portal_access_url = str(portal_result.get("access_url") or "")
                     message += f". Портал: {portal_domain}"
@@ -910,6 +950,17 @@ class BackgroundTaskService:
                     ).strip()
                 except Exception as exc:
                     message += f". Портал не настроен: {exc}"
+
+        # Last: systemd stops the whole process group, a script still running would be killed.
+        panel_restarted = _systemd_unit_installed()
+        requires_manual_restart = not panel_restarted
+        if panel_restarted:
+            if progress_updater:
+                progress_updater(90, "Перезапуск панели…")
+            schedule_controller_restart(PROJECT_ROOT)
+            message += ". Панель перезапускается через несколько секунд"
+        else:
+            message += f". Перезапустите панель: {restart_cmd}"
 
         return {
             "message": message,
@@ -928,6 +979,8 @@ class BackgroundTaskService:
         self,
         payload: dict[str, object],
         progress_updater: Callable[[int, str, str | None], None] | None = None,
+        *,
+        restart_panel: bool = True,
     ) -> dict[str, str | bool]:
         from app.services.env_file import EnvFileService
         from app.services.panel_publish_info import panel_restart_command
@@ -990,7 +1043,7 @@ class BackgroundTaskService:
         panel_restarted = False
         requires_manual_restart = mode.startswith("uvicorn_") if mode else False
 
-        if requires_manual_restart and _systemd_unit_installed():
+        if restart_panel and requires_manual_restart and _systemd_unit_installed():
             if progress_updater:
                 progress_updater(90, "Перезапуск панели (обновлён TLS)…")
             schedule_controller_restart(PROJECT_ROOT)

@@ -11,10 +11,11 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import IO
 
 from fastapi import HTTPException, status
 
-from app.services.atomic_file import atomic_write_bytes
+from app.services.atomic_file import atomic_move_into_place, atomic_write_bytes
 from app.services.backup_telegram_privacy import (
     ENCRYPTED_SUFFIX,
     archive_is_encrypted,
@@ -42,28 +43,39 @@ _PRE_RESTORE_STAMP = "%Y%m%d_%H%M%S_%f"
 _PRE_RESTORE_ID = re.compile(r"\d{8}_\d{6}_\d{6}")
 
 
-def validate_sqlite_bytes(data: bytes, label: str) -> None:
-    """Reject a restore before any live file is touched if the archived database is damaged."""
+def validate_sqlite_file(path: Path, label: str) -> None:
+    """Reject a restore before any live file is touched if the archived database is damaged.
+
+    ``path`` must be a private copy: a WAL-mode database grows -wal/-shm next to itself even when opened read-only.
+    """
     invalid = HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=f"{label} в архиве повреждена — восстановление отменено, текущие данные не изменены",
     )
-    if not data.startswith(_SQLITE_HEADER):
-        raise invalid
-    # A WAL-mode copy grows -wal/-shm next to itself even when opened read-only.
-    with tempfile.TemporaryDirectory(prefix="adminpanelaz-restore-check-") as tmp_dir:
-        tmp = Path(tmp_dir) / "check.db"
-        tmp.write_bytes(data)
+    with path.open("rb") as fh:
+        if fh.read(len(_SQLITE_HEADER)) != _SQLITE_HEADER:
+            raise invalid
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
         try:
-            conn = sqlite3.connect(f"file:{tmp.as_posix()}?mode=ro", uri=True)
-            try:
-                result = conn.execute("PRAGMA integrity_check(1)").fetchone()
-            finally:
-                conn.close()
-        except sqlite3.DatabaseError as exc:
-            raise invalid from exc
+            result = conn.execute("PRAGMA integrity_check(1)").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise invalid from exc
+    finally:
+        remove_sqlite_sidecars(path)
     if not result or result[0] != "ok":
         raise invalid
+
+
+_DATABASE_LABELS = {"db": "База панели", "cidr_db": "База CIDR"}
+_StagedDatabases = dict[str, tuple[tempfile.TemporaryDirectory, Path]]
+
+
+def _discard_staged(staged: _StagedDatabases) -> None:
+    for directory, _path in staged.values():
+        directory.cleanup()
 
 
 def _write_private_bytes(path: Path, data: bytes) -> None:
@@ -99,6 +111,8 @@ class BackupManager:
     PARTIAL_SUFFIX = ".partial"
     STALE_PARTIAL_SECONDS = 24 * 3600
     SNAPSHOT_TMP_PREFIX = ".tmp_dbsnap_"
+    # .tmp_* is gitignored: the staged database holds secrets.
+    STAGING_PREFIX = ".tmp_restore_"
     ARCHIVE_SUFFIX = ".tar.gz"
     ENCRYPTED_ARCHIVE_SUFFIX = ARCHIVE_SUFFIX + ENCRYPTED_SUFFIX
 
@@ -348,20 +362,17 @@ class BackupManager:
         restored: list[str] = []
         restored_configs: dict[str, str] = {}
         files: dict[str, bytes] = {}
+        databases: dict[str, tarfile.TarInfo] = {}
+        staged: _StagedDatabases = {}
 
         with tarfile.open(archive_path, "r:gz") as tar:
             members = {m.name: m for m in tar.getmembers()}
-            if "data/adminpanel.db" in members:
-                extracted = tar.extractfile(members["data/adminpanel.db"])
-                if extracted:
-                    files["db"] = extracted.read()
-                    restored.append("db")
-
-            if "data/cidr/cidr.db" in members and self.cidr_db_path is not None:
-                extracted = tar.extractfile(members["data/cidr/cidr.db"])
-                if extracted:
-                    files["cidr_db"] = extracted.read()
-                    restored.append("cidr_db")
+            for role, member_name in (("db", "data/adminpanel.db"), ("cidr_db", "data/cidr/cidr.db")):
+                member = members.get(member_name)
+                if member is None or not member.isfile() or (role == "cidr_db" and self.cidr_db_path is None):
+                    continue
+                databases[role] = member
+                restored.append(role)
 
             if "env/.env" in members:
                 extracted = tar.extractfile(members["env/.env"])
@@ -386,34 +397,56 @@ class BackupManager:
                     files["awg2"] = extracted.read()
                     restored.append("awg2")
 
-        if not restored:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Архив не содержит данных для восстановления",
-            )
-        if "db" in files:
-            validate_sqlite_bytes(files["db"], "База панели")
-        if "cidr_db" in files:
-            validate_sqlite_bytes(files["cidr_db"], "База CIDR")
-        self._ensure_restore_space(self._restore_targets(files))
+            if not restored:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Архив не содержит данных для восстановления",
+                )
+            sizes = {role: member.size for role, member in databases.items()}
+            self._ensure_restore_space(sizes, files)
+            try:
+                for role, member in databases.items():
+                    extracted = tar.extractfile(member)
+                    if extracted is not None:
+                        self._stage_database(role, extracted, staged)
+            except BaseException:
+                _discard_staged(staged)
+                raise
         return {
             "restored": restored,
             "file_name": file_name,
             "configs": restored_configs,
             "_files": files,
+            "_staged": staged,
         }
 
-    def _restore_targets(self, files: dict[str, bytes]) -> list[tuple[str, Path, bytes]]:
-        targets: list[tuple[str, Path, bytes]] = []
-        if "db" in files:
-            targets.append(("db", self.db_path, files["db"]))
-        if "cidr_db" in files and self.cidr_db_path is not None:
-            targets.append(("cidr_db", self.cidr_db_path, files["cidr_db"]))
-        if "env" in files:
-            targets.append(("env", self.env_path, files["env"]))
-        return targets
+    def _live_paths(self) -> dict[str, Path]:
+        paths = {"db": self.db_path, "cidr_db": self.cidr_db_path, "env": self.env_path}
+        return {role: path for role, path in paths.items() if path is not None}
 
-    def _ensure_restore_space(self, targets: list[tuple[str, Path, bytes]]) -> None:
+    def _stage_database(self, role: str, source: IO[bytes], staged: _StagedDatabases) -> None:
+        """Copy the database next to the live one, so that memory use does not depend on its size."""
+        live = self._live_paths()[role]
+        self._remove_stale_staging(live.parent)
+        # The directory goes away with the payload when a restore stops before the replacement.
+        directory = tempfile.TemporaryDirectory(dir=live.parent, prefix=self.STAGING_PREFIX)
+        path = Path(directory.name) / live.name
+        staged[role] = (directory, path)
+        with path.open("wb") as fh:
+            shutil.copyfileobj(source, fh, 1024 * 1024)
+        validate_sqlite_file(path, _DATABASE_LABELS[role])
+
+    def _remove_stale_staging(self, parent: Path) -> None:
+        """Left behind when the process was killed in the middle of a restore."""
+        cutoff = time.time() - self.STALE_PARTIAL_SECONDS
+        for leftover in parent.glob(f"{self.STAGING_PREFIX}*"):
+            try:
+                if leftover.stat().st_mtime < cutoff:
+                    shutil.rmtree(leftover, ignore_errors=True)
+            except OSError:
+                continue
+
+    def _ensure_restore_space(self, database_sizes: dict[str, int], files: dict[str, bytes]) -> None:
         """Refuse up front: running out of disk mid-restore would happen after node overlays were applied."""
         required: dict[int, tuple[Path, int]] = {}
 
@@ -423,10 +456,15 @@ class BackupManager:
             anchor, total = required.get(dev, (directory, 0))
             required[dev] = (anchor, total + size)
 
-        for _role, path, data in targets:
+        sizes = dict(database_sizes)
+        if "env" in files:
+            sizes["env"] = len(files["env"])
+        live_paths = self._live_paths()
+        for role, size in sizes.items():
+            path = live_paths[role]
             if path.exists():
                 need(self.backup_root, path.stat().st_size)
-            need(path.parent, len(data))
+            need(path.parent, size)
         for anchor, size in required.values():
             if shutil.disk_usage(anchor).free < size + self.RESTORE_FREE_SPACE_MARGIN:
                 raise HTTPException(
@@ -435,19 +473,29 @@ class BackupManager:
                 )
 
     def apply_restore_payload(self, payload: dict) -> dict:
-        targets = self._restore_targets(payload.get("_files") or {})
+        files: dict[str, bytes] = payload.get("_files") or {}
+        staged: _StagedDatabases = payload.get("_staged") or {}
+        try:
+            return self._apply_restore_files(payload, files, staged)
+        finally:
+            _discard_staged(staged)
+
+    def _apply_restore_files(self, payload: dict, files: dict[str, bytes], staged: _StagedDatabases) -> dict:
+        targets = [
+            (role, path) for role, path in self._live_paths().items() if role in staged or (role == "env" and role in files)
+        ]
         snapshot = (
-            self._snapshot_live_files(
-                [(role, path) for role, path, _data in targets],
-                keep_snapshot_id=payload.get("_pre_restore_source"),
-            )
+            self._snapshot_live_files(targets, keep_snapshot_id=payload.get("_pre_restore_source"))
             if targets
             else None
         )
         replaced: list[tuple[str, Path]] = []
         try:
-            for role, path, data in targets:
-                atomic_write_bytes(path, data)
+            for role, path in targets:
+                if role in staged:
+                    atomic_move_into_place(staged[role][1], path)
+                else:
+                    atomic_write_bytes(path, files[role])
                 replaced.append((role, path))
                 if role in self.SQLITE_ROLES:
                     # A leftover WAL of the old database would be replayed onto the restored file.
@@ -525,7 +573,10 @@ class BackupManager:
             saved = snapshot / self.PRE_RESTORE_NAMES[role] if snapshot is not None else None
             try:
                 if saved is not None and saved.exists():
-                    atomic_write_bytes(path, saved.read_bytes())
+                    with tempfile.TemporaryDirectory(dir=path.parent, prefix=self.STAGING_PREFIX) as directory:
+                        copy = Path(directory) / path.name
+                        shutil.copyfile(saved, copy)
+                        atomic_move_into_place(copy, path)
                 else:
                     path.unlink(missing_ok=True)
                 remove_sqlite_sidecars(path)
@@ -570,25 +621,30 @@ class BackupManager:
     def load_pre_restore_payload(self, snapshot_id: str) -> dict:
         """Roll back a restore: the copy holds only the DB, CIDR DB and .env it replaced."""
         snapshot = self._resolve_pre_restore_snapshot(snapshot_id)
-        files: dict[str, bytes] = {}
-        for role, name in self.PRE_RESTORE_NAMES.items():
-            if role == "cidr_db" and self.cidr_db_path is None:
-                continue
-            path = snapshot / name
-            if path.is_file():
-                files[role] = path.read_bytes()
-        if not files:
+        saved = {
+            role: snapshot / name
+            for role, name in self.PRE_RESTORE_NAMES.items()
+            if role in self._live_paths() and (snapshot / name).is_file()
+        }
+        if not saved:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Копия перед восстановлением пуста")
-        if "db" in files:
-            validate_sqlite_bytes(files["db"], "База панели")
-        if "cidr_db" in files:
-            validate_sqlite_bytes(files["cidr_db"], "База CIDR")
-        self._ensure_restore_space(self._restore_targets(files))
+        files = {"env": saved["env"].read_bytes()} if "env" in saved else {}
+        databases = {role: path for role, path in saved.items() if role in self.SQLITE_ROLES}
+        self._ensure_restore_space({role: path.stat().st_size for role, path in databases.items()}, files)
+        staged: _StagedDatabases = {}
+        try:
+            for role, path in databases.items():
+                with path.open("rb") as source:
+                    self._stage_database(role, source, staged)
+        except BaseException:
+            _discard_staged(staged)
+            raise
         return {
-            "restored": list(files),
+            "restored": list(saved),
             "file_name": snapshot_id,
             "configs": {},
             "_files": files,
+            "_staged": staged,
             "_pre_restore_source": snapshot_id,
         }
 
