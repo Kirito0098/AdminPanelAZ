@@ -153,6 +153,8 @@ def test_bulk_delete_sends_one_notice_and_drops_clients_missing_on_the_node(
     )
     notify = MagicMock()
     monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", notify)
+    # The in-memory test database is one shared connection, unsafe for parallel workers.
+    monkeypatch.setattr(bulk_config_ops, "get_settings", lambda: SimpleNamespace(bulk_config_op_max_workers=1))
 
     result = bulk_config_ops.run_bulk_config_op(
         operation="delete",
