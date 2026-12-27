@@ -416,3 +416,26 @@ def test_awg2_state_archive_streams_body_to_temp_file(agent_main, monkeypatch, t
     assert (amnezia / "server.conf").is_file()
     assert (overlay / "clients" / "antizapret" / "alice" / "alice.conf").is_file()
     assert expiry.read_text(encoding="utf-8").startswith("alice")
+
+
+@pytest.mark.parametrize("held_by", ["thread", "process"])
+def test_mutation_is_refused_when_the_node_stays_busy(agent_main, monkeypatch, tmp_path, held_by):
+    """The panel stops waiting after 30 s; the agent must not run the command later."""
+    import fcntl
+
+    monkeypatch.setenv("NODE_AGENT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(agent_main, "MUTATION_LOCK_WAIT_SECONDS", 0.2)
+    calls: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        if held_by == "thread":
+            with agent_main._agent_mutation_lock():
+                error = pool.submit(agent_main._run_mutation, calls.append, "block").exception(timeout=5)
+        else:
+            with (tmp_path / "agent-mutations.lock").open("a+") as other:
+                fcntl.flock(other.fileno(), fcntl.LOCK_EX)
+                error = pool.submit(agent_main._run_mutation, calls.append, "block").exception(timeout=5)
+        assert error.status_code == 503
+        assert calls == []
+
+        pool.submit(agent_main._run_mutation, calls.append, "later").result(timeout=5)
+    assert calls == ["later"]

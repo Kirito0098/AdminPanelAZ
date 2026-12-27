@@ -147,12 +147,16 @@ def _rotate_due_nodes_once() -> None:
         db.close()
 
 
+FIRST_CHECK_DELAY_SECONDS = 300
+
+
 async def run_node_key_rotation_loop() -> None:
     """Key rotation loop — re-checks FEATURE_KEY_ROTATION_ENABLED and settings each tick."""
+    # The first check comes soon: a panel restarted every day would never reach a full interval.
+    delay = FIRST_CHECK_DELAY_SECONDS
     while True:
-        settings = get_settings()
-        interval = max(3600, int(settings.node_api_key_rotation_check_hours or 24) * 3600)
-        await asyncio.sleep(interval)
+        await asyncio.sleep(delay)
+        delay = max(3600, int(get_settings().node_api_key_rotation_check_hours or 24) * 3600)
         try:
             if not _is_key_rotation_enabled():
                 logger.debug("node_key_rotation skipped — FEATURE_KEY_ROTATION_ENABLED disabled or rotation days off")

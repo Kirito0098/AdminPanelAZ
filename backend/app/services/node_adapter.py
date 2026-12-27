@@ -293,6 +293,16 @@ def _raise_response_too_large(limit: int) -> None:
     raise_link_error(CODE_ERROR, f"Ответ агента узла превышает допустимый размер ({limit_mb} МБ)")
 
 
+def _hold_ssh_tunnel(url: str) -> AbstractContextManager[None]:
+    from app.services.ssh_tunnel_pool import hold_tunnel_for_url
+
+    try:
+        return hold_tunnel_for_url(url)
+    except ValueError:
+        # An unbuildable address is reported by the request itself.
+        return nullcontext()
+
+
 def node_agent_request(
     method: str,
     url: str,
@@ -326,7 +336,7 @@ def node_agent_request(
         else nullcontext()
     )
     supports_stream = callable(getattr(client, "stream", None))
-    with slot:
+    with slot, _hold_ssh_tunnel(url):
         try:
             if not supports_stream:
                 response = client.request(
@@ -2448,7 +2458,7 @@ class RemoteNodeAdapter(NodeAdapter):
 
         deadline = time.monotonic() + float(timeout)
         try:
-            with httpx.stream(
+            with _hold_ssh_tunnel(self.base_url), httpx.stream(
                 "GET",
                 f"{self.base_url}{path}",
                 headers=self._headers(),

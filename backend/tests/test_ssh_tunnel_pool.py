@@ -10,7 +10,7 @@ import asyncssh
 import pytest
 
 from app.services.crypto import encrypt_secret
-from app.services.ssh_tunnel_pool import EnsureResult, SshTunnelError, SshTunnelPool
+from app.services.ssh_tunnel_pool import EnsureResult, SshTunnelError, SshTunnelPool, hold_tunnel_for_url
 
 pytestmark = pytest.mark.slow
 
@@ -553,3 +553,24 @@ def test_session_opened_while_pool_shut_down_is_closed(monkeypatch):
         pool.shutdown()
 
     assert nodes.connections["198.51.100.1"][0].listener.closed is True
+
+
+def test_expire_idle_keeps_a_tunnel_with_a_running_request(monkeypatch):
+    nodes = _Nodes(monkeypatch)
+    clock = [1000.0]
+    pool = SshTunnelPool(start_cleaner=False, idle_timeout_seconds=600, time_fn=lambda: clock[0])
+    monkeypatch.setattr("app.services.ssh_tunnel_pool._pool_singleton", pool)
+    try:
+        port = pool.ensure(nodes.node(1, "198.51.100.1")).local_port
+        listener = nodes.connections["198.51.100.1"][0].listener
+        with hold_tunnel_for_url(f"http://127.0.0.1:{port}/configs/apply"):
+            clock[0] += 900
+            pool.expire_idle()
+            assert not listener.closed
+        pool.expire_idle()
+        assert not listener.closed
+        clock[0] += 601
+        pool.expire_idle()
+        assert listener.closed
+    finally:
+        pool.shutdown()

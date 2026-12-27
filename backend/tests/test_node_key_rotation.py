@@ -370,3 +370,28 @@ def test_manual_key_change_drops_pending_key(db, monkeypatch):
     db.refresh(node)
     assert node.api_key_pending_encrypted == ""
     assert get_api_key_plain(node) == "new-secret-key"
+
+
+def test_first_check_does_not_wait_for_a_full_interval(monkeypatch):
+    """A panel restarted every day must still reach the check."""
+    delays: list[float] = []
+
+    async def fake_sleep(seconds):
+        delays.append(seconds)
+        if len(delays) > 1:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(
+        rotation, "get_settings", lambda: SimpleNamespace(node_api_key_rotation_check_hours=24)
+    )
+    monkeypatch.setattr(rotation, "_is_key_rotation_enabled", lambda: False)
+
+    async def run():
+        with patch.object(rotation.asyncio, "sleep", side_effect=fake_sleep):
+            await rotation.run_node_key_rotation_loop()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+
+    assert delays[0] <= 600
+    assert delays[1] == 24 * 3600

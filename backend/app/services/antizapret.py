@@ -419,7 +419,8 @@ class AntiZapretService:
         clients: list[str] = []
         for line in output.splitlines():
             line = line.strip()
-            if line and not line.startswith("OpenVPN") and line != "client names:":
+            # The header has spaces; a client may be named OpenVPN-something.
+            if line and not (line.startswith("OpenVPN") and " " in line) and line != "client names:":
                 clients.append(line)
         return clients
 
@@ -459,7 +460,8 @@ class AntiZapretService:
         clients: list[str] = []
         for line in output.splitlines():
             line = line.strip()
-            if line and not line.startswith("WireGuard") and line != "client names:":
+            # The header has spaces; a client may be named WireGuard-something.
+            if line and not (line.startswith("WireGuard") and " " in line) and line != "client names:":
                 clients.append(line)
         return clients
 
