@@ -19,7 +19,8 @@ extract() {
   done
 }
 
-SETUP_ENV_FNS="$(extract "$ROOT_DIR/install.sh" is_placeholder_secret generate_admin_password env_get env_set setup_env)"
+SETUP_ENV_FNS="$(extract "$ROOT_DIR/install.sh" is_placeholder_secret generate_admin_password env_get env_set panel_db_file \
+  panel_is_installed setup_env)"
 
 run_setup_env() {
   local wiz_app_env="${1:-}"

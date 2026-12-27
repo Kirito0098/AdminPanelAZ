@@ -32,6 +32,7 @@ from app.models import (
 from app.services import user_access_requests as uar
 
 _REAL_DELIVER_APPROVED_REQUEST = uar.deliver_approved_request
+_REAL_SEND_DELIVERY = uar.maybe_send_delivery_after_task
 
 
 @pytest.fixture()
@@ -429,3 +430,61 @@ def test_approve_endpoint_forwards_approval_fields_to_service(db, monkeypatch, e
     assert ad_hoc["config_quota"] == quota
     assert ad_hoc["panel_login_enabled"] is True
     assert ad_hoc["password"] == "StrongPass1"
+
+
+def _plan_user(db, *, indexes: list[int]) -> User:
+    user = User(
+        username="ivan",
+        password_hash="x",
+        role=UserRole.user,
+        is_active=True,
+        client_base_name="ivan",
+        plan_config_indexes=json.dumps(indexes),
+        desired_protocols=json.dumps(["openvpn"]),
+        telegram_id="777",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def test_failed_add_config_reopens_the_request_and_keeps_the_plan(db):
+    user = _plan_user(db, indexes=list(range(1, 20)))  # свободно одно имя, просят два
+    request = _request(db)
+    request.request_type = uar.REQUEST_TYPE_ADD_CONFIG
+    request.user_id = user.id
+    db.commit()
+
+    with pytest.raises(ValueError):
+        uar.approve_request(db, request_id=request.id, admin=_admin(db), ad_hoc={"count": 2})
+
+    db.expire_all()
+    assert db.get(UserAccessRequest, request.id).status == "pending"
+    assert json.loads(db.get(User, user.id).plan_config_indexes) == list(range(1, 20))
+
+
+@pytest.mark.parametrize(("request_type", "delivered"), [("extend_access", False), ("add_config", True)])
+def test_delivery_skips_extensions_and_survives_a_portal_without_address(
+    db, monkeypatch, request_type, delivered
+):
+    user = _plan_user(db, indexes=[1])
+    request = _request(db)
+    request.request_type = request_type
+    request.user_id = user.id
+    request.status = "approved"
+    db.commit()
+    request_id = request.id
+    sent: list[str] = []
+    monkeypatch.setattr(uar, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(uar, "_get_setting", lambda *_a, **_k: "token")
+    monkeypatch.setattr(uar, "_portal_enabled", lambda: True)  # адрес портала при этом не задан
+    monkeypatch.setattr(
+        uar, "send_message_sync_or_async", lambda _token, chat, _text, **_k: sent.append(chat) or True
+    )
+
+    _REAL_SEND_DELIVERY(user_id=user.id, created_count=1)
+
+    db.expire_all()
+    assert sent == (["777"] if delivered else [])
+    assert (db.get(UserAccessRequest, request_id).delivered_at is not None) is delivered

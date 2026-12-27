@@ -1,4 +1,5 @@
 import type { BackgroundTask, ConfigCsvImportResponse } from '@/types'
+import { taskResult } from '@/lib/taskResult'
 
 export type CsvImportNoticeType = 'success' | 'warning' | 'error'
 
@@ -17,19 +18,6 @@ interface CsvImportFailure {
   line?: unknown
   client_name?: unknown
   error?: unknown
-}
-
-function parseTaskResult(task: BackgroundTask): CsvImportSummary | null {
-  if (task.result && typeof task.result === 'object') {
-    return task.result as CsvImportSummary
-  }
-  if (!task.output) return null
-  try {
-    const parsed: unknown = JSON.parse(task.output)
-    return parsed && typeof parsed === 'object' ? (parsed as CsvImportSummary) : null
-  } catch {
-    return null
-  }
 }
 
 function failureLabel(entry: unknown): string {
@@ -79,5 +67,5 @@ export function describeConfigCsvImportTask(
   if (task.status === 'failed') {
     return { type: 'error', message: task.error?.trim() || message }
   }
-  return noticeFromSummary(message, parseTaskResult(task))
+  return noticeFromSummary(message, taskResult<CsvImportSummary>(task))
 }

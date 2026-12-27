@@ -8,6 +8,7 @@ import DnsAaaaCard from '@/components/protocols/openvpn/DnsAaaaCard'
 import DnsServersCard from '@/components/protocols/openvpn/DnsServersCard'
 import OpenVpnTuningCard from '@/components/protocols/openvpn/OpenVpnTuningCard'
 import OpenVpnBufferGuardCard from '@/components/protocols/openvpn/OpenVpnBufferGuardCard'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,9 +16,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { cn } from '@/lib/utils'
 import { Cable, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 function SectionHeading({ title, hint }: { title: string; hint: string }) {
   return (
@@ -42,7 +44,7 @@ function OpenVpnMultihomeToggle({
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
-  const autoRestoreAttempted = useRef<number | null>(null)
+  const { confirm, dialogProps } = useConfirmDialog()
 
   const applyState = useCallback(
     (data: { enabled: boolean; on_disk?: boolean | null; warnings?: string[] }) => {
@@ -55,19 +57,11 @@ function OpenVpnMultihomeToggle({
     [notifyWarning],
   )
 
-  const nodeIdRef = useRef(nodeId)
-  nodeIdRef.current = nodeId
-  const savingRef = useRef(saving)
-  savingRef.current = saving
-  const restoringRef = useRef(restoring)
-  restoringRef.current = restoring
-
-  const restoreToDisk = useCallback(async () => {
-    const id = nodeIdRef.current
-    if (id == null || savingRef.current || restoringRef.current) return
+  const restoreToDisk = async () => {
+    if (nodeId == null) return
     setRestoring(true)
     try {
-      const data = await putNodeOpenVpnMultihome(id, true)
+      const data = await putNodeOpenVpnMultihome(nodeId, true)
       applyState(data)
       if (!data.warnings?.length) {
         success('OpenVPN multihome восстановлен на диске после setup.sh')
@@ -77,14 +71,13 @@ function OpenVpnMultihomeToggle({
     } finally {
       setRestoring(false)
     }
-  }, [applyState, notifyError, success])
+  }
 
   const load = useCallback(async () => {
     if (nodeId == null) {
       setEnabled(false)
       setOnDisk(null)
       setLoadError(null)
-      autoRestoreAttempted.current = null
       return
     }
     setLoading(true)
@@ -92,25 +85,13 @@ function OpenVpnMultihomeToggle({
     try {
       const data = await getNodeOpenVpnMultihome(nodeId)
       applyState(data)
-      // After AntiZapret setup.sh server confs are stock again — re-apply from panel DB.
-      if (
-        Boolean(data.enabled) &&
-        data.on_disk === false &&
-        !disabled &&
-        autoRestoreAttempted.current !== nodeId
-      ) {
-        autoRestoreAttempted.current = nodeId
-        setLoading(false)
-        await restoreToDisk()
-        return
-      }
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Не удалось загрузить multihome'
       setLoadError(message)
     } finally {
       setLoading(false)
     }
-  }, [applyState, disabled, nodeId, restoreToDisk])
+  }, [applyState, nodeId])
 
   useEffect(() => {
     void load()
@@ -133,6 +114,27 @@ function OpenVpnMultihomeToggle({
       setSaving(false)
     }
   }
+
+  const restartNotice =
+    'Панель поправит конфиги сервера и перезапустит включённые службы OpenVPN: все подключённые клиенты переподключатся.'
+
+  const askRestore = () =>
+    confirm({
+      title: 'Восстановить multihome?',
+      description: restartNotice,
+      confirmLabel: 'Восстановить',
+      destructive: true,
+      onConfirm: restoreToDisk,
+    })
+
+  const askToggle = (checked: boolean) =>
+    confirm({
+      title: checked ? 'Включить multihome?' : 'Выключить multihome?',
+      description: restartNotice,
+      confirmLabel: checked ? 'Включить' : 'Выключить',
+      destructive: true,
+      onConfirm: () => onToggle(checked),
+    })
 
   if (nodeId == null) {
     return (
@@ -167,8 +169,7 @@ function OpenVpnMultihomeToggle({
           <p className="text-xs leading-relaxed text-muted-foreground">
             Нужно при нескольких публичных IPv4. Флаг в БД панели. После{' '}
             <span className="font-mono">setup.sh</span> AntiZapret конфиги на диске снова без{' '}
-            <span className="font-mono">multihome</span> — откройте эту страницу (авто-восстановление) или
-            нажмите «Восстановить».
+            <span className="font-mono">multihome</span> — нажмите «Восстановить».
           </p>
         </div>
         <Switch
@@ -178,7 +179,7 @@ function OpenVpnMultihomeToggle({
           className="mt-0.5"
           aria-label={`OpenVPN multihome: ${enabled ? 'включено' : 'выключено'}`}
           onCheckedChange={(checked) => {
-            void onToggle(checked)
+            askToggle(checked)
           }}
         />
       </div>
@@ -192,7 +193,7 @@ function OpenVpnMultihomeToggle({
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => void restoreToDisk()}
+            onClick={askRestore}
           >
             <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', restoring && 'animate-spin')} />
             Восстановить
@@ -208,6 +209,7 @@ function OpenVpnMultihomeToggle({
           </Button>
         </div>
       )}
+      <ConfirmDialogHost dialogProps={dialogProps} />
     </div>
   )
 }
@@ -270,7 +272,7 @@ export default function OpenVpnPanelTab({
                 Директива <code>multihome</code> в server conf: сервер отвечает клиенту с того же
                 IP, к которому тот подключился, поэтому несколько публичных адресов работают без
                 «прыжков» соединения. Флаг хранится в панели — после setup.sh конфиги становятся
-                стоковыми, и панель возвращает директиву с этой страницы.
+                стоковыми, и директиву нужно вернуть кнопкой «Восстановить».
               </CardDescription>
             </CardHeader>
             <CardContent className="border-t px-4 py-4 sm:px-5">

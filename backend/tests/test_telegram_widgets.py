@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -247,3 +247,26 @@ def test_refresh_request_cards_also_refreshes_applicant_hub(db, monkeypatch):
     called_row = set_view.await_args.args[1]
     assert called_row.id == row.id
     assert set_view.await_args.kwargs["view"] == "menu"
+
+
+def test_portal_card_offers_a_new_link_when_the_old_one_expired(db, monkeypatch):
+    from app.models import UserPortalToken
+    from app.services.telegram_widgets import portal
+
+    user = _user(7, "ivan", "111")
+    db.add(user)
+    db.add(
+        UserPortalToken(
+            user_id=7,
+            token="u_old",
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=40),
+        )
+    )
+    db.commit()
+    monkeypatch.setattr(portal, "resolve_portal_base_url", lambda _db: "https://portal.example")
+    monkeypatch.setattr(portal, "get_portal_link_ttl_days", lambda _db: 30)
+
+    state = portal._state(db, user)
+
+    assert (state["e"], state["q"]) == (0, 1)
+    assert "u" not in state

@@ -5,10 +5,12 @@ and the only visible outcome of a failed file write was a vague "Нет данн
 БД для обновления" message.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from app.services.cidr import list_files
 from app.services.cidr.pipeline import db_pipeline
 
 FIRST = "amazon-ips.txt"
@@ -71,15 +73,15 @@ def _session():
 
 
 def test_write_error_is_reported_in_failed(list_dir, monkeypatch):
-    real_open = open
-    target = list_dir / SECOND
+    real_replace = list_files.os.replace
 
-    def failing_open(path, *args, **kwargs):
-        if str(path) == str(target):
+    def failing_replace(source, target):
+        if Path(target).name == SECOND:
             raise OSError("No space left on device")
-        return real_open(path, *args, **kwargs)
+        real_replace(source, target)
 
-    monkeypatch.setattr(db_pipeline, "open", failing_open, raising=False)
+    (list_dir / SECOND).write_text("9.9.9.0/24\n", encoding="utf-8")
+    monkeypatch.setattr(list_files.os, "replace", failing_replace)
 
     result = db_pipeline._update_cidr_files_from_db_impl(
         db=_session(),
@@ -92,14 +94,16 @@ def test_write_error_is_reported_in_failed(list_dir, monkeypatch):
     assert result["success"] is True
     assert result["quality_report"]["providers"][SECOND]["status"] == "failed"
     assert (list_dir / FIRST).exists()
-    assert not (list_dir / SECOND).exists()
+    # The previous list stays whole and no temp file is left next to it.
+    assert (list_dir / SECOND).read_text(encoding="utf-8") == "9.9.9.0/24\n"
+    assert {path.name for path in list_dir.iterdir()} == {FIRST, SECOND}
 
 
 def test_all_writes_failing_says_nothing_updated(list_dir, monkeypatch):
-    def failing_open(path, *args, **kwargs):
+    def failing_mkstemp(**_kwargs):
         raise OSError("read-only file system")
 
-    monkeypatch.setattr(db_pipeline, "open", failing_open, raising=False)
+    monkeypatch.setattr(list_files.tempfile, "mkstemp", failing_mkstemp)
 
     result = db_pipeline._update_cidr_files_from_db_impl(
         db=_session(),

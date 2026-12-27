@@ -1,8 +1,4 @@
-import html
-import json
 import logging
-import secrets
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
@@ -13,22 +9,17 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import DEFAULT_TG_NOTIFY_EVENTS, Node, User
 from app.schemas import (
-    AdminNotifyEventItem,
     AdminNotifyEventTestRequest,
-    AdminNotifyGroupInfo,
     AdminNotifySettingsResponse,
     AdminNotifySettingsUpdate,
     MessageResponse,
     NocReportPreviewRequest,
     TelegramRelayCheck,
-    TelegramRelayNode,
     TelegramRelayUpdate,
     TelegramSettingsResponse,
     TelegramSettingsUpdate,
 )
 from app.services.admin_notify import (
-    TG_NOTIFY_EVENT_GROUPS,
-    TG_NOTIFY_EVENT_GROUP_BY_KEY,
     TG_NOTIFY_EVENT_LABELS,
     admin_notify_service,
     send_notify_event_preview,
@@ -38,34 +29,21 @@ from app.services.feature_guards import get_feature_service, module_disabled_mes
 from app.services.noc_report import send_noc_report_preview, send_weekly_image_preview
 from app.services.notify_time import get_client_timezone_from_request
 from app.services.panel_publish_info import resolve_request_url_root
-from app.services.telegram import send_tg_message
 from app.services.telegram_api import (
     delete_webhook_sync,
     get_me_sync,
-    reset_chat_menu_button_sync,
     set_webhook_sync,
 )
-from app.services.telegram_bot_command_rate_limit import get_bot_command_rate_limits, set_bot_command_rate_limits
-from app.services.telegram_link import notify_telegram_unlinked, release_telegram_of_pending_deletion
 from app.services.telegram_transport import (
     RELAY_CHECK_TIMEOUT,
     RELAY_NODES_SETTING,
     TelegramRelayError,
     call_via_node,
     mark_relay_node_failed,
-    parse_relay_node_ids,
     relay_node_ineligible_reason,
 )
 from app.services import telegram_settings_service
 from app.services.admin_action_context import actor_from_request, audit_admin_action
-from app.services.telegram_recipients import (
-    get_notify_recipient_user_ids,
-    get_setting_chat_ids,
-    join_chat_ids,
-    join_user_ids,
-    parse_chat_ids,
-    resolve_notify_recipient_users,
-)
 
 router = APIRouter(tags=["maintenance"])
 logger = logging.getLogger(__name__)

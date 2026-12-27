@@ -11,6 +11,7 @@ from fastapi import HTTPException, status
 
 from app.services.cidr.constants import IP_FILES, RESULT_FILES, ROUTE_CONFIG_FILES
 from app.services.cidr.ip_manager import IpManager
+from app.services.cidr.list_files import write_list_text
 from app.services.cidr.line_counts import (
     count_nonempty_lines,
     count_nonempty_lines_in_text,
@@ -20,25 +21,6 @@ from app.services.cidr.line_counts import (
 MAX_CIDR_CONTENT_BYTES = 8 * 1024 * 1024
 MAX_VALIDATION_ERRORS = 10
 ASN_PATTERN = re.compile(r"AS\d{1,10}", re.IGNORECASE)
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    """Write via a sibling temp file so a crash never leaves a truncated list."""
-    try:
-        mode = path.stat().st_mode & 0o777
-    except FileNotFoundError:
-        mode = 0o644
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
 
 
 def _backup_file(path: Path) -> None:
@@ -167,7 +149,7 @@ class CidrRoutingService:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.read_bytes() != content.encode("utf-8"):
             _backup_file(path)
-        _atomic_write_text(path, content)
+        write_list_text(path, content)
         count = count_nonempty_lines_in_text(content)
         remember_line_count(path, count)
         return {"filename": filename, "cidr_count": count}
@@ -209,7 +191,7 @@ class CidrRoutingService:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             _backup_file(path)
-        _atomic_write_text(path, content)
+        write_list_text(path, content)
         count = count_nonempty_lines_in_text(content)
         remember_line_count(path, count)
         return {"file_key": file_key, "filename": fname, "line_count": count}

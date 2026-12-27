@@ -217,3 +217,16 @@ def test_retention_counts_encrypted_archives(tmp_path, monkeypatch):
     assert encrypted_entry.file_name in left
     assert newest in left
     assert oldest not in left
+
+
+def test_upload_and_restore_uses_the_given_password(tmp_path, monkeypatch):
+    encrypted = _encrypted_archive(tmp_path)
+    manager = _manager(tmp_path / "panel")
+    restore = MagicMock(return_value={"message": "ok"})
+    monkeypatch.setattr(backups_mod, "_restore_panel_and_restart", restore)
+    monkeypatch.setattr(backups_mod, "_record_backup_restore_side_effects", MagicMock())
+    monkeypatch.setattr(backups_mod, "_restore_response", lambda _r: SimpleNamespace(message="ok", detail=None))
+
+    _upload(manager, monkeypatch, encrypted, restore=True)
+
+    assert restore.call_args.kwargs["password"] == PASSWORD

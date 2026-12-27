@@ -27,8 +27,6 @@ interface TgAuthContextValue {
   featuresReady: boolean
   isAdmin: boolean
   retryAuth: () => Promise<void>
-  refreshSettings: () => Promise<void>
-  refreshFeatures: () => Promise<void>
 }
 
 const TgAuthContext = createContext<TgAuthContextValue | null>(null)
@@ -155,10 +153,6 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
     clearFeatureRetry()
   }, [clearFeatureRetry])
 
-  const refreshSettings = useCallback(async () => {
-    await loadSettings()
-  }, [loadSettings])
-
   const value = useMemo(
     () => ({
       status,
@@ -168,10 +162,8 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
       featuresReady,
       isAdmin: settings?.role === 'admin',
       retryAuth: authenticate,
-      refreshSettings,
-      refreshFeatures,
     }),
-    [authenticate, error, features, featuresReady, refreshFeatures, refreshSettings, settings, status],
+    [authenticate, error, features, featuresReady, settings, status],
   )
 
   return <TgAuthContext.Provider value={value}>{children}</TgAuthContext.Provider>

@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
 from app.database import Base, get_db
-from app.models import AppSetting, User, UserActionLog, UserRole, WebhookDelivery
+from app.models import User, UserRole, WebhookDelivery
 from app.routers import security as security_router
 from app.services import audit_stream as audit_stream_mod
 from app.services import event_webhooks as event_webhooks_mod

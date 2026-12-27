@@ -87,7 +87,7 @@ def _request(path: str = "/api/settings/telegram/relay") -> Request:
 )
 def test_admin_notify_recipient_list_all_flag(db, client, stored, expected_ids, expected_all):
     if stored is not None:
-        _set_setting(db, "telegram_notify_recipient_user_ids", stored)
+        _set_setting(db, "telegram_notify_recipient_user_ids", stored, commit=True)
 
     response = client.get("/api/settings/admin-notify")
 
@@ -98,7 +98,7 @@ def test_admin_notify_recipient_list_all_flag(db, client, stored, expected_ids, 
 
 
 def test_saving_empty_list_means_nobody_and_explicit_all_sets_all_flag(db, client):
-    _set_setting(db, "telegram_notify_recipient_user_ids", "[2]")
+    _set_setting(db, "telegram_notify_recipient_user_ids", "[2]", commit=True)
 
     response = client.patch("/api/settings/admin-notify", json={"recipient_user_ids": []})
 

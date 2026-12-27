@@ -26,7 +26,7 @@ EOF
 cat >"$TMP/bin/nginx" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
-  -t) exit 0 ;;
+  -t) [[ "${NGINX_FAIL:-}" != 1 ]] || exit 1; exit 0 ;;
   -T) exit 0 ;;
   -v) echo "nginx version: nginx/1.24.0" >&2; exit 0 ;;
 esac
@@ -84,6 +84,50 @@ bash "$ROOT_DIR/scripts/nginx-setup.sh" --non-interactive --http >"$TMP/out" 2>&
   || bad "vhost панели остался"
 [[ -e "$NGINX_SITES_ENABLED_DIR/shop" ]] && ok "чужой сайт не тронут" || bad "чужой сайт удалён"
 grep -q "stop nginx" "$CALLS_LOG" && bad "nginx остановлен при чужом сайте" || ok "nginx не остановлен"
+
+echo "[test] сайт портала и include в чужом сайте уходят вместе с nginx-публикацией"
+seed_panel_site
+printf 'PORTAL_DOMAIN=portal.example.com\n' >>"$ENV_FILE"
+printf '# AdminPanelAZ — Client portal\nserver {\n    listen 443 ssl;\n    server_name portal.example.com;\n}\n' \
+  >"$NGINX_SITES_AVAILABLE_DIR/portal_example_com"
+ln -s ../sites-available/portal_example_com "$NGINX_SITES_ENABLED_DIR/portal_example_com"
+printf 'server {\n    listen 443 ssl;\n    server_name %s;\n    include snippets/adminpanelaz-panel_example_com-panel.conf;\n    include snippets/adminpanelaz-my_panel_example_com-panel.conf;\n}\n' \
+  "$DOMAIN" >"$NGINX_SITES_AVAILABLE_DIR/shared"
+: >"$NGINX_SNIPPETS_DIR/adminpanelaz-panel_example_com-panel.conf"
+rc=0
+bash "$ROOT_DIR/scripts/nginx-setup.sh" --non-interactive --http >"$TMP/out" 2>&1 || rc=$?
+[[ "$rc" -eq 0 && ! -e "$NGINX_SITES_AVAILABLE_DIR/portal_example_com" && ! -L "$NGINX_SITES_ENABLED_DIR/portal_example_com" ]] \
+  && ok "сайт портала снят" || bad "код $rc: $(tail -3 "$TMP/out")"
+grep -q "stop nginx" "$CALLS_LOG" && ok "портал не считается чужим сайтом" || bad "nginx не остановлен"
+! grep -q 'adminpanelaz-panel_example_com' "$NGINX_SITES_AVAILABLE_DIR/shared" && ok "include панели убран" || bad "include остался"
+grep -q 'adminpanelaz-my_panel_example_com' "$NGINX_SITES_AVAILABLE_DIR/shared" && ok "include другого домена цел" || bad "удалён чужой include"
+
+echo "[test] на домене панели стоит чужой сайт с тем же именем файла: не удаляется"
+seed_panel_site
+printf '# сайт владельца\nserver {\n    listen 443 ssl;\n    server_name %s;\n}\n' "$DOMAIN" >"$NGINX_SITES_AVAILABLE_DIR/panel_example_com"
+bash "$ROOT_DIR/scripts/nginx-setup.sh" --non-interactive --http >"$TMP/out" 2>&1 || true
+[[ -f "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" && -L "$NGINX_SITES_ENABLED_DIR/panel_example_com" ]] \
+  && ok "чужой сайт на месте" || bad "чужой сайт удалён"
+! grep -q "stop nginx" "$CALLS_LOG" && ok "nginx продолжает его отдавать" || bad "nginx остановлен"
+
+echo "[test] смена домена в nginx-режиме: прежний сайт снят после успеха, при сбое остаётся"
+printf 'cert\n' >"$TMP/c.pem"
+publish_new() {
+  rc=0
+  DOMAIN=new.example.com SSL_CERT="$TMP/c.pem" SSL_KEY="$TMP/c.pem" SKIP_PANEL_RESTART=true \
+    bash "$ROOT_DIR/scripts/nginx-setup.sh" --non-interactive --nginx-custom >"$TMP/out" 2>&1 || rc=$?
+}
+seed_panel_site
+export NGINX_FAIL=1
+publish_new
+[[ "$rc" -ne 0 && -f "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" ]] && ok "сбой: прежний адрес работает" || bad "код $rc"
+unset NGINX_FAIL
+seed_panel_site
+publish_new
+[[ "$rc" -eq 0 && -f "$NGINX_SITES_AVAILABLE_DIR/new_example_com" ]] && ok "новый сайт стоит" || bad "код $rc: $(tail -3 "$TMP/out")"
+[[ ! -e "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" && ! -L "$NGINX_SITES_ENABLED_DIR/panel_example_com" ]] \
+  && ok "прежний сайт снят" || bad "прежний сайт остался"
+[[ -z "$(find "$NGINX_BACKUPS_DIR" -name '.apaz-install.*')" ]] && ok "временных копий не осталось" || bad "остались копии"
 
 echo
 echo "Passed: $pass  Failed: $fail"

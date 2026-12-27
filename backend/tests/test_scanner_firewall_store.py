@@ -260,6 +260,12 @@ def _ready_tools():
     return SimpleNamespace(fully_ready=True, operational_detail="iptables и ipset отвечают")
 
 
+@pytest.fixture(autouse=True)
+def _live_firewall_mode(monkeypatch):
+    monkeypatch.setattr(store_module.scanner_firewall_store, "dry_run", False)
+    monkeypatch.delenv("IP_SCANNER_FIREWALL_DRY_RUN", raising=False)
+
+
 def test_diagnostics_warns_when_scanner_bans_cannot_work(monkeypatch, firewall):
     firewall.legacy_set(IPSET_V4, "inet")
     monkeypatch.setattr(site_diagnostics, "check_firewall_tools", lambda run_cmd: _ready_tools())

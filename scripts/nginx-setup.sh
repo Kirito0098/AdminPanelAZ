@@ -14,6 +14,8 @@ NON_INTERACTIVE="${NON_INTERACTIVE:-false}"
 # shellcheck source=scripts/nginx-common.sh
 source "$ROOT_DIR/scripts/nginx-common.sh"
 nginx_common_init
+# До любых изменений: публикация перезаписывает DOMAIN в .env.
+NGINX_PREVIOUS_DOMAIN="${NGINX_PREVIOUS_DOMAIN:-$(nginx_env_get DOMAIN)}"
 
 usage() {
   cat <<'EOF'
@@ -210,6 +212,8 @@ nginx_log_access_url() {
 nginx_finalize_nginx_mode() {
   local mode="$1"
   local domain="$2"
+  # Прежний адрес снимается, только когда новый уже работает.
+  nginx_retire_previous_site "$NGINX_PREVIOUS_DOMAIN" "$domain"
   nginx_set_publish_mode "$mode"
   nginx_apply_publish_firewall_for_mode "$mode" "$BACKEND_PORT" "$HTTPS_PUBLIC_PORT" "$HTTP_ACME_PORT"
   nginx_log_access_url "$mode" "$domain" "$HTTPS_PUBLIC_PORT"
@@ -228,7 +232,7 @@ nginx_finalize_uvicorn_mode() {
 setup_http_direct() {
   resolve_backend_port
   # Домен — до nginx_apply_direct_http_env: она удаляет DOMAIN из .env, и vhost остался бы живым.
-  local domain="${DOMAIN:-$(nginx_env_get DOMAIN)}"
+  local domain="${DOMAIN:-$NGINX_PREVIOUS_DOMAIN}"
   nginx_apply_direct_http_env "$BACKEND_PORT"
   nginx_disable_for_direct_publish "$domain"
   nginx_apply_publish_firewall_for_mode "http_direct" "$BACKEND_PORT" "0" "0"
@@ -272,8 +276,9 @@ setup_nginx_letsencrypt() {
     exit 3
   fi
 
-  local cert="/etc/letsencrypt/live/${domain}/fullchain.pem"
-  local key="/etc/letsencrypt/live/${domain}/privkey.pem"
+  local cert key
+  cert="$(nginx_letsencrypt_dir)/live/${domain}/fullchain.pem"
+  key="$(nginx_letsencrypt_dir)/live/${domain}/privkey.pem"
   local conf
   if nginx_finalize_nginx_site "$domain" "$BACKEND_PORT"; then
     nginx_apply_behind_proxy_env "$domain" "$BACKEND_PORT" "https" "$HTTPS_PUBLIC_PORT" "$HTTP_ACME_PORT"
@@ -295,6 +300,7 @@ setup_nginx_letsencrypt() {
     nginx_log "Nginx + Let's Encrypt настроен: https://${domain}:${HTTPS_PUBLIC_PORT}/"
   fi
   nginx_finalize_nginx_mode "nginx_le" "$domain"
+  nginx_le_align_renewal "$domain" webroot
   nginx_restart_panel_if_needed
 }
 
@@ -404,13 +410,20 @@ setup_uvicorn_letsencrypt() {
   fi
   resolve_backend_port
 
+  # Порт 80 нужен уже для выпуска; остальные правила — после публикации.
+  if [[ "${NGINX_SKIP_FIREWALL:-false}" != true ]]; then
+    # shellcheck source=scripts/firewall-setup.sh
+    source "$ROOT_DIR/scripts/firewall-setup.sh"
+    firewall_apply_direct_port 80 || nginx_warn "Не удалось открыть порт 80 — откройте вручную"
+  fi
   # NGINX_FAIL_SOFT=true (установщик): сертификат не выдан — код 3, установка продолжается без HTTPS.
   if ! nginx_obtain_letsencrypt_cert "$domain" "$email"; then
     exit 3
   fi
-  local cert="/etc/letsencrypt/live/${domain}/fullchain.pem"
-  local key="/etc/letsencrypt/live/${domain}/privkey.pem"
-  nginx_remove_site "$(nginx_env_get DOMAIN)"
+  local cert key
+  cert="$(nginx_letsencrypt_dir)/live/${domain}/fullchain.pem"
+  key="$(nginx_letsencrypt_dir)/live/${domain}/privkey.pem"
+  nginx_retire_site "$NGINX_PREVIOUS_DOMAIN" || true
   nginx_apply_direct_https_env "$domain" "$BACKEND_PORT" "$cert" "$key" "${ENFORCE_HTTPS:-true}"
   systemctl enable --now snap.certbot.renew.timer 2>/dev/null || \
     systemctl enable --now certbot.timer 2>/dev/null || true
@@ -420,6 +433,11 @@ setup_uvicorn_letsencrypt() {
     nginx_log "HTTPS на uvicorn + Let's Encrypt: https://${domain}:${BACKEND_PORT}/"
   fi
   nginx_finalize_uvicorn_mode "uvicorn_le" "$domain" "$BACKEND_PORT"
+  if systemctl is-active --quiet nginx 2>/dev/null; then
+    nginx_warn "Порт 80 занят nginx других сайтов: certbot не сможет сам продлить сертификат ${domain}. Публикуйте панель через nginx или продлевайте вручную"
+  else
+    nginx_le_align_renewal "$domain" standalone
+  fi
   nginx_restart_panel_if_needed
 }
 
@@ -445,7 +463,7 @@ setup_uvicorn_selfsigned() {
       -out "$NGINX_SELF_SIGNED_CERT" \
       -subj "/CN=${domain}" >/dev/null 2>&1
   fi
-  nginx_remove_site "$(nginx_env_get DOMAIN)"
+  nginx_retire_site "$NGINX_PREVIOUS_DOMAIN" || true
   nginx_apply_direct_https_env "$domain" "$BACKEND_PORT" "$NGINX_SELF_SIGNED_CERT" "$NGINX_SELF_SIGNED_KEY" \
     "${ENFORCE_HTTPS:-true}"
   if [[ "$BACKEND_PORT" == "443" ]]; then
@@ -490,7 +508,7 @@ setup_uvicorn_custom_certs() {
   require_safe_ssl_paths "$cert_path" "$key_path"
   [[ -f "$cert_path" && -f "$key_path" ]] || nginx_die "Файлы сертификата не найдены"
   resolve_backend_port
-  nginx_remove_site "$(nginx_env_get DOMAIN)"
+  nginx_retire_site "$NGINX_PREVIOUS_DOMAIN" || true
   nginx_apply_direct_https_env "$domain" "$BACKEND_PORT" "$cert_path" "$key_path" "${ENFORCE_HTTPS:-true}"
   if [[ "$BACKEND_PORT" == "443" ]]; then
     nginx_log "HTTPS на uvicorn + пользовательские сертификаты: https://${domain}/"

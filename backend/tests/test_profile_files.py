@@ -16,7 +16,10 @@ from fastapi import HTTPException
 from app.models import Node, VpnConfig, VpnType
 from app.services import client_portal as portal
 from app.services.antizapret import AntiZapretService
-from app.services.profile_files import extract_client_from_profile_filename, profile_filename_matches_client
+from app.services.profile_files import (
+    extract_client_from_profile_filename,
+    profile_files_batch_key,
+)
 
 OPENVPN_VARIANTS = {
     "antizapret": ".ovpn",
@@ -69,7 +72,7 @@ def _touch(az_root: Path, rel: str) -> Path:
 )
 def test_profile_of_client_matches_exact_client_name(filename: str, suffix: str) -> None:
     client = "petr-2" if "petr-2" in filename else "petr"
-    assert profile_filename_matches_client(filename, client, suffix=suffix) is True
+    assert extract_client_from_profile_filename(filename, suffix=suffix) == client
 
 
 @pytest.mark.parametrize(
@@ -89,13 +92,13 @@ def test_profile_of_client_matches_exact_client_name(filename: str, suffix: str)
     ],
 )
 def test_profile_of_similar_client_is_rejected(filename: str, suffix: str, client: str) -> None:
-    assert profile_filename_matches_client(filename, client, suffix=suffix) is False
+    assert extract_client_from_profile_filename(filename, suffix=suffix) != client
 
 
 def test_generic_lookup_without_directory_suffix_rejects_prefix_client() -> None:
     assert extract_client_from_profile_filename("vpn-petrov-wg.conf") == "petrov"
-    assert profile_filename_matches_client("vpn-petrov-wg.conf", "petr") is False
-    assert profile_filename_matches_client("antizapret-petr-(1.2.3.4).ovpn", "petr") is True
+    assert extract_client_from_profile_filename("vpn-petrov-wg.conf") != "petr"
+    assert extract_client_from_profile_filename("antizapret-petr-(1.2.3.4).ovpn") == "petr"
 
 
 def test_service_lists_only_own_profiles_for_every_protocol(az_root: Path) -> None:
@@ -266,7 +269,13 @@ def test_default_antizapret_client_gets_only_its_own_shortened_profiles(az_root:
     service = AntiZapretService(az_root)
 
     def paths(vpn_type: VpnType) -> list[str]:
-        return [item["path"] for item in service.get_profile_files("antizapret-client", vpn_type)]
+        # The whole-node listing must judge ownership exactly like a single lookup.
+        names = ["client", "antizapret-client", "nobody"]
+        batch = service.get_profile_files_batch([(name, vpn_type) for name in names])
+        assert batch == {
+            profile_files_batch_key(name, vpn_type): service.get_profile_files(name, vpn_type) for name in names
+        }
+        return [item["path"] for item in batch[profile_files_batch_key("antizapret-client", vpn_type)]]
 
     ovpn.write_text(_ovpn_with_cert("antizapret-client"), encoding="utf-8")
     conf.write_text("[Interface]\nAddress = 10.29.8.2/32\n", encoding="utf-8")
@@ -277,3 +286,18 @@ def test_default_antizapret_client_gets_only_its_own_shortened_profiles(az_root:
     conf.write_text("[Interface]\nAddress = 10.29.8.3/32\n", encoding="utf-8")
     assert paths(VpnType.openvpn) == []
     assert paths(VpnType.wireguard) == []
+
+
+def test_batch_reads_each_directory_once(az_root: Path, monkeypatch) -> None:
+    names = [f"user{number}" for number in range(20)]
+    for name in names:
+        _touch(az_root, f"openvpn/antizapret/antizapret-{name}-(1.2.3.4).ovpn")
+        _touch(az_root, f"openvpn/vpn/vpn-{name}-(1.2.3.4).ovpn")
+    listed: list[str] = []
+    real_iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: listed.append(str(self)) or real_iterdir(self))
+
+    files = AntiZapretService(az_root).get_profile_files_batch([(name, VpnType.openvpn) for name in names])
+
+    assert [len(files[profile_files_batch_key(name, VpnType.openvpn)]) for name in names] == [2] * len(names)
+    assert len(listed) == len(set(listed))

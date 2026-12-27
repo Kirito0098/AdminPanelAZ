@@ -102,4 +102,12 @@ describe('AccessCooldownDialog поиск', () => {
       ),
     )
   })
+
+  it('при сбое загрузки нет формы, которой можно сохранить чужой срок', async () => {
+    usersApi.getRequestsCooldown.mockRejectedValue(new Error('сбой'))
+    render(<AccessCooldownDialog open onOpenChange={() => {}} />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull()
+  })
 })

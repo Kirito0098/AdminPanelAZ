@@ -255,12 +255,10 @@ export default function AdminConfigs() {
       <CreateConfigDialog
         open={showCreate}
         onOpenChange={setShowCreate}
-        isAdmin
         currentUserId={settings?.user_id}
         openvpnEnabled={openvpnEnabled}
         wireguardEnabled={wireguardEnabled}
         awg2Enabled={awg2Enabled}
-        quota={null}
         users={users}
         onCreated={() => void load({ silent: true })}
       />

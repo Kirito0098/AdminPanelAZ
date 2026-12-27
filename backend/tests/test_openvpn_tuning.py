@@ -146,6 +146,8 @@ def test_apply_reports_rollback_restart_failure(service, monkeypatch):
     assert "прежние конфиги восстановлены" in exc.value.detail
     assert "openvpn-server@antizapret-udp" in exc.value.detail
     assert "rollback failed" in exc.value.detail
+    # С прежним конфигом перезапускается и та служба, что упала.
+    assert calls.count("openvpn-server@antizapret-tcp") == 2
     assert files["antizapret-udp.conf"] == CONF
     assert files["antizapret-tcp.conf"] == CONF
 

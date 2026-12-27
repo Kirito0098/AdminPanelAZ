@@ -625,7 +625,6 @@ export default function TrafficClientDetails({
             presets={CHART_PERIOD_PRESETS}
             customFrom={chartCustomFrom}
             customTo={chartCustomTo}
-            showApply
             onPresetChange={onChartPresetChange}
             onCustomChange={onChartCustomChange}
             onApplyCustom={onChartApplyCustom}

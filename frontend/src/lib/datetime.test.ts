@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { endOfDayIso, setActiveTimeZone } from '@/lib/datetime'
+import { endOfDayIso, formatDate, formatDateTime, formatTime, setActiveTimeZone } from '@/lib/datetime'
 
 const originalTz = process.env.TZ
 
@@ -46,5 +46,24 @@ describe('endOfDayIso', () => {
     expect(endOfDayIso('')).toBeNull()
     expect(endOfDayIso('31.12.2026')).toBeNull()
     expect(endOfDayIso('2026-02-30')).toBeNull()
+  })
+})
+
+describe('форматирование дат', () => {
+  const instant = new Date('2026-06-18T21:45:07Z')
+
+  it.each([
+    undefined,
+    { day: '2-digit', month: '2-digit' },
+    { hour: '2-digit', minute: '2-digit' },
+    { dateStyle: 'medium' },
+  ] satisfies Array<Intl.DateTimeFormatOptions | undefined>)('совпадает с toLocale*String, поля %o', (opts) => {
+    for (const timeZone of ['Europe/Moscow', 'America/New_York']) {
+      setActiveTimeZone(timeZone)
+      const options = { timeZone, ...opts }
+      expect(formatDateTime(instant, opts)).toBe(instant.toLocaleString('ru-RU', options))
+      expect(formatDate(instant, opts)).toBe(instant.toLocaleDateString('ru-RU', options))
+      if (!opts?.dateStyle) expect(formatTime(instant, opts)).toBe(instant.toLocaleTimeString('ru-RU', options))
+    }
   })
 })

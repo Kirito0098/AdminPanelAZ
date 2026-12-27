@@ -27,12 +27,16 @@ const TELEGRAM_TABS: Array<{ id: TelegramSection; icon: LucideIcon }> = [
 const TAB_IDS = TELEGRAM_TABS.map((item) => item.id)
 
 export default function TelegramPage() {
+  const { user } = useAuth()
+  // До хука настроек: обычный пользователь не должен получать отказы сервера на пути к главной.
+  if (user?.role !== 'admin') return <Navigate to="/" replace />
+  return <TelegramPageContent />
+}
+
+function TelegramPageContent() {
   // Неизвестное значение (в том числе старый алиас `?tab=auth`) даёт `bot`.
   const [tab, navigateTab] = usePageTab<TelegramSection>({ tabs: TAB_IDS, fallback: 'bot' })
   const tg = useTelegramSettings()
-  const { user } = useAuth()
-
-  if (user?.role !== 'admin') return <Navigate to="/" replace />
 
   const activeTabMeta = TELEGRAM_TAB_META[tab]
 

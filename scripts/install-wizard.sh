@@ -92,8 +92,9 @@ wiz_set_total_steps() {
       WIZ_TOTAL_STEPS=3
       ;;
     controller)
-      # тип → сеть → сценарий → сервисы → админ
+      # тип → сеть → сценарий → сервисы → админ (→ node agent)
       WIZ_TOTAL_STEPS=5
+      ! wizard_install_node || WIZ_TOTAL_STEPS=6
       ;;
     *)
       # тип → сеть → admin → node agent → paths
@@ -237,37 +238,6 @@ wiz_prompt_port() {
       echo "Выберите другой порт."
     fi
     default="$port"
-  done
-}
-
-wiz_prompt_port_no_conflict() {
-  local prompt="$1"
-  local default="$2"
-  shift 2
-  local role="порт"
-  local bind_hint="any"
-  # Опционально: если первый из хвоста не число — это role, второй — bind_hint
-  if [[ $# -gt 0 && ! "${1:-}" =~ ^[0-9]+$ ]]; then
-    role="$1"
-    shift
-    if [[ $# -gt 0 && ! "${1:-}" =~ ^[0-9]+$ ]]; then
-      bind_hint="$1"
-      shift
-    fi
-  fi
-  local -a forbidden=("$@")
-
-  while true; do
-    wiz_prompt_port "$prompt" "$default" "$role" "$bind_hint"
-    local port="$REPLY"
-    local f
-    for f in "${forbidden[@]}"; do
-      if [[ -n "$f" && "$port" == "$f" ]]; then
-        echo "Порт ${port} уже используется другим сервисом установки. Выберите другой."
-        continue 2
-      fi
-    done
-    return 0
   done
 }
 
@@ -417,8 +387,6 @@ wizard_access_path_url_suffix() {
 }
 
 
-# Подпуть ACCESS_PATH и интеграция со StatusOpenVPN / чужим vhost (только nginx-режимы).
-
 wizard_check_antizapret() {
   if [[ -d "$WIZ_ANTIZAPRET_PATH" && -f "$WIZ_ANTIZAPRET_PATH/client.sh" ]]; then
     print_success "AntiZapret найден: $WIZ_ANTIZAPRET_PATH"
@@ -490,6 +458,10 @@ wizard_ask_install_type() {
       1)
         WIZ_INSTALL_TYPE="controller"
         WIZ_REQUIRE_ANTIZAPRET=false
+        if [[ "${WITH_NODE_AGENT:-false}" == true ]]; then
+          WITH_NODE_AGENT=false
+          print_info "Агент узла не ставим: ему нужен AntiZapret на этом сервере (вариант 2)."
+        fi
         ;;
       2)
         WIZ_INSTALL_TYPE="controller"
@@ -541,11 +513,6 @@ wizard_ask_network() {
   WIZ_BACKEND_PORT="$REPLY"
   # HOST задаёт wizard_apply_default_publish_http_direct (не форсируем 127.0.0.1)
 
-  if [[ "$WIZ_INSTALL_TYPE" != "controller" ]]; then
-    wiz_prompt_port_no_conflict "Порт node agent" "$WIZ_NODE_AGENT_PORT" \
-      "Node agent" "any" "$WIZ_BACKEND_PORT"
-    WIZ_NODE_AGENT_PORT="$REPLY"
-  fi
   echo
 }
 
@@ -639,9 +606,6 @@ wizard_apply_default_publish_http_direct() {
   wizard_derive_cors_origins "$WIZ_BACKEND_PORT"
 }
 
-# Совместимость: интерактивный выбор публикации удалён; HTTPS — только в UI / nginx-setup.
-# Env-override WIZ_NGINX_MODE уважается внутри wizard_apply_default_publish_http_direct.
-
 wizard_ask_admin() {
   if [[ "$WIZ_INSTALL_TYPE" == "node" || "$WIZ_INSTALL_TYPE" == "proxy" ]]; then
     return 0
@@ -697,7 +661,7 @@ wizard_ask_admin() {
 }
 
 wizard_ask_node_agent() {
-  if [[ "$WIZ_INSTALL_TYPE" == "controller" || "$WIZ_INSTALL_TYPE" == "proxy" ]]; then
+  if ! wizard_install_node; then
     return 0
   fi
 
@@ -709,6 +673,9 @@ wizard_ask_node_agent() {
   echo
   if [[ "$WIZ_INSTALL_TYPE" == "node" ]]; then
     print_info "Порт node agent: ${WIZ_NODE_AGENT_PORT} (задан на шаге сети)"
+  else
+    wiz_prompt_port "Порт node agent" "$WIZ_NODE_AGENT_PORT" "Node agent" "any"
+    WIZ_NODE_AGENT_PORT="$REPLY"
   fi
 
   local existing_key
@@ -735,7 +702,7 @@ wizard_ask_node_agent() {
   fi
 
   print_info "Порт ${WIZ_NODE_AGENT_PORT} лучше закрыть firewall: пускать только IP панели."
-  wiz_prompt "IP панели для доступа к агенту (через запятую, пусто — без ограничения)" ""
+  wiz_prompt "IP панели для доступа к агенту (через запятую, «-» — без ограничения)" "${WIZ_NODE_AGENT_ALLOWED_IPS:-}"
   WIZ_NODE_AGENT_ALLOWED_IPS="$REPLY"
   echo
 }
@@ -777,7 +744,7 @@ wizard_ask_proxy_agent() {
   fi
 
   print_info "Порт ${WIZ_PROXY_AGENT_PORT} лучше закрыть firewall: пускать только IP панели."
-  wiz_prompt "IP панели для доступа к агенту (через запятую, пусто — без ограничения)" ""
+  wiz_prompt "IP панели для доступа к агенту (через запятую, «-» — без ограничения)" "${WIZ_PROXY_AGENT_ALLOWED_IPS:-}"
   WIZ_PROXY_AGENT_ALLOWED_IPS="$REPLY"
   echo
 }
@@ -787,8 +754,6 @@ wizard_ask_security_hardening() {
   WIZ_NODE_AGENT_MTLS_ENABLED="false"
   WIZ_NODE_API_KEY_ROTATION_DAYS="0"
 }
-
-# Firewall из мастера не настраиваем (устаревшие правила под nginx+127.0.0.1).
 
 # Запуск всегда systemd, workers=1 (без выбора manual/daemon и без prompt workers).
 wizard_ask_services() {
@@ -876,9 +841,6 @@ wizard_ask_extras() {
   echo
 }
 
-# Опциональные функции (Telegram/CIDR/backup) — не спрашиваем в install.
-# Telegram token не сеем; CIDR/traffic задаёт commercial-сценарий; автобэкап — дефолт выше.
-
 wizard_ask_paths() {
   local default_state="$ROOT_DIR/.runtime"
   local default_node_state="$ROOT_DIR/.runtime/node"
@@ -907,7 +869,6 @@ wizard_apply_run_mode_flags() {
   local cli_with_systemd="${WITH_SYSTEMD:-false}"
 
   WITH_SYSTEMD=false
-  WITH_NODE_AGENT=false
 
   if [[ "$WIZ_RUN_MODE" == "systemd" ]]; then
     WITH_SYSTEMD=true
@@ -920,7 +881,8 @@ wizard_apply_run_mode_flags() {
   # shellcheck disable=SC2034 # WITH_NODE_AGENT читает install.sh (install_node_selected)
   case "$WIZ_INSTALL_TYPE" in
     node) WITH_NODE_AGENT=true ;;
-    proxy) ;;
+    proxy) WITH_NODE_AGENT=false ;;
+    controller) ;; # агент рядом с панелью — только по --with-node-agent
   esac
 
   export ADMINPANELAZ_STATE_DIR="$WIZ_STATE_DIR"
@@ -1057,7 +1019,7 @@ wizard_show_summary() {
     ui_summary_row "Каталог бэкапов" "$WIZ_BACKUP_ROOT"
   fi
 
-  if [[ "$WIZ_INSTALL_TYPE" == "node" ]]; then
+  if wizard_install_node; then
     wiz_summary_section "Node agent"
     ui_summary_row "Порт" "$WIZ_NODE_AGENT_PORT"
     ui_summary_row "API-ключ" "${WIZ_NODE_AGENT_API_KEY:0:8}... (полностью — в конце установки)"
@@ -1150,6 +1112,7 @@ wizard_install_controller() {
 wizard_install_node() {
   case "$WIZ_INSTALL_TYPE" in
     node) return 0 ;;
+    controller) [[ "${WITH_NODE_AGENT:-false}" == true ]] ;;
     *) return 1 ;;
   esac
 }

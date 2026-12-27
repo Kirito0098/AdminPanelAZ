@@ -36,7 +36,7 @@ Usage: panel-frontend-deploy.sh [--commit [SHA] | --tag vX.Y.Z | --file path.tar
   --no-restart    не перезапускать панель
   -h, --help      эта справка
 
-Переменные: FRONTEND_ARTIFACT_ATTEMPTS (6) и FRONTEND_ARTIFACT_RETRY_DELAY (20 с) — сколько раз
+Переменные: FRONTEND_ARTIFACT_ATTEMPTS (12) и FRONTEND_ARTIFACT_RETRY_DELAY (20 с) — сколько раз
 и с какой паузой ждать сборку канала, пока CI её не опубликовал.
 EOF
 }
@@ -76,17 +76,18 @@ resolve_github_repo() {
 
 # Качает ассет канала, ожидая свежую сборку: сразу после push CI ещё собирает (2–5 минут).
 fetch_with_wait() {
-  local attempt
+  local attempt code
   for ((attempt = 1; attempt <= WAIT_ATTEMPTS; attempt++)); do
-    if curl -fsSL --max-time 120 "$BASE/$NAME" -o "$ARCHIVE" 2>/dev/null; then
-      return 0
-    fi
+    code="$(curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 60 -w '%{http_code}' "$BASE/$NAME" -o "$ARCHIVE" 2>/dev/null)" \
+      && return 0
+    # 404 — CI ещё собирает, есть смысл ждать. Всё остальное — нет связи с GitHub: ожидание не поможет.
+    [[ "$code" == 404 ]] || return 4
     if ((attempt < WAIT_ATTEMPTS)); then
       info "Сборки для ${COMMIT:0:12} ещё нет (попытка $attempt из $WAIT_ATTEMPTS) — ждём ${WAIT_SECONDS} с…"
       sleep "$WAIT_SECONDS"
     fi
   done
-  return 1
+  return 3
 }
 
 # В архиве только dist панели и Mini App: без абсолютных путей, «..» и ссылок.
@@ -190,7 +191,13 @@ if [[ -z "$ARCHIVE" ]]; then
   ARCHIVE="$TMP_DIR/$NAME"
   info "Скачивание $BASE/$NAME…"
   if [[ -n "$COMMIT" ]]; then
-    fetch_with_wait || die_code 3 "сборки для ${COMMIT:0:12} нет: CI не собрал или прогон отменён"
+    fetch_rc=0
+    fetch_with_wait || fetch_rc=$?
+    case "$fetch_rc" in
+      0) ;;
+      4) die_code 4 "GitHub не ответил — готовая сборка не скачана" ;;
+      *) die_code 3 "сборки для ${COMMIT:0:12} нет: CI не собрал или прогон отменён" ;;
+    esac
     curl -fsSL --max-time 120 "$BASE/$NAME.sha256" -o "$TMP_DIR/$NAME.sha256" \
       || die_code 1 "у сборки ${COMMIT:0:12} нет .sha256 — непроверенную не ставим"
     (cd "$TMP_DIR" && sha256sum -c --quiet "$NAME.sha256") || die_code 1 "контрольная сумма не совпала"

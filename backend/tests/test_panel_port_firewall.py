@@ -1,3 +1,5 @@
+import subprocess
+
 from app.services.panel_port_firewall import CHAIN_V4, COMMENT_JUMP_V4, IPSET_ALLOW_V4, PanelPortFirewall
 
 
@@ -36,3 +38,26 @@ def test_disable_keeps_ipset_when_jump_not_removed(monkeypatch):
 
     assert fw.disable(port=8000) is False
     assert ["ipset", "flush", IPSET_ALLOW_V4] not in calls
+
+
+def test_disable_removes_existing_jump_before_emptying_allow_list(monkeypatch):
+    jump = f"-A INPUT -p tcp -m tcp --dport 8000 -m comment --comment {COMMENT_JUMP_V4} -j {CHAIN_V4}"
+    rules = [jump]
+    calls: list[list[str]] = []
+
+    def fake_subprocess(args, **_kwargs):
+        cmd = [part for part in args if part not in ("-w", "5")]
+        calls.append(cmd)
+        stdout = ""
+        if cmd == ["iptables", "-S", "INPUT"]:
+            stdout = "\n".join(["-P INPUT ACCEPT", *rules]) + "\n"
+        elif cmd[:3] == ["iptables", "-D", "INPUT"]:
+            rules.remove("-A INPUT " + " ".join(cmd[3:]))
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_subprocess)
+
+    assert PanelPortFirewall(firewall_enabled=True, dry_run=False).disable(port=8000) is True
+    assert rules == []
+    deleted_at = next(i for i, c in enumerate(calls) if c[:3] == ["iptables", "-D", "INPUT"])
+    assert deleted_at < calls.index(["ipset", "flush", IPSET_ALLOW_V4])

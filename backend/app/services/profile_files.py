@@ -103,10 +103,28 @@ def extract_client_from_profile_filename(filename: str, *, suffix: str = "") -> 
     return None
 
 
-def profile_filename_matches_client(filename: str, client_name: str, *, suffix: str = "") -> bool:
-    if not client_name:
-        return False
-    return extract_client_from_profile_filename(filename, suffix=suffix) == client_name
+class ProfileDirIndex:
+    """Reads every profile directory once, however many clients are looked up."""
+
+    def __init__(self) -> None:
+        self._by_client: dict[tuple[Path, str], dict[str, list[Path]]] = {}
+
+    def paths(self, directory: Path, client_name: str, suffix: str) -> list[Path]:
+        key = (directory, suffix)
+        if key not in self._by_client:
+            self._by_client[key] = self._read(directory, suffix)
+        return list(self._by_client[key].get(client_name, ()))
+
+    @staticmethod
+    def _read(directory: Path, suffix: str) -> dict[str, list[Path]]:
+        found: dict[str, list[Path]] = {}
+        if not directory.is_dir():
+            return found
+        for path in sorted(directory.iterdir()):
+            client = extract_client_from_profile_filename(path.name, suffix=suffix)
+            if client and path.is_file():
+                found.setdefault(client, []).append(path)
+        return found
 
 
 def script_profile_name(client_name: str) -> str:
@@ -116,15 +134,3 @@ def script_profile_name(client_name: str) -> str:
     exactly where a client named ``client`` would.
     """
     return client_name.removeprefix("antizapret-").removeprefix("vpn-")
-
-
-def iter_client_profile_paths(directory: Path, client_name: str, suffix: str) -> list[Path]:
-    if not directory.is_dir():
-        return []
-    matches: list[Path] = []
-    for path in sorted(directory.iterdir()):
-        if not path.is_file():
-            continue
-        if profile_filename_matches_client(path.name, client_name, suffix=suffix):
-            matches.append(path)
-    return matches

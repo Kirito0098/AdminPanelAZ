@@ -785,9 +785,6 @@ class WarperService:
         except HTTPException:
             return _parse_domains_file()
 
-    def get_domain_lists_status(self) -> dict[str, bool]:
-        return get_domain_lists_status()
-
     def get_domains_bundle(self) -> dict[str, Any]:
         """Build /warper/domains payload with at most one domains.txt read."""
         text = _read_domains_file_text()
@@ -1626,7 +1623,6 @@ def run_warper_action(operation: str, **kwargs: Any) -> Any:
         "doctor": lambda: service.doctor(),
         "toggle": lambda: service.toggle(),
         "list_domains": lambda: service.list_domains(),
-        "domain_lists_status": lambda: service.get_domain_lists_status(),
         "domains_bundle": lambda: service.get_domains_bundle(),
         "add_domain": lambda: service.add_domain(kwargs["domain"]),
         "remove_domain": lambda: service.remove_domain(kwargs["domain"]),

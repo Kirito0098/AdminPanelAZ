@@ -161,3 +161,27 @@ def test_apply_runtime_fails_when_services_env_has_no_ifaces(tmp_path: Path):
             "stderr": "services.env does not define AZ_IFACE or VPN_IFACE",
         }
     ]
+
+
+def test_import_archive_failure_keeps_previous_state(tmp_path: Path, monkeypatch):
+    _seed_awg2_tree(tmp_path)
+    monkeypatch.setattr(awg2, "AWG2_CLIENT_DIR", tmp_path / "overlay" / "clients")
+    monkeypatch.setattr(awg2, "AWG2_AMNEZIA_DIR", tmp_path / "amnezia")
+    monkeypatch.setattr(awg2, "AWG2_EXPIRY_TSV", tmp_path / "overlay" / "expiry.tsv")
+    monkeypatch.setattr(awg2, "_ensure_replica_installed", lambda: None)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    data = awg2.Awg2Service().export_state_archive()
+    real_copytree = awg2.shutil.copytree
+
+    def _disk_full(source, target, *args, **kwargs):
+        if target == awg2.AWG2_CLIENT_DIR:
+            target.mkdir()
+            raise OSError(28, "No space left on device")
+        real_copytree(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(awg2.shutil, "copytree", _disk_full)
+
+    with pytest.raises(OSError, match="No space left"):
+        awg2.Awg2Service().import_state_archive(data)
+
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before

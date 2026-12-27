@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { History } from 'lucide-react'
 import { getUserHistory } from '@/api/users'
 import { useNotifications } from '@/context/NotificationContext'
+import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { formatDateTime } from '@/lib/datetime'
 import { actionLogLabel } from '@/lib/actionLogLabels'
@@ -15,24 +16,28 @@ interface UserHistorySectionProps {
 export default function UserHistorySection({ userId }: UserHistorySectionProps) {
   const { error: notifyError } = useNotifications()
   const [rows, setRows] = useState<UserHistoryEntry[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
+    setLoadError(null)
     void (async () => {
       try {
         const data = await getUserHistory(userId, 100)
         if (!cancelled) setRows(data)
       } catch (err) {
         if (!cancelled) {
-          notifyError(err instanceof Error ? err.message : 'Не удалось загрузить историю')
-          setRows([])
+          const message = err instanceof Error ? err.message : 'Не удалось загрузить историю'
+          setLoadError(message)
+          notifyError(message)
         }
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [userId, notifyError])
+  }, [userId, notifyError, reloadKey])
 
   return (
     <UserSection
@@ -40,7 +45,13 @@ export default function UserHistorySection({ userId }: UserHistorySectionProps) 
       title="История действий"
       description="Действия администраторов по абоненту."
     >
-      {rows === null ? (
+      {loadError ? (
+        <LoadError
+          title="Не удалось загрузить историю"
+          message={loadError}
+          onRetry={() => setReloadKey((key) => key + 1)}
+        />
+      ) : rows === null ? (
         <Spinner label="Загрузка истории…" className="py-6" />
       ) : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">Действий пока не было</p>

@@ -1,9 +1,12 @@
+import { useRef } from 'react'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { getAccessToken } from '@/lib/accessToken'
 import { getWebSessionId } from '@/lib/webSession'
-
 import { apiBase as API_BASE } from '@/lib/panelBase'
+
 const HEARTBEAT_INTERVAL_MS = 60_000
+/** Частые переключения вкладок не должны слать отметку каждый раз. */
+const VISIBLE_MIN_GAP_MS = 15_000
 
 async function sendHeartbeat(onRevoked?: () => void) {
   const token = getAccessToken()
@@ -30,16 +33,19 @@ async function sendHeartbeat(onRevoked?: () => void) {
 }
 
 export function useSessionHeartbeat(enabled: boolean, onRevoked?: () => void) {
+  const sentAtRef = useRef(0)
+  const beat = () => {
+    sentAtRef.current = Date.now()
+    void sendHeartbeat(onRevoked)
+  }
   useIntervalWhenVisible(
-    () => {
-      void sendHeartbeat(onRevoked)
-    },
+    beat,
     HEARTBEAT_INTERVAL_MS,
     {
       enabled,
       runOnMount: true,
       onBecomeVisible: () => {
-        void sendHeartbeat(onRevoked)
+        if (Date.now() - sentAtRef.current >= VISIBLE_MIN_GAP_MS) beat()
       },
     },
   )

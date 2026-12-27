@@ -1,6 +1,7 @@
 /** In-memory access JWT — never persisted to localStorage (XSS-resistant). */
 
 let accessToken: string | null = null
+let accessTokenSetAt = 0
 
 export function getAccessToken(): string | null {
   return accessToken
@@ -8,6 +9,12 @@ export function getAccessToken(): string | null {
 
 export function setAccessToken(token: string | null): void {
   accessToken = token
+  accessTokenSetAt = token ? Date.now() : 0
+}
+
+/** Возраст токена этой вкладки по часам устройства: сон компьютера тоже считается. */
+export function accessTokenAgeMs(): number {
+  return Date.now() - accessTokenSetAt
 }
 
 export function clearAccessToken(): void {

@@ -36,7 +36,6 @@ vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
     isEnabled: () => true,
     isSettingsTabEnabled: () => true,
-    isPathEnabled: () => true,
   }),
 }))
 vi.mock('@/context/NodeContext', () => ({

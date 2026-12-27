@@ -44,7 +44,6 @@ from app.services.telegram_bot_handlers.unlock_codes import (
     handle_unlock_codes_text,
 )
 from app.services.telegram_bot_handlers.ui import handle_unknown_text, nav_footer_keyboard
-from app.services.telegram_bot_handlers.traffic import handle_traffic
 from app.services.telegram_bot_handlers.inline import handle_chosen_inline_result, handle_inline_query
 from app.services.telegram_bot_command_rate_limit import telegram_bot_command_rate_limit_service
 from app.services import telegram_bot_i18n as i18n
@@ -203,9 +202,7 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
         )
 
 
-async def _dispatch_callback(
-    ctx: BotContext, data: str, *, message_id: int | None, callback_id: str = ""
-) -> None:
+async def _dispatch_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
     if not data.startswith(("st:", "uc:")):
         from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 
@@ -220,9 +217,7 @@ async def _dispatch_callback(
             handle_admin_request_callback,
         )
 
-        await handle_admin_request_callback(
-            ctx, data, message_id=message_id, callback_id=callback_id
-        )
+        await handle_admin_request_callback(ctx, data, message_id=message_id)
         return
     if await handle_menu_callback(ctx, data, message_id=message_id):
         return
@@ -325,7 +320,12 @@ class TelegramBotService:
             await self._handle_chosen_inline_result(db, chosen, mini_app_url=mini_app_url, settings=snap)
             return
 
-        message = update.get("message") or update.get("edited_message")
+        edited = update.get("edited_message")
+        if edited:
+            await self._handle_edited_message(db, snap.bot_token, edited)
+            return
+
+        message = update.get("message")
         if not message:
             return
 
@@ -411,6 +411,19 @@ class TelegramBotService:
 
         await _dispatch_command(ctx, command, args)
 
+    async def _handle_edited_message(self, db: Session, bot_token: str, message: dict[str, Any]) -> None:
+        """Правка не выполняется повторно: команда или ответ админу уже обработаны."""
+        from app.services import telegram_bot_i18n as i18n
+        from app.services.telegram_api import send_message
+
+        user_id = (message.get("from") or {}).get("id")
+        chat = message.get("chat") or {}
+        if not message.get("text") or chat.get("type") != "private" or not user_id or chat.get("id") != user_id:
+            return
+        if telegram_bot_command_rate_limit_service.consume(db, str(user_id)):
+            return
+        await send_message(bot_token, user_id, i18n.EDITED_MESSAGE_IGNORED)
+
     async def _handle_callback(
         self,
         db: Session,
@@ -458,7 +471,7 @@ class TelegramBotService:
             await send_message(ctx.bot_token, ctx.chat_id, unlinked_message())
             return
 
-        await _dispatch_callback(ctx, data, message_id=message_id, callback_id=callback_id)
+        await _dispatch_callback(ctx, data, message_id=message_id)
 
     async def _handle_inline_query(
         self,

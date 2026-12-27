@@ -353,9 +353,9 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
         new_pin_text = discovered_text
 
     if fields.private_key_plain is not None:
-        node.ssh_private_key_encrypted = encrypt_secret(fields.private_key_plain, settings.secret_key)
+        node.ssh_private_key_encrypted = encrypt_secret(fields.private_key_plain, get_settings().secret_key)
     if fields.passphrase_plain is not None:
-        node.ssh_passphrase_encrypted = encrypt_secret(fields.passphrase_plain, settings.secret_key)
+        node.ssh_passphrase_encrypted = encrypt_secret(fields.passphrase_plain, get_settings().secret_key)
 
     node.ssh_host = fields.ssh_host
     node.ssh_port = fields.ssh_port

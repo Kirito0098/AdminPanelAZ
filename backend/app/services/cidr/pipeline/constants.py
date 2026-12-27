@@ -14,10 +14,6 @@ ENV_FILE_PATH = str(resolve_backend_path(".env"))
 CIDR_V4_SCAN_PATTERN = re.compile(
     r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}/(?:[0-9]|[12][0-9]|3[0-2])\b"
 )
-_BGP_TOOLS_RAW_ALLOC_IPV4_PATTERN = re.compile(
-    r"\[ipv4\]\s*--\s*(.+?)(?=(?:\[ipv[46]\]\s*--|\[asn\]\s*--|##\s+Additional\s+Links|$))",
-    re.IGNORECASE | re.DOTALL,
-)
 
 
 def _parse_positive_int(raw, default):

@@ -21,7 +21,6 @@ from app.auth import get_current_user, require_admin
 from app.database import Base, get_db
 from app.models import User, UserRole
 from app.routers import configs as configs_router
-from app.services.node_sync.groups import require_ha_primary_for_client_ops
 
 TOO_LARGE_MB = 11
 

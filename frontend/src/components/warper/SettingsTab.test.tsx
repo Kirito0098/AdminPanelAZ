@@ -116,6 +116,19 @@ describe('SettingsTab черновики при смене узла', () => {
   })
 })
 
+describe('SettingsTab действия рядом с несохранённым', () => {
+  it('действие и перечитывание не сбрасывают набранный MTU', async () => {
+    render(<SettingsTab health={HEALTH} />)
+    fireEvent.change(await screen.findByLabelText('MTU'), { target: { value: '1300' } })
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Обновить' })[0])
+
+    expect(screen.getByLabelText('MTU')).toBeTruthy()
+    await waitFor(() => expect(api.getWarperMode).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect((screen.getByLabelText('MTU') as HTMLInputElement).value).toBe('1300'))
+  })
+})
+
 describe('SettingsTab серверные поля при смене узла', () => {
   it('после ошибки загрузки нового узла очищает поля и блокирует сохранение', async () => {
     api.getWarperMode.mockResolvedValueOnce({

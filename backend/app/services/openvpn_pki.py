@@ -25,7 +25,6 @@ from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
 
 logger = logging.getLogger(__name__)
 
-EASYRSA_INDEX_PATH = Path("/etc/openvpn/easyrsa3/pki/index.txt")
 # The agent stops walking profiles at this budget; the panel HTTP timeout outlives it.
 PROFILE_CERT_STATUS_TIMEOUT_SECONDS = 300.0
 PROFILE_CERT_STATUS_AGENT_MARGIN_SECONDS = 30.0
@@ -305,12 +304,16 @@ def collect_profile_cert_statuses(
         deadline = monotonic() + PROFILE_CERT_STATUS_TIMEOUT_SECONDS
     names = list(client_names) if client_names is not None else adapter.list_openvpn_clients()
     statuses: list[ProfileCertStatus] = []
+    # One pass over the profile directories; a failure falls back to one listing per client.
+    listed = batched_profile_files(adapter, [(name, VpnType.openvpn) for name in names]) or {}
     for index, client_name in enumerate(names):
         if monotonic() >= deadline:
             statuses.extend(_cert_status_timeout(name) for name in names[index:])
             return statuses
         try:
-            files = adapter.get_profile_files(client_name, VpnType.openvpn)
+            files = listed.get(profile_files_batch_key(client_name, VpnType.openvpn))
+            if files is None:
+                files = adapter.get_profile_files(client_name, VpnType.openvpn)
         except Exception as exc:  # noqa: BLE001 - report the failed client instead of hiding it
             logger.warning("pki check: cannot list profiles for %s: %s", client_name, exc)
             statuses.append(

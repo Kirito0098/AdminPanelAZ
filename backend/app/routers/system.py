@@ -31,6 +31,7 @@ _CHANGELOG_CACHE: dict = {"content": None, "source": None, "expires": 0.0}
 # git fetch идёт до 30 с и на вкладке обновлений делался на каждый запрос.
 _UPDATE_STATUS_CACHE: dict = {"payload": None, "expires": 0.0}
 _UPDATE_STATUS_TTL_SECONDS = 600.0
+_UPDATE_STATUS_ERROR_TTL_SECONDS = 60.0
 
 
 def _cached_git_update_status(repo_root: Path, *, force: bool = False) -> dict:
@@ -43,7 +44,8 @@ def _cached_git_update_status(repo_root: Path, *, force: bool = False) -> dict:
         return _UPDATE_STATUS_CACHE["payload"]
     payload = _git_update_status(repo_root)
     _UPDATE_STATUS_CACHE["payload"] = payload
-    _UPDATE_STATUS_CACHE["expires"] = now + _UPDATE_STATUS_TTL_SECONDS
+    ttl = _UPDATE_STATUS_ERROR_TTL_SECONDS if payload.get("error") else _UPDATE_STATUS_TTL_SECONDS
+    _UPDATE_STATUS_CACHE["expires"] = time.monotonic() + ttl
     return payload
 
 
@@ -54,54 +56,24 @@ def _repo_root() -> Path:
 
 
 def _git_update_status(repo_root: Path) -> dict:
-    from app.services.node_update import resolve_update_ref
+    from app.services.node_update import check_git_updates
+    from app.services.system_update import update_frontend_preflight, update_incomplete
 
-    try:
-        subprocess.run(["git", "fetch", "origin"], cwd=repo_root, capture_output=True, timeout=30, check=False)
-        ref, ref_error = resolve_update_ref(repo_root)
-        if ref is None:
-            return {"error": ref_error, "updates_available": False}
-        local = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=False, timeout=30
-        )
-        remote = subprocess.run(
-            ["git", "rev-parse", ref], cwd=repo_root, capture_output=True, text=True, check=False, timeout=30
-        )
-        local_hash = local.stdout.strip()
-        remote_hash = remote.stdout.strip()
-        behind = 0
-        if local_hash and remote_hash and local_hash != remote_hash:
-            count = subprocess.run(
-                ["git", "rev-list", "--count", f"{local_hash}..{remote_hash}"],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-            behind = int(count.stdout.strip() or "0")
-        payload = {
-            "local_hash": local_hash[:8] if local_hash else None,
-            "remote_hash": remote_hash[:8] if remote_hash else None,
-            "updates_available": behind > 0,
-            "commits_behind": behind,
-        }
-        if behind > 0:
-            # Предпроверка до нажатия «Применить»: есть ли готовый интерфейс и хватит ли RAM на сборку.
-            from app.services.system_update import update_frontend_preflight
-
-            try:
-                preflight = update_frontend_preflight(repo_root, fetch=False)
-            except Exception as exc:  # noqa: BLE001 - статус обновлений не должен падать из-за проверки
-                preflight = {"blocked": False, "reason": str(exc)}
-            artifact = preflight.get("artifact") or {}
-            payload["frontend_artifact_ready"] = bool(artifact.get("ready"))
-            payload["frontend_artifact_status"] = artifact.get("status")
-            payload["frontend_artifact_reason"] = preflight.get("reason")
-            payload["local_build_risky"] = bool(preflight.get("local_build_risky"))
-        return payload
-    except Exception as exc:
-        return {"error": str(exc), "updates_available": False}
+    payload = check_git_updates(repo_root)
+    payload.pop("path", None)
+    payload["update_incomplete"] = update_incomplete(repo_root)
+    if payload["updates_available"] or (payload["update_incomplete"] and not payload.get("error")):
+        # Предпроверка до нажатия «Применить»: есть ли готовый интерфейс и хватит ли RAM на сборку.
+        try:
+            preflight = update_frontend_preflight(repo_root, fetch=False)
+        except Exception as exc:  # noqa: BLE001 - статус обновлений не должен падать из-за проверки
+            preflight = {"blocked": False, "reason": str(exc)}
+        artifact = preflight.get("artifact") or {}
+        payload["frontend_artifact_ready"] = bool(preflight.get("ready") or artifact.get("ready"))
+        payload["frontend_artifact_status"] = artifact.get("status")
+        payload["frontend_artifact_reason"] = preflight.get("reason")
+        payload["local_build_risky"] = bool(preflight.get("local_build_risky"))
+    return payload
 
 
 @router.get("/updates")

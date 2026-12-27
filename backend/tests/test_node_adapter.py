@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.services import antizapret, awg2, node_adapter, node_link_errors, node_update
 from app.services.node_adapter import LocalNodeAdapter, RemoteNodeAdapter, node_agent_request
+from app.services.proxy_node_adapter import ProxyNodeAdapter
 
 
 def test_node_adapter_uses_panel_timeout_budgets(monkeypatch):
@@ -111,3 +112,16 @@ def test_local_adapter_restart_is_honest_when_unit_missing(monkeypatch):
     result = LocalNodeAdapter(MagicMock()).restart_agent()
     assert result["success"] is False
     assert result["restarting"] is False
+
+
+@pytest.mark.parametrize("adapter_cls", [RemoteNodeAdapter, ProxyNodeAdapter])
+def test_dead_node_fails_on_connect_but_long_reads_survive(monkeypatch, adapter_cls):
+    seen: list[httpx.Timeout] = []
+    monkeypatch.setattr(node_adapter, "node_agent_request", lambda *_a, timeout, **_kw: seen.append(timeout))
+    adapter = adapter_cls("10.0.0.9", 9100, "k" * 32)
+
+    adapter._request("POST", "/apply", timeout=720.0)
+    with node_adapter.node_quick_read():
+        adapter._request("GET", "/status", timeout=720.0)
+
+    assert [(t.connect, t.read) for t in seen] == [(10.0, 720.0), (5.0, 20.0)]

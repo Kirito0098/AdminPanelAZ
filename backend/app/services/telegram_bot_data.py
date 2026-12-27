@@ -9,11 +9,13 @@ from sqlalchemy.orm import Session
 
 from app.models import User, VpnConfig
 from app.services.feature_guards import get_feature_service
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.traffic_limit import human_bytes
 from app.services.wireguard_status import wireguard_peer_is_online
 
 
+@node_quick_read()
 def build_dashboard_summary(db: Session, user: User) -> dict:
     from app.services.config_access import list_accessible_configs
 
@@ -36,6 +38,7 @@ def build_dashboard_summary(db: Session, user: User) -> dict:
     }
 
 
+@node_quick_read()
 def build_server_status_block(db: Session) -> str | None:
     """CPU/RAM/disk/load and live interface throughput for Telegram /status (admin)."""
     if not get_feature_service().is_enabled("server_monitor"):

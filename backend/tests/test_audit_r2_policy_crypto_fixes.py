@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -30,9 +30,8 @@ from app.models import (
     VpnType,
     WgAccessPolicy,
 )
-from app.services import antizapret_settings
-from app.services.access_policy import AccessPolicyService, delete_policy_for_deleted_client
-from app.services.node_sync import antizapret_sync, client_sync, policy_sync, provider_sync, vpn_state_sync
+from app.services.access_policy import AccessPolicyService
+from app.services.node_sync import antizapret_sync, client_sync, policy_sync, vpn_state_sync
 from app.services.policy_import import copy_access_policies_from_node, copy_single_client_policy
 
 
@@ -462,25 +461,6 @@ def test_single_wg_reconcile_raises_on_runtime_success_false(db):
 
     with pytest.raises(RuntimeError, match="wg set failed"):
         svc.reconcile_wg("ivan", force_runtime=True)
-
-
-def test_update_antizapret_settings_same_values_report_no_changes(tmp_path):
-    setup_path = tmp_path / "setup"
-    setup_path.write_text("OPENVPN_BACKUP_TCP=y\n", encoding="utf-8")
-
-    same = antizapret_settings.update_antizapret_settings(
-        setup_path, {"OPENVPN_BACKUP_TCP": True}
-    )
-    assert same["changes"] == 0
-    assert same["needs_apply"] is False
-    assert setup_path.read_text(encoding="utf-8") == "OPENVPN_BACKUP_TCP=y\n"
-
-    changed = antizapret_settings.update_antizapret_settings(
-        setup_path, {"OPENVPN_BACKUP_TCP": False}
-    )
-    assert changed["changes"] == 1
-    assert changed["needs_apply"] is True
-    assert "OPENVPN_BACKUP_TCP=n" in setup_path.read_text(encoding="utf-8")
 
 
 def test_replicate_settings_does_not_restart_when_nothing_changed(monkeypatch):

@@ -9,17 +9,16 @@ import { cn } from '@/lib/utils'
 interface FeatureRow {
   name: string
   user: boolean
-  admin: boolean
   note?: string
 }
 
 const MINI_FEATURES: FeatureRow[] = [
-  { name: 'Дашборд — сводка по конфигам и клиентам', user: true, admin: true },
-  { name: 'Список VPN-конфигов, поиск и отправка файлов', user: true, admin: true },
-  { name: 'Настройки уведомлений (свои)', user: true, admin: true },
-  { name: 'VPN-узлы — статус и health', user: false, admin: true },
-  { name: 'AZ-WARP и CIDR pipeline', user: false, admin: true, note: 'если модули включены' },
-  { name: 'Часть настроек панели', user: false, admin: true },
+  { name: 'Дашборд — сводка по конфигам и клиентам', user: true },
+  { name: 'Список VPN-конфигов, поиск и отправка файлов', user: true },
+  { name: 'Настройки уведомлений (свои)', user: true },
+  { name: 'VPN-узлы — статус и health', user: false },
+  { name: 'AZ-WARP и CIDR pipeline', user: false, note: 'если модули включены' },
+  { name: 'Часть настроек панели', user: false },
 ]
 
 function FeatureTable() {
@@ -46,8 +45,8 @@ function FeatureTable() {
                 </Badge>
               </td>
               <td className="px-3 py-2 text-center align-top">
-                <Badge variant={row.admin ? 'success' : 'secondary'} className="text-[10px]">
-                  {row.admin ? 'Да' : '—'}
+                <Badge variant="success" className="text-[10px]">
+                  Да
                 </Badge>
               </td>
             </tr>

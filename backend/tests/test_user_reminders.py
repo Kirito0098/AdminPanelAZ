@@ -143,7 +143,7 @@ def test_reminder_pass_uses_batch_policies_for_temp_block(db, monkeypatch, tmp_p
     owner = _owner(db)
     config = VpnConfig(
         node_id=node.id,
-        client_name="blocked-client",
+        client_name="Blocked-Client",
         vpn_type=VpnType.openvpn,
         owner_id=owner.id,
     )
@@ -151,7 +151,7 @@ def test_reminder_pass_uses_batch_policies_for_temp_block(db, monkeypatch, tmp_p
     db.add(
         OpenVpnAccessPolicy(
             node_id=node.id,
-            client_name="blocked-client",
+            client_name="Blocked-Client",
             is_temp_blocked=True,
             block_until=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=2),
             block_days=3,
@@ -165,7 +165,7 @@ def test_reminder_pass_uses_batch_policies_for_temp_block(db, monkeypatch, tmp_p
     sent_count = reminders.process_user_reminders(db)
 
     assert sent_count == 1
-    assert sent == [("temp_block", "blocked-client")]
+    assert sent == [("temp_block", "Blocked-Client")]
     assert adapter.read_config_file.call_count <= 1
 
 

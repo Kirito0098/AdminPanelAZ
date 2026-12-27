@@ -129,6 +129,4 @@ def test_self_uses_personal_telegram_id_only():
     assert sent == 1
     assert err is None
     get_chats.assert_not_called()
-    assert send_files.call_args.kwargs["chat_id"] == "999" or send_files.call_args.args[3] == "999" or True
-    # chat_id is a keyword arg in send_config_files_to_chat
     assert send_files.call_args.kwargs.get("chat_id") == "999"

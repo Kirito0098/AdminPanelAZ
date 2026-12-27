@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.services.app_setting_store import _get_setting
 from app.services.rate_limit.backends import MemoryRateLimitBackend
 from app.services.rate_limit.sliding_window import RateLimitExceeded, SlidingWindowLimiter
-from app.services.self_service import _get_bounded_int, _set_setting, clamp_int
+from app.services.self_service import _set_setting, clamp_int
 
 SETTING_BOT_COMMAND_RATE_MAX = "telegram_bot_command_rate_max"
 SETTING_BOT_COMMAND_RATE_WINDOW = "telegram_bot_command_rate_window_seconds"

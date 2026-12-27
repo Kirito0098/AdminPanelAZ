@@ -57,11 +57,16 @@ describe('buildLightDiff', () => {
     }
   })
 
-  it('switches to the indexed mode above the complexity threshold', () => {
-    const big = Array.from({ length: 500 }, (_, i) => `line ${i}`).join('\n')
-    expect(buildLightDiff(big, big.replace('line 250', 'changed')).mode).toBe('indexed')
-    const small = Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n')
-    expect(buildLightDiff(small, small).mode).toBe('myers')
+  it('compares a big list exactly when few lines differ and falls back when almost all do', () => {
+    const big = Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join('\n')
+    const edited = buildLightDiff(big, big.replace('line 250\n', ''))
+    expect(edited.mode).toBe('myers')
+    expect(edited.ops).toEqual([{ type: 'remove', lineNumber: 251, text: 'line 250' }])
+
+    // Почти пустой файл против большого списка раньше занимал гигабайты памяти.
+    const pasted = buildLightDiff('\n', big)
+    expect(pasted.mode).toBe('indexed')
+    expect(countDiffOps(pasted.ops)).toEqual({ added: 20_000, removed: 2 })
   })
 
   it('never emits more op lines than the two files together', () => {

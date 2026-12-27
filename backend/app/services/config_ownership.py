@@ -54,7 +54,9 @@ def create_user_from_existing(
                 detail="Пароль обязателен, когда вход в панель включён",
             )
         password = payload.password
-    validate_password(password, username=payload.username)
+    # A generated password is strong enough, but it may contain no digits at all.
+    if payload.password:
+        validate_password(password, username=payload.username)
 
     if (
         payload.config_quota is not None

@@ -23,9 +23,18 @@ connect_args = {"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
 engine = create_engine(settings.database_url, connect_args=connect_args)
 
 
+WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+
+
 def apply_sqlite_connection_pragmas(cursor) -> None:
     """Apply standard SQLite pragmas for panel databases (WAL, busy timeout, FK enforcement)."""
+    cursor.execute("PRAGMA page_count")
+    if cursor.fetchone()[0] == 0:
+        # Only an empty file accepts it, and only before WAL; older files: services/db_compaction.py.
+        cursor.execute("PRAGMA auto_vacuum=INCREMENTAL")
     cursor.execute("PRAGMA journal_mode=WAL")
+    # One big purge or VACUUM must not leave a WAL of its size on disk forever.
+    cursor.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA foreign_keys=ON")
 
@@ -1698,20 +1707,6 @@ def _migrate_traffic_session_state_active_index() -> None:
         )
 
 
-def _migrate_user_traffic_sample_name_index() -> None:
-    """Traffic limit checks sum one client's samples over a period."""
-    with _migration_transaction() as conn:
-        if "user_traffic_sample" not in inspect(conn).get_table_names():
-            return
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_user_traffic_sample_name_created "
-                "ON user_traffic_sample (common_name, created_at)"
-            )
-        )
-        conn.execute(text("DROP INDEX IF EXISTS ix_user_traffic_sample_common_name"))
-
-
 def _migrate_user_traffic_sample_node_client_index() -> None:
     """Traffic overview sums a 30d window per client without sorting every sample."""
     with _migration_transaction() as conn:
@@ -1724,6 +1719,15 @@ def _migrate_user_traffic_sample_node_client_index() -> None:
                 "(node_id, common_name, protocol_type, created_at, delta_received, delta_sent)"
             )
         )
+
+
+def _migrate_user_traffic_sample_drop_name_indexes() -> None:
+    """Every sum by client name also names the nodes, so the (node_id, common_name, ...) index serves it."""
+    with _migration_transaction() as conn:
+        if "user_traffic_sample" not in inspect(conn).get_table_names():
+            return
+        conn.execute(text("DROP INDEX IF EXISTS ix_user_traffic_sample_name_created"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_user_traffic_sample_common_name"))
 
 
 def _migrate_client_portal_tokens_active_unique() -> None:
@@ -1941,8 +1945,8 @@ def _run_db_migrations() -> None:
     _migrate_user_traffic_sample_node_created_index()
     _migrate_traffic_session_state_node_scoped_key()
     _migrate_traffic_session_state_active_index()
-    _migrate_user_traffic_sample_name_index()
     _migrate_user_traffic_sample_node_client_index()
+    _migrate_user_traffic_sample_drop_name_indexes()
     _migrate_drop_qr_download_tables()
     inspector = inspect(engine)
     migrations = {

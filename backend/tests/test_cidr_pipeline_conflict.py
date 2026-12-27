@@ -15,12 +15,7 @@ from app.routers import cidr_db
 from app.services.cidr import cidr_tasks
 
 
-@pytest.fixture(autouse=True)
-def _memory_tasks(monkeypatch):
-    monkeypatch.setattr(cidr_tasks, "_USE_MEMORY", True)
-    monkeypatch.setattr(cidr_tasks, "_CIDR_TASKS", {})
-    yield
-    cidr_tasks._CIDR_TASKS.clear()
+pytestmark = pytest.mark.usefixtures("cidr_task_store")
 
 
 @pytest.fixture
@@ -76,12 +71,10 @@ ALREADY_RUNNING_CASES = [
 )
 def test_mutating_endpoint_reports_already_running(primary_only, task_type, call):
     active_id = cidr_tasks.create_cidr_task(task_type, f"{task_type} is running")
-    try:
-        response = call()
-        assert response["task_id"] == active_id
-        assert response["already_running"] is True
-    finally:
-        cidr_tasks._CIDR_TASKS.clear()
+    response = call()
+    assert response["queued"] is True
+    assert response["task_id"] == active_id
+    assert response["already_running"] is True
 
 
 def test_fresh_start_does_not_report_already_running(primary_only, monkeypatch):

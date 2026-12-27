@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import BackgroundTask, Node, NodeSyncGroup
-from app.services.antizapret_params import ANTIZAPRET_PARAMS, filter_ha_replicable_settings, needs_antizapret_restart
+from app.services.antizapret_params import ANTIZAPRET_PARAMS, needs_antizapret_restart
 from app.services.antizapret_settings import VERIFIED_WRITE_TYPES, setting_write_mismatch_warnings
 from app.services.background_tasks import background_task_service
 from app.services.node_manager import get_adapter_for_node
@@ -26,29 +26,28 @@ def replicate_antizapret_settings(
     replica_ids: set[int] | None = None,
 ) -> ReplicateResult:
     """Replicate setup settings from primary to all HA group replicas."""
-    filtered = filter_ha_replicable_settings(updates)
     result = ReplicateResult(operation=ReplicateOperation.ANTIZAPRET_SETTINGS_PATCH)
 
     if not is_auto_sync_enabled(group):
         result.skipped = True
         return result
 
-    if not filtered:
+    if not updates:
         finalize_replicate_outcome(
             db,
             group,
             result,
-            payload={"updates": updates, "filtered_updates": filtered},
+            payload={"updates": updates, "filtered_updates": updates},
             set_synced_on_success=True,
         )
         return result
 
     has_verified_keys = any(
-        (p["type"] in VERIFIED_WRITE_TYPES or p.get("verify_write")) and p["key"] in filtered
+        (p["type"] in VERIFIED_WRITE_TYPES or p.get("verify_write")) and p["key"] in updates
         for p in ANTIZAPRET_PARAMS
     )
-    restart_replica = needs_antizapret_restart(filtered)
-    subnets_changed = bool({"alternative_client_ip", "alternative_fake_ip"} & set(filtered))
+    restart_replica = needs_antizapret_restart(updates)
+    subnets_changed = bool({"alternative_client_ip", "alternative_fake_ip"} & set(updates))
     replica_nodes = get_replica_nodes(db, group)
     if replica_ids is not None:
         replica_nodes = [node for node in replica_nodes if node.id in replica_ids]
@@ -67,7 +66,7 @@ def replicate_antizapret_settings(
                     for key in ("alternative_client_ip", "alternative_fake_ip")
                     if key in before
                 }
-            written = adapter.update_antizapret_settings(filtered)
+            written = adapter.update_antizapret_settings(updates)
             changed = bool(written.get("changes"))
             if subnets_changed:
                 # kresd.conf/proxy.py/services.env setup.sh и update.sh не переписывают:
@@ -94,7 +93,7 @@ def replicate_antizapret_settings(
                 # up.sh применяет firewall/WARP-ключи только при старте службы antizapret.
                 adapter.restart_service("antizapret")
             if has_verified_keys:
-                mismatch = setting_write_mismatch_warnings(filtered, adapter.get_antizapret_settings())
+                mismatch = setting_write_mismatch_warnings(updates, adapter.get_antizapret_settings())
                 if mismatch:
                     raise RuntimeError(" ".join(mismatch))
         except Exception as exc:
@@ -113,7 +112,7 @@ def replicate_antizapret_settings(
         db,
         group,
         result,
-        payload={"updates": updates, "filtered_updates": filtered},
+        payload={"updates": updates, "filtered_updates": updates},
         set_synced_on_success=True,
         audit_on_partial_failure=True,
     )

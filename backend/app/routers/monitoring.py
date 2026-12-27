@@ -99,6 +99,7 @@ def _build_monitoring_overview(
             f"{cache_key_prefix}{_federated_cache_key(ha_mode)}",
             ttl,
             lambda: build_federated_monitoring_overview(db, ha_mode=ha_mode),  # type: ignore[arg-type]
+            share_build=True,
         )
         return _mark_cache_hit(overview, from_cache and ttl > 0)
     node = get_active_node(db)
@@ -106,6 +107,7 @@ def _build_monitoring_overview(
         f"{cache_key_prefix}{_node_overview_cache_key(node.id)}",
         ttl,
         lambda: build_monitoring_overview_for_node(db, node),
+        share_build=True,
     )
     return _mark_cache_hit(overview, from_cache and ttl > 0)
 

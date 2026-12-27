@@ -196,6 +196,20 @@ describe('SecurityTab IP allowlist', () => {
 })
 
 describe('SecurityTab toggle rollback and audit stream test', () => {
+  it('keeps typed scanner limits when a toggle next to them is saved', async () => {
+    const enabled = { ...baseSettings, block_scanners: true, ip_restriction_enabled: true, allowed_ips: ['10.0.0.0/8'] }
+    api.getSecuritySettings.mockResolvedValue(enabled)
+    api.updateSecuritySettings.mockResolvedValue({ ...enabled, block_ip_blocked_dwell: true })
+    render(<SecurityTab />)
+
+    fireEvent.change(await screen.findByLabelText('Неудачных попыток'), { target: { value: '9' } })
+    fireEvent.click(screen.getByLabelText('Блокировать «зависших» на странице отказа'))
+
+    await screen.findByLabelText('Макс. время на странице блокировки, сек')
+    await waitFor(() => expect(notif.success).toHaveBeenCalled())
+    expect((screen.getByLabelText('Неудачных попыток') as HTMLInputElement).value).toBe('9')
+  })
+
   it('rolls an optimistic toggle back when the server rejects the patch', async () => {
     api.updateSecuritySettings.mockRejectedValue(new api.ApiError('403 Forbidden'))
     render(<SecurityTab />)

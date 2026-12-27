@@ -19,6 +19,9 @@ usage() {
 Настраивает хост клиентского портала под текущий PUBLISH_MODE из backend/.env
 (второй nginx vhost, SAN/LE cert для uvicorn, или только CORS для http_direct).
 
+  --remove   Снять портал: сайт nginx, его сертификат Let's Encrypt и PORTAL_DOMAIN в .env.
+             Код 1 — снято не полностью.
+
 Переменные:
   PORTAL_DOMAIN       Хост портала (обязателен)
   DOMAIN              Домен панели (из .env)
@@ -37,12 +40,17 @@ fi
 
 if [[ "${1:-}" == "--remove" ]]; then
   portal="$(nginx_normalize_host "${PORTAL_DOMAIN:-$(nginx_env_get PORTAL_DOMAIN)}")"
-  if [[ -n "$portal" ]]; then
-    nginx_remove_site "$portal"
-    nginx_log "Vhost портала удалён: ${portal}"
+  if [[ -z "$portal" ]]; then
+    echo "Портал не настроен: PORTAL_DOMAIN пуст" >&2
+    exit 1
   fi
-  nginx_env_unset PORTAL_DOMAIN
-  exit 0
+  nginx_require_root
+  if nginx_remove_portal "$portal"; then
+    nginx_log "Портал ${portal} снят"
+    exit 0
+  fi
+  nginx_warn "Портал ${portal} снят не полностью — см. сообщения выше"
+  exit 1
 fi
 
 portal="$(nginx_normalize_host "${PORTAL_DOMAIN:-}")"

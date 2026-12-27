@@ -1,3 +1,4 @@
+import { parseTimestamp } from '@/lib/datetime'
 /** Format bits-per-second as Kbps / Mbps with non-breaking space. */
 export function formatBitrate(
   bps: number | null | undefined,
@@ -40,8 +41,8 @@ export function sessionDurationSeconds(
     return Math.max(0, (nowMs - ms) / 1000)
   }
   if (connectedSince) {
-    const parsed = Date.parse(connectedSince)
-    if (!Number.isNaN(parsed)) return Math.max(0, (nowMs - parsed) / 1000)
+    const parsed = parseTimestamp(connectedSince)
+    if (parsed) return Math.max(0, (nowMs - parsed.getTime()) / 1000)
   }
   return null
 }

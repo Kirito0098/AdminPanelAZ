@@ -94,8 +94,11 @@ PROXY_AGENT_MTLS_CA_CERT=/etc/adminpanelaz/mtls/ca.crt
 ```bash
 cd /opt/AdminPanelAZ
 sudo git pull
+sudo apt install -y conntrack
 sudo systemctl restart adminpanelaz-proxy
 ```
+
+Пакет `conntrack` нужен, чтобы панель видела домашние адреса клиентов за прокси. Полное обновление (`sudo ./install.sh --update`) ставит его само.
 
 При старте агент переписывает устаревший unit `adminpanelaz-proxy` из шаблона репозитория и переносит ключ из unit'а в `proxy_agent.env`, если там его ещё нет. Сделать это вручную можно командой `sudo ./scripts/refresh-systemd-units.sh`. После обновления до 2.26.0 [смените ключ](#смена-api-ключа).
 

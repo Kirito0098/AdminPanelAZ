@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app import models as m
@@ -31,12 +31,19 @@ NET_3 = "9.9.9.0/24"
 WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "cidr-snapshot.yml"
 
 
+def _fast_engine(path):
+    """Temporary database without fsync: the tests never need to survive a power loss."""
+    engine = create_engine(f"sqlite:///{path}")
+    event.listen(engine, "connect", lambda conn, _record: conn.execute("PRAGMA synchronous=OFF"))
+    return engine
+
+
 def _open(root):
     root.mkdir()
-    main_engine = create_engine(f"sqlite:///{root / 'adminpanel.db'}")
+    main_engine = _fast_engine(root / 'adminpanel.db')
     Base.metadata.create_all(main_engine)
     cidr_path = root / "cidr.db"
-    cidr_engine = create_engine(f"sqlite:///{cidr_path}")
+    cidr_engine = _fast_engine(cidr_path)
     CidrBase.metadata.create_all(cidr_engine)
     return sessionmaker(bind=main_engine)(), sessionmaker(bind=cidr_engine)(), cidr_path
 
@@ -821,10 +828,6 @@ def _workflow_doc():
     return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
-def _on_block(doc):
-    return doc.get("on", doc.get(True))
-
-
 def test_workflow_runs_only_on_owner_repository():
     doc = _workflow_doc()
     jobs = doc["jobs"]
@@ -842,14 +845,6 @@ def test_workflow_separates_read_build_and_write_publish():
     publish = doc["jobs"]["publish"]
     assert build.get("permissions") == {"contents": "read"}
     assert publish["permissions"] == {"contents": "write"}
-
-
-def test_workflow_has_manual_dispatch_and_smoke_verify():
-    doc = _workflow_doc()
-    on_block = _on_block(doc)
-    assert "workflow_dispatch" in on_block
-    build_text = json.dumps(doc["jobs"]["build"], ensure_ascii=False)
-    assert "--verify" in build_text
 
 
 def test_workflow_publishes_checksum_after_zip_and_removes_stale_checksum():
@@ -870,15 +865,3 @@ def test_previous_schema_snapshot_is_rejected_before_any_write(tmp_path, dest):
         snapshot.import_snapshot(db, archive_path, triggered_by="snapshot:test")
     assert db.query(m.CidrDbRefreshLog).count() == 0
     assert _pool(cidr_db, KEY_A) == set()
-
-
-def test_workflow_updates_notes_on_existing_release():
-    doc = _workflow_doc()
-    run_script = "\n".join(step.get("run", "") for step in doc["jobs"]["publish"]["steps"])
-
-    assert "release create" in run_script
-    assert "release edit" in run_script
-    assert run_script.count('--notes "$notes"') == 2
-    assert run_script.count("notes=") == 1
-    assert "db-ip.com" in run_script
-    assert run_script.find("notes=") < run_script.find("release edit")

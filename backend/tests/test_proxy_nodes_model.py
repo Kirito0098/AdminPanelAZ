@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.models import AppSetting, Node, NodeStatus
 from app.schemas import NodeCreate
-from app.services.feature_toggles import FEATURE_TOGGLE_BY_KEY, FeatureToggleService, is_proxy_nodes_enabled
+from app.services.feature_toggles import FEATURE_TOGGLE_BY_KEY, FeatureToggleService
 from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node, set_active_node_id
 from app.services import node_manager as node_manager_mod
 

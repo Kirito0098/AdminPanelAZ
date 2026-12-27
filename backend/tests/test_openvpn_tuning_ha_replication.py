@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -21,7 +22,7 @@ from app.database import Base
 from app.models import Node, NodeStatus, NodeSyncGroup, User, UserRole
 from app.routers import openvpn_tuning as tuning_router
 from app.schemas import OpenVpnPatchUpdate, OpenVpnProtocolsUpdate
-from app.services.node_sync import replica_apply
+from app.services.node_sync import client_sync, replica_apply
 
 
 @pytest.fixture()
@@ -84,8 +85,8 @@ def _fake_adapters(monkeypatch, replica_adapter):
 
 
 def _run_replica_apply_inline(monkeypatch, replica_adapter) -> None:
-    def _enqueue(db, primary_node_id, apply_to_replica, *, label, created_by_username=None):
-        apply_to_replica(replica_adapter)
+    def _enqueue(db, primary_node_id, operation, params, *, created_by_username=None):
+        replica_apply.REPLICA_OPERATIONS[operation].apply(replica_adapter, params)
         return "task-replica"
 
     monkeypatch.setattr(tuning_router, "enqueue_replica_apply", _enqueue)
@@ -111,43 +112,28 @@ def test_protocols_are_applied_on_replicas(db, topology, monkeypatch):
     assert result.ha_task_id == "task-replica"
 
 
-def test_replica_failure_is_collected_into_a_warning(db, topology, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (RuntimeError("узел занят"), "узел занят"),
+        (HTTPException(503, detail={"code": "node_busy", "message": "Агент узла занят", "hint": ""}), "Агент узла занят"),
+    ],
+    ids=["plain", "link-error"],
+)
+def test_replica_failure_is_collected_into_a_warning(db, topology, monkeypatch, tmp_path, error, text):
     primary, replica, admin = topology
-    replica_adapter = SimpleNamespace()
-
-    def _boom(_units):
-        raise RuntimeError("узел занят")
-
-    replica_adapter.apply_protocols = _boom
+    replica_adapter = MagicMock()
+    replica_adapter.apply_protocols.side_effect = error
     monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda node: replica_adapter)
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    group = db.query(NodeSyncGroup).one()
+    replica_apply._remember_change(db, group.id, [replica.id], "openvpn_protocols", {"units": {"udp": True}})
 
-    warnings = replica_apply.apply_on_replicas(
-        db, [replica.id], lambda adapter: adapter.apply_protocols({"udp": True}), label="тест"
-    )
+    warnings = replica_apply.apply_pending_changes(db, group)
 
     assert len(warnings) == 1
     assert "replica" in warnings[0]
-    assert "узел занят" in warnings[0]
-
-
-def test_replica_link_error_becomes_warning(db, topology, monkeypatch):
-    primary, replica, admin = topology
-    replica_adapter = SimpleNamespace()
-
-    def _busy(_units):
-        raise HTTPException(503, detail={"code": "node_busy", "message": "Агент узла занят", "hint": ""})
-
-    replica_adapter.apply_protocols = _busy
-    monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda node: replica_adapter)
-
-    warnings = replica_apply.apply_on_replicas(
-        db, [replica.id], lambda adapter: adapter.apply_protocols({"udp": True}), label="тест"
-    )
-
-    assert len(warnings) == 1
-    assert "replica" in warnings[0]
-    assert warnings[0].endswith("Агент узла занят")
-    assert "{" not in warnings[0]
+    assert warnings[0].endswith(text)
 
 
 def test_patch_is_applied_on_replicas(db, topology, monkeypatch):

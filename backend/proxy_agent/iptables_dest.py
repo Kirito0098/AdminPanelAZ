@@ -32,7 +32,6 @@ AZ_PROXY_DPORTS: frozenset[int] = frozenset(
     }
 )
 
-_RULE_LINE_RE = re.compile(r"^(-A\s+\S+\s+)(.+)$")
 
 
 def _parse_ipv4(value: str) -> str:
@@ -177,11 +176,6 @@ def is_proxy_installed(rules_text: str) -> bool:
     return False
 
 
-def _ipv4_in_line(line: str, ip: str) -> bool:
-    """True if ``ip`` appears as a full IPv4 token (not a prefix of another IP)."""
-    return bool(re.search(rf"(?<!\d){re.escape(ip)}(?!\d)", line))
-
-
 def _quote_token(token: str) -> str:
     if token and not any(ch.isspace() or ch in '"\\' for ch in token):
         return token
@@ -211,27 +205,6 @@ def _rewritten_tokens(tokens: list[str], old: str, new: str) -> list[str] | None
         updated[snat_index + 1] = new + suffix
         return updated
     return None
-
-
-def rewrite_destination_rules(rules_text: str, old_ip: str, new_ip: str) -> str:
-    """Return iptables-save-like text with proxy DESTINATION rules replaced by new_ip."""
-    old = _parse_ipv4(old_ip)
-    new = _parse_ipv4(new_ip)
-    if old == new:
-        return rules_text
-
-    out: list[str] = []
-    for raw in rules_text.splitlines():
-        stripped = raw.strip()
-        if stripped.startswith("-A "):
-            tokens = _tokenize_rule(stripped)
-            if tokens is not None:
-                updated = _rewritten_tokens(tokens, old, new)
-                if updated is not None:
-                    out.append(_format_rule_tokens(updated))
-                    continue
-        out.append(raw)
-    return "\n".join(out) + ("\n" if rules_text.endswith("\n") else "")
 
 
 class IptablesStep(list):

@@ -17,9 +17,16 @@ import WarperSection from './WarperSection'
 interface WarperUpdatesSectionProps {
   health: WarperHealthResponse | null
   readonly?: boolean
+  onUpdatingChange?: (updating: boolean) => void
+  onUpdated?: () => void
 }
 
-export default function WarperUpdatesSection({ health, readonly = false }: WarperUpdatesSectionProps) {
+export default function WarperUpdatesSection({
+  health,
+  readonly = false,
+  onUpdatingChange,
+  onUpdated,
+}: WarperUpdatesSectionProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
@@ -43,6 +50,10 @@ export default function WarperUpdatesSection({ health, readonly = false }: Warpe
     setUpdating(false)
     setLogLines([])
   }, [activeNode?.id])
+
+  useEffect(() => {
+    onUpdatingChange?.(updating)
+  }, [updating, onUpdatingChange])
 
   const load = useCallback(async (force = false) => {
     setLoading(true)
@@ -99,6 +110,7 @@ export default function WarperUpdatesSection({ health, readonly = false }: Warpe
                 notifyError('Файлы обновлены старой версией AZ-WARP — запустите обновление ещё раз, чтобы его завершить')
               } else if (event.success) {
                 success('AZ-WARP успешно обновлён')
+                onUpdated?.()
               } else {
                 notifyError(`Обновление завершилось с кодом ${event.return_code ?? '—'}`)
               }

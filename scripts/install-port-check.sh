@@ -258,6 +258,10 @@ install_collect_required_ports() {
       ;;
   esac
 
+  if [[ "${WITH_NODE_AGENT:-false}" == true ]]; then
+    INSTALL_REQUIRED_PORTS+=("${node_port}|Связь с панелью (node agent)|any")
+  fi
+
   # Controller
   case "$backend_host" in
     127.0.0.1|localhost)

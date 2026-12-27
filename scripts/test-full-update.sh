@@ -26,7 +26,8 @@ cat >"$INSTALL/install.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "install.sh $* LC_ALL=${LC_ALL-unset} LANG=${LANG-unset}" >>"$CALLS"
 EOF
-chmod +x "$TMP/venv/bin/pip"
+printf '#!/usr/bin/env bash\necho 3.12.3\n' >"$TMP/venv/bin/python"
+chmod +x "$TMP/venv/bin/pip" "$TMP/venv/bin/python"
 
 pass=0
 fail=0

@@ -154,4 +154,19 @@ describe('parseHaVerifyResult', () => {
     expect(view.replicas[0].ok).toBe(true)
     expect(view.nextStep).toContain('replica-1')
   })
+
+  it.each([
+    ['replica_change', 'manual_full', true],
+    ['antizapret_settings', 'auto', true],
+    ['host_settings', 'manual_full', false],
+    ['openvpn_clients', 'auto', false],
+  ])('offers a settings retry for %s in %s: %s', (kind, mode, expected) => {
+    const result: NodeSyncVerifyResult = {
+      ...readyResult(),
+      ready: false,
+      replicas: [{ node_id: 2, node_name: 'replica-1', online: true, mismatches: [{ kind }] }],
+    }
+
+    expect(parseHaVerifyResult(result, 'main', mode).canRetrySettings).toBe(expected)
+  })
 })

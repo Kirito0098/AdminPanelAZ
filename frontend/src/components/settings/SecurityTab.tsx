@@ -194,6 +194,8 @@ export default function SecurityTab() {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
+  // Набранные лимиты живут отдельно от ответа сервера: переключатели рядом его заменяют.
+  const [limitsDraft, setLimitsDraft] = useState<Partial<SecuritySettings>>({})
   const [allowedIps, setAllowedIps] = useState('')
   const [bans, setBans] = useState<ScannerBan[]>([])
   const [loading, setLoading] = useState(true)
@@ -382,7 +384,10 @@ export default function SecurityTab() {
         },
       )
       setSettings(updated)
-      if (!patch) setAllowedIps(updated.allowed_ips.join(', '))
+      if (!patch) {
+        setAllowedIps(updated.allowed_ips.join(', '))
+        setLimitsDraft({})
+      }
       success('Настройки безопасности сохранены')
     } catch (err) {
       if (previousSettings) setSettings(previousSettings)
@@ -398,7 +403,7 @@ export default function SecurityTab() {
       notifyError(allowlistError)
       return
     }
-    void persistSettings({ settings, allowedIps })
+    void persistSettings({ settings: { ...settings, ...limitsDraft }, allowedIps })
   }
 
   const saveWithSettingsPatch = (patch: Partial<SecuritySettings>) => {
@@ -575,6 +580,8 @@ export default function SecurityTab() {
   }
 
   if (!settings) return null
+
+  const form = { ...settings, ...limitsDraft }
 
   return (
     <div className="space-y-4">
@@ -835,8 +842,8 @@ export default function SecurityTab() {
                   type="number"
                   min={1}
                   max={20}
-                  value={settings.scanner_max_attempts}
-                  onChange={(e) => setSettings({ ...settings, scanner_max_attempts: Number(e.target.value) })}
+                  value={form.scanner_max_attempts}
+                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_max_attempts: Number(e.target.value) }))}
                 />
                 <p className="text-[11px] text-muted-foreground">До блокировки</p>
               </div>
@@ -849,11 +856,11 @@ export default function SecurityTab() {
                   type="number"
                   min={60}
                   max={86400}
-                  value={settings.scanner_ban_seconds}
-                  onChange={(e) => setSettings({ ...settings, scanner_ban_seconds: Number(e.target.value) })}
+                  value={form.scanner_ban_seconds}
+                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_ban_seconds: Number(e.target.value) }))}
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  {formatRemainingSeconds(settings.scanner_ban_seconds)}
+                  {formatRemainingSeconds(form.scanner_ban_seconds)}
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -865,8 +872,8 @@ export default function SecurityTab() {
                   type="number"
                   min={10}
                   max={3600}
-                  value={settings.scanner_window_seconds}
-                  onChange={(e) => setSettings({ ...settings, scanner_window_seconds: Number(e.target.value) })}
+                  value={form.scanner_window_seconds}
+                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_window_seconds: Number(e.target.value) }))}
                 />
                 <p className="text-[11px] text-muted-foreground">Период подсчёта</p>
               </div>
@@ -883,8 +890,8 @@ export default function SecurityTab() {
                 type="number"
                 min={30}
                 max={3600}
-                value={settings.ip_blocked_dwell_seconds}
-                onChange={(e) => setSettings({ ...settings, ip_blocked_dwell_seconds: Number(e.target.value) })}
+                value={form.ip_blocked_dwell_seconds}
+                onChange={(e) => setLimitsDraft((prev) => ({ ...prev, ip_blocked_dwell_seconds: Number(e.target.value) }))}
               />
               <p className="text-[11px] text-muted-foreground">Сколько можно «висеть» на странице отказа</p>
             </div>

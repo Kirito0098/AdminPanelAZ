@@ -20,6 +20,9 @@
 - **Verify** сравнивает fingerprint `openvpn/client_profiles` и блок `openvpn_profile_certs` (read-only). При расхождении — **Push full**, не автоматический renew.
 - **Проверка сертификатов в профилях идёт на узле.** Начиная с node agent **1.18.1** панель получает серийники и сроки всех `.ovpn` одним запросом `POST /openvpn/certs/status`; содержимое профилей по сети не перечитывается, поэтому Verify и изменение клиента на сотнях профилей больше не упираются в сотни запросов к агенту. На агенте 1.18.0 и старше используется прежний путь (список профилей пачками, затем поштучное чтение) — результаты те же, только дороже. Сам блок `openvpn_profile_certs` и правило «при расхождении — Push full» не менялись.
 - **Verify** сравнивает и то, что реплика реально запустила: peer WireGuard на интерфейсах `antizapret`/`vpn` (`wg show`, расхождение `wireguard_peers`) и клиентов AZ-AWG2, если он установлен на primary (`awg2_clients`).
+- **Verify** в режиме `auto` сравнивает и настройки AntiZapret (`setup`): расхождение `antizapret_settings` с перечнем ключей. Ключ, которого не знает старый агент, расхождением не считается. В `manual_full` настройки намеренно не сравниваются: панель их не копирует.
+- **Изменения DNS-серверов и OpenVPN** (MTU, DCO, протоколы, патч, профили и логи), которые реплика не приняла, панель запоминает. Verify показывает их как `replica_change` с причиной, и группа не считается готовой, пока реплика изменение не примет.
+- Кнопка **Повторить** в отчёте проверки снова отправляет на реплики недошедшие настройки и запускает проверку. Полная синхронизация для этого не нужна.
 
 ### AWG 2.0 HA crypto-sync
 
@@ -38,6 +41,7 @@
 | POST | `/api/nodes/sync-groups/{id}/push-full` |
 | POST | `/api/nodes/sync-groups/{id}/apply-shared-domain` |
 | POST | `/api/nodes/sync-groups/{id}/verify` |
+| POST | `/api/nodes/sync-groups/{id}/retry-settings` |
 | GET | `/api/nodes/sync-groups/{id}/status` |
 
 Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backups/antizapret/restore?ha_replica=true`, `GET /backups/antizapret/download`, `GET /backups/antizapret/fingerprints`, `GET/POST /profiles/openvpn/export|import`, `GET /openvpn/easyrsa3/index`, `GET /wireguard/server-config-files`, `DELETE /wireguard/server-config-file/{filename}`. Пакетная переблокировка WG/AWG 1.5 / AWG 2.0, файлы WARP/RPZ/Lua и запись режимов WARP 3/4 и `WARP_MTU` на replica требуют node agent **1.11.0**. `POST /openvpn/certs/status` и `POST /profiles/openvpn/patch-remote-hosts` появились в node agent **1.18.1**; без них панель делает то же самое поштучно. Обновление агента: [uzly.md](uzly.md#обновление-агента-на-узле).
@@ -52,7 +56,7 @@ Node agent **≥ 1.5.0** (для byte-copy `.ovpn` и HA restore): `POST /backup
 - Удаление HA-группы **не** очищает диск replica — для выравнивания выполните Push full
 - Split-brain: изменения только на primary; при failed sync — `sync_status=failed`, Push full или (в `auto`, opt-in) incremental auto-heal
 - **`manual_full`** (по умолчанию) — полное выравнивание через **Push full**; клиенты на replica попадают в панель после Push full (импорт в БД + политики + снимок трафика). HA-бейдж на primary — **да** (`sync_group_id`, без теней на replica). **Create / delete / renew OVPN на primary** дополнительно копируют **crypto-состояние** (WG conf + профили, easyrsa3) на replica — один профиль работает на обоих IP; shadow `VpnConfig` и прочая auto-репликация политик/файлов — **нет**. После расформирования группы на replica: **Клиенты → Синхронизировать**
-- **Обратное переключение `auto` → `manual_full`** снимает у теневых строк реплик и `ha_primary_config_id`, и `sync_group_id` (реплики перестают быть частью группы); у конфигов primary `sync_group_id` остаётся — HA-бейдж сохраняется
+- **Обратное переключение `auto` → `manual_full`** снимает у теневых строк реплик и `ha_primary_config_id`, и `sync_group_id` (реплики перестают быть частью группы); у конфигов primary `sync_group_id` остаётся — HA-бейдж сохраняется. Изменения DNS и OpenVPN, которые реплика ещё не приняла, забываются: после возврата в `auto` сохраните их ещё раз
 - **`LOCAL_ANTIZAPRET_ENABLED=false` и локальный узел в HA-группе** — локальный узел **не** удаляется (иначе у группы остался бы висящий участник): панель пишет предупреждение в лог, а в списке групп показывает «Локальный узел состоит в HA-группе «X» — сначала расформируйте группу». Автоматического расформирования нет; сначала удалите группу, затем узел исчезнет при следующей синхронизации списка узлов
 - **`auto`** — см. раздел [v2 — HA auto-sync](#v2--ha-auto-sync-этапы-ac) ниже
 
@@ -148,7 +152,7 @@ API принимает ровно два значения — `auto` и `manual_
 | Область | Исключение | Где задано |
 |---------|------------|------------|
 | Config files | `warper-include-ips.txt` и др. node-local файлы | `CONFIG_FINGERPRINT_EXCLUDE` в `fingerprints.py` |
-| Setup (`/root/antizapret/setup`) | (пусто) — все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP` / `VPN_WARP` | `ANTIZAPRET_HA_SETTING_EXCLUDE` |
+| Setup (`/root/antizapret/setup`) | (пусто) — все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP` / `VPN_WARP` | `ANTIZAPRET_PARAMS` |
 | Setup | **`OPENVPN_HOST` / `WIREGUARD_HOST` реплицируются** (из `shared_domain` / `shared_domain_wireguard`) | — |
 | Verify / Push full | Excluded config не ломают паритет fingerprint `antizapret/config` | `fingerprints.py` |
 
@@ -163,6 +167,8 @@ API принимает ровно два значения — `auto` и `manual_
 ### Partial failure
 
 - Primary **не откатывается** при ошибке на одной replica.
+- Ошибку и расхождение снимает только проверка без расхождений или полная синхронизация. Успешная операция с другим клиентом их не стирает.
+- Массовые операции с клиентами идут одной фоновой задачей на группу: ключи копируются на каждую реплику один раз на протокол, а не для каждого клиента.
 - `sync_status=failed`, `last_sync_error` — детали; audit `ha_replicate_partial_failure`.
 - `sync_status=drift` — файлы на реплику скопированы, но WireGuard (`wg syncconf`) или AZ-AWG2 (`apply_runtime`) их не применил. В `last_sync_error` — причина, админ получает уведомление `node_sync_drift` (отдельная подписка «HA: расхождение основного узла и реплики», не «Изменение настроек»; один раз при переходе в `drift`). При возврате группы в норму приходит парное уведомление о том, что расхождение устранено. Повторно на каждом цикле проверки уведомление не отправляется. Статус снимается проверкой без расхождений или успешной синхронизацией. Автоповтора нет.
 - Пока группа в `pending`, `PUT`/`DELETE /api/nodes/sync-groups/{id}` отвечают `409` «Идёт синхронизация, повторите после её окончания»; репликация клиентов, crypto sync и reconcile worker статус такой группы не меняют.
@@ -176,6 +182,8 @@ API принимает ровно два значения — `auto` и `manual_
 - Периодический Verify всех групп (`NODE_SYNC_RECONCILE_*`, default каждые 600 с).
 - Drift → `sync_status=failed` + admin notify (по переходу в расхождение и парным восстановлением; в `auto` + auto-heal — notify один раз после N неудачных heal подряд, дальше heal приостановлен до ручной синхронизации или проверки без расхождений).
 - Push full остаётся для bootstrap и disaster recovery.
+
+- Пока изменения клиентов или настроек едут на реплики, плановая проверка группы пропускается (но не дольше 30 минут).
 
 ### Dashboard HA badge
 
@@ -198,4 +206,4 @@ API принимает ровно два значения — `auto` и `manual_
 ### Связанные документы
 
 - [edit-files.md](edit-files.md) — редактор файлов, HA auto vs manual transfer
-- [antizapret-config.md](antizapret-config.md) — setup, `ANTIZAPRET_HA_SETTING_EXCLUDE`
+- [antizapret-config.md](antizapret-config.md) — настройки `setup` и их копирование на реплику

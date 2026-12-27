@@ -169,7 +169,8 @@ export default function NodesPage() {
   const telegramEnabled = isEnabled('telegram')
   const provisioningOn = isEnabled('user_provisioning')
   const { success, warning, error: notifyError } = useNotifications()
-  const [loading, setLoading] = useState(true)
+  // Узлы обычно уже есть в общем контексте: индикатор нужен, только когда показать нечего.
+  const [loading, setLoading] = useState(() => nodes.length === 0)
   const [nodesError, setNodesError] = useState<string | null>(null)
   const [showDialog, setShowDialog] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
@@ -1152,7 +1153,7 @@ export default function NodesPage() {
         onRetryGroups={refreshSyncGroups}
       />
 
-      {(rollPolling || rollTask) && (
+      {rollPolling && (
         <SettingsAlert variant="info" title="Rolling update">
           {rollTask?.progress_stage || rollTask?.message || 'Обновление узлов…'}
           {rollTask?.progress_percent != null && ` (${rollTask.progress_percent}%)`}

@@ -123,7 +123,6 @@ def _maybe_access_until_conflict(
     node = get_active_node(db)
     owner = _owner_for_client(db, node_id=node.id, client_name=client_name)
     if confirm_override or not user_subscription.client_access_conflicts_with_owner(
-        db,
         owner=owner,
         client_access_until=access_until,
     ):

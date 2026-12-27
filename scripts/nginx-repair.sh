@@ -167,16 +167,18 @@ repair_nginx_for_panel() {
     return 0
   fi
 
+  # До удаления: в nginx_custom путь к сертификату записан только в самом сайте панели.
+  nginx_resolve_panel_ssl_cert_paths "$domain" || nginx_die \
+    "Не найден SSL-сертификат для ${domain}. Проверьте Let's Encrypt (/etc/letsencrypt/live/${domain}/) или SSL_CERT/SSL_KEY в ${ENV_FILE}. Сайты nginx не изменены"
+
   nginx_cleanup_subpath_snippets_for_domain "$domain"
   nginx_remove_all_vhosts_for_domain "$domain"
-
-  nginx_resolve_panel_ssl_cert_paths "$domain" || nginx_die \
-    "Не найден SSL-сертификат для ${domain}. Проверьте Let's Encrypt (/etc/letsencrypt/live/${domain}/) или SSL_CERT/SSL_KEY в ${ENV_FILE}"
 
   nginx_log "Установка выделенного vhost AdminPanelAZ…"
   nginx_install_dedicated_panel_vhost \
     "$domain" "$BACKEND_PORT" "$NGINX_SSL_CERT" "$NGINX_SSL_KEY" \
-    "$HTTPS_PUBLIC_PORT" "$HTTP_ACME_PORT"
+    "$HTTPS_PUBLIC_PORT" "$HTTP_ACME_PORT" \
+    || nginx_install_txn_abort "Не удалось установить vhost панели ${domain}"
 
   nginx_apply_behind_proxy_env "$domain" "$BACKEND_PORT" "https" "$HTTPS_PUBLIC_PORT" "$HTTP_ACME_PORT"
 
@@ -207,6 +209,8 @@ load_panel_publish_settings
 prompt_domain_if_needed
 nginx_validate_domain "$DOMAIN"
 
+# Обрыв между удалением старых сайтов и установкой нового возвращает старые; после фиксации — ничего не делает.
+trap nginx_install_txn_rollback EXIT
 repair_nginx_for_panel "$DOMAIN"
 nginx_restart_panel_if_needed
 verify_panel_health

@@ -60,7 +60,8 @@ vi.mock('@/context/NotificationContext', () => ({
 }))
 
 vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({ trackBackgroundTask: h.trackBackgroundTask, backgroundTask: null }),
+  useProgress: () => ({ trackBackgroundTask: h.trackBackgroundTask }),
+  useBackgroundTaskState: () => ({ backgroundTask: null, backgroundTaskPolling: false }),
 }))
 
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))

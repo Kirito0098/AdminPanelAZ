@@ -57,7 +57,6 @@ _DEFAULT_APPLY_KEY = ""
 # two applies on one host race for config/, result/ and iptables. RLock because
 # the same task nests applies (task doall → HA file replicate → replica doall).
 _APPLY_LOCKS: dict[str, threading.RLock] = {}
-_APPLY_HELD: dict[str, int] = {}
 _APPLY_GUARD = threading.Lock()
 
 # Per-step progress; the task runner owns 0 and 100.
@@ -103,22 +102,10 @@ def apply_slot(*, timeout: float = 0.0, node_key: str | None = None) -> Iterator
     acquired = lock.acquire(timeout=timeout) if timeout > 0 else lock.acquire(blocking=False)
     if not acquired:
         raise HTTPException(status_code=409, detail=APPLY_BUSY_MESSAGE)
-    with _APPLY_GUARD:
-        _APPLY_HELD[key] = _APPLY_HELD.get(key, 0) + 1
     try:
         yield
     finally:
-        with _APPLY_GUARD:
-            _APPLY_HELD[key] = max(0, _APPLY_HELD.get(key, 0) - 1)
         lock.release()
-
-
-def is_apply_busy(node_key: str | None = None) -> bool:
-    """True while an apply holds a slot (any node, or the given one)."""
-    with _APPLY_GUARD:
-        if node_key is None:
-            return any(count > 0 for count in _APPLY_HELD.values())
-        return _APPLY_HELD.get(node_key, 0) > 0
 
 
 def _step_text(value: Any) -> str:

@@ -126,6 +126,9 @@ const ResourceHistoryCharts = lazy(() => import('@/components/monitoring/Resourc
 const PanelResourceHistoryCharts = lazy(() => import('@/components/monitoring/PanelResourceHistoryCharts'))
 
 const REFRESH_INTERVAL = 10
+/** Один и тот же пустой список: новый на каждой перерисовке заставлял бы пересчитывать таблицу. */
+const NO_ROWS: never[] = []
+
 /** Incidents rebuild probes nodes; refresh far less often than SSE overview. */
 const INCIDENTS_REFRESH_INTERVAL_MS = 60_000
 const STORAGE_PREFIX = 'noc-monitoring'
@@ -389,6 +392,8 @@ export default function MonitoringPage() {
   const resourceError =
     resourceErrorState?.key === resourceHistoryKey ? resourceErrorState.message : null
   const isFederated = scope === 'all'
+  /** Когда по этому экрану последний раз пришли данные — потоком или запросом. */
+  const liveAtRef = useRef(0)
   const loadRef = useRef<(opts?: { initial?: boolean; manual?: boolean }) => Promise<void>>()
   const lastIncidentsAtRef = useRef(0)
   const activeNodeIdRef = useRef(activeNode?.id)
@@ -476,6 +481,7 @@ export default function MonitoringPage() {
       try {
         const overview = await getMonitoring(scope, haMode, { bypassCache: manual })
         if (!isCurrent()) return
+        liveAtRef.current = Date.now()
         const applied = applyOverview(overview, overviewKey)
         setLoadErrorState(null)
         void refreshIncidents({ force: manual })
@@ -641,6 +647,7 @@ export default function MonitoringPage() {
       stream = openMonitoringStream(
         (payload) => {
           if (overviewKeyRef.current !== streamKey) return
+          liveAtRef.current = Date.now()
           applyOverview(payload, streamKey)
           setLoadErrorState(null)
           setStreamErrorState(null)
@@ -695,9 +702,9 @@ export default function MonitoringPage() {
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
 
-  const openvpnClients = data?.openvpn_clients ?? []
-  const wireguardPeers = data?.wireguard_peers ?? []
-  const amneziawg2Peers = awg2Enabled ? (data?.amneziawg2_peers ?? []) : []
+  const openvpnClients = data?.openvpn_clients ?? NO_ROWS
+  const wireguardPeers = data?.wireguard_peers ?? NO_ROWS
+  const amneziawg2Peers = awg2Enabled ? (data?.amneziawg2_peers ?? NO_ROWS) : NO_ROWS
   const wgActive = wireguardPeers.filter(isWireGuardOnline).length
   const awg2Active = amneziawg2Peers.filter(isWireGuardOnline).length
   const totalConnections = openvpnClients.length + wgActive + awg2Active
@@ -773,9 +780,9 @@ export default function MonitoringPage() {
   const showWireGuard = protocolFilter === 'all' || protocolFilter === 'wireguard'
   const showAmneziaWg2 =
     awg2Enabled && (protocolFilter === 'all' || protocolFilter === 'amneziawg2')
-  const visibleOpenVpn = showOpenVpn ? filteredOpenVpn : []
-  const visibleWireGuardList = showWireGuard ? visibleWireGuard : []
-  const visibleAmneziaWg2List = showAmneziaWg2 ? visibleAmneziaWg2 : []
+  const visibleOpenVpn = showOpenVpn ? filteredOpenVpn : NO_ROWS
+  const visibleWireGuardList = showWireGuard ? visibleWireGuard : NO_ROWS
+  const visibleAmneziaWg2List = showAmneziaWg2 ? visibleAmneziaWg2 : NO_ROWS
   const filteredTotalCount =
     (showOpenVpn ? filteredOpenVpn.length : 0) +
     (showWireGuard ? filteredWireGuard.length : 0) +
@@ -875,11 +882,12 @@ export default function MonitoringPage() {
 
   const handleRefresh = () => {
     load({ manual: true })
-    loadResourceHistory(resourcePeriod)
     void loadConnectionHistory(connectionHistoryPeriod, scope, haMode)
   }
 
+  // Данные приносит поток; запасной запрос нужен, только когда он сообщил об ошибке или замолчал.
   const handleAutoRefresh = () => {
+    if (!streamError && Date.now() - liveAtRef.current < REFRESH_INTERVAL * 3000) return
     void load({ manual: false })
   }
 
@@ -1806,7 +1814,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('traffic') && (
           <TabsContent value="traffic" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка статистики трафика..." className="py-16" />}>
-              <TrafficPage embedded />
+              <TrafficPage />
             </Suspense>
           </TabsContent>
         )}
@@ -1850,7 +1858,7 @@ export default function MonitoringPage() {
             )}
             {resourceScope === 'host' && (
               <Suspense fallback={<Spinner label="Загрузка метрик сервера..." className="py-16" />}>
-                <ServerMonitorPage embedded />
+                <ServerMonitorPage />
               </Suspense>
             )}
           </TabsContent>
@@ -1859,7 +1867,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('logs') && (
           <TabsContent value="logs" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка журналов..." className="py-16" />}>
-              <LogsPage embedded />
+              <LogsPage />
             </Suspense>
           </TabsContent>
         )}

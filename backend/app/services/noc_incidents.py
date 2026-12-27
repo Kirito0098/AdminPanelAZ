@@ -86,6 +86,7 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
             _NOC_INCIDENTS_OVERVIEW_CACHE_KEY,
             ttl,
             lambda: _collect_nodes_monitoring_data(db),
+            share_build=True,
         )
         summary_by_id = {payload["node"].id: _build_node_summary(payload) for payload in payloads}
     except Exception:

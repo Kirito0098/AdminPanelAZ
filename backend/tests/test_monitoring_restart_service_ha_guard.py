@@ -99,7 +99,7 @@ def test_restart_service_on_ha_primary_is_allowed(db, topology, monkeypatch):
     monkeypatch.setattr(ops, "get_active_node", lambda _db: primary)
     adapter = _adapter(monkeypatch)
 
-    result = ops.restart_service(
+    ops.restart_service(
         db,
         ServiceRestartRequest(service_name="wg-quick@antizapret"),
         _actor(),

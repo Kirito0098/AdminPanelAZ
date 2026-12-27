@@ -284,6 +284,14 @@ export async function applyNodeSyncGroupSharedDomain(id: number) {
   }>(`/nodes/sync-groups/${id}/apply-shared-domain`, { method: 'POST' })
 }
 
+/** Повторить на репликах настройки, которые до них не дошли, и проверить группу. */
+export async function retryNodeSyncGroupSettings(id: number) {
+  return apiFetch<{ task_id: string; group_id: number; message: string }>(
+    `/nodes/sync-groups/${id}/retry-settings`,
+    { method: 'POST' },
+  )
+}
+
 export async function verifyNodeSyncGroup(id: number) {
   return apiFetch<NodeSyncVerifyResult>(`/nodes/sync-groups/${id}/verify`, {
     method: 'POST',

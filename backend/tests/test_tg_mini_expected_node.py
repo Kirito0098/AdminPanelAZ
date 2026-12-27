@@ -122,9 +122,9 @@ def blocked_calls(monkeypatch):
 
 @pytest.fixture()
 def client(db, monkeypatch, blocked_calls):
-    monkeypatch.setattr(configs_router, "require_ha_primary_for_client_ops", lambda *_a, **_k: None)
-    monkeypatch.setattr(configs_router, "deprovision_config", lambda *_a, **_k: None)
-    monkeypatch.setattr(configs_router, "is_in_plan_config", lambda *_a, **_k: False)
+    monkeypatch.setattr("app.services.config_management.require_ha_primary_for_client_ops", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_management.deprovision_config", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_management.is_in_plan_config", lambda *_a, **_k: False)
     monkeypatch.setattr(tg_mini_nodes, "check_node_health", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(tg_mini_nodes, "update_node_from_health", lambda *_a, **_k: None)
     monkeypatch.setattr(tg_mini_nodes, "log_action", lambda *_a, **_k: None)

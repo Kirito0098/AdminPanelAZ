@@ -30,7 +30,6 @@ const EditFilesPage = lazyWithRetry(() => import('./pages/EditFilesPage'))
 const UsersPage = lazyWithRetry(() => import('./pages/UsersPage'))
 const MessagesPage = lazyWithRetry(() => import('./pages/MessagesPage'))
 
-/** Старый /antizapret разошёлся: setup и панель OpenVPN теперь отдельные страницы. */
 /**
  * «Портал и коды» теперь вкладка «Абонентов». Если модуль абонентов выключен,
  * а портал включён, старый /subscription остаётся самостоятельной страницей.

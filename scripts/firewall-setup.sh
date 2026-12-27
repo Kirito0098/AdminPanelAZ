@@ -418,7 +418,7 @@ firewall_apply_direct_port() {
       firewall_persist_iptables_rules
       ;;
     none)
-      firewall_warn "Откройте порт ${port}/tcp вручную для прямого доступа к панели"
+      firewall_warn "Откройте порт ${port}/tcp вручную (публикация без nginx)"
       ;;
   esac
 }
@@ -433,7 +433,12 @@ firewall_apply_publish_mode() {
     nginx_le|nginx_selfsigned|nginx_custom)
       firewall_apply_rules "$backend_port" "0" "$https_public_port" "$http_acme_port" false true "" || return 1
       ;;
-    uvicorn_le|uvicorn_selfsigned|uvicorn_custom)
+    uvicorn_le)
+      firewall_apply_direct_port "$backend_port" || return 1
+      # Let's Encrypt проверяет домен по порту 80 и при каждом продлении.
+      firewall_apply_direct_port 80 || return 1
+      ;;
+    uvicorn_selfsigned|uvicorn_custom)
       firewall_apply_direct_port "$backend_port" || return 1
       ;;
     http_direct)

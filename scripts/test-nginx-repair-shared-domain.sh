@@ -119,6 +119,28 @@ rc="$(run_repair)"
 grep -qF 'location ^~ /panel/' "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" \
   && ok "vhost учитывает ACCESS_PATH" || bad "vhost не учитывает ACCESS_PATH"
 
+echo "[test] nginx_custom: путь к сертификату есть только в сайте панели — восстановление его сохраняет"
+seed ""
+rm -f "$NGINX_SITES_ENABLED_DIR/$FOREIGN" "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN"
+sed -i '/^SSL_/d; s/^PUBLISH_MODE=.*/PUBLISH_MODE=nginx_custom/' "$ENV_FILE"
+printf '# AdminPanelAZ — vhost\nserver {\n    listen 443 ssl;\n    server_name %s;\n    ssl_certificate %s;\n    ssl_certificate_key %s;\n}\n' \
+  "$DOMAIN" "$TMP/certs/panel.crt" "$TMP/certs/panel.key" >"$NGINX_SITES_AVAILABLE_DIR/panel_example_com"
+ln -s ../sites-available/panel_example_com "$NGINX_SITES_ENABLED_DIR/panel_example_com"
+for n in 1 2; do
+  rc="$(run_repair)"
+  [[ "$rc" -eq 0 ]] && grep -qF "ssl_certificate $TMP/certs/panel.crt;" "$NGINX_SITES_AVAILABLE_DIR/panel_example_com" \
+    && ok "запуск $n: сертификат прежний" || bad "запуск $n, код $rc: $(tail -3 "$TMP/out")"
+done
+
+if [[ ! -f /etc/ssl/certs/adminpanelaz.crt ]]; then
+  echo "[test] сертификата нет нигде: отказ до удаления сайтов"
+  rm -f "$TMP/certs/panel.crt"
+  before="$(cat "$NGINX_SITES_AVAILABLE_DIR/panel_example_com")"
+  rc="$(run_repair)"
+  [[ "$rc" -ne 0 && "$(cat "$NGINX_SITES_AVAILABLE_DIR/panel_example_com")" == "$before" \
+    && -L "$NGINX_SITES_ENABLED_DIR/panel_example_com" ]] && ok "сайт панели на месте" || bad "код $rc, сайт изменён"
+fi
+
 echo
 echo "Passed: $pass  Failed: $fail"
 [[ "$fail" -eq 0 ]]

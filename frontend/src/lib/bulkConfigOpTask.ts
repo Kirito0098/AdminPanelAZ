@@ -1,4 +1,5 @@
 import type { BackgroundTask } from '@/types'
+import { taskResult } from '@/lib/taskResult'
 
 export type BulkOpNoticeType = 'success' | 'warning' | 'error'
 
@@ -18,19 +19,6 @@ interface BulkOpResult {
   total?: unknown
   succeeded?: unknown
   failed?: unknown
-}
-
-function parseResult(task: BackgroundTask): BulkOpResult | null {
-  if (task.result && typeof task.result === 'object') {
-    return task.result as BulkOpResult
-  }
-  if (!task.output) return null
-  try {
-    const parsed: unknown = JSON.parse(task.output)
-    return parsed && typeof parsed === 'object' ? (parsed as BulkOpResult) : null
-  } catch {
-    return null
-  }
 }
 
 function failedLabel(entry: BulkOpEntry): string {
@@ -53,7 +41,7 @@ export function describeBulkConfigOpTask(
   if (task.status === 'failed') {
     return { type: 'error', message: task.error?.trim() || summary }
   }
-  const result = parseResult(task)
+  const result = taskResult<BulkOpResult>(task)
   const failed = Array.isArray(result?.failed) ? (result.failed as BulkOpEntry[]) : []
   const succeeded = Array.isArray(result?.succeeded) ? (result.succeeded as BulkOpEntry[]) : []
   const total =

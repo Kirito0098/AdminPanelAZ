@@ -42,9 +42,7 @@ function dialog(props: { openvpnEnabled: boolean; wireguardEnabled: boolean; awg
     <CreateConfigDialog
       open
       onOpenChange={() => {}}
-      isAdmin
       currentUserId={1}
-      quota={null}
       users={[]}
       onCreated={() => {}}
       {...props}

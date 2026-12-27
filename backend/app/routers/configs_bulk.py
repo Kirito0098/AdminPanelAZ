@@ -7,7 +7,6 @@ from app.database import get_db
 from app.models import User
 from app.schemas import BulkConfigOpQueuedResponse, BulkConfigOpRequest
 from app.services.action_log import log_action
-from app.services.background_tasks import background_task_service
 from app.services.bulk_config_ops import enqueue_bulk_config_op
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_sync.groups import require_ha_primary_for_client_ops

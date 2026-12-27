@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from threading import Lock
+from threading import Event, Lock
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
@@ -11,9 +11,21 @@ T = TypeVar("T")
 MAX_CACHE_ENTRIES = 128
 MAX_CACHED_ENTRY_BYTES = 16 * 1024 * 1024
 _MAX_SIZE_DEPTH = 8
+# A caller waits this long for a build started by someone else, then builds its own copy.
+SHARED_BUILD_WAIT_SECONDS = 60.0
 
 _lock = Lock()
 _overview_cache: dict[str, tuple[float, Any]] = {}
+
+
+class _Build:
+    def __init__(self) -> None:
+        self.done = Event()
+        self.value: Any = None
+        self.error: BaseException | None = None
+
+
+_builds: dict[str, _Build] = {}
 
 
 def monitoring_overview_cache_key(host: str, port: int) -> str:
@@ -81,32 +93,65 @@ def _enforce_entry_limit_locked() -> None:
         _overview_cache.pop(oldest_key, None)
 
 
+def _store(cache_key: str, ttl: int, overview: Any) -> None:
+    if MAX_CACHE_ENTRIES <= 0 or _estimated_size(overview, MAX_CACHED_ENTRY_BYTES) > MAX_CACHED_ENTRY_BYTES:
+        return
+    with _lock:
+        # Counted from the end of the build: a slow one must not be stored already expired.
+        now = time.monotonic()
+        _prune_expired_locked(now)
+        _overview_cache.pop(cache_key, None)
+        _enforce_entry_limit_locked()
+        _overview_cache[cache_key] = (now + ttl, overview)
+
+
 def get_cached_monitoring_overview(
     cache_key: str,
     ttl_seconds: int,
     fetcher: Callable[[], T],
+    *,
+    share_build: bool = False,
 ) -> tuple[T, bool]:
-    """Return (value, served_from_cache)."""
+    """Return (value, served_from_cache).
+
+    ``share_build``: concurrent callers of one key wait for a single build and get its
+    result or its error. Not for per-node fetches: background polls must skip a busy
+    node instead of waiting.
+    """
     ttl = max(0, int(ttl_seconds))
-    now = time.monotonic()
-    if ttl > 0:
-        with _lock:
-            _prune_expired_locked(now)
-            entry = _overview_cache.get(cache_key)
-            if entry is not None and now < entry[0]:
-                return entry[1], True
+    if ttl <= 0:
+        return fetcher(), False
 
-    overview = fetcher()
-    if (
-        ttl > 0
-        and MAX_CACHE_ENTRIES > 0
-        and _estimated_size(overview, MAX_CACHED_ENTRY_BYTES) <= MAX_CACHED_ENTRY_BYTES
-    ):
-        with _lock:
-            _prune_expired_locked(now)
-            _overview_cache.pop(cache_key, None)
-            _enforce_entry_limit_locked()
-            _overview_cache[cache_key] = (now + ttl, overview)
+    own: _Build | None = None
+    running: _Build | None = None
+    with _lock:
+        now = time.monotonic()
+        _prune_expired_locked(now)
+        entry = _overview_cache.get(cache_key)
+        if entry is not None:
+            return entry[1], True
+        if share_build:
+            running = _builds.get(cache_key)
+            if running is None:
+                own = _builds[cache_key] = _Build()
+
+    if running is not None and running.done.wait(SHARED_BUILD_WAIT_SECONDS):
+        if running.error is not None:
+            raise running.error
+        return running.value, True
+
+    try:
+        overview = fetcher()
+        _store(cache_key, ttl, overview)
+        if own is not None:
+            own.value = overview
+    except BaseException as exc:
+        if own is not None:
+            own.error = exc
+        raise
+    finally:
+        if own is not None:
+            with _lock:
+                _builds.pop(cache_key, None)
+            own.done.set()
     return overview, False
-
-

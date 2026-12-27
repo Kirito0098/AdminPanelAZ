@@ -65,5 +65,66 @@ for ver in 3.11.2 3.15.0; do
   fi
 done
 
+echo "[test] ap_ensure_venv: подходит и не первая ветка списка, окружение удалённого Python пересоздаётся"
+# Подставной python: печатает версию, а -m venv кладёт рядом такой же python.
+mkdir -p "$TMP/bin" "$TMP/venv/bin"
+cat >"$TMP/bin/python3.12" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == -m ]]; then
+  [[ "${NO_VENV_PKG:-0}" != 1 ]] || { mkdir -p "$3/bin"; cp "$0" "$3/bin/python"; exit 1; }
+  mkdir -p "$3/bin" && cp "$0" "$3/bin/python"
+else
+  echo 3.12.3
+fi
+EOF
+chmod +x "$TMP/bin/python3.12"
+printf 'ID=debian\nVERSION_ID="13"\n' >"$TMP/os-debian"
+ensure_venv() {
+  ADMINPANELAZ_OS_RELEASE="$TMP/os-debian" ADMINPANELAZ_PYTHON_BIN="$TMP/bin/python3.12" bash -c '
+    set -euo pipefail
+    source "$1"
+    ap_ensure_venv "$2"
+    echo "active=$ADMINPANELAZ_PYTHON_VERSION"
+  ' bash "$ROOT_DIR/scripts/python-runtime.sh" "$TMP/venv" >"$TMP/venv.out" 2>&1
+}
+ln -s /nonexistent/python3.12 "$TMP/venv/bin/python"
+if ensure_venv && grep -qx "active=3.12" "$TMP/venv.out" && [[ -x "$TMP/venv/bin/python" ]]; then
+  ok "Debian 13 с Python 3.12"
+else
+  bad "venv не создан: $(cat "$TMP/venv.out")"
+fi
+rm -rf "$TMP/venv"
+if ! NO_VENV_PKG=1 ensure_venv && [[ ! -e "$TMP/venv" ]]; then
+  ok "неудачное создание не оставляет полупустое окружение"
+else
+  bad "осталось окружение без pip: $(cat "$TMP/venv.out")"
+fi
+
+echo "[test] ap_apt_get update ждёт занятый apt, другую ошибку отдаёт сразу"
+apt_update() {
+  : >"$TMP/apt.log"
+  APT_ERROR="$1" APT_LOG="$TMP/apt.log" APT_LOCK_RETRY_DELAY=1 APT_LOCK_WAIT_SECONDS=30 bash -c '
+    source "$1"
+    sleep() { :; }
+    apt-get() {
+      echo x >>"$APT_LOG"
+      [[ "$(wc -l <"$APT_LOG")" -lt 3 ]] || return 0
+      echo "$APT_ERROR" >&2
+      return 100
+    }
+    ap_apt_get update -qq
+  ' bash "$ROOT_DIR/scripts/system-packages.sh" >/dev/null 2>&1
+}
+if apt_update "E: Could not get lock /var/lib/apt/lists/lock" && [[ "$(wc -l <"$TMP/apt.log")" == 3 ]]; then
+  ok "дождались блокировки"
+else
+  bad "блокировка: попыток $(wc -l <"$TMP/apt.log")"
+fi
+if ! apt_update "E: The repository is not signed" && [[ "$(wc -l <"$TMP/apt.log")" == 1 ]]; then
+  ok "другая ошибка — без повторов"
+else
+  bad "другая ошибка: попыток $(wc -l <"$TMP/apt.log")"
+fi
+
 echo "[test] python-runtime-os: passed=$pass failed=$fail"
 [[ "$fail" -eq 0 ]]

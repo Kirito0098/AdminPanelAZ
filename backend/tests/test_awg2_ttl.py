@@ -2,13 +2,14 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import BackgroundTask, Node, NodeStatus, User, UserRole, VpnConfig, VpnType
 from app.routers import configs as configs_router
 from app.schemas import VpnConfigCreate
 from app.services import awg2
@@ -263,3 +264,46 @@ def test_run_awg2_expire_once_uses_ha_aware_delete_path():
     purge_shadows.assert_called_once()
     assert purge_shadows.call_args.args[1] == config_id
     assert remaining == set()
+
+
+def test_two_expired_clients_do_not_lock_each_other_out(tmp_path):
+    """The HA task is written by another session: an open write transaction here blocks it."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'panel.db'}", connect_args={"timeout": 0.2})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    owner, node = _seed_owner(db), _seed_node(db)
+    names = ["first", "second"]
+    for name in names:
+        db.add(
+            VpnConfig(
+                node_id=node.id,
+                client_name=name,
+                vpn_type=VpnType.amneziawg2,
+                owner_id=owner.id,
+                expires_at=datetime.utcnow() - timedelta(minutes=5),
+            )
+        )
+    db.commit()
+    db.close()
+
+    def write_from_another_session(*_args, **_kwargs):
+        other = Session()
+        other.add(BackgroundTask(id=uuid4().hex, task_type="ha_client_sync", status="queued", message="x"))
+        other.commit()
+        other.close()
+
+    adapter = MagicMock()
+    adapter.list_amneziawg2_clients.return_value = names
+    adapter.awg2_expiry_map.return_value = {}
+    adapter.awg2_delete_client.side_effect = write_from_another_session
+    with (
+        patch.object(awg2_expire_worker, "get_adapter_for_node", return_value=adapter),
+        patch.object(awg2_expire_worker, "find_sync_group_for_primary", return_value=SimpleNamespace(id=7)),
+        patch.object(awg2_expire_worker, "enqueue_maybe_replicate_delete", side_effect=write_from_another_session),
+    ):
+        result = awg2_expire_worker.run_awg2_expire_once(Session)
+
+    assert (result["nodes_failed"], result["deleted_db"]) == (0, 2)
+    assert _remaining_client_names(Session) == set()
+    engine.dispose()

@@ -1,7 +1,7 @@
 """Route budget: counts path and CIDR-list path must share one algorithm.
 
 The list path (``_apply_total_route_limit``) is used by the real build, the
-counts path (``_estimate_cidr_matches_from_db_impl``) by the fast preview.
+preview (``_estimate_cidr_matches_from_db_impl``).
 Both must hand out the same per-file budget for the same input.
 """
 
@@ -73,39 +73,35 @@ class _FakeQuery:
 
 
 class _FakeSession:
-    """Only ProviderMeta is read by the fast estimate path."""
+    """Provider meta plus a pool of ``counts`` routes per provider."""
 
-    def __init__(self, meta_rows):
-        self._meta_rows = meta_rows
+    def __init__(self, counts):
+        self._meta_rows = [
+            SimpleNamespace(provider_key=name, refresh_status="ok", cidr_count=count, source_used="test")
+            for name, count in counts.items()
+        ]
+        self._pool = [
+            SimpleNamespace(provider_key=name, cidr=cidr, region_scope=None, country_codes=None)
+            for index, (name, count) in enumerate(counts.items())
+            for cidr in _distinct_cidrs(count, 10 + index)
+        ]
 
     def query(self, model):
-        if model is ProviderMeta:
-            return _FakeQuery(self._meta_rows)
-        return _FakeQuery([])
+        return _FakeQuery(self._meta_rows if model is ProviderMeta else self._pool)
 
 
 def _distinct_cidrs(count, base):
-    """Distinct /24 blocks from distinct /16s — no containment, no duplicates.
+    """Distinct /24 blocks with gaps — no containment, no duplicates, nothing to merge.
 
     With such input ``_compress_cidrs_to_limit`` keeps exactly ``min(count, budget)``
     routes, so the list path exposes the raw budget directly.
     """
-    return [f"{base}.{index // 256}.{index % 256}.0/24" for index in range(count)]
+    return [f"{base}.{index // 128}.{index % 128 * 2}.0/24" for index in range(count)]
 
 
 def _counts_path(counts, limit, **dpi):
-    """Budgets from the estimate path (the one that works with counts only)."""
-    session = _FakeSession(
-        [
-            SimpleNamespace(
-                provider_key=name,
-                refresh_status="ok",
-                cidr_count=count,
-                source_used="test",
-            )
-            for name, count in counts.items()
-        ]
-    )
+    """Budgets from the estimate path (the preview the user sees)."""
+    session = _FakeSession(counts)
     result = db_pipeline._estimate_cidr_matches_from_db_impl(
         db=session,
         cidr_db=session,
@@ -297,17 +293,7 @@ def test_file_order_does_not_change_distribution():
 
 def test_estimate_quality_report_keeps_keys():
     counts = {AKAMAI: 40, CLOUDFLARE: 20}
-    session = _FakeSession(
-        [
-            SimpleNamespace(
-                provider_key=name,
-                refresh_status="ok",
-                cidr_count=count,
-                source_used="test",
-            )
-            for name, count in counts.items()
-        ]
-    )
+    session = _FakeSession(counts)
 
     result = db_pipeline._estimate_cidr_matches_from_db_impl(
         db=session,

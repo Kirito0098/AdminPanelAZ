@@ -13,6 +13,9 @@
 #   ADMINPANELAZ_PYTHON_PIN=1 ADMINPANELAZ_PYTHON_MINOR=12  — только эта ветка
 #   ADMINPANELAZ_PYTHON_BIN=/path/to/python                 — явный интерпретатор
 
+# shellcheck source=scripts/system-packages.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system-packages.sh"
+
 ADMINPANELAZ_PYTHON_MAJOR="${ADMINPANELAZ_PYTHON_MAJOR:-3}"
 
 # Порядок minor: первой идёт ветка из официального apt этой ОС. Не путать с PIN — список
@@ -216,7 +219,7 @@ ap_apt_install_python() {
     fi
     pkgs="$(ap_python_apt_packages_for "$cand")"
     # shellcheck disable=SC2086
-    if apt-get install -y $pkgs; then
+    if ap_apt_get install -y $pkgs; then
       ap_python_set_active_version "$cand"
       printf '%s\n' "$cand"
       return 0
@@ -234,7 +237,8 @@ ap_ensure_venv() {
   local py bin ver mm
   [[ -n "$venv_dir" ]] || _ap_python_die "ap_ensure_venv: не указан каталог venv"
 
-  if [[ -x "${venv_dir}/bin/python" ]]; then
+  # -L: после обновления ОС bin/python — ссылка в никуда, и новый venv поверх неё не заработает.
+  if [[ -x "${venv_dir}/bin/python" || -L "${venv_dir}/bin/python" ]]; then
     ver="$(ap_venv_report_version "$venv_dir" || true)"
     if ap_python_version_allowed "$ver"; then
       mm="$(ap_python_mm "$ver")"
@@ -247,10 +251,16 @@ ap_ensure_venv() {
   fi
 
   bin="$(ap_require_python)"
-  mm="$ADMINPANELAZ_PYTHON_VERSION"
+  # ap_require_python работает в подоболочке: выбранная там ветка сюда не доходит, берём её из файла.
+  mm="$(ap_python_mm "$(ap_python_report_version "$bin")")"
+  ap_python_set_active_version "$mm"
 
   _ap_python_log "Создание venv: $venv_dir (интерпретатор $bin, Python ${mm})"
-  "$bin" -m venv "$venv_dir"
+  if ! "$bin" -m venv "$venv_dir"; then
+    # Без пакета pythonX.Y-venv остаётся каталог с python, но без pip — он выглядел бы рабочим.
+    rm -rf "$venv_dir"
+    _ap_python_die "Не удалось создать окружение Python ${mm}: нужен пакет python${mm}-venv"
+  fi
   py="${venv_dir}/bin/python"
   ver="$(ap_python_report_version "$py" || true)"
   if ! ap_python_version_matches "$ver" "$mm"; then

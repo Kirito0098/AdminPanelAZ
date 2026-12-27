@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { NotificationCounts, NotificationItem } from '@/api/notifications'
-import { NotificationCenterProvider, useNotificationCenter } from './NotificationCenterContext'
+import { NotificationCenterProvider, useNotificationCenter, usePendingRequestsCount } from './NotificationCenterContext'
 
 const mocks = vi.hoisted(() => ({
   fetchNotifications: vi.fn(),
@@ -101,8 +101,16 @@ async function flushFake() {
   })
 }
 
+/** Лента на экране, как на вкладке «Уведомления». */
+function useCenterWithFeed() {
+  const center = useNotificationCenter()
+  const { openFeed } = center
+  useEffect(() => openFeed(), [openFeed])
+  return center
+}
+
 function useCenter() {
-  return renderHook(useNotificationCenter, { wrapper })
+  return renderHook(useCenterWithFeed, { wrapper })
 }
 
 beforeEach(() => {
@@ -136,12 +144,32 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('NotificationCenterContext: лента закрыта', () => {
+  it('грузит только колокол и по нему сообщает о новой заявке', async () => {
+    mocks.fetchNotifications.mockResolvedValueOnce(response([], { pending_requests_count: 1 }))
+    mocks.fetchNotifications.mockResolvedValue(response([], { pending_requests_count: 2 }))
+    const { result } = renderHook(
+      () => ({ center: useNotificationCenter(), pending: usePendingRequestsCount() }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.pending).toBe(1))
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(1)
+    expect(mocks.info).not.toHaveBeenCalled()
+
+    await act(() => result.current.center.refetchAll())
+
+    expect(mocks.fetchNotifications).toHaveBeenCalledTimes(2)
+    expect(result.current.pending).toBe(2)
+    expect(mocks.info).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('NotificationCenterContext: свежесть ответов', () => {
   it('отбрасывает устаревший ответ ленты после смены фильтра', async () => {
     const deferredA = deferred<ListResponse>()
     const deferredB = deferred<ListResponse>()
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       if (params?.q === 'a') return deferredA.promise
       if (params?.q === 'b') return deferredB.promise
       return response([makeItem(1)], { counts: emptyCounts(1) })
@@ -176,7 +204,7 @@ describe('NotificationCenterContext: свежесть ответов', () => {
     const initial = Array.from({ length: 50 }, (_, index) => makeItem(100 - index))
     const firstPage = deferred<ListResponse>()
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string; before_id?: number }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       if (params?.q === 'x') return response([makeItem(999)], { counts: emptyCounts(1) })
       if (params?.before_id !== undefined) return firstPage.promise
       return response(initial, { counts: emptyCounts(50) })
@@ -209,7 +237,7 @@ describe('NotificationCenterContext: свежесть ответов', () => {
 
     const secondPage = deferred<ListResponse>()
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string; before_id?: number }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       if (params?.q === 'x') return response([makeItem(999)], { counts: emptyCounts(1) })
       if (params?.before_id !== undefined) return secondPage.promise
       return response(initial)
@@ -377,7 +405,7 @@ describe('NotificationCenterContext: SSE и ошибки загрузки', () =
     const pending = deferred<ListResponse>()
     const initialItems = Array.from({ length: 50 }, (_, index) => makeItem(50 - index))
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       if (params?.q === 'tasks') return pending.promise
       return response(initialItems, { counts: emptyCounts(50) })
     })
@@ -401,7 +429,7 @@ describe('NotificationCenterContext: SSE и ошибки загрузки', () =
 
   it('«Отметить всё» отправляет текущий фильтр, а не глобальный watermark', async () => {
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       return response([makeItem(1)], { counts: emptyCounts(1) })
     })
     const { result } = useCenter()
@@ -433,7 +461,7 @@ describe('NotificationCenterContext: SSE и ошибки загрузки', () =
   it('показывает ошибку ленты, сбрасывает её после повтора и обрезает q до 100', async () => {
     let failFeed = true
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number; q?: string }) => {
-      if (params?.limit === 12) return response()
+      if (params?.limit === 40) return response()
       if (failFeed) throw new Error('boom')
       return response([makeItem(1)], { counts: emptyCounts(1) })
     })
@@ -522,7 +550,7 @@ describe('NotificationCenterContext: отложенные уведомления
       }),
     ]
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number }) => {
-      if (params?.limit === 12) return response(dueItems)
+      if (params?.limit === 40) return response(dueItems)
       return response([])
     })
 
@@ -541,7 +569,7 @@ describe('NotificationCenterContext: отложенные уведомления
       state: { read: false, hidden: false, snoozed_until: until },
     })
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number }) => {
-      if (params?.limit === 12) return response([])
+      if (params?.limit === 40) return response([])
       return response([item])
     })
 
@@ -566,7 +594,7 @@ describe('NotificationCenterContext: отложенные уведомления
     localStorage.setItem('nc:snooze-notified:1', JSON.stringify([7]))
     let currentUntil = new Date(t0 - 1000).toISOString()
     mocks.fetchNotifications.mockImplementation(async (params?: { limit?: number }) => {
-      if (params?.limit === 12) return response([])
+      if (params?.limit === 40) return response([])
       return response([
         makeItem(7, {
           title: 'Repeat',

@@ -456,10 +456,6 @@ def build_snapshot(out_path: Path, *, commit: str | None = None) -> dict[str, An
     return manifest
 
 
-class _StreamError(Exception):
-    pass
-
-
 def _deadline_exceeded(deadline: float | None) -> bool:
     return deadline is not None and time.monotonic() > deadline
 

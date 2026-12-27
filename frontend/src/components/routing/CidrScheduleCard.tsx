@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CalendarClock, Save } from 'lucide-react'
 import { ApiError, getCidrDbSchedule, updateCidrDbSchedule } from '@/api/client'
+import LoadError from '@/components/shared/LoadError'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -25,12 +26,15 @@ export default function CidrScheduleCard() {
   const [schedule, setSchedule] = useState<CidrDbSchedule | null>(null)
   const [draft, setDraft] = useState<CidrDbSchedule | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       setLoading(true)
+      setLoadError(null)
       try {
         const data = await getCidrDbSchedule()
         if (cancelled) return
@@ -38,7 +42,9 @@ export default function CidrScheduleCard() {
         setDraft(data)
       } catch (err) {
         if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить расписание CIDR')
+          const message = err instanceof ApiError ? err.message : 'Не удалось загрузить расписание CIDR'
+          setLoadError(message)
+          notifyError(message)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -47,8 +53,8 @@ export default function CidrScheduleCard() {
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load on mount and on retry
+  }, [reloadKey])
 
   const dirty = useMemo(() => {
     if (!schedule || !draft) return false
@@ -96,7 +102,15 @@ export default function CidrScheduleCard() {
     )
   }
 
-  if (!draft) return null
+  if (!draft) {
+    return (
+      <LoadError
+        title="Не удалось загрузить расписание автообновления CIDR"
+        message={loadError ?? 'Панель не ответила'}
+        onRetry={() => setReloadKey((key) => key + 1)}
+      />
+    )
+  }
 
   return (
     <Card className="overflow-hidden shadow-sm">

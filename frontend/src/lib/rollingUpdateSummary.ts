@@ -1,4 +1,5 @@
 import type { BackgroundTask } from '@/types'
+import { taskResult } from '@/lib/taskResult'
 
 export interface RollingUpdateIssue {
   nodeName: string
@@ -37,16 +38,8 @@ function toIssue(value: unknown, fallback: string): RollingUpdateIssue {
 export function parseRollingUpdateSummary(
   task: BackgroundTask | null | undefined,
 ): RollingUpdateSummary | null {
-  const raw = task?.output
-  if (!raw) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const payload = parsed as Record<string, unknown>
+  const payload = taskResult<Record<string, unknown>>(task)
+  if (!payload) return null
   const succeeded = Array.isArray(payload.succeeded) ? payload.succeeded : null
   const failed = Array.isArray(payload.failed) ? payload.failed : null
   const skipped = Array.isArray(payload.skipped) ? payload.skipped : null

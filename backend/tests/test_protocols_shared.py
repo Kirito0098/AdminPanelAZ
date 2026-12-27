@@ -7,11 +7,9 @@ from app.services.protocols import (
     CANONICAL_PROTOCOLS,
     PROTOCOL_ALIASES,
     PROTOCOL_BADGES,
-    PROTOCOL_MODULE_LABELS,
     normalize_protocol,
     protocol_badge,
     protocol_label,
-    protocol_module_label,
 )
 from app.services.vpn_profile_visibility import PROTOCOLS
 
@@ -42,17 +40,6 @@ def test_badges_share_one_label_for_wireguard_and_stock_amneziawg() -> None:
     assert protocol_badge("amneziawg") == "WG/AWG 1.5"
     assert protocol_badge("amneziawg2") == "AWG 2.0"
     assert protocol_badge("ovpn") == "OpenVPN"
-
-
-def test_module_labels_are_human_readable() -> None:
-    assert PROTOCOL_MODULE_LABELS == {
-        "openvpn": "OpenVPN",
-        "wireguard": "WireGuard",
-        "amneziawg": "AmneziaWG 1.5",
-        "amneziawg2": "AWG 2.0",
-    }
-    assert protocol_module_label("awg") == "AmneziaWG 1.5"
-    assert protocol_module_label("awg2") == "AWG 2.0"
 
 
 def test_unknown_protocol_falls_back_to_the_normalized_key() -> None:

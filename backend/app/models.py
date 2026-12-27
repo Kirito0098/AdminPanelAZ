@@ -338,6 +338,26 @@ class NodeSyncGroup(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class ReplicaPendingChange(Base):
+    """DNS / OpenVPN tuning change of the primary that a replica has not confirmed yet."""
+
+    __tablename__ = "replica_pending_changes"
+    __table_args__ = (
+        UniqueConstraint("group_id", "node_id", "operation", name="uq_replica_pending_change"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(Integer)
+    node_id: Mapped[int] = mapped_column(Integer)
+    operation: Mapped[str] = mapped_column(String(32))
+    params: Mapped[str] = mapped_column(Text)
+    # Grows with every new choice, so a finished attempt cannot remove a newer one.
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    # Empty until an attempt fails.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class Node(Base):
     __tablename__ = "nodes"
 
@@ -734,7 +754,6 @@ class UserTrafficSample(Base):
     __tablename__ = "user_traffic_sample"
     __table_args__ = (
         Index("ix_user_traffic_sample_node_created", "node_id", "created_at"),
-        Index("ix_user_traffic_sample_name_created", "common_name", "created_at"),
         Index(
             "ix_user_traffic_sample_node_client_created",
             "node_id",
@@ -789,6 +808,20 @@ class ProviderAsn(Base):
     prefix_count: Mapped[int] = mapped_column(Integer, default=0)
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ProviderManualCidr(Base):
+    """CIDR typed in by the user: a refresh of the provider pool must not lose it."""
+
+    __tablename__ = "provider_manual_cidr"
+    __table_args__ = (
+        UniqueConstraint("provider_key", "cidr", name="uq_provider_manual_cidr_key_cidr"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_key: Mapped[str] = mapped_column(String(64))
+    cidr: Mapped[str] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class ProviderAsnSnapshot(Base):

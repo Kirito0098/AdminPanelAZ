@@ -181,7 +181,14 @@ full_update_reexec() {
 fu_apt_packages() {
   local mm
   printf '%s\n' "${ADMINPANELAZ_APT_PACKAGES[@]}"
+  if [[ -f "$INSTALL_DIR/backend/proxy_agent.env" ]]; then
+    printf '%s\n' "${ADMINPANELAZ_PROXY_APT_PACKAGES[@]}"
+  fi
   mm="$(ap_python_mm "$(ap_venv_report_version "$VENV_PATH" || true)" || true)"
+  # После обновления ОС прежний Python удалён и окружение не запускается: нужны пакеты ветки этой ОС.
+  if [[ -z "$mm" ]]; then
+    mm="$(ap_python_candidate_versions | sed -n 1p)"
+  fi
   if [[ -n "$mm" ]]; then
     ap_python_apt_packages_for "$mm" | tr ' ' '\n'
   fi
@@ -212,8 +219,8 @@ fu_step_apt() {
     return 0
   fi
   ui_info "Доустановка: ${missing[*]}"
-  if DEBIAN_FRONTEND=noninteractive apt-get update -qq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade "${missing[@]}"; then
+  if DEBIAN_FRONTEND=noninteractive ap_apt_get update -qq \
+    && DEBIAN_FRONTEND=noninteractive ap_apt_get install -y --no-upgrade "${missing[@]}"; then
     fu_row apt ok "доустановлено: ${#missing[@]} (${missing[*]})"
     return 0
   fi
@@ -230,6 +237,11 @@ fu_sync_scenario_db() {
 
 fu_step_pip() {
   local pip="$VENV_PATH/bin/pip"
+  if [[ -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]] && ! (ap_ensure_venv "$VENV_PATH"); then
+    ui_fail "Окружение Python не пересоздано: $VENV_PATH"
+    fu_row pip ошибка "окружение Python не пересоздано"
+    return 1
+  fi
   if [[ ! -x "$pip" ]]; then
     ui_fail "Нет $pip — виртуальное окружение Python не найдено"
     fu_row pip ошибка "нет $pip"
@@ -250,6 +262,7 @@ fu_step_frontend() {
     return 0
   fi
   panel_build_frontend
+  panel_update_mark_finished
   fu_row frontend ok
 }
 
@@ -285,15 +298,11 @@ fu_nginx_published() {
   esac
 }
 
-fu_vhost_ssl_value() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p" "$2" | sed -n 1p
-}
-
 # Сертификаты — из действующего vhost: полное обновление их не выбирает заново и не выпускает.
 fu_nginx_render() {
   local kind="$1" host="$2" file="$3" cert key backend https http
-  cert="$(fu_vhost_ssl_value ssl_certificate "$file")"
-  key="$(fu_vhost_ssl_value ssl_certificate_key "$file")"
+  cert="$(nginx_vhost_ssl_value ssl_certificate "$file")"
+  key="$(nginx_vhost_ssl_value ssl_certificate_key "$file")"
   if [[ -z "$cert" || -z "$key" ]]; then
     nginx_warn "В $file нет ssl_certificate / ssl_certificate_key"
     return 1
@@ -492,6 +501,8 @@ fu_firewall_args() {
         nginx=true
         https="$FIREWALL_UNINSTALL_BACKEND_PORT"
         http=0
+        # Let's Encrypt проверяет домен по порту 80 при каждом продлении.
+        [[ "$(nginx_env_get PUBLISH_MODE)" != uvicorn_le ]] || http=80
         ;;
       *) backend="$FIREWALL_UNINSTALL_BACKEND_PORT" ;;
     esac
@@ -610,7 +621,7 @@ fu_preflight_frontend() {
   local ref rev
   [[ " ${FU_STEPS[*]} " == *" frontend "* ]] || return 0
   [[ -f "$INSTALL_DIR/frontend/package.json" && -d "$INSTALL_DIR/frontend/dist" ]] || return 0
-  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" || "${PANEL_FRONTEND_LOCAL_BUILD:-0}" == "1" ]]; then
+  if [[ "${PANEL_FRONTEND_SKIP_BUILD:-0}" == "1" ]]; then
     return 0
   fi
   # Без связи с origin код всё равно не обновится — это покажет шаг «Код»; здесь не блокируем.

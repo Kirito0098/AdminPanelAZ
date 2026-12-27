@@ -97,7 +97,6 @@ from app.services.node_manager import (
 )
 from app.services.ip_restriction import ip_restriction_service
 from app.services.lifespan_workers import (
-    cancel_background_tasks,
     leader_lock_path,
     spawn_background_tasks,
     start_leader_workers,
@@ -108,7 +107,6 @@ from app.services.node_http_gate import configure_node_http_gate
 from app.services.shared_state import configure_shared_state
 from app.services.sqlite_tx_watchdog import install as install_sqlite_tx_watchdog
 from app.services.worker_leader import WorkerLeaderLock
-from app.services.worker_lifecycle import should_start_resource_monitor
 
 from app.services.panel_paths import (
     access_path,
@@ -691,7 +689,6 @@ def health(request: Request):
 
 @app.get(f"{_API_PREFIX}/health/deep")
 def health_deep(request: Request):
-    from pathlib import Path
 
     from app.database import SessionLocal
     from app.services.health_checks import assert_health_deep_access, build_deep_health
@@ -721,7 +718,7 @@ def security_txt():
 def _mount_frontend(app: FastAPI) -> None:
     from pathlib import Path
 
-    from fastapi.responses import FileResponse, RedirectResponse
+    from fastapi.responses import RedirectResponse
 
     from app.services.frontend_assets import FrontendAssets
 

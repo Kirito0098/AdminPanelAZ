@@ -12,7 +12,6 @@ type ProxyLinkTarget = {
   shortLabel: string
   vpnNodeId: number
   vpnNodeName?: string
-  haGroupId?: number
   haGroupName?: string
 }
 
@@ -33,7 +32,6 @@ export function resolveProxyLinkTarget(
       shortLabel: membership.groupName,
       vpnNodeId: linkedVpnNodeId,
       vpnNodeName: vpn?.name,
-      haGroupId: membership.groupId,
       haGroupName: membership.groupName,
     }
   }

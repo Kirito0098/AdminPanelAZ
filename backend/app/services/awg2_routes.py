@@ -15,7 +15,6 @@ This module rewrites just the ``AllowedIPs`` line from ``/etc/wireguard/ips``
 
 from __future__ import annotations
 
-import fcntl
 import ipaddress
 import logging
 import os
@@ -23,8 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -130,26 +128,6 @@ def _write_conf_atomic(conf: Path, text: str) -> None:
             temp.unlink()
 
 
-@contextmanager
-def _client_lock() -> Iterator[None]:
-    """Same lock as ``awg-client add/del/regen-all`` so peers and profiles don't race."""
-    try:
-        awg2.AWG2_CLIENT_LOCK.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(awg2.AWG2_CLIENT_LOCK, "a+", encoding="utf-8")
-    except OSError:
-        logger.warning("awg2 routes: cannot open client lock, continuing unlocked", exc_info=True)
-        yield
-        return
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
-    finally:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-        finally:
-            handle.close()
-
-
 def _export_script() -> Path | None:
     for relative in _EXPORT_SCRIPT_NAMES:
         candidate = awg2.AWG2_OVERLAY_DIR / relative
@@ -226,7 +204,7 @@ def refresh_client_routes(
     clients: list[dict[str, Any]] = []
     summary = {"total": 0, "updated": 0, "unchanged": 0, "failed": 0, "routes": len(routes)}
     tunnel_dir = awg2.AWG2_CLIENT_DIR / tunnel
-    with _client_lock():
+    with awg2.client_lock():
         for conf in sorted(tunnel_dir.glob(f"{tunnel}-*-am.conf")):
             name = _client_name(conf, tunnel)
             if selected and name not in selected:

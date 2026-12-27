@@ -47,12 +47,6 @@ const HOST_PERCENT_SERIES: PercentAreaSeries[] = [
   { key: 'hostDisk', color: PANEL_RESOURCE_COLORS.disk, name: 'Диск', gradientId: 'panelHostDisk' },
 ]
 
-const HOST_LEGEND_LABELS: Record<string, string> = {
-  CPU: 'CPU',
-  RAM: 'RAM',
-  Диск: 'Диск',
-}
-
 const BACKEND_CPU_SERIES: PercentAreaSeries[] = [
   { key: 'cpu', color: CHART_COLORS.cpu, name: 'CPU', gradientId: 'panelCpu' },
 ]
@@ -417,9 +411,8 @@ export default function PanelResourceHistoryCharts({
                         data={chartData}
                         height={240}
                         series={HOST_PERCENT_SERIES}
-                        unit="%"
                         domain={[0, 100]}
-                        legendLabels={HOST_LEGEND_LABELS}
+                        showLegend
                       />
                     </div>
                   )}
@@ -430,7 +423,6 @@ export default function PanelResourceHistoryCharts({
                       data={chartData}
                       height={220}
                       series={BACKEND_CPU_SERIES}
-                      unit="%"
                     />
                   </div>
 

@@ -215,6 +215,8 @@ def test_create_from_existing_moves_telegram_id_off_pending_deletion(db, monkeyp
     cfg = _config(db, "a", admin)
     monkeypatch.setattr(config_ownership, "revoke_client_portal_links", lambda *a, **k: 0)
     monkeypatch.setattr(config_ownership, "maybe_replicate_config_metadata", lambda *a, **k: None)
+    # A random password without digits (about 1 in 250) must not fail the creation.
+    monkeypatch.setattr(config_ownership.secrets, "token_urlsafe", lambda _n: "onlyLettersNoDigitsHere")
 
     user = config_ownership.create_user_from_existing(
         db,

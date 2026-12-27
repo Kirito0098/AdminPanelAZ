@@ -20,6 +20,7 @@ from app.services.auth_rate_limit import auth_rate_limit_service
 _BCRYPT_MAX_BYTES = 72
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+# Signing reads get_settings().secret_key on every call: this object keeps the key from before a rotation.
 settings = get_settings()
 
 
@@ -63,7 +64,7 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     to_encode = data.copy()
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=settings.access_token_expire_minutes))
     to_encode.update({"exp": expire, "type": "access"})
-    return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
+    return jwt.encode(to_encode, get_settings().secret_key, algorithm=settings.algorithm)
 
 
 def create_user_access_token(
@@ -165,7 +166,7 @@ def require_sensitive_reauth(
 
 def _decode_access_payload(token: str) -> dict | None:
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        payload = jwt.decode(token, get_settings().secret_key, algorithms=[settings.algorithm])
     except jwt.PyJWTError:
         return None
     if payload.get("type") not in (None, "access"):
@@ -245,7 +246,7 @@ def create_tg_mini_token(
     }
     if user_id is not None:
         payload["uid"] = int(user_id)
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+    return jwt.encode(payload, get_settings().secret_key, algorithm=settings.algorithm)
 
 
 def _endpoint_in_tg_mini_router(request: Request) -> bool:
@@ -278,7 +279,7 @@ def create_2fa_pending_token(
     }
     if user_id is not None:
         payload["uid"] = int(user_id)
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+    return jwt.encode(payload, get_settings().secret_key, algorithm=settings.algorithm)
 
 
 def decode_2fa_pending_token(token: str) -> dict[str, Any]:
@@ -287,7 +288,7 @@ def decode_2fa_pending_token(token: str) -> dict[str, Any]:
         detail="Сессия 2FA истекла, войдите снова",
     )
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        payload = jwt.decode(token, get_settings().secret_key, algorithms=[settings.algorithm])
     except jwt.PyJWTError as exc:
         raise credentials_exception from exc
     if payload.get("type") != "2fa_pending" or not payload.get("sub") or "tv" not in payload:
@@ -361,7 +362,7 @@ def get_active_user_from_access_token(
 
 def _get_active_user_from_tg_mini_token(db: Session, token: str) -> User | None:
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        payload = jwt.decode(token, get_settings().secret_key, algorithms=[settings.algorithm])
     except jwt.PyJWTError:
         return None
     if payload.get("type") != TG_MINI_TOKEN_TYPE:

@@ -31,7 +31,7 @@ usage() {
 Опции:
   --purge-state         Удалить каталоги состояния (/var/lib/adminpanelaz*, .runtime)
   --purge               Удалить каталог проекта ($ROOT_DIR) — необратимо
-  --remove-nginx        Удалить конфигурацию nginx сайта (по DOMAIN из backend/.env)
+  --remove-nginx        Удалить конфигурацию nginx сайта (по DOMAIN и PORTAL_DOMAIN из backend/.env)
   --remove-firewall     Удалить правила firewall AdminPanelAZ (ufw и iptables)
   --remove-env          Удалить backend/.env, node_agent.env и proxy_agent.env
   --remove-backups      Удалить архивы панели из BACKUP_ROOT (backend/.env); каталог — если опустел
@@ -234,30 +234,49 @@ remove_nginx_shared_file_unless_used() {
   NGINX_CHANGED=true
 }
 
+# Что лежит в каталогах сайтов и snippets: по разнице видно, изменило ли удаление конфигурацию.
+nginx_site_files_state() {
+  find "$1/sites-available" "$1/sites-enabled" "$1/snippets" \( -type f -o -type l \) -printf '%p %s %T@\n' 2>/dev/null | sort
+}
+
 remove_nginx_site_if_present() {
   if [[ "$REMOVE_NGINX" != true ]]; then
     return 0
   fi
 
-  local env_file="$ROOT_DIR/backend/.env"
-  local domain=""
   local nginx_dir="${NGINX_DIR:-/etc/nginx}"
   local ssl_dir="${SSL_DIR:-/etc/ssl}"
+  # Переменные читают функции nginx-common.sh.
+  # shellcheck disable=SC2034
+  local ENV_FILE="$ROOT_DIR/backend/.env" NGINX_SITES_AVAILABLE_DIR="$nginx_dir/sites-available" \
+    NGINX_SITES_ENABLED_DIR="$nginx_dir/sites-enabled" NGINX_SNIPPETS_DIR="$nginx_dir/snippets" \
+    NGINX_BACKUPS_DIR="$nginx_dir/backups"
+  # shellcheck source=scripts/nginx-common.sh
+  source "$ROOT_DIR/scripts/nginx-common.sh"
+  nginx_common_init
 
-  if [[ -f "$env_file" ]]; then
-    domain=$(grep -E '^DOMAIN=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '" ' || true)
-  fi
-
-  if [[ -z "$domain" ]]; then
-    warn "DOMAIN не найден в backend/.env — пропуск удаления nginx (или укажите конфиг вручную)"
-    return 0
-  fi
-
-  local conf_base="${domain//./_}"
-  local removed=false
+  local key domain before removed=false
   NGINX_CHANGED=false
-  for path in "${nginx_dir}/sites-available/${conf_base}" "${nginx_dir}/sites-enabled/${conf_base}" \
-    "${nginx_dir}/sites-available/00-adminpanelaz-default-deny" "${nginx_dir}/sites-enabled/00-adminpanelaz-default-deny"; do
+  # Свой сайт на домене или подпуть, встроенный в чужой: ссылка на удалённый snippet не даст nginx подняться.
+  for key in DOMAIN PORTAL_DOMAIN; do
+    [[ -d "$nginx_dir" ]] || continue
+    domain="$(nginx_normalize_host "$(nginx_env_get "$key")")"
+    if [[ -z "$domain" ]]; then
+      [[ "$key" != DOMAIN ]] || warn "DOMAIN не найден в backend/.env — сайт панели в nginx, если он есть, удалите вручную"
+      continue
+    fi
+    before="$(nginx_site_files_state "$nginx_dir")"
+    nginx_cleanup_subpath_snippets_for_domain "$domain"
+    nginx_remove_site "$domain"
+    if [[ "$(nginx_site_files_state "$nginx_dir")" != "$before" ]]; then
+      log "Удалена конфигурация nginx для $domain"
+      NGINX_CHANGED=true
+    else
+      log "Конфигурация nginx для $domain не найдена"
+    fi
+  done
+  nginx_install_txn_commit
+  for path in "${nginx_dir}/sites-available/00-adminpanelaz-default-deny" "${nginx_dir}/sites-enabled/00-adminpanelaz-default-deny"; do
     if [[ -f "$path" || -L "$path" ]]; then
       rm -f "$path"
       removed=true
@@ -265,13 +284,14 @@ remove_nginx_site_if_present() {
   done
 
   if [[ "$removed" == true ]]; then
-    log "Удалена конфигурация nginx для $domain"
     NGINX_CHANGED=true
-  else
-    log "Конфигурация nginx для $domain не найдена"
   fi
 
-  if [[ -f "${ssl_dir}/certs/adminpanelaz.crt" ]]; then
+  local -a users=()
+  mapfile -t users < <(nginx_conf_users "$nginx_dir" 'ssl_certificate[[:space:]]+[^;]*/adminpanelaz\.crt')
+  if [[ "${#users[@]}" -gt 0 ]]; then
+    warn "Самоподписанный сертификат adminpanelaz оставлен, его использует: ${users[*]}"
+  elif [[ -f "${ssl_dir}/certs/adminpanelaz.crt" ]]; then
     rm -f "${ssl_dir}/certs/adminpanelaz.crt" "${ssl_dir}/private/adminpanelaz.key"
     log "Удалён самоподписанный сертификат adminpanelaz"
   fi
@@ -281,7 +301,6 @@ remove_nginx_site_if_present() {
   local allow="${nginx_dir}/snippets/cloudflare-origin-allow.conf"
   local lock="${nginx_dir}/snippets/cloudflare-origin-lock.conf"
   local geo="${nginx_dir}/conf.d/adminpanelaz-cloudflare-origin.conf"
-  local -a users=()
 
   mapfile -t users < <(nginx_conf_users "$nginx_dir" 'include[[:space:]]+[^;]*cloudflare-realip\.conf')
   remove_nginx_shared_file_unless_used "$realip" "snippet Cloudflare realip" "${users[@]}"
@@ -517,6 +536,9 @@ main() {
 
   stop_all_services
   remove_nginx_site_if_present
+  if ! bash "$ROOT_DIR/scripts/certbot-deploy-hook.sh" --remove; then
+    warn "Hook certbot не удалён: /etc/letsencrypt/renewal-hooks/deploy/adminpanelaz.sh"
+  fi
   remove_ddns_timer
   remove_systemd_unit "adminpanelaz"
   remove_systemd_unit "adminpanelaz-node"

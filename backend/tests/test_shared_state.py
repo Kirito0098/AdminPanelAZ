@@ -12,7 +12,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import SharedState
-from app.services import captcha as captcha_module
 from app.services import ip_restriction as ip_restriction_module
 from app.services import shared_state
 from app.services import webauthn_service

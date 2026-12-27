@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -182,3 +185,49 @@ def test_overview_cache_prunes_expired_entries(monkeypatch):
     with node_remote_cache._lock:
         assert "old" not in node_remote_cache._overview_cache
         assert "new" in node_remote_cache._overview_cache
+
+
+def test_overview_cache_ttl_starts_when_a_slow_build_ends(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(node_remote_cache.time, "monotonic", lambda: now[0])
+
+    def slow_fetch():
+        now[0] += 60.0
+        return {"value": 1}
+
+    node_remote_cache.get_cached_monitoring_overview("slow", 45, slow_fetch)
+
+    assert node_remote_cache.get_cached_monitoring_overview("slow", 45, slow_fetch) == ({"value": 1}, True)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_concurrent_viewers_share_one_overview_build(fails):
+    calls: list[int] = []
+    building = threading.Event()
+    release = threading.Event()
+
+    def fetch():
+        calls.append(1)
+        building.set()
+        assert release.wait(timeout=5)
+        if fails:
+            raise RuntimeError("node down")
+        return {"value": 1}
+
+    def view():
+        try:
+            return node_remote_cache.get_cached_monitoring_overview("shared", 45, fetch, share_build=True)[0]
+        except RuntimeError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(view)
+        assert building.wait(timeout=5)
+        others = [pool.submit(view) for _ in range(2)]
+        time.sleep(0.1)
+        release.set()
+        results = [future.result(timeout=5) for future in (first, *others)]
+
+    assert len(calls) == 1
+    assert results == ["node down" if fails else {"value": 1}] * 3
+    assert node_remote_cache._builds == {}

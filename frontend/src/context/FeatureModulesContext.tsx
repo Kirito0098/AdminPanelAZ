@@ -4,11 +4,9 @@ import { useAuth } from '@/context/AuthContext'
 
 interface FeatureModulesContextValue {
   features: Record<string, boolean>
-  frontendPaths: Record<string, string>
   settingsTabs: Record<string, string>
   loading: boolean
   isEnabled: (key: string) => boolean
-  isPathEnabled: (path: string) => boolean
   isSettingsTabEnabled: (tab: string) => boolean
   refresh: () => Promise<void>
 }
@@ -21,7 +19,6 @@ const CACHE_KEY = 'adminpanelaz:feature-modules:v1'
 
 type FeatureModulesPayload = {
   features: Record<string, boolean>
-  frontendPaths: Record<string, string>
   settingsTabs: Record<string, string>
 }
 
@@ -33,7 +30,6 @@ function readCachedModules(): FeatureModulesPayload | null {
     if (!parsed || typeof parsed.features !== 'object' || !parsed.features) return null
     return {
       features: parsed.features,
-      frontendPaths: parsed.frontendPaths ?? {},
       settingsTabs: parsed.settingsTabs ?? {},
     }
   } catch {
@@ -61,9 +57,6 @@ export function FeatureModulesProvider({ children }: { children: React.ReactNode
   const [features, setFeatures] = useState<Record<string, boolean>>(
     () => readCachedModules()?.features ?? {},
   )
-  const [frontendPaths, setFrontendPaths] = useState<Record<string, string>>(
-    () => readCachedModules()?.frontendPaths ?? {},
-  )
   const [settingsTabs, setSettingsTabs] = useState<Record<string, string>>(
     () => readCachedModules()?.settingsTabs ?? {},
   )
@@ -73,11 +66,9 @@ export function FeatureModulesProvider({ children }: { children: React.ReactNode
     try {
       const data = await getFeatureModules()
       setFeatures(data.features)
-      setFrontendPaths(data.frontend_paths)
       setSettingsTabs(data.settings_tabs)
       writeCachedModules({
         features: data.features,
-        frontendPaths: data.frontend_paths,
         settingsTabs: data.settings_tabs,
       })
     } catch {
@@ -95,7 +86,6 @@ export function FeatureModulesProvider({ children }: { children: React.ReactNode
     }
     clearCachedModules()
     setFeatures({})
-    setFrontendPaths({})
     setSettingsTabs({})
     setLoading(false)
   }, [username, refresh])
@@ -103,14 +93,6 @@ export function FeatureModulesProvider({ children }: { children: React.ReactNode
   const isEnabled = useCallback(
     (key: string) => features[key] ?? true,
     [features],
-  )
-
-  const isPathEnabled = useCallback(
-    (path: string) => {
-      const key = frontendPaths[path]
-      return key ? isEnabled(key) : true
-    },
-    [frontendPaths, isEnabled],
   )
 
   const isSettingsTabEnabled = useCallback(
@@ -124,15 +106,13 @@ export function FeatureModulesProvider({ children }: { children: React.ReactNode
   const value = useMemo(
     () => ({
       features,
-      frontendPaths,
       settingsTabs,
       loading,
       isEnabled,
-      isPathEnabled,
       isSettingsTabEnabled,
       refresh,
     }),
-    [features, frontendPaths, settingsTabs, loading, isEnabled, isPathEnabled, isSettingsTabEnabled, refresh],
+    [features, settingsTabs, loading, isEnabled, isSettingsTabEnabled, refresh],
   )
 
   return <FeatureModulesContext.Provider value={value}>{children}</FeatureModulesContext.Provider>

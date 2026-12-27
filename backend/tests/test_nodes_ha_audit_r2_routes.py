@@ -67,7 +67,7 @@ def test_offline_early_return_closes_transaction(db, monkeypatch):
 def test_key_rotation_respects_gate_and_busy_skips_tick(monkeypatch):
     from app.services.node_http_gate import NodeHttpBusy
 
-    node = SimpleNamespace(name="vpn", api_key_pending_encrypted="enc")
+    node = SimpleNamespace(id=1, name="vpn", api_key_pending_encrypted="enc")
     db = MagicMock()
     db.query.return_value.all.return_value = [node]
     monkeypatch.setattr(node_health_worker, "SessionLocal", lambda: db)
@@ -89,7 +89,7 @@ def test_key_rotation_respects_gate_and_busy_skips_tick(monkeypatch):
 
 
 def test_post_rotation_health_error_is_not_rotation_failure(monkeypatch):
-    node = SimpleNamespace(name="vpn", api_key_pending_encrypted="enc")
+    node = SimpleNamespace(id=1, name="vpn", api_key_pending_encrypted="enc")
     db = MagicMock()
     db.query.return_value.all.return_value = [node]
     monkeypatch.setattr(node_health_worker, "SessionLocal", lambda: db)

@@ -21,7 +21,7 @@ from app.schemas import Awg2ObfuscationApply, Awg2RoutesRefresh
 from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
-from app.services.config_apply_queue import enqueue_ha_awg2_sync, run_ha_awg2_sync
+from app.services.config_apply_queue import enqueue_ha_awg2_sync
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops

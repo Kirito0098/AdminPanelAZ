@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { swapBuildDir } from './swap-build.mjs'
 
@@ -29,8 +29,15 @@ function write(file: string, content: string): void {
   writeFileSync(file, content, 'utf8')
 }
 
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function buildPair(): { root: string; next: string; target: string } {
   const root = mkdtempSync(join(tmpdir(), 'az-swap-'))
+  tempDirs.push(root)
   const next = join(root, 'dist.next')
   const target = join(root, 'dist')
   write(join(next, 'index.html'), 'new')
@@ -53,7 +60,7 @@ describe('swapBuildDir', () => {
 
     expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('new')
     expect(existsSync(join(target, 'assets/old-1.js'))).toBe(false)
-    expect(existsSync(join(target, '.old'))).toBe(false)
+    expect(existsSync(`${target}.old`)).toBe(false)
     expect(existsSync(next)).toBe(false)
   })
 
@@ -76,7 +83,7 @@ describe('swapBuildDir', () => {
     expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('old')
     expect(existsSync(join(target, 'assets/old-1.js'))).toBe(true)
     expect(readFileSync(join(next, 'index.html'), 'utf8')).toBe('new')
-    expect(existsSync(join(target, '.old'))).toBe(false)
+    expect(existsSync(`${target}.old`)).toBe(false)
   })
 
   it('exits non-zero with a usage line without arguments', () => {

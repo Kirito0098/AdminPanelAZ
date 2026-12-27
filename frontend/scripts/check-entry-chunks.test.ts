@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   eagerChartChunks,
@@ -19,8 +19,15 @@ import {
 
 const GATE = fileURLToPath(new URL('./check-entry-chunks.mjs', import.meta.url))
 
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function fixture(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'az-gate-'))
+  tempDirs.push(dir)
   for (const [relative, content] of Object.entries(files)) {
     const file = join(dir, relative)
     mkdirSync(dirname(file), { recursive: true })

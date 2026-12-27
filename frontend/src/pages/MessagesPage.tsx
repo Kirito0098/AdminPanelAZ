@@ -70,8 +70,15 @@ export default function MessagesPage() {
       })
       if (!isCurrent()) return
       filterKeyRef.current = filterKey
-      setThreads(data)
-      setHasMore(data.length === limit)
+      const shown = threadsRef.current
+      if (sameFilter && shown.length > limit) {
+        // Сервер отдаёт не больше предела за раз: уже догруженный хвост списка оставляем.
+        const fresh = new Set(data.map((row) => row.user_id))
+        setThreads([...data, ...shown.filter((row) => !fresh.has(row.user_id))])
+      } else {
+        setThreads(data)
+        setHasMore(data.length === limit)
+      }
       setError(null)
     } catch (err) {
       if (isCurrent()) {

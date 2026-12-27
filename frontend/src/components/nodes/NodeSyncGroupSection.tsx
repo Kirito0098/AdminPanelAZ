@@ -18,6 +18,7 @@ import {
   createNodeSyncGroup,
   deleteNodeSyncGroup,
   getNodeSyncGroups,
+  retryNodeSyncGroupSettings,
   setupNodeSyncGroup,
   updateNodeSyncGroup,
   verifyNodeSyncGroup,
@@ -396,10 +397,10 @@ function SyncGroupCard({
   )
 }
 
-function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
+function AutoSyncModeDescription() {
   const [expanded, setExpanded] = useState(false)
 
-  if (compact && !expanded) {
+  if (!expanded) {
     return (
       <p className="text-xs text-muted-foreground">
         Правки на основном узле автоматически реплицируются на реплику (клиенты, конфиги, маршрутизация, CIDR).{' '}
@@ -415,7 +416,7 @@ function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
   }
 
   return (
-    <SettingsAlert variant="info" className={compact ? 'p-3' : undefined}>
+    <SettingsAlert variant="info" className="p-3">
       <p className="font-medium">Авто: операции на основном узле автоматически реплицируются на реплику.</p>
       <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm">
         {AUTO_SYNC_OPERATIONS.map((item) => (
@@ -427,15 +428,13 @@ function AutoSyncModeDescription({ compact = false }: { compact?: boolean }) {
         ANTIZAPRET_WARP / VPN_WARP из «Конфиг AntiZapret» — они синхронизируются).
         {HA_PUSH_FULL} — первичное выравнивание и восстановление после рассинхрона.
       </p>
-      {compact ? (
-        <button
-          type="button"
-          className="mt-2 text-xs text-primary underline-offset-2 hover:underline"
-          onClick={() => setExpanded(false)}
-        >
-          Свернуть
-        </button>
-      ) : null}
+      <button
+        type="button"
+        className="mt-2 text-xs text-primary underline-offset-2 hover:underline"
+        onClick={() => setExpanded(false)}
+      >
+        Свернуть
+      </button>
     </SettingsAlert>
   )
 }
@@ -462,6 +461,7 @@ export default function NodeSyncGroupSection({
   const [submitting, setSubmitting] = useState(false)
   const [verifyDialogView, setVerifyDialogView] = useState<HaVerifyResultView | null>(null)
   const [verifyDialogOpen, setVerifyDialogOpen] = useState(false)
+  const [verifyDialogGroup, setVerifyDialogGroup] = useState<NodeSyncGroup | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<NodeSyncGroup | null>(null)
   const [setupTarget, setSetupTarget] = useState<NodeSyncGroup | null>(null)
   const [domainApplyTarget, setDomainApplyTarget] = useState<NodeSyncGroup | null>(null)
@@ -692,6 +692,7 @@ export default function NodeSyncGroupSection({
   }
 
   const showVerifyResult = useCallback((group: NodeSyncGroup, result: NodeSyncVerifyResult) => {
+    setVerifyDialogGroup(group)
     setVerifyDialogView(parseHaVerifyResult(result, group.name, group.sync_mode))
     setVerifyDialogOpen(true)
   }, [])
@@ -835,6 +836,34 @@ export default function NodeSyncGroupSection({
     },
     [actionsLocked, load, notifyError, notifyWarning, pollToCompletion, showSyncResult, success],
   )
+
+  const handleRetrySettings = async (group: NodeSyncGroup) => {
+    if (actionsLocked) {
+      notifyWarning('Дождитесь завершения текущей операции с HA-группой')
+      return
+    }
+    setVerifyDialogOpen(false)
+    setActionLoading(group.id)
+    setSetupStage(`Повтор настроек на репликах «${group.name}»…`)
+    try {
+      const accepted = await retryNodeSyncGroupSettings(group.id)
+      await pollToCompletion(accepted.task_id)
+      const fresh = await fetchGroups()
+      applyGroups(fresh)
+      const updated = fresh.find((item) => item.id === group.id)
+      if (updated?.ready) {
+        success('Настройки применены на репликах, расхождений нет')
+      } else if (updated?.last_verify_result) {
+        showVerifyResult(updated, updated.last_verify_result)
+      }
+    } catch (err) {
+      notifyError(err instanceof Error && err.message ? err.message : 'Не удалось повторить настройки')
+      await load()
+    } finally {
+      setSetupStage(null)
+      setActionLoading(null)
+    }
+  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -1248,7 +1277,7 @@ export default function NodeSyncGroupSection({
                       Изменения на реплике только по кнопке «Синхронизировать».
                     </p>
                   ) : syncMode === 'auto' ? (
-                    <AutoSyncModeDescription key={String(dialogOpen)} compact />
+                    <AutoSyncModeDescription key={String(dialogOpen)} />
                   ) : null}
                 </div>
                 {!editing ? (
@@ -1427,6 +1456,9 @@ export default function NodeSyncGroupSection({
         open={verifyDialogOpen}
         onOpenChange={setVerifyDialogOpen}
         result={verifyDialogView}
+        onRetrySettings={() => {
+          if (verifyDialogGroup) void handleRetrySettings(verifyDialogGroup)
+        }}
       />
 
       <ConfirmDialog

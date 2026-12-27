@@ -246,6 +246,22 @@ def reminder_recently_sent(db: Session, user_id: int, reminder_type: str, dedup_
     return row is not None
 
 
+def reminder_ever_sent(db: Session, user_id: int, reminder_type: str, dedup_keys: list[str]) -> bool:
+    """Отправлялось ли напоминание хотя бы с одним из ключей, без срока давности."""
+    from app.models import UserReminderLog
+
+    return (
+        db.query(UserReminderLog.id)
+        .filter(
+            UserReminderLog.user_id == user_id,
+            UserReminderLog.reminder_type == reminder_type,
+            UserReminderLog.dedup_key.in_(dedup_keys),
+        )
+        .first()
+        is not None
+    )
+
+
 def record_reminder_sent(db: Session, user_id: int, reminder_type: str, dedup_key: str) -> None:
     from datetime import datetime
 

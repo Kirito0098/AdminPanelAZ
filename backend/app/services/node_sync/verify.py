@@ -10,6 +10,8 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnConfig
+from app.services.antizapret_params import ANTIZAPRET_PARAMS
+from app.services.antizapret_settings import normalize_choice_settings
 from app.services.node_adapter import NodeAdapter
 from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout, node_http_gate_nonblocking
 from app.services.node_manager import check_node_health, get_adapter_for_node, update_node_from_health
@@ -127,15 +129,65 @@ def _probe_awg2_clients(adapter: NodeAdapter) -> tuple[str, set[str] | None, str
 _HOST_SETTING_KEYS = ("openvpn_host", "wireguard_host")
 
 
-def _host_settings_view(adapter: NodeAdapter) -> dict[str, str] | None:
+def _settings_view(adapter: NodeAdapter) -> dict[str, str] | None:
     try:
         settings = adapter.get_antizapret_settings()
     except Exception:  # noqa: BLE001 - optional parity check, older agents may not expose settings
-        logger.debug("Verify: host settings unavailable", exc_info=True)
+        logger.debug("Verify: AntiZapret settings unavailable", exc_info=True)
         return None
     if not isinstance(settings, dict):
         return None
-    return {key: str(settings.get(key, "") or "").strip() for key in _HOST_SETTING_KEYS}
+    return {
+        key: str(value if value is not None else "").strip()
+        for key, value in normalize_choice_settings(settings).items()
+    }
+
+
+def _host_settings_view(settings: dict[str, str] | None) -> dict[str, str] | None:
+    return None if settings is None else {key: settings.get(key, "") for key in _HOST_SETTING_KEYS}
+
+
+def _setup_settings_mismatch(
+    group: NodeSyncGroup, primary: dict[str, str] | None, replica: dict[str, str] | None
+) -> dict[str, Any] | None:
+    """Settings the panel copies to replicas. In manual_full mode it does not copy them."""
+    if primary is None or replica is None or not is_auto_sync_enabled(group):
+        return None
+    different = [
+        param
+        for param in ANTIZAPRET_PARAMS
+        if param["key"] not in _HOST_SETTING_KEYS
+        # A key missing on one side means an older node agent, not a different value.
+        and param["key"] in primary
+        and param["key"] in replica
+        and primary[param["key"]] != replica[param["key"]]
+    ]
+    if not different:
+        return None
+    return {
+        "kind": "antizapret_settings",
+        "path": ",".join(param["env"] for param in different),
+        "detail": "; ".join(
+            f"{param['env']}: основной «{primary[param['key']] or '—'}», реплика «{replica[param['key']] or '—'}»"
+            for param in different
+        ),
+    }
+
+
+def _replica_change_mismatches(db: Session, group: NodeSyncGroup) -> dict[int, list[dict[str, Any]]]:
+    from app.services.node_sync.replica_apply import operation_label, pending_changes
+
+    found: dict[int, list[dict[str, Any]]] = {}
+    for change in pending_changes(db, group):
+        reason = change.error or "ещё не применено"
+        found.setdefault(change.node_id, []).append(
+            {
+                "kind": "replica_change",
+                "path": change.operation,
+                "detail": f"{operation_label(change.operation)}: {reason}",
+            }
+        )
+    return found
 
 
 def _shadow_config_mismatch(db: Session, group: NodeSyncGroup, replica_id: int) -> dict[str, Any] | None:
@@ -363,7 +415,8 @@ def verify_sync_group(
         primary_wg = set(primary_adapter.list_wireguard_clients())
         primary_peers = _live_wireguard_peers(primary_adapter)
         primary_awg2_status, primary_awg2, primary_awg2_error = _probe_awg2_clients(primary_adapter)
-        primary_hosts = _host_settings_view(primary_adapter)
+        primary_settings = _settings_view(primary_adapter)
+        primary_hosts = _host_settings_view(primary_settings)
         primary_fp = _enrich_config_fingerprints(
             primary_adapter.get_antizapret_fingerprints(),
             primary_adapter,
@@ -425,7 +478,8 @@ def verify_sync_group(
             replica_wg = set(adapter.list_wireguard_clients())
             replica_peers = _live_wireguard_peers(adapter)
             replica_awg2_status, replica_awg2, replica_awg2_error = _probe_awg2_clients(adapter)
-            replica_hosts = _host_settings_view(adapter)
+            replica_settings = _settings_view(adapter)
+            replica_hosts = _host_settings_view(replica_settings)
             replica_fp = _enrich_config_fingerprints(
                 adapter.get_antizapret_fingerprints(),
                 adapter,
@@ -490,6 +544,11 @@ def verify_sync_group(
                 }
             )
 
+        settings_mismatch = _setup_settings_mismatch(group, primary_settings, replica_settings)
+        if settings_mismatch:
+            ready = False
+            mismatches.append(settings_mismatch)
+
         shadow_mismatch = _shadow_config_mismatch(db, group, replica_id)
         if shadow_mismatch:
             ready = False
@@ -523,6 +582,12 @@ def verify_sync_group(
                     ),
                 }
             )
+
+        # Read last: the change may have been applied while the nodes were being compared.
+        unapplied = _replica_change_mismatches(db, group).get(replica_id) or []
+        if unapplied:
+            ready = False
+            mismatches.extend(unapplied)
 
         replica_results.append(
             {

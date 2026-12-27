@@ -2,8 +2,6 @@ import { nodeNameWithHost } from '@/lib/nodeLabels'
 import { resolveWarperDomainsSeedText } from '@/lib/warperDomainsSeed'
 import type { Node, WarperDomainsResponse, WarperHealthResponse } from '@/types'
 
-export { buildUserDomainsTextFromItems } from '@/lib/warperDomainsSeed'
-
 export const INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/Liafanx/AZ-WARP/main/install.sh | bash'
 

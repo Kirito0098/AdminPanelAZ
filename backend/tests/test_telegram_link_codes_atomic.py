@@ -3,7 +3,6 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 

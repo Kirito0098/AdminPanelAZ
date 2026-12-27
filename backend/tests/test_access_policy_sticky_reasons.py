@@ -1,6 +1,5 @@
 """Sticky user-level block reasons in access_policy (user_suspended / user_traffic_limit)."""
 
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest

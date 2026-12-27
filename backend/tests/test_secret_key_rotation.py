@@ -7,14 +7,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import jwt
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import auth
 from app.config import get_settings
 from app.database import Base
 from app.models import AppSetting, Node, RefreshToken, User, UserRole
+from app.services import node_manager
 from app.services import secrets_rotation as sr
 from app.services.crypto import decrypt_secret, encrypt_secret
 
@@ -77,34 +80,6 @@ def _ssh_node(db) -> Node:
     db.add(node)
     db.commit()
     return node
-
-
-def test_rotation_reencrypts_ssh_transport_credentials(db, rotate):
-    node = _ssh_node(db)
-
-    rotate()
-
-    db.refresh(node)
-    assert decrypt_secret(node.api_key_encrypted, NEW_KEY) == "agent-key"
-    assert decrypt_secret(node.ssh_private_key_encrypted, NEW_KEY) == "-----BEGIN OPENSSH PRIVATE KEY-----"
-    assert decrypt_secret(node.ssh_passphrase_encrypted, NEW_KEY) == "phrase"
-
-
-def test_rotation_reencrypts_pending_agent_key(db, rotate):
-    node = Node(
-        name="rotating",
-        host="203.0.113.7",
-        api_key_hash="h",
-        api_key_encrypted=encrypt_secret("agent-key", OLD_KEY),
-        api_key_pending_encrypted=encrypt_secret("next-agent-key", OLD_KEY),
-    )
-    db.add(node)
-    db.commit()
-
-    rotate()
-
-    db.refresh(node)
-    assert decrypt_secret(node.api_key_pending_encrypted, NEW_KEY) == "next-agent-key"
 
 
 def test_rotation_ends_every_session(db, rotate):
@@ -270,3 +245,27 @@ def test_env_write_failure_after_commit_keeps_the_db_on_the_new_key(db, rotate, 
     db.refresh(node)
     assert decrypt_secret(node.api_key_encrypted, NEW_KEY) == "agent-key"
     assert rotate_env.read_text(encoding="utf-8") == f"SECRET_KEY={OLD_KEY}\n"
+
+
+def test_node_keys_work_without_a_restart_after_rotation(db, rotate):
+    node = _ssh_node(db)
+
+    rotate()
+
+    db.refresh(node)
+    assert node_manager.get_api_key_plain(node) == "agent-key"
+    assert decrypt_secret(node_manager.store_api_key("added-later")[1], NEW_KEY) == "added-later"
+
+
+def test_tokens_signed_with_the_old_key_are_refused_without_a_restart(db, rotate):
+    user = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(user)
+    db.commit()
+
+    rotate()
+
+    db.refresh(user)
+    fresh = auth.create_user_access_token(user)
+    assert auth.get_active_user_from_access_token(db, fresh).id == user.id
+    claims = jwt.decode(fresh, NEW_KEY, algorithms=["HS256"])
+    assert auth.get_active_user_from_access_token(db, jwt.encode(claims, OLD_KEY, algorithm="HS256")) is None

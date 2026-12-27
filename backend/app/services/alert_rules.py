@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, true
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -65,7 +65,7 @@ def _compare(operator: AlertRuleOperator | str, value: float, threshold: float) 
 def _session_counts(db: Session) -> tuple[int, int]:
     active_rows = (
         db.query(TrafficSessionState.profile, func.count(TrafficSessionState.id))
-        .filter(TrafficSessionState.is_active.is_(True))
+        .filter(TrafficSessionState.is_active == true())
         .group_by(TrafficSessionState.profile)
         .all()
     )

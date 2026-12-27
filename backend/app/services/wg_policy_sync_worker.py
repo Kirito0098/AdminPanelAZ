@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Node, WgAccessPolicy, AmneziaWg2AccessPolicy
-from app.services.access_policy import AccessPolicyService
+from app.models import Node, NodeStatus, WgAccessPolicy, AmneziaWg2AccessPolicy
+from app.services.access_policy import AccessPolicyService, is_node_unreachable
 from app.services.node_manager import is_vpn_node, get_adapter_for_node, node_metadata_dict
 from app.services.background_gate import run_background_step
 
@@ -32,13 +32,21 @@ def _candidate_node_ids(
     *,
     sync_all_runtime: bool,
     node_ids: set[int] | None,
+    exclude_node_ids: set[int] | None = None,
 ) -> tuple[list[int], int]:
     candidates: list[int] = []
     skipped_empty = 0
+    skipped_offline = 0
     for node in db.query(Node).order_by(Node.id).all():
         if not is_vpn_node(node):
             continue
         if node_ids is not None and node.id not in node_ids:
+            continue
+        if exclude_node_ids and node.id in exclude_node_ids:
+            continue
+        # A node known to be down would only cost a timeout; its blocks are repeated once it answers again.
+        if not sync_all_runtime and node.status == NodeStatus.offline and get_settings().node_health_sync_enabled:
+            skipped_offline += 1
             continue
         # Avoid adapter/SSH setup when the node has no WG/AWG2 policy rows to reconcile.
         if not sync_all_runtime:
@@ -58,6 +66,8 @@ def _candidate_node_ids(
                 skipped_empty += 1
                 continue
         candidates.append(node.id)
+    if skipped_offline:
+        logger.debug("WG policy sync skipped %d offline node(s)", skipped_offline)
     # Release the read transaction before the per-node network calls.
     db.commit()
     return candidates, skipped_empty
@@ -68,6 +78,7 @@ def reconcile_wg_policies_for_all_nodes(
     *,
     sync_all_runtime: bool = False,
     node_ids: set[int] | None = None,
+    exclude_node_ids: set[int] | None = None,
 ) -> dict:
     total_blocked = 0
     total_unblocked = 0
@@ -84,6 +95,7 @@ def reconcile_wg_policies_for_all_nodes(
         db,
         sync_all_runtime=sync_all_runtime,
         node_ids=node_ids,
+        exclude_node_ids=exclude_node_ids,
     )
     for node_id in candidates:
         node = db.get(Node, node_id)
@@ -150,11 +162,19 @@ def _reconcile_for_node(db: Session, node: Node, *, sync_all_runtime: bool = Fal
         node_id=node_id,
         adapter=get_adapter_for_node(node),
     )
-    result = svc.reconcile_all_wg_policies(
-        apply_runtime=True,
-        node_id=node_id,
-        sync_all_runtime=sync_all_runtime,
-    )
+    wg_error: Exception | None = None
+    result: dict = {}
+    try:
+        result = svc.reconcile_all_wg_policies(
+            apply_runtime=True,
+            node_id=node_id,
+            sync_all_runtime=sync_all_runtime,
+        )
+    except Exception as exc:  # noqa: BLE001 - raised below, after AWG 2.0 got its own pass
+        if is_node_unreachable(exc):
+            raise
+        db.rollback()
+        wg_error = exc
     awg2_result = svc.reconcile_all_awg2_policies(
         apply_runtime=True,
         node_id=node_id,
@@ -163,6 +183,8 @@ def _reconcile_for_node(db: Session, node: Node, *, sync_all_runtime: bool = Fal
     if awg2_result.get("awg2_policy_reconcile") == "ok":
         result["awg2_blocked_clients"] = awg2_result.get("blocked_clients") or []
         result["awg2_unblocked_clients"] = awg2_result.get("unblocked_clients") or []
+    if wg_error is not None:
+        raise wg_error
     return result
 
 
@@ -171,12 +193,14 @@ def reconcile_wg_policies_safe(
     *,
     sync_all_runtime: bool = False,
     node_ids: set[int] | None = None,
+    exclude_node_ids: set[int] | None = None,
 ) -> dict:
     try:
         return reconcile_wg_policies_for_all_nodes(
             db,
             sync_all_runtime=sync_all_runtime,
             node_ids=node_ids,
+            exclude_node_ids=exclude_node_ids,
         )
     except Exception as exc:
         logger.warning("WG policy sync failed: %s", exc)
@@ -187,6 +211,7 @@ def _reconcile_all_nodes_once(
     *,
     sync_all_runtime: bool = False,
     node_ids: set[int] | None = None,
+    exclude_node_ids: set[int] | None = None,
 ) -> dict:
     started = time.perf_counter()
     db = SessionLocal()
@@ -195,6 +220,7 @@ def _reconcile_all_nodes_once(
             db,
             sync_all_runtime=sync_all_runtime,
             node_ids=node_ids,
+            exclude_node_ids=exclude_node_ids,
         )
         if result.get("wg_policy_sync") == "ok":
             logger.info(
@@ -231,6 +257,13 @@ async def run_wg_policy_sync_loop() -> None:
                 logger.debug("wg_policy_sync skipped — wg_policy_sync disabled")
             elif not _startup_full_sync_done:
                 target_ids = _startup_full_sync_pending
+                if target_ids is not None:
+                    # An unreachable node keeps the startup sync pending; the others still need their regular pass.
+                    await run_background_step(
+                        _reconcile_all_nodes_once,
+                        sync_all_runtime=False,
+                        exclude_node_ids=set(target_ids),
+                    )
                 result = await run_background_step(
                     _reconcile_all_nodes_once,
                     sync_all_runtime=True,

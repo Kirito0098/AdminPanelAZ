@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildUserDomainsTextFromItems,
   countActiveTextLines,
   extractProxyLink,
   normalizeOutboundMode,
   readWarperTraffic,
 } from './utils'
+import { buildUserDomainsTextFromItems } from '@/lib/warperDomainsSeed'
 
 describe('extractProxyLink', () => {
   it('вытаскивает ссылку донора и нормализует схему', () => {

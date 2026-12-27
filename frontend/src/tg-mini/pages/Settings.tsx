@@ -390,7 +390,7 @@ export default function Settings() {
       <Card className="tg-mini-warper-hero">
         <CardContent className="space-y-3 p-4">
           <div className="flex items-start gap-3">
-            <div className="tg-mini-warper-icon" aria-hidden>
+            <div aria-hidden>
               <User size={22} />
             </div>
             <div className="min-w-0 flex-1">

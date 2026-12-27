@@ -1,8 +1,10 @@
 import json
 import os
+import sqlite3
 import types
 from pathlib import Path
 
+import pytest
 from fastapi import HTTPException
 
 from app.services.backup_telegram_privacy import encrypt_backup_bytes
@@ -270,3 +272,29 @@ def test_cli_create_no_prune_keeps_every_archive(tmp_path, monkeypatch, capsys):
     seen = _create_with(module, monkeypatch, tmp_path, "--no-prune")
     assert seen["retention"] == 6
     assert capsys.readouterr().out.strip() == "/backups/adminpanelaz_new.tar.gz"
+
+
+@pytest.mark.parametrize(("stored", "expected"), [("30", 30), (None, 5), ("broken", 9), ("no-table", 9)])
+def test_cli_create_keeps_as_many_archives_as_the_panel(tmp_path, monkeypatch, stored, expected):
+    module = _load_cli()
+    db_path = tmp_path / "adminpanel.db"
+    conn = sqlite3.connect(db_path)
+    if stored != "no-table":
+        conn.execute("CREATE TABLE app_settings (key TEXT, value TEXT)")
+        if stored is not None:
+            conn.execute("INSERT INTO app_settings VALUES ('backup_retention', ?)", (stored,))
+    conn.commit()
+    conn.close()
+    created: list[dict] = []
+    manager = types.SimpleNamespace(
+        db_path=db_path,
+        list_backups=lambda: [{}] * 8,
+        create_backup=lambda **kwargs: created.append(kwargs) or {"file_name": "a.tar.gz"},
+    )
+    monkeypatch.setattr(module, "_build_manager", lambda _install: manager)
+
+    args = types.SimpleNamespace(
+        install_dir=str(tmp_path), keep_running=True, no_prune=False, include_configs=False, include_awg2=False
+    )
+    assert module.cmd_create(args) == 0
+    assert created[0]["retention"] == expected

@@ -6,10 +6,9 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from app.models import User, UserReminderLog, VpnConfig
+from app.models import User, UserReminderLog
 from app.services.admin_notify import admin_notify_service
 from app.services.app_setting_store import _get_setting, _set_setting
-from app.services.config_provisioning import deprovision_config
 from app.services.shared_helpers import as_utc as _as_utc, utcnow_naive as _utcnow
 
 SETTING_GRACE_MONTHS = "inactive_user_grace_period_months"

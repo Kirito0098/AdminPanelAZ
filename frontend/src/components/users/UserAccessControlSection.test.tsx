@@ -32,11 +32,9 @@ vi.mock('@/api/users', () => usersApi)
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
     features: {},
-    frontendPaths: {},
     settingsTabs: {},
     loading: false,
     isEnabled: (key: string) => key === 'user_provisioning',
-    isPathEnabled: () => true,
     isSettingsTabEnabled: () => true,
     refresh: vi.fn(),
   }),

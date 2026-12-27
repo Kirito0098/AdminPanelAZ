@@ -106,8 +106,6 @@ def test_approval_card_escapes_the_admin_username(db, monkeypatch):
 
     monkeypatch.setattr(uar, "approve_request", lambda *_a, **_k: request)
     monkeypatch.setattr(uar, "sync_admin_request_messages", fake_sync)
-    monkeypatch.setattr(access_requests, "answer_callback_query", AsyncMock())
-    monkeypatch.setattr(access_requests, "_tg_answer", AsyncMock())
     monkeypatch.setattr("app.services.telegram_widgets.refresh_access_request_cards", fake_cards)
 
     handled = asyncio.run(
@@ -115,7 +113,6 @@ def test_approval_card_escapes_the_admin_username(db, monkeypatch):
             _ctx(db, admin),
             f"ar:a:{request.id}",
             message_id=None,
-            callback_id="cb",
         )
     )
 

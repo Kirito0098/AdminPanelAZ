@@ -75,4 +75,20 @@ describe('UpdatesTab re-check', () => {
     expect(api.checkSystemUpdates.mock.calls[1]).toEqual([true])
     expect(notif.error).not.toHaveBeenCalled()
   })
+
+  it('a failed check is not shown as an up-to-date version', async () => {
+    api.checkSystemUpdates.mockRejectedValue(new api.ApiError('Сеть недоступна'))
+    render(<UpdatesTab />)
+
+    expect(await screen.findByText('Сеть недоступна')).toBeTruthy()
+    expect(screen.queryByText('Актуальная версия')).toBeNull()
+  })
+
+  it('offers to finish an update that broke after the code was switched', async () => {
+    api.checkSystemUpdates.mockResolvedValue({ ...UP_TO_DATE, update_incomplete: true })
+    render(<UpdatesTab />)
+
+    expect(await screen.findByRole('button', { name: 'Завершить обновление' })).toBeTruthy()
+    expect(screen.queryByText('Актуальная версия')).toBeNull()
+  })
 })

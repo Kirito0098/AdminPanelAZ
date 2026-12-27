@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import shlex
 import subprocess
 from typing import Iterable
 
@@ -45,6 +46,10 @@ class PanelPortFirewall:
 
     @staticmethod
     def _run_command(args: list[str]) -> tuple[bool, str]:
+        """``(True, stdout)`` on success, ``(False, error text)`` on failure."""
+        if args[0] in ("iptables", "ip6tables"):
+            # Без -w команда сразу падает, если iptables занят другим процессом.
+            args = [args[0], "-w", "5", *args[1:]]
         try:
             result = subprocess.run(
                 args,
@@ -54,7 +59,7 @@ class PanelPortFirewall:
                 check=False,
             )
             if result.returncode == 0:
-                return True, ""
+                return True, result.stdout or ""
             stderr = (result.stderr or result.stdout or "").strip()
             return False, stderr
         except (OSError, subprocess.SubprocessError) as exc:
@@ -155,7 +160,7 @@ class PanelPortFirewall:
             rule = line.replace("-A INPUT", "", 1).strip()
             if not rule:
                 continue
-            parts = ["-D", "INPUT"] + rule.split()
+            parts = ["-D", "INPUT"] + shlex.split(rule)
             deleted, err = self._run_command([table_cmd] + parts)
             if not deleted:
                 logger.error("panel firewall: %s -D INPUT %s failed: %s", table_cmd, rule, err)

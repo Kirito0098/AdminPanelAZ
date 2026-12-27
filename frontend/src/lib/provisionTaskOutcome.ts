@@ -1,4 +1,5 @@
 import type { BackgroundTask } from '@/types'
+import { taskResult } from '@/lib/taskResult'
 
 export interface ProvisionTaskOutcome {
   ok: boolean
@@ -10,26 +11,12 @@ export function provisionTaskOutcome(
   task: BackgroundTask | null | undefined,
   successMessage: string,
 ): ProvisionTaskOutcome {
-  let errors = 0
-  let outputSuccess: boolean | undefined
-  if (task?.output) {
-    try {
-      const parsed = JSON.parse(task.output) as { success?: unknown; items?: unknown }
-      if (typeof parsed.success === 'boolean') outputSuccess = parsed.success
-      if (Array.isArray(parsed.items)) {
-        errors = parsed.items.filter(
-          (item) =>
-            item != null &&
-            typeof item === 'object' &&
-            (item as { status?: unknown }).status === 'error',
-        ).length
-      }
-    } catch {
-      // output старой задачи мог быть просто текстом
-    }
-  }
+  const result = taskResult<{ success: unknown; items: unknown }>(task)
+  const errors = Array.isArray(result?.items)
+    ? result.items.filter((item) => (item as { status?: unknown } | null)?.status === 'error').length
+    : 0
   const failed =
-    task?.status === 'failed' || Boolean(task?.error) || outputSuccess === false || errors > 0
+    task?.status === 'failed' || Boolean(task?.error) || result?.success === false || errors > 0
   if (!failed) return { ok: true, message: successMessage }
   const detail = task?.message?.trim() || task?.error?.trim()
   return {

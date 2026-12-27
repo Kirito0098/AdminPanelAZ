@@ -48,7 +48,7 @@ reset() {
   : >"$TMP/systemctl.log"
   FAKE_DUMP=1
   # Файлы самой панели и стандартная заглушка не считаются чужими сайтами.
-  printf 'server { listen 443 ssl; server_name panel.example.com; }\n' >"$ENABLED/panel_example_com"
+  printf '# AdminPanelAZ — vhost\nserver { listen 443 ssl; server_name panel.example.com; }\n' >"$ENABLED/panel_example_com"
   printf 'server { listen 80 default_server; return 444; }\n' >"$ENABLED/00-adminpanelaz-default-deny"
   printf 'server { listen 80; server_name panel.example.com; }\n' >"$ENABLED/adminpanelaz-acme-panel_example_com"
   printf 'server { listen 80 default_server; root /var/www/html; }\n' >"$ENABLED/default"

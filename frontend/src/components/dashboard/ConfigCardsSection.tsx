@@ -248,7 +248,7 @@ export default function ConfigCardsSection({
           .filter((c) => configMatchesTab(c, tab))
           .filter((c) => matchesTagFilter(c))
           .filter((c) => !q || c.client_name.toLowerCase().includes(q))
-          .filter((c) => matchesFilter(c, tab, filter, getPolicyForConfig(c, policies)))
+          .filter((c) => matchesFilter(c, filter, getPolicyForConfig(c, policies)))
           .filter((c) =>
             matchesPresenceFilter(
               c,

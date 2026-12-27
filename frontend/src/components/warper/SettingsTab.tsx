@@ -150,9 +150,22 @@ interface SettingsTabProps {
   health: WarperHealthResponse | null
   /** HA replica: настройки только для просмотра. */
   readonly?: boolean
+  /** AZ-WARP обновлён: странице нужно перечитать версию и состояние. */
+  onUpdated?: () => void
 }
 
-export default function SettingsTab({ health, readonly = false }: SettingsTabProps) {
+/** Поля формы, как их отдал узел: с ними сравнивается черновик при перечитывании. */
+function serverFields(mode: Record<string, unknown>) {
+  return {
+    mtu: typeof mode.mtu === 'number' ? String(mode.mtu) : '',
+    logLevel: typeof mode.log_level === 'string' ? mode.log_level : '',
+    subnet: typeof mode.subnet === 'string' ? mode.subnet : '',
+    modeDraft: normalizeOutboundMode(mode.outbound_mode ?? mode.mode) ?? ('warp' as WarperOutboundMode),
+    warpKeySource: resolveWarpKeySource(mode.warp_keys_source) ?? ('auto' as WarperWarpKeySource),
+  }
+}
+
+export default function SettingsTab({ health, readonly = false, onUpdated }: SettingsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
@@ -184,6 +197,8 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const serverRef = useRef(serverFields({}))
   const draftsNodeRef = useRef<number | null | undefined>(undefined)
   const modeRequests = useLatestRequest(activeNode?.id ?? null)
   const extrasRequests = useLatestRequest(activeNode?.id ?? null)
@@ -220,6 +235,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
 
   const resetServerFields = useCallback(() => {
+    serverRef.current = serverFields({})
     setMode({})
     setWarpKeys([])
     setWgConfigs([])
@@ -249,15 +265,16 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
     )
   }, [extrasRequests])
 
-  const load = useCallback(async () => {
-    resetServerFields()
+  /** Перечитывает настройки, не трогая набранное; `reset` — для нового узла, форма начинается с нуля. */
+  const load = useCallback(async ({ reset = false }: { reset?: boolean } = {}) => {
+    if (reset) resetServerFields()
     setLoadError(null)
     if (!health?.installed) {
       modeRequests.begin()
       setLoading(false)
       return
     }
-    setLoading(true)
+    if (reset) setLoading(true)
     await runLatest(modeRequests, () => Promise.all([getWarperMode(), getWarperSettingsOptions()]), {
       apply: ([modeResponse, optionsResponse]) => {
         const modeData = modeResponse.mode ?? {}
@@ -271,14 +288,16 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
         setWgConfigs(configs)
         const ovpn = optionsResponse.ovpn_configs ?? []
         setOvpnConfigs(ovpn)
-        setMtu(typeof modeData.mtu === 'number' ? String(modeData.mtu) : '')
-        setLogLevel(typeof modeData.log_level === 'string' ? modeData.log_level : '')
-        setSubnet(typeof modeData.subnet === 'string' ? modeData.subnet : '')
+        const before = serverRef.current
+        const next = serverFields(modeData)
+        serverRef.current = next
+        setMtu((current) => (current === before.mtu ? next.mtu : current))
+        setLogLevel((current) => (current === before.logLevel ? next.logLevel : current))
+        setSubnet((current) => (current === before.subnet ? next.subnet : current))
+        setModeDraft((current) => (current === before.modeDraft ? next.modeDraft : current))
+        setWarpKeySource((current) => (current === before.warpKeySource ? next.warpKeySource : current))
         setFullVpn(typeof modeData.fullvpn === 'boolean' ? modeData.fullvpn : false)
         setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
-        const active = normalizeOutboundMode(modeData.outbound_mode ?? modeData.mode)
-        setModeDraft(active ?? 'warp')
-        setWarpKeySource(resolveWarpKeySource(modeData.warp_keys_source) ?? 'auto')
         setWgConfigPath((current) => {
           if (configs.length === 0) return ''
           return current && configs.includes(current) ? current : configs[0]
@@ -320,7 +339,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   }, [activeNode?.id])
 
   useEffect(() => {
-    void load()
+    void load({ reset: true })
   }, [load, activeNode?.id])
 
   async function runAction(
@@ -496,7 +515,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
   }
 
   const modeIcons = { warp: Cloud, slave: Server, wg: Shield, vless: Zap, hy2: Zap, openvpn: FileKey } as const
-  const controlsDisabled = disabled || busy || loadError != null
+  const controlsDisabled = disabled || busy || updating || loadError != null
 
   return (
     <div className="space-y-4">
@@ -527,7 +546,7 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
             <Badge variant="secondary">Сейчас: {formatOutboundMode(currentMode)}</Badge>
           )}
           {disabled && <Badge variant="warning">Только просмотр</Badge>}
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void load()}>
+          <Button variant="secondary" size="sm" disabled={busy || updating} onClick={() => void load()}>
             <RefreshCw className="mr-1.5 h-4 w-4" />
             Обновить
           </Button>
@@ -1146,7 +1165,15 @@ export default function SettingsTab({ health, readonly = false }: SettingsTabPro
         </div>
       </WarperSection>
 
-      <WarperUpdatesSection health={health} readonly={readonly} />
+      <WarperUpdatesSection
+        health={health}
+        readonly={readonly}
+        onUpdatingChange={setUpdating}
+        onUpdated={() => {
+          void load()
+          onUpdated?.()
+        }}
+      />
     </div>
   )
 }

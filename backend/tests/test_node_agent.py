@@ -9,7 +9,6 @@ import stat
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,13 +44,8 @@ def agent_main(monkeypatch, tmp_path):
 
 def test_awg2_state_archive_rejects_oversized_chunked_body(agent_main, monkeypatch):
     monkeypatch.setattr(agent_main, "MAX_ARCHIVE_UPLOAD_BYTES", 1024)
-    received: list[int] = []
-
-    class FakeAwg2:
-        def import_state_archive(self, data: bytes) -> None:
-            received.append(len(data))
-
-    monkeypatch.setattr(agent_main, "Awg2Service", FakeAwg2)
+    received: list[object] = []
+    monkeypatch.setattr(agent_main.archive_import_lib, "import_awg2_state_archive_from_path", received.append)
 
     def chunks():
         for _ in range(4):

@@ -5,6 +5,11 @@ from __future__ import annotations
 import io
 import logging
 import tarfile
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -614,6 +619,71 @@ def sync_amneziawg2_state_from_primary(
         raise ReplicaRuntimeError(f"AWG 2.0 на реплике не применён (файлы скопированы): {runtime_error}")
 
 
+class _PrimaryReads:
+    """Primary adapter that reads each archive or file once for all replicas of a batch."""
+
+    def __init__(self, adapter) -> None:
+        self._adapter = adapter
+        self._results: dict[tuple, Any] = {}
+
+    def __getattr__(self, name: str):
+        method = getattr(self._adapter, name)
+
+        def _read(*args):
+            key = (name, args)
+            if key not in self._results:
+                self._results[key] = method(*args)
+            return self._results[key]
+
+        return _read
+
+
+class _CryptoBatch:
+    def __init__(self, clients_by_type: Counter[VpnType]) -> None:
+        self._clients_by_type = clients_by_type
+        self._primary: _PrimaryReads | None = None
+        self._outcomes: dict[tuple[int, VpnType], Exception | None] = {}
+
+    def sync(self, primary_adapter, replica_adapter, vpn_type: VpnType, *, replica_node: Node, client_name, **kwargs):
+        key = (replica_node.id, vpn_type)
+        if key not in self._outcomes:
+            if self._primary is None:
+                self._primary = _PrimaryReads(primary_adapter)
+            try:
+                _copy_vpn_crypto(
+                    self._primary,
+                    replica_adapter,
+                    vpn_type,
+                    replica_node=replica_node,
+                    # One client: copy only its profiles. Several: one archive with all of them.
+                    client_name=client_name if self._clients_by_type[vpn_type] == 1 else None,
+                    **kwargs,
+                )
+                self._outcomes[key] = None
+            except Exception as exc:  # noqa: BLE001 - re-raised below for every client of the batch
+                self._outcomes[key] = exc
+        outcome = self._outcomes[key]
+        if outcome is not None:
+            raise outcome
+
+
+_CRYPTO_BATCH: ContextVar[_CryptoBatch | None] = ContextVar("ha_crypto_batch", default=None)
+
+
+@contextmanager
+def shared_crypto_sync(clients_by_type: Counter[VpnType]) -> Iterator[None]:
+    """Inside the block each replica gets the primary's VPN state once per protocol.
+
+    A copy always carries every client, so repeating it for each client of a mass
+    operation only multiplies transfers and restarts.
+    """
+    token = _CRYPTO_BATCH.set(_CryptoBatch(clients_by_type))
+    try:
+        yield
+    finally:
+        _CRYPTO_BATCH.reset(token)
+
+
 def sync_vpn_crypto_from_primary(
     primary_adapter,
     replica_adapter,
@@ -625,6 +695,29 @@ def sync_vpn_crypto_from_primary(
     openvpn_multihome: bool = False,
 ) -> None:
     """Copy primary VPN crypto material to replica for HA failover parity."""
+    batch = _CRYPTO_BATCH.get()
+    copy = batch.sync if batch is not None and replica_node is not None else _copy_vpn_crypto
+    copy(
+        primary_adapter,
+        replica_adapter,
+        vpn_type,
+        db=db,
+        replica_node=replica_node,
+        client_name=client_name,
+        openvpn_multihome=openvpn_multihome,
+    )
+
+
+def _copy_vpn_crypto(
+    primary_adapter,
+    replica_adapter,
+    vpn_type: VpnType,
+    *,
+    db: Session | None,
+    replica_node: Node | None,
+    client_name: str | None,
+    openvpn_multihome: bool,
+) -> None:
     if vpn_type == VpnType.openvpn:
         sync_openvpn_pki_from_primary(
             primary_adapter,
@@ -709,7 +802,7 @@ def replicate_primary_crypto_to_replicas(db, group, primary_config) -> dict[str,
     """Copy VPN crypto state from primary to every replica (any sync_mode)."""
     from app.models import SyncStatus
     from app.services.node_manager import get_adapter_for_node
-    from app.services.node_sync.group_status import group_is_pending, notify_replica_drift
+    from app.services.node_sync.group_status import group_is_pending, has_open_problem, notify_replica_drift
     from app.services.node_sync.groups import get_replica_nodes
     from app.services.node_sync.replicate import _primary_adapter
 
@@ -758,7 +851,7 @@ def replicate_primary_crypto_to_replicas(db, group, primary_config) -> dict[str,
             notify_drift = group.sync_status != SyncStatus.drift
             group.sync_status = SyncStatus.drift
             group.last_sync_error = str(drifts[0]["error"])
-        elif successes:
+        elif successes and not has_open_problem(group):
             group.sync_status = SyncStatus.synced
             group.last_sync_error = None
     db.commit()

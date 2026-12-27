@@ -22,7 +22,7 @@ from app.models import (
     VpnType,
     WgAccessPolicy,
 )
-from app.services.access_policy import policy_service_for_node
+from app.services.access_policy import policy_service_for_node, reapply_wireguard_blocks
 from app.services.awg2 import require_awg2_installed
 from app.services.background_tasks import background_task_service
 from app.services.client_names import validate_new_client_name
@@ -477,6 +477,19 @@ def _import_single_row(
     }
 
 
+def _reapply_blocks_after_import(node_id: int) -> None:
+    """One re-block per import: creating WireGuard clients returns blocked peers to the interface."""
+    db = SessionLocal()
+    try:
+        node = db.get(Node, node_id)
+        if node is not None:
+            reapply_wireguard_blocks(db, node, get_adapter_for_node(node))
+    except Exception as exc:  # noqa: BLE001 - the operation itself is done; the periodic policy sync retries
+        logger.warning("WireGuard blocks were not re-applied on node %s: %s", node_id, exc)
+    finally:
+        db.close()
+
+
 def run_config_csv_import(
     *,
     rows: list[dict[str, str]],
@@ -528,6 +541,7 @@ def run_config_csv_import(
             pct = int(idx * 100 / total)
             progress_updater(pct, f"{label} ({idx}/{total})")
 
+    _reapply_blocks_after_import(node_id)
     recreate_warnings = _recreate_ovpn_profiles_after_import(
         succeeded, node_id=node_id, progress_updater=progress_updater
     )
@@ -598,19 +612,23 @@ def enqueue_config_csv_import(
     node_id: int,
     actor: User,
 ) -> str:
+    # The task outlives the request session, so it must not touch ORM objects.
+    actor_username = actor.username
+    default_owner_id = actor.id
+
     def task_callable(progress_updater=None):
         return run_config_csv_import(
             rows=rows,
             node_id=node_id,
-            actor_username=actor.username,
-            default_owner_id=actor.id,
+            actor_username=actor_username,
+            default_owner_id=default_owner_id,
             progress_updater=progress_updater,
         )
 
     task = background_task_service.enqueue_background_task(
         "config_csv_import",
         task_callable,
-        created_by_username=actor.username,
+        created_by_username=actor_username,
         queued_message=f"Импорт CSV: {len(rows)} клиент(ов)",
     )
     return task.id

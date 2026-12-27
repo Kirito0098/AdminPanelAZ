@@ -191,10 +191,11 @@ def get_provider(filename: str, _: User = Depends(require_admin), db: Session = 
     return get_active_adapter(db).get_provider_content(filename)
 
 
-def _import_custom_provider_to_db(db: Session, cidr_db: Session) -> str | None:
-    """Refresh the CIDR DB from the saved manual list; return a warning on failure."""
+def _import_custom_provider_to_db(db: Session, cidr_db: Session, before: str, after: str) -> str | None:
+    """Bring an edit of the manual list into the CIDR DB; return a warning on failure."""
     svc = CidrDbUpdaterService(db=db, cidr_db=cidr_db)
     try:
+        svc.edit_custom_list(before, after)
         import_result = svc.refresh_all_providers(
             triggered_by="panel:custom-ips",
             selected_files=[CUSTOM_PROVIDER_KEY],
@@ -223,7 +224,9 @@ def save_provider(
     request: Request = None,
 ):
     require_ha_primary_for_config_ops(db)
-    result = get_active_adapter(db).save_provider_content(filename, payload.content)
+    adapter = get_active_adapter(db)
+    previous = str(adapter.get_provider_content(filename).get("content") or "") if filename == CUSTOM_PROVIDER_KEY else ""
+    result = adapter.save_provider_content(filename, payload.content)
     active_node = get_active_node(db)
     group = find_sync_group_for_primary(db, active_node.id)
     if group and is_auto_sync_enabled(group):
@@ -238,7 +241,7 @@ def save_provider(
             }
     # The manual list is a DB provider: without the import the next compile drops the edit.
     if filename == CUSTOM_PROVIDER_KEY:
-        warning = _import_custom_provider_to_db(db, cidr_db)
+        warning = _import_custom_provider_to_db(db, cidr_db, previous, payload.content)
         if warning:
             result = {**result, "warnings": [*result.get("warnings", []), warning]}
     log_action(

@@ -124,20 +124,6 @@ def strip_access_path(path: str, settings: Settings) -> str:
     return path
 
 
-def expand_paths_for_access(settings: Settings, paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Duplicate path prefixes with ACCESS_PATH for noindex / matching."""
-    prefix = access_path(settings)
-    if not prefix:
-        return paths
-    expanded: list[str] = []
-    for path in paths:
-        if path == "/":
-            expanded.extend([prefix, f"{prefix}/"])
-        else:
-            expanded.append(with_access_path(settings, path))
-    return tuple(expanded)
-
-
 def is_api_path(path: str, settings: Settings) -> bool:
     api = api_prefix(settings)
     return path == api or path.startswith(f"{api}/")

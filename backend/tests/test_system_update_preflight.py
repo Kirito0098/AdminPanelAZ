@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.services import node_update, system_update
+from app.services.system_update import local_build_node_error
 
 HEAD = "1" * 40
 TARGET = "2" * 40
@@ -161,3 +162,28 @@ def test_update_without_fallback_permission_does_not_run_npm(tmp_path: Path, mon
     assert result["errors"]
     assert commands == []
 
+
+@pytest.mark.parametrize("status", ["missing", "unmanaged"])
+def test_preflight_blocks_local_build_without_node(update_repo, monkeypatch, status):
+    """Проверка до смены кода: иначе новый backend остался бы со старым интерфейсом."""
+    _artifact(monkeypatch, status, False)
+    _memory(monkeypatch, risky=False)
+    monkeypatch.setattr(system_update, "local_build_node_error", lambda: "нет Node.js")
+
+    result = system_update.update_frontend_preflight(update_repo, allow_local_build=True)
+
+    assert result["blocked"] is True
+    assert result["reason"] == "нет Node.js"
+
+
+@pytest.mark.parametrize(
+    ("version", "npm", "usable"),
+    [("v24.1.0", True, True), ("v22.0.0", True, True), ("v20.20.2", True, False), ("v24.1.0", False, False)],
+)
+def test_local_build_node_error(monkeypatch, version, npm, usable):
+    monkeypatch.setattr(system_update.shutil, "which", lambda name: None if name == "npm" and not npm else f"/bin/{name}")
+    monkeypatch.setattr(
+        system_update, "_run_command", lambda *_args, **_kwargs: {"success": True, "output": version, "error": None}
+    )
+
+    assert (local_build_node_error() is None) is usable

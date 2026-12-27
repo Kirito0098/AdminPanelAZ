@@ -9,7 +9,6 @@ partial delete already removed made every retry fail.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -135,7 +134,7 @@ def test_deprovision_treats_missing_node_client_as_deleted(db, setup):
     config, _, _ = _provision(db, node, owner, admin)
     adapter.clients.clear()
 
-    config_provisioning.deprovision_config(db, config=config, actor=admin, notify=False)
+    config_provisioning.deprovision_config(db, config=config, actor_username=admin.username, notify=False)
 
     assert db.query(VpnConfig).count() == 0
 
@@ -147,7 +146,7 @@ def test_deprovision_commit_failure_reports_and_retry_converges(db, setup):
     db.commit, state = _failing_commit(db)
 
     with pytest.raises(HTTPException) as exc_info:
-        config_provisioning.deprovision_config(db, config=config, actor=admin, notify=False)
+        config_provisioning.deprovision_config(db, config=config, actor_username=admin.username, notify=False)
 
     assert exc_info.value.status_code == 500
     assert adapter.clients == set()
@@ -155,7 +154,7 @@ def test_deprovision_commit_failure_reports_and_retry_converges(db, setup):
 
     db.commit, state = _failing_commit(db, failures=0)
     config = db.query(VpnConfig).one()
-    config_provisioning.deprovision_config(db, config=config, actor=admin, notify=False)
+    config_provisioning.deprovision_config(db, config=config, actor_username=admin.username, notify=False)
 
     assert db.query(VpnConfig).count() == 0
 
@@ -170,7 +169,7 @@ def test_unreachable_node_keeps_the_row_and_the_error(db, setup, monkeypatch):
     monkeypatch.setattr(adapter, "delete_wireguard_client", _unreachable)
 
     with pytest.raises(HTTPException) as exc_info:
-        config_provisioning.deprovision_config(db, config=config, actor=admin, notify=False)
+        config_provisioning.deprovision_config(db, config=config, actor_username=admin.username, notify=False)
 
     assert exc_info.value.status_code == 502
     assert db.query(VpnConfig).count() == 1

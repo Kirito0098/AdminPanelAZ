@@ -18,7 +18,7 @@ from app.models import User, VpnConfig
 from app.services.admin_notify import admin_notify_service
 from app.services.app_setting_store import _get_setting
 from app.services.feature_guards import get_feature_service
-from app.services.self_service import record_reminder_sent, reminder_recently_sent
+from app.services.self_service import record_reminder_sent, reminder_ever_sent
 from app.services.telegram import send_tg_message
 from app.services.traffic_limit import (
     consumed_bytes_by_names,
@@ -148,6 +148,28 @@ def _lift_all_user_traffic_blocks(db: Session) -> int:
     return lifted
 
 
+def _remind_threshold(db: Session, user: User, *, consumed: int, limit: int) -> bool:
+    """Напомнить о старшем достигнутом пороге: один раз за период счётчика и размер лимита.
+
+    Исчерпанному лимиту напоминание не нужно: о нём пишет ``_notify_limit_exhausted``.
+    """
+    if consumed >= limit or not user.telegram_id:
+        return False
+    reached = [pct for pct in TRAFFIC_REMINDER_PCT if consumed >= limit * pct // 100]
+    if not reached:
+        return False
+    pct = max(reached)
+    period = f"{user.traffic_counter_reset_at.isoformat()}:{limit}"
+    # Порог выше уже отправлен (расход мог уменьшиться после чистки статистики) — молчим.
+    keys = [f"{period}:{item}" for item in TRAFFIC_REMINDER_PCT if item >= pct]
+    if reminder_ever_sent(db, user.id, REMINDER_USER_TRAFFIC, keys):
+        return False
+    db.commit()  # no open transaction while Telegram is called
+    _notify_owner(db, user, _tg_text_reminder(pct, consumed, limit))
+    record_reminder_sent(db, user.id, REMINDER_USER_TRAFFIC, f"{period}:{pct}")
+    return True
+
+
 def reconcile_user_traffic_limits(db: Session) -> dict:
     """Для каждого пользователя с лимитом: блок/разблок user_traffic_limit, напоминания 80/95.
 
@@ -183,15 +205,8 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
             db.add(user)
             db.commit()
         consumed = user_consumed_bytes(db, user)
-        for pct in TRAFFIC_REMINDER_PCT:
-            if limit > 0 and consumed >= limit * pct // 100:
-                key = f"{user.traffic_counter_reset_at.isoformat()}:{pct}"
-                if not reminder_recently_sent(db, user.id, REMINDER_USER_TRAFFIC, key):
-                    db.commit()  # no open transaction while Telegram is called
-                    _notify_owner(db, user, _tg_text_reminder(pct, consumed, limit))
-                    record_reminder_sent(db, user.id, REMINDER_USER_TRAFFIC, key)
-                    db.commit()
-                    reminded += 1
+        if _remind_threshold(db, user, consumed=consumed, limit=limit):
+            reminded += 1
         if consumed >= limit and not user.traffic_limit_blocked:
             if user.suspended_at is None:  # suspend outranks traffic
                 apply_user_block(db, user, "user_traffic_limit", actor="user_traffic_limit")
@@ -211,10 +226,9 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
 
 
 def reset_user_traffic_counter(
-    db: Session, user: User, *, actor: str, check_now: bool = True
+    db: Session, user: User, *, actor: str
 ) -> User:
     """Сбросить счётчик пользователя и снять его блок user_traffic_limit."""
-    _ = check_now  # сохранено для совместимости вызова; после сброса окна пусто
     user.traffic_counter_reset_at = datetime.now(timezone.utc).replace(tzinfo=None)
     if user.traffic_limit_blocked:
         user.traffic_limit_blocked = False

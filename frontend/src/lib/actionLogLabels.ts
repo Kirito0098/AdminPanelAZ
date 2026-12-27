@@ -34,6 +34,7 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   node_sync_group_delete: 'Расформирование HA-группы',
   node_sync_group_setup: 'Настройка HA-группы',
   node_sync_group_apply_shared_domain: 'Применение домена HA-группы',
+  node_sync_group_retry_settings: 'Повтор настроек на репликах HA-группы',
   node_default_policy_update: 'Изменение политики узла по умолчанию',
   node_offline: 'Узел недоступен',
   node_online: 'Узел восстановлен',

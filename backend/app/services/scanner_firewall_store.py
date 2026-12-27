@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -336,16 +336,31 @@ class ScannerFirewallStore:
             self._save_unlocked()
             return len(attempts)
 
-    def touch_ip_blocked(self, ip: str, *, now: float | None = None) -> float | None:
+    def touch_ip_blocked(self, ip: str, *, max_gap_seconds: float, now: float | None = None) -> float:
+        """Return when the current stay on the denial page began; a pause over the gap starts a new one."""
         now = now or time.time()
         with self._lock:
             record = self._entry(ip)
             since = record.get("ip_blocked_since")
-            if since is None:
+            last_seen = float(record.get("ip_blocked_last_seen") or 0)
+            # Kept in memory between saves: the page pings every few seconds.
+            record["ip_blocked_last_seen"] = now
+            if since is None or now - last_seen > max_gap_seconds:
                 record["ip_blocked_since"] = now
                 self._save_unlocked()
                 return now
             return float(since)
+
+    def unban_networks(self, networks: Iterable[Network]) -> list[str]:
+        """Lift active bans that overlap ``networks`` (an IPv6 ban may be stored as a /64)."""
+        targets = list(networks)
+        released: list[str] = []
+        for ban in self.get_active_bans():
+            banned = ipaddress.ip_network(ban["ip"], strict=False)
+            if any(banned.version == net.version and banned.overlaps(net) for net in targets):
+                self.unban_ip(ban["ip"])
+                released.append(ban["ip"])
+        return released
 
     def register_ban(
         self,
@@ -464,14 +479,13 @@ class ScannerFirewallStore:
         self._firewall_remove(ip_key)
         return True
 
-    def clear_all(self) -> int:
+    def clear_all(self) -> None:
         with self._lock:
             entries = dict(self._data.get("entries") or {})
             for ip in list(entries.keys()):
                 self._firewall_remove(ip)
             self._data["entries"] = {}
             self._save_unlocked()
-        return 0
 
 
 scanner_firewall_store = ScannerFirewallStore()

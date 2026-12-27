@@ -27,7 +27,7 @@ from app.auth import require_admin
 from app.database import Base, get_db
 from app.models import Node, NodeStatus, OpenVpnAccessPolicy, User, UserRole, VpnConfig, VpnType
 from app.routers import configs as configs_router
-from app.services import config_csv_ops, node_manager
+from app.services import config_csv_ops
 from app.services.app_setting_store import _set_setting
 from app.services.node_manager import ACTIVE_NODE_KEY
 

@@ -6,8 +6,6 @@ from threading import Lock
 
 from sqlalchemy import func, true
 from sqlalchemy.orm import Session
-from sqlalchemy.sql import operators
-from sqlalchemy.sql.elements import UnaryExpression
 
 from app.models import Node, TrafficSessionState, UserTrafficSample, UserTrafficStatProtocol
 from app.schemas import (
@@ -26,6 +24,7 @@ from app.services.openvpn_group import (
 )
 from app.services.protocols import protocol_from_profile
 from app.config import get_settings
+from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic.period import TrafficPeriodWindow, resolve_traffic_period
 from app.services.wireguard_status import wireguard_peer_is_online
 
@@ -336,7 +335,6 @@ class TrafficCollectorService:
         node_ids: list[int] | None = None,
         ha_info: VpnConfigHaInfo | None = None,
         node_names: dict[int, str] | None = None,
-        active_by_node: dict[int, set[str]] | None = None,
         active_by_node_protocol: dict[int, dict[str, set[str]]] | None = None,
         period_window: TrafficPeriodWindow | None = None,
     ) -> tuple[list[TrafficClientRow], TrafficSummary]:
@@ -368,8 +366,6 @@ class TrafficCollectorService:
         def _node_active(node_id: int, name: str, protocol: str) -> bool:
             if active_by_node_protocol is not None:
                 return name.lower() in active_folded.get(node_id, {}).get(protocol, set())
-            if active_by_node is not None:
-                return name in active_by_node.get(node_id, set())
             return name in active_names
 
         stats = (
@@ -579,13 +575,8 @@ class TrafficCollectorService:
         )
         created_at = UserTrafficSample.created_at
         if until_utc - since_utc > _CLIENT_INDEX_MIN_WINDOW:
-            # Unary "+" hides created_at from the (node_id, created_at) range so SQLite
-            # streams ix_user_traffic_sample_node_client_created in GROUP BY order.
-            created_at = UnaryExpression(
-                UserTrafficSample.created_at,
-                operator=operators.custom_op("+"),
-                type_=UserTrafficSample.created_at.type,
-            )
+            # SQLite then streams the per-client index in GROUP BY order.
+            created_at = created_at_not_indexed()
 
         # Group by the raw name (index order), fold case variants below.
         rows = (

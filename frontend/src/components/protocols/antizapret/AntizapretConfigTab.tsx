@@ -18,7 +18,7 @@ import { InlineProgressBar } from "@/components/ui/ProgressBar";
 import Spinner from "@/components/ui/Spinner";
 import { useNode } from "@/context/NodeContext";
 import { useNotifications } from "@/context/NotificationContext";
-import { useProgress } from "@/context/ProgressContext";
+import { useBackgroundTaskState, useProgress } from "@/context/ProgressContext";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import { useHaReplicaReadonly } from "@/hooks/useHaReplicaReadonly";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
@@ -71,7 +71,8 @@ function panelHttpsPortIs443(port: string | null | undefined): boolean {
 export default function AntizapretConfigTab() {
   const { activeNode, loading: nodeLoading } = useNode();
   const { success, error: notifyError, warning: notifyWarning } = useNotifications();
-  const { trackBackgroundTask, backgroundTask } = useProgress();
+  const { trackBackgroundTask } = useProgress();
+  const { backgroundTask } = useBackgroundTaskState();
   const haReplicaReadonly = useHaReplicaReadonly();
   const { confirm, dialogProps } = useConfirmDialog();
 

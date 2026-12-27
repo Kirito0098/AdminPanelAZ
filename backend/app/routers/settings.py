@@ -28,8 +28,7 @@ from app.services.admin_notify import admin_notify_service
 from app.services.env_file import EnvFileService
 from app.services.file_editor import EDITABLE_FILES
 from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
-from app.services.background_tasks import assert_heavy_apply_idle, background_task_service
-from app.services.config_apply_queue import enqueue_doall_and_replicate, enqueue_recreate_profiles
+from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.noc_schedule import parse_cron_dow, parse_hhmm
 from app.services.notify_time import (

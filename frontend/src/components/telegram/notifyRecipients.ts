@@ -1,4 +1,4 @@
-export interface NotifyRecipientSummary {
+interface NotifyRecipientSummary {
   hasRecipients: boolean
   usesAllAdmins: boolean
 }

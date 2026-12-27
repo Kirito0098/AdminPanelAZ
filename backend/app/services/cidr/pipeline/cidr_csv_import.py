@@ -209,15 +209,10 @@ def import_provider_cidr_csv(
     return imported
 
 
-def cleanup_staging_csv(provider_key: str | None = None) -> None:
-    """Remove stale staging files (.tmp always; .csv when provider_key set or full cleanup)."""
+def cleanup_staging_csv() -> None:
+    """Remove stale staging files (.csv.tmp)."""
     staging = get_staging_dir()
     if not staging.is_dir():
-        return
-
-    if provider_key is not None:
-        staging_csv_path(provider_key).unlink(missing_ok=True)
-        staging_csv_tmp_path(provider_key).unlink(missing_ok=True)
         return
 
     for path in staging.glob("*.csv.tmp"):

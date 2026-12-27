@@ -7,6 +7,7 @@ import {
 } from '@/api/client'
 import AppDialog from '@/components/shared/AppDialog'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -38,6 +39,8 @@ export default function ProviderEditorDialog({
   // Файл, чьё содержимое сейчас в редакторе: сохранять можно только его.
   const [loadedFilename, setLoadedFilename] = useState<string | null>(null)
   const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [latestLoad] = useState(() => createLatestRequest<string | null>(null))
 
   useEffect(() => {
@@ -46,6 +49,7 @@ export default function ProviderEditorDialog({
     setContent('')
     setCidrCount(null)
     setLoadedFilename(null)
+    setLoadError(null)
     latestLoad.reset(filename)
     const isCurrent = latestLoad.begin()
     setLoading(true)
@@ -58,12 +62,14 @@ export default function ProviderEditorDialog({
       })
       .catch((err) => {
         if (!isCurrent()) return
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера')
+        const message = err instanceof ApiError ? err.message : 'Ошибка загрузки файла провайдера'
+        setLoadError(message)
+        notifyError(message)
       })
       .finally(() => {
         if (isCurrent()) setLoading(false)
       })
-  }, [open, filename, notifyError, latestLoad])
+  }, [open, filename, notifyError, latestLoad, reloadKey])
 
   const handleSave = async () => {
     if (!filename || loadedFilename !== filename) return
@@ -131,6 +137,12 @@ export default function ProviderEditorDialog({
         )}
         {loading ? (
           <Spinner label="Загрузка содержимого..." className="py-12" />
+        ) : loadError ? (
+          <LoadError
+            title="Не удалось загрузить файл"
+            message={loadError}
+            onRetry={() => setReloadKey((key) => key + 1)}
+          />
         ) : (
           <>
             {content.trim().length === 0 && (

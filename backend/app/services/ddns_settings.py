@@ -12,9 +12,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DDNS_CONFIG = Path("/etc/adminpanelaz/ddns.env")
 TIMER_NAME = "adminpanelaz-ddns.timer"
-SERVICE_NAME = "adminpanelaz-ddns.service"
 
-_SECRET_KEYS = frozenset({"DDNS_TOKEN", "DDNS_PASSWORD"})
 _SHELL_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
@@ -348,9 +346,7 @@ def public_ddns_status(config: DdnsConfig | None = None) -> dict:
 __all__ = [
     "DdnsConfig",
     "DEFAULT_DDNS_CONFIG",
-    "SERVICE_NAME",
     "TIMER_NAME",
-    "_SECRET_KEYS",
     "build_ddns_env_text",
     "clear_ddns_config",
     "ddns_config_path",

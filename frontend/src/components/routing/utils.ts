@@ -142,7 +142,7 @@ export function formatCompactCount(value: number): string {
 
 type ProviderGeoSourceProvider = 'dbip' | 'ripe'
 
-export interface ProviderGeoSourceInfo {
+interface ProviderGeoSourceInfo {
   provider: ProviderGeoSourceProvider
   /** Дата версии DB-IP (YYYY-MM-DD), если источник — DB-IP. */
   version: string | null

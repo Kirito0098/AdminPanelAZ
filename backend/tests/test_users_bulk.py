@@ -260,3 +260,29 @@ def test_bulk_zero_traffic_limit_clears_instead_of_blocking(client, db):
     db.refresh(user)
     assert user.traffic_limit_bytes is None
     assert user.traffic_limit_blocked is False
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    [{}, {"confirm_count": 1}, {"confirm_phrase": "УДАЛИТЬ"}, {"confirm_count": 2, "confirm_phrase": "УДАЛИТЬ"}],
+)
+def test_bulk_delete_without_matching_confirmation_deletes_nobody(client, db, confirmation):
+    user = _user(db, "keepme")
+
+    r = client.post("/api/users/bulk", json={"action": "delete", "user_ids": [user.id], **confirmation})
+
+    assert r.status_code == 400, r.text
+    assert db.query(User).filter(User.username == "keepme").count() == 1
+
+
+def test_bulk_delete_with_confirmation_deletes(client, db):
+    user = _user(db, "gone")
+
+    r = client.post(
+        "/api/users/bulk",
+        json={"action": "delete", "user_ids": [user.id], "confirm_count": 1, "confirm_phrase": "УДАЛИТЬ"},
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["succeeded"] == 1
+    assert db.query(User).filter(User.username == "gone").count() == 0

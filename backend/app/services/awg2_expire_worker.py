@@ -63,21 +63,29 @@ def _reconcile_node(db: Session, node: Node) -> tuple[int, int, int]:
     deleted_db = 0
     refreshed = 0
 
-    configs = (
-        db.query(VpnConfig)
+    config_ids = [
+        row.id
+        for row in db.query(VpnConfig.id)
         .filter(
             VpnConfig.node_id == node.id,
             VpnConfig.vpn_type == VpnType.amneziawg2,
         )
         .all()
-    )
-    for config in configs:
+    ]
+    # Commit before every agent call and before the HA delete task: that task is written by
+    # another session, which would wait for this one's write lock until it times out.
+    db.commit()
+    for config_id in config_ids:
+        config = db.get(VpnConfig, config_id)
+        if config is None:
+            continue
         upstream = upstream_expiry.get(config.client_name)
         if upstream is not None and (
             config.expires_at is None
             or abs(config.expires_at - upstream) > _EXPIRY_DRIFT_TOLERANCE
         ):
             config.expires_at = upstream
+            db.commit()
             refreshed += 1
 
         # Absence from disk alone is never a reason to delete a panel row: a restored older
@@ -86,10 +94,13 @@ def _reconcile_node(db: Session, node: Node) -> tuple[int, int, int]:
             continue
 
         if config.client_name in on_disk:
-            adapter.awg2_delete_client(config.client_name)
+            client_name = config.client_name
+            db.commit()
+            adapter.awg2_delete_client(client_name)
             deleted_cli += 1
-            on_disk.discard(config.client_name)
+            on_disk.discard(client_name)
         _delete_config_row(db, node, config)
+        db.commit()
         deleted_db += 1
     return deleted_cli, deleted_db, refreshed
 

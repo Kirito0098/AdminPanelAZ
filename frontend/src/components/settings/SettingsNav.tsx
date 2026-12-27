@@ -51,7 +51,6 @@ interface SettingsNavItem {
   icon: LucideIcon
   description: string
   settingsTab?: SettingsTabKey
-  adminOnly?: boolean
 }
 
 export interface SettingsNavGroup {
@@ -65,7 +64,7 @@ export interface SettingsNavGroup {
 function navItem(
   id: SettingsSection,
   icon: LucideIcon,
-  extra?: Pick<SettingsNavItem, 'settingsTab' | 'adminOnly'>,
+  extra?: Pick<SettingsNavItem, 'settingsTab'>,
 ): SettingsNavItem {
   const meta = SECTION_META[id]
   return {
@@ -152,7 +151,7 @@ function isNavItemVisible(
   isTabEnabled: (tab: string) => boolean,
   isModuleEnabled: (key: string) => boolean,
 ): boolean {
-  if ((group.adminOnly || item.adminOnly) && !isAdmin) return false
+  if (group.adminOnly && !isAdmin) return false
   if (item.id === 'config_delivery') {
     return isModuleEnabled('qr_downloads')
   }

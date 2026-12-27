@@ -3,6 +3,7 @@ import { Server } from 'lucide-react'
 import { ApiError } from '@/api/http'
 import { getNodeSyncGroups, getNodes } from '@/api/nodes'
 import { previewBulkNodes, startBulkNodes } from '@/api/users'
+import LoadError from '@/components/shared/LoadError'
 import AppDialog from '@/components/shared/AppDialog'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -66,6 +67,8 @@ export default function BulkNodesDialog({
   onStarted,
 }: BulkNodesDialogProps) {
   const [nodes, setNodes] = useState<Node[]>([])
+  const [nodesError, setNodesError] = useState<string | null>(null)
+  const [nodesReloadKey, setNodesReloadKey] = useState(0)
   const [replicaIds, setReplicaIds] = useState<Set<number>>(new Set())
   const [action, setAction] = useState<BulkNodesAction>(presetAction ?? 'add')
   const [nodeId, setNodeId] = useState<number | null>(presetNodeId ?? null)
@@ -91,6 +94,7 @@ export default function BulkNodesDialog({
     if (!open) return
     let cancelled = false
     const load = async () => {
+      setNodesError(null)
       try {
         const [list, groups] = await Promise.all([getNodes(), getNodeSyncGroups()])
         if (cancelled) return
@@ -100,15 +104,15 @@ export default function BulkNodesDialog({
           for (const id of group.replica_node_ids ?? []) replicas.add(id)
         }
         setReplicaIds(replicas)
-      } catch {
-        /* список серверов необязателен — покажем подсказку */
+      } catch (err) {
+        if (!cancelled) setNodesError(err instanceof Error ? err.message : 'Панель не ответила')
       }
     }
     void load()
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, nodesReloadKey])
 
   const filterState = (listFilter.state ?? 'all').trim()
   const filterQuery = listFilter.q?.trim() || null
@@ -330,7 +334,14 @@ export default function BulkNodesDialog({
                 </option>
               ))}
             </select>
-            {assignableNodes.length === 0 && (
+            {nodesError ? (
+              <LoadError
+                title="Не удалось загрузить список серверов"
+                message={nodesError}
+                onRetry={() => setNodesReloadKey((key) => key + 1)}
+              />
+            ) : null}
+            {!nodesError && assignableNodes.length === 0 && (
               <p className="text-xs text-muted-foreground">
                 Нет серверов, доступных для выдачи (прокси и реплики HA не подходят).
               </p>

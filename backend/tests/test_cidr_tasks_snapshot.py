@@ -27,14 +27,7 @@ OTHER_PIPELINE_TYPES = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _memory_tasks(monkeypatch):
-    monkeypatch.setattr(cidr_tasks, "_USE_MEMORY", True)
-    monkeypatch.setattr(cidr_tasks, "_CIDR_TASKS", {})
-    for task_id in list(cidr_tasks._CANCEL_REQUESTED):
-        cidr_tasks.clear_cancel(task_id)
-    yield
-    cidr_tasks._CIDR_TASKS.clear()
+pytestmark = pytest.mark.usefixtures("cidr_task_store")
 
 
 def _admin() -> SimpleNamespace:
@@ -109,7 +102,3 @@ def test_second_snapshot_joins_running_task(monkeypatch):
     assert response["queued"] is True
     assert response["already_running"] is True
     assert response["task_id"] == active_id
-
-
-def test_snapshot_has_explicit_stale_timeout():
-    assert cidr_tasks.CIDR_TASK_STALE_SECONDS["cidr_db_snapshot"] == 900

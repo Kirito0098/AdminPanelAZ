@@ -88,6 +88,10 @@ case "$name" in
       status | --version | version) allowed=true ;;
     esac
     ;;
+  apt-get)
+    # Смена пакетов на сервере разработчика; установка в тестах — только подменой.
+    allowed=false
+    ;;
   certbot)
     case "${1:-}" in
       certificates | --version) allowed=true ;;

@@ -61,3 +61,4 @@ def test_apply_controller_update_reports_npm_ci_failure(tmp_path: Path, monkeypa
     assert "Обновление: npm ci…" in stages
     build.assert_not_called()
     restart.assert_not_called()
+    assert system_update.update_incomplete(tmp_path) is True

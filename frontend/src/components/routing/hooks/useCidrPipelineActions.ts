@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import {
   addCustomCidrProviderEntries,
+  removeManualCidrEntries,
   clearCidrDb,
   downloadCidrSnapshot,
   estimateCidrFromDb,
@@ -291,6 +292,22 @@ export function useCidrPipelineActions({
     [guardMutation, success, load, notifyError],
   )
 
+  const removeManualEntry = useCallback(
+    async (providerKey: string, entry: { cidrs?: string[]; asns?: number[] }) => {
+      if (guardMutation()) return false
+      try {
+        const result = await removeManualCidrEntries(providerKey, entry)
+        success(result.message)
+        await load()
+        return true
+      } catch (err) {
+        notifyError(errorMessage(err, 'Ошибка удаления записи'))
+        return false
+      }
+    },
+    [guardMutation, success, load, notifyError],
+  )
+
   const toggleProvider = useCallback(
     (filename: string, enabled: boolean, name: string) =>
       withAction(
@@ -313,9 +330,7 @@ export function useCidrPipelineActions({
   return {
     actionLoading,
     pipelineBusy,
-    readonly,
     replicaTasks,
-    guardMutation,
     filterAntifilter,
     setFilterAntifilter,
     customWizardOpen,
@@ -334,5 +349,6 @@ export function useCidrPipelineActions({
     clearCidrDbData,
     loadDeployPreview,
     submitCustomProvider,
+    removeManualEntry,
   }
 }

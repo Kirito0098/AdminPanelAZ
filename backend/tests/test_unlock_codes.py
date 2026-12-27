@@ -193,38 +193,6 @@ def _make_configs(db, node_id: int, user_id: int, client_name: str, protocols: l
 
 
 
-def _make_policy_rows(db, node_id: int, client_name: str, *, blocked: bool = True) -> None:
-    db.add(
-        OpenVpnAccessPolicy(
-            node_id=node_id,
-            client_name=client_name,
-            is_temp_blocked=blocked,
-            is_permanent_blocked=False,
-            block_reason="manual_temp" if blocked else None,
-        )
-    )
-    db.add(
-        WgAccessPolicy(
-            node_id=node_id,
-            client_name=client_name,
-            expires_at=None,
-            is_temp_blocked=blocked,
-            is_permanent_blocked=False,
-            block_reason="manual_temp" if blocked else None,
-        )
-    )
-    db.add(
-        AmneziaWg2AccessPolicy(
-            node_id=node_id,
-            client_name=client_name,
-            is_temp_blocked=blocked,
-            is_permanent_blocked=False,
-            block_reason="manual_temp" if blocked else None,
-        )
-    )
-    db.commit()
-
-
 def _make_orphan_client_policies(
     db,
     node_id: int,

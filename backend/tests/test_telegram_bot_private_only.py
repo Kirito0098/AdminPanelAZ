@@ -77,3 +77,17 @@ def test_callbacks_ignored_outside_private_chat(bot, chat_type):
 def test_callbacks_handled_in_private_chat(bot):
     _run(_callback("private"))
     bot.callback.assert_awaited_once()
+
+
+def test_edited_message_is_not_executed_again(bot, monkeypatch):
+    send = AsyncMock()
+    monkeypatch.setattr("app.services.telegram_api.send_message", send)
+    monkeypatch.setattr(
+        "app.services.telegram_bot.telegram_bot_command_rate_limit_service.consume", lambda *_a: None
+    )
+
+    _run({"edited_message": _message("private")["message"]})
+    _run({"edited_message": _message("group")["message"]})
+
+    bot.command.assert_not_awaited()
+    assert [call.args[1] for call in send.await_args_list] == [42]

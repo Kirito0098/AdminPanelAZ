@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections import defaultdict
 from html import escape
 
@@ -8,6 +9,7 @@ from fastapi import HTTPException, status
 
 from app.models import Node, User, VpnConfig, VpnType
 from app.services.long_task_executor import run_long_task
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_adapter_for_node
 from app.services.profile_download_name import enrich_profile_files
 from app.services.telegram_api import send_message
@@ -45,6 +47,10 @@ logger = logging.getLogger(__name__)
 _PAGE_SIZE = 12
 _COLUMNS = 2
 _NAME_MAX_LEN = 20
+# Листание страниц и фильтры не должны каждый раз опрашивать все узлы: список файлов
+# узла живёт полминуты. Ошибки не запоминаются.
+_FILES_CACHE_TTL_SECONDS = 30.0
+_files_cache: dict[tuple[int, str], tuple[float, list[dict[str, str]]]] = {}
 _VALID_FILTERS = frozenset({"all", "ovpn", "wg_awg", "awg2"})
 # Старые callback-данные: wg и awg схлопываются в общий WG/AWG 1.5.
 _LEGACY_FILTERS = {"wg": "wg_awg", "awg": "wg_awg"}
@@ -112,7 +118,34 @@ class _ConfigNodeError(Exception):
     pass
 
 
+def _node_unavailable_text(ctx: BotContext) -> str:
+    return i18n.CONFIG_NODE_UNAVAILABLE if is_admin(ctx.user) else i18n.CONFIG_NODE_UNAVAILABLE_USER
+
+
+def _cached_files(node_id: int, clients: list[tuple[str, VpnType]]) -> dict[str, list[dict[str, str]]] | None:
+    """Свежие файлы всех клиентов узла; ``None``, если хотя бы одного нет в кэше."""
+    now = time.monotonic()
+    found: dict[str, list[dict[str, str]]] = {}
+    for client_name, vpn_type in clients:
+        key = profile_files_batch_key(client_name, vpn_type)
+        entry = _files_cache.get((node_id, key))
+        if entry is None or entry[0] <= now:
+            return None
+        found[key] = entry[1]
+    return found
+
+
+def _remember_files(node_id: int, files_by_key: dict[str, list[dict[str, str]]]) -> None:
+    now = time.monotonic()
+    for key in [key for key, entry in list(_files_cache.items()) if entry[0] <= now]:
+        _files_cache.pop(key, None)
+    for key, files in files_by_key.items():
+        _files_cache[(node_id, key)] = (now + _FILES_CACHE_TTL_SECONDS, files)
+
+
+@node_quick_read()
 def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict[int, frozenset[str]]:
+    """Группы файлов по id конфига. Конфигов с недоступных узлов в ответе нет."""
     if not configs:
         return {}
 
@@ -120,12 +153,26 @@ def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict
     by_node: dict[int, list[tuple[int, str, VpnType]]] = defaultdict(list)
     for config in configs:
         by_node[config.node_id].append((config.id, config.client_name, config.vpn_type))
-    adapters = {node_id: _node_adapter(ctx.db, node_id) for node_id in by_node}
+    cached = {
+        node_id: _cached_files(node_id, [(name, vpn_type) for _id, name, vpn_type in node_configs])
+        for node_id, node_configs in by_node.items()
+    }
+    adapters = {
+        node_id: _node_adapter(ctx.db, node_id) for node_id in by_node if cached[node_id] is None
+    }
     # Конвенция проекта: ни одного запроса к узлу при открытой read-транзакции SQLite.
     ctx.db.commit()
 
     protocol_map: dict[int, frozenset[str]] = {}
     for node_id, node_configs in by_node.items():
+        known = cached[node_id]
+        if known is not None:
+            for config_id, client_name, vpn_type in node_configs:
+                files = known[profile_files_batch_key(client_name, vpn_type)]
+                protocol_map[config_id] = classify_config_profile_groups(
+                    filter_profile_files(files, policy), vpn_type
+                )
+            continue
         adapter = adapters[node_id]
         if adapter is None:
             continue
@@ -149,12 +196,13 @@ def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict
             batch_available = False
             files_by_key = {}
 
+        if not batch_available:
+            # Узел недоступен: не повторяем сетевой таймаут на каждом конфиге.
+            continue
+        fetched: dict[str, list[dict[str, str]]] = {}
         for config_id, client_name, vpn_type in node_configs:
-            if not batch_available:
-                # Узел недоступен: не повторяем сетевой таймаут на каждом конфиге.
-                protocol_map[config_id] = frozenset()
-                continue
-            files = files_by_key.get(profile_files_batch_key(client_name, vpn_type))
+            key = profile_files_batch_key(client_name, vpn_type)
+            files = files_by_key.get(key)
             if files is None:
                 try:
                     files = adapter.get_profile_files(client_name, vpn_type)
@@ -165,9 +213,12 @@ def _load_config_protocol_map(ctx: BotContext, configs: list[VpnConfig]) -> dict
                         client_name,
                         exc_info=True,
                     )
-                    files = []
+                    protocol_map[config_id] = frozenset()
+                    continue
+            fetched[key] = files or []
             filtered = filter_profile_files(files or [], policy)
             protocol_map[config_id] = classify_config_profile_groups(filtered, vpn_type)
+        _remember_files(node_id, fetched)
     return protocol_map
 
 
@@ -187,9 +238,12 @@ def _config_button_label(
     return f"{emoji}{tag} {_short_name(config.client_name)}"
 
 
-def _count_by_protocol(protocol_map: dict[int, frozenset[str]]) -> dict[str, int]:
+def _count_by_protocol(
+    configs: list[VpnConfig], protocol_map: dict[int, frozenset[str]]
+) -> dict[str, int]:
     counts = {"ovpn": 0, "wg_awg": 0, "awg2": 0}
-    for groups in protocol_map.values():
+    for config in configs:
+        groups = protocol_map.get(config.id, frozenset())
         key = next((item for item in ("ovpn", "wg_awg", "awg2") if item in groups), None)
         if key is not None:
             counts[key] += 1
@@ -314,7 +368,7 @@ def _configs_keyboard(
     labels = node_labels or {}
     scoped = [config for config in configs if node_id in (0, config.node_id)]
     filtered = _filter_configs(scoped, filter_key, protocol_map)
-    counts = _count_by_protocol(protocol_map)
+    counts = _count_by_protocol(scoped, protocol_map)
     total_pages = max(1, (len(filtered) + _PAGE_SIZE - 1) // _PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
     start = page * _PAGE_SIZE
@@ -432,6 +486,7 @@ async def _get_accessible_config(ctx: BotContext, config_id: int) -> VpnConfig |
     return config
 
 
+@node_quick_read()
 def _fetch_profile_files(ctx: BotContext, config: VpnConfig) -> list[dict]:
     adapter = _node_adapter(ctx.db, config.node_id)
     if adapter is None:
@@ -452,10 +507,8 @@ def _fetch_profile_files(ctx: BotContext, config: VpnConfig) -> list[dict]:
 
 
 def _load_profile_groups(ctx: BotContext, config: VpnConfig) -> list[ProfileFileGroup]:
-    try:
-        raw_files = _fetch_profile_files(ctx, config)
-    except _ConfigNodeError:
-        return []
+    """Файлы конфига по протоколам; ``_ConfigNodeError``, если узел не ответил."""
+    raw_files = _fetch_profile_files(ctx, config)
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
     return build_profile_file_groups(config.client_name, raw_files)
@@ -503,7 +556,11 @@ async def _show_config_picker(
     message_id: int | None = None,
 ) -> None:
     filter_key = _normalize_filter_key(filter_key)
-    groups = _load_profile_groups(ctx, config)
+    try:
+        groups = _load_profile_groups(ctx, config)
+    except _ConfigNodeError:
+        await send_message(ctx.bot_token, ctx.chat_id, _node_unavailable_text(ctx))
+        return
     if not groups:
         await send_message(
             ctx.bot_token,
@@ -565,6 +622,10 @@ async def handle_configs(
     labels = node_labels(ctx.db, {config.node_id for config in configs})
     if node_id and node_id not in labels:
         node_id = 0
+    unavailable = {config.node_id for config in configs if config.id not in protocol_map}
+    if node_id in unavailable or (not configs_with_files and unavailable):
+        await send_message(ctx.bot_token, ctx.chat_id, _node_unavailable_text(ctx))
+        return
     if node_id and not any(config.node_id == node_id for config in configs_with_files):
         if is_admin(ctx.user):
             text = i18n.CONFIGS_NODE_NO_FILES.format(
@@ -591,7 +652,7 @@ async def handle_configs(
     start = page * _PAGE_SIZE
     chunk = filtered[start : start + _PAGE_SIZE]
 
-    counts = _count_by_protocol(protocol_map)
+    counts = _count_by_protocol(scoped, protocol_map)
     active_types = sum(1 for key in ("ovpn", "wg_awg", "awg2") if counts.get(key, 0) > 0)
     hint = ""
     if counts.get("wg_awg", 0) > 0 and counts.get("awg2", 0) > 0:
@@ -612,6 +673,9 @@ async def handle_configs(
         hint=hint,
         preview=preview,
     )
+    if unavailable and not node_id:
+        names = sorted(labels.get(item, str(item)) for item in unavailable)
+        text += i18n.CONFIGS_NODES_SKIPPED.format(nodes=escape(", ".join(names)))
     markup = _configs_keyboard(
         configs_with_files,
         page=page,
@@ -695,7 +759,7 @@ async def handle_config_group_callback(
     try:
         raw_files = _fetch_profile_files(ctx, config)
     except _ConfigNodeError:
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NODE_UNAVAILABLE)
+        await send_message(ctx.bot_token, ctx.chat_id, _node_unavailable_text(ctx))
         return
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
     raw_files = filter_profile_files(raw_files, policy)
@@ -735,7 +799,7 @@ async def handle_config_file_send(
     try:
         raw_files = _fetch_profile_files(ctx, config)
     except _ConfigNodeError:
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIG_NODE_UNAVAILABLE)
+        await send_message(ctx.bot_token, ctx.chat_id, _node_unavailable_text(ctx))
         return
     client_name = config.client_name
     policy = resolve_effective_visible_vpn_profiles(ctx.db, ctx.user)
@@ -777,7 +841,7 @@ async def handle_config_file_send(
         sent, error = await run_long_task(_send_in_worker)
     except Exception:  # noqa: BLE001 — сбой узла/отправки не должен оставлять бота без ответа
         logger.warning("telegram configs: send failed config=%s", config_id, exc_info=True)
-        sent, error = 0, i18n.CONFIG_NODE_UNAVAILABLE
+        sent, error = 0, _node_unavailable_text(ctx)
     if error:
         if sent == 0:
             await send_message(

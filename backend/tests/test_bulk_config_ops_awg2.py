@@ -66,8 +66,8 @@ def _run(session_factory, tmp_path, node, config, operation, adapter, svc):
         patch.object(bulk_config_ops, "get_adapter_for_node", return_value=adapter),
         patch.object(bulk_config_ops, "policy_service_for_node", return_value=svc),
         patch.object(bulk_config_ops, "maybe_replicate_policy_op") as replicate_policy,
-        patch.object(bulk_config_ops, "find_sync_group_for_primary", return_value=None),
-        patch.object(bulk_config_ops.admin_notify_service, "send_config_delete"),
+        patch("app.services.config_provisioning.find_sync_group_for_primary", return_value=None),
+        patch("app.services.config_provisioning.get_adapter_for_node", return_value=adapter),
     ):
         result = bulk_config_ops._run_single_op(
             operation=operation,

@@ -25,7 +25,11 @@ beforeEach(() => {
   window.localStorage.clear()
 })
 
+const originalTimeZone = process.env.TZ
+
 afterEach(() => {
+  if (originalTimeZone === undefined) delete process.env.TZ
+  else process.env.TZ = originalTimeZone
   vi.useRealTimers()
 })
 

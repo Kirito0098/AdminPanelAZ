@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import Node, NodeStatus, TrafficSessionState
-from app.services import monitoring_overview
+from app.services import monitoring_overview, node_adapter
 
 
 @pytest.fixture()
@@ -159,3 +161,47 @@ def test_merge_keeps_socket_clients_and_adds_session_only(factory):
 
     names = {c.common_name for c in merged}
     assert names == {"from_socket_and_sess", "only_socket", "only_session"}
+
+
+def test_hung_node_does_not_delay_a_healthy_one(factory, monkeypatch):
+    healthy_answered = threading.Event()
+    asked: list[str] = []
+    read_limits: list[float] = []
+
+    def snapshot(name):
+        asked.append(name)
+        read_limits.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
+        if name == "hung":
+            # Released only by the other node: a sequential poll would never get there.
+            assert healthy_answered.wait(timeout=5), "the healthy node waited for the hung one"
+            raise HTTPException(status_code=504, detail={"code": "node_timeout", "message": "timeout"})
+        healthy_answered.set()
+        return [], "none"
+
+    def adapter(node):
+        return SimpleNamespace(
+            get_openvpn_status_snapshot=lambda: snapshot(node.name),
+            parse_wireguard_status=lambda: [],
+            get_service_status=lambda: [],
+            get_server_ip=lambda: "203.0.113.10",
+            get_routing_overview=lambda: {},
+        )
+
+    monkeypatch.setattr(monitoring_overview, "get_adapter_for_node", adapter)
+    monkeypatch.setattr(monitoring_overview, "is_awg2_enabled", lambda _db: False)
+    with factory() as db:
+        db.add_all(
+            [
+                Node(id=1, name="hung", host="h1", is_local=False, status=NodeStatus.online),
+                Node(id=2, name="healthy", host="h2", is_local=False, status=NodeStatus.online),
+                Node(id=3, name="known-offline", host="h3", is_local=False, status=NodeStatus.offline),
+            ]
+        )
+        db.commit()
+        payloads = monitoring_overview._collect_nodes_monitoring_data(db)
+
+    assert sorted(asked) == ["healthy", "hung"]
+    assert read_limits == [node_adapter.QUICK_READ_TIMEOUT_SECONDS] * 2
+    assert payloads[0]["error"] == "timeout"
+    assert (payloads[1]["error"], payloads[1]["server_ip"]) == (None, "203.0.113.10")
+    assert payloads[2]["error"]

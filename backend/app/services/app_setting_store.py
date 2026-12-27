@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models import AppSetting
 
 
-def _get_setting(db: Session, key: str, default: str = "") -> str:
+def _get_setting(db: Session, key: str, default: str | None = "") -> str | None:
     row = db.query(AppSetting).filter(AppSetting.key == key).first()
     return row.value if row else default
 

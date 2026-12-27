@@ -284,7 +284,7 @@ IP прокси должен быть в `allow-ips.txt` на VPN-сервере
 
 Флаг в БД **не пропадает** после `setup.sh` (`bash <(wget … setup.sh)`). Именно `setup.sh` затирает `/etc/openvpn/server/*.conf` стоковыми шаблонами без `multihome`. `doall.sh` списки обновляет и **не** переписывает эти server conf.
 
-Восстановление из панели: откройте **Конфиг AntiZapret → OpenVPN (панель)** — если флаг включён, а на диске директивы нет, панель **сама** снова пропишет `multihome` и перезапустит только **включённые** в `setup` OpenVPN-службы (`OPENVPN_UDP_ENABLE` / `OPENVPN_TCP_ENABLE`; при `OPENVPN_TCP_ENABLE=n` TCP unit’ы не трогает). Есть и кнопка **«Восстановить»**. Скрипты AntiZapret панель не меняет. WireGuard для multi-IP не требует `multihome`.
+Восстановление из панели: откройте **Конфиг AntiZapret → OpenVPN (панель)**. Если флаг включён, а на диске директивы нет, панель покажет «не на диске» и кнопку **«Восстановить»**. После подтверждения она снова пропишет `multihome` и перезапустит только **включённые** в `setup` OpenVPN-службы (`OPENVPN_UDP_ENABLE` / `OPENVPN_TCP_ENABLE`; при `OPENVPN_TCP_ENABLE=n` TCP unit’ы не трогает). Клиенты OpenVPN при этом переподключатся, поэтому без подтверждения панель этого не делает. Скрипты AntiZapret панель не меняет. WireGuard для multi-IP не требует `multihome`.
 
 API: `GET/PUT /nodes/{id}/openvpn-multihome`.
 
@@ -383,16 +383,9 @@ API: `GET/PUT /api/openvpn-buffer-guard/settings`, `GET /api/openvpn-buffer-guar
 
 Подробнее про sync groups: [NodeSync.md](NodeSync.md).
 
-### `ANTIZAPRET_HA_SETTING_EXCLUDE`
+### Какие настройки копируются на реплику
 
-При репликации setup в `sync_mode=auto` панель может отфильтровать node-local ключи (`filter_ha_replicable_settings`):
-
-| Реплицируется | Не реплицируется |
-|---------------|------------------|
-| Все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP`, `VPN_WARP`, `WARP_PROTECTION`, `WARP_MTU`, `openvpn_host` → `OPENVPN_HOST`, `wireguard_host` → `WIREGUARD_HOST` (HA: `shared_domain` / `shared_domain_wireguard`) | Сейчас пусто (`ANTIZAPRET_HA_SETTING_EXCLUDE = {}`) |
-| Partial update: только поля из текущего PUT | Строки вне `ANTIZAPRET_PARAMS` (напр. `OPENVPN_LOG`) — panel API их не шлёт |
-
-Константа в коде: `ANTIZAPRET_HA_SETTING_EXCLUDE` (`antizapret_params.py`).
+При `sync_mode=auto` копируются все ключи из `ANTIZAPRET_PARAMS`, включая `ANTIZAPRET_WARP`, `VPN_WARP`, `WARP_PROTECTION`, `WARP_MTU`, `OPENVPN_HOST` и `WIREGUARD_HOST` (в HA — `shared_domain` / `shared_domain_wireguard`). При частичном сохранении копируются только изменённые поля. Строки `setup` вне этого списка (например, `OPENVPN_LOG`) панель не передаёт.
 
 **`ANTIZAPRET_WARP` / `VPN_WARP` / `WARP_PROTECTION`** — встроенный Cloudflare WARP в setup AntiZapret (не AZ-WARP / Warper). Если реплика ещё на формате `y/n`, режимы `3`/`4` с primary на неё не запишутся (ошибка в журнале синхронизации) — обновите AntiZapret-VPN на реплике. Они **реплицируются** вместе с остальным конфигом, чтобы оба узла вели трафик одинаково. Node-local остаётся файл `warper-include-ips.txt` (см. [warper.md](warper.md), `CONFIG_FINGERPRINT_EXCLUDE`).
 

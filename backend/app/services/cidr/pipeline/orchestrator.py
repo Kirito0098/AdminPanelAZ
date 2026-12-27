@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.cidr_database import CidrSessionLocal
 from app.models import Node, NodeStatus
 from app.services.cidr.apply_pipeline import apply_routing_changes
 from app.services.cidr.cidr_notify import (
@@ -16,6 +17,12 @@ from app.services.cidr.pipeline.deploy import compute_artifact_stamp, push_cidr_
 from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.file_pipeline import rollback_from_runtime_backup
+from app.services.cidr.pipeline.manual_entries import (
+    read_custom_list,
+    remember_custom_list,
+    sync_custom_list,
+)
+from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 from app.services.node_adapter import NodeAdapter, RemoteNodeAdapter
 from app.services.node_manager import is_vpn_node, get_active_node, get_adapter_for_node
 
@@ -487,11 +494,19 @@ def run_rollback(
     progress_callback=None,
 ) -> dict[str, Any]:
     """Restore controller LIST_DIR from runtime_backups; optionally redeploy to nodes."""
+    # The rollback overwrites custom-ips.txt: keep what the user typed there since the last build.
+    cidr_db = CidrSessionLocal()
+    try:
+        sync_custom_list(db, cidr_db)
+    finally:
+        cidr_db.close()
     result = rollback_from_runtime_backup(
         backup_stamp,
         selected_files=selected_files,
         progress_callback=progress_callback,
     )
+    if CUSTOM_PROVIDER_KEY in (result.get("restored") or []):
+        remember_custom_list(db, read_custom_list() or "")
     if not result.get("success"):
         maybe_notify_rollback_failed(db, result, triggered_by=triggered_by)
         return result

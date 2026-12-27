@@ -127,7 +127,6 @@ def _fake_adapters(monkeypatch, *, failing_node_ids: set[int] | None = None):
         )
 
     monkeypatch.setattr(traffic_router, "get_adapter_for_node", _adapter)
-    monkeypatch.setattr(traffic_router, "is_awg2_enabled", lambda db: False, raising=False)
 
 
 def test_scope_covers_both_group_nodes(db, topology):
@@ -235,3 +234,40 @@ def test_delete_deleted_client_keeps_client_with_config_on_any_node(db, topology
 
     assert exc_info.value.status_code == 400
     assert db.query(UserTrafficSample).filter(UserTrafficSample.node_id == replica.id).count() == 1
+
+
+def test_protocol_reset_keeps_totals_of_other_protocols(db):
+    """Totals outlive samples (retention prunes them), so they must not be recounted from samples."""
+    from app.services.traffic.maintenance import TrafficMaintenanceService
+
+    node = _node(db, "solo", is_local=True)
+    now = datetime.utcnow()
+    for protocol, total in (("openvpn", 9_000), ("wireguard", 7_000), ("amneziawg2", 5_000)):
+        db.add(
+            UserTrafficStatProtocol(
+                node_id=node.id,
+                common_name="alice",
+                protocol_type=protocol,
+                total_received=total,
+                total_sessions=3,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+        db.add(
+            UserTrafficSample(
+                node_id=node.id, common_name="alice", protocol_type=protocol, delta_received=1, created_at=now
+            )
+        )
+    db.commit()
+    online = {"common_name": "alice", "bytes_received": 10, "bytes_sent": 10, "real_address": "1.1.1.1:1"}
+    service = TrafficMaintenanceService(db, node.id)
+    service.collect_status_rows_for_snapshot = lambda _adapter: [{"profile": "vpn-wg", "traffic_clients": [online]}]
+
+    ok, message, _detail = service.reset_persisted_traffic_data("wireguard", object())
+
+    assert ok, message
+    rows = {row.protocol_type: row for row in db.query(UserTrafficStatProtocol).all()}
+    assert (rows["openvpn"].total_received, rows["openvpn"].total_sessions) == (9_000, 3)
+    assert rows["amneziawg2"].total_received == 5_000
+    assert rows["wireguard"].total_received == 0

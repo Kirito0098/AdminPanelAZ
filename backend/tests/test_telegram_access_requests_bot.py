@@ -57,14 +57,11 @@ def db():
 
 @pytest.fixture()
 def bot(monkeypatch):
-    calls: dict[str, list] = {"sent": [], "answered": [], "edited": [], "synced": []}
+    calls: dict[str, list] = {"sent": [], "edited": [], "synced": []}
 
-    async def fake_send(_token, _chat_id, text, **kwargs):
+    async def fake_send(_token, chat_id, text, **kwargs):
         calls["sent"].append((str(text), kwargs))
-        return True
-
-    async def fake_answer(_token, callback_id, **kwargs):
-        calls["answered"].append((callback_id, kwargs))
+        calls.setdefault("chats", []).append((str(chat_id), str(text)))
         return True
 
     async def fake_edit(_token, _chat_id, message_id, **kwargs):
@@ -78,7 +75,6 @@ def bot(monkeypatch):
         calls["cards"] = calls.get("cards", 0) + 1
 
     monkeypatch.setattr(ar, "send_message", fake_send)
-    monkeypatch.setattr(ar, "answer_callback_query", fake_answer)
     monkeypatch.setattr(ar, "edit_message_reply_markup", fake_edit)
     monkeypatch.setattr(uar, "sync_admin_request_messages", fake_sync)
     monkeypatch.setattr("app.services.telegram_widgets.refresh_access_request_cards", fake_cards)
@@ -140,13 +136,12 @@ def _reject_spy(monkeypatch, recorded: list[dict]):
     monkeypatch.setattr(uar, "reject_request", fake_reject)
 
 
-def _run_callback(db, user, data: str, *, message_id: int | None = None, callback_id: str = "cb"):
+def _run_callback(db, user, data: str, *, message_id: int | None = None):
     return asyncio.run(
         ar.handle_admin_request_callback(
             _ctx(db, user, telegram_user_id=str(user.telegram_id or "1")),
             data,
             message_id=message_id,
-            callback_id=callback_id,
         )
     )
 
@@ -183,7 +178,6 @@ def test_new_user_approval_without_preset_points_to_the_panel(db, bot, monkeypat
             _ctx(db, admin, mini_app_url="https://panel.example/api/tg-mini"),
             f"ar:a:{request.id}",
             message_id=None,
-            callback_id="cb",
         )
     )
 
@@ -259,8 +253,9 @@ def test_approve_callback_refuses_a_request_of_another_type(db, bot):
     assert _run_callback(db, admin, f"ar:a:{extend.id}") is True
     assert _run_callback(db, admin, f"ar:e30:{new_user.id}") is True
 
-    assert len(bot["answered"]) == 2
-    assert all(kwargs.get("text") and kwargs.get("show_alert") is True for _cb, kwargs in bot["answered"])
+    # Ответ приходит сообщением: нажатие уже подтверждено, второй ответ Telegram не показывает.
+    assert len(bot["sent"]) == 2
+    assert all(text for text, _kwargs in bot["sent"])
     assert bot["synced"] == []
     db.refresh(extend)
     db.refresh(new_user)
@@ -280,8 +275,7 @@ def test_second_click_on_a_decided_request_clears_the_keyboard(db, bot, monkeypa
 
     assert approved == []
     assert bot["edited"] == [(77, {"reply_markup": {"inline_keyboard": []}})]
-    assert bot["answered"][0][1]["text"] == i18n.REQUEST_ALREADY_DECIDED
-    assert bot["answered"][0][1]["show_alert"] is True
+    assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_ALREADY_DECIDED]
 
 
 def test_non_admin_click_is_refused_without_touching_the_request(db, bot, monkeypatch):
@@ -295,7 +289,7 @@ def test_non_admin_click_is_refused_without_touching_the_request(db, bot, monkey
     assert _run_callback(db, user, f"ar:a:{request.id}") is True
 
     assert approved == []
-    assert bot["answered"] == [("cb", {"text": i18n.ADMIN_NO_RIGHTS, "show_alert": True})]
+    assert [text for text, _kwargs in bot["sent"]] == [i18n.ADMIN_NO_RIGHTS]
     db.refresh(request)
     assert request.status == "pending"
 
@@ -331,8 +325,10 @@ def test_telegram_already_bound_shows_the_admin_detail_only(db, bot, monkeypatch
 
     assert _run_callback(db, admin, f"ar:a:{request.id}") is True
 
-    assert bot["answered"][0][1]["text"] == "already-bound-detail"
-    assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_E1]
+    assert [(chat, text) for chat, text in bot["chats"]] == [
+        ("1", "already-bound-detail"),
+        ("5012", i18n.REQUEST_E1),
+    ]
     assert bot["synced"] == []
 
 
@@ -345,7 +341,6 @@ def test_malformed_callback_data_is_ignored(db, bot):
     assert _run_callback(db, admin, "ar:a:") is True
 
     assert bot["sent"] == []
-    assert bot["answered"] == []
     assert bot["edited"] == []
 
 
@@ -374,14 +369,12 @@ def test_extend_button_creates_a_request_for_a_bound_user(db, bot, monkeypatch):
         }
     ]
     assert [text for text, _kwargs in bot["sent"]] == [i18n.PAY_REQUEST_CREATED]
-    assert bot["answered"] == [("cb", {})]
 
 
 def test_extend_button_for_unlinked_user_asks_to_link(db, bot):
-    assert asyncio.run(ar.handle_admin_request_callback(_ctx(db, None), "ar:ext", message_id=None, callback_id="cb"))
+    assert asyncio.run(ar.handle_admin_request_callback(_ctx(db, None), "ar:ext", message_id=None))
 
     assert [text for text, _kwargs in bot["sent"]] == [i18n.UNLINKED]
-    assert bot["answered"] == [("cb", {})]
 
 
 def _photo_message(message_id: int, file_ids: tuple[str, ...]) -> dict:

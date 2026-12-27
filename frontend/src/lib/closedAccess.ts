@@ -1,5 +1,5 @@
 import type { ClosedAccessView } from '@/types'
-import { parseTimestamp } from '@/lib/datetime'
+import { formatDate } from '@/lib/datetime'
 
 type ClosedAccessTone = 'danger' | 'warning'
 
@@ -21,21 +21,10 @@ interface ClosedAccessCopy {
   canPay: boolean
 }
 
-/** Дата в формате DD.MM (спека 7.4). */
-function shortDayMonth(value: string | null | undefined): string {
-  const date = parseTimestamp(value)
-  if (!date) return ''
-  try {
-    return new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit' }).format(date)
-  } catch {
-    return ''
-  }
-}
-
 /** Тексты и доступные действия закрытого доступа (спека 7.4). */
 export function closedAccessCopy(view: ClosedAccessView | null | undefined): ClosedAccessCopy | null {
   if (!view) return null
-  const day = shortDayMonth(view.access_until)
+  const day = formatDate(view.access_until, { day: '2-digit', month: '2-digit' }, '')
   switch (view.state) {
     case 'expired':
       return {

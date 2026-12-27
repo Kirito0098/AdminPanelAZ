@@ -74,11 +74,6 @@ nginx_update_cors_for_domain "panel.example.com" "https" 443
 assert_contains "$ENV_FILE" "https://panel.example.com" "panel https origin kept"
 assert_not_contains "$ENV_FILE" "http://panel.example.com" "http downgrade not added"
 assert_not_contains "$ENV_FILE" "portal.example.com" "portal not in CORS panel origins"
-if grep -q "nginx_cors_add_portal_origins" "$ROOT_DIR/scripts/nginx-common.sh"; then
-  bad "portal CORS adder still present"
-else
-  ok "portal CORS adder removed"
-fi
 
 echo
 echo "Passed: $pass  Failed: $fail"

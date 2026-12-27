@@ -136,13 +136,16 @@ def _state(db: Session, user: User) -> dict:
         return {"a": 1, "e": 0, "t": ttl_days, "q": 0}
     expires = portal_link_expires_at(row.created_at, ttl_days)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if expires is not None and now >= expires:
+        # Без адреса карточка предложит получить новую ссылку, а не откроет мёртвую.
+        return {"a": 1, "e": 0, "t": ttl_days, "q": 1}
     return {
         "a": 1,
         "e": 1,
         "u": portal_page_url(db, row.token),
         "x": expires.strftime("%d.%m.%Y") if expires else "",
         "t": ttl_days,
-        "q": 1 if (expires is not None and now >= expires) else 0,
+        "q": 0,
     }
 
 

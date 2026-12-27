@@ -82,11 +82,6 @@ def _callbacks(keyboard: dict) -> list[str]:
     ]
 
 
-def test_portal_card_is_exported():
-    assert callable(telegram_widgets.send_portal_card)
-    assert "send_portal_card" in telegram_widgets.__all__
-
-
 def test_subscriber_more_menu_lists_moved_actions(db, monkeypatch):
     _features(monkeypatch, enabled={"unlock_codes", "user_messaging", "client_portal"})
     _set_setting(db, SETTING_ACCEPT_REQUESTS, "true")

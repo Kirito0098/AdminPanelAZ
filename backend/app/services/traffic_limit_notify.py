@@ -116,53 +116,6 @@ class TrafficLimitNotifyService:
             db.commit()
         self._dispatch_notifications(db, notifications)
 
-    def process_client(
-        self,
-        db: Session,
-        *,
-        node: Node,
-        protocol_scope: str,
-        client_name: str,
-        access_svc: AccessPolicyService,
-    ) -> None:
-        name = _state_client_name(protocol_scope, client_name)
-        if not name:
-            return
-
-        if protocol_scope == "openvpn":
-            state = access_svc.get_openvpn_policy(name)
-        elif protocol_scope == "wg":
-            state = access_svc.get_wg_policy(name)
-        elif protocol_scope == "awg2":
-            state = access_svc.get_awg2_policy(name)
-        else:
-            return
-
-        row = (
-            db.query(TrafficLimitNotifyState)
-            .filter_by(node_id=node.id, protocol=protocol_scope, client_name=name)
-            .first()
-        )
-        if not state.get("traffic_limit_bytes"):
-            if row is not None:
-                db.delete(row)
-                db.commit()
-            return
-        if row is None:
-            row = TrafficLimitNotifyState(node_id=node.id, protocol=protocol_scope, client_name=name)
-            db.add(row)
-        notifications: list[tuple[str, Node, str, str, dict]] = []
-        self._apply_transition(
-            node=node,
-            protocol_scope=protocol_scope,
-            client_name=name,
-            row=row,
-            state=state,
-            notifications=notifications,
-        )
-        db.commit()
-        self._dispatch_notifications(db, notifications)
-
     def _apply_transition(
         self,
         *,
@@ -213,17 +166,6 @@ class TrafficLimitNotifyService:
                     client_name,
                     exc,
                 )
-
-    def _drop_stale_states(self, db: Session, node_id: int, limited: set[tuple[str, str]]) -> None:
-        stale = [
-            row
-            for row in db.query(TrafficLimitNotifyState).filter_by(node_id=node_id).all()
-            if (row.protocol, row.client_name) not in limited
-        ]
-        for row in stale:
-            db.delete(row)
-        if stale:
-            db.commit()
 
     def _period_start_key(self, period_days) -> str:
         if period_days in TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED:

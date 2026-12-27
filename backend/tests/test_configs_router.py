@@ -213,8 +213,8 @@ def test_update_config_logs_action(db, monkeypatch):
     config = _config(db, node, admin)
     monkeypatch.setattr(configs_router, "_get_config_for_active_node", lambda *_a: config)
     monkeypatch.setattr(configs_router, "_can_access_config", lambda *_a: True)
-    monkeypatch.setattr(configs_router, "require_ha_primary_for_client_ops", lambda *_a, **_k: None)
-    monkeypatch.setattr(configs_router, "maybe_replicate_config_metadata", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_management.require_ha_primary_for_client_ops", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_management.maybe_replicate_config_metadata", lambda *_a, **_k: None)
     monkeypatch.setattr(configs_router, "_to_response", lambda *_a, **_k: None)
     monkeypatch.setattr(configs_router, "get_active_node", lambda _db: node)
     for name in (
@@ -244,15 +244,15 @@ def test_delete_config_logs_action(db, monkeypatch):
     config_id = config.id
     monkeypatch.setattr(configs_router, "_get_config_for_active_node", lambda *_a: config)
     monkeypatch.setattr(configs_router, "_can_access_config", lambda *_a: True)
-    monkeypatch.setattr(configs_router, "require_ha_primary_for_client_ops", lambda *_a, **_k: None)
-    monkeypatch.setattr(configs_router, "is_in_plan_config", lambda *_a, **_k: False)
+    monkeypatch.setattr("app.services.config_management.require_ha_primary_for_client_ops", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_management.is_in_plan_config", lambda *_a, **_k: False)
 
-    def fake_deprovision(db, *, config, actor, notify, request=None):
+    def fake_deprovision(db, *, config, actor_username, notify, request=None):
         db.delete(config)
         db.commit()
         return None
 
-    monkeypatch.setattr(configs_router, "deprovision_config", fake_deprovision)
+    monkeypatch.setattr("app.services.config_management.deprovision_config", fake_deprovision)
 
     configs_router.delete_config(
         config_id,

@@ -56,7 +56,7 @@ export type PercentAreaSeries = {
   /** Поле строки данных. */
   key: string
   color: string
-  /** Имя серии в Recharts: подпись в тултипе, если нет legendLabels. */
+  /** Имя серии: подпись в тултипе и легенде. */
   name: string
   gradientId: string
   /** Верхняя точка градиента; нижняя всегда 0.02. */
@@ -67,9 +67,7 @@ type PercentAreaChartProps = {
   data: Array<Record<string, unknown>>
   height: number
   series: PercentAreaSeries[]
-  unit: string
-  /** Подписи серий и включение легенды: key → текст. */
-  legendLabels?: Record<string, string>
+  showLegend?: boolean
   /** Фиксированная шкала Y; без неё Recharts считает домен сам. */
   domain?: [number, number]
   /** Пунктирная вертикаль тултипа и увеличенная точка под курсором. */
@@ -81,8 +79,7 @@ export function PercentAreaChart({
   data,
   height,
   series,
-  unit,
-  legendLabels,
+  showLegend = false,
   domain,
   hoverHighlight = false,
 }: PercentAreaChartProps) {
@@ -105,7 +102,7 @@ export function PercentAreaChart({
             tick={{ fontSize: 11 }}
             tickLine={false}
             axisLine={false}
-            unit={unit}
+            unit="%"
             width={44}
           />
           <Tooltip
@@ -115,17 +112,12 @@ export function PercentAreaChart({
                 : undefined
             }
             formatter={(value, name) => [
-              `${Number(value ?? 0).toFixed(1)}${unit}`,
-              legendLabels?.[String(name)] ?? String(name),
+              `${Number(value ?? 0).toFixed(1)}%`,
+              String(name),
             ]}
             labelFormatter={(label) => `Время: ${label}`}
           />
-          {legendLabels && (
-            <Legend
-              formatter={(value) => legendLabels[String(value)] ?? String(value)}
-              labelStyle={MONITORING_LEGEND_LABEL_STYLE}
-            />
-          )}
+          {showLegend && <Legend labelStyle={MONITORING_LEGEND_LABEL_STYLE} />}
           {series.map((item) => (
             <Area
               key={item.key}

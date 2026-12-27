@@ -1,7 +1,6 @@
 import logging
 
 from fastapi import APIRouter, Depends, Request, status
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
@@ -10,7 +9,6 @@ from app.models import User
 from app.schemas import GeoIpStatusResponse, MessageResponse, ServiceRestartRequest
 from app.services import admin_maintenance_operations
 from app.services.admin_action_context import actor_from_request, audit_admin_action
-from app.services.background_tasks import background_task_service
 
 # Shared setting helpers (canonical location: app.services.app_setting_store)
 from app.services.app_setting_store import _get_setting, _set_setting

@@ -939,6 +939,7 @@ def test_disable_mtls_from_mtls_still_logs_mtls_disable(db, monkeypatch):
     node_mtls_provision.disable_mtls(db, node, SimpleNamespace(id=1, username="admin"))
 
     adapter.disable_mtls.assert_called_once()
+    assert (node.transport, node.mtls_enabled) == ("http", False)
     assert _actions(db) == ["node_mtls_disable"]
 
 

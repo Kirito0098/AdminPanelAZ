@@ -20,6 +20,7 @@ import {
 import type { MessageLimits } from '@/tg-mini/lib/messageLimits'
 import type {
   AdminNotifySettings,
+  BackgroundTask,
   ClosedAccessView,
   InstallPlatform,
   MessageThread,
@@ -31,6 +32,7 @@ import type {
   TgMiniConfig,
   TgMiniConfigFile,
   TgMeConfig,
+  TgMeConfigDetails,
   TgMeStatus,
   TgMiniNodeActionResponse,
   TgMiniNodesResponse,
@@ -204,6 +206,30 @@ export async function deleteTgMePlanConfig(
   })
 }
 
+/** Ход применения собственного плана; чужие задачи сервер не отдаёт. */
+export async function getTgMeTask(taskId: string): Promise<BackgroundTask> {
+  return tgFetch<BackgroundTask>(`/me/tasks/${encodeURIComponent(taskId)}`)
+}
+
+/** Свой конфиг на любом узле: панельный /configs/{id} видит только активный узел. */
+export async function getTgMeConfig(configId: number): Promise<TgMeConfigDetails> {
+  return tgFetch<TgMeConfigDetails>(`/me/configs/${configId}`)
+}
+
+export async function updateTgMeConfig(
+  configId: number,
+  data: { description?: string; cert_expire_days?: number },
+): Promise<TgMeConfigDetails> {
+  return tgFetch<TgMeConfigDetails>(`/me/configs/${configId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+}
+
+export async function deleteTgMeConfig(configId: number): Promise<void> {
+  await tgFetch(`/me/configs/${configId}`, { method: 'DELETE' })
+}
+
 export async function getTgConfigFiles(configId: number): Promise<{ files: TgMiniConfigFile[] }> {
   // /me/... ищет конфиг на его собственном узле; /configs/{id}/files работает
   // только с активным узлом и даёт 404 для конфига на другом сервере.
@@ -350,12 +376,12 @@ export async function markTgMeMessagesRead(): Promise<{ marked: number }> {
   return tgFetch<{ marked: number }>('/me/messages/read', { method: 'POST' })
 }
 
-/** Админ: список диалогов (поиск по логину, только непрочитанные). */
+/** Админ: список диалогов (поиск по логину). */
 export async function getTgMessageThreads(
-  params: { q?: string; unread?: boolean } = {},
+  params: { q?: string } = {},
 ): Promise<MessageThread[]> {
   return tgFetch<MessageThread[]>(
-    `/messages/threads${queryString({ q: params.q, unread: params.unread ? 1 : undefined })}`,
+    `/messages/threads${queryString({ q: params.q })}`,
   )
 }
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -101,7 +102,8 @@ def _patch_node_seams(monkeypatch, session_factory, *, adapter_for, active_adapt
         lambda _db: SimpleNamespace(id=active_node.id, name=active_node.name),
         raising=False,
     )
-    monkeypatch.setattr(bulk_config_ops, "find_sync_group_for_primary", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.config_provisioning.get_adapter_for_node", adapter_for)
+    monkeypatch.setattr("app.services.config_provisioning.find_sync_group_for_primary", lambda *_a, **_k: None)
 
 
 def test_bulk_delete_uses_config_node_adapter(db, session_factory, monkeypatch, nodes, tmp_path):
@@ -116,8 +118,6 @@ def test_bulk_delete_uses_config_node_adapter(db, session_factory, monkeypatch, 
         active_node=active_node,
         tmp_path=tmp_path,
     )
-    notify = MagicMock()
-    monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", notify)
 
     result = bulk_config_ops._run_single_op(
         operation="delete",
@@ -132,8 +132,46 @@ def test_bulk_delete_uses_config_node_adapter(db, session_factory, monkeypatch, 
     assert result["ok"] is True
     config_adapter.delete_openvpn_client.assert_called_once_with("ivan")
     assert active_adapter.mock_calls == []
+
+
+def test_bulk_delete_sends_one_notice_and_drops_clients_missing_on_the_node(
+    db, session_factory, monkeypatch, nodes, tmp_path
+):
+    config_node, active_node = nodes
+    ids = [_config(db, config_node, name, VpnType.openvpn).id for name in ("anna", "ivan")]
+    adapter = _fake_adapter("config-node")
+    adapter.delete_openvpn_client.side_effect = lambda name: (
+        (_ for _ in ()).throw(HTTPException(status_code=404, detail="нет клиента")) if name == "ivan" else None
+    )
+    _patch_node_seams(
+        monkeypatch,
+        session_factory,
+        adapter_for=lambda _node: adapter,
+        active_adapter=_fake_adapter("active-node"),
+        active_node=active_node,
+        tmp_path=tmp_path,
+    )
+    notify = MagicMock()
+    monkeypatch.setattr(bulk_config_ops.admin_notify_service, "send_config_delete", notify)
+
+    result = bulk_config_ops.run_bulk_config_op(
+        operation="delete",
+        config_ids=ids,
+        tag_ids=[],
+        node_id=config_node.id,
+        block_days=3,
+        renew_cert_days=3650,
+        owner_id=None,
+        actor_username="admin",
+    )
+
+    assert json.loads(result["output"])["failed"] == []
+    db.expire_all()
+    assert db.query(VpnConfig).count() == 0
+    notify.assert_called_once()
+    target = notify.call_args.kwargs["target_name"]
+    assert "anna" in target and "ivan" in target
     assert notify.call_args.kwargs["node_id"] == config_node.id
-    assert notify.call_args.kwargs["node_name"] == config_node.name
 
 
 def test_bulk_policy_op_builds_policy_service_for_config_node(db, session_factory, monkeypatch, nodes, tmp_path):
@@ -301,3 +339,45 @@ def test_bulk_renew_revokes_superseded_certs(
     config_adapter.add_openvpn_client.assert_called_once_with("ivan", 30)
     config_adapter.revoke_superseded_openvpn_certs.assert_called_once_with("ivan")
     assert bool(result.get("warning")) is expect_warning
+
+
+@pytest.mark.parametrize("operation", ["bulk", "csv"])
+def test_queued_task_works_after_the_request_session_is_closed(session_factory, monkeypatch, nodes, operation):
+    """The worker thread may start after the request committed (expiring its objects) and closed the session."""
+    from app.services import config_csv_ops
+
+    session = session_factory()
+    actor = User(username="boss", password_hash="x", role=UserRole.admin)
+    session.add(actor)
+    session.commit()
+    actor_id = actor.id
+    node = session.get(Node, nodes[0].id)
+    node_id = node.id
+    config = _config(session, node, "ivan", VpnType.wireguard)
+    module = bulk_config_ops if operation == "bulk" else config_csv_ops
+    queued: list = []
+    ran: list[dict] = []
+    monkeypatch.setattr(
+        module.background_task_service,
+        "enqueue_background_task",
+        lambda _type, task, **_kw: queued.append(task) or SimpleNamespace(id="t1"),
+    )
+    if operation == "bulk":
+        monkeypatch.setattr(module, "get_active_node", lambda _db: node)
+        monkeypatch.setattr(module, "run_bulk_config_op", lambda **kw: ran.append(kw))
+        module.enqueue_bulk_config_op(
+            session, operation="block_perm", config_ids=[config.id], tag_ids=[], block_days=1,
+            renew_cert_days=1, owner_id=None, actor=actor,
+        )
+    else:
+        monkeypatch.setattr(module, "run_config_csv_import", lambda **kw: ran.append(kw))
+        module.enqueue_config_csv_import(rows=[{}], node_id=node_id, actor=actor)
+    session.commit()
+    session.close()
+
+    queued[0]()
+
+    assert ran[0]["node_id"] == node_id
+    assert ran[0]["actor_username"] == "boss"
+    if operation == "csv":
+        assert ran[0]["default_owner_id"] == actor_id

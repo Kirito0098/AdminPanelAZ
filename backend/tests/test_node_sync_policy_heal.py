@@ -143,7 +143,7 @@ def _heal(db, group, adapter):
         return policy_sync.heal_policy_drift(db, group)
 
 
-def test_unchanged_rows_cause_no_node_writes(db, topology):
+def test_unchanged_rows_cost_one_reblock_batch(db, topology):
     primary, replica, group = topology
     _seed(db, (primary, replica), plain_openvpn=50, permanent_wg=50)
     adapter = _adapter()
@@ -155,7 +155,7 @@ def test_unchanged_rows_cause_no_node_writes(db, topology):
     assert adapter.write_config_file.call_count == 0
     adapter.block_wireguard_client_runtime.assert_not_called()
     adapter.unblock_wireguard_client_runtime.assert_not_called()
-    adapter.block_wireguard_clients_runtime.assert_not_called()
+    assert adapter.block_wireguard_clients_runtime.call_count == 1
 
 
 def test_expired_blocks_reapply_runtime_in_one_batch(db, topology):

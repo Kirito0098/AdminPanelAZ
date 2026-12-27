@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
-import { useProgress } from '@/context/ProgressContext'
+import { useBackgroundTaskState, useProgress } from '@/context/ProgressContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import type {
   VpnNetworkPortStatus,
@@ -74,27 +74,22 @@ function modeBadgeVariant(settings: VpnNetworkSettings): 'default' | 'secondary'
   return 'outline'
 }
 
-const PUBLISH_MODE_GROUPS: Array<{ id: string; title: string; keys: string[] }> = [
-  {
-    id: 'nginx',
-    title: 'Через Nginx',
-    keys: ['nginx_le', 'nginx_custom', 'nginx_selfsigned'],
-  },
-  {
-    id: 'uvicorn',
-    title: 'Напрямую на uvicorn (без Nginx)',
-    keys: ['uvicorn_le', 'uvicorn_custom', 'uvicorn_selfsigned', 'http_direct'],
-  },
+const PUBLISH_MODE_ORDER = [
+  'nginx_le',
+  'nginx_custom',
+  'nginx_selfsigned',
+  'uvicorn_le',
+  'uvicorn_custom',
+  'uvicorn_selfsigned',
+  'http_direct',
 ]
 
 function orderPublishModes(modes: VpnNetworkPublishMode[]): VpnNetworkPublishMode[] {
   const byKey = new Map(modes.map((mode) => [mode.key, mode]))
   const ordered: VpnNetworkPublishMode[] = []
-  for (const group of PUBLISH_MODE_GROUPS) {
-    for (const key of group.keys) {
-      const mode = byKey.get(key)
-      if (mode) ordered.push(mode)
-    }
+  for (const key of PUBLISH_MODE_ORDER) {
+    const mode = byKey.get(key)
+    if (mode) ordered.push(mode)
   }
   for (const mode of modes) {
     if (!ordered.some((entry) => entry.key === mode.key)) ordered.push(mode)
@@ -104,7 +99,8 @@ function orderPublishModes(modes: VpnNetworkPublishMode[]): VpnNetworkPublishMod
 
 export default function VpnNetworkTab() {
   const { error: notifyError } = useNotifications()
-  const { trackBackgroundTask, backgroundTaskPolling } = useProgress()
+  const { trackBackgroundTask } = useProgress()
+  const { backgroundTaskPolling } = useBackgroundTaskState()
   const { isEnabled } = useFeatureModules()
   const clientPortalEnabled = isEnabled('client_portal')
   const { confirm, dialogProps } = useConfirmDialog()

@@ -2,7 +2,6 @@ from pathlib import Path
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin

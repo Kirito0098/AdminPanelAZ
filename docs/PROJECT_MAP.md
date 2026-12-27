@@ -267,10 +267,11 @@
 ### CIDR / маршрутизация
 - `services/cidr/` — pipeline, scheduler, deploy, `route_budget.py` (бюджет маршрутов: оценка → артефакты)
 - `services/cidr/pipeline/` — orchestrator, db_pipeline, file_pipeline (в т.ч. `runtime_backups`), csv import, `provider_sources.py`, `dbip_geo.py` (резервная география DB-IP Country Lite при сбое гео-источника RIPE Stat)
+- `services/cidr/pipeline/manual_entries.py` — CIDR, добавленные вручную (таблица `provider_manual_cidr` основной БД); `services/cidr/list_files.py` — атомарная запись list-файлов
 - `services/cidr/cidr_tasks.py` — единый pipeline-lock и фоновые задачи CIDR; `cidr_db_snapshot` входит в `ACTIVE_PIPELINE_TASK_TYPES` (взаимный 409 с остальными задачами), его таймаут зависания `CIDR_TASK_STALE_SECONDS["cidr_db_snapshot"] = 900`
 - `services/cidr/snapshot.py` — снимок пулов провайдеров: сборка в CI (`.github/workflows/cidr-snapshot.yml`, релиз `cidr-snapshots`, версионированное имя `adminpanelaz-cidr-snapshot-v{SCHEMA_VERSION}.zip`, `require_all` + `verify_snapshot` до публикации) и потоковая загрузка кнопкой «Готовая БД с GitHub» (`POST /routing/cidr-db/snapshot/download`); проверка публичных IPv4-диапазонов, лимитов роста/падения покрытия пула (по адресам, не по строкам) и доли строк с геоданными, `require_all` отклоняет и `partial`-провайдеров, отказ снимка старше 7 суток, пропуск локально более свежего пула, временный каталог `snapshot_workdir()` под `backup_root` (0700); формат версии 2, у провайдеров с DB-IP-географией — `provenance` в manifest и `NOTICE.txt` в архиве с атрибуцией CC BY 4.0
 - `services/node_sync/provider_sync.py` — HA-репликация list-файлов, toggle провайдера и deploy на реплики
-- `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, предупреждения в задаче, `sync_status=failed` при ошибке реплики
+- `services/node_sync/replica_apply.py` — общий фоновый обход реплик для настроек уровня узла (DNS-серверы, OpenVPN tuning): задача `replica_apply`, изменение хранится в `replica_pending_changes`, пока реплика его не примет; «Повторить» — задача `node_sync_retry_settings`
 - `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
 
 ### Telegram
@@ -337,7 +338,7 @@
 
 ## Фоновые workers (запуск в `lifespan`)
 
-Список и запуск — `backend/app/services/lifespan_workers.py` (`get_worker_startup_plan`, `spawn_background_tasks`); `main.py` только вызывает его в `lifespan`. При нескольких uvicorn-воркерах задачи работают в одном из них (file lock `WorkerLeaderLock`), остальные ждут и перехватывают, если он завершился. Каждый worker стартует, только если его включает `should_start_*` (`worker_lifecycle.py`).
+Список и запуск — `backend/app/services/lifespan_workers.py` (`spawn_background_tasks`); `main.py` только вызывает его в `lifespan`. При нескольких uvicorn-воркерах задачи работают в одном из них (file lock `WorkerLeaderLock`), остальные ждут и перехватывают, если он завершился. Стартуют все workers; каждый цикл сам проверяет свои переключатели, поэтому они действуют без перезапуска панели.
 
 - `run_traffic_collector_loop` — сбор трафика
 - `run_node_health_loop` — health узлов
@@ -351,13 +352,14 @@
 - `run_node_key_rotation_loop` — ротация ключей узлов
 - `run_cert_sync_loop` — синхронизация сертификатов
 - `run_retention_loop` — очистка старых данных
+- `run_db_compaction_loop` — ночью (02:00–06:00 по времени сервера) возвращает диску место, освобождённое очисткой: `services/db_compaction.py`
 - `run_user_reminder_loop`, `run_access_expiry_loop`, `run_awg2_expire_loop` — напоминания и истечение сроков доступа
 - `run_noc_report_scheduler_loop` — NOC-сводки в Telegram
 - `run_alert_rules_loop` — правила алертов
 - `run_cloudflare_ips_scheduler_loop` — обновление IP Cloudflare
 - `run_openvpn_buffer_guard_loop` — OpenVPN Buffer Guard
 - `run_webhook_delivery_loop` — доставка webhook (запускается всегда)
-- `admin_notify_service.start_monitor()` — алерты CPU/RAM (из `main.py`)
+- `run_resource_monitor_loop` — алерты CPU/RAM
 
 ---
 

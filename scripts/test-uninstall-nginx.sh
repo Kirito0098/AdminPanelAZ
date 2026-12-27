@@ -18,7 +18,7 @@ extract() {
 }
 
 UNINSTALL_FNS="$(extract "$ROOT_DIR/scripts/uninstall.sh" \
-  nginx_conf_users remove_nginx_shared_file_unless_used remove_nginx_site_if_present)"
+  nginx_conf_users nginx_site_files_state remove_nginx_shared_file_unless_used remove_nginx_site_if_present)"
 UNINSTALL_FNS_NO_DEFAULTS="${UNINSTALL_FNS//:-\/etc\//}"
 if [[ "$UNINSTALL_FNS" != *NGINX_DIR* || "$UNINSTALL_FNS" != *SSL_DIR* || "$UNINSTALL_FNS_NO_DEFAULTS" == *"/etc/"* ]]; then
   echo "  FAIL remove_nginx_site_if_present пишет в /etc напрямую — тест не запускается, чтобы не тронуть сервер" >&2
@@ -29,6 +29,7 @@ NGX="$TMP/nginx"
 SSL="$TMP/ssl"
 FAKE_ROOT="$TMP/root"
 mkdir -p "$FAKE_ROOT/backend"
+ln -s "$ROOT_DIR/scripts" "$FAKE_ROOT/scripts"
 printf 'DOMAIN=panel.example.com\n' >"$FAKE_ROOT/backend/.env"
 REAL_NGINX="$(command -v nginx || true)"
 
@@ -181,12 +182,36 @@ run_uninstall
 check '! grep -q "systemctl reload" "$TMP/systemctl.log"' "reload не вызван"
 check 'grep -q "WARN nginx -t не прошёл" "$TMP/out.log"' "предупреждение о nginx -t"
 
-echo "[test] без DOMAIN ничего не удаляется"
+echo "[test] портал с сертификатом панели и подпуть на чужом сайте снимаются вместе с панелью"
+reset
+site portal_example_com portal.example.com 18514 realip
+printf 'DOMAIN=shared.example\nPORTAL_DOMAIN=portal.example.com\n' >"$FAKE_ROOT/backend/.env"
+echo 'location /panel/ { return 200; }' >"$NGX/snippets/adminpanelaz-shared_example-panel.conf"
+printf 'server {\n    listen 127.0.0.1:18518;\n    server_name shared.example;\n    include snippets/adminpanelaz-shared_example-panel.conf;\n}\n' \
+  >"$NGX/sites-available/shared"
+ln -s "$NGX/sites-available/shared" "$NGX/sites-enabled/shared"
+rm -f "$NGX"/sites-*/panel_example_com
+run_uninstall
+check '[[ ! -e "$NGX/sites-available/portal_example_com" && ! -L "$NGX/sites-enabled/portal_example_com" ]]' "сайт портала удалён"
+check '[[ -f "$NGX/sites-available/shared" ]] && ! grep -q adminpanelaz "$NGX/sites-available/shared"' "чужой сайт остался без подпути панели"
+check '[[ ! -e "$NGX/snippets/adminpanelaz-shared_example-panel.conf" ]]' "snippet подпути удалён"
+check '[[ ! -e "$SSL/certs/adminpanelaz.crt" ]]' "сертификат удалён: его никто не использует"
+check 'live_nginx_ok' "настоящий nginx принимает оставшуюся конфигурацию"
+printf 'DOMAIN=panel.example.com\n' >"$FAKE_ROOT/backend/.env"
+
+echo "[test] самоподписанный сертификат остаётся, пока его использует другой сайт"
+reset
+printf 'server {\n    ssl_certificate %s/certs/adminpanelaz.crt;\n}\n' "$SSL" >"$NGX/sites-available/own"
+ln -s "$NGX/sites-available/own" "$NGX/sites-enabled/own"
+run_uninstall
+check '[[ -f "$SSL/certs/adminpanelaz.crt" && -f "$SSL/private/adminpanelaz.key" ]]' "сертификат и ключ оставлены"
+
+echo "[test] без DOMAIN удаляется только запрещающий сайт по умолчанию"
 reset
 : >"$FAKE_ROOT/backend/.env"
 run_uninstall
 check '[[ -f "$NGX/sites-available/panel_example_com" && -f "$NGX/snippets/cloudflare-realip.conf" ]]' "файлы на месте"
-check '[[ ! -e "$TMP/systemctl.log" ]]' "nginx не трогается"
+check '[[ ! -e "$NGX/sites-available/00-adminpanelaz-default-deny" ]]' "default-deny удалён"
 printf 'DOMAIN=panel.example.com\n' >"$FAKE_ROOT/backend/.env"
 
 echo "[test] drop-in'ы установщика в conf.d удаляются, если их никто не использует"
