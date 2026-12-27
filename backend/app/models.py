@@ -472,6 +472,8 @@ class WgAccessPolicy(Base):
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A block or unblock the node has not confirmed: the next policy sync repeats it.
+    runtime_pending: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -492,6 +494,8 @@ class AmneziaWg2AccessPolicy(Base):
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A block or unblock the node has not confirmed: the next policy sync repeats it.
+    runtime_pending: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -431,3 +431,35 @@ def test_abandoned_restore_payload_leaves_no_database_copy(tmp_path: Path):
     del payload
 
     assert not list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+
+def test_restored_db_does_not_treat_a_shorter_cidr_list_file_as_user_edits(tmp_path: Path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.cidr_models import CidrBase
+    from app.database import Base
+    from app.services.app_setting_store import _set_setting
+    from app.services.cidr.pipeline import constants, manual_entries
+
+    own = ["10.1.0.0/24", "10.3.0.0/24", "10.5.0.0/24"]
+    monkeypatch.setattr(constants, "LIST_DIR", str(tmp_path))
+    list_file = tmp_path / manual_entries.CUSTOM_PROVIDER_KEY
+    list_file.write_text("\n".join(own), encoding="utf-8")
+    mgr = _manager(tmp_path)
+    engine = create_engine(f"sqlite:///{mgr.db_path}")
+    Base.metadata.create_all(engine)
+    CidrBase.metadata.create_all(engine)
+    with Session(engine) as db:
+        manual_entries.store_manual_cidrs(db, manual_entries.CUSTOM_PROVIDER_KEY, own)
+        _set_setting(db, manual_entries.CUSTOM_LIST_SEEN_KEY, list_file.read_text(encoding="utf-8"), commit=True)
+    engine.dispose()
+    archive = mgr.create_backup()["file_name"]
+    # A later build cut the file to the route limit.
+    list_file.write_text(own[0], encoding="utf-8")
+
+    mgr.restore_backup(archive)
+
+    with Session(engine) as db:
+        assert manual_entries.sync_custom_list(db, db) == own
+    engine.dispose()

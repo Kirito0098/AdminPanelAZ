@@ -58,6 +58,7 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
     (taskId: string, options: TrackBackgroundTaskOptions = {}) => {
       startPoll(taskId, {
         ...options,
+        keepPrevious: true,
         onComplete: (task) => {
           options.onComplete?.(task)
         },

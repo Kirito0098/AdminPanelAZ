@@ -9,6 +9,7 @@ import sqlite3
 import tarfile
 import tempfile
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO
@@ -505,6 +506,8 @@ class BackupManager:
             raise
         if snapshot is not None:
             self._carry_over_telegram_updates(snapshot / self.PRE_RESTORE_NAMES["db"])
+        if "db" in staged:
+            self._accept_custom_cidr_list()
 
         result = {
             "restored": list(payload.get("restored") or []),
@@ -527,6 +530,20 @@ class BackupManager:
                 "Restore: Telegram update ids were not carried over to the restored DB; "
                 "a redelivered bot command may run again"
             )
+
+    def _accept_custom_cidr_list(self) -> None:
+        """The CIDR list file is newer than the restored DB: a line it lacks was not deleted by the user."""
+        from app.services.cidr.pipeline.manual_entries import CUSTOM_LIST_SEEN_KEY, read_custom_list
+
+        try:
+            text = read_custom_list()
+            if text is None:
+                return
+            with closing(sqlite3.connect(self.db_path, timeout=30)) as conn, conn:
+                # A backup without the key is older than the feature: the first sync merges everything itself.
+                conn.execute("UPDATE app_settings SET value = ? WHERE key = ?", (text, CUSTOM_LIST_SEEN_KEY))
+        except (OSError, sqlite3.Error):
+            logger.exception("Restore: the custom CIDR list was not matched with the restored DB")
 
     def _snapshot_live_files(self, targets: list[tuple[str, Path]], *, keep_snapshot_id: str | None = None) -> Path:
         """Copy the files a restore is about to replace, so a bad restore can be undone by hand."""

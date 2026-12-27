@@ -15,7 +15,7 @@ bad() { fail=$((fail + 1)); echo "  FAIL $1" >&2; }
 
 FNS="$(for fn in env_get agent_env_value is_placeholder_secret panel_db_file installed_unit_env detect_installed_panel \
   panel_is_installed keep_panel_settings handle_existing_panel run_wizard_if_needed run_reinstall_action \
-  seed_admin_user_from_env; do
+  seed_admin_user_from_env install_proxy_selected; do
   sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/install.sh"
 done)"
 
@@ -33,7 +33,7 @@ run() {
   env SYSTEMD_UNIT_DIR="$TMP/units" "$@" bash -c '
     set -euo pipefail
     NON_INTERACTIVE="${NON_INTERACTIVE:-false}" ACCEPT_DEFAULTS="${ACCEPT_DEFAULTS:-false}" FORCE="${FORCE:-false}"
-    NODE_ONLY=false PROXY_ONLY=false WITH_SYSTEMD=false WITH_NODE_AGENT=false WIZARD_RAN=false
+    NODE_ONLY=false PROXY_ONLY=false WITH_SYSTEMD=false WITH_NODE_AGENT=false WITH_PROXY_AGENT=false WIZARD_RAN=false
     PANEL_WAS_INSTALLED=false KEEP_PANEL_SETTINGS=false EXISTING_PANEL_HANDLED=false ENV_BACKUP_DIR=x
     source "$2/scripts/env-file.sh"
     ROOT_DIR="$3" BACKEND_DIR="$3/backend" ENV_FILE="$3/backend/.env"
@@ -42,6 +42,7 @@ run() {
     die() { echo "DIE $*" >&2; exit 1; }
     for fn in resolve_project_dir ensure_executable_scripts ensure_backend_data_dirs; do eval "$fn() { :; }"; done
     install_controller_selected() { return 0; }
+    wizard_install_proxy() { return 1; }
     wiz_env_exported() { return 1; }
     should_run_wizard() { [[ "$NON_INTERACTIVE" != true ]]; }
     run_install_wizard() { echo "wizard" >>"$CALLS"; WIZ_APPLY_CONFIRMED="${WIZARD_ANSWER:-true}"; }
@@ -49,6 +50,7 @@ run() {
     run_install_flow() {
       run_wizard_if_needed
       echo "install keep=$KEEP_PANEL_SETTINGS force=$FORCE node=$WITH_NODE_AGENT state=$WIZ_STATE_DIR" >>"$CALLS"
+      if install_proxy_selected; then echo "proxy port=${WIZ_PROXY_AGENT_PORT:-}" >>"$CALLS"; fi
     }
     eval "$1"
     eval "$4"
@@ -75,6 +77,16 @@ run 'run_reinstall_action' ACCEPT_DEFAULTS=true
   && ok "порядок шагов" || bad "код $rc: $(calls) $(cat "$TMP/out")"
 ! grep -qE -- '--remove-(nginx|firewall|system-config)' "$CALLS" && ok "публикация не снимается" || bad "$(calls)"
 rm -f "$TMP/units/adminpanelaz-node.service"
+
+echo "[test] --reinstall возвращает прокси-агента с этого же сервера, со сбросом настроек и без"
+: >"$TMP/units/adminpanelaz-proxy.service"
+printf 'PROXY_AGENT_PORT=9777\n' >"$TMP/root/backend/proxy_agent.env"
+for force in false true; do
+  run 'run_reinstall_action' ACCEPT_DEFAULTS=true FORCE="$force"
+  [[ "$rc" -eq 0 && "$(calls)" == *"uninstall "*";install "*";proxy port=9777;" ]] \
+    && ok "прокси возвращён, force=$force" || bad "код $rc: $(calls) $(cat "$TMP/out")"
+done
+rm -f "$TMP/units/adminpanelaz-proxy.service" "$TMP/root/backend/proxy_agent.env"
 
 echo "[test] переустановка со сбросом: мастер до удаления, отказ в мастере оставляет панель"
 run 'run_reinstall_action' ACCEPT_DEFAULTS=true FORCE=true

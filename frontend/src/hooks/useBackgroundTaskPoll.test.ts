@@ -54,6 +54,31 @@ describe('useBackgroundTaskPoll', () => {
     expect(onError.mock.calls[0][0]?.task_id).toBe('B')
   })
 
+  it.each([
+    { keepPrevious: false, expected: ['B'] },
+    { keepPrevious: true, expected: ['A', 'B'] },
+  ])('a late answer for the previous task does not stop the new poll ($keepPrevious)', async ({ keepPrevious, expected }) => {
+    const done: string[] = []
+    let answerA: (value: BackgroundTask) => void = () => {}
+    const statusesB: BackgroundTask['status'][] = ['running', 'running', 'completed']
+    const { result } = renderHook(() => useBackgroundTaskPoll())
+    const onComplete = (finished: BackgroundTask) => done.push(finished.task_id)
+
+    act(() => result.current.startPoll('A', { fetchTask: () => new Promise((resolve) => { answerA = resolve }), onComplete }))
+    act(() => result.current.startPoll('B', { fetchTask: async () => task('B', statusesB.shift() ?? 'completed'), onComplete, keepPrevious }))
+    await flush()
+    answerA(task('A', 'completed'))
+    await flush()
+    expect(result.current.task?.task_id).toBe('B')
+    expect(result.current.polling).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+
+    expect(done).toEqual(expected)
+    expect(result.current.polling).toBe(false)
+  })
+
   it('backs off on 429 instead of polling every default interval', async () => {
     const timestamps: number[] = []
     const fetchTask = vi.fn(async () => {

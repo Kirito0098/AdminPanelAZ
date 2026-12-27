@@ -139,6 +139,7 @@ source "$ROOT_DIR/scripts/adminpanel-menu.sh"
 
 WITH_SYSTEMD=false
 WITH_NODE_AGENT=false
+WITH_PROXY_AGENT=false
 NODE_ONLY=false
 PROXY_ONLY=false
 FORCE=false
@@ -601,6 +602,9 @@ run_reinstall_action() {
 
   backup_env_for_reinstall
   EXISTING_PANEL_HANDLED=true
+
+  # Удаление снимает и прокси-агента на этом же сервере, а мастер вместе с панелью его не предлагает.
+  [[ ! -f "${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/adminpanelaz-proxy.service" ]] || WITH_PROXY_AGENT=true
 
   local -a uninstall_args=(--purge-state --keep-agent-pki --skip-confirm)
   if [[ "$KEEP_PANEL_SETTINGS" == true ]]; then
@@ -1147,6 +1151,7 @@ install_node_selected() {
 }
 
 install_proxy_selected() {
+  [[ "${WITH_PROXY_AGENT:-false}" != true ]] || return 0
   if [[ "$PROXY_ONLY" == true ]] || [[ "${WIZ_INSTALL_TYPE:-}" == "proxy" ]]; then
     if [[ "$WIZARD_RAN" == true ]]; then
       wizard_install_proxy

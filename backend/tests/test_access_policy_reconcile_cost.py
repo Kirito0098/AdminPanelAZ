@@ -22,7 +22,7 @@ from app.models import (
     VpnType,
     WgAccessPolicy,
 )
-from app.services import access_policy, config_provisioning
+from app.services import config_provisioning
 from app.services.access_policy import AccessPolicyService
 
 CLIENTS = [f"client-{idx:02d}" for idx in range(20)]
@@ -186,7 +186,6 @@ class _RuntimeNode:
 @pytest.fixture(params=["wg", "awg2"])
 def runtime_case(request, db, tmp_path):
     session, node = db
-    access_policy._unconfirmed_runtime.clear()
     runtime_node = _RuntimeNode("alive", "target")
     svc = _svc(session, node, runtime_node, tmp_path)
     is_wg = request.param == "wg"
@@ -197,7 +196,6 @@ def runtime_case(request, db, tmp_path):
         reconcile_all=svc.reconcile_all_wg_policies if is_wg else svc.reconcile_all_awg2_policies,
         reconcile_limits=svc.reconcile_all_traffic_limits,
     )
-    access_policy._unconfirmed_runtime.clear()
 
 
 @pytest.mark.parametrize("retry", ["reconcile_all", "reconcile_limits"])
@@ -221,7 +219,8 @@ def test_reconcile_restores_blocks_after_the_node_reloaded_its_config(runtime_ca
     assert runtime_case.node.live == {"alive"}
 
 
-def test_client_unblocked_during_the_reblock_batch_stays_online(db, tmp_path):
+@pytest.mark.parametrize("failure", [None, "exception", "result"])
+def test_client_unblocked_during_the_reblock_batch_stays_online(db, tmp_path, failure):
     session, node = db
     runtime_node = _RuntimeNode("target")
     svc = _svc(session, node, runtime_node, tmp_path)
@@ -233,10 +232,23 @@ def test_client_unblocked_during_the_reblock_batch_stays_online(db, tmp_path):
         session.commit()
         return result
 
+    def _failing_unblock(name):
+        if failure == "exception":
+            raise RuntimeError("узел не ответил")
+        return {"success": False, "errors": ["wg set failed"]}
+
     runtime_node.block_wireguard_clients_runtime = _batch
+    if failure:
+        runtime_node.unblock_wireguard_client_runtime = _failing_unblock
     svc.reconcile_all_wg_policies()
+    if failure:
+        assert runtime_node.live == set()
+        del runtime_node.unblock_wireguard_client_runtime
+        # The retry must not depend on the memory of the process that failed.
+        _svc(session, node, runtime_node, tmp_path).reconcile_all_wg_policies()
 
     assert runtime_node.live == {"target"}
+    assert not session.query(WgAccessPolicy).filter_by(runtime_pending=True).count()
 
 
 def test_creating_and_deleting_a_wireguard_client_keeps_other_blocks(db, tmp_path, monkeypatch):

@@ -1953,11 +1953,13 @@ def _run_db_migrations() -> None:
         "wg_access_policy": [
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
+            ("runtime_pending", "BOOLEAN DEFAULT 0"),
         ],
         "amneziawg2_access_policies": [
             ("access_until", "DATETIME"),
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
+            ("runtime_pending", "BOOLEAN DEFAULT 0"),
         ],
         "openvpn_access_policy": [
             ("access_until", "DATETIME"),
