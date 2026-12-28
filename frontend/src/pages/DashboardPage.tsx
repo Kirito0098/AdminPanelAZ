@@ -49,6 +49,8 @@ import { NodeBadge } from '@/components/NodeSelector'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
@@ -113,6 +115,7 @@ export default function DashboardPage() {
   const { success, error: notifyError, warning: notifyWarning, info: notifyInfo } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const { task: importTask, polling: importPolling, startPoll: startImportPoll } = useBackgroundTaskPoll()
+  const { confirm, dialogProps } = useConfirmDialog()
   const csvInputRef = useRef<HTMLInputElement>(null)
   const [csvExporting, setCsvExporting] = useState(false)
   const [csvImporting, setCsvImporting] = useState(false)
@@ -396,16 +399,28 @@ export default function DashboardPage() {
     }
   }
 
-  const handleSync = async () => {
+  const handleSync = async (confirmRemoved = 0) => {
     setSyncing(true)
     try {
       const result = await withInline(async () => {
-        const syncResult = await syncConfigs()
+        const syncResult = await syncConfigs(confirmRemoved)
         await load({ silent: true })
         return syncResult
       }, 'Синхронизация с AntiZapret...')
       success(result?.message || 'Конфигурации синхронизированы')
     } catch (err) {
+      const removal = err instanceof ApiError ? (err.payload as { code?: string; count?: number } | undefined) : undefined
+      if (removal?.code === 'sync_removes_clients' && removal.count) {
+        const count = removal.count
+        confirm({
+          title: 'Удалить клиентов из панели?',
+          description: (err as ApiError).message,
+          confirmLabel: `Удалить (${count}) и синхронизировать`,
+          destructive: true,
+          onConfirm: () => void handleSync(count),
+        })
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка синхронизации')
     } finally {
       setSyncing(false)
@@ -464,6 +479,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-4">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <PageSectionHeader
         card
         icon={Shield}
@@ -489,7 +505,7 @@ export default function DashboardPage() {
                   icon={syncing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                   label={syncing ? 'Синхронизация...' : 'Синхронизировать'}
                   shortLabel={syncing ? '...' : 'Синхр.'}
-                  onClick={handleSync}
+                  onClick={() => void handleSync()}
                   disabled={syncing || haReplicaReadonly}
                 />
                 <ToolbarButton
@@ -742,7 +758,7 @@ export default function DashboardPage() {
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {user?.role === 'admin' && (
-                    <Button variant="outline" onClick={handleSync} disabled={syncing || haReplicaReadonly}>
+                    <Button variant="outline" onClick={() => void handleSync()} disabled={syncing || haReplicaReadonly}>
                       {syncing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                       Синхронизировать
                     </Button>

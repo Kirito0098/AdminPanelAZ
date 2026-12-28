@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from app.models import Node, VpnConfig, VpnType
 from app.services.client_portal import cleanup_deleted_client_records
@@ -43,29 +43,53 @@ def _is_on_disk(
     return client_name in wg_on_disk
 
 
-def _remove_stale_configs(
-    db: Session,
-    node_id: int,
+class ConfigSyncRemovalNotConfirmed(Exception):
+    """Sync would drop panel rows, with their owners, terms and links, that nobody agreed to drop."""
+
+    def __init__(self, stale: list[VpnConfig]):
+        self.count = len(stale)
+        names = [f"{config.client_name} ({protocol_badge(config.vpn_type.value)})" for config in stale[:10]]
+        rest = f" и ещё {self.count - len(names)}" if self.count > len(names) else ""
+        self.message = (
+            f"На узле нет клиентов, которые есть в панели: {self.count}. Синхронизация удалит их из панели "
+            f"вместе с владельцами, сроками, лимитами, тегами и ссылками: {', '.join(names)}{rest}. "
+            "Если VPN на узле ещё не восстановлен, сначала восстановите его"
+        )
+        super().__init__(self.message)
+
+
+def _client_names(names: list[str]) -> set[str]:
+    """Names the node returned; client.sh prints its errors into the same list."""
+    for name in names:
+        if any(ch.isspace() for ch in name):
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Узел вернул ошибку вместо списка клиентов, ничего не изменено: {name[:200]}",
+            )
+    return set(names)
+
+
+def _stale_configs(
+    configs: list[VpnConfig],
     ovpn_on_disk: set[str],
     wg_on_disk: set[str],
     awg2_on_disk: set[str] | None,
-    configs: list[VpnConfig] | None = None,
-) -> int:
-    """Remove VpnConfig rows for this node that no longer exist on disk; ``None`` leaves AWG2 rows alone."""
-    removed = 0
-    if configs is None:
-        configs = db.query(VpnConfig).filter(VpnConfig.node_id == node_id).all()
+) -> list[VpnConfig]:
+    """Rows whose client is no longer on the node; ``None`` leaves AWG2 rows alone."""
+    return [
+        config
+        for config in configs
+        if not (awg2_on_disk is None and config.vpn_type == VpnType.amneziawg2)
+        and not _is_on_disk(config.client_name, config.vpn_type, ovpn_on_disk, wg_on_disk, awg2_on_disk or set())
+    ]
+
+
+def _remove_configs(db: Session, configs: list[VpnConfig]) -> None:
     for config in configs:
-        if awg2_on_disk is None and config.vpn_type == VpnType.amneziawg2:
-            continue
-        if _is_on_disk(config.client_name, config.vpn_type, ovpn_on_disk, wg_on_disk, awg2_on_disk or set()):
-            continue
         if config.ha_primary_config_id is None:
             purge_ha_shadow_configs(db, config.id)
         db.delete(config)
         cleanup_deleted_client_records(db, config)
-        removed += 1
-    return removed
 
 
 def _load_openvpn_expiry_map(adapter, node_id: int) -> dict[str, object]:
@@ -77,14 +101,19 @@ def _load_openvpn_expiry_map(adapter, node_id: int) -> dict[str, object]:
         return {}
 
 
-def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDiskSyncResult:
-    """Import OpenVPN/WireGuard clients from node disk and drop stale panel rows."""
+def import_clients_from_disk(
+    db: Session, node: Node, owner_id: int, *, max_removals: int | None = None
+) -> ConfigDiskSyncResult:
+    """Import OpenVPN/WireGuard clients from node disk and drop stale panel rows.
+
+    ``max_removals`` is how many removals a person agreed to; ``None`` (HA push) does not ask.
+    """
     adapter = get_adapter_for_node(node)
     node_id = node.id
     imported = 0
 
-    ovpn_on_disk = set(adapter.list_openvpn_clients())
-    wg_on_disk = set(adapter.list_wireguard_clients())
+    ovpn_on_disk = _client_names(adapter.list_openvpn_clients())
+    wg_on_disk = _client_names(adapter.list_wireguard_clients())
     awg2_on_disk: set[str] | None
     try:
         awg2_on_disk = set(adapter.list_amneziawg2_clients())
@@ -96,6 +125,9 @@ def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDi
         (config.client_name, config.vpn_type): config
         for config in db.query(VpnConfig).filter(VpnConfig.node_id == node_id).all()
     }
+    stale = _stale_configs(list(existing.values()), ovpn_on_disk, wg_on_disk, awg2_on_disk)
+    if max_removals is not None and len(stale) > max_removals:
+        raise ConfigSyncRemovalNotConfirmed(stale)
     expiry_by_cn = _load_openvpn_expiry_map(adapter, node_id) if ovpn_on_disk else {}
 
     for client_name in ovpn_on_disk:
@@ -148,17 +180,10 @@ def import_clients_from_disk(db: Session, node: Node, owner_id: int) -> ConfigDi
         )
         imported += 1
 
-    removed = _remove_stale_configs(
-        db,
-        node_id,
-        ovpn_on_disk,
-        wg_on_disk,
-        awg2_on_disk,
-        configs=list(existing.values()),
-    )
+    _remove_configs(db, stale)
 
     db.commit()
-    return ConfigDiskSyncResult(imported=imported, removed=removed, awg2_skipped=awg2_on_disk is None)
+    return ConfigDiskSyncResult(imported=imported, removed=len(stale), awg2_skipped=awg2_on_disk is None)
 
 
 def format_config_disk_sync_message(result: ConfigDiskSyncResult) -> str:

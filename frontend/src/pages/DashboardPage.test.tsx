@@ -354,3 +354,23 @@ describe('DashboardPage и медленный мониторинг', () => {
     expect(api.getConfigProfileFiles).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('DashboardPage синхронизация', () => {
+  it('удаляет клиентов из панели только после подтверждения', async () => {
+    const refusal = Object.assign(new api.ApiError('На узле нет клиентов'), {
+      status: 409,
+      payload: { code: 'sync_removes_clients', count: 2 },
+    })
+    api.syncConfigs.mockRejectedValueOnce(refusal).mockResolvedValueOnce({ message: 'Синхронизация: удалено 2' })
+    renderPage()
+    await waitFor(() => expect(api.getConfigs).toHaveBeenCalled())
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Синхр/ })[0])
+    const confirmButton = await screen.findByRole('button', { name: /Удалить \(2\)/ })
+    expect(api.syncConfigs).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(confirmButton)
+    await waitFor(() => expect(api.syncConfigs).toHaveBeenLastCalledWith(2))
+    expect(notif.error).not.toHaveBeenCalled()
+  })
+})

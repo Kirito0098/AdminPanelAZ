@@ -27,7 +27,7 @@ def test_config_sync_logs_resolved_client_ip(monkeypatch):
     monkeypatch.setattr(
         configs_router,
         "import_clients_from_disk",
-        lambda _db, _node, _owner: SimpleNamespace(imported=1, removed=0),
+        lambda _db, _node, _owner, **_kwargs: SimpleNamespace(imported=1, removed=0),
     )
     monkeypatch.setattr(configs_router, "format_config_disk_sync_message", lambda _result: "ok")
     monkeypatch.setattr(configs_router, "log_action", lambda _db, **kwargs: calls.append(kwargs))

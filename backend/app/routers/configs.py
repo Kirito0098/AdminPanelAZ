@@ -3,6 +3,8 @@ import time
 
 from datetime import datetime
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -49,7 +51,11 @@ from app.services.feature_guards import get_feature_service, require_vpn_type
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
 from app.services.client_local_ip import build_client_local_ip_map
-from app.services.config_import import format_config_disk_sync_message, import_clients_from_disk
+from app.services.config_import import (
+    ConfigSyncRemovalNotConfirmed,
+    format_config_disk_sync_message,
+    import_clients_from_disk,
+)
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.client_sync import (
     enqueue_maybe_replicate_cert_renew,
@@ -780,6 +786,7 @@ def delete_config(
 
 @router.post("/sync", response_model=MessageResponse)
 def sync_from_antizapret(
+    confirm_removed: Annotated[int, Query(ge=0, description="Сколько удалений из панели подтвердил человек")] = 0,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
     request: Request = None,
@@ -790,7 +797,13 @@ def sync_from_antizapret(
     if not owner:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Администратор не найден")
 
-    result = import_clients_from_disk(db, get_active_node(db), owner.id)
+    try:
+        result = import_clients_from_disk(db, get_active_node(db), owner.id, max_removals=confirm_removed)
+    except ConfigSyncRemovalNotConfirmed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "sync_removes_clients", "message": exc.message, "count": exc.count},
+        ) from exc
     log_action(
         db,
         action="config_sync",

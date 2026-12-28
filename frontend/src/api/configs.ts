@@ -73,8 +73,9 @@ export async function updateConfig(
   })
 }
 
-export async function syncConfigs() {
-  return apiFetch<{ message: string }>('/configs/sync', { method: 'POST' })
+/** Без подтверждения сервер отвечает 409 `sync_removes_clients`, если из панели пропадут клиенты. */
+export async function syncConfigs(confirmRemoved = 0) {
+  return apiFetch<{ message: string }>(`/configs/sync?confirm_removed=${confirmRemoved}`, { method: 'POST' })
 }
 
 export async function getConfigTags() {

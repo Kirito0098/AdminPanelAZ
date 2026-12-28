@@ -297,12 +297,12 @@ def test_sync_configs_logs_action(db, monkeypatch):
     monkeypatch.setattr(
         configs_router,
         "import_clients_from_disk",
-        lambda _db, _node, _owner_id: SimpleNamespace(
+        lambda _db, _node, _owner_id, **_kwargs: SimpleNamespace(
             imported=2, removed=1, awg2_skipped=False
         ),
     )
 
-    configs_router.sync_from_antizapret(db, admin)
+    configs_router.sync_from_antizapret(db=db, admin=admin)
 
     row = db.query(UserActionLog).filter_by(action="config_sync").one()
     assert row.user_id == admin.id
