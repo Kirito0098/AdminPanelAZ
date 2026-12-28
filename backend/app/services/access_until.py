@@ -116,6 +116,20 @@ def _policy_state(service: AccessPolicyService, protocol: Protocol, client_name:
     raise ValueError(f"Unsupported protocol: {protocol}")
 
 
+def write_access_until(
+    db: Session, protocol: Protocol, node_id: int, client_name: str, access_until: datetime | None, *, actor: str
+) -> None:
+    """Store the deadline on the policy row; the caller commits and reconciles the node."""
+    normalized = _normalized_client_name(protocol, client_name)
+    row = _get_row(db, protocol, node_id, normalized)
+    if row is None:
+        row = _policy_model(protocol)(node_id=node_id, client_name=normalized)
+        db.add(row)
+        db.flush()
+    _set_row_access_until(protocol, row, access_until)
+    row.updated_by = actor
+
+
 def set_access_until(
     db: Session,
     protocol: Protocol,
@@ -166,14 +180,7 @@ def set_access_until(
             _reconcile_access_until(service, protocol, normalized)
         return _policy_state(service, protocol, normalized)
 
-    row = _get_row(db, protocol, node_id, normalized)
-    if row is None:
-        row = model(node_id=node_id, client_name=normalized)
-        db.add(row)
-        db.flush()
-
-    _set_row_access_until(protocol, row, access_until)
-    row.updated_by = actor
+    write_access_until(db, protocol, node_id, normalized, access_until, actor=actor)
     if commit:
         db.commit()
     else:

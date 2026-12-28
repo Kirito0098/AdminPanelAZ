@@ -6,8 +6,24 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
-from app.models import AmneziaWg2AccessPolicy, Node, OpenVpnAccessPolicy, User, UserRole, VpnConfig, VpnType, WgAccessPolicy
-from app.services.access_until import _policy_service_for_node, _reconcile_access_until, _row_access_until, set_access_until
+from app.models import (
+    AmneziaWg2AccessPolicy,
+    Node,
+    OpenVpnAccessPolicy,
+    User,
+    UserRole,
+    VpnConfig,
+    VpnType,
+    WgAccessPolicy,
+)
+from app.services.access_policy import is_technical_deadline
+from app.services.access_until import (
+    _policy_service_for_node,
+    _reconcile_access_until,
+    _row_access_until,
+    set_access_until,
+    write_access_until,
+)
 from app.services.shared_helpers import as_utc as _as_utc
 from app.services.unlock_codes import _is_manual_admin_block
 
@@ -344,6 +360,40 @@ def apply_owner_access_until_to_config(
     }
 
 
+def apply_new_owner_access_until(
+    db: Session, config: VpnConfig, *, previous_until: datetime | None, actor: str
+) -> None:
+    """A client handed over to another owner lives by the new owner's term, not by the previous one's.
+
+    A term chosen for this very client stays while it is not later than the new owner's.
+    Node errors are collected, not raised: the periodic passes repeat the block or unblock.
+    """
+    protocol = _VPN_PROTOCOLS.get(config.vpn_type)
+    owner = db.get(User, config.owner_id) if config.owner_id else None
+    if protocol is None or owner is None:
+        return
+    row = _policy_row(db, protocol=protocol, node_id=config.node_id, client_name=config.client_name)
+    deadline = _row_access_until(protocol, row)
+    target = get_user_access_until(owner)
+    chosen = deadline is not None and deadline != previous_until and not is_technical_deadline(config, deadline)
+    if chosen and (target is None or deadline <= target):
+        return
+    if target is None and owner.role == UserRole.admin:
+        target = admin_config_access_term(config)
+    if target == deadline:
+        return
+    policy_client = _policy_client_name(protocol, config.client_name)
+    write_access_until(db, protocol, config.node_id, policy_client, target, actor=actor)
+    db.commit()
+    _reconcile_owned_client_queue(db, [(config.node_id, protocol, policy_client)])
+    _replicate_access_until_queue(
+        db,
+        queued_configs=[(config.node_id, protocol, config.client_name, config.vpn_type)],
+        access_until=target,
+        actor=actor,
+    )
+
+
 def _owned_client_protocol_targets(
     db: Session,
     *,
@@ -534,7 +584,9 @@ def apply_user_subscription_expiry(
             continue
         client_name = _policy_client_name(protocol, config.client_name)
         queued.append((config.node_id, protocol, client_name))
-        if row is None or _row_access_until(protocol, row) is None:
+        deadline = _row_access_until(protocol, row)
+        # A client handed over from an admin before the owner's term was applied on hand-over.
+        if deadline is None or (deadline > access_until and is_technical_deadline(config, deadline)):
             seed_missing_rows.append((config.node_id, protocol, client_name))
 
     for node_id, protocol, client_name in seed_missing_rows:

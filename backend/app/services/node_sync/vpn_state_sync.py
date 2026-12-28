@@ -373,7 +373,7 @@ def _disconnect_result_error(result) -> str | None:
     return message
 
 
-def _disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
+def disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
     """Kill the client on every server; agents before 2.26 lack per-unit kill, so fall back to disconnect."""
     kill_errors: list[str] = []
     for unit in OPENVPN_SERVER_UNITS:
@@ -415,7 +415,7 @@ def _revoked_clients_to_disconnect(replica_adapter, before: PkiState | None, aft
 def _disconnect_openvpn_clients(replica_adapter, client_names: list[str]) -> None:
     failures = [
         failure
-        for failure in (_disconnect_openvpn_client(replica_adapter, name) for name in client_names)
+        for failure in (disconnect_openvpn_client(replica_adapter, name) for name in client_names)
         if failure
     ]
     if failures:

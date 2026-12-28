@@ -1098,6 +1098,11 @@ export default function ClientActionsDialog({
                       }
                     />
                   )}
+                  {isAdmin && ownerCandidates.length > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Новому владельцу перейдут все протоколы этого имени, срок и блокировки станут как у него.
+                    </p>
+                  )}
                 </div>
               </ProfileSection>
             )}

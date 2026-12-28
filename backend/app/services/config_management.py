@@ -13,8 +13,8 @@ from app.models import Node, User, UserRole, VpnConfig, VpnType
 from app.schemas import VpnConfigUpdate
 from app.services.access_policy import RESTRICTED_CONFIG_DETAIL, has_own_restriction
 from app.services.action_log import log_action
-from app.services.client_portal import revoke_client_portal_links
 from app.services.config_access import can_mutate_config
+from app.services.config_ownership import hand_over_client
 from app.services.config_provisioning import deprovision_config
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_manager import get_adapter_for_node
@@ -76,12 +76,14 @@ def update_managed_config(
     )
     require_ha_primary_for_client_ops(db, node=guard_node)
 
+    new_owner: User | None = None
     if payload.owner_id is not None:
         if actor.role != UserRole.admin:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="Только администратор может менять владельца"
             )
-        if db.query(User.id).filter(User.id == payload.owner_id).first() is None:
+        new_owner = db.get(User, payload.owner_id)
+        if new_owner is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Владелец не найден")
 
     renewed_days: int | None = None
@@ -102,13 +104,9 @@ def update_managed_config(
     if payload.description is not None:
         config.description = payload.description
         metadata_changed = True
-    if payload.owner_id is not None:
-        if config.owner_id != payload.owner_id:
-            config.owner_id = payload.owner_id
-            revoke_client_portal_links(db, node_id=config.node_id, client_name=config.client_name)
-        metadata_changed = True
-
     db.commit()
+    if new_owner is not None and config.owner_id != new_owner.id:
+        hand_over_client(db, config=config, new_owner=new_owner, actor=actor.username)
     db.refresh(config)
 
     ha_sync_task_id: str | None = None

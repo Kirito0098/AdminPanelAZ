@@ -137,3 +137,18 @@ def test_lift_user_suspended_clears_only_that_reason(db, user_with_config):
         row = _policy_row(db, config)
         assert row.is_permanent_blocked is False
         assert row.block_reason != "user_suspended"
+
+
+@pytest.mark.parametrize(
+    ("change", "op"), [(apply_user_block, "set_block_reason"), (lift_user_block, "lift_block_reason")]
+)
+def test_replicas_get_the_change_while_the_primary_is_offline(db, node, user_with_config, monkeypatch, change, op):
+    node.status = NodeStatus.offline
+    db.commit()
+    sent = []
+    monkeypatch.setattr("app.services.user_blocks.maybe_replicate_policy_op", lambda _db, **kw: sent.append(kw["op"]))
+
+    result = change(db, user_with_config, "user_suspended", actor="admin")
+
+    assert sent == [op]
+    assert result["skipped_offline"] == 1

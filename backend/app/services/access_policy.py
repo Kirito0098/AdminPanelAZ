@@ -301,6 +301,16 @@ def delete_client_access_policies(db: Session, config: VpnConfig) -> int:
     )
 
 
+def is_technical_deadline(config: VpnConfig, deadline: datetime) -> bool:
+    """The term stamped on a config created for an admin (``admin_config_access_term``), not a chosen one."""
+    from app.services.user_subscription import MAX_ACCESS_TERM_DAYS
+
+    # A day of slack: a certificate is issued slightly before the config row is created.
+    return deadline == as_utc(config.cert_expires_at) or deadline >= as_utc(config.created_at) + timedelta(
+        days=MAX_ACCESS_TERM_DAYS - 1
+    )
+
+
 def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     """True if an admin restricted this very config: a block, a traffic limit or an earlier deadline.
 
@@ -309,8 +319,6 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     Neither does the technical term stamped on a config created for an admin (``admin_config_access_term``):
     it stays on the row when the config is handed over to a user.
     """
-    from app.services.user_subscription import MAX_ACCESS_TERM_DAYS
-
     model, policy_name, _ = _policy_target(config.vpn_type, config.client_name)
     row = db.query(model).filter(model.node_id == config.node_id, model.client_name == policy_name).first()
     if row is None:
@@ -322,10 +330,7 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     if row.is_temp_blocked and (row.block_until is None or as_utc(row.block_until) > _now()):
         return True
     deadline = as_utc(row.expires_at if model is WgAccessPolicy else row.access_until)
-    if deadline is None or deadline == as_utc(config.cert_expires_at):
-        return False
-    # A day of slack: a certificate is issued slightly before the config row is created.
-    if deadline >= as_utc(config.created_at) + timedelta(days=MAX_ACCESS_TERM_DAYS - 1):
+    if deadline is None or is_technical_deadline(config, deadline):
         return False
     owner = db.get(User, config.owner_id) if config.owner_id else None
     owner_deadline = as_utc(owner.access_until) if owner is not None else None
@@ -868,7 +873,7 @@ class AccessPolicyService:
         with node_banned_clients_lock(node_id):
             banned = self.read_banned_clients()
             before = set(banned)
-            self._reconcile_openvpn_banned(
+            blocked = self._reconcile_openvpn_banned(
                 client_name,
                 row,
                 banned,
@@ -881,6 +886,8 @@ class AccessPolicyService:
                 self.db.commit()
             if banned != before:
                 self.write_banned_clients(banned)
+        if blocked:
+            self._disconnect_blocked_openvpn({client_name})
 
     def reconcile_openvpn_many(
         self, client_names: list[str], *, traffic_limit_changed: bool = False, force_write: bool = False
@@ -902,7 +909,7 @@ class AccessPolicyService:
             ):
                 rows[row.client_name] = row
         sums_by_key = self._traffic_sums_for_names(
-            [(row.client_name, row.traffic_limit_period_days) for row in rows.values()]
+            [(row.client_name, row.traffic_limit_period_days) for row in rows.values() if row.traffic_limit_bytes]
         )
         traffic_states = {
             name: self._ovpn_traffic_state(row, sums=sums_by_key.get(name.strip().lower(), {}))
@@ -912,21 +919,56 @@ class AccessPolicyService:
         with node_banned_clients_lock(node_id):
             banned = self.read_banned_clients()
             before = set(banned)
-            for name in names:
-                self._reconcile_openvpn_banned(
+            blocked = {
+                name
+                for name in names
+                if self._reconcile_openvpn_banned(
                     name,
                     rows.get(name),
                     banned,
                     traffic_limit_changed=traffic_limit_changed,
                     traffic_state=traffic_states.get(name),
                 )
+            }
             changed_names = {
                 name for name, row in rows.items() if row.block_reason != before_reasons.get(name)
             }
             self.db.commit()
             if banned != before or force_write:
                 self.write_banned_clients(banned)
+        self._disconnect_blocked_openvpn(blocked)
         return changed_names
+
+    def _disconnect_blocked_openvpn(self, blocked: set[str]) -> None:
+        """Close open sessions of blocked clients: OpenVPN reads banned_clients only on a new connection.
+
+        The ban itself is already written, so a node error is logged; ``repeat_openvpn_bans`` retries.
+        """
+        if not blocked or self._adapter is None:
+            return
+        from app.services.node_sync.vpn_state_sync import disconnect_openvpn_client
+
+        try:
+            connected = {client.common_name for client in self._adapter.parse_openvpn_status()}
+            errors = [disconnect_openvpn_client(self._adapter, name) for name in sorted(blocked & connected)]
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            errors = [_exception_text(exc)]
+        errors = [error for error in errors if error]
+        if errors:
+            logger.warning(
+                "Blocked OpenVPN clients are still connected on node %s: %s", self.node_id, "; ".join(errors[:5])
+            )
+
+    def repeat_openvpn_bans(self) -> None:
+        """Repeat every OpenVPN block and unblock the node may have missed; independent of traffic collection."""
+        node_id = self._require_node_id()
+        self.reconcile_openvpn_many(
+            [
+                name
+                for (name,) in self.db.query(OpenVpnAccessPolicy.client_name).filter_by(node_id=node_id)
+                if not is_node_default_policy_client(name)
+            ]
+        )
 
     def restore_openvpn_bans(self) -> None:
         """Rebuild the node's ban list from the panel database after a restore dropped banned_clients."""
@@ -953,15 +995,18 @@ class AccessPolicyService:
         *,
         traffic_limit_changed: bool = False,
         traffic_state: dict | None = None,
-    ) -> None:
-        """Bring the policy row and the node's ban list in line for one client; never touches the node itself."""
+    ) -> bool:
+        """Bring the policy row and the node's ban list in line for one client; never touches the node itself.
+
+        True when the policy blocks the client; the short disconnect and Buffer Guard bans end sessions themselves.
+        """
         node_id = self._require_node_id()
         if row is None:
             if self._openvpn_runtime_ban_active(node_id, client_name):
                 banned.add(client_name)
             else:
                 banned.discard(client_name)
-            return
+            return False
         now = _now()
         self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
@@ -977,6 +1022,7 @@ class AccessPolicyService:
             banned.add(client_name)
         else:
             banned.discard(client_name)
+        return bool(state["is_blocked"])
 
     def openvpn_temp_block(self, client_name: str, days: int, *, actor: str | None = None) -> dict:
         row = self._get_ovpn(client_name)

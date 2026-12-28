@@ -268,3 +268,40 @@ def test_creating_and_deleting_a_wireguard_client_keeps_other_blocks(db, tmp_pat
 
     config_provisioning.deprovision_config(session, config=config, actor_username=admin.username, notify=False)
     assert runtime_node.live == {"alive"}
+
+
+def _row(db, node, **fields) -> OpenVpnAccessPolicy:
+    row = OpenVpnAccessPolicy(node_id=node.id, client_name="ivan", **fields)
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_blocking_a_connected_openvpn_client_closes_its_session(db, tmp_path):
+    session, node = db
+    adapter = _adapter("")
+    adapter.parse_openvpn_status.return_value = [SimpleNamespace(common_name=name) for name in ("ivan", "petr")]
+    adapter.kill_openvpn_client.return_value = {"success": True}
+    svc = _svc(session, node, adapter, tmp_path)
+
+    svc.openvpn_permanent_block("ivan")
+
+    assert {call.args[1] for call in adapter.kill_openvpn_client.call_args_list} == {"ivan"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "banned", "written"),
+    [
+        ({"access_until": datetime(2020, 1, 1), "block_reason": "access_expired"}, "", "ivan\n"),
+        ({"is_temp_blocked": True, "block_reason": "manual_temp", "block_until": datetime(2020, 1, 1)}, "ivan\n", ""),
+        ({"access_until": datetime(2090, 1, 1)}, "ivan\n", ""),
+    ],
+)
+def test_missed_openvpn_blocks_and_unblocks_are_repeated(db, tmp_path, fields, banned, written):
+    session, node = db
+    _row(session, node, **fields)
+    adapter = _adapter(banned)
+
+    _svc(session, node, adapter, tmp_path).repeat_openvpn_bans()
+
+    adapter.write_config_file.assert_called_once_with("banned_clients", written)

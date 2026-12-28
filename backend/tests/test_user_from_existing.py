@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -61,7 +61,7 @@ def test_assign_rejects_ha_shadow(db):
     db.commit()
     db.refresh(new_owner)
     with pytest.raises(ValueError, match="primary"):
-        config_ownership.assign_config_owner(db, config=shadow, new_owner=new_owner)
+        config_ownership.assign_client_owner(db, config=shadow, new_owner=new_owner)
 
 
 def test_create_from_existing_assigns_primaries(db, monkeypatch):
@@ -267,3 +267,59 @@ def test_provisioned_create_rejects_taken_telegram_id(db, monkeypatch):
 
     assert excinfo.value.status_code == 400
     assert db.query(User).filter(User.username == "petr").first() is None
+
+
+@pytest.mark.parametrize(
+    ("previous_until", "client_until", "new_owner_until", "expected"),
+    [
+        (None, "technical", datetime(2030, 1, 1), datetime(2030, 1, 1)),
+        (datetime(2020, 1, 1), datetime(2020, 1, 1), None, None),
+        (None, datetime(2029, 5, 5), datetime(2030, 1, 1), datetime(2029, 5, 5)),
+        (None, datetime(2031, 5, 5), datetime(2030, 1, 1), datetime(2030, 1, 1)),
+        (None, datetime(2029, 5, 5), None, datetime(2029, 5, 5)),
+    ],
+)
+def test_client_gets_term_and_block_of_new_owner_with_all_its_protocols(
+    db, monkeypatch, previous_until, client_until, new_owner_until, expected
+):
+    from unittest.mock import MagicMock
+
+    from app.models import Node, NodeStatus, OpenVpnAccessPolicy, WgAccessPolicy
+    from app.services import access_until, user_blocks
+
+    adapter = MagicMock()
+    adapter.read_config_file.return_value = ""
+    adapter.block_wireguard_client_runtime.return_value = {"success": True}
+    adapter.unblock_wireguard_client_runtime.return_value = {"success": True}
+    monkeypatch.setattr(access_until, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(user_blocks, "get_adapter_for_node", lambda _node: adapter)
+    node = Node(name="n", host="h", port=9100, api_key_hash="", api_key_encrypted="", status=NodeStatus.online)
+    old, new = (
+        User(username=name, password_hash="x", role=UserRole.user, access_until=until)
+        for name, until in (("old", previous_until), ("new", new_owner_until))
+    )
+    new.suspended_at = datetime(2026, 1, 1)
+    db.add_all([node, old, new])
+    db.flush()
+    configs = [
+        VpnConfig(node_id=node.id, client_name="ivan", vpn_type=vpn_type, owner_id=old.id)
+        for vpn_type in (VpnType.openvpn, VpnType.wireguard)
+    ]
+    db.add_all(configs)
+    db.flush()
+    until = configs[0].created_at + timedelta(days=3650) if client_until == "technical" else client_until
+    db.add_all(
+        [
+            OpenVpnAccessPolicy(node_id=node.id, client_name="ivan", access_until=until),
+            WgAccessPolicy(node_id=node.id, client_name="ivan", expires_at=until),
+        ]
+    )
+    db.commit()
+
+    config_ownership.hand_over_client(db, config=configs[0], new_owner=new, actor="admin")
+
+    ovpn = db.query(OpenVpnAccessPolicy).one()
+    wg = db.query(WgAccessPolicy).one()
+    assert {config.owner_id for config in configs} == {new.id}
+    assert (ovpn.access_until, wg.expires_at) == (expected, expected)
+    assert (ovpn.block_reason, wg.block_reason) == ("user_suspended", "user_suspended")

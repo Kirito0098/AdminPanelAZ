@@ -1417,6 +1417,8 @@ def approve_request(
             new_until = plan["access_until"]
             if getattr(new_until, "tzinfo", None) is not None:
                 new_until = new_until.astimezone(timezone.utc).replace(tzinfo=None)
+        elif user.access_until is None:
+            new_until = None  # "+N days" must not turn unlimited access into a limited one
         else:
             now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
             new_until = max(now_naive, user.access_until or now_naive) + timedelta(

@@ -86,6 +86,24 @@ def _replicate(
     )
 
 
+def _replicate_past_offline_primary(db: Session, config: VpnConfig, *, op: str, reason: str, actor: str) -> None:
+    """The primary gets the change from ``reconcile_user_blocks_for_node``; its replicas serve clients right now."""
+    config_id = config.id
+    try:
+        _replicate(
+            db,
+            node_id=config.node_id,
+            client_name=config.client_name,
+            vpn_type=config.vpn_type,
+            op=op,
+            reason=reason,
+            actor=actor,
+        )
+    except Exception as exc:  # noqa: BLE001 - one config must not abort the whole user
+        db.rollback()
+        logger.warning("%s for replicas failed config=%s: %s", op, config_id, exc)
+
+
 def _set_config_block(
     db: Session, node: Node, client_name: str, vpn_type: VpnType, protocol: str, reason: str, actor: str
 ) -> None:
@@ -146,11 +164,12 @@ def apply_user_block(db: Session, user: User, reason: str, *, actor: str) -> dic
         node = db.get(Node, config.node_id)
         if node is None or not is_vpn_node(node):
             continue
-        if node.status != NodeStatus.online:
-            skipped_offline += 1
-            continue
         protocol = _VPN_PROTOCOLS.get(config.vpn_type)
         if protocol is None:
+            continue
+        if node.status != NodeStatus.online:
+            skipped_offline += 1
+            _replicate_past_offline_primary(db, config, op="set_block_reason", reason=reason, actor=actor)
             continue
         try:
             _set_config_block(db, node, config.client_name, config.vpn_type, protocol, reason, actor)
@@ -174,11 +193,12 @@ def lift_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict
         node = db.get(Node, config.node_id)
         if node is None or not is_vpn_node(node):
             continue
-        if node.status != NodeStatus.online:
-            skipped_offline += 1
-            continue
         protocol = _VPN_PROTOCOLS.get(config.vpn_type)
         if protocol is None:
+            continue
+        if node.status != NodeStatus.online:
+            skipped_offline += 1
+            _replicate_past_offline_primary(db, config, op="lift_block_reason", reason=reason, actor=actor)
             continue
         try:
             _lift_config_block(db, node, config.client_name, config.vpn_type, protocol, reason, actor)
@@ -196,10 +216,13 @@ def lift_user_block(db: Session, user: User, reason: str, *, actor: str) -> dict
         if user.traffic_limit_blocked:
             for config in _owned_primary_configs(db, user.id):
                 node = db.get(Node, config.node_id)
-                if node is None or not is_vpn_node(node) or node.status != NodeStatus.online:
-                    continue
                 protocol = _VPN_PROTOCOLS.get(config.vpn_type)
-                if protocol is None:
+                if node is None or not is_vpn_node(node) or protocol is None:
+                    continue
+                if node.status != NodeStatus.online:
+                    _replicate_past_offline_primary(
+                        db, config, op="set_block_reason", reason="user_traffic_limit", actor=actor
+                    )
                     continue
                 try:
                     _set_config_block(
@@ -228,6 +251,36 @@ def _desired_user_block_reason(user: User) -> str | None:
     if user.traffic_limit_blocked:
         return "user_traffic_limit"
     return None
+
+
+def apply_owner_block_to_config(db: Session, config: VpnConfig, *, actor: str) -> None:
+    """Bring the user-level block of a client in line with its new owner.
+
+    An offline node or an error is left to ``reconcile_user_blocks_for_node``.
+    """
+    protocol = _VPN_PROTOCOLS.get(config.vpn_type)
+    node = db.get(Node, config.node_id)
+    owner = db.get(User, config.owner_id) if config.owner_id else None
+    if protocol is None or owner is None or node is None or not is_vpn_node(node) or node.status != NodeStatus.online:
+        return
+    model = _POLICY_MODELS[protocol]
+    current = (
+        db.query(model.block_reason)
+        .filter(model.node_id == node.id, model.client_name == _policy_key(protocol, config.client_name))
+        .scalar()
+    )
+    desired = _desired_user_block_reason(owner)
+    if desired == current or (desired is None and current not in USER_LEVEL_BLOCK_REASONS):
+        return
+    config_id = config.id
+    try:
+        if desired is not None:
+            _set_config_block(db, node, config.client_name, config.vpn_type, protocol, desired, actor)
+        else:
+            _lift_config_block(db, node, config.client_name, config.vpn_type, protocol, current, actor)
+    except Exception as exc:  # noqa: BLE001 - the owner is already changed; the node check retries
+        db.rollback()
+        logger.warning("owner block was not applied config=%s: %s", config_id, exc)
 
 
 def _policy_key(protocol: str, client_name: str) -> str:
