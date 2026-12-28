@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     security_headers_enabled: bool = True
     enforce_https: bool = False
     hsts_max_age: int = 31536000
+    publish_mode: str = ""
     content_security_policy: str = (
         "default-src 'self'; "
         "script-src 'self' https://telegram.org https://oauth.telegram.org; "

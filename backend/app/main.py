@@ -124,6 +124,13 @@ _API_PREFIX = api_prefix(settings)
 _ACCESS_PREFIX = access_path(settings)
 
 
+def _portal_root_conflict() -> bool:
+    """An old install may keep the panel itself under /p: those pages are not the portal."""
+    return _ACCESS_PREFIX == "/p" or _ACCESS_PREFIX.startswith("/p/")
+
+
+
+
 _SEED_LOCAL_LOCK = threading.Lock()
 _active_seed_claim_fds: list[int] = []
 
@@ -265,9 +272,9 @@ def _seed_database():
             repair_stale_active_node(db)
         finally:
             db.close()
-    if not _claim_active_seed_once():
-        return
-    _seed_vpn_clients_from_active_node()
+    if _claim_active_seed_once():
+        # A hung node must not hold the start of the panel.
+        threading.Thread(target=_seed_vpn_clients_from_active_node, name="seed-vpn-clients", daemon=True).start()
 
 
 def run_leader_startup_actions() -> None:
@@ -572,8 +579,7 @@ async def ip_restriction_middleware(request, call_next):
         or path.startswith(f"{api}/tg-mini")
         or path.startswith(f"{api}/telegram/webhook/")
         or path.startswith(f"{api}/ip-blocked")
-        or path.startswith("/p/")
-        or path == "/p"
+        or (not _portal_root_conflict() and (path == "/p" or path.startswith("/p/")))
         or (_ACCESS_PREFIX and (path.startswith(f"{_ACCESS_PREFIX}/p/") or path == f"{_ACCESS_PREFIX}/p"))
         or path.startswith("/assets/")
         or path == "/assets"
@@ -598,7 +604,7 @@ async def ip_restriction_middleware(request, call_next):
         _ip_restriction_verdict, client_ip, path, hard_deny_only=tg_mini_hard_deny_only
     )
     if verdict == "hard_deny":
-        return JSONResponse(status_code=403, content={"detail": "Доступ заблокирован на уровне сервера"})
+        return JSONResponse(status_code=403, content={"detail": "Адрес временно заблокирован"})
     if verdict == "deny":
         accept = request.headers.get("accept", "")
         if is_api_path(path, settings) or "application/json" in accept:
@@ -751,8 +757,7 @@ def _mount_frontend(app: FastAPI) -> None:
 
         # The portal lives at the domain root as /p/…; when the panel itself was put
         # under /p, registering the portal first would shadow every panel page.
-        portal_root_conflict = _ACCESS_PREFIX == "/p" or _ACCESS_PREFIX.startswith("/p/")
-        if not portal_root_conflict:
+        if not _portal_root_conflict():
 
             @app.get("/p", include_in_schema=False)
             @app.get("/p/{full_path:path}", include_in_schema=False)

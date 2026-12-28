@@ -57,8 +57,10 @@ h1{{color:#f87171;margin:0 0 8px}}
 <p class="subtitle">Ваш IP-адрес не входит в список разрешённых для доступа к этой системе</p>
 <div class="ip-box" id="ipDisplay">{client_ip}</div>
 <p class="info">Время: {current_time}</p>
+{dwell_note}
+<p class="info">Вы администратор? Добавьте этот адрес в список с разрешённого адреса. Если такого нет, зайдите на сервер по SSH и в консольном меню панели откройте «Аварийно» → «Отключить белый список IP».</p>
 </div>
-<div class="toast" id="toast">Доступ заблокирован на уровне сервера</div>
+<div class="toast" id="toast">Адрес временно заблокирован для панели</div>
 <script nonce="{nonce}">
 const dwellEnabled={dwell_enabled};
 const dwellSeconds={dwell_seconds};
@@ -99,6 +101,12 @@ def ip_blocked_page(request: Request, db: Session = Depends(get_db)):
         nonce=escape(nonce, quote=True),
         client_ip=escape(client_ip),
         current_time=time.strftime("%Y-%m-%d %H:%M:%S"),
+        dwell_note=(
+            f'<p class="info">Закройте страницу: через {scanner_settings["ip_blocked_dwell_seconds"]} сек. '
+            "панель временно заблокирует этот адрес.</p>"
+            if scanner_settings["block_ip_blocked_dwell"]
+            else ""
+        ),
         dwell_enabled="true" if scanner_settings["block_ip_blocked_dwell"] else "false",
         dwell_seconds=scanner_settings["ip_blocked_dwell_seconds"],
         ping_url=_BLOCKED_PING_PATH,

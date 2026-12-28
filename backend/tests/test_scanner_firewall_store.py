@@ -288,3 +288,25 @@ def test_diagnostics_confirms_working_scanner_bans(monkeypatch, make_store, fire
     site_diagnostics._check_firewall_tools(report, firewall)
 
     assert [(r.status, r.title) for r in report.results] == [("ok", "iptables и ipset"), ("ok", "Баны сканеров в firewall")]
+
+
+def test_running_panel_sees_bans_lifted_by_the_recovery_script(make_store):
+    panel = make_store()
+    panel.register_ban("8.8.8.8", reason="rate_limit", short_ban_seconds=600)
+    script = make_store()
+    assert script.is_banned("8.8.8.8")
+    script.clear_all()
+    assert not panel.is_banned("8.8.8.8")
+    # The next write of the panel must not bring the ban back.
+    panel.record_attempt("9.9.9.9", 60)
+    assert make_store().get_active_bans() == []
+
+
+def test_panel_only_ban_never_reaches_the_firewall(make_store, firewall):
+    store = make_store()
+    for _ in range(6):
+        store.register_ban("8.8.8.8", reason="ip_blocked_dwell", short_ban_seconds=600, panel_only=True)
+    store.sync_firewall_from_store()
+    assert store.is_banned("8.8.8.8")
+    assert store.get_active_bans()[0]["long_term"] is False
+    assert not any("8.8.8.8" in args for args in firewall.calls)

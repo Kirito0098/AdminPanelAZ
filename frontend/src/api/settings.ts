@@ -235,7 +235,7 @@ export async function applySecretsRotation(payload: {
   })
 }
 
-export async function updateSecuritySettings(data: Partial<SecuritySettings>) {
+export async function updateSecuritySettings(data: Partial<SecuritySettings> & { confirm_own_lockout?: boolean }) {
   return apiFetch<SecuritySettings>('/security', {
     method: 'PATCH',
     body: JSON.stringify(data),

@@ -77,3 +77,10 @@ def test_settings_env_rows_show_effective_normalized_access_path():
     )
 
     assert rows[0].value == "/evil"
+
+
+@pytest.mark.parametrize("stored", ["/p", "/p/panel"])
+def test_panel_already_living_under_the_portal_path_still_starts(stored):
+    from app.config import Settings
+
+    assert Settings(access_path=stored).access_path == stored

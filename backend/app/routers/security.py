@@ -86,6 +86,8 @@ class SecuritySettingsUpdate(BaseModel):
     portal_domain: str | None = None
     portal_title: str | None = Field(default=None, max_length=64)
     portal_link_ttl_days: int | None = Field(default=None, ge=0, le=3650)
+    # The admin agrees to a list that does not contain their current address.
+    confirm_own_lockout: bool = False
 
 
 class EventWebhookSettingsUpdate(BaseModel):
@@ -247,10 +249,23 @@ def update_security(
     from app.services import security_operations
     from app.services.admin_action_context import actor_from_request
 
+    actor = actor_from_request(admin, request)
     try:
         return security_operations.update_security_settings(
-            db, payload.model_dump(exclude_none=True), actor_from_request(admin, request)
+            db,
+            payload.model_dump(exclude_none=True, exclude={"confirm_own_lockout"}),
+            actor,
+            protect_client_ip=None if payload.confirm_own_lockout else actor.remote_addr,
         )
+    except security_operations.OwnAddressNotAllowed as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "own_ip_not_allowed",
+                "client_ip": exc.client_ip,
+                "message": f"Вашего адреса {exc.client_ip} нет в списке: после сохранения панель вас не пустит",
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

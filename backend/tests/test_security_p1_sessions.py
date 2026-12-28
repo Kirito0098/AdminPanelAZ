@@ -790,6 +790,7 @@ def test_cloudflare_proxy_endpoints_require_vpn_network(mem_db, monkeypatch):
     with pytest.raises(HTTPException) as patch_exc:
         settings_cloudflare.update_cloudflare_proxy_settings(
             settings_cloudflare.CloudflareProxySettingsUpdate(auto_update=True),
+            request=None,
             db=mem_db,
             _=admin,
         )
@@ -892,3 +893,21 @@ def test_env_file_get_env_value_last_assignment_wins(tmp_path: Path):
     path.write_text("MY_KEY=first\n# comment\nMY_KEY=second\n", encoding="utf-8")
 
     assert EnvFileService(path).get_env_value("MY_KEY") == "second"
+
+
+def test_cloudflare_lock_is_refused_from_outside_cloudflare(mem_db, monkeypatch):
+    from app.services import cloudflare_proxy_settings as cf_service
+
+    state = {"enabled": True, "origin_lock_enabled": False}
+    monkeypatch.setattr(settings_cloudflare, "_require_vpn_network_feature", lambda: None)
+    monkeypatch.setattr(cf_service, "get_cloudflare_proxy_state", lambda _db: dict(state))
+    monkeypatch.setattr(cf_service, "has_valid_origin_allow_snippet", lambda: True)
+
+    with pytest.raises(HTTPException) as exc:
+        settings_cloudflare.update_cloudflare_proxy_settings(
+            settings_cloudflare.CloudflareProxySettingsUpdate(origin_lock_enabled=True),
+            request=SimpleNamespace(headers={}),
+            db=mem_db,
+            _=None,
+        )
+    assert exc.value.status_code == 409

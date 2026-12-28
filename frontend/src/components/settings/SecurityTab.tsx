@@ -83,6 +83,13 @@ function ListRow({
   )
 }
 
+/** Адрес из отказа сервера «в новом списке нет вас» или null. */
+function ownIpNotAllowed(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null
+  const payload = err.payload as { code?: string; client_ip?: string } | undefined
+  return payload?.code === 'own_ip_not_allowed' ? (payload.client_ip ?? null) : null
+}
+
 /** Card header with the shared settings icon chip. */
 function CardHead({
   icon: Icon,
@@ -192,7 +199,7 @@ const TEMP_HOURS = [1, 12, 24] as const
 
 export default function SecurityTab() {
   const { success, error: notifyError } = useNotifications()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { confirm, close, dialogProps } = useConfirmDialog()
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
   // Набранные лимиты живут отдельно от ответа сервера: переключатели рядом его заменяют.
   const [limitsDraft, setLimitsDraft] = useState<Partial<SecuritySettings>>({})
@@ -367,11 +374,12 @@ export default function SecurityTab() {
     snapshot: { settings: SecuritySettings; allowedIps: string },
     patch?: Partial<SecuritySettings>,
     previousSettings?: SecuritySettings,
+    confirmOwnLockout = false,
   ) => {
     setSaving(true)
     try {
-      const updated = await updateSecuritySettings(
-        patch ?? {
+      const updated = await updateSecuritySettings({
+        ...(patch ?? {
           ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
           allowed_ips: parseAllowlistInput(snapshot.allowedIps).entries,
           whitelist_firewall: snapshot.settings.whitelist_firewall,
@@ -381,20 +389,58 @@ export default function SecurityTab() {
           scanner_window_seconds: snapshot.settings.scanner_window_seconds,
           block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
           ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
-        },
-      )
+        }),
+        ...(confirmOwnLockout ? { confirm_own_lockout: true } : {}),
+      })
       setSettings(updated)
-      if (!patch) {
+      if (!patch || patch.allowed_ips) {
         setAllowedIps(updated.allowed_ips.join(', '))
-        setLimitsDraft({})
       }
+      if (!patch) setLimitsDraft({})
       success('Настройки безопасности сохранены')
     } catch (err) {
       if (previousSettings) setSettings(previousSettings)
+      const missingIp = ownIpNotAllowed(err)
+      if (missingIp) {
+        askAboutOwnLockout(missingIp, snapshot, patch, previousSettings)
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
     } finally {
       setSaving(false)
     }
+  }
+
+  const askAboutOwnLockout = (
+    ip: string,
+    snapshot: { settings: SecuritySettings; allowedIps: string },
+    patch?: Partial<SecuritySettings>,
+    previousSettings?: SecuritySettings,
+  ) => {
+    const withOwnIp = [...parseAllowlistInput(snapshot.allowedIps).entries, ip]
+    confirm({
+      title: 'Вашего адреса нет в списке',
+      description: `Сейчас вы открыли панель с ${ip}. Если сохранить так, она перестанет вас пускать.`,
+      confirmLabel: 'Добавить мой адрес',
+      children: (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            close()
+            void persistSettings(snapshot, patch, previousSettings, true)
+          }}
+        >
+          Сохранить без него
+        </Button>
+      ),
+      onConfirm: () =>
+        persistSettings(
+          { ...snapshot, allowedIps: withOwnIp.join(', ') },
+          patch && { ...patch, allowed_ips: withOwnIp },
+          previousSettings,
+        ),
+    })
   }
 
   const save = () => {
@@ -634,7 +680,7 @@ export default function SecurityTab() {
             <ToggleRow
               id="ip-restriction"
               label="Разрешать вход только с указанных IP-адресов"
-              description="Все остальные подключения увидят страницу «Доступ запрещён»"
+              description="Остальные увидят страницу «Доступ ограничен». Список не действует на Mini App в Telegram (и для администратора), страницы клиентов, публичные ссылки и вебхук бота: их выключают отдельно, в «Модулях» и настройках Telegram"
               checked={settings.ip_restriction_enabled}
               onCheckedChange={toggleIpRestriction}
             />
@@ -669,7 +715,7 @@ export default function SecurityTab() {
                   id="whitelist-firewall"
                   label="Дополнительная блокировка на уровне сервера"
                   description={[
-                    'Закрывает доступ к панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn).',
+                    'Закрывает порт панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn). Вместе с панелью закроются Mini App, страницы клиентов, публичные ссылки и вебхук бота.',
                     settings.whitelist_firewall_active && 'Сейчас включено.',
                     !settings.whitelist_firewall_applicable &&
                       'Недоступно: панель работает через Nginx или только на localhost.',
@@ -824,7 +870,7 @@ export default function SecurityTab() {
               <ToggleRow
                 id="block-dwell"
                 label="Блокировать «зависших» на странице отказа"
-                description="Полезно против ботов, которые долго остаются на закрытой панели"
+                description="Адрес временно блокируется только для панели: SSH и VPN продолжают работать"
                 checked={settings.block_ip_blocked_dwell}
                 onCheckedChange={(checked) => saveWithSettingsPatch({ block_ip_blocked_dwell: checked })}
               />

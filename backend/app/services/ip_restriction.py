@@ -227,7 +227,6 @@ class IpRestrictionService:
                     "banned": True,
                     "tracking": True,
                     "ban_remaining_seconds": max(0, int(ban_until - now)),
-                    "server_block": True,
                 }
             first_seen = self._firewall.touch_ip_blocked(
                 ip_key,
@@ -246,11 +245,13 @@ class IpRestrictionService:
             limit = scanner_settings["ip_blocked_dwell_seconds"]
             if elapsed >= limit:
                 short_ban = int(settings.get("scanner_ban_seconds") or 3600)
-                ban_info = self._firewall.register_ban(
+                # An admin whose address changed reads this page too: SSH and VPN must stay open.
+                self._firewall.register_ban(
                     ip_key,
                     reason="ip_blocked_dwell",
                     short_ban_seconds=short_ban,
                     now=now,
+                    panel_only=True,
                 )
                 if len(keys) > 1:
                     self._firewall.register_ban(
@@ -258,14 +259,13 @@ class IpRestrictionService:
                         reason="ip_blocked_dwell",
                         short_ban_seconds=short_ban,
                         now=now,
+                        panel_only=True,
                     )
                 return {
                     "banned": True,
                     "tracking": True,
                     "dwell_exceeded": True,
                     "dwell_seconds": limit,
-                    "server_block": True,
-                    "long_term": bool(ban_info and ban_info.get("long_term")),
                 }
             return {
                 "banned": False,

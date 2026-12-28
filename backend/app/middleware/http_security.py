@@ -209,10 +209,12 @@ class HttpSecurityMiddleware(BaseHTTPMiddleware):
             "Permissions-Policy",
             "camera=(), microphone=(), geolocation=()",
         )
-        if settings.is_production or settings.behind_nginx:
+        # With a self-signed certificate HSTS takes away the browser's "proceed anyway".
+        self_signed = settings.publish_mode.endswith("_selfsigned")
+        if (settings.is_production or settings.behind_nginx) and not self_signed:
             response.headers.setdefault(
                 "Strict-Transport-Security",
-                f"max-age={settings.hsts_max_age}; includeSubDomains",
+                f"max-age={settings.hsts_max_age}",
             )
         if settings.content_security_policy:
             csp = csp_for_path(

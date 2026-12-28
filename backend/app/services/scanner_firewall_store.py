@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -126,13 +127,35 @@ class ScannerFirewallStore:
         self._excluded_networks = excluded_networks or cloudflare_networks
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {"version": DEFAULT_DATA_VERSION, "entries": {}}
+        self._lock_depth = 0
+        self._file_version: tuple[int, int] | None = None
         self._load()
+
+    def _disk_version(self) -> tuple[int, int] | None:
+        try:
+            info = self.data_path.stat()
+        except OSError:
+            return None
+        return info.st_ino, info.st_mtime_ns
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Take the lock and pick up changes of another process: the recovery script lifts bans in this file."""
+        with self._lock:
+            if self._lock_depth == 0 and self._disk_version() != self._file_version:
+                self._load()
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
 
     def _load(self) -> None:
         self.data_path.parent.mkdir(parents=True, exist_ok=True)
         if not self.data_path.exists():
             self._save_unlocked()
             return
+        self._file_version = self._disk_version()
         try:
             raw = json.loads(self.data_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -157,6 +180,7 @@ class ScannerFirewallStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_path, self.data_path)
+            self._file_version = self._disk_version()
         finally:
             try:
                 if os.path.exists(temp_path):
@@ -187,7 +211,7 @@ class ScannerFirewallStore:
 
     def is_in_unban_grace(self, ip: str, *, now: float | None = None) -> bool:
         now = now or time.time()
-        with self._lock:
+        with self._locked():
             record = (self._data.get("entries") or {}).get(ip)
             if not isinstance(record, dict):
                 return False
@@ -283,7 +307,7 @@ class ScannerFirewallStore:
         if not self.firewall_enabled:
             return
         now = time.time()
-        with self._lock:
+        with self._locked():
             entries = dict(self._data.get("entries") or {})
         self.ensure_firewall_infrastructure()
         for ip, record in entries.items():
@@ -292,12 +316,14 @@ class ScannerFirewallStore:
             ban_until = float(record.get("ban_until") or 0)
             if ban_until <= now:
                 continue
+            if record.get("panel_only"):
+                continue
             timeout = max(1, int(ban_until - now))
             self._firewall_add(ip, timeout)
 
     def is_banned(self, ip: str, *, now: float | None = None) -> bool:
         now = now or time.time()
-        with self._lock:
+        with self._locked():
             record = (self._data.get("entries") or {}).get(ip)
             if not isinstance(record, dict):
                 return False
@@ -311,7 +337,7 @@ class ScannerFirewallStore:
             return False
 
     def get_ban_until(self, ip: str) -> float:
-        with self._lock:
+        with self._locked():
             record = (self._data.get("entries") or {}).get(ip)
             if not isinstance(record, dict):
                 return 0.0
@@ -320,7 +346,7 @@ class ScannerFirewallStore:
     def prune_attempts(self, ip: str, window_seconds: int, *, now: float | None = None) -> list[float]:
         now = now or time.time()
         cutoff = now - window_seconds
-        with self._lock:
+        with self._locked():
             record = self._entry(ip)
             attempts = [float(ts) for ts in (record.get("recent_attempts") or []) if float(ts) >= cutoff]
             record["recent_attempts"] = attempts
@@ -328,7 +354,7 @@ class ScannerFirewallStore:
 
     def record_attempt(self, ip: str, window_seconds: int, *, now: float | None = None) -> int:
         now = now or time.time()
-        with self._lock:
+        with self._locked():
             attempts = self.prune_attempts(ip, window_seconds, now=now)
             record = self._entry(ip)
             attempts.append(now)
@@ -339,7 +365,7 @@ class ScannerFirewallStore:
     def touch_ip_blocked(self, ip: str, *, max_gap_seconds: float, now: float | None = None) -> float:
         """Return when the current stay on the denial page began; a pause over the gap starts a new one."""
         now = now or time.time()
-        with self._lock:
+        with self._locked():
             record = self._entry(ip)
             since = record.get("ip_blocked_since")
             last_seen = float(record.get("ip_blocked_last_seen") or 0)
@@ -369,17 +395,20 @@ class ScannerFirewallStore:
         reason: str,
         short_ban_seconds: int,
         now: float | None = None,
+        panel_only: bool = False,
     ) -> dict[str, Any] | None:
+        """Ban ``ip``; ``panel_only`` leaves the firewall and the count towards a year-long ban alone."""
         now = now or time.time()
         if not self._can_apply_firewall_ban(ip, now=now):
             return None
-        with self._lock:
+        with self._locked():
             record = self._entry(ip)
-            strikes = int(record.get("strikes") or 0) + 1
+            strikes = int(record.get("strikes") or 0) + (0 if panel_only else 1)
+            record["panel_only"] = panel_only
             record["strikes"] = strikes
             record["ip_blocked_since"] = None
             record["recent_attempts"] = []
-            long_term = strikes >= self.strikes_for_year
+            long_term = not panel_only and strikes >= self.strikes_for_year
             ban_seconds = self.year_ban_seconds if long_term else max(60, int(short_ban_seconds))
             record["long_term"] = long_term
             ban_until = now + ban_seconds
@@ -392,12 +421,12 @@ class ScannerFirewallStore:
                     "ban_seconds": ban_seconds,
                     "strike": strikes,
                     "long_term": long_term,
-                    "firewall": self.firewall_enabled and not self.dry_run,
+                    "firewall": self.firewall_enabled and not self.dry_run and not panel_only,
                 }
             )
             record["events"] = events[-50:]
             self._save_unlocked()
-        firewall_applied = self._firewall_add(ip, ban_seconds)
+        firewall_applied = not panel_only and self._firewall_add(ip, ban_seconds)
         return {
             "ip": ip,
             "strikes": strikes,
@@ -410,7 +439,7 @@ class ScannerFirewallStore:
     def get_active_bans(self, *, now: float | None = None) -> list[dict[str, Any]]:
         now = now or time.time()
         active: list[dict[str, Any]] = []
-        with self._lock:
+        with self._locked():
             entries = dict(self._data.get("entries") or {})
             changed = False
             for ip, record in entries.items():
@@ -444,7 +473,7 @@ class ScannerFirewallStore:
             return False
         grace = grace_seconds if grace_seconds is not None else self.unban_grace_seconds
         grace_until = time.time() + max(60, int(grace))
-        with self._lock:
+        with self._locked():
             entries = self._data.setdefault("entries", {})
             if clear_strikes:
                 entries[ip_key] = {
@@ -480,7 +509,7 @@ class ScannerFirewallStore:
         return True
 
     def clear_all(self) -> None:
-        with self._lock:
+        with self._locked():
             entries = dict(self._data.get("entries") or {})
             for ip in list(entries.keys()):
                 self._firewall_remove(ip)

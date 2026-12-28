@@ -103,7 +103,7 @@ export default function CloudflareProxyCard() {
         variant: 'warning',
         title: 'Перезапуск nginx',
         children:
-          'Vhost домена панели будет пересоздан, nginx перезапущен (restart) — возможен краткий обрыв HTTP, в том числе у портала. Сама панель не перезапускается. В .env TRUSTED_PROXY_IPS и FORWARDED_ALLOW_IPS станут 127.0.0.1 — вступит в силу после перезапуска панели.',
+          'Vhost домена панели будет пересоздан, nginx перезапущен (restart) — возможен краткий обрыв HTTP, в том числе у портала. Сама панель не перезапускается.',
       },
       confirmLabel: checked ? 'Включить' : 'Выключить',
       onConfirm: async () => {
@@ -118,20 +118,20 @@ export default function CloudflareProxyCard() {
     confirm({
       title: checked ? 'Включить доступ только через Cloudflare?' : 'Снять ограничение origin?',
       description: checked
-        ? 'Прямой заход на панель по публичному IP origin будет запрещён (403). Доступ останется через Cloudflare, localhost и локальные/VPN-сети (RFC1918).'
+        ? 'Прямой заход на панель по публичному IP origin будет запрещён (403). Доступ останется через Cloudflare, localhost и локальные/VPN-сети (RFC1918). Если домен перестанет идти через Cloudflare, верните ему оранжевое облако или поставьте CLOUDFLARE_ORIGIN_LOCK=false в backend/.env и выполните scripts/nginx-repair.sh.'
         : 'Панель снова будет принимать прямые подключения не только из сетей Cloudflare.',
       alert: checked
         ? {
             variant: 'warning',
             title: 'Нужен Proxied DNS для панели',
             children:
-              'Домен панели должен быть за оранжевым облаком Cloudflare. Клиентский портал (отдельный хост, DNS only) этим правилом не ограничивается. Nginx будет перезапущен — возможен краткий обрыв HTTP. В .env TRUSTED_PROXY_IPS и FORWARDED_ALLOW_IPS станут 127.0.0.1 — вступит в силу после перезапуска панели.',
+              'Домен панели должен быть за оранжевым облаком Cloudflare. Клиентский портал (отдельный хост, DNS only) этим правилом не ограничивается. Nginx будет перезапущен — возможен краткий обрыв HTTP.',
           }
         : {
             variant: 'info',
             title: 'Перезапуск nginx',
             children:
-              'Allow-snippet уберётся из location’ов панели; nginx будет перезапущен — возможен краткий обрыв HTTP. В .env TRUSTED_PROXY_IPS и FORWARDED_ALLOW_IPS станут 127.0.0.1 — вступит в силу после перезапуска панели.',
+              'Allow-snippet уберётся из location’ов панели; nginx будет перезапущен — возможен краткий обрыв HTTP.',
           },
       confirmLabel: checked ? 'Включить ограничение' : 'Снять ограничение',
       onConfirm: async () => {
