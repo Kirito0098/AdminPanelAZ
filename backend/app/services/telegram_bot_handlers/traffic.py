@@ -10,7 +10,6 @@ from app.config import get_settings
 from app.models import Node, NodeStatus, User
 from app.schemas import TrafficClientRow
 from app.services import telegram_bot_i18n as i18n
-from app.services.config_access import accessible_client_names
 from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_node
 from app.services.telegram_api import send_message
@@ -72,9 +71,8 @@ def _format_top_lines(top: list[dict], *, limit: int = _TOP_LIMIT) -> str:
     return "\n".join(lines) if lines else i18n.TRAFFIC_TOP_EMPTY
 
 
-def _subscriber_nodes(db: Session, user: User) -> list[Node]:
+def _subscriber_nodes(db: Session, node_ids: set[int]) -> list[Node]:
     """Every node where the user has configs; the panel's active node means nothing to a subscriber."""
-    node_ids = {config.node_id for config in list_user_configs(db, user)}
     if not node_ids:
         return []
     return db.query(Node).filter(Node.id.in_(node_ids)).order_by(Node.name).all()
@@ -84,7 +82,12 @@ def _subscriber_nodes(db: Session, user: User) -> list[Node]:
 def collect_traffic(db: Session, user: User) -> tuple[list[dict], list[Node], str]:
     """Агрегированные клиенты + узлы. ``reason``: ``none`` | ``nostats`` | ``""``."""
 
-    nodes = [get_active_node(db)] if is_admin(user) else _subscriber_nodes(db, user)
+    # Имена по узлам: выданный по имени доступ не открывает трафик тёзки на другом узле.
+    names_by_node: dict[int, set[str]] = {}
+    if not is_admin(user):
+        for config in list_user_configs(db, user):
+            names_by_node.setdefault(config.node_id, set()).add(config.client_name.lower())
+    nodes = [get_active_node(db)] if is_admin(user) else _subscriber_nodes(db, set(names_by_node))
     window = resolve_traffic_period(
         period="1d",
         from_s=None,
@@ -110,8 +113,7 @@ def collect_traffic(db: Session, user: User) -> tuple[list[dict], list[Node], st
             active_by_node_protocol=active,
             period_window=window,
         )
-        allowed = accessible_client_names(db, user, node_id=node.id)
-        folded = None if allowed is None else {name.lower() for name in allowed}
+        folded = None if is_admin(user) else names_by_node[node.id]
         found += [(node.id, row) for row in rows if folded is None or (row.common_name or "").lower() in folded]
 
     clients = _aggregate_clients(found)
