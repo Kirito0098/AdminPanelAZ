@@ -21,10 +21,11 @@ import {
   getEffectiveVisibleVpnProfiles,
   getMonitoring,
   getUsers,
+  getUnmanagedClients,
+  downloadProfileFile,
   importConfigsCsv,
   syncConfigs,
 } from '@/api/client'
-import { downloadUserConfigFile } from '@/api/users'
 import { buildDashboardSummary } from '@/lib/dashboardSummary'
 import { resolveDashboardCreateAvailability } from '@/lib/dashboardCreation'
 import {
@@ -126,6 +127,7 @@ export default function DashboardPage() {
   const [summaryLoading, setSummaryLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [unmanaged, setUnmanaged] = useState<Awaited<ReturnType<typeof getUnmanagedClients>>>([])
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [policies, setPolicies] = useState<Record<string, ClientPoliciesResponseEntry>>({})
   const [policiesError, setPoliciesError] = useState<string | null>(null)
@@ -186,6 +188,21 @@ export default function DashboardPage() {
       cancelled = true
     }
   }, [user?.id, isAdmin, notifyError])
+
+  // Подсказка: если узел не ответил, о сбое скажут остальные запросы страницы.
+  useEffect(() => {
+    setUnmanaged([])
+    if (!isAdmin || activeNodeId == null || haReplicaReadonly || syncing) return
+    let cancelled = false
+    void getUnmanagedClients()
+      .then((items) => {
+        if (!cancelled) setUnmanaged(items)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin, activeNodeId, haReplicaReadonly, syncing])
 
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
@@ -379,15 +396,10 @@ export default function DashboardPage() {
   }, [isAdmin, notifyError])
 
   const handleDownload = async (config: VpnConfig, path: string, filename: string) => {
-    const ownerId = config.owner_id
-    if (ownerId == null) {
-      notifyError('У конфига не указан владелец — скачивание недоступно')
-      return
-    }
     try {
       let downloadName = filename
       await withInline(async () => {
-        const res = await downloadUserConfigFile(ownerId, config.id, path)
+        const res = await downloadProfileFile(config.id, path)
         const blob = await res.blob()
         downloadName =
           parseContentDispositionFilename(res.headers.get('Content-Disposition')) ?? filename
@@ -611,6 +623,18 @@ export default function DashboardPage() {
       {nodeUnknown && !nodeOffline && (
         <SettingsAlert variant="warning" title="Статус узла неизвестен">
           Связь с узлом не подтверждена. Запустите проверку здоровья на странице «Узлы».
+        </SettingsAlert>
+      )}
+
+      {unmanaged.length > 0 && (
+        <SettingsAlert variant="warning" title={`На узле есть клиенты, которых нет в панели: ${unmanaged.length}`}>
+          {unmanaged
+            .slice(0, 10)
+            .map((item) => `${item.client_name} (${protocolLabel(item.vpn_type)})`)
+            .join(', ')}
+          {unmanaged.length > 10 ? ` и ещё ${unmanaged.length - 10}` : ''}. Они могут подключаться, но сроки, лимиты и
+          блокировки панели на них не действуют. Нажмите «Синхронизировать», чтобы добавить их в панель, затем
+          назначьте владельца или удалите лишних.
         </SettingsAlert>
       )}
 

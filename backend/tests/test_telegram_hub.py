@@ -125,7 +125,7 @@ def _admin_user():
 
 
 def _plain_user():
-    return SimpleNamespace(role=UserRole.user, username="ivan", access_until=None)
+    return SimpleNamespace(role=UserRole.user, username="ivan", access_until=None, suspended_at=None, traffic_limit_blocked=False)
 
 
 def test_admin_menu_lists_queue_and_modules(monkeypatch):

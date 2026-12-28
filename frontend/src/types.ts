@@ -3056,7 +3056,4 @@ export interface TgPortalLink {
   exists: boolean
   url: string | null
   created_at: string | null
-  expires_at: string | null
-  ttl_days: number
-  expired: boolean
 }

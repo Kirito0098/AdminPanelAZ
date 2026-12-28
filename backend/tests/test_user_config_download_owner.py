@@ -16,7 +16,8 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import get_current_user
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeStatus, User, UserConfigAccess, UserRole, VpnConfig, VpnType
+from app.routers import configs as configs_router
 from app.routers import users as users_router
 
 ADMIN_ID, OWNER_ID, OTHER_ID = 1, 2, 3
@@ -133,3 +134,24 @@ def test_download_goes_through_the_batch_delivery_reader(db, config_id, monkeypa
     assert response.text == "patched body"
     assert len(calls) == 1
     assert calls[0][1] == [PROFILE_PATH]
+
+
+def test_granted_user_downloads_and_stranger_does_not(db, config_id, monkeypatch):
+    monkeypatch.setattr(configs_router, "get_adapter_for_node", lambda _node: _FakeAdapter())
+    monkeypatch.setattr(configs_router, "load_node_remote_hosts", lambda _db, _node_id: [])
+
+    def download():
+        app = FastAPI()
+        app.include_router(configs_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[get_current_user] = lambda: db.get(User, OTHER_ID)
+        return TestClient(app).get(f"/api/configs/{config_id}/profile-file", params={"path": PROFILE_PATH})
+
+    assert download().status_code == 404
+
+    db.add(UserConfigAccess(user_id=OTHER_ID, config_group="alice"))
+    db.commit()
+
+    response = download()
+    assert response.status_code == 200
+    assert response.text == PROFILE_BODY

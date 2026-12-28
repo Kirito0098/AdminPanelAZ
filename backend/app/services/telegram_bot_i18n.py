@@ -323,8 +323,9 @@ STATUS_SERVER_UNAVAILABLE = "\n🖥 <i>Мониторинг сервера ({nod
 STATUS_FOOTER = "\n\n🕐 <i>Обновлено: {timestamp}</i>"
 STATUS_UNAVAILABLE = "⚠️ Не удалось получить статус: узел недоступен. Попробуйте позже."
 STATUS_USER_TITLE = "🔐 <b>Мой доступ</b>"
-STATUS_USER_BODY = "{title}\nКонфигов: <b>{configs}</b>\nДоступ до: <b>{until}</b>"
-STATUS_USER_UNTIL_FOREVER = "бессрочно"
+STATUS_USER_BODY = "{title}\nКонфигов: <b>{configs}</b>\nДоступ: <b>{access}</b>"
+STATUS_USER_REASON = "\nПричина: {reason}"
+STATUS_USER_TRAFFIC = "\nТрафик: <b>{used}</b> из <b>{limit}</b>"
 
 # --- /configs ---
 

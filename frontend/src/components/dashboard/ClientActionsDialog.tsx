@@ -1222,7 +1222,7 @@ export default function ClientActionsDialog({
                 title="Клиентский портал"
                 description={
                   <>
-                    Постоянная ссылка на страницу установки для{' '}
+                    Ссылка на страницу установки (срок — в настройках портала) для{' '}
                     <span className="font-medium text-foreground">{config.client_name}</span>.
                     {portalUrl ? (
                       <>

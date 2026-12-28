@@ -273,7 +273,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                 <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-end sm:justify-between">
                   <div className="max-w-xs space-y-1.5">
                     <Label htmlFor="portal-link-ttl" className="text-xs">
-                      Срок жизни ссылки портала, дней (0 — бессрочно)
+                      Срок жизни ссылки на профиль, дней (0 — бессрочно). Ссылка абонента действует всегда
                     </Label>
                     <Input
                       id="portal-link-ttl"

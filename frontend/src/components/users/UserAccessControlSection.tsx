@@ -31,7 +31,7 @@ import UserSection from './UserSection'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
-import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
+import { formatDate, parseTimestamp } from '@/lib/datetime'
 import type { UserProvisioningCard, UserProvisionSummary } from '@/types'
 import SuspendUserDialog, { type SuspendUserPayload } from './SuspendUserDialog'
 
@@ -249,7 +249,6 @@ function ClientPortalCard({
   const { success } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [url, setUrl] = useState<string | null>(null)
-  const [expiresAt, setExpiresAt] = useState<string | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const applyLink = async (
@@ -261,7 +260,6 @@ function ClientPortalCard({
     try {
       const link = await action()
       setUrl(link.url)
-      setExpiresAt(link.expires_at ?? null)
       const copied = await copyText(link.url)
       success(copied ? message : 'Ссылка создана — скопируйте её вручную')
     } catch (err) {
@@ -299,9 +297,7 @@ function ClientPortalCard({
                 {url}
               </p>
               <p className="text-xs text-muted-foreground">
-                {expiresAt
-                  ? `Ссылка действует до ${formatDateTime(expiresAt)}`
-                  : 'Срок действия ссылки не ограничен'}
+                Действует, пока вы её не отзовёте или не перевыпустите
               </p>
             </div>
           ) : (

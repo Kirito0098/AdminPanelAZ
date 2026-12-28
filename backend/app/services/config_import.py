@@ -101,6 +101,35 @@ def _load_openvpn_expiry_map(adapter, node_id: int) -> dict[str, object]:
         return {}
 
 
+def _read_node_clients(adapter, node_id: int) -> tuple[set[str], set[str], set[str] | None]:
+    """OpenVPN, WireGuard and AWG2 clients of the node; ``None`` when AWG2 cannot be read there."""
+    ovpn_on_disk = _client_names(adapter.list_openvpn_clients())
+    wg_on_disk = _client_names(adapter.list_wireguard_clients())
+    try:
+        return ovpn_on_disk, wg_on_disk, set(adapter.list_amneziawg2_clients())
+    except (HTTPException, ConnectionError, OSError) as exc:
+        logger.warning("Skipping AWG2 client list of node %s: %s", node_id, exc)
+        return ovpn_on_disk, wg_on_disk, None
+
+
+def list_unmanaged_clients(db: Session, node: Node) -> list[dict[str, str]]:
+    """Clients that work on the node but have no panel row: no owner, term or block applies to them."""
+    adapter, node_id = get_adapter_for_node(node), node.id
+    known = {
+        (config.client_name.lower(), config.vpn_type)
+        for config in db.query(VpnConfig).filter(VpnConfig.node_id == node_id)
+    }
+    db.commit()  # no open read transaction while the node answers
+    ovpn, wireguard, awg2 = _read_node_clients(adapter, node_id)
+    on_node = ((VpnType.openvpn, ovpn), (VpnType.wireguard, wireguard), (VpnType.amneziawg2, awg2 or set()))
+    return [
+        {"client_name": name, "vpn_type": vpn_type.value}
+        for vpn_type, names in on_node
+        for name in sorted(names)
+        if (name.lower(), vpn_type) not in known
+    ]
+
+
 def import_clients_from_disk(
     db: Session, node: Node, owner_id: int, *, max_removals: int | None = None
 ) -> ConfigDiskSyncResult:
@@ -112,14 +141,7 @@ def import_clients_from_disk(
     node_id = node.id
     imported = 0
 
-    ovpn_on_disk = _client_names(adapter.list_openvpn_clients())
-    wg_on_disk = _client_names(adapter.list_wireguard_clients())
-    awg2_on_disk: set[str] | None
-    try:
-        awg2_on_disk = set(adapter.list_amneziawg2_clients())
-    except (HTTPException, ConnectionError, OSError) as exc:
-        logger.warning("Skipping AWG2 import probe for node %s: %s", node_id, exc)
-        awg2_on_disk = None
+    ovpn_on_disk, wg_on_disk, awg2_on_disk = _read_node_clients(adapter, node_id)
 
     existing = {
         (config.client_name, config.vpn_type): config

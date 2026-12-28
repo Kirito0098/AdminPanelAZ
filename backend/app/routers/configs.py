@@ -47,7 +47,8 @@ from app.services.config_csv_ops import (
     should_import_async,
 )
 from app.services.config_tags import get_tags_for_configs, resolve_config_ids_by_tags
-from app.services.feature_guards import get_feature_service, require_vpn_type
+from app.services.file_download import attachment_response
+from app.services.feature_guards import get_feature_service, module_disabled_message, require_vpn_type
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
 from app.services.client_local_ip import build_client_local_ip_map
@@ -55,8 +56,9 @@ from app.services.config_import import (
     ConfigSyncRemovalNotConfirmed,
     format_config_disk_sync_message,
     import_clients_from_disk,
+    list_unmanaged_clients,
 )
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
 from app.services.node_sync.client_sync import (
     enqueue_maybe_replicate_cert_renew,
     maybe_replicate_config_metadata,
@@ -73,8 +75,8 @@ from app.services.openvpn_group import (
     list_openvpn_groups,
     set_user_openvpn_group,
 )
-from app.services.profile_delivery import load_node_remote_hosts
-from app.services.profile_download_name import enrich_profile_files
+from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
+from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
 from app.services.profile_files import profile_files_batch_key
 from app.services.vpn_profile_visibility import (
     POLICY_GROUP_TO_SETTING,
@@ -384,6 +386,15 @@ def get_visible_vpn_profiles(
         policy=VisibleVpnProfilesPolicy(**policy),
         inherited=inherited,
     )
+
+
+@router.get("/unmanaged")
+def get_unmanaged_clients(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict[str, str]]:
+    """Клиенты активного узла, которых нет в панели."""
+    return list_unmanaged_clients(db, get_active_node(db))
 
 
 @router.get("/assignable", response_model=list[VpnConfigAssignableItem])
@@ -710,6 +721,25 @@ def create_config(
         local_ip=_local_ip_for_config(db, config, adapter),
         viewer=current_user,
     )
+
+
+@router.get("/{config_id}/profile-file")
+def download_profile_file(
+    config_id: int,
+    path: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Скачать файл профиля: владелец, администратор или тот, кому выдан доступ к клиенту."""
+    if not get_feature_service().is_enabled("qr_downloads"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("qr_downloads"))
+    config = _get_config_for_active_node(db, config_id)
+    if config is None or not can_view_config(current_user, config, db):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Конфигурация не найдена")
+    adapter = get_adapter_for_node(db.get(Node, config.node_id))
+    _require_profile_path_allowed(db, current_user, config, path, adapter=adapter)
+    content = read_profile_files_for_delivery(adapter, [path], load_node_remote_hosts(db, config.node_id))[0]
+    return attachment_response(content, build_profile_download_filename(config.client_name, path=path))
 
 
 @router.get("/{config_id}", response_model=VpnConfigResponse)

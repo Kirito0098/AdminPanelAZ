@@ -97,6 +97,7 @@ function preferredProtocol(protocols: string[]): string {
 }
 
 function statusToneClass(status?: string) {
+  if (!status) return 'text-slate-300 bg-white/5 border-white/10'
   if (status === 'blocked' || status === 'expired') {
     return 'text-amber-300 bg-amber-500/15 border-amber-500/30'
   }
@@ -115,7 +116,7 @@ function formatPortalDate(value: string | null): string {
 
 function portalExpiresLabel(status?: { expires_at: string | null; expires_label: string }): string {
   const date = parseTimestamp(status?.expires_at)
-  if (!date) return status?.expires_label || 'Бессрочно'
+  if (!date) return status?.expires_label || '—'
   const until = new Intl.DateTimeFormat('ru-RU').format(date)
   const msLeft = date.getTime() - Date.now()
   if (msLeft <= 0) return `истёк ${until}`
@@ -368,6 +369,9 @@ function ClosedAccessBanner({
           {copy.title}
         </h2>
         {copy.description && <p className="mt-1 text-xs text-slate-300">{copy.description}</p>}
+        {!view.contact_url && (
+          <p className="mt-1 text-xs text-slate-300">Чтобы вернуть или продлить доступ, обратитесь к администратору.</p>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
         {copy.canRedeem && redeemAvailable && (
@@ -377,14 +381,14 @@ function ClosedAccessBanner({
         )}
         {copy.canRequest && view.contact_url && (
           <Button type="button" size="sm" variant="outline" asChild>
-            <a href={view.contact_url} target="_blank" rel="noreferrer">
+            <a href={`${view.contact_url}?start=pay`} target="_blank" rel="noreferrer">
               Запросить продление
             </a>
           </Button>
         )}
         {copy.canContact && view.contact_url && (
           <Button type="button" size="sm" variant="outline" asChild>
-            <a href={view.contact_url} target="_blank" rel="noreferrer">
+            <a href={`${view.contact_url}?start=chat`} target="_blank" rel="noreferrer">
               Написать администратору
             </a>
           </Button>
@@ -571,7 +575,8 @@ export default function PortalPage() {
   }, [activeClient, protocol])
 
   const appLink = resolveAppDownload(data?.app_links, protocol, os)
-  const status = portalStatusForProtocol(activeClient, protocol)
+  const status =
+    portalStatusForProtocol(activeClient, protocol) ?? (data?.kind === 'user' ? data.access : undefined)
   const closedAccess: ClosedAccessView | null =
     data && data.kind === 'user' ? (data.closed_access ?? null) : null
 
@@ -688,7 +693,7 @@ export default function PortalPage() {
           />
           <StatCard
             label="Статус"
-            value={status?.status_label || 'Активна'}
+            value={status?.status_label || '—'}
             icon={<CheckCircle2 size={14} />}
             tone={statusToneClass(status?.status)}
           />
@@ -700,7 +705,7 @@ export default function PortalPage() {
           />
           <StatCard
             label="Трафик"
-            value={status?.traffic_label || '0 B / ∞'}
+            value={status?.traffic_label || '—'}
             icon={<ArrowLeftRight size={14} />}
             tone="border-teal-400/30 bg-teal-400/10 text-teal-300"
           />
@@ -828,7 +833,13 @@ export default function PortalPage() {
           </section>
         )}
 
-        {!activeClient && (
+        {data.servers_unavailable && (
+          <p role="status" className="rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            Часть серверов сейчас не отвечает, поэтому показаны не все профили. Обновите страницу через несколько минут.
+          </p>
+        )}
+
+        {!activeClient && !data.servers_unavailable && (
           <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
             <p className="text-sm text-slate-300">
               Сейчас нет доступных профилей. Попробуйте позже или обратитесь к администратору.

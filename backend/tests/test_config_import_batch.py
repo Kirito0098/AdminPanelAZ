@@ -193,3 +193,19 @@ def test_node_error_text_is_not_taken_for_clients(db, monkeypatch):
     with pytest.raises(HTTPException):
         config_import.import_clients_from_disk(db, node, owner_id=1)
     assert [row.client_name for row in db.query(VpnConfig)] == ["ivan"]
+
+
+def test_unmanaged_clients_are_those_without_a_panel_row(db, monkeypatch):
+    node = _node(db)
+    db.add(VpnConfig(node_id=node.id, client_name="Ivan", vpn_type=VpnType.openvpn, owner_id=1))
+    db.commit()
+    adapter = MagicMock()
+    adapter.list_openvpn_clients.return_value = ["ivan", "ghost"]
+    adapter.list_wireguard_clients.return_value = ["ivan"]
+    adapter.list_amneziawg2_clients.side_effect = HTTPException(404, "нет AWG2")
+    monkeypatch.setattr(config_import, "get_adapter_for_node", lambda _node: adapter)
+
+    assert config_import.list_unmanaged_clients(db, node) == [
+        {"client_name": "ghost", "vpn_type": "openvpn"},
+        {"client_name": "ivan", "vpn_type": "wireguard"},
+    ]

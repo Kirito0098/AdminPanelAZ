@@ -73,16 +73,16 @@ p{margin:0}
       out = '<p class="card m">Портал ещё не настроен.</p>';
     } else if (d.e && d.u) {
       out = '<div class="card"><p class="u">' + d.u + "</p>" +
-        '<p class="m">' + (d.x ? "Действует до " + d.x : "Срок действия не ограничен") + "</p></div>" +
+        '<p class="m">' + "Ссылка постоянная" + "</p></div>" +
         '<div class="nav"><button data-copy="' + d.u + '">Скопировать</button>' +
         '<button data-open="' + d.u + '">Открыть</button>' +
         (CONFIRM
           ? '<button class="p" data-a="r">Точно</button><button data-cancel="1">Отмена</button>'
           : '<button data-ask="1">Перевыпустить</button>') + "</div>";
     } else {
-      out = '<p class="card m">' + (d.q ? "Срок действия ссылки истёк." : "Ссылка ещё не создана.") + "</p>" +
+      out = '<p class="card m">' + "Ссылка ещё не создана." + "</p>" +
         '<div class="nav"><button class="p" data-a="c">' +
-        (d.q ? "Получить новую" : "Получить ссылку") + "</button></div>";
+        "Получить ссылку" + "</button></div>";
     }
     ROOT.innerHTML = out;
     bind();
@@ -128,25 +128,12 @@ p{margin:0}
 
 
 def _state(db: Session, user: User) -> dict:
-    ttl_days = get_portal_link_ttl_days(db)
     if not resolve_portal_base_url(db):
-        return {"a": 0, "t": ttl_days}
+        return {"a": 0}
     row = _active_user_token(db, user_id=user.id)
     if row is None:
-        return {"a": 1, "e": 0, "t": ttl_days, "q": 0}
-    expires = portal_link_expires_at(row.created_at, ttl_days)
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    if expires is not None and now >= expires:
-        # Без адреса карточка предложит получить новую ссылку, а не откроет мёртвую.
-        return {"a": 1, "e": 0, "t": ttl_days, "q": 1}
-    return {
-        "a": 1,
-        "e": 1,
-        "u": portal_page_url(db, row.token),
-        "x": expires.strftime("%d.%m.%Y") if expires else "",
-        "t": ttl_days,
-        "q": 0,
-    }
+        return {"a": 1, "e": 0}
+    return {"a": 1, "e": 1, "u": portal_page_url(db, row.token)}
 
 
 async def send_portal_card(
@@ -241,12 +228,7 @@ async def handle_query(
     code = "ok"
     try:
         if data == "c":
-            current = _active_user_token(db, user_id=user.id)
-            ttl = get_portal_link_ttl_days(db)
-            if current is not None and _expired(current, ttl):
-                rotate_user_portal_token(db, user_id=user.id)
-            elif current is None:
-                get_or_create_user_portal_token(db, user_id=user.id)
+            get_or_create_user_portal_token(db, user_id=user.id)
         elif data == "r":
             rotate_user_portal_token(db, user_id=user.id)
         else:
@@ -265,8 +247,3 @@ async def handle_query(
     if code != "ok" or not bot_token:
         return
     await apply_state(db, row, bot_token=bot_token, new_state=new_state)
-
-
-def _expired(row, ttl_days: int) -> bool:
-    expires = portal_link_expires_at(row.created_at, ttl_days)
-    return bool(expires is not None and datetime.now(timezone.utc).replace(tzinfo=None) >= expires)

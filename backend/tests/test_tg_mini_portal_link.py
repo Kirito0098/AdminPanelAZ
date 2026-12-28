@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-
 import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
@@ -13,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import get_tg_mini_user
 from app.database import Base, get_db
-from app.models import User, UserPortalToken, UserRole
+from app.models import User, UserRole
 from app.routers.tg_mini import me_portal
 from app.routers.tg_mini.me_portal import router as me_portal_router
 from app.services import client_portal
@@ -48,7 +46,6 @@ class _Features:
 @pytest.fixture(autouse=True)
 def portal_ready(monkeypatch):
     monkeypatch.setattr(me_portal, "get_feature_service", lambda: _Features(True))
-    monkeypatch.setattr(me_portal, "get_portal_link_ttl_days", lambda db: 30)
     monkeypatch.setattr(me_portal, "resolve_portal_base_url", lambda db: "https://portal.example")
     monkeypatch.setattr(
         client_portal, "resolve_portal_base_url", lambda db: "https://portal.example"
@@ -106,8 +103,6 @@ def test_user_creates_and_reuses_own_link(client, db):
     body = created.json()
     assert body["exists"] is True
     assert body["url"].startswith("https://portal.example/p/")
-    assert body["ttl_days"] == 30
-    assert body["expired"] is False
 
     again = client.post("/api/tg-mini/me/portal-link")
     assert again.json()["url"] == body["url"]
@@ -123,25 +118,6 @@ def test_links_of_two_users_differ(client, db):
     petr_url = client.post("/api/tg-mini/me/portal-link").json()["url"]
 
     assert ivan_url != petr_url
-
-
-def test_expired_link_is_rotated_on_request(client, db):
-    user = _user(db, "ivan")
-    old = UserPortalToken(
-        token="old-token",
-        user_id=user.id,
-        created_at=datetime.utcnow() - timedelta(days=40),
-    )
-    db.add(old)
-    db.commit()
-    client.app.dependency_overrides[get_tg_mini_user] = lambda: user
-
-    expired = client.get("/api/tg-mini/me/portal-link")
-    assert expired.json()["expired"] is True
-
-    renewed = client.post("/api/tg-mini/me/portal-link").json()
-    assert renewed["expired"] is False
-    assert renewed["url"] != "https://portal.example/p/old-token"
 
 
 def test_portal_not_ready_is_explained(client, db, monkeypatch):

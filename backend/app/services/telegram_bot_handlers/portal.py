@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import HTTPException
 
 from app.services import telegram_bot_i18n as i18n
@@ -14,27 +12,9 @@ from app.services.telegram_bot_handlers.base import BotContext, unlinked_message
 
 def _fallback_link(ctx: BotContext) -> tuple[str | None, str | None]:
     """Создать/получить ссылку для текстового фолбэка. (url, error)."""
-    from app.services.client_portal import (
-        _active_user_token,
-        get_or_create_user_portal_token,
-        portal_page_url,
-        rotate_user_portal_token,
-    )
-    from app.services.portal_link_settings import (
-        get_portal_link_ttl_days,
-        portal_link_expires_at,
-    )
+    from app.services.client_portal import get_or_create_user_portal_token, portal_page_url
 
-    ttl_days = get_portal_link_ttl_days(ctx.db)
-    row = _active_user_token(ctx.db, user_id=ctx.user.id)
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    expires = (
-        portal_link_expires_at(row.created_at, ttl_days) if row is not None else None
-    )
-    if row is not None and expires is not None and now >= expires:
-        row = rotate_user_portal_token(ctx.db, user_id=ctx.user.id)
-    elif row is None:
-        row = get_or_create_user_portal_token(ctx.db, user_id=ctx.user.id)
+    row = get_or_create_user_portal_token(ctx.db, user_id=ctx.user.id)
     try:
         return portal_page_url(ctx.db, row.token), None
     except HTTPException as exc:

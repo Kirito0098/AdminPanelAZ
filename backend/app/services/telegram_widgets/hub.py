@@ -28,6 +28,7 @@ from app.services.telegram_bot_handlers.menu_matrix import action_available
 from app.services.telegram_widgets.access_request import widgets_enabled
 from app.services.telegram_widgets.common import apply_state, state_text
 from app.services.user_access_requests import PENDING_REQUEST_TTL_DAYS
+from app.services.user_closed_access import access_label
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +158,7 @@ p{margin:0}
     if (d.r === "user") {
       return head("Мой доступ", d.n || "") +
         '<div class="card kpi"><div><b>' + esc(d.u ? d.u.c : 0) + "</b><span>конфигов</span></div>" +
-        "<div><b>" + esc((d.u && d.u.until) || "бессрочно") + "</b><span>доступ до</span></div></div>" + nav();
+        "<div><b>" + esc((d.u && d.u.until) || "—") + "</b><span>доступ</span></div></div>" + nav();
     }
     var s = d.st;
     if (!s) { return head("Статус", "") + '<p class="sub">Нет данных</p>' + nav(); }
@@ -345,10 +346,6 @@ def _view_allowed(role: str, view: str) -> bool:
     return False
 
 
-def _fmt_until(value: datetime | None) -> str:
-    return value.strftime("%d.%m.%Y") if isinstance(value, datetime) else ""
-
-
 def _pending_cutoff() -> datetime:
     return datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS)
 
@@ -441,7 +438,7 @@ def _user_summary(db: Session, user: User) -> dict:
 
     return {
         "c": len(list_user_configs(db, user)),
-        "until": _fmt_until(user.access_until),
+        "until": access_label(user),
     }
 
 

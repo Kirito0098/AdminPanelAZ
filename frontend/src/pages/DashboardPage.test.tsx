@@ -23,6 +23,8 @@ const api = vi.hoisted(() => ({
   getMonitoring: vi.fn(),
   importConfigsCsv: vi.fn(),
   syncConfigs: vi.fn(),
+  downloadProfileFile: vi.fn(),
+  getUnmanagedClients: vi.fn(async (): Promise<{ client_name: string; vpn_type: string }[]> => []),
   getUsers: vi.fn(),
 }))
 
@@ -356,6 +358,13 @@ describe('DashboardPage и медленный мониторинг', () => {
 })
 
 describe('DashboardPage синхронизация', () => {
+  it('показывает клиентов узла, которых нет в панели', async () => {
+    api.getUnmanagedClients.mockResolvedValueOnce([{ client_name: 'ghost', vpn_type: 'openvpn' }])
+    renderPage()
+
+    expect(await screen.findByText(/ghost/)).toBeTruthy()
+  })
+
   it('удаляет клиентов из панели только после подтверждения', async () => {
     const refusal = Object.assign(new api.ApiError('На узле нет клиентов'), {
       status: 409,
