@@ -37,6 +37,8 @@ def test_git_pull_reports_not_updated_when_up_to_date(tmp_path, monkeypatch):
 
 def test_apply_node_update_skips_pip_and_restart_when_up_to_date(monkeypatch):
     steps: list[str] = []
+    # An agent started by another test leaves its commit here.
+    monkeypatch.setattr(node_update, "_running_commit", "")
     monkeypatch.setattr(node_update, "missing_mtls_files_for_restart", lambda: [])
     monkeypatch.setattr(
         node_update,
