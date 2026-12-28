@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 from datetime import datetime, timezone, tzinfo
+from threading import Lock
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,6 +20,13 @@ _IFACE_LIST_TTL_S = 30.0
 
 _vnstat_avail_cache: tuple[float, bool] | None = None
 _iface_list_cache: tuple[float, dict] | None = None
+
+
+# (taken at, total, idle, percent)
+_cpu_sample: tuple[float, float, float, float] | None = None
+_cpu_sample_lock = Lock()
+_CPU_SAMPLE_MIN_AGE_S = 2
+_CPU_SAMPLE_MAX_AGE_S = 120
 
 
 def vnstat_bin() -> str:
@@ -252,18 +260,36 @@ def collect_interface_groups() -> dict[str, list[str]]:
     }
 
 
+def shared_cpu_percent() -> float:
+    """Host CPU load since the previous sample, one sample for every caller.
+
+    psutil keeps the previous reading per thread, so in a thread pool it returned zeros
+    and the callers cut each other's interval to milliseconds.
+    """
+    global _cpu_sample
+    with _cpu_sample_lock:
+        now = time.monotonic()
+        if _cpu_sample is None or now - _cpu_sample[0] > _CPU_SAMPLE_MAX_AGE_S:
+            value = psutil.cpu_percent(interval=0.5)
+        elif now - _cpu_sample[0] < _CPU_SAMPLE_MIN_AGE_S:
+            return _cpu_sample[3]
+        else:
+            value = None
+        times = psutil.cpu_times()
+        idle = times.idle + getattr(times, "iowait", 0.0)
+        # Linux counts guest time inside user/nice as well.
+        total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
+        if value is None:
+            elapsed = total - _cpu_sample[1]
+            value = 100 * (1 - (idle - _cpu_sample[2]) / elapsed) if elapsed > 0 else _cpu_sample[3]
+        value = min(100.0, max(0.0, value))
+        _cpu_sample = (time.monotonic(), total, idle, value)
+        return value
+
+
 class ServerMonitorService:
-    def __init__(self):
-        self._cpu_ready = False
-
-    def _ensure_cpu(self):
-        if not self._cpu_ready:
-            psutil.cpu_percent(interval=None)
-            self._cpu_ready = True
-
     def get_metrics(self, *, accurate_cpu: bool = False) -> dict:
-        self._ensure_cpu()
-        cpu = psutil.cpu_percent(interval=1 if accurate_cpu else None)
+        cpu = psutil.cpu_percent(interval=1) if accurate_cpu else shared_cpu_percent()
         mem = psutil.virtual_memory()
         disk = psutil.disk_usage("/")
         boot = psutil.boot_time()
@@ -357,8 +383,15 @@ class ServerMonitorService:
         def to_mbps_from_5min_bytes(b: int) -> float:
             return round((int(b) * 8) / (300 * 1_000_000), 3)
 
-        def to_mbps_avg_per_day(bytes_val: int) -> float:
-            return round((int(bytes_val) * 8) / (86_400 * 1_000_000), 3)
+        now_local = datetime.now(_node_timezone())
+
+        def to_mbps_avg_per_day(bytes_val: int, date: dict) -> float:
+            seconds = 86_400
+            if (date.get("year"), date.get("month"), date.get("day")) == (
+                now_local.year, now_local.month, now_local.day
+            ):
+                seconds = max(300, now_local.hour * 3600 + now_local.minute * 60)
+            return round((int(bytes_val) * 8) / (seconds * 1_000_000), 3)
 
         labels: list[str] = []
         timestamps: list[str] = []
@@ -382,8 +415,8 @@ class ServerMonitorService:
                 date = d.get("date") or {}
                 labels.append(f"{int(date.get('day', 0)):02d}.{int(date.get('month', 0)):02d}")
                 timestamps.append(bandwidth_point_timestamp(date, {"hour": 0, "minute": 0}))
-                rx_mbps.append(to_mbps_avg_per_day(d.get("rx", 0)))
-                tx_mbps.append(to_mbps_avg_per_day(d.get("tx", 0)))
+                rx_mbps.append(to_mbps_avg_per_day(d.get("rx", 0), date))
+                tx_mbps.append(to_mbps_avg_per_day(d.get("tx", 0), date))
 
         days_sorted = sorted(days, key=sort_key_dt)
 
@@ -512,9 +545,7 @@ _server_monitor: ServerMonitorService | None = None
 
 
 def get_server_monitor() -> ServerMonitorService:
-    """Return a process-wide monitor so psutil CPU deltas persist between polls."""
     global _server_monitor
     if _server_monitor is None:
         _server_monitor = ServerMonitorService()
-        _server_monitor._ensure_cpu()
     return _server_monitor

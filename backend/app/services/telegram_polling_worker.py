@@ -96,5 +96,8 @@ async def run_telegram_polling_loop() -> None:
             raise
         except Exception as exc:  # noqa: BLE001 - a relay/Bot API failure pauses and retries the loop
             logger.warning("Telegram polling through relay node failed: %s", exc)
-            await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
+            try:
+                await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
+            except Exception:  # noqa: BLE001 - a busy database must not end the polling loop
+                logger.warning("Telegram polling error was not saved", exc_info=True)
             await asyncio.sleep(ERROR_PAUSE_SECONDS)

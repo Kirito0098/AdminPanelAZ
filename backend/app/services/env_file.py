@@ -7,8 +7,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.config import get_settings
 from app.services.atomic_file import atomic_write_text
 
+_BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -99,3 +101,28 @@ class EnvFileService:
                 return True
         return False
 
+
+def adopt_env_file_settings(prefixes: tuple[str, ...], env_file: Path | None = None) -> None:
+    """Take settings another panel process wrote to ``.env``: ``os.environ`` keeps the start-up values."""
+    path = env_file or _BACKEND_ENV_FILE
+    if not path.is_file():
+        return
+    changed = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        key, separator, value = raw.strip().partition("=")
+        if separator and key.startswith(prefixes) and os.environ.get(key) != value.strip():
+            os.environ[key] = value.strip()
+            changed = True
+    if changed:
+        get_settings.cache_clear()
+
+
+RETENTION_ENV_PREFIXES = (
+    "RETENTION_",
+    "TRAFFIC_SAMPLE_RETENTION_DAYS",
+    "TRAFFIC_SESSION_RETENTION_DAYS",
+    "ACTION_LOG_RETENTION_DAYS",
+    "RESOURCE_METRICS_RETENTION_DAYS",
+    "PANEL_RESOURCE_METRICS_RETENTION_DAYS",
+)
+CIDR_SCHEDULE_ENV_PREFIXES = ("CIDR_DB_REFRESH_",)

@@ -44,11 +44,11 @@ from app.services.profile_download_name import build_profile_download_filename, 
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
+from app.services.traffic.ha_aggregate import resolve_traffic_scope
 from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic_limit import (
     AMNEZIAWG2_PROTOCOL,
     TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
-    get_client_consumed_traffic_bytes,
     get_traffic_limit_period_bounds,
     human_bytes,
     resolve_traffic_limit_state,
@@ -1051,18 +1051,23 @@ def _traffic_by_protocol_for_clients(
     clients: dict[str, set[str]],
     policies: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Per-protocol traffic for portal clients, matching stored names case-insensitively."""
+    """Per-protocol traffic for portal clients, matching stored names case-insensitively.
+
+    A limit counts on every node separately, so a limited protocol shows this node only;
+    without a limit the client sees the sum over the HA group.
+    """
     requested_names = {
         (name or "").strip().lower(): name for name in clients if (name or "").strip()
     }
     result: dict[str, dict[str, int]] = {name: {} for name in clients}
     if not requested_names:
         return result
+    scope_ids = resolve_traffic_scope(db, node_id).node_ids
 
     variants: dict[str, list[str]] = {}
     for (stored_name,) in (
         db.query(UserTrafficStatProtocol.common_name)
-        .filter(UserTrafficStatProtocol.node_id == node_id)
+        .filter(UserTrafficStatProtocol.node_id.in_(scope_ids))
         .distinct()
         .all()
     ):
@@ -1085,6 +1090,7 @@ def _traffic_by_protocol_for_clients(
                 periods_needed.add(period)
 
     totals: dict[str, dict[str, int]] = {}
+    group_totals: dict[str, dict[str, int]] = {}
     window_totals: dict[int, dict[str, dict[str, int]]] = {period: {} for period in periods_needed}
     all_variants = sorted({name for names in variants.values() for name in names})
     now = datetime.now(timezone.utc)
@@ -1099,25 +1105,28 @@ def _traffic_by_protocol_for_clients(
     )
     created_at = created_at_not_indexed()
     for chunk in _name_chunks(all_variants):
-        for stored_name, protocol_type, total in (
+        for stat_node_id, stored_name, protocol_type, total in (
             db.query(
+                UserTrafficStatProtocol.node_id,
                 UserTrafficStatProtocol.common_name,
                 UserTrafficStatProtocol.protocol_type,
                 func.sum(total_expr),
             )
             .filter(
-                UserTrafficStatProtocol.node_id == node_id,
+                UserTrafficStatProtocol.node_id.in_(scope_ids),
                 UserTrafficStatProtocol.common_name.in_(chunk),
             )
             .group_by(
+                UserTrafficStatProtocol.node_id,
                 UserTrafficStatProtocol.common_name,
                 UserTrafficStatProtocol.protocol_type,
             )
             .all()
         ):
-            bucket = totals.setdefault(str(stored_name), {})
             ptype = str(protocol_type or "")
-            bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
+            for target in (group_totals, totals) if stat_node_id == node_id else (group_totals,):
+                bucket = target.setdefault(str(stored_name), {})
+                bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
         for period, (start, end) in bounds.items():
             if start is None or end is None:
                 continue
@@ -1152,7 +1161,11 @@ def _traffic_by_protocol_for_clients(
         for protocol in protocols:
             allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
             period = protocol_periods.get((client_name, protocol))
-            source = window_totals.get(period, {}) if period is not None else totals
+            limited = getattr((policies.get(client_name) or {}).get(protocol), "traffic_limit_bytes", None)
+            if period is not None:
+                source = window_totals.get(period, {})
+            else:
+                source = totals if limited else group_totals
             consumed = sum(
                 _sum_protocol_traffic(source.get(stored, {}), allowed) for stored in stored_names
             )
@@ -1168,17 +1181,9 @@ def _traffic_for_client_protocols(
     policy_map: dict[str, object],
     protocols: set[str],
 ) -> dict[str, int]:
-    traffic: dict[str, int] = {}
-    for protocol in protocols:
-        allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
-        traffic[protocol] = get_client_consumed_traffic_bytes(
-            db,
-            client_name=client_name,
-            node_id=node_id,
-            period_days=_portal_traffic_period(policy_map.get(protocol)),
-            protocol_types=allowed,
-        )
-    return traffic
+    return _traffic_by_protocol_for_clients(
+        db, node_id=node_id, clients={client_name: protocols}, policies={client_name: policy_map}
+    )[client_name]
 
 
 def _earliest_datetime(values: list[datetime | None]) -> datetime | None:

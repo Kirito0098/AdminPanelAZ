@@ -24,7 +24,7 @@ from app.schemas import (
     VisibleVpnProfilesPolicy,
 )
 from app.services.admin_notify import admin_notify_service
-from app.services.env_file import EnvFileService
+from app.services.env_file import RETENTION_ENV_PREFIXES, EnvFileService, adopt_env_file_settings
 from app.services.file_editor import EDITABLE_FILES, normalize_edit_file
 from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
 from app.services.config_apply_queue import enqueue_doall_and_replicate
@@ -185,7 +185,9 @@ def update_settings(
             current_user.noc_weekly_dow = raw
         db.add(current_user)
 
-    if current_user.role.value == "admin":
+    lists_sent = any(getattr(payload, name) is not None for name in _SETTINGS_FIELD_TO_FILE_KEY)
+    # Theme and timezone belong to the user, not to the node: a replica must not refuse them.
+    if current_user.role.value == "admin" and lists_sent:
         require_ha_primary_for_config_ops(db)
         adapter = get_active_adapter(db)
         changed_file_keys: list[str] = []
@@ -285,6 +287,7 @@ def update_monitor_settings(
 
 @router.get("/retention", response_model=RetentionSettingsResponse)
 def get_retention_settings(_: User = Depends(require_admin)):
+    adopt_env_file_settings(RETENTION_ENV_PREFIXES, ENV_FILE)
     cfg = load_app_config()
     return RetentionSettingsResponse(
         enabled=cfg.retention_enabled,

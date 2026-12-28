@@ -11,11 +11,11 @@ from typing import Any, Literal
 import psutil
 
 from app.config import get_settings
+from app.services.server_monitor import shared_cpu_percent
 from app.services.shared_helpers import utcnow_naive as _utcnow
 
 settings = get_settings()
 
-_CPU_READY = False
 _EXCLUDED_PATH_MARKERS = ("/opt/adminantizapret",)
 _MANAGED_VPN_PROCESS_NAMES = frozenset(
     {
@@ -29,13 +29,6 @@ _MANAGED_VPN_PROCESS_NAMES = frozenset(
     }
 )
 StackRole = Literal["panel", "node_agent", "managed_vpn"]
-
-
-def _ensure_cpu() -> None:
-    global _CPU_READY
-    if not _CPU_READY:
-        psutil.cpu_percent(interval=None)
-        _CPU_READY = True
 
 
 def _safe_cmdline(proc: psutil.Process) -> str:
@@ -264,7 +257,7 @@ def _match_frontend_dev(cmd: str) -> bool:
 
 
 def _collect_host_metrics() -> dict[str, Any]:
-    cpu = psutil.cpu_percent(interval=None) or 0.0
+    cpu = shared_cpu_percent()
     mem = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
     load_1: float | None = None
@@ -292,7 +285,6 @@ def _collect_host_metrics() -> dict[str, Any]:
 
 def collect_panel_metrics() -> dict[str, Any]:
     """RAM snapshot: AdminPanelAZ + local node agent + VPN services under ANTIZAPRET_PATH."""
-    _ensure_cpu()
     stacks = _scan_stack_processes()
 
     node_agent_stats = _proc_stats(stacks["node_agent"])

@@ -203,7 +203,10 @@ def _attempt_incremental_heal(
 
 
 def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, bool]:
-    """Verify and heal one group; returns (drift item for notification, stop the tick)."""
+    """Verify and heal one group; returns (drift item for notification, the check ended in "ready").
+
+    ``(None, False)`` means the check was skipped: that says nothing about the group's health.
+    """
     prior_verify: dict[str, Any] | None = None
     if group.last_verify_result:
         try:
@@ -220,7 +223,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     result = verify_sync_group(db, group)
 
     if result.get("ready"):
-        return None, False
+        return None, True
     if group_is_pending(db, group) or replica_sync_in_progress(group.id):
         return None, False
 
@@ -230,7 +233,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     heal = _HealOutcome()
     if auto_heal and not heal_suspended:
         if background_pause_requested():
-            return None, True
+            return None, False
         heal = _attempt_incremental_heal(db, group, result)
         if heal.attempted and heal.ok:
             result = verify_sync_group(db, group)
@@ -240,7 +243,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
                     group.name,
                     group.shared_domain,
                 )
-                return None, False
+                return None, True
 
     # Дрейф (файлы скопированы, runtime не применён) — не неудачная попытка
     # автолечения: счётчик растёт только на реальные ошибки и на непонятное
@@ -322,14 +325,14 @@ def reconcile_sync_groups_once() -> dict:
                 continue
             checked += 1
             try:
-                drift_item, stop_tick = _reconcile_group(db, group)
+                drift_item, healthy = _reconcile_group(db, group)
             except Exception as exc:  # noqa: BLE001 - one group must not stop the tick
                 logger.warning("Node sync reconcile: group %s failed: %s", group_id, exc)
                 db.rollback()
                 continue
             if drift_item is not None:
                 drift_groups.append(drift_item)
-            elif not stop_tick and not group_is_pending(db, group):
+            elif healthy and not group_is_pending(db, group):
                 healthy_groups.append(
                     {
                         "group_id": group_id,
@@ -337,9 +340,6 @@ def reconcile_sync_groups_once() -> dict:
                         "shared_domain": group.shared_domain,
                     }
                 )
-            if stop_tick:
-                logger.info("Node sync reconcile stopped: backup restore in progress")
-                break
         return {
             "node_sync_reconcile": "ok",
             "checked": checked,

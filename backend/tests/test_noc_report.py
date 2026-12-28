@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, TrafficSessionState
+from app.models import ConnectionCountSample, Node, NodeStatus, TrafficSessionState
 from app.services import alert_rules as alert_rules_service
 from app.services import noc_report
 
@@ -52,9 +52,6 @@ def _session(
     node_id: int,
     name: str,
     profile: str,
-    *,
-    connected_since_ts: int = 0,
-    last_seen_at: datetime | None = None,
 ) -> None:
     db.add(
         TrafficSessionState(
@@ -62,9 +59,7 @@ def _session(
             session_key=f"{profile}|{name}",
             profile=profile,
             common_name=name,
-            connected_since_ts=connected_since_ts,
             is_active=True,
-            last_seen_at=last_seen_at,
         )
     )
     db.commit()
@@ -78,53 +73,33 @@ def test_alert_rule_session_counts_exclude_awg2_from_openvpn(db):
     _session(db, node.id, "awg2-1", "antizapret-awg2")
     _session(db, node.id, "awg2-2", "vpn-awg2")
 
-    assert alert_rules_service._session_counts(db) == (1, 2)
+    assert alert_rules_service._session_counts(db) == {"openvpn": 1, "wireguard": 2, "amneziawg2": 2}
 
 
-def test_noc_summary_excludes_awg2_from_openvpn_and_wireguard(db, monkeypatch):
-    monkeypatch.setattr(noc_report, "is_awg2_enabled", lambda _db: False)
-    node = _node(db)
-    _session(db, node.id, "ovpn-1", "antizapret-udp")
-    _session(db, node.id, "wg-1", "antizapret-wg")
-    _session(db, node.id, "awg2-1", "antizapret-awg2")
-
-    summary = noc_report.build_noc_summary(db)
-
-    assert summary["total_openvpn"] == 1
-    assert summary["total_wireguard"] == 1
-    node_line = next(item for item in summary["nodes"] if item["node_id"] == node.id)
-    assert node_line["openvpn"] == 1
-    assert node_line["wireguard"] == 1
-
-
-def test_noc_period_session_stats_exclude_awg2(db):
-    node = _node(db)
+def test_noc_connections_come_from_the_history_and_are_unknown_without_it(db, monkeypatch):
+    monkeypatch.setattr(noc_report, "is_awg2_enabled", lambda _db: True)
+    first, second = _node(db), _node(db, "node-b")
     until = datetime(2026, 1, 1, 12, 0, 0)
-    since = until - timedelta(minutes=1)
-    connected_ts = int((since - timedelta(minutes=5)).replace(tzinfo=timezone.utc).timestamp())
-    _session(db, node.id, "ovpn-1", "antizapret-udp", connected_since_ts=connected_ts)
-    _session(
-        db,
-        node.id,
-        "wg-1",
-        "antizapret-wg",
-        last_seen_at=until - timedelta(seconds=10),
-    )
-    _session(
-        db,
-        node.id,
-        "awg2-1",
-        "antizapret-awg2",
-        last_seen_at=until - timedelta(seconds=30),
-    )
+    window = {"since": until - timedelta(days=1), "until": until}
 
-    stats_by_node, fleet_peaks = noc_report._session_stats_by_node(
-        db, since=since, until=until
-    )
+    empty = noc_report.build_noc_report_data(db, period="daily", **window)["summary"]
+    for minute, node, counts in ((1, first, (4, 1, 0)), (1, second, (2, 0, 3)), (2, first, (0, 3, 0)), (2, second, (2, 0, 3))):
+        db.add(
+            ConnectionCountSample(
+                node_id=node.id,
+                openvpn_count=counts[0],
+                wireguard_count=counts[1],
+                amneziawg2_count=counts[2],
+                created_at=until - timedelta(minutes=minute),
+            )
+        )
+    db.commit()
+    summary = noc_report.build_noc_report_data(db, period="daily", **window)["summary"]
 
-    assert stats_by_node[node.id]["openvpn"] == 1.0
-    assert stats_by_node[node.id]["wireguard"] == 1.0
-    assert fleet_peaks["openvpn_peak"] == 1
+    assert empty["total_openvpn"] is None
+    assert [summary[f"total_{name}"] for name in ("openvpn", "wireguard", "amneziawg2")] == [4.0, 2.0, 3.0]
+    assert summary["total_openvpn_peak"] == 6
+    assert [node["wireguard_peak"] for node in summary["nodes"]] == [3, 0]
 
 
 class _Scheduler:

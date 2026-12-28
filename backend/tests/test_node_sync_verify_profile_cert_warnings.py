@@ -163,7 +163,7 @@ def test_ready_verify_with_certificate_warnings_does_not_touch_the_failure_count
 
     monkeypatch.setattr(reconcile_worker, "_attempt_incremental_heal", _unexpected_heal)
 
-    drift_item, stop_tick = reconcile_worker._reconcile_group(MagicMock(), group)
+    drift_item, healthy = reconcile_worker._reconcile_group(MagicMock(), group)
 
     assert drift_item is None
-    assert stop_tick is False
+    assert healthy is True

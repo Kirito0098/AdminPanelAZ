@@ -41,7 +41,7 @@ from app.services.antizapret import AntiZapretService
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.node_adapter import LocalNodeAdapter, NodeAdapter, RemoteNodeAdapter
 from app.services.node_http_gate import NodeHttpBusy, NodeHttpTimeout
-from app.services.node_health import HEALTH_METADATA_KEYS
+from app.services.node_health import CLOCK_SKEW_WARN_SECONDS, HEALTH_METADATA_KEYS, clock_skew_seconds
 from app.services.node_transport import TRANSPORT_SSH, get_transport, node_uses_tls, resolve_transport_id
 from app.services.proxy_node_adapter import ProxyNodeAdapter
 
@@ -661,6 +661,11 @@ def update_node_from_health(node: Node, health: dict, db: Session) -> None:
                 set_meta(key, health[key])
         set_meta("last_health_ok_at", now_iso)
         del_meta("last_link_error")
+        skew = clock_skew_seconds(health.get("timestamp"))
+        if abs(skew) >= CLOCK_SKEW_WARN_SECONDS:
+            set_meta("clock_skew_seconds", skew)
+        else:
+            del_meta("clock_skew_seconds")
         if health.get("error"):
             set_meta("last_error", health["error"])
         else:

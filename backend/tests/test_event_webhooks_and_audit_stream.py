@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from types import SimpleNamespace
 
 import pytest
@@ -403,3 +405,61 @@ def test_receiver_refusal_is_not_a_delivery(db, monkeypatch, status_code, expect
     db.expire_all()
     row = db.query(WebhookDelivery).one()
     assert (row.status, row.last_status_code) == (expected, status_code)
+
+
+def _pending(url: str, *, destination_type: str = "http", created_ago: timedelta = timedelta()) -> WebhookDelivery:
+    now = datetime.now(timezone.utc)
+    return WebhookDelivery(
+        event_action="node_offline",
+        payload_json='{"text": "node down"}',
+        url=url,
+        destination_type=destination_type,
+        status="pending",
+        attempts=0,
+        next_retry_at=now,
+        created_at=now.replace(tzinfo=None) - created_ago,
+    )
+
+
+def test_silent_address_does_not_hold_the_others(db, monkeypatch):
+    monkeypatch.setattr(event_webhooks_mod, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    asked: list[str] = []
+
+    def deliver(_db, row, _secret):
+        asked.append(row.url)
+        return (True, 204, None) if row.url == "good" else (False, None, "timeout")
+
+    monkeypatch.setattr(event_webhook_service, "_deliver_row", deliver)
+    db.add_all([*(_pending("dead") for _ in range(30)), _pending("good"), _pending("good")])
+    db.commit()
+
+    event_webhook_service.process_pending_deliveries()
+
+    assert sorted(asked) == ["dead", "good", "good"]
+    assert event_webhook_service.get_settings(db)["pending_count"] == 30
+
+
+@pytest.mark.parametrize(
+    ("created_ago", "delivered", "expected"),
+    [
+        (timedelta(hours=1), True, "delivered"),
+        (timedelta(hours=1), False, "pending"),
+        (timedelta(hours=7), False, "failed"),
+    ],
+)
+def test_late_telegram_alert_is_repeated_for_hours_only(db, monkeypatch, created_ago, delivered, expected):
+    monkeypatch.setattr(event_webhooks_mod, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr("app.services.admin_notify.can_send_admin_telegram", lambda _db: True)
+    monkeypatch.setattr(
+        "app.services.telegram.send_tg_message_result", lambda *_a: (delivered, 200 if delivered else None)
+    )
+    db.add(User(username="root", password_hash="x", role=UserRole.admin, telegram_id="42"))
+    db.add_all([_pending("42", destination_type="telegram", created_ago=created_ago), _pending("7", destination_type="telegram")])
+    db.commit()
+
+    event_webhook_service.process_pending_deliveries()
+
+    db.expire_all()
+    statuses = {row.url: row.status for row in db.query(WebhookDelivery)}
+    # "7" is not an admin of the panel any more.
+    assert statuses == {"42": expected, "7": "failed"}

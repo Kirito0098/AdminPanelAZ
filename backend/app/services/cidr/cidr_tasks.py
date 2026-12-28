@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
+from app.cidr_database import resolve_cidr_db_path
+from app.services.antizapret_settings import setup_file_lock
 from app.services.background_tasks import background_task_service
 
 CIDR_TASK_RETENTION = timedelta(hours=2)
@@ -24,7 +26,7 @@ ACTIVE_PIPELINE_TASK_TYPES = (
 CIDR_TASK_CANCELLED_MESSAGE = "Операция отменена: превышено время выполнения"
 
 # Serializes "pipeline is idle" check with task creation: two tabs can otherwise
-# both pass the check and start two pipelines. One uvicorn process == one lock.
+# both pass the check and start two pipelines. The file lock covers other panel processes.
 _PIPELINE_LOCK = threading.Lock()
 
 # Cooperative cancel flags: a stale task keeps writing until the runner notices.
@@ -107,9 +109,9 @@ def start_pipeline_task(
     Returns ``(task_id, active_task)``. ``active_task`` is the running task of
     the same type (callers keep answering ``queued: true`` with its id); a task
     of another type raises 409. Holding ``_PIPELINE_LOCK`` makes the
-    check-then-create pair race-free inside one uvicorn process.
+    check-then-create pair race-free.
     """
-    with _PIPELINE_LOCK:
+    with _PIPELINE_LOCK, setup_file_lock(resolve_cidr_db_path().with_name("cidr-pipeline")):
         active = find_active_pipeline_task(exclude_task_type=task_type)
         if active:
             raise _pipeline_busy_error(active)
@@ -209,6 +211,10 @@ def _cancellable_progress(task_id: str, progress_callback: Callable) -> Callable
     owner = threading.get_ident()
 
     def _callback(percent: int, stage: str) -> None:
+        # Another panel process cancels a stale task only by closing its row.
+        task = None if is_cancel_requested(task_id) else background_task_service.get_task(task_id)
+        if task is not None and task.status == "failed":
+            request_cancel(task_id)
         if is_cancel_requested(task_id) and threading.get_ident() == owner:
             raise CidrTaskCancelled(task_id)
         progress_callback(percent, stage)

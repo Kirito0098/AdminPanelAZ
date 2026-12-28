@@ -369,7 +369,8 @@ def test_one_failing_rule_does_not_stop_others_and_commits_each(db, monkeypatch)
     assert by_id[first.id]["triggered"] is False
     assert by_id[second.id]["triggered"] is True
     db.expire_all()
-    assert db.get(AlertRule, first.id).last_triggered_at is None
+    # Stamped before sending: a failing channel must not repeat the alert every minute.
+    assert db.get(AlertRule, first.id).last_triggered_at is not None
     assert db.get(AlertRule, second.id).last_triggered_at is not None
 
 
@@ -396,7 +397,7 @@ def test_session_counts_cached_across_rules_in_one_tick(db, monkeypatch):
     monkeypatch.setattr(
         alert_rules_service,
         "_session_counts",
-        lambda _db: calls.append(True) or (3, 4),
+        lambda _db: calls.append(True) or {"openvpn": 3, "wireguard": 4, "amneziawg2": 0},
     )
 
     results = alert_rules_service.evaluate_alert_rules(db, notify=False)
@@ -448,3 +449,28 @@ def test_traffic_collector_lag_without_samples_is_unavailable_not_negative(db):
 def test_update_rejects_negative_threshold():
     with pytest.raises(ValidationError):
         AlertRuleUpdate(threshold=-1)
+
+
+def test_recovery_is_announced_once_per_episode(db, monkeypatch):
+    rule = AlertRule(
+        name="offline",
+        metric=AlertRuleMetric.nodes_offline,
+        operator=AlertRuleOperator.gte,
+        threshold=1,
+        cooldown_minutes=60,
+        enabled=True,
+    )
+    db.add(rule)
+    db.commit()
+    sent: list[str] = []
+    monkeypatch.setattr(
+        alert_rules_service.admin_notify_service, "send", lambda _db, event_type, **_kwargs: sent.append(event_type)
+    )
+    start = datetime(2026, 1, 1, 12, 0)
+    for minute, offline in enumerate([0, 1, 1, 0, 0]):
+        monkeypatch.setattr(alert_rules_service, "resolve_metric_value", lambda *_a, value=offline, **_k: float(value))
+        alert_rules_service.evaluate_alert_rules(db, now=start + timedelta(minutes=minute))
+
+    assert sent == ["alert_rule", "alert_rule_resolved"]
+    assert rule.active_since is None
+    assert rule.resolved_at == start + timedelta(minutes=3)

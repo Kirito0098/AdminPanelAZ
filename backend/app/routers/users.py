@@ -117,6 +117,7 @@ from app.services.notify_time import effective_user_timezone, get_client_timezon
 from app.services.node_manager import get_adapter_for_node, node_metadata_dict
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
+from app.services.chart_timezone import resolve_chart_timezone
 from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import (
@@ -2222,9 +2223,10 @@ def config_delete(
 @tg_mini_token_allowed
 def user_stats(
     user_id: int,
+    request: Request,
     days: int = Query(default=30, ge=1, le=365),
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     """D13: трафик пользователя по его конфигам (тень HA складывается в primary-узел)."""
     user = db.get(User, user_id)
@@ -2235,7 +2237,13 @@ def user_stats(
     until_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     since_utc = until_utc - timedelta(days=days)
 
-    rows, totals = collect_user_traffic(db, user_id, since_utc=since_utc, until_utc=until_utc)
+    rows, totals = collect_user_traffic(
+        db,
+        user_id,
+        since_utc=since_utc,
+        until_utc=until_utc,
+        tz_name=resolve_chart_timezone(user=admin, request=request),
+    )
     return UserStatsResponse(user_id=user_id, period_days=days, rows=rows, totals=totals)
 
 

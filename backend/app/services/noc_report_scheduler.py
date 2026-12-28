@@ -85,16 +85,20 @@ def process_user_noc_tick(
             _set_setting(db, key, now.isoformat(), commit=True)
         results.append({"user_id": user.id, "period": "daily", **result})
 
-    key = _last_run_key("weekly", user.id)
+    # Text and image are stamped separately: the part that failed is retried alone.
     slot = due_weekly_slot(user, now_utc=now, env_weekly_cron=settings.noc_report_weekly_cron)
+    result = {}
+    key = _last_run_key("weekly", user.id)
     if _should_attempt(db, key, slot, now):
         result = send_noc_report(db, period="weekly", recipients=[user])
-        if settings.noc_report_weekly_image_enabled:
-            img = send_weekly_image_report(db, recipients=[user])
-            result["image"] = img
-        # Stamp if text OR weekly image was actually sent.
-        if _actually_delivered(result) or _actually_delivered(result.get("image")):
+        if _actually_delivered(result):
             _set_setting(db, key, now.isoformat(), commit=True)
+    image_key = _last_run_key("weekly_image", user.id)
+    if settings.noc_report_weekly_image_enabled and _should_attempt(db, image_key, slot, now):
+        result["image"] = send_weekly_image_report(db, recipients=[user])
+        if _actually_delivered(result["image"]):
+            _set_setting(db, image_key, now.isoformat(), commit=True)
+    if result:
         results.append({"user_id": user.id, "period": "weekly", **result})
 
     return results

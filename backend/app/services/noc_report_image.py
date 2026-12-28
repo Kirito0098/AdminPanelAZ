@@ -15,6 +15,10 @@ from app.services.shared_helpers import format_avg_peak
 from app.services.traffic_limit import human_bytes
 
 
+def _count(value: float | int | None) -> str:
+    return "—" if value is None else f"{value:g}"
+
+
 def _hsl(h: float, s: float, l: float) -> str:
     r, g, b = hls_to_rgb(h / 360.0, l / 100.0, s / 100.0)
     return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
@@ -294,12 +298,12 @@ class NocWeeklyImageRenderer:
             },
             {
                 "label": f"{protocol_badge('openvpn')} сессии",
-                "value": f"{summary.get('total_openvpn', 0)} / {summary.get('total_openvpn_peak', 0)}",
+                "value": f"{_count(summary.get('total_openvpn'))} / {_count(summary.get('total_openvpn_peak'))}",
                 "sub": "среднее / пик",
             },
             {
                 "label": f"{protocol_badge('wireguard')} сессии",
-                "value": f"{summary.get('total_wireguard', 0)} / {summary.get('total_wireguard_peak', 0)}",
+                "value": f"{_count(summary.get('total_wireguard'))} / {_count(summary.get('total_wireguard_peak'))}",
                 "sub": "среднее / пик",
             },
         ]
@@ -308,8 +312,8 @@ class NocWeeklyImageRenderer:
                 {
                     "label": f"{protocol_badge('amneziawg2')} сессии",
                     "value": (
-                        f"{summary.get('total_amneziawg2', 0)} / "
-                        f"{summary.get('total_amneziawg2_peak', 0)}"
+                        f"{_count(summary.get('total_amneziawg2'))} / "
+                        f"{_count(summary.get('total_amneziawg2_peak'))}"
                     ),
                     "sub": "среднее / пик",
                 }
@@ -414,12 +418,12 @@ class NocWeeklyImageRenderer:
             values = [
                 str(node.get("name") or ""),
                 status,
-                f"{node.get('openvpn', 0)}/{node.get('openvpn_peak', 0)}",
-                f"{node.get('wireguard', 0)}/{node.get('wireguard_peak', 0)}",
+                f"{_count(node.get('openvpn'))}/{_count(node.get('openvpn_peak'))}",
+                f"{_count(node.get('wireguard'))}/{_count(node.get('wireguard_peak'))}",
             ]
             if awg2_enabled:
                 values.append(
-                    f"{node.get('amneziawg2', 0)}/{node.get('amneziawg2_peak', 0)}"
+                    f"{_count(node.get('amneziawg2'))}/{_count(node.get('amneziawg2_peak'))}"
                 )
             values.extend(
                 [

@@ -39,7 +39,7 @@ from app.schemas import (
     ResourceHistoryPoint,
     ResourceHistoryResponse,
 )
-from app.services.resource_metrics import VALID_PERIODS, query_history
+from app.services.resource_metrics import BUCKET_SECONDS, VALID_PERIODS, history_gaps, query_history
 from app.services.node_key_rotation import rotate_node_api_key
 from app.services.node_mtls_certs import get_panel_mtls_status, remove_agent_cert_for_node
 from app.services.node_mtls_provision import disable_mtls, enable_mtls
@@ -1419,6 +1419,11 @@ def node_resource_history(
         period=period,
         sample_count=sample_count,
         points=[ResourceHistoryPoint(**p) for p in points],
+        gaps=history_gaps(
+            [point["timestamp"] for point in points],
+            BUCKET_SECONDS[period],
+            interval_seconds=int(settings.resource_metrics_interval_seconds or 60),
+        ),
     )
 
 

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import Node, NodeStatus, UserTrafficSample
 from app.paths import resolve_sqlite_db_path
+from app.services.traffic.collector import last_traffic_poll
 
 settings = get_settings()
 
@@ -88,7 +89,7 @@ def build_deep_health(db: Session) -> dict[str, Any]:
     checks["cidr_db"] = cidr_check
 
     try:
-        last_sync = db.query(func.max(UserTrafficSample.created_at)).scalar()
+        last_sync = last_traffic_poll(db)
         lag_seconds = None
         if last_sync is not None:
             lag_seconds = max(

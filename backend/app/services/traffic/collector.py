@@ -1,5 +1,6 @@
 """Traffic snapshot collector and persistence (ported from AdminAntizapret)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 import time
 from threading import Lock
@@ -16,6 +17,7 @@ from app.schemas import (
     VpnConfigHaInfo,
     WireGuardPeer,
 )
+from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.openvpn_group import (
     OPENVPN_PROTOCOL_LEGACY,
     OPENVPN_PROTOCOL_TCP,
@@ -34,6 +36,7 @@ _recent_usage_lock = Lock()
 _recent_usage_cache: dict[tuple, tuple[float, dict]] = {}
 # Past ~3 days, scanning the node's covering index in group order beats sorting the window.
 _CLIENT_INDEX_MIN_WINDOW = timedelta(days=3)
+_LAST_POLL_SETTING = "traffic_last_poll_by_node"
 
 
 
@@ -186,6 +189,36 @@ def load_relevant_sessions(db: Session, node_id: int, session_keys: set[str]) ->
     return sessions
 
 
+def record_traffic_poll(db: Session, node_ids: list[int]) -> None:
+    """Remember when each node last answered: a quiet night brings no samples but is not a fault."""
+    if not node_ids:
+        return
+    stamp = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    polls = _traffic_polls(db)
+    polls.update({str(node_id): stamp for node_id in node_ids})
+    _set_setting(db, _LAST_POLL_SETTING, json.dumps(polls), commit=True)
+
+
+def _traffic_polls(db: Session) -> dict[str, str]:
+    try:
+        polls = json.loads(_get_setting(db, _LAST_POLL_SETTING, "{}") or "{}")
+    except ValueError:
+        return {}
+    return polls if isinstance(polls, dict) else {}
+
+
+def last_traffic_poll(db: Session, node_ids: list[int] | None = None) -> datetime | None:
+    """Latest successful collection (naive UTC); the newest sample until the first poll is recorded."""
+    wanted = None if node_ids is None else {str(node_id) for node_id in node_ids}
+    stamps = [stamp for node_id, stamp in _traffic_polls(db).items() if wanted is None or node_id in wanted]
+    if stamps:
+        return datetime.fromisoformat(max(stamps))
+    query = db.query(func.max(UserTrafficSample.created_at))
+    if node_ids is not None:
+        query = query.filter(UserTrafficSample.node_id.in_(node_ids))
+    return query.scalar()
+
+
 class TrafficCollectorService:
     def __init__(self, db: Session, node_id: int):
         self.db = db
@@ -208,6 +241,15 @@ class TrafficCollectorService:
                 UserTrafficStatProtocol.node_id == self.node_id
             ).all()
         }
+
+        # A client created after the previous poll has no earlier traffic to skip.
+        previous_poll = last_traffic_poll(self.db, [self.node_id])
+        created_since_poll = {
+            (name.strip().lower(), vpn_type.value)
+            for name, vpn_type in self.db.query(VpnConfig.client_name, VpnConfig.vpn_type).filter(
+                VpnConfig.node_id == self.node_id, VpnConfig.created_at > previous_poll
+            )
+        } if previous_poll else set()
 
         seen_keys: set[str] = set()
         samples_added = 0
@@ -257,13 +299,19 @@ class TrafficCollectorService:
                     )
                     self.db.add(session_state)
                     sessions[session_key] = session_state
-                    if is_handshake_protocol:
+                    if is_handshake_protocol and (common_name.lower(), protocol_type) not in created_since_poll:
                         delta_rx, delta_tx = 0, 0
                     else:
                         delta_rx, delta_tx = max(current_rx, 0), max(current_tx, 0)
                 else:
-                    delta_rx = current_rx - int(session_state.last_bytes_received or 0)
-                    delta_tx = current_tx - int(session_state.last_bytes_sent or 0)
+                    last_rx = int(session_state.last_bytes_received or 0)
+                    last_tx = int(session_state.last_bytes_sent or 0)
+                    if not is_handshake_protocol and 0 < connected_ts == int(session_state.connected_since_ts or 0):
+                        # Same OpenVPN session: its counters only grow, a smaller value is a late snapshot.
+                        current_rx = max(current_rx, last_rx)
+                        current_tx = max(current_tx, last_tx)
+                    delta_rx = current_rx - last_rx
+                    delta_tx = current_tx - last_tx
                     if delta_rx < 0:
                         delta_rx = max(current_rx, 0)
                     if delta_tx < 0:
@@ -271,6 +319,9 @@ class TrafficCollectorService:
                     session_state.last_bytes_received = current_rx
                     session_state.last_bytes_sent = current_tx
                     session_state.last_seen_at = client_seen
+                    session_state.real_address = (
+                        (client.get("real_address") or "").strip() or session_state.real_address
+                    )
                     if is_handshake_protocol and (was_inactive or int(session_state.connected_since_ts or 0) <= 0):
                         session_state.connected_since_ts = connected_ts
                     session_state.is_active = True
@@ -541,11 +592,7 @@ class TrafficCollectorService:
                 )
             )
 
-        latest_sample = (
-            self.db.query(func.max(UserTrafficSample.created_at))
-            .filter(UserTrafficSample.node_id.in_(scope_ids))
-            .scalar()
-        )
+        latest_sample = last_traffic_poll(self.db, scope_ids)
         db_age_seconds = None
         if latest_sample:
             db_age_seconds = max(int((now - latest_sample).total_seconds()), 0)

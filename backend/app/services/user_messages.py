@@ -106,7 +106,8 @@ def send_admin_reply(
         user_id=user.id, direction=DIRECTION_OUT, admin_id=admin.id, text=text
     )
     db.add(message)
-    db.commit()
+    # An answer means the thread was read; otherwise the next messages arrive without a Telegram alert.
+    mark_read(db, user_id=user.id)
     db.refresh(message)
     delivered, warning = deliver_to_user(db, user=user, text=text)
     return message, delivered, warning

@@ -16,6 +16,7 @@ from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.active_web_session import active_web_session_service
 from app.services.background_gate import run_background_step
 from app.services.cron_schedule import cron_matches_now
+from app.services.db_compaction import has_active_tasks
 from app.services.node_update import resolve_repo_root
 from app.services.system_update import update_incomplete
 
@@ -30,13 +31,9 @@ def _already_ran_this_minute(db: Session, now: datetime) -> bool:
         last = datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
         if last.tzinfo is None:
             last = last.replace(tzinfo=timezone.utc)
-        return (
-            last.year == now.year
-            and last.month == now.month
-            and last.day == now.day
-            and last.hour == now.hour
-            and last.minute == now.minute
-        )
+        return last.astimezone(timezone.utc).replace(second=0, microsecond=0) == now.astimezone(
+            timezone.utc
+        ).replace(second=0, microsecond=0)
     except ValueError:
         return False
 
@@ -56,7 +53,8 @@ def run_nightly_idle_restart_once() -> dict:
         return {"status": "disabled"}
 
     settings = get_settings()
-    now = datetime.now(timezone.utc)
+    # Server clock: "night" is where the server is, not in UTC.
+    now = datetime.now().astimezone()
     if not cron_matches_now(settings.nightly_idle_restart_cron, now):
         return {"status": "skipped", "reason": "cron_mismatch"}
 
@@ -69,6 +67,10 @@ def run_nightly_idle_restart_once() -> dict:
             logger.warning("Nightly idle restart skipped: the last panel update is not finished")
             return {"status": "skipped", "reason": "update_incomplete"}
 
+        if has_active_tasks():
+            logger.info("Nightly idle restart skipped: a background task is running")
+            return {"status": "skipped", "reason": "active_tasks"}
+
         active_web_session_service.cleanup_stale_for_nightly(db)
         active_count = active_web_session_service.count_active_sessions(db)
         if active_count > 0:
@@ -77,10 +79,10 @@ def run_nightly_idle_restart_once() -> dict:
             return {"status": "skipped", "reason": "active_sessions", "active_count": active_count}
 
         service_name = settings.admin_panel_az_service_name.strip() or "adminpanelaz.service"
-        # The restart kills this process: anything after it never runs.
+        # --no-block: a waiting systemctl dies with this very service and reports a false failure.
         _set_setting(db, "nightly_idle_restart_last_run", now.isoformat(), commit=True)
         subprocess.run(
-            ["systemctl", "restart", service_name],
+            ["systemctl", "--no-block", "restart", service_name],
             capture_output=True,
             text=True,
             check=True,

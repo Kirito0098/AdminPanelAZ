@@ -67,6 +67,7 @@ DEFAULT_TG_NOTIFY_EVENTS: dict[str, bool] = {
     "access_request": True,
     "user_message": True,
     "unlock_redeem": True,
+    "user_grace_cleanup": True,
 }
 
 # Категории колокольчика в панели. Единственный источник правды для API и фильтра ленты.
@@ -76,6 +77,7 @@ BELL_NOTIFY_CATEGORIES: tuple[str, ...] = ("requests", "security", "nodes", "ser
 # so a muted "settings_change" keeps HA drift muted after the split.
 TG_NOTIFY_EVENT_INHERITS: dict[str, str] = {
     "node_sync_drift": "settings_change",
+    "user_grace_cleanup": "access_request",
 }
 
 
@@ -688,6 +690,7 @@ class UserActionLog(Base):
 
 class NodeResourceSample(Base):
     __tablename__ = "node_resource_sample"
+    __table_args__ = (Index("ix_node_resource_sample_node_created", "node_id", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
@@ -951,6 +954,7 @@ class AlertRuleOperator(str, enum.Enum):
 class AlertRuleMetric(str, enum.Enum):
     ovpn_online_total = "ovpn_online_total"
     wg_online_total = "wg_online_total"
+    awg2_online_total = "awg2_online_total"
     nodes_online = "nodes_online"
     nodes_offline = "nodes_offline"
     node_offline_seconds = "node_offline_seconds"
@@ -969,6 +973,9 @@ class AlertRule(Base):
     cooldown_minutes: Mapped[int] = mapped_column(Integer, default=30)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Set while the condition holds; empty means the rule is back to normal.
+    active_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -1,13 +1,18 @@
+import asyncio
 import contextlib
 import inspect
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.services import backup_scheduler, lifespan_workers
 from app.services.backup_manager import BackupManager
 from app.services.backup_scheduler import collect_backup_config_contents, run_backup_scheduler_loop
+from app.services.cron_schedule import cron_matches_now
 
 
 def test_scheduler_loop_accepts_cidr_db_path():
@@ -23,7 +28,7 @@ def test_lifespan_passes_cidr_db_path_into_scheduler(tmp_path, monkeypatch):
 
     def run_until_backup(coro):
         with contextlib.suppress(StopIteration):
-            if coro.cr_code is fake_loop.__code__:
+            if coro.cr_frame.f_locals["name"] == "backup_scheduler":
                 coro.send(None)
         coro.close()
         return MagicMock()
@@ -234,3 +239,40 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     assert backup_scheduler._should_run("backup_auto_last_run", 7, db) is False
     db.close()
     engine.dispose()
+
+
+def test_crashed_background_loop_is_restarted_and_reported_once(monkeypatch):
+    runs: list[int] = []
+    reported: list[str] = []
+
+    async def loop():
+        runs.append(1)
+        if len(runs) < 3:
+            raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(lifespan_workers, "WORKER_RESTART_SECONDS", 0)
+    monkeypatch.setattr(lifespan_workers, "_notify_worker_failure", lambda name, _error: reported.append(name))
+
+    asyncio.run(lifespan_workers._supervise("node_health", loop))
+
+    assert len(runs) == 3
+    assert reported == ["node_health"]
+
+
+@pytest.mark.parametrize(
+    ("cron", "matches"),
+    [
+        ("0 4 * * *", True),
+        ("*/20 4 * * *", True),
+        ("0 1-5 * * 6,7", True),
+        ("0 4 * * 0", True),
+        ("0 4 * * 1-5", False),
+        ("*/7,5 4 * * *", True),
+        ("5-10 4 * * *", False),
+        ("0 4 * * SUN", False),
+        ("*/0 4 * * *", False),
+    ],
+)
+def test_cron_fields(cron, matches):
+    # 4 January 2026 is a Sunday.
+    assert cron_matches_now(cron, datetime(2026, 1, 4, 4, 0)) is matches

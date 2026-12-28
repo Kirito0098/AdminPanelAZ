@@ -32,7 +32,7 @@ from app.models import (
 )
 from app.routers import users as users_router
 from app.routers.users import require_admin
-from app.services.traffic.collector import TrafficCollectorService
+from app.services.traffic.collector import TrafficCollectorService, record_traffic_poll
 from app.services.user_traffic_limit import (
     reset_user_traffic_counter,
     reconcile_user_traffic_limits,
@@ -466,3 +466,34 @@ def test_migration_fills_the_counter_from_statistics_once(db, node, monkeypatch)
 
     db.expire_all()
     assert user.traffic_used_bytes == 340
+
+
+def _snapshot(db, node, profile, rx, *, connected_since_ts=0, name="alice"):
+    client = {
+        "common_name": name,
+        "real_address": "203.0.113.7:1194",
+        "bytes_received": rx,
+        "bytes_sent": 0,
+        "connected_since_ts": connected_since_ts,
+    }
+    TrafficCollectorService(db, node.id).persist_snapshot([{"profile": profile, "traffic_clients": [client]}])
+
+
+def test_late_openvpn_snapshot_does_not_count_the_session_again(db, node):
+    for received in (10_000, 9_900, 10_100):
+        _snapshot(db, node, "vpn-udp", received, connected_since_ts=1_700_000_000)
+
+    assert db.query(UserTrafficStatProtocol).one().total_received == 10_100
+
+
+def test_first_poll_counts_a_wireguard_client_created_after_the_previous_one(db, node):
+    record_traffic_poll(db, [node.id])
+    owner = _user_with_limit(db, "owner")
+    for name, created_ago in (("old", timedelta(days=1)), ("new", timedelta(seconds=-5))):
+        config = _make_config(db, node, owner, name, vpn_type=VpnType.wireguard)
+        config.created_at = datetime.utcnow() - created_ago
+        db.commit()
+        _snapshot(db, node, "vpn-wg", 500, name=name)
+
+    totals = {row.common_name: row.total_received for row in db.query(UserTrafficStatProtocol)}
+    assert totals == {"old": 0, "new": 500}

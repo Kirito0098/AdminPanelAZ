@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -26,7 +27,7 @@ _SUM_FIELDS = (
 
 
 def collect_user_traffic(
-    db: Session, user_id: int, *, since_utc: datetime, until_utc: datetime
+    db: Session, user_id: int, *, since_utc: datetime, until_utc: datetime, tz_name: str = "UTC"
 ) -> tuple[list[UserTrafficStatRow], UserTrafficTotals]:
     """One row per config; HA replicas are added to the primary's row.
 
@@ -44,7 +45,11 @@ def collect_user_traffic(
 
     stats: dict[tuple[int, str, str], list[UserTrafficStatProtocol]] = {}
     period: dict[tuple[int, str, str], list[tuple[str, int, int]]] = {}
-    day = func.strftime("%Y-%m-%d", UserTrafficSample.created_at)
+    # shortcut: today's UTC offset for the whole period, split by offset (traffic/chart.py) if DST days matter.
+    offset = datetime.now(ZoneInfo(tz_name)).utcoffset() or timedelta()
+    day = func.strftime(
+        "%Y-%m-%d", UserTrafficSample.created_at, f"{int(offset.total_seconds() // 60):+d} minutes"
+    )
     created_at = created_at_not_indexed()
     for start in range(0, len(names), _NAME_CHUNK):
         chunk = names[start : start + _NAME_CHUNK]

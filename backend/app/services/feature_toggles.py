@@ -512,7 +512,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         key="nightly_idle_restart",
         env_key="NIGHTLY_IDLE_RESTART_ENABLED",
         label="Ночной рестарт при простое",
-        description="Перезапуск systemd-сервиса панели, если нет активных web-сессий (по расписанию cron).",
+        description="Перезапуск systemd-сервиса панели, если нет активных web-сессий (04:00 по часам сервера; другое время — NIGHTLY_IDLE_RESTART_CRON в backend/.env).",
         icon="🌙",
         disable_hint="Автоматический ночной перезапуск панели при отсутствии активных сессий будет отключён.",
         resource_impact_level="low",
@@ -811,7 +811,6 @@ SCENARIO_PRESETS: dict[str, dict] = {
             "antizapret_config": False,
             "diagnostics_tests": False,
             "runtime_backup_cleanup": True,
-            "nightly_idle_restart": True,
             "active_web_sessions": True,
             "node_health": False,
             "cert_sync": False,
@@ -825,6 +824,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "panel_only",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "false",
             "WG_POLICY_SYNC_ENABLED": "false",
             "MONITOR_ENABLED": "false",
@@ -883,7 +883,6 @@ SCENARIO_PRESETS: dict[str, dict] = {
             "antizapret_config": True,
             "diagnostics_tests": True,
             "runtime_backup_cleanup": True,
-            "nightly_idle_restart": True,
             "active_web_sessions": True,
             "node_health": True,
             "cert_sync": True,
@@ -897,6 +896,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "home",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "false",
             "WG_POLICY_SYNC_ENABLED": "true",
             "MONITOR_ENABLED": "true",
@@ -965,6 +965,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "commercial",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "true",
             "WG_POLICY_SYNC_ENABLED": "true",
             "MONITOR_ENABLED": "true",

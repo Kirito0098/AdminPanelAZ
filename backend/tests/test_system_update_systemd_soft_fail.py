@@ -86,10 +86,17 @@ def test_nightly_restart_waits_for_an_unfinished_update(tmp_path: Path, monkeypa
     monkeypatch.setattr(worker.active_web_session_service, "count_active_sessions", lambda _db: 0)
     monkeypatch.setattr(worker.subprocess, "run", lambda args, **_kwargs: commands.append(args))
     monkeypatch.setattr(worker, "resolve_repo_root", lambda: tmp_path)
+    active_tasks = [False]
+    monkeypatch.setattr(worker, "has_active_tasks", lambda: active_tasks[0])
 
     assert worker.run_nightly_idle_restart_once()["status"] == "skipped"
     assert commands == []
 
     (tmp_path / ".runtime" / "update-pending").unlink()
+    active_tasks[0] = True
+    assert worker.run_nightly_idle_restart_once()["status"] == "skipped"
+    assert commands == []
+
+    active_tasks[0] = False
     assert worker.run_nightly_idle_restart_once()["status"] == "restarted"
     assert len(commands) == 1

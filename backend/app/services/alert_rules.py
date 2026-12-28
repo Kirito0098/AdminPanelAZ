@@ -1,4 +1,4 @@
-"""Custom alert rules evaluated against DB aggregates and Prometheus-style metrics."""
+"""Custom alert rules evaluated against DB aggregates."""
 
 from __future__ import annotations
 
@@ -19,10 +19,11 @@ logger = logging.getLogger(__name__)
 ALERT_METRIC_LABELS: dict[str, str] = {
     AlertRuleMetric.ovpn_online_total.value: "OpenVPN online (все узлы)",
     AlertRuleMetric.wg_online_total.value: "WireGuard online (все узлы)",
+    AlertRuleMetric.awg2_online_total.value: "AmneziaWG 2.0 online (все узлы)",
     AlertRuleMetric.nodes_online.value: "Узлы online",
     AlertRuleMetric.nodes_offline.value: "Узлы offline",
     AlertRuleMetric.node_offline_seconds.value: "Узел offline (сек)",
-    AlertRuleMetric.traffic_collector_lag_seconds.value: "Задержка traffic collector (сек)",
+    AlertRuleMetric.traffic_collector_lag_seconds.value: "Трафик не собирается (сек)",
 }
 
 OPERATOR_LABELS: dict[str, str] = {
@@ -31,6 +32,12 @@ OPERATOR_LABELS: dict[str, str] = {
     AlertRuleOperator.lt.value: "<",
     AlertRuleOperator.lte.value: "≤",
     AlertRuleOperator.eq.value: "=",
+}
+
+_ONLINE_METRIC_PROTOCOLS = {
+    AlertRuleMetric.ovpn_online_total.value: "openvpn",
+    AlertRuleMetric.wg_online_total.value: "wireguard",
+    AlertRuleMetric.awg2_online_total.value: "amneziawg2",
 }
 
 METRICS_REQUIRING_NODE = frozenset({AlertRuleMetric.node_offline_seconds.value})
@@ -62,24 +69,27 @@ def _compare(operator: AlertRuleOperator | str, value: float, threshold: float) 
     return False
 
 
-def _session_counts(db: Session) -> tuple[int, int]:
+def _session_counts(db: Session) -> dict[str, int] | None:
+    """Clients online by protocol; None while nobody updates the sessions.
+
+    Sessions of a node that stopped answering stay marked active: they are not online clients.
+    """
+    from app.services.feature_guards import get_feature_service
+
+    if not get_feature_service().is_enabled("traffic_sync"):
+        return None
     active_rows = (
         db.query(TrafficSessionState.profile, func.count(TrafficSessionState.id))
-        .filter(TrafficSessionState.is_active == true())
+        .join(Node, Node.id == TrafficSessionState.node_id)
+        .filter(TrafficSessionState.is_active == true(), Node.status != NodeStatus.offline)
         .group_by(TrafficSessionState.profile)
         .all()
     )
-    total_ovpn = 0
-    total_wg = 0
+    totals = {"openvpn": 0, "wireguard": 0, "amneziawg2": 0}
     for profile, count in active_rows:
         protocol = protocol_from_profile(profile)
-        if protocol == "amneziawg2":
-            continue
-        if protocol == "wireguard":
-            total_wg += int(count or 0)
-        else:
-            total_ovpn += int(count or 0)
-    return total_ovpn, total_wg
+        totals[protocol if protocol in totals else "openvpn"] += int(count or 0)
+    return totals
 
 
 def _naive_utc(value: datetime | None) -> datetime:
@@ -92,9 +102,12 @@ def _naive_utc(value: datetime | None) -> datetime:
 
 
 def _traffic_collector_lag_seconds(db: Session) -> float | None:
-    from app.models import UserTrafficSample
+    from app.services.feature_guards import get_feature_service
+    from app.services.traffic.collector import last_traffic_poll
 
-    last_sample = db.query(func.max(UserTrafficSample.created_at)).scalar()
+    if not get_feature_service().is_enabled("traffic_sync"):
+        return None
+    last_sample = last_traffic_poll(db)
     if last_sample is None:
         return None
     last_naive = _naive_utc(last_sample)
@@ -130,12 +143,9 @@ def resolve_metric_value(
     metric_key = metric.value if isinstance(metric, AlertRuleMetric) else str(metric)
     current = _naive_utc(now)
 
-    if metric_key == AlertRuleMetric.ovpn_online_total.value:
+    if metric_key in _ONLINE_METRIC_PROTOCOLS:
         counts = _cached_value(cache, "session_counts", lambda: _session_counts(db))
-        return float(counts[0])
-    if metric_key == AlertRuleMetric.wg_online_total.value:
-        counts = _cached_value(cache, "session_counts", lambda: _session_counts(db))
-        return float(counts[1])
+        return None if counts is None else float(counts[_ONLINE_METRIC_PROTOCOLS[metric_key]])
     if metric_key == AlertRuleMetric.nodes_online.value:
         count = _cached_value(
             cache,
@@ -231,19 +241,31 @@ def evaluate_rule(
     return result
 
 
-def notify_rule_trigger(db: Session, rule: AlertRule, value: float) -> None:
+def notify_rule_trigger(db: Session, rule: AlertRule, value: float, *, event_type: str = "alert_rule") -> None:
     node_name = None
     if rule.node_id is not None:
         node = db.query(Node).filter(Node.id == rule.node_id).first()
         node_name = node.name if node else None
     admin_notify_service.send(
         db,
-        "alert_rule",
+        event_type,
         target_name=rule.name,
         details=format_rule_condition(rule, value),
         node_id=rule.node_id,
         node_name=node_name,
     )
+
+
+def _close_episode(db: Session, rule: AlertRule, now: datetime, *, value: float | None, notify: bool) -> None:
+    """The condition no longer holds: one recovery message if this episode was announced."""
+    announced = rule.last_triggered_at is not None and _naive_utc(rule.last_triggered_at) >= _naive_utc(
+        rule.active_since
+    )
+    rule.active_since = None
+    rule.resolved_at = now
+    db.commit()
+    if notify and announced and value is not None:
+        notify_rule_trigger(db, rule, value, event_type="alert_rule_resolved")
 
 
 def evaluate_alert_rules(db: Session, *, notify: bool = True, now: datetime | None = None) -> list[dict]:
@@ -254,11 +276,17 @@ def evaluate_alert_rules(db: Session, *, notify: bool = True, now: datetime | No
     for rule in rules:
         try:
             result = evaluate_rule(db, rule, now=current, cache=cache)
-            if result["triggered"]:
-                if notify:
-                    notify_rule_trigger(db, rule, float(result["value"]))
+            if result["triggered"] or result["skipped_reason"] == "cooldown":
+                if rule.active_since is None:
+                    rule.active_since = current
+                if result["triggered"] and notify:
+                    # Before sending: a busy database must not turn into a repeated message.
                     rule.last_triggered_at = current
-                    db.commit()
+                db.commit()
+                if result["triggered"] and notify:
+                    notify_rule_trigger(db, rule, float(result["value"]))
+            elif rule.active_since is not None and result["skipped_reason"] in {"threshold_not_met", "disabled"}:
+                _close_episode(db, rule, current, value=result["value"], notify=notify)
             results.append(result)
         except Exception as exc:  # noqa: BLE001 - one broken rule must not stop the rest of the tick
             db.rollback()

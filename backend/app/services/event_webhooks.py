@@ -1,4 +1,4 @@
-"""HTTP event webhooks for UserActionLog events."""
+"""Persistent outbound queue: event webhooks, the audit stream and late Telegram alerts."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import UserActionLog, WebhookDelivery
+from app.models import User, UserActionLog, UserRole, WebhookDelivery
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.audit_stream import AUDIT_STREAM_KEYS, audit_stream_service
 from app.services.outbound_target_validation import validate_http_url
@@ -63,6 +64,32 @@ WEBHOOK_EVENT_LABELS: dict[str, str] = {
 }
 
 
+TELEGRAM_DESTINATION = "telegram"
+TELEGRAM_RETRY_WINDOW = timedelta(hours=6)
+_TELEGRAM_RETRY_MAX_SECONDS = 300
+_RETRY_MAX_SECONDS = 3600
+_PER_TARGET_BATCH = 20
+
+
+def queue_telegram_retry(event_type: str, chat_id: str, text: str, *, error_code: int | None = None) -> None:
+    """Keep an alert Telegram did not take; the delivery worker repeats it for TELEGRAM_RETRY_WINDOW."""
+    if _is_permanent_refusal(error_code):
+        return
+    with SessionLocal() as db:
+        db.add(
+            WebhookDelivery(
+                event_action=event_type,
+                payload_json=json.dumps({"text": text}, ensure_ascii=False),
+                url=str(chat_id),
+                destination_type=TELEGRAM_DESTINATION,
+                status="pending",
+                attempts=0,
+                next_retry_at=datetime.now(timezone.utc) + timedelta(seconds=60),
+            )
+        )
+        db.commit()
+
+
 def _is_permanent_refusal(status_code: int | None) -> bool:
     """A redirect or a 4xx will not change on retry, except timeouts and rate limits."""
     return status_code is not None and 300 <= status_code < 500 and status_code not in {408, 425, 429}
@@ -93,6 +120,18 @@ class EventWebhookService:
             "secret_configured": bool(_get_setting(db, WEBHOOK_SETTING_KEYS["secret"])),
             "enabled": _get_setting(db, WEBHOOK_SETTING_KEYS["enabled"], "false").lower() in {"1", "true", "yes"},
             "events": catalog,
+            **self._delivery_state(db),
+        }
+
+    def _delivery_state(self, db: Session) -> dict[str, Any]:
+        """Undelivered events of the last week, the audit stream included."""
+        base = db.query(WebhookDelivery).filter(WebhookDelivery.destination_type != TELEGRAM_DESTINATION)
+        last_failed = base.filter(WebhookDelivery.last_error.isnot(None), WebhookDelivery.status != "delivered")
+        row = last_failed.order_by(WebhookDelivery.id.desc()).first()
+        return {
+            "pending_count": base.filter(WebhookDelivery.status == "pending").count(),
+            "failed_count": base.filter(WebhookDelivery.status == "failed").count(),
+            "last_error": row.last_error if row else None,
         }
 
     def update_settings(self, db: Session, payload: dict[str, Any]) -> dict[str, Any]:
@@ -163,6 +202,8 @@ class EventWebhookService:
         return body, secret
 
     def _deliver_row(self, db: Session, row: WebhookDelivery, secret: str) -> tuple[bool, int | None, str | None]:
+        if row.destination_type == TELEGRAM_DESTINATION:
+            return self._deliver_telegram(db, row)
         if (row.destination_type or "http") == "syslog":
             raw = json.loads(row.payload_json or "{}")
             if isinstance(raw, dict) and "payload" in raw:
@@ -173,6 +214,25 @@ class EventWebhookService:
             return ok, 200 if ok else None, error
         body, row_secret = self._delivery_body_and_secret(db, row)
         return self._post_once(row.url, body, row_secret or secret)
+
+    def _deliver_telegram(self, db: Session, row: WebhookDelivery) -> tuple[bool, int | None, str | None]:
+        from app.services.admin_notify import can_send_admin_telegram
+        from app.services.telegram import send_tg_message_result
+
+        still_wanted = can_send_admin_telegram(db) and (
+            db.query(User.id)
+            .filter(User.telegram_id == row.url, User.role == UserRole.admin, User.is_active.is_(True))
+            .first()
+        )
+        if not still_wanted:
+            return False, 403, "Telegram-уведомления выключены или получатель больше не администратор"
+        text = json.loads(row.payload_json or "{}").get("text") or ""
+        ok, code = send_tg_message_result(
+            _get_setting(db, "telegram_bot_token").strip(),
+            row.url,
+            f"⏱ <i>Доставлено с опозданием: Telegram был недоступен</i>\n\n{text}",
+        )
+        return ok, code, None if ok else f"Telegram: {code or 'нет связи'}"
 
     def dispatch_after_log(self, log_row: UserActionLog, db: Session | None = None) -> None:
         own_session = False
@@ -211,41 +271,80 @@ class EventWebhookService:
         except Exception as exc:
             return False, None, _safe_delivery_error(exc, url)
 
-    def process_pending_deliveries(self, *, limit: int = 20) -> int:
+    def _finish_attempt(
+        self, db: Session, row: WebhookDelivery, *, ok: bool, status_code: int | None, error: str | None
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        is_telegram = row.destination_type == TELEGRAM_DESTINATION
+        row.attempts = int(row.attempts or 0) + 1
+        row.last_status_code = status_code
+        row.last_error = error
+        if ok:
+            row.status = "delivered"
+            row.delivered_at = now
+            return
+        if is_telegram:
+            expired = now.replace(tzinfo=None) - row.created_at > TELEGRAM_RETRY_WINDOW
+            max_pause = _TELEGRAM_RETRY_MAX_SECONDS
+        else:
+            expired = row.attempts >= max(1, int(get_settings().event_webhook_max_attempts))
+            max_pause = _RETRY_MAX_SECONDS
+        if expired or _is_permanent_refusal(status_code):
+            row.status = "failed"
+            if not is_telegram:
+                self._notify_first_failure(db, row)
+            return
+        base = max(5, int(get_settings().event_webhook_retry_interval_seconds))
+        row.next_retry_at = now + timedelta(seconds=min(max_pause, base * 2 ** min(row.attempts - 1, 10)))
+
+    def _notify_first_failure(self, db: Session, row: WebhookDelivery) -> None:
+        """One bell message per series: the previous finished event of this address was delivered."""
+        previous = (
+            db.query(WebhookDelivery.status)
+            .filter(
+                WebhookDelivery.url == row.url,
+                WebhookDelivery.id != row.id,
+                WebhookDelivery.status.in_(("delivered", "failed")),
+            )
+            .order_by(WebhookDelivery.id.desc())
+            .first()
+        )
+        if previous is not None and previous[0] == "failed":
+            return
+        from app.services.admin_panel_notifications import bell_title, write_admin_panel_notification
+
+        event = "webhook_delivery_failed"
+        write_admin_panel_notification(
+            db,
+            event_type=event,
+            title=bell_title(event),
+            message=f"Адрес: {_redact_urls(row.url)}\nОшибка: {row.last_error or row.last_status_code or 'нет ответа'}",
+        )
+
+    def process_pending_deliveries(self, *, limit: int = _PER_TARGET_BATCH) -> int:
         db = SessionLocal()
         processed = 0
         try:
-            now = datetime.now(timezone.utc)
-            rows = (
-                db.query(WebhookDelivery)
-                .filter(
-                    WebhookDelivery.status == "pending",
-                    WebhookDelivery.next_retry_at <= now,
-                )
-                .order_by(WebhookDelivery.created_at)
-                .limit(limit)
-                .all()
+            due = db.query(WebhookDelivery).filter(
+                WebhookDelivery.status == "pending",
+                WebhookDelivery.next_retry_at <= datetime.now(timezone.utc),
             )
+            targets = [url for (url,) in due.with_entities(WebhookDelivery.url).distinct()]
             secret = _get_setting(db, WEBHOOK_SETTING_KEYS["secret"])
-            max_attempts = max(1, int(get_settings().event_webhook_max_attempts))
-            retry_interval = max(5, int(get_settings().event_webhook_retry_interval_seconds))
-
-            for row in rows:
-                ok, status_code, error = self._deliver_row(db, row, secret)
-                row.attempts = int(row.attempts or 0) + 1
-                row.last_status_code = status_code
-                row.last_error = error
-                if ok:
-                    row.status = "delivered"
-                    row.delivered_at = datetime.now(timezone.utc)
-                elif row.attempts >= max_attempts or _is_permanent_refusal(status_code):
-                    row.status = "failed"
-                else:
-                    row.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=retry_interval)
-                processed += 1
-                # Per row: an interrupted batch must not resend what was already delivered.
-                db.commit()
-            self._purge_delivered(db)
+            for url in targets:
+                rows = (
+                    due.filter(WebhookDelivery.url == url).order_by(WebhookDelivery.created_at).limit(limit).all()
+                )
+                for row in rows:
+                    ok, status_code, error = self._deliver_row(db, row, secret)
+                    self._finish_attempt(db, row, ok=ok, status_code=status_code, error=error)
+                    processed += 1
+                    # Per row: an interrupted batch must not resend what was already delivered.
+                    db.commit()
+                    if not ok and not _is_permanent_refusal(status_code):
+                        # The address does not answer: the rest waits and must not delay other addresses.
+                        break
+            self._purge_finished(db)
         except Exception:
             db.rollback()
             logger.exception("Webhook delivery worker failed")
@@ -253,11 +352,14 @@ class EventWebhookService:
             db.close()
         return processed
 
-    def _purge_delivered(self, db: Session, *, days: int = 7) -> None:
+    def _purge_finished(self, db: Session, *, days: int = 7) -> None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         (
             db.query(WebhookDelivery)
-            .filter(WebhookDelivery.status == "delivered", WebhookDelivery.delivered_at < cutoff)
+            .filter(
+                WebhookDelivery.status.in_(("delivered", "failed")),
+                func.coalesce(WebhookDelivery.delivered_at, WebhookDelivery.created_at) < cutoff,
+            )
             .delete(synchronize_session=False)
         )
         db.commit()

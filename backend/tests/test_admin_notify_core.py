@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import AppSetting, User, UserRole
-from app.services import admin_notify, resource_alert_sustained
+from app.services import admin_notify, event_webhooks, resource_alert_sustained
 from app.services.admin_notify import AdminNotifyService
 from app.services.resource_alert_sustained import SustainedMetricSource
 
@@ -296,7 +296,9 @@ def test_bell_is_committed_by_own_session_when_caller_is_clean(tmp_path, monkeyp
 def test_admin_telegram_backend_logs_queue_rejection(caplog, monkeypatch):
     import logging
 
+    queued = []
     monkeypatch.setattr(admin_notify, "send_tg_message", lambda *_a, **_k: False)
+    monkeypatch.setattr(event_webhooks, "queue_telegram_retry", lambda event, chat_id, _text, **_k: queued.append((event, chat_id)))
     user = SimpleNamespace(id=42, telegram_id="1001")
 
     with caplog.at_level(logging.WARNING, logger=admin_notify.logger.name):
@@ -310,6 +312,7 @@ def test_admin_telegram_backend_logs_queue_rejection(caplog, monkeypatch):
 
     assert "node_offline" in caplog.text
     assert "42" in caplog.text
+    assert queued == [("node_offline", "1001")]
 
 
 def test_can_send_admin_telegram_requires_feature_switch_and_token(db, monkeypatch):

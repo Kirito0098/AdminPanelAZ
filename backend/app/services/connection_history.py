@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import Integer, cast, func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -28,6 +29,7 @@ from app.services.wireguard_status import wireguard_peer_is_online
 
 logger = logging.getLogger(__name__)
 
+_PROTOCOLS = ("openvpn", "wireguard", "amneziawg2")
 VALID_PERIODS = frozenset({"1h", "6h", "24h"})
 PERIOD_DELTAS = {
     "1h": timedelta(hours=1),
@@ -255,61 +257,6 @@ def purge_old_connection_samples(db: Session) -> int:
     return deleted
 
 
-def _bucket_key(ts: datetime, bucket_seconds: int) -> int:
-    epoch = int(ts.replace(tzinfo=timezone.utc).timestamp())
-    return epoch - (epoch % bucket_seconds)
-
-
-def _deduped_or_raw(deduped: int | None, raw: int) -> int:
-    return max(0, int(raw if deduped is None else deduped))
-
-
-def _aggregate_bucket(
-    samples: list[ConnectionCountSample],
-    *,
-    sum_nodes: bool,
-    dedupe: bool = False,
-) -> dict[str, Any]:
-    if not samples:
-        return {}
-    latest = max(samples, key=lambda s: s.created_at)
-    if sum_nodes:
-        # One sample per node near the bucket — sum last per node_id
-        by_node: dict[int, ConnectionCountSample] = {}
-        for sample in samples:
-            prev = by_node.get(sample.node_id)
-            if prev is None or sample.created_at >= prev.created_at:
-                by_node[sample.node_id] = sample
-        if dedupe:
-            ovpn = sum(
-                _deduped_or_raw(s.openvpn_deduped_count, s.openvpn_count)
-                for s in by_node.values()
-            )
-            wg = sum(
-                _deduped_or_raw(s.wireguard_deduped_count, s.wireguard_count)
-                for s in by_node.values()
-            )
-            awg2 = sum(
-                _deduped_or_raw(s.amneziawg2_deduped_count, s.amneziawg2_count)
-                for s in by_node.values()
-            )
-        else:
-            ovpn = sum(s.openvpn_count for s in by_node.values())
-            wg = sum(s.wireguard_count for s in by_node.values())
-            awg2 = sum(s.amneziawg2_count for s in by_node.values())
-    else:
-        ovpn = int(sum(s.openvpn_count for s in samples) / len(samples))
-        wg = int(sum(s.wireguard_count for s in samples) / len(samples))
-        awg2 = int(sum(s.amneziawg2_count for s in samples) / len(samples))
-    return {
-        "timestamp": latest.created_at,
-        "openvpn": ovpn,
-        "wireguard": wg,
-        "amneziawg2": awg2,
-        "total": ovpn + wg + awg2,
-    }
-
-
 def query_connection_history(
     db: Session,
     *,
@@ -324,29 +271,44 @@ def query_connection_history(
     if ha_mode not in {"dedupe", "raw"}:
         raise ValueError(f"Invalid ha_mode: {ha_mode}")
 
-    since = _utcnow() - PERIOD_DELTAS[period]
-    query = db.query(ConnectionCountSample).filter(ConnectionCountSample.created_at >= since)
-    if scope == "node":
-        node = get_active_node(db)
-        query = query.filter(ConnectionCountSample.node_id == node.id)
-
-    raw_samples = query.order_by(ConnectionCountSample.created_at.asc()).all()
-    raw_count = len(raw_samples)
-    if not raw_samples:
-        return [], 0
-
     bucket_seconds = BUCKET_SECONDS[period]
-    buckets: dict[int, list[ConnectionCountSample]] = {}
-    for sample in raw_samples:
-        key = _bucket_key(sample.created_at, bucket_seconds)
-        buckets.setdefault(key, []).append(sample)
+    bucket = cast(func.strftime("%s", ConnectionCountSample.created_at), Integer) / bucket_seconds
+    columns = [getattr(ConnectionCountSample, f"{name}_count") for name in _PROTOCOLS]
+    if scope == "all" and ha_mode == "dedupe":
+        columns = [
+            func.coalesce(getattr(ConnectionCountSample, f"{name}_deduped_count"), raw)
+            for name, raw in zip(_PROTOCOLS, columns, strict=True)
+        ]
+    query = db.query(
+        cast(bucket, Integer),
+        ConnectionCountSample.node_id,
+        func.max(ConnectionCountSample.created_at),
+        func.count(),
+        *[func.avg(column) for column in columns],
+    ).filter(ConnectionCountSample.created_at >= _utcnow() - PERIOD_DELTAS[period])
+    if scope == "node":
+        query = query.filter(ConnectionCountSample.node_id == get_active_node(db).id)
 
-    points = [
-        _aggregate_bucket(
-            buckets[key],
-            sum_nodes=(scope == "all"),
-            dedupe=(scope == "all" and ha_mode == "dedupe"),
+    raw_count = 0
+    buckets: dict[int, dict[int, tuple]] = {}
+    for key, node_id, latest, count, *averages in query.group_by(cast(bucket, Integer), ConnectionCountSample.node_id):
+        raw_count += count
+        buckets.setdefault(key, {})[node_id] = (latest, averages)
+
+    existing = {node_id for (node_id,) in db.query(Node.id)}
+    known: set[int] = set()
+    points = []
+    for key in sorted(buckets):
+        by_node = buckets[key]
+        known |= by_node.keys() & existing
+        totals = [int(sum(values) + 0.5) for values in zip(*(item[1] for item in by_node.values()), strict=True)]
+        points.append(
+            {
+                "timestamp": max(item[0] for item in by_node.values()),
+                **dict(zip(_PROTOCOLS, totals, strict=True)),
+                "total": sum(totals),
+                # Seen earlier in the period, silent now: the drop is missing data, not disconnects.
+                "nodes_silent": len(known - by_node.keys()),
+            }
         )
-        for key in sorted(buckets)
-    ]
     return points, raw_count

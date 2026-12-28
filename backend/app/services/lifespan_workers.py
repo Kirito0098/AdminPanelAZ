@@ -6,7 +6,8 @@ import asyncio
 import logging
 import os
 from pathlib import Path
-from typing import Callable
+from functools import partial
+from typing import Callable, Coroutine
 
 from app.config import get_settings
 from app.cidr_database import resolve_cidr_db_path
@@ -40,7 +41,37 @@ from app.services.worker_leader import WorkerLeaderLock
 logger = logging.getLogger(__name__)
 
 LEADER_RETRY_SECONDS = 15
+WORKER_RESTART_SECONDS = 60
 SHUTDOWN_BACKGROUND_WAIT_SECONDS = 25.0
+
+
+def _notify_worker_failure(name: str, error: str) -> None:
+    from app.database import SessionLocal
+    from app.services.admin_panel_notifications import bell_title, write_admin_panel_notification
+
+    event = "background_worker_failed"
+    with SessionLocal() as db:
+        write_admin_panel_notification(
+            db, event_type=event, title=bell_title(event), message=f"Задача: {name}\nОшибка: {error[:500]}"
+        )
+
+
+async def _supervise(name: str, loop: Callable[[], Coroutine]) -> None:
+    """Restart a loop that died: otherwise its work stops silently until the panel restarts."""
+    notified = False
+    while True:
+        try:
+            await loop()
+            return
+        except Exception as exc:  # noqa: BLE001 - any crash of a loop is logged and the loop restarted
+            logger.exception("Background loop %s crashed; restarting in %d s", name, WORKER_RESTART_SECONDS)
+            if not notified:
+                try:
+                    await asyncio.to_thread(_notify_worker_failure, name, str(exc) or type(exc).__name__)
+                    notified = True
+                except Exception:  # noqa: BLE001 - the loop must restart even if the bell is unavailable
+                    logger.warning("Failed to report the crash of %s", name, exc_info=True)
+        await asyncio.sleep(WORKER_RESTART_SECONDS)
 
 
 def spawn_background_tasks(
@@ -54,7 +85,8 @@ def spawn_background_tasks(
     settings = get_settings()
     tasks: dict[str, asyncio.Task | None] = {}
 
-    def _spawn(name: str, coro):
+    def _spawn(name: str, loop: Callable[[], Coroutine]):
+        coro = _supervise(name, loop)
         try:
             task = create_task(coro)
         except BaseException:
@@ -68,16 +100,17 @@ def spawn_background_tasks(
         tasks[name] = task
         return task
 
-    _spawn("traffic_collector", run_traffic_collector_loop())
-    _spawn("cert_sync", run_cert_sync_loop())
-    _spawn("node_health", run_node_health_loop())
-    _spawn("resource_metrics", run_resource_metrics_loop())
-    _spawn("connection_history", run_connection_history_loop())
-    _spawn("panel_resource_metrics", run_panel_resource_metrics_loop())
-    _spawn("resource_monitor", run_resource_monitor_loop())
+    _spawn("traffic_collector", run_traffic_collector_loop)
+    _spawn("cert_sync", run_cert_sync_loop)
+    _spawn("node_health", run_node_health_loop)
+    _spawn("resource_metrics", run_resource_metrics_loop)
+    _spawn("connection_history", run_connection_history_loop)
+    _spawn("panel_resource_metrics", run_panel_resource_metrics_loop)
+    _spawn("resource_monitor", run_resource_monitor_loop)
     _spawn(
         "backup_scheduler",
-        run_backup_scheduler_loop(
+        partial(
+            run_backup_scheduler_loop,
             app_root=app_root,
             backup_root=Path(settings.backup_root),
             db_path=db_path,
@@ -85,25 +118,25 @@ def spawn_background_tasks(
             cidr_db_path=resolve_cidr_db_path(),
         ),
     )
-    _spawn("runtime_backup_cleanup", run_runtime_backup_cleanup_loop(env_path=env_path))
-    _spawn("cidr_scheduler", run_cidr_db_scheduler_loop())
-    _spawn("wg_policy_sync", run_wg_policy_sync_loop())
-    _spawn("node_sync_reconcile", run_node_sync_reconcile_loop())
-    _spawn("nightly_idle_restart", run_nightly_idle_restart_loop())
-    _spawn("key_rotation", run_node_key_rotation_loop())
-    _spawn("retention", run_retention_loop())
-    _spawn("user_reminders", run_user_reminder_loop())
-    _spawn("noc_report_scheduler", run_noc_report_scheduler_loop())
-    _spawn("alert_rules", run_alert_rules_loop())
-    _spawn("awg2_expire", run_awg2_expire_loop())
-    _spawn("access_expiry", run_access_expiry_loop())
-    _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop())
-    _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop())
+    _spawn("runtime_backup_cleanup", partial(run_runtime_backup_cleanup_loop, env_path=env_path))
+    _spawn("cidr_scheduler", run_cidr_db_scheduler_loop)
+    _spawn("wg_policy_sync", run_wg_policy_sync_loop)
+    _spawn("node_sync_reconcile", run_node_sync_reconcile_loop)
+    _spawn("nightly_idle_restart", run_nightly_idle_restart_loop)
+    _spawn("key_rotation", run_node_key_rotation_loop)
+    _spawn("retention", run_retention_loop)
+    _spawn("user_reminders", run_user_reminder_loop)
+    _spawn("noc_report_scheduler", run_noc_report_scheduler_loop)
+    _spawn("alert_rules", run_alert_rules_loop)
+    _spawn("awg2_expire", run_awg2_expire_loop)
+    _spawn("access_expiry", run_access_expiry_loop)
+    _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop)
+    _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop)
 
-    _spawn("db_compaction", run_db_compaction_loop())
-    _spawn("webhook_delivery", run_webhook_delivery_loop())
-    _spawn("panel_update_check", run_panel_update_check_loop())
-    _spawn("telegram_polling", run_telegram_polling_loop())
+    _spawn("db_compaction", run_db_compaction_loop)
+    _spawn("webhook_delivery", run_webhook_delivery_loop)
+    _spawn("panel_update_check", run_panel_update_check_loop)
+    _spawn("telegram_polling", run_telegram_polling_loop)
 
     return tasks
 

@@ -1606,6 +1606,18 @@ def _migrate_user_traffic_sample_node_created_index() -> None:
     logger.info("DB migration: created ix_user_traffic_sample_node_created index")
 
 
+def _migrate_node_resource_sample_node_created_index() -> None:
+    if "node_resource_sample" not in inspect(engine).get_table_names():
+        return
+    with _migration_transaction() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_node_resource_sample_node_created "
+                "ON node_resource_sample (node_id, created_at)"
+            )
+        )
+
+
 def _migrate_refresh_tokens_family_index() -> None:
     with _migration_transaction() as conn:
         conn.execute(
@@ -1933,6 +1945,7 @@ def _run_db_migrations() -> None:
     _migrate_webauthn_credentials_table()
     _migrate_webhook_delivery_destination_type()
     _migrate_user_traffic_sample_node_created_index()
+    _migrate_node_resource_sample_node_created_index()
     _migrate_traffic_session_state_node_scoped_key()
     _migrate_traffic_session_state_active_index()
     _migrate_user_traffic_sample_node_client_index()
@@ -1979,6 +1992,10 @@ def _run_db_migrations() -> None:
         ],
         "background_task": [
             ("owner", "VARCHAR(64)"),
+        ],
+        "alert_rules": [
+            ("active_since", "DATETIME"),
+            ("resolved_at", "DATETIME"),
         ],
         "server_reboot_requests": [
             ("owner", "VARCHAR(64)"),

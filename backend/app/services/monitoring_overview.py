@@ -6,7 +6,7 @@ import contextvars
 import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal, TypeVar
 
 from fastapi import HTTPException
@@ -57,6 +57,8 @@ HaMode = Literal["dedupe", "raw"]
 T = TypeVar("T")
 
 MAX_PARALLEL_NODES = 4
+# Traffic accounting refreshes sessions every minute or so.
+_SESSION_FRESH = timedelta(minutes=5)
 
 
 def resolve_geoip_mode() -> Literal["local_mmdb", "ip_api", "none"]:
@@ -215,7 +217,11 @@ def _collect_nodes_monitoring_data(db: Session) -> list[dict]:
             "cidr_routes_count": None,
             **states[node.id],
         }
-        if is_vpn_node(node):
+        if payload["error"]:
+            # The last sample is as old as the outage; it must not look current.
+            payload["cpu_percent"] = payload["memory_percent"] = None
+        # A node that did not answer has no known clients: old sessions would show it as working.
+        if is_vpn_node(node) and not payload["error"]:
             try:
                 payload["ovpn_clients"] = _merge_openvpn_status_with_sessions(
                     db, node.id, payload["ovpn_clients"]
@@ -499,11 +505,15 @@ def _openvpn_clients_from_sessions(db: Session, node_id: int) -> list[OpenVpnCli
     """Connected OpenVPN clients known to traffic accounting for this node.
 
     The management socket may be unreachable (missing socket, restart, permissions);
-    an active traffic session still proves the client is connected right now.
+    an active traffic session seen lately still proves the client is connected right now.
     """
     rows = (
         db.query(TrafficSessionState)
-        .filter(TrafficSessionState.node_id == node_id, TrafficSessionState.is_active == true())
+        .filter(
+            TrafficSessionState.node_id == node_id,
+            TrafficSessionState.is_active == true(),
+            TrafficSessionState.last_seen_at >= datetime.utcnow() - _SESSION_FRESH,
+        )
         .all()
     )
     return [

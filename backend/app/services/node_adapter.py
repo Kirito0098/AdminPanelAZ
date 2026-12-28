@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1566,6 +1566,22 @@ class LocalNodeAdapter(NodeAdapter):
         return self._warper.iter_update_stream_events()
 
 
+def _handshakes_in_panel_time(overview: dict[str, Any]) -> dict[str, Any]:
+    """Shift WireGuard handshakes by the node clock error: minutes of it hide every peer."""
+    try:
+        skew = datetime.utcnow() - datetime.fromisoformat(overview["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return overview
+    if abs(skew) < timedelta(seconds=5):
+        return overview
+    for peer in overview.get("wireguard_peers") or []:
+        try:
+            peer["latest_handshake"] = (datetime.fromisoformat(peer["latest_handshake"]) + skew).isoformat()
+        except (KeyError, TypeError, ValueError):
+            continue
+    return overview
+
+
 class RemoteNodeAdapter(NodeAdapter):
     def __init__(
         self,
@@ -1608,10 +1624,12 @@ class RemoteNodeAdapter(NodeAdapter):
         overview, _from_cache = get_cached_monitoring_overview(
             self._overview_cache_key,
             ttl,
-            lambda: self._request(
-                "GET",
-                "/monitoring/overview",
-                max_response_bytes=MAX_MONITORING_OVERVIEW_BYTES,
+            lambda: _handshakes_in_panel_time(
+                self._request(
+                    "GET",
+                    "/monitoring/overview",
+                    max_response_bytes=MAX_MONITORING_OVERVIEW_BYTES,
+                )
             ),
         )
         return overview

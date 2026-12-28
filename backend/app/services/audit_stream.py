@@ -217,9 +217,10 @@ class AuditStreamService:
                 with socket.create_connection((connect_host, port), timeout=5) as sock:
                     sock.sendall(data + b"\n")
             else:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                family, _, _, _, address = socket.getaddrinfo(connect_host, port, type=socket.SOCK_DGRAM)[0]
+                with socket.socket(family, socket.SOCK_DGRAM) as sock:
                     sock.settimeout(5)
-                    sock.sendto(data, (connect_host, port))
+                    sock.sendto(data, address)
             return True, None
         except Exception as exc:
             return False, str(exc)

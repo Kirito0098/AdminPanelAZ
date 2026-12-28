@@ -70,10 +70,16 @@ def get_webauthn_rp_config(request: Request) -> tuple[str, str, str]:
         origin = settings.webauthn_origin.rstrip("/")
     else:
         from app.services.ip_restriction import request_scheme
+        from app.services.panel_publish_info import _append_public_https_port
 
         scheme = request_scheme(request) or request.url.scheme
         if settings.is_production or settings.enforce_https or settings.behind_nginx:
             scheme = "https"
+        if scheme == "https" and settings.behind_nginx:
+            # nginx passes the host without the port, the browser signs the origin with it.
+            host_header = _append_public_https_port(
+                host_header, proto=scheme, https_public_port=settings.https_public_port
+            )
         origin = f"{scheme}://{host_header}"
     return rp_id, origin, settings.webauthn_rp_name
 

@@ -138,6 +138,10 @@ def update_alert_rule(
     if "operator" in data:
         data["operator"] = _parse_operator(data["operator"])
 
+    if any(getattr(rule, key) != data[key] for key in ("metric", "operator", "threshold", "node_id") if key in data):
+        # Another condition: its state is unknown until the next check.
+        rule.active_since = None
+        rule.resolved_at = None
     for key, value in data.items():
         setattr(rule, key, value)
     db.commit()

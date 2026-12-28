@@ -985,8 +985,11 @@ class NocIncidentItem(BaseModel):
     severity: Literal["info", "warning", "danger"]
     title: str
     detail: str | None = None
-    at: datetime
+    # None: it is broken now, but nobody recorded since when.
+    at: datetime | None = None
     href: str | None = None
+    # Over: listed for history, not as a problem.
+    resolved: bool = False
 
 
 class NocIncidentsResponse(BaseModel):
@@ -1000,6 +1003,7 @@ class ConnectionHistoryPoint(BaseModel):
     wireguard: int
     amneziawg2: int = 0
     total: int
+    nodes_silent: int = 0
 
 
 class ConnectionHistoryResponse(BaseModel):
@@ -1008,6 +1012,8 @@ class ConnectionHistoryResponse(BaseModel):
     scope: str = "node"
     ha_mode: str = "dedupe"
     points: list[ConnectionHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class ResourceHistoryPoint(BaseModel):
@@ -1028,6 +1034,8 @@ class ResourceHistoryResponse(BaseModel):
     period: str
     sample_count: int
     points: list[ResourceHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class _PanelHostMetrics(BaseModel):
@@ -1061,6 +1069,8 @@ class PanelResourceHistoryResponse(BaseModel):
     period: str
     sample_count: int
     points: list[PanelResourceHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class PanelResourceCurrentResponse(_PanelHostMetrics):
@@ -1204,6 +1214,8 @@ class AlertRuleResponse(BaseModel):
     cooldown_minutes: int
     enabled: bool
     last_triggered_at: datetime | None = None
+    active_since: datetime | None = None
+    resolved_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
