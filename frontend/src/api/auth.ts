@@ -135,8 +135,11 @@ export async function verifyPasskeyRegister(
   })
 }
 
-export async function deletePasskey(credentialId: number) {
-  return apiFetch('/auth/passkeys/' + credentialId, { method: 'DELETE' })
+export async function deletePasskey(credentialId: number, currentPassword?: string) {
+  return apiFetch('/auth/passkeys/' + credentialId, {
+    method: 'DELETE',
+    body: currentPassword ? JSON.stringify({ current_password: currentPassword }) : undefined,
+  })
 }
 
 export async function renamePasskey(credentialId: number, nickname: string) {

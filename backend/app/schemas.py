@@ -124,10 +124,6 @@ class Login2FARequest(BaseModel):
     code: str = Field(min_length=6, max_length=16)
 
 
-class TelegramOidcTokenRequest(BaseModel):
-    id_token: str = Field(min_length=20)
-
-
 class TwoFASetupRequest(BaseModel):
     current_password: str | None = Field(default=None, max_length=256)
 
@@ -157,7 +153,7 @@ class TwoFABackupCodesResponse(BaseModel):
     backup_codes: list[str]
 
 
-class PasskeyRegisterOptionsRequest(BaseModel):
+class PasskeyReauthRequest(BaseModel):
     current_password: str | None = Field(default=None, max_length=256)
     totp_code: str | None = Field(default=None, max_length=16)
 

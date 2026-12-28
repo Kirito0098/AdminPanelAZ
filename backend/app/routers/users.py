@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, or_, true
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
+from app.auth import bearer_session_id, get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
 from app.config import get_settings
 from app.database import get_db
 from app.models import (
@@ -1593,6 +1593,12 @@ def update_user(
         )
         db.refresh(user)
     if payload.telegram_id is not None:
+        active_web_session_service.end_sessions_after_telegram_change(
+            db,
+            user,
+            old_telegram_id=old_telegram_id,
+            keep_session_id=bearer_session_id(request) if current_user.id == user.id else None,
+        )
         notify_telegram_unlinked(
             db,
             old_telegram_id=old_telegram_id,

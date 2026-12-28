@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.auth import require_admin
+from app.auth import bearer_session_id, require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import DEFAULT_TG_NOTIFY_EVENTS, Node, User
@@ -186,7 +186,12 @@ def update_admin_notify_settings(
     admin: User = Depends(require_admin),
 ):
     return telegram_settings_service.update_admin_notify_settings(
-        db, payload, admin, actor_from_request(admin, request), audit=payload is not None
+        db,
+        payload,
+        admin,
+        actor_from_request(admin, request),
+        audit=payload is not None,
+        keep_session_id=bearer_session_id(request) if request is not None else None,
     )
 
 

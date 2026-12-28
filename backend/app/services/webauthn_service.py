@@ -16,6 +16,7 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json_dict
+from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
     PublicKeyCredentialDescriptor,
@@ -154,13 +155,16 @@ class WebAuthnService:
     ) -> WebAuthnCredential:
         rp_id, origin, _ = get_webauthn_rp_config(request)
         expected_challenge = _pop_challenge(session_key, purpose="register", user_id=user.id)
-        verification = verify_registration_response(
-            credential=credential,
-            expected_challenge=expected_challenge,
-            expected_rp_id=rp_id,
-            expected_origin=origin,
-            require_user_verification=False,
-        )
+        try:
+            verification = verify_registration_response(
+                credential=credential,
+                expected_challenge=expected_challenge,
+                expected_rp_id=rp_id,
+                expected_origin=origin,
+                require_user_verification=False,
+            )
+        except WebAuthnException as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Passkey не прошёл проверку") from exc
         credential_id = bytes_to_base64url(verification.credential_id)
         existing = db.query(WebAuthnCredential).filter(WebAuthnCredential.credential_id == credential_id).first()
         if existing:
@@ -229,15 +233,18 @@ class WebAuthnService:
         ).first()
         if not row:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Passkey не найден")
-        verification = verify_authentication_response(
-            credential=credential,
-            expected_challenge=expected_challenge,
-            expected_rp_id=rp_id,
-            expected_origin=origin,
-            credential_public_key=base64url_to_bytes(row.public_key),
-            credential_current_sign_count=row.sign_count,
-            require_user_verification=False,
-        )
+        try:
+            verification = verify_authentication_response(
+                credential=credential,
+                expected_challenge=expected_challenge,
+                expected_rp_id=rp_id,
+                expected_origin=origin,
+                credential_public_key=base64url_to_bytes(row.public_key),
+                credential_current_sign_count=row.sign_count,
+                require_user_verification=False,
+            )
+        except WebAuthnException as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Passkey не прошёл проверку") from exc
         row.sign_count = verification.new_sign_count
         row.last_used_at = datetime.utcnow()
         db.commit()

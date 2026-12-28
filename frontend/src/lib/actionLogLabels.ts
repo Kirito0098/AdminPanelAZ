@@ -9,6 +9,7 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   passkey_register: 'Регистрация passkey',
   passkey_delete: 'Удаление passkey',
   passkey_login_failed: 'Неудачный вход по passkey',
+  session_revoke: 'Отзыв сессии',
   telegram_link: 'Привязка Telegram',
 
   // Пользователи

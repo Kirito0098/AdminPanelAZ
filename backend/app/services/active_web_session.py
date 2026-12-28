@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.auth import web_session_revoked
 from app.config import get_settings
-from app.models import ActiveWebSession, RefreshToken
+from app.models import ActiveWebSession, RefreshToken, User
 from app.services.ip_restriction import ip_restriction_service
-from app.services.refresh_token import revoke_token_family
+from app.services.refresh_token import invalidate_user_sessions, revoke_token_family
 
 _touch_cache: dict[str, int] = {}
 _touch_cache_lock = Lock()
@@ -202,6 +202,26 @@ class ActiveWebSessionService:
             for row in rows:
                 _touch_cache.pop(row.session_id, None)
         return len(rows)
+
+    def end_sessions_after_telegram_change(
+        self, db: Session, user: User, *, old_telegram_id: str | None, keep_session_id: str | None = None
+    ) -> None:
+        """The previous Telegram may have opened panel sessions. ``keep_session_id``: the user's own current one."""
+        old = (old_telegram_id or "").strip()
+        if not old or old == (user.telegram_id or "").strip():
+            return
+        if not keep_session_id:
+            invalidate_user_sessions(db, user, reason="telegram_changed", commit=False)
+            self.revoke_user_sessions(db, user.username)
+            return
+        families = db.query(RefreshToken.family_id).filter(
+            RefreshToken.user_id == user.id, RefreshToken.revoked.is_(False)
+        )
+        tracked = db.query(ActiveWebSession.session_id).filter(
+            ActiveWebSession.username == user.username, ActiveWebSession.revoked_at.is_(None)
+        )
+        for session_id in {row[0] for row in [*families, *tracked]} - {None, keep_session_id}:
+            self.revoke_session(db, session_id, create_if_missing=True, username=user.username)
 
     def count_active_sessions(self, db: Session) -> int:
         if not self.is_enabled():

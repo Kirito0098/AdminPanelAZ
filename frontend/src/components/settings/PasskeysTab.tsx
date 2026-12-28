@@ -11,7 +11,6 @@ import {
 import { formatDateTime } from '@/lib/datetime'
 import { passkeyDeleteConfirm } from '@/lib/passkeyConfirm'
 import { registerPasskey } from '@/lib/passkeys'
-import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import AppDialog from '@/components/shared/AppDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -28,7 +27,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { useNotifications } from '@/context/NotificationContext'
-import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { cn } from '@/lib/utils'
 import type { PasskeyCredential } from '@/api/client'
 
@@ -43,12 +41,13 @@ function ListRow({ children, action }: { children: ReactNode; action?: ReactNode
 
 export default function PasskeysTab({ className }: { className?: string }) {
   const { success, error: notifyError } = useNotifications()
-  const { confirm, dialogProps } = useConfirmDialog()
   const [credentials, setCredentials] = useState<PasskeyCredential[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [nickname, setNickname] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<PasskeyCredential | null>(null)
+  const [deletePassword, setDeletePassword] = useState('')
   const [renameTarget, setRenameTarget] = useState<PasskeyCredential | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [renaming, setRenaming] = useState(false)
@@ -88,11 +87,13 @@ export default function PasskeysTab({ className }: { className?: string }) {
     }
   }
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async () => {
+    if (!deleteTarget) return
     setLoading(true)
     try {
-      await deletePasskey(id)
+      await deletePasskey(deleteTarget.id, deletePassword || undefined)
       success('Passkey удалён')
+      setDeleteTarget(null)
       await load()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
@@ -101,12 +102,9 @@ export default function PasskeysTab({ className }: { className?: string }) {
     }
   }
 
-  const confirmDelete = (item: PasskeyCredential) => {
-    confirm({
-      ...passkeyDeleteConfirm(item.nickname),
-      destructive: true,
-      onConfirm: () => handleDelete(item.id),
-    })
+  const openDelete = (item: PasskeyCredential) => {
+    setDeleteTarget(item)
+    setDeletePassword('')
   }
 
   const openRename = (item: PasskeyCredential) => {
@@ -137,6 +135,8 @@ export default function PasskeysTab({ className }: { className?: string }) {
       setRenaming(false)
     }
   }
+
+  const deleteConfirm = passkeyDeleteConfirm(deleteTarget?.nickname ?? '')
 
   return (
     <Card className={cn('flex h-full flex-col', className)}>
@@ -217,7 +217,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
                       variant="outline"
                       size="icon"
                       className="h-8 w-8 border-destructive/30 text-destructive hover:bg-destructive/10"
-                      onClick={() => confirmDelete(item)}
+                      onClick={() => openDelete(item)}
                       disabled={loading}
                       title="Удалить"
                     >
@@ -289,7 +289,41 @@ export default function PasskeysTab({ className }: { className?: string }) {
           />
         </div>
       </AppDialog>
-      <ConfirmDialogHost dialogProps={dialogProps} />
+      <AppDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !loading) setDeleteTarget(null)
+        }}
+        title={deleteConfirm.title}
+        description={deleteConfirm.description}
+        size="sm"
+        hideClose={loading}
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)} disabled={loading}>
+              Отмена
+            </Button>
+            <Button type="button" variant="destructive" onClick={() => void handleDelete()} disabled={loading}>
+              {loading ? 'Удаление…' : deleteConfirm.confirmLabel}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <Label htmlFor="passkey-delete-password">Текущий пароль от панели</Label>
+          <Input
+            id="passkey-delete-password"
+            type="password"
+            value={deletePassword}
+            onChange={(e) => setDeletePassword(e.target.value)}
+            autoComplete="current-password"
+            autoFocus
+          />
+          <p className="text-xs text-muted-foreground">
+            Если у аккаунта нет пароля — войдите в панель заново и повторите удаление.
+          </p>
+        </div>
+      </AppDialog>
     </Card>
   )
 }

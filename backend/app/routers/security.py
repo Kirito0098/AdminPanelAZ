@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.auth import access_token_session_id, oauth2_scheme, require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import AppSetting, User
+from app.models import ActiveWebSession, AppSetting, User
 from app.services.action_log import log_action
 from app.services.ip_restriction import ip_restriction_service
 from app.schemas import (
@@ -479,11 +479,22 @@ def list_active_sessions(
 @router.delete("/active-sessions/{session_id}")
 def revoke_active_session(
     session_id: str,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    from app.services.admin_action_context import actor_from_request, audit_admin_action
+
     if not active_web_session_service.revoke_session(db, session_id):
         raise HTTPException(status_code=404, detail="Сессия не найдена")
+    row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()
+    audit_admin_action(
+        db,
+        actor_from_request(admin, request),
+        "session_revoke",
+        f"target={row.username}" if row else None,
+        check_enabled=True,
+    )
     return {"message": "Сессия отозвана"}
 
 
