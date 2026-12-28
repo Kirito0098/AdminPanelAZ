@@ -293,8 +293,8 @@ class NocWeeklyImageRenderer:
             },
             {
                 "label": "Трафик за 7 дней",
-                "value": human_bytes(summary.get("period_traffic_bytes")) or "0 B",
-                "sub": f"накопительно: {human_bytes(summary.get('total_traffic_bytes')) or '0 B'}",
+                "value": human_bytes(summary.get("period_traffic_bytes")) or "0 Б",
+                "sub": f"накопительно: {human_bytes(summary.get('total_traffic_bytes')) or '0 Б'}",
             },
             {
                 "label": f"{protocol_badge('openvpn')} сессии",
@@ -430,8 +430,8 @@ class NocWeeklyImageRenderer:
                     _format_resource_avg_peak(node.get("cpu_percent"), node.get("cpu_peak")) or "-",
                     _format_resource_avg_peak(node.get("memory_percent"), node.get("memory_peak")) or "-",
                     _format_resource_avg_peak(node.get("disk_percent"), node.get("disk_peak")) or "-",
-                    human_bytes(node.get("period_traffic_bytes")) or "0 B",
-                    human_bytes(node.get("traffic_bytes")) or "0 B",
+                    human_bytes(node.get("period_traffic_bytes")) or "0 Б",
+                    human_bytes(node.get("traffic_bytes")) or "0 Б",
                 ]
             )
             cx = x0 + 10
@@ -466,7 +466,7 @@ class NocWeeklyImageRenderer:
         for idx, client in enumerate(top_clients):
             row_h = 32
             name = str(client.get("common_name") or "-")
-            traffic = human_bytes(client.get("traffic_bytes")) or "0 B"
+            traffic = human_bytes(client.get("traffic_bytes")) or "0 Б"
             bytes_val = int(client.get("traffic_bytes") or 0)
             pct = bytes_val / max_bytes
 

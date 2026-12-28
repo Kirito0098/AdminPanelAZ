@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from fastapi import HTTPException
 
+from app.services.plural import plural_ru
 from app.models import (
     ProvisioningPreset,
     TelegramRequestBan,
@@ -1040,9 +1041,9 @@ def format_requester_history(db: Session, telegram_id: str) -> str:
     rejected = sum(1 for r in requests if r.status == "rejected")
     stats: list[str] = []
     if approved:
-        stats.append(f"одобрен {approved} раз(а)")
+        stats.append(f"одобрен {plural_ru(approved, ('раз', 'раза', 'раз'))}")
     if rejected:
-        stats.append(f"отклонён {rejected} раз(а)")
+        stats.append(f"отклонён {plural_ru(rejected, ('раз', 'раза', 'раз'))}")
     if stats:
         parts.append(" · ".join(stats))
     return " · ".join(parts)

@@ -295,7 +295,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     if just_suspended:
         drift_item["hint"] = (
             f"Автолечение приостановлено после {heal_failures} неудачных попыток подряд: "
-            "запустите «Синхронизировать» (Push full) вручную или устраните расхождение на primary"
+            "запустите «Синхронизировать» вручную или устраните расхождение на primary"
         )
     logger.warning(
         "Node sync drift: group=%s domain=%s summary=%s heal_failures=%s notify=%s",

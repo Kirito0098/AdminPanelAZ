@@ -52,7 +52,7 @@ ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 def _reboot_node_warning(node: Node) -> str | None:
     if node.status in (NodeStatus.offline, NodeStatus.unknown):
-        return "Узел offline или недоступен — перезагрузка может не выполниться"
+        return "Узел недоступен — перезагрузка может не выполниться"
     return None
 
 

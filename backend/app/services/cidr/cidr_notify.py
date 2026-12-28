@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import NODES, ON_NODES, plural_ru
 from app.services.admin_notify import admin_notify_service
 from app.services.app_setting_store import _get_setting, _set_setting
 
@@ -97,12 +98,12 @@ def _format_deploy_failure_details(result: dict[str, Any]) -> str:
             else:
                 labels.append(str(name))
         suffix = f" (+{len(failed) - 5})" if len(failed) > 5 else ""
-        parts.append(f"Ошибки на {len(failed)} узел(ов): {', '.join(labels)}{suffix}")
+        parts.append(f"Ошибки на {plural_ru(len(failed), ON_NODES)}: {', '.join(labels)}{suffix}")
 
     if skipped and not failed:
         labels = [entry.get("node_name") or f"#{entry.get('node_id')}" for entry in skipped[:5]]
         suffix = f" (+{len(skipped) - 5})" if len(skipped) > 5 else ""
-        parts.append(f"Пропущено {len(skipped)} узел(ов): {', '.join(labels)}{suffix}")
+        parts.append(f"Пропущено {plural_ru(len(skipped), NODES)}: {', '.join(labels)}{suffix}")
 
     deploy_failed = result.get("deploy", {}).get("failed") or []
     if deploy_failed and not failed:

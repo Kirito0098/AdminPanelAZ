@@ -54,7 +54,7 @@ h1{{color:#f87171;margin:0 0 8px}}
 <div class="container">
 <div class="lock">🔒</div>
 <h1>Доступ ограничен</h1>
-<p class="subtitle">Ваш IP-адрес не входит в список разрешённых для доступа к этой системе</p>
+<p class="subtitle">Ваш IP-адрес не входит в список разрешённых для доступа к этой системе. Если доступ вам нужен, отправьте этот адрес администратору.</p>
 <div class="ip-box" id="ipDisplay">{client_ip}</div>
 <p class="info">Время: {current_time}</p>
 {dwell_note}

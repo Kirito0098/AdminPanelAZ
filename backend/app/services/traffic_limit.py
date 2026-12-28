@@ -155,7 +155,7 @@ def format_traffic_limit_unblock_at(period_days: int | None, now=None):
 def human_bytes(
     value: int | float | None,
     *,
-    units: tuple[str, ...] = ("B", "KB", "MB", "GB", "TB"),
+    units: tuple[str, ...] = ("Б", "КБ", "МБ", "ГБ", "ТБ"),
     digits: int = 1,
     small_digits: int | None = None,
 ) -> str | None:

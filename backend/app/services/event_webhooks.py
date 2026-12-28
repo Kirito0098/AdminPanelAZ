@@ -50,7 +50,7 @@ WEBHOOK_EVENT_LABELS: dict[str, str] = {
     "config_download": "Скачивание конфига",
     "node_create": "Создание узла",
     "node_update_apply": "Обновление узла",
-    "node_offline": "Узел offline",
+    "node_offline": "Узел недоступен",
     "node_online": "Узел online",
     "backup_restore": "Восстановление бэкапа",
     "security_settings_update": "Изменение безопасности",

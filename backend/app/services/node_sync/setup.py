@@ -53,7 +53,7 @@ def make_group_setup_callable(group_id: int) -> Callable[..., dict[str, Any]]:
         try:
             group = db.get(NodeSyncGroup, captured_group_id)
             if group is None:
-                raise RuntimeError("Sync group не найдена")
+                raise RuntimeError("Группа синхронизации не найдена")
 
             with ha_group_lock(captured_group_id):
                 with fail_group_on_error(db, captured_group_id):

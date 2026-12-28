@@ -13,6 +13,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.services.plural import CLIENTS, plural_ru
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import (
@@ -558,7 +559,7 @@ def enqueue_config_csv_import(
         "config_csv_import",
         task_callable,
         created_by_username=actor_username,
-        queued_message=f"Импорт CSV: {len(rows)} клиент(ов)",
+        queued_message=f"Импорт CSV: {plural_ru(len(rows), CLIENTS)}",
     )
     return task.id
 

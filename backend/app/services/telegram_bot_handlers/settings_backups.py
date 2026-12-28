@@ -44,10 +44,10 @@ _ASK_CALLBACKS = {
 
 def _format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
-        return f"{size_bytes} B"
+        return f"{size_bytes} Б"
     if size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    return f"{size_bytes / (1024 * 1024):.1f} MB"
+        return f"{size_bytes / 1024:.1f} КБ"
+    return f"{size_bytes / (1024 * 1024):.1f} МБ"
 
 
 def _get_backup_settings(ctx: BotContext):

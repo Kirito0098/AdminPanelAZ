@@ -1,5 +1,6 @@
 """user_blocks.apply_user_block / lift_user_block — shared user-level VPN block helpers."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,7 +17,7 @@ from app.models import (
     VpnConfig,
     VpnType,
 )
-from app.services.user_blocks import apply_user_block, lift_user_block
+from app.services.user_blocks import active_config_blocks, apply_user_block, lift_user_block
 
 
 @pytest.fixture
@@ -152,3 +153,19 @@ def test_replicas_get_the_change_while_the_primary_is_offline(db, node, user_wit
 
     assert sent == [op]
     assert result["skipped_offline"] == 1
+
+
+def test_active_config_blocks_reports_live_blocks_only(db, user_with_config):
+    configs = list(user_with_config.vpn_configs)
+    assert active_config_blocks(db, configs) == {}
+
+    apply_user_block(db, user_with_config, "user_suspended", actor="admin")
+    assert active_config_blocks(db, configs) == {config.id: None for config in configs}
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for shift, expected in ((timedelta(hours=1), True), (timedelta(hours=-1), False)):
+        for config in configs:
+            row = _policy_row(db, config)
+            row.is_permanent_blocked, row.is_temp_blocked, row.block_until = False, True, now + shift
+        db.commit()
+        assert bool(active_config_blocks(db, configs)) is expected

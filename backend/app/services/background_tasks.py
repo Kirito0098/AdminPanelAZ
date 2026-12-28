@@ -101,7 +101,7 @@ _TASK_START_PROGRESS: dict[str, tuple[str, str, int]] = {
     "config_csv_import": ("Импорт CSV клиентов…", "Подготовка импорта…", 3),
     "node_sync_push_full": ("Синхронизация HA…", "Подготовка push-full…", 5),
     "node_sync_retry_settings": ("Повтор настроек на репликах…", "Подготовка…", 5),
-    "node_sync_shared_domain": ("Применение shared domain…", "Запись хостов в setup…", 5),
+    "node_sync_shared_domain": ("Применение общего домена…", "Запись хостов в setup…", 5),
     "node_update_roll": ("Обновление агентов по очереди…", "Подготовка очереди…", 3),
     "user_provision": ("Применение плана конфигов…", "Подготовка плана…", 5),
     "user_delete_cleanup": ("Удаление пользователя…", "Подготовка очистки…", 5),

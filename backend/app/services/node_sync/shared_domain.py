@@ -316,7 +316,7 @@ def make_shared_domain_callable(group_id: int) -> Callable[..., dict[str, Any]]:
         try:
             group = db.get(NodeSyncGroup, captured_group_id)
             if group is None:
-                raise RuntimeError("Sync group не найдена")
+                raise RuntimeError("Группа синхронизации не найдена")
 
             with fail_group_on_error(db, captured_group_id):
                 result = apply_shared_domain_to_members(
@@ -341,7 +341,7 @@ def make_shared_domain_callable(group_id: int) -> Callable[..., dict[str, Any]]:
                 "message": (
                     _shared_domain_success_message(result)
                     if result.get("success")
-                    else "Применение shared domain завершилось с ошибками"
+                    else "Применение общего домена завершилось с ошибками"
                 ),
                 "output": json.dumps(result, ensure_ascii=False),
                 "success": bool(result.get("success")),

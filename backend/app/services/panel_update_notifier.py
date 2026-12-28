@@ -58,7 +58,7 @@ def check_panel_update(db: Session, *, repo_root: Path | None = None) -> dict | 
         title="Вышло обновление панели",
         message=(
             f"Новых коммитов: {ahead} · {ref} · {sha[:8]}\n"
-            "Обновите панель: Настройки → Обновления"
+            "Обновите панель: Настройки → Обновление панели"
         ),
         level="info",
     )

@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.services.plural import CLIENTS, plural_ru
 from app.auth import get_current_user, require_admin, tg_mini_token_allowed
 from app.database import get_db
 from app.models import Node, NodeSyncGroup, User, UserRole, VpnConfig, VpnType
@@ -48,6 +49,7 @@ from app.services.config_csv_ops import (
 )
 from app.services.config_tags import get_tags_for_configs, resolve_config_ids_by_tags
 from app.services.file_download import attachment_response
+from app.services.client_portal import portal_node_label
 from app.services.feature_guards import get_feature_service, module_disabled_message, require_vpn_type
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
@@ -161,6 +163,13 @@ def _get_config_for_active_node(db: Session, config_id: int) -> VpnConfig | None
     return None
 
 
+def _get_config_for_viewer(db: Session, current_user: User, config_id: int) -> VpnConfig | None:
+    if current_user.role == UserRole.admin:
+        return _get_config_for_active_node(db, config_id)
+    config = db.get(VpnConfig, config_id)
+    return config if config is not None and config.ha_primary_config_id is None else None
+
+
 def _ha_info_for_config(
     db: Session,
     config: VpnConfig,
@@ -205,6 +214,8 @@ def _to_response(
     viewer: User | None = None,
     owners: dict[int, User] | None = None,
     ha_groups: dict[int, NodeSyncGroup] | None = None,
+    node_label: str | None = None,
+    on_active_node: bool = True,
 ) -> VpnConfigResponse:
     if owners is not None:
         owner = owners.get(config.owner_id)
@@ -252,11 +263,17 @@ def _to_response(
         ha_sync_task_id=ha_sync_task_id,
         cert_renew_warning=cert_renew_warning,
         local_ip=local_ip,
+        node_label=node_label,
+        on_active_node=on_active_node,
     )
 
 
 def _list_accessible_configs(db: Session, current_user: User) -> list[VpnConfig]:
-    query = _scoped_config_query(db)
+    """Админ работает с активным узлом; абонент узел не переключает и видит свои конфиги на всех."""
+    if current_user.role == UserRole.admin:
+        query = _scoped_config_query(db)
+    else:
+        query = db.query(VpnConfig).filter(VpnConfig.ha_primary_config_id.is_(None))
     return list_accessible_configs(db, current_user, query)
 
 
@@ -330,6 +347,33 @@ def _fetch_profile_files_map(
         if visibility_policy is not None:
             files = filter_profile_files(files, visibility_policy)
         result[config.id] = enrich_profile_files(config.client_name, files)
+    return result
+
+
+def _profile_files_by_node(
+    db: Session,
+    configs: list[VpnConfig],
+    *,
+    openvpn_group: str | None,
+    visibility_policy: dict | None,
+) -> dict[int, list[dict[str, str]]]:
+    """Файлы с узла каждого конфига; молчащий чужой узел не прячет файлы остальных."""
+    scoped_node_id = _scoped_config_node_id(db)
+    by_node: dict[int, list[VpnConfig]] = {}
+    for config in configs:
+        by_node.setdefault(config.node_id, []).append(config)
+    result: dict[int, list[dict[str, str]]] = {}
+    for node_id, node_configs in by_node.items():
+        try:
+            adapter = get_active_adapter(db) if node_id == scoped_node_id else get_adapter_for_node(db.get(Node, node_id))
+            result.update(
+                _fetch_profile_files_map(
+                    adapter, node_configs, openvpn_group=openvpn_group, visibility_policy=visibility_policy
+                )
+            )
+        except HTTPException:
+            if len(by_node) == 1:
+                raise
     return result
 
 
@@ -440,15 +484,17 @@ def list_configs(
     openvpn_group = resolve_openvpn_group_for_user(db, current_user)
     configs = _list_accessible_configs(db, current_user)
     if tag_ids:
-        node_id = _scoped_config_node_id(db)
-        allowed_ids = {c.id for c in configs}
-        matched = set(resolve_config_ids_by_tags(db, node_id, tag_ids))
-        configs = [c for c in configs if c.id in matched and c.id in allowed_ids]
+        matched = {
+            config_id
+            for node_id in {c.node_id for c in configs}
+            for config_id in resolve_config_ids_by_tags(db, node_id, tag_ids)
+        }
+        configs = [c for c in configs if c.id in matched]
     adapter = get_active_adapter(db) if include_files else None
     files_map: dict[int, list[dict[str, str]]] = {}
-    if include_files and adapter is not None and configs:
-        files_map = _fetch_profile_files_map(
-            adapter,
+    if include_files and configs:
+        files_map = _profile_files_by_node(
+            db,
             configs,
             openvpn_group=openvpn_group,
             visibility_policy=visibility_policy,
@@ -456,8 +502,19 @@ def list_configs(
     tags_map = get_tags_for_configs(db, [c.id for c in configs]) if configs else {}
     owners = _owners_for_configs(db, configs)
     ha_groups = _sync_groups_for_configs(db, configs)
+    # У администратора в списке только активный узел: подписи и лишние запросы ему не нужны.
+    here_ids = {c.id for c in configs}
+    node_labels: dict[int, str] = {}
+    if current_user.role != UserRole.admin and configs:
+        scoped_node_id = _scoped_config_node_id(db)
+        here_ids = {c.id for c in configs if c.node_id == scoped_node_id}
+        node_labels = {
+            node.id: portal_node_label(node)
+            for node in db.query(Node).filter(Node.id.in_({c.node_id for c in configs})).all()
+        }
+    here = [c for c in configs if c.id in here_ids]
     local_ip_map: dict[str, str] = {}
-    if configs:
+    if here:
         try:
             ip_adapter = adapter or get_active_adapter(db)
             active = get_active_node(db)
@@ -465,7 +522,7 @@ def list_configs(
                 ip_adapter,
                 db,
                 node_id=active.id,
-                configs=configs,
+                configs=here,
             )
         except Exception:
             local_ip_map = {}
@@ -476,16 +533,18 @@ def list_configs(
             include_files=include_files,
             openvpn_group=openvpn_group,
             adapter=adapter,
-            profile_files=files_map.get(c.id) if include_files else None,
+            profile_files=files_map.get(c.id, []) if include_files else None,
             visibility_policy=visibility_policy,
             tags=[
                 ConfigTagResponse(id=t.id, name=t.name, color=t.color)
                 for t in tags_map.get(c.id, [])
             ],
-            local_ip=local_ip_map.get(c.client_name.strip().lower()),
+            local_ip=local_ip_map.get(c.client_name.strip().lower()) if c.id in here_ids else None,
             viewer=current_user,
             owners=owners,
             ha_groups=ha_groups,
+            node_label=node_labels.get(c.node_id),
+            on_active_node=c.id in here_ids,
         )
         for c in configs
     ]
@@ -510,9 +569,8 @@ def list_profile_files(
             ) from exc
         configs = [c for c in configs if c.id in id_set]
 
-    adapter = get_active_adapter(db)
-    files_map = _fetch_profile_files_map(
-        adapter,
+    files_map = _profile_files_by_node(
+        db,
         configs,
         openvpn_group=openvpn_group,
         visibility_policy=visibility_policy,
@@ -615,7 +673,7 @@ def import_configs_csv(
         )
         return background_task_service.build_accepted_payload(
             task,
-            f"Импорт {len(rows)} клиент(ов) поставлен в очередь",
+            f"Импорт поставлен в очередь: {plural_ru(len(rows), CLIENTS)}",
         )
 
     result = run_config_csv_import(
@@ -733,7 +791,7 @@ def download_profile_file(
     """Скачать файл профиля: владелец, администратор или тот, кому выдан доступ к клиенту."""
     if not get_feature_service().is_enabled("qr_downloads"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("qr_downloads"))
-    config = _get_config_for_active_node(db, config_id)
+    config = _get_config_for_viewer(db, current_user, config_id)
     if config is None or not can_view_config(current_user, config, db):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Конфигурация не найдена")
     adapter = get_adapter_for_node(db.get(Node, config.node_id))

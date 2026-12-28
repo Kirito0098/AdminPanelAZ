@@ -230,10 +230,10 @@ BOT_COMMANDS_ADMIN: tuple[tuple[str, str], ...] = BOT_COMMANDS_USER + (
     ("status", "Статус панели (admin)"),
     ("settings", "Настройки панели (admin)"),
     ("nodes", "VPN-узлы (admin)"),
-    ("cidr", "Статус CIDR pipeline (admin)"),
+    ("cidr", "Состояние списков CIDR (admin)"),
     ("warper", "Статус AZ-WARP (admin)"),
     ("awg2", "Статус AWG 2.0 (admin)"),
-    ("unlock", "Генерация unlock-кода (admin)"),
+    ("unlock", "Генерация ключа продления (admin)"),
 )
 
 # --- /start ---
@@ -294,8 +294,8 @@ HELP_LINES_ADMIN = (
     "• /traffic — трафик по всем конфигам",
 )
 HELP_FOOTER = "<i>💡 Кнопки внизу чата — основной способ навигации.</i>"
-HELP_ADMIN_CIDR = "• /cidr — статус CIDR pipeline"
-HELP_ADMIN_UNLOCK = "• /unlock — генерация unlock-ключа"
+HELP_ADMIN_CIDR = "• /cidr — состояние списков CIDR"
+HELP_ADMIN_UNLOCK = "• /unlock — генерация ключа продления"
 HELP_ADMIN_WARPER = "• /warper — статус AZ-WARP"
 HELP_ADMIN_AWG2 = "• /awg2 — статус AWG 2.0"
 
@@ -331,7 +331,7 @@ STATUS_USER_TRAFFIC = "\nТрафик: <b>{used}</b> из <b>{limit}</b>"
 
 CONFIGS_LIST = (
     "📁 <b>Конфигурации</b> · {filter_label}\n"
-    "Стр. {page}/{total_pages} · <b>{count}</b> конфиг(ов){hint}\n\n"
+    "Стр. {page}/{total_pages} · конфигов: <b>{count}</b>{hint}\n\n"
     "{preview}\n"
     "<i>Выберите клиента ↓</i>"
 )
@@ -358,7 +358,7 @@ CONFIGS_FILTER_EMPTY = "<i>Нет клиентов с файлами этого 
 CONFIGS_NODE_NO_FILES = (
     "⚠️ На узле <b>{node}</b> нет файлов профилей — скачивать нечего.\n\n"
     "Сделайте узел активным (<b>Узлы</b> → «Сделать активным») и нажмите "
-    "<b>Настройки → Обслуживание → Пересоздать профили</b>."
+    "<b>Настройки → Обслуживание VPN → Пересоздать профили</b>."
 )
 
 # --- /traffic ---
@@ -628,31 +628,31 @@ UNLOCK_CODES_DISABLED = "Раздел кодов доступа отключён
 # --- /unlock (create unlock code) ---
 
 UNLOCK_ROOT_TEXT = (
-    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "🎟 <b>Создание ключа продления</b>\n\n"
     "Введите срок продления в днях, затем выберите протоколы и режим кода.\n"
     "Можно быстро выбрать один из пресетов ниже."
 )
 UNLOCK_MODE_TEXT = (
-    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "🎟 <b>Создание ключа продления</b>\n\n"
     "Срок продления: <b>{days}</b> дн.\n"
     "Протоколы: <b>{protocols}</b>\n\n"
     "Выберите режим кода:"
 )
 UNLOCK_CREATED_TEXT = (
-    "✅ <b>Unlock-ключ создан</b>\n\n"
+    "✅ <b>Ключ продления создан</b>\n\n"
     "Код: <code>{code}</code>\n"
     "Срок продления: <b>{days}</b> дн.\n"
     "Режим: <b>{mode}</b>\n"
     "Активаций: <b>{count}</b>\n"
     "Протоколы: <b>{protocols}</b>"
 )
-UNLOCK_CANCELLED = "Создание unlock-ключа отменено."
-UNLOCK_BAD_PRESET = "Неизвестный пресет unlock-ключа."
-UNLOCK_BAD_ACTION = "Неизвестное действие unlock-ключа."
-UNLOCK_NEED_DRAFT = "Сначала задайте срок и протоколы unlock-ключа."
+UNLOCK_CANCELLED = "Создание ключа продления отменено."
+UNLOCK_BAD_PRESET = "Неизвестный пресет ключа продления."
+UNLOCK_BAD_ACTION = "Неизвестное действие ключа продления."
+UNLOCK_NEED_DRAFT = "Сначала задайте срок и протоколы ключа продления."
 UNLOCK_DAYS_INVALID = "Введите срок продления в днях."
 UNLOCK_DAYS_RANGE = "Срок продления должен быть от 1 до 3650 дней."
-UNLOCK_PROTOCOLS_EMPTY = "Введите протоколы для unlock-ключа."
+UNLOCK_PROTOCOLS_EMPTY = "Введите протоколы для ключа продления."
 UNLOCK_PROTOCOLS_UNKNOWN = "Неизвестный протокол. Используйте OpenVPN, WG/AWG 1.5, AWG 2.0 или «все»."
 UNLOCK_PROTOCOLS_NEED_ONE = "Введите хотя бы один протокол."
 UNLOCK_MODE_INVALID = "Выберите режим Single или Multi."

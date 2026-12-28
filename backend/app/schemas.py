@@ -491,6 +491,7 @@ class UserProvisionedCreate(BaseModel):
     protocols: list[str]
     config_count: int = Field(default=1, ge=1, le=20)
     config_quota: int | None = Field(default=None, ge=0, le=1000)
+    traffic_limit_bytes: int | None = Field(default=None, ge=0)
     access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
@@ -568,6 +569,8 @@ class ProvisioningConfigNode(BaseModel):
     node_label: str
     vpn_type: str
     config_id: int | None = None
+    blocked: bool = False
+    blocked_until: datetime | None = None
 
 
 class ProvisioningConfig(BaseModel):
@@ -753,6 +756,9 @@ class VpnConfigResponse(BaseModel):
     ha_sync_task_id: str | None = None
     cert_renew_warning: str | None = None
     local_ip: str | None = None
+    # Абонент видит конфиги всех серверов; управлять ими можно только на активном узле панели.
+    node_label: str | None = None
+    on_active_node: bool = True
 
     model_config = {"from_attributes": True}
 
@@ -1529,6 +1535,7 @@ class ChangelogBlockResponse(BaseModel):
 
 class LatestChangelogResponse(BaseModel):
     success: bool = True
+    installed_version: str = ""
     version: str = ""
     date: str = ""
     sections: list[ChangelogSection] = []

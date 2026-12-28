@@ -280,7 +280,7 @@ def test_configs_view_lists_config_with_traffic(monkeypatch):
     assert item["p"] == "WG/AWG 1.5"
     assert item["nd"] == "nl-1"
     assert item["d"] == "31.12.26"
-    assert item["t"] == "1.0 KB"
+    assert item["t"] == "1.0 КБ"
 
 
 def test_awg2_module_label_is_unified(monkeypatch):

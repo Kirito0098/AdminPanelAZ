@@ -89,7 +89,7 @@ def test_local_deploy_reports_synced_volume_and_real_changes(monkeypatch):
     assert entry["noop"] is False
     assert result["success"] is True
     assert result["nodes_deployed"] == 1
-    assert result["message"] == "Развёрнуто на 1 узел(ов), файлов: 2 (изменено 1)"
+    assert result["message"] == "Развёрнуто на 1 узле, файлов: 2 (изменено 1)"
 
 
 def test_local_deploy_without_changes_is_a_noop_success(monkeypatch):
@@ -115,7 +115,7 @@ def test_local_deploy_without_changes_is_a_noop_success(monkeypatch):
     assert entry["updated_files"] == []
     assert result["success"] is True
     assert result["noop"] is True
-    assert result["message"] == "Развёрнуто на 1 узел(ов): файлов 2, изменений нет"
+    assert result["message"] == "Развёрнуто на 1 узле: файлов 2, изменений нет"
 
 
 def test_local_deploy_without_compiled_files_is_skipped_not_success(monkeypatch):
@@ -168,7 +168,7 @@ def test_remote_deploy_still_reports_pushed_artifacts(monkeypatch):
     assert entry["status"] == "success"
     assert entry["updated_files"] == [PROVIDER_A, PROVIDER_B]
     assert result["success"] is True
-    assert result["message"] == "Развёрнуто на 1 узел(ов), файлов: 2 (изменено 2)"
+    assert result["message"] == "Развёрнуто на 1 узле, файлов: 2 (изменено 2)"
 
 
 @pytest.fixture

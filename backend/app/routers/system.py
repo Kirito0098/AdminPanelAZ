@@ -19,7 +19,11 @@ from app.schemas import (
 from app.services.action_log import log_action
 from app.services import server_config
 from app.services.background_tasks import background_task_service
-from app.services.changelog_remote import build_changelog_response, fetch_remote_changelog_content
+from app.services.changelog_remote import (
+    build_changelog_response,
+    fetch_remote_changelog_content,
+    installed_version,
+)
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.system_update import schedule_controller_restart
 from app.services.task_conflicts import conflict_response, panel_ops_lock
@@ -102,7 +106,7 @@ def latest_changelog(_: User = Depends(require_admin)):
             return LatestChangelogResponse(success=False, message=f"Не удалось загрузить CHANGELOG: {exc}")
 
     payload = build_changelog_response(content, updates_available=updates_available, source=source or "")
-    return LatestChangelogResponse(**payload)
+    return LatestChangelogResponse(**payload, installed_version=installed_version())
 
 
 # Update and rebuild restart the panel and with it the server-config script mid-write, so none of them overlap.

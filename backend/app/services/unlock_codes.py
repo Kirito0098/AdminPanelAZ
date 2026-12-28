@@ -522,7 +522,7 @@ def _is_manual_admin_block(row) -> bool:
     if reason in {"manual_permanent", "manual_temp", "user_suspended"}:
         return True
     if reason in USER_LEVEL_BLOCK_REASONS:
-        # user_traffic_limit — не админский бан: owner продлевает через unlock-код,
+        # user_traffic_limit — не админский бан: owner продлевает через ключ продления,
         # хук продления (on_user_access_extended) снимает блок и сбрасывает счётчик.
         # user_suspended обработан выше — такая активация запрещена.
         return reason == "user_suspended"

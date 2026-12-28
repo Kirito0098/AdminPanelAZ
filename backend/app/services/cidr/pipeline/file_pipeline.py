@@ -4,6 +4,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.services.plural import FILES, plural_ru
 from app.services.cidr.constants import IP_FILES
 from app.services.cidr.list_files import write_list_bytes
 from app.services.cidr.pipeline.constants import RUNTIME_BACKUP_RETENTION_SECONDS
@@ -182,7 +183,7 @@ def rollback_from_runtime_backup(
     if restored and missing:
         message = "Откат из runtime_backups выполнен частично"
     elif restored:
-        message = f"Восстановлено {len(restored)} файл(ов) из {safe_stamp}"
+        message = f"Восстановлено из {safe_stamp}: {plural_ru(len(restored), FILES)}"
     else:
         message = "Не удалось восстановить файлы из runtime_backups"
 

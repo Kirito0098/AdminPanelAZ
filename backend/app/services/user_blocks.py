@@ -19,6 +19,7 @@ Stacked-reasons contract (one block_reason per policy row):
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Literal
 
 from sqlalchemy.orm import Session
@@ -297,6 +298,34 @@ def keep_client_blocked(db: Session, config: VpnConfig, *, actor: str) -> None:
         op="block_permanent",
         actor=actor,
     )
+
+
+def active_config_blocks(db: Session, configs: list[VpnConfig]) -> dict[int, datetime | None]:
+    """Configs blocked right now: id → end of a temporary block, ``None`` for a permanent one."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    blocks: dict[int, datetime | None] = {}
+    for vpn_type, protocol in _VPN_PROTOCOLS.items():
+        by_key = {
+            (config.node_id, _policy_key(protocol, config.client_name)): config.id
+            for config in configs
+            if config.vpn_type == vpn_type
+        }
+        if not by_key:
+            continue
+        model = _POLICY_MODELS[protocol]
+        rows = db.query(model).filter(
+            model.node_id.in_({node_id for node_id, _ in by_key}),
+            model.client_name.in_({name for _, name in by_key}),
+        )
+        for row in rows:
+            config_id = by_key.get((row.node_id, row.client_name))
+            if config_id is None:
+                continue
+            if row.is_permanent_blocked:
+                blocks[config_id] = None
+            elif row.is_temp_blocked and row.block_until and row.block_until > now:
+                blocks[config_id] = row.block_until
+    return blocks
 
 
 def _policy_key(protocol: str, client_name: str) -> str:

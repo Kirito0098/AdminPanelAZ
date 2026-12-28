@@ -533,7 +533,7 @@ def format_noc_report_message(
         lines.append("")
         lines.append(f"<b>Топ клиентов ({traffic_window}):</b>")
         for idx, client in enumerate(top_clients, start=1):
-            client_label = human_bytes(client.get("traffic_bytes")) or "0 B"
+            client_label = human_bytes(client.get("traffic_bytes")) or "0 Б"
             lines.append(f"{idx}. {html.escape(str(client.get('common_name') or '—'))} — {client_label}")
 
     nodes = summary.get("nodes") or []

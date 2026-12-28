@@ -63,6 +63,9 @@ from app.services.vpn_profile_visibility import (
 
 logger = logging.getLogger(__name__)
 
+# Один текст и код на все причины отказа: по ответу нельзя узнать, была ли такая ссылка.
+PORTAL_LINK_NOT_FOUND = "Ссылка устарела или отозвана. Попросите у администратора новую."
+
 # Same as the node health check: a hung node must not hold the portal for HTTP_TIMEOUT.
 PORTAL_NODE_TIMEOUT_SECONDS = 10.0
 
@@ -71,7 +74,7 @@ _HOSTNAME_RE = re.compile(
 )
 
 PORTAL_RESTORE_HINT = (
-    "Данные портала и unlock восстановлены из БД. "
+    "Данные портала и ключи продления восстановлены из БД. "
     "Nginx/TLS портала не входят в архив — откройте Подписка и нажмите "
     "«Настроить под текущую публикацию»."
 )
@@ -302,10 +305,10 @@ def assert_portal_host(db: Session, request_host: str | None) -> None:
     """
     expected = get_portal_domain(db)
     if not expected:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     got = _request_host(request_host)
     if got != expected.lower():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
 
 
 def _origin_host(origin: str) -> str:
@@ -905,7 +908,7 @@ def _setting_value(db: Session, key: str, default: str = "") -> str:
 
 
 def _format_bytes_label(n: int) -> str:
-    return human_bytes(max(0, int(n or 0)), units=("B", "KiB", "MiB", "GiB", "TiB"), digits=2) or "0 B"
+    return human_bytes(max(0, int(n or 0)), digits=2) or "0 Б"
 
 
 _PORTAL_PROTOCOL_TRAFFIC_TYPES: dict[str, frozenset[str]] = {
@@ -1511,7 +1514,7 @@ def _build_client_portal_entry(
 def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
     base = resolve_portal_base_url(db)
     if not base:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     from app.services.feature_guards import get_feature_service
 
     with node_request_timeout_cap(PORTAL_NODE_TIMEOUT_SECONDS):
@@ -1574,7 +1577,7 @@ def portal_banner_payload(user: User) -> dict | None:
 def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
     base = resolve_portal_base_url(db)
     if not base:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     user = ensure_portal_user(db, token_row.user_id)
     from app.services.feature_guards import get_feature_service
 
@@ -1649,10 +1652,10 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
 def build_public_portal_payload(db: Session, resolution: PortalTokenResolution) -> dict:
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         return build_portal_payload(db, resolution.client_row)
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     return build_user_portal_payload(db, resolution.user_row)
 
 
@@ -1727,7 +1730,7 @@ def read_portal_profile(
     """
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         return _read_client_portal_profile(
             db,
             node_id=resolution.client_row.node_id,
@@ -1737,7 +1740,7 @@ def read_portal_profile(
         )
 
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     if not ((path or "").strip() or (file_id or "").strip()):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Не указан файл")
     if path and ".." in path:
@@ -1802,7 +1805,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
 
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         result = unlock_codes_service.redeem_unlock_code(
             db,
             code=code,
@@ -1821,7 +1824,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
         }
 
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
 
     # A user portal covers several profiles, so a profile that does not fit the
     # code (or is manually blocked by an admin) must not abort the redeem —

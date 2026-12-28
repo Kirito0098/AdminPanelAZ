@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import FILES, ON_NODES, plural_ru
 from app.cidr_database import CidrSessionLocal
 from app.models import Node, NodeStatus
 from app.services.cidr.apply_pipeline import apply_routing_changes
@@ -233,7 +234,7 @@ def resolve_deploy_targets(
                     "status": "skipped",
                     "pushed_files": [],
                     "failed": [],
-                    "error": "Узел offline",
+                    "error": "Узел недоступен",
                 }
             )
             logger.info(
@@ -294,7 +295,7 @@ def _deploy_single_node(
 
     if failed:
         entry["status"] = "failed"
-        entry["error"] = f"Ошибка развёртывания: {len(failed)} файл(ов)"
+        entry["error"] = f"Ошибка развёртывания: {plural_ru(len(failed), FILES)}"
         return entry
 
     if not pushed and not synced and skipped:
@@ -454,16 +455,16 @@ def run_multi_deploy(
     node_count = len(success_nodes)
 
     if failed_nodes:
-        message = f"Развёртывание завершено с ошибками: {len(failed_nodes)} узел(ов)"
+        message = f"Развёртывание завершено с ошибками на {plural_ru(len(failed_nodes), ON_NODES)}"
     elif skipped_nodes and not success_nodes and not nodes:
-        message = f"Нет online-узлов для развёртывания ({len(skipped_nodes)} пропущено)"
+        message = f"Нет узлов на связи для развёртывания ({len(skipped_nodes)} пропущено)"
     elif synced_total == 0:
         message = "Нечего разворачивать: файлы не собраны (выполните сборку — этап 2)"
     elif pushed_total == 0:
-        message = f"Развёрнуто на {node_count} узел(ов): файлов {synced_total}, изменений нет"
+        message = f"Развёрнуто на {plural_ru(node_count, ON_NODES)}: файлов {synced_total}, изменений нет"
     else:
         message = (
-            f"Развёрнуто на {node_count} узел(ов), файлов: {synced_total} "
+            f"Развёрнуто на {plural_ru(node_count, ON_NODES)}, файлов: {synced_total} "
             f"(изменено {pushed_total})"
         )
 
@@ -548,7 +549,7 @@ def run_rollback(
         result["success"] = bool(deploy_result.get("success"))
         if result["success"]:
             result["message"] = (
-                f"{result.get('message', '')} · развёрнуто на {deploy_result.get('nodes_deployed', 0)} узел(ов)"
+                f"{result.get('message', '')} · развёрнуто на {plural_ru(deploy_result.get('nodes_deployed', 0), ON_NODES)}"
             ).strip(" ·")
         else:
             result["message"] = deploy_result.get("message") or result.get("message")

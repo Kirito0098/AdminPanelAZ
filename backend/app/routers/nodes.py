@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.services.plural import NODES, plural_ru
 from app.auth import get_current_user, require_admin
 from app.config import get_settings
 from app.database import get_db
@@ -141,7 +142,7 @@ def _validate_linked_vpn_node_id(
     if node_kind != NODE_KIND_PROXY:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="linked_vpn_node_id можно задать только для прокси-узла",
+            detail="Связанный VPN-узел можно задать только для прокси-узла",
         )
     linked = db.query(Node).filter(Node.id == linked_vpn_node_id).first()
     if not linked or linked.node_kind != NODE_KIND_VPN:
@@ -217,7 +218,7 @@ def rolling_node_update(
 
     return background_task_service.build_accepted_payload(
         task,
-        f"Обновление агентов: {len(payload.node_ids)} узл(ов) в очереди",
+        f"Обновление агентов: {plural_ru(len(payload.node_ids), NODES)} в очереди",
     )
 
 
@@ -1024,7 +1025,7 @@ def patch_node_transport(
     if not preflight.ok:
         detail = preflight.message
         if preflight.hint:
-            detail = f"{detail}. {preflight.hint}"
+            detail = f"{detail.rstrip('.')}. {preflight.hint}"
         if preflight.probe_error:
             detail = f"{detail} ({preflight.probe_error})"
         raise HTTPException(status_code=preflight.http_status, detail=detail)

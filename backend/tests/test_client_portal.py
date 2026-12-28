@@ -1782,7 +1782,7 @@ def test_build_portal_status_uses_traffic_period_window(status_db):
     assert status["traffic_used_bytes"] == gib
     assert status["traffic_limit_bytes"] == 10 * gib
     assert status["status"] == "active"
-    assert status["traffic_label"] == "1.00 GiB / 10.00 GiB"
+    assert status["traffic_label"] == "1.00 ГБ / 10.00 ГБ"
 
 
 def test_build_portal_status_mixed_protocols_compare_per_protocol(status_db):

@@ -13,6 +13,8 @@ from app.services.public_download_settings import is_public_download_enabled
 from app.services.public_download_rate_limit import public_download_rate_limit_service
 
 router = APIRouter(prefix="/public", tags=["public"])
+
+PUBLIC_LINK_NOT_FOUND = "Ссылка устарела или отозвана. Попросите у администратора новую."
 settings = get_settings()
 
 
@@ -21,20 +23,20 @@ def public_route_download(router: str, request: Request, db: Session = Depends(g
     """Public download of Keenetic / MikroTik / TP-Link route files."""
     require_openvpn_and_security()
     if not is_public_download_enabled(db):
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail=PUBLIC_LINK_NOT_FOUND)
 
     client_ip = ip_restriction_service.get_client_ip(request)
     public_download_rate_limit_service.consume(client_ip)
 
     result_key = PUBLIC_ROUTE_ROUTERS.get(router)
     if not result_key:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail=PUBLIC_LINK_NOT_FOUND)
 
     try:
         payload = get_active_adapter(db).get_route_result_content(result_key)
     except HTTPException as exc:
         if exc.status_code == 404:
-            raise HTTPException(status_code=404, detail="Not found") from exc
+            raise HTTPException(status_code=404, detail=PUBLIC_LINK_NOT_FOUND) from exc
         raise
 
     filename = payload["filename"]

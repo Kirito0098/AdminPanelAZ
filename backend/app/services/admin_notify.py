@@ -89,18 +89,18 @@ TG_NOTIFY_EVENT_LABELS: list[tuple[str, str]] = [
     ("settings_change", "Изменение настроек"),
     ("high_cpu", "Высокая нагрузка CPU"),
     ("high_ram", "Высокая нагрузка RAM"),
-    ("node_offline", "Узел offline / восстановление"),
+    ("node_offline", "Узел недоступен / снова на связи"),
     ("node_sync_drift", "HA: расхождение основного узла и реплики"),
     ("cidr_deploy_failed", "Ошибка развёртывания CIDR"),
     ("cidr_ingest_partial", "Частичное обновление CIDR БД"),
     ("cidr_rollback_failed", "Ошибка отката CIDR"),
-    ("noc_report", "NOC: ежедневная/еженедельная сводка"),
-    ("alert_rule", "Alert rule: срабатывание порога"),
-    ("openvpn_buffer_guard_triggered", "OpenVPN Buffer Guard"),
+    ("noc_report", "Наблюдение: ежедневная/еженедельная сводка"),
+    ("alert_rule", "Правило оповещения: порог превышен"),
+    ("openvpn_buffer_guard_triggered", "Защита OpenVPN от переполнения буфера"),
     ("bulk_user_nodes", "Массовая операция с серверами"),
     ("access_request", "Заявки на доступ"),
     ("user_message", "Сообщения в чат"),
-    ("unlock_redeem", "Активация unlock-ключа"),
+    ("unlock_redeem", "Активация ключа продления"),
     ("user_grace_cleanup", "Истёк доступ: удалить конфиги?"),
 ]
 
@@ -519,8 +519,8 @@ def _human_bytes_from_details(raw_value: str | None) -> str:
     try:
         size = float(raw_value or 0)
     except (TypeError, ValueError):
-        return "0 B"
-    return human_bytes(size, small_digits=2) or "0 B"
+        return "0 Б"
+    return human_bytes(size, small_digits=2) or "0 Б"
 
 
 def _build_traffic_limit_message(
@@ -1873,7 +1873,7 @@ def _preview_owner_reminder_text(event_key: str, *, client_timezone: str | None 
             when,
             detail_lines=[
                 _line_code("📁", "Клиент", "demo-wg"),
-                _line_text("📋", "Детали", "Использовано 8.5 GB из 10 GB (85%)"),
+                _line_text("📋", "Детали", "Использовано 8.5 ГБ из 10 ГБ (85%)"),
             ],
         ),
         "temp_block_reminder": _format_notify_card(
@@ -1969,7 +1969,7 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
             "actor_username": "vpnuser",
             "target_name": "demo-wg",
             "target_type": "wireguard",
-            "details": "Использовано 8.5 GB из 10 GB (85%)",
+            "details": "Использовано 8.5 ГБ из 10 ГБ (85%)",
             "subject_name": "vpnuser",
             **node_ctx,
         },
@@ -2018,7 +2018,7 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
         "cidr_deploy_failed": {
             "event_type": "cidr_deploy_failed",
             "actor_username": actor_username,
-            "details": "Ошибки на 1 узел(ов): RU-1: timeout",
+            "details": "Ошибки на 1 узле: RU-1: timeout",
         },
         "cidr_ingest_partial": {
             "event_type": "cidr_ingest_partial",

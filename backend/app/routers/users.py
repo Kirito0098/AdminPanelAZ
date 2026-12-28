@@ -121,6 +121,7 @@ from app.services.chart_timezone import resolve_chart_timezone
 from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import (
+    active_config_blocks,
     apply_user_block,
     format_user_block_warning,
     keep_client_blocked,
@@ -664,6 +665,10 @@ def create_provisioned_user(
         desired_protocols=json.dumps(protocols),
         access_until=payload.access_until,
         config_quota=payload.config_quota,
+        traffic_limit_bytes=payload.traffic_limit_bytes or None,
+        traffic_counter_reset_at=(
+            datetime.now(timezone.utc).replace(tzinfo=None) if payload.traffic_limit_bytes else None
+        ),
         telegram_id=(payload.telegram_id or "").strip() or None,
         must_change_password=password_change_required_on_admin_set(db),
         provision_state="unmanaged",
@@ -945,7 +950,7 @@ def release_requests_cooldown(
         )
     return MessageResponse(
         message=(
-            f"Кулдаун снят ({released})" if released else "Этот Telegram ID не в кулдауне"
+            "Пауза снята" if released else "Для этого Telegram ID паузы нет"
         )
     )
 
@@ -1783,6 +1788,7 @@ def _group_provision_configs(
         if node_ids
         else {}
     )
+    blocks = active_config_blocks(db, configs)
     by_name: dict[str, list[dict]] = defaultdict(list)
     for config in configs:
         by_name[config.client_name].append(
@@ -1791,6 +1797,8 @@ def _group_provision_configs(
                 "node_label": labels.get(config.node_id, str(config.node_id)),
                 "vpn_type": config.vpn_type.value,
                 "config_id": config.id,
+                "blocked": config.id in blocks,
+                "blocked_until": blocks.get(config.id),
             }
         )
     return [

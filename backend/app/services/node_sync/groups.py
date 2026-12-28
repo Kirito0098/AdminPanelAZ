@@ -101,7 +101,7 @@ def validate_sync_group_payload(
     if not replica_node_ids:
         errors.append("Укажите хотя бы один replica-узел")
     if primary_node_id in replica_node_ids:
-        errors.append("Primary не может быть в списке replica")
+        errors.append("Основной узел нельзя указать репликой")
 
     existing_primary_id = existing_group.primary_node_id if existing_group else None
     existing_replica_ids = (

@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import NODES, plural_ru
 from app.database import SessionLocal
 from app.models import BackgroundTask, Node, NodeStatus
 from app.services.background_tasks import background_task_service
@@ -342,7 +343,7 @@ def enqueue_node_update_roll(
             "node_update_roll",
             task_callable,
             created_by_username=actor_username,
-            queued_message=f"Обновление агентов: {len(unique_ids)} узл(ов)",
+            queued_message=f"Обновление агентов: {plural_ru(len(unique_ids), NODES)}",
             subject_key="node_update_roll",
         )
         return task.id

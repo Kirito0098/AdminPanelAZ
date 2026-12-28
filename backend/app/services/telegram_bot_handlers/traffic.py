@@ -150,7 +150,7 @@ def traffic_snapshot(
     ranked = [
         {
             "name": str(item["name"]),
-            "traffic": human_bytes(item["traffic_1d"]) or "0 B",
+            "traffic": human_bytes(item["traffic_1d"]) or "0 Б",
             "active": bool(item["is_active"]),
         }
         for item in sorted(clients, key=lambda item: item["traffic_1d"], reverse=True)
@@ -164,8 +164,8 @@ def traffic_snapshot(
             "node": ", ".join(str(node.name or "") for node in nodes),
             "count": len(clients),
             "active": sum(1 for item in clients if item["is_active"]),
-            "traffic_1d": human_bytes(sum(item["traffic_1d"] for item in clients)) or "0 B",
-            "total_all": human_bytes(sum(item["total_bytes"] for item in clients)) or "0 B",
+            "traffic_1d": human_bytes(sum(item["traffic_1d"] for item in clients)) or "0 Б",
+            "total_all": human_bytes(sum(item["total_bytes"] for item in clients)) or "0 Б",
             "top": ranked,
         },
         "",

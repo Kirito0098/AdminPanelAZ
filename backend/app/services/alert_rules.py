@@ -22,7 +22,7 @@ ALERT_METRIC_LABELS: dict[str, str] = {
     AlertRuleMetric.awg2_online_total.value: "AmneziaWG 2.0 online (все узлы)",
     AlertRuleMetric.nodes_online.value: "Узлы online",
     AlertRuleMetric.nodes_offline.value: "Узлы offline",
-    AlertRuleMetric.node_offline_seconds.value: "Узел offline (сек)",
+    AlertRuleMetric.node_offline_seconds.value: "Узел недоступен (сек)",
     AlertRuleMetric.traffic_collector_lag_seconds.value: "Трафик не собирается (сек)",
 }
 

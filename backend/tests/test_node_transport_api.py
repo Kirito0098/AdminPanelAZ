@@ -140,7 +140,7 @@ def test_patch_ssh_rejected_when_toggle_off(db, monkeypatch):
             db=db,
         )
     assert exc.value.status_code == 403
-    assert "SSH transport узлов" in str(exc.value.detail)
+    assert "Связь с узлами по SSH" in str(exc.value.detail)
 
     db.refresh(node)
     assert node.transport == "http"
@@ -439,7 +439,7 @@ def test_create_node_ssh_rejected_when_toggle_off(db, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         nodes_router.create_node(payload, request, admin=admin, db=db)
     assert exc.value.status_code == 403
-    assert "SSH transport узлов" in str(exc.value.detail)
+    assert "Связь с узлами по SSH" in str(exc.value.detail)
     assert db.query(Node).filter(Node.name == "vpn-ssh-2").count() == 0
 
 

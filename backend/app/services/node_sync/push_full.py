@@ -72,7 +72,7 @@ def _busy_blocker(node_id: int, node_name: str) -> dict[str, Any]:
         "node_name": node_name,
         "code": "node_busy",
         "message": "Агент узла занят другой операцией",
-        "hint": "Узел доступен, но занят другой операцией — повторите Push full через несколько секунд.",
+        "hint": "Узел доступен, но занят другой операцией — повторите синхронизацию через несколько секунд.",
     }
 
 
@@ -232,7 +232,7 @@ def _run_push_full_impl(
             f"{item.get('node_name')}: {item.get('code')} — {item.get('message')}"
             for item in link_blockers
         ]
-        raise RuntimeError("Push full прерван: проблемы связи. " + "; ".join(parts))
+        raise RuntimeError("Полная синхронизация прервана: проблемы связи. " + "; ".join(parts))
 
     group.sync_status = SyncStatus.pending
     group.last_sync_error = None
@@ -249,7 +249,7 @@ def _run_push_full_impl(
         archive_path, archive_tmp = _primary_archive_path(primary_adapter, backup_info)
     except Exception as exc:
         raise RuntimeError(
-            f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['backup_primary']}» ({primary_name}): "
+            f"Полная синхронизация: ошибка на шаге «{PUSH_FULL_STEP_LABELS['backup_primary']}» ({primary_name}): "
             f"{_error_text(exc)}"
         ) from exc
     archive_name = backup_info.get("archive_name") or "backup.tar.gz"
@@ -260,7 +260,7 @@ def _run_push_full_impl(
         if archive_tmp is not None:
             archive_tmp.cleanup()
         raise RuntimeError(
-            f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['host_copy']}» ({primary_name}): "
+            f"Полная синхронизация: ошибка на шаге «{PUSH_FULL_STEP_LABELS['host_copy']}» ({primary_name}): "
             f"{_error_text(exc)}"
         ) from exc
 
@@ -483,12 +483,12 @@ def _run_push_full_impl(
         ]
         group.last_sync_error = "; ".join(error_parts)
         success = False
-        message = f"Push full: ошибки на {len(failed)} из {len(replica_ids)} реплик"
+        message = f"Полная синхронизация: ошибки на репликах, {len(failed)} из {len(replica_ids)}"
     elif shadow_warning or verify_not_ready:
         group.sync_status = SyncStatus.failed
-        group.last_sync_error = shadow_warning or str(verify_result.get("summary") or "Verify не готов")
+        group.last_sync_error = shadow_warning or str(verify_result.get("summary") or "Сверка не закончена")
         success = False
-        message = "Push full завершён с предупреждениями — см. last_sync_error"
+        message = "Полная синхронизация завершена с предупреждениями: причина в карточке группы"
     else:
         group.sync_status = SyncStatus.synced
         group.last_sync_error = None
@@ -499,7 +499,7 @@ def _run_push_full_impl(
     if success:
         progress(98, "Обновление статуса узлов…", "health_refresh")
         _refresh_group_node_health(db, group)
-    progress(100, "Push full завершён" if success else "Push full завершился с ошибкой", "done")
+    progress(100, "Полная синхронизация завершена" if success else "Полная синхронизация завершилась с ошибкой", "done")
     restart_names = [item.get("node_name") for item in openvpn_restart if item.get("restarted")]
     if success and restart_names:
         message += f". OpenVPN перезапущен на: {', '.join(str(n) for n in restart_names if n)}"

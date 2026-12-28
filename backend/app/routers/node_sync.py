@@ -297,7 +297,7 @@ def get_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     return _to_response(group, db)
 
 
@@ -312,7 +312,7 @@ def update_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
 
     primary_id = payload.primary_node_id if payload.primary_node_id is not None else group.primary_node_id
@@ -461,7 +461,7 @@ def delete_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
     _reject_if_changes_on_the_way(group)
     details = (
@@ -495,7 +495,7 @@ def sync_group_status(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
 
     progress_percent = None
     progress_stage = None
@@ -532,7 +532,7 @@ def setup_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     if group.sync_status == SyncStatus.pending:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
@@ -599,7 +599,7 @@ def apply_shared_domain_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     if group.sync_status == SyncStatus.pending:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
@@ -643,8 +643,8 @@ def apply_shared_domain_endpoint(
         admin=admin,
         task_type="node_sync_shared_domain",
         task_callable_factory=make_shared_domain_callable,
-        queued_message="Применение shared domain поставлено в очередь",
-        accepted_message="Применение shared domain запущено в фоне (setup + doall.sh + client.sh 7)",
+        queued_message="Применение общего домена поставлено в очередь",
+        accepted_message="Применение общего домена запущено в фоне",
     )
     _log_group_action(
         db,
@@ -668,7 +668,7 @@ def verify_sync_group_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     result = verify_sync_group(db, group)
     return NodeSyncVerifyResponse(**result)
 
@@ -688,7 +688,7 @@ def retry_replica_settings_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
     _reject_if_awaiting_first_sync(group)
     subject_key = ha_group_subject_key(group.id)

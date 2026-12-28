@@ -34,7 +34,7 @@ async def handle_status(ctx: BotContext, *, message_id: int | None = None) -> No
             text += i18n.STATUS_USER_REASON.format(reason=escape(ctx.user.suspend_reason))
         if ctx.user.traffic_limit_bytes:
             text += i18n.STATUS_USER_TRAFFIC.format(
-                used=human_bytes(user_consumed_bytes(ctx.user)) or "0 B",
+                used=human_bytes(user_consumed_bytes(ctx.user)) or "0 Б",
                 limit=human_bytes(ctx.user.traffic_limit_bytes),
             )
         await send_or_edit(

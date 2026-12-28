@@ -327,7 +327,7 @@ def preflight_transport_switch(
             current=current,
             wanted=wanted,
             message=module_disabled_message("node_ssh_transport"),
-            hint="Включите модуль «SSH transport узлов» в Настройки → Модули.",
+            hint="Включите модуль «Связь с узлами по SSH» в Настройки → Разделы панели.",
             http_status=status.HTTP_403_FORBIDDEN,
         )
 
