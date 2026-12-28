@@ -19,6 +19,7 @@ if str(BACKEND) not in sys.path:
 from fastapi import HTTPException  # noqa: E402
 
 from app.services.backup_manager import BackupManager  # noqa: E402
+from app.services.backup_nodes import parse_node  # noqa: E402
 from app.services.backup_overlays import apply_backup_overlays  # noqa: E402
 from app.services.backup_telegram_privacy import (  # noqa: E402
     ENCRYPTED_SUFFIX,
@@ -73,6 +74,8 @@ def _build_manager(install_dir: str) -> BackupManager:
             backend,
         ),
         env_path=env_path,
+        mtls_dir=Path(_env_value(env_path, "NODE_AGENT_MTLS_DIR", "/etc/adminpanelaz/mtls")),
+        ddns_config=Path(os.environ.get("DDNS_CONFIG", "").strip() or "/etc/adminpanelaz/ddns.env"),
     )
 
 
@@ -135,6 +138,34 @@ def _load_awg2_archive(include: bool) -> bytes | None:
         return None
 
 
+def _local_node(manager: BackupManager) -> dict | None:
+    """This server's own node: the CLI reads and writes only its files."""
+    try:
+        conn = sqlite3.connect(f"{manager.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("SELECT id, name, host, port FROM nodes WHERE is_local = 1 ORDER BY id").fetchone()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return None
+    return parse_node({"id": row[0], "name": row[1], "host": row[2], "port": row[3], "is_local": True}) if row else None
+
+
+def _drop_foreign_node_layers(payload: dict) -> list[str]:
+    """Lists and AWG 2.0 of a remote node must not land on this server."""
+    node = payload.get("node")
+    files = payload.get("_files") or {}
+    if not node or node["is_local"] or not (payload.get("configs") or files.get("awg2")):
+        return []
+    payload["configs"] = {}
+    files.pop("awg2", None)
+    payload["restored"] = [item for item in payload.get("restored") or [] if item not in ("configs", "awg2")]
+    return [
+        f"Списки AntiZapret и слой AWG 2.0 сняты с узла «{node['name']}», а не с этого сервера, поэтому не "
+        "восстановлены. Верните их в веб-панели: «Настройки» → «Бэкапы» → «Восстановить»"
+    ]
+
+
 def _panel_retention(manager: BackupManager) -> int:
     """How many archives the panel keeps; nothing is pruned when the setting cannot be read."""
     try:
@@ -161,6 +192,7 @@ def cmd_create(args: argparse.Namespace) -> int:
             config_contents=_load_config_contents(args.include_configs, install_dir=install_dir),
             awg2_archive=_load_awg2_archive(args.include_awg2),
             retention=retention,
+            node=_local_node(manager) if args.include_configs or args.include_awg2 else None,
         )
         print(result.get("file_path", result.get("file_name", "")))
         return 0
@@ -206,19 +238,23 @@ def cmd_restore(args: argparse.Namespace) -> int:
                 if source != archive_path
                 else manager.load_restore_payload(args.backup_name, allow_absolute_path=True)
             )
+        warnings = _drop_foreign_node_layers(payload)
         result = manager.apply_restore_payload(payload)
-        overlay_warnings = apply_backup_overlays(payload, mode="local", config_root=config_root) or []
+        warnings += result.get("warnings") or []
+        warnings += apply_backup_overlays(payload, mode="local", config_root=config_root) or []
         portal = sync_portal_domain_after_restore(
             db_path=manager.db_path,
             env_path=manager.env_path,
         )
         print(result.get("file_name", ""))
-        for warning in overlay_warnings:
+        for warning in warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         if payload.get("configs"):
             print("Для списков AntiZapret выполните Применение, иначе маршрутизация останется устаревшей.")
         if payload.get("configs") or (payload.get("_files") or {}).get("awg2"):
-            print("Если есть HA-реплики, выполните Push full.")
+            print("Если узел входит в HA-группу, нажмите «Синхронизировать» на странице «Узлы».")
+        if result.get("kept_env_keys"):
+            print(f"Настройки этого сервера оставлены прежними: {', '.join(result['kept_env_keys'])}")
         if portal.get("portal_reprovision_needed"):
             print(portal.get("portal_hint") or "")
         return 0

@@ -34,7 +34,11 @@ _ENCRYPTED_HEADER_MAX_BYTES = 64
 _FERNET_OVERHEAD_BYTES = 1 + 8 + 16 + 32
 
 
-class TelegramBackupTooLarge(Exception):
+class TelegramBackupRefused(Exception):
+    """The archive cannot be sent as is; the message explains why to the admin."""
+
+
+class TelegramBackupTooLarge(TelegramBackupRefused):
     """The payload would exceed the Telegram upload limit; the archive stays on the server only."""
 
 
@@ -234,7 +238,14 @@ def telegram_backup_payload(
     Skips group/channel recipients when no password; warns admins (idempotent).
     Caller must not send when allowed_chat_ids is empty.
     """
-    password = get_backup_password(db)
+    try:
+        password = get_backup_password(db)
+    except Exception as exc:
+        # Usually the settings came from a backup made with another SECRET_KEY.
+        raise TelegramBackupRefused(
+            "Сохранённый пароль бэкапа не расшифровывается — задайте его заново. "
+            "В Telegram не отправлено, архив сохранён на сервере"
+        ) from exc
     password_set = bool(password)
     allowed, skipped = filter_backup_telegram_recipients(chat_ids, password_set=password_set)
     if skipped:

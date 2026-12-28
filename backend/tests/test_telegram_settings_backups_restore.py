@@ -16,8 +16,9 @@ from app.services.telegram_bot_handlers.ui import confirm_button
 MOD = "app.services.telegram_bot_handlers.settings_backups"
 
 
-def _entry(name: str):
-    return SimpleNamespace(file_name=name, size_bytes=2048, created_at="2026-09-26T10:00:00")
+def _entry(name: str, **kw):
+    fields = {"components": ["db"], "node_name": None, "restore_node_id": None, **kw}
+    return SimpleNamespace(file_name=name, size_bytes=2048, created_at="2026-09-26T10:00:00", **fields)
 
 
 OLD = _entry("backup_20260925_100000.zip")
@@ -38,7 +39,9 @@ def _callbacks(markup) -> list[str]:
     return [btn["callback_data"] for row in markup["inline_keyboard"] for btn in row]
 
 
-def _run(data: str, backups: list, *, restore_return=None):
+def _run(data: str, backups: list, *, restore_return=None, node=None):
+    ctx = _ctx()
+    ctx.db.get.return_value = node
     restore = MagicMock()
     if restore_return is not None:
         restore.return_value = restore_return
@@ -52,15 +55,15 @@ def _run(data: str, backups: list, *, restore_return=None):
         stack.enter_context(patch(f"{MOD}._send_or_edit", new=edit))
         stack.enter_context(patch("app.services.backup_operations.restore_backup", new=restore))
         stack.enter_context(patch("app.services.backup_operations.delete_backup", new=delete))
-        asyncio.run(sb.handle_backups_callback(_ctx(), data, message_id=5))
+        asyncio.run(sb.handle_backups_callback(ctx, data, message_id=5))
     return SimpleNamespace(restore=restore, delete=delete, send=send, edit=edit)
 
 
-def _confirm_callback(action: str, entry, backups) -> str:
+def _confirm_callback(action: str, entry, backups, *, node=None) -> str:
     list_cbs = _callbacks(sb._backup_list_keyboard(backups, page=0))
     idx = backups.index(entry)
     cfrm = [cb for cb in list_cbs if cb.startswith(f"st:bk:cfrm:{action}:")][idx]
-    result = _run(cfrm, backups)
+    result = _run(cfrm, backups, node=node)
     return next(
         cb
         for cb in _callbacks(result.edit.call_args.kwargs["markup"])
@@ -75,6 +78,20 @@ def test_restore_targets_confirmed_archive_after_list_shifts():
 
     result.restore.assert_called_once()
     assert result.restore.call_args.args[1].file_name == OLD.file_name
+
+
+@pytest.mark.parametrize(
+    ("restore_node_id", "node_id", "skipped"),
+    [(7, 7, False), (None, None, True)],
+)
+def test_restore_sends_node_layers_only_to_the_node_named_in_the_question(restore_node_id, node_id, skipped):
+    entry = _entry("a.tar.gz", components=["db", "configs"], node_name="berlin", restore_node_id=restore_node_id)
+    node = SimpleNamespace(id=7, name="berlin")
+    do_rst = _confirm_callback("rst", entry, [entry], node=node)
+
+    request = _run(do_rst, [entry]).restore.call_args.args[1]
+
+    assert (request.node_id, request.skip_node_layers) == (node_id, skipped)
 
 
 def test_restore_button_works_only_once():

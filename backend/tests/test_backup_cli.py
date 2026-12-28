@@ -70,7 +70,7 @@ def test_cli_restore_applies_sqlite_then_local_overlays(tmp_path, monkeypatch, c
     ]
     out = capsys.readouterr().out
     assert "panel.tar.gz" in out
-    assert "Push full" in out
+    assert "HA" in out
     assert "Примен" in out
 
 

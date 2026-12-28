@@ -91,7 +91,7 @@ def test_manual_send_skips_group_without_password(monkeypatch, tmp_path, session
     manager = FakeManager(panel_archive)
 
     monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
-    monkeypatch.setattr(backup_operations, "collect_awg2_backup_archive", lambda _db, _failures: b"awg2")
+    monkeypatch.setattr(backup_operations, "collect_awg2_backup_archive", lambda _db, _node, _failures: b"awg2")
     monkeypatch.setattr(
         backup_operations,
         "_telegram_credentials",
@@ -206,7 +206,7 @@ def test_scheduled_send_skips_group_without_password(monkeypatch, tmp_path, sess
 
     monkeypatch.setattr(backup_scheduler, "SessionLocal", session_factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: FakeManager(panel_archive))
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _node, _failures: None)
     monkeypatch.setattr(backup_scheduler, "get_setting_chat_ids", lambda _get: ["101", "-100555"])
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
     monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
@@ -234,12 +234,17 @@ def test_manual_backup_reports_layers_that_did_not_get_in(monkeypatch, tmp_path,
     adapter = MagicMock()
     adapter.create_antizapret_backup.side_effect = RuntimeError("client.sh failed")
 
-    def _collect(_db, failures):
+    def _collect(_db, _node, failures):
         failures.append("AWG 2.0: node down")
 
     monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: FakeManager(archive))
     monkeypatch.setattr(backup_operations, "collect_awg2_backup_archive", _collect)
-    monkeypatch.setattr(backup_operations, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_operations, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(
+        backup_operations,
+        "backup_source_node",
+        lambda _db: MagicMock(id=1, host="h", port=9100, is_local=False, **{"name": "A"}),
+    )
 
     result = backups_router._create_backup_with_optional_telegram(
         session_factory(),

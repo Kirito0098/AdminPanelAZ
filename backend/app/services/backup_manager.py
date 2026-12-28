@@ -1,4 +1,5 @@
 import glob
+import io
 import itertools
 import json
 import logging
@@ -9,6 +10,7 @@ import sqlite3
 import tarfile
 import tempfile
 import time
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +19,15 @@ from typing import IO
 from fastapi import HTTPException, status
 
 from app.services.atomic_file import atomic_move_into_place, atomic_write_bytes
+from app.services.backup_nodes import parse_node
+from app.services.backup_server_files import (
+    DDNS_MEMBER,
+    collect_server_files,
+    is_server_file_member,
+    keep_server_env,
+    restore_server_files,
+    server_env_differences,
+)
 from app.services.backup_telegram_privacy import (
     ENCRYPTED_SUFFIX,
     archive_is_encrypted,
@@ -86,6 +97,20 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
+def _add_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o600
+    info.mtime = int(time.time())
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _server_components(names: Iterable[str]) -> list[str]:
+    members = [name for name in names if is_server_file_member(name)]
+    components = ["mtls"] if any(name != DDNS_MEMBER for name in members) else []
+    return components + (["ddns"] if DDNS_MEMBER in members else [])
+
+
 def backup_meta_path(archive_path: Path) -> Path:
     """Sidecar JSON next to an archive (not Path.with_suffix, which yields .tar.json)."""
     name = archive_path.name
@@ -104,6 +129,7 @@ class BackupManager:
         "allow-ips.txt",
     )
     AWG2_ARCHIVE_MEMBER = "awg2/az-awg2-backup.tar.gz"
+    NODE_MEMBER = "server/node.json"
     PRE_RESTORE_DIR = ".pre-restore"
     PRE_RESTORE_KEEP = 3
     PRE_RESTORE_NAMES = {"db": "adminpanel.db", "cidr_db": "cidr.db", "env": ".env"}
@@ -125,12 +151,16 @@ class BackupManager:
         db_path: Path,
         env_path: Path,
         cidr_db_path: Path | None = None,
+        mtls_dir: Path | None = None,
+        ddns_config: Path | None = None,
     ):
         self.app_root = app_root.resolve()
         self.backup_root = backup_root.resolve()
         self.db_path = db_path.resolve()
         self.env_path = env_path.resolve()
         self.cidr_db_path = cidr_db_path.resolve() if cidr_db_path is not None else None
+        self.mtls_dir = mtls_dir
+        self.ddns_config = ddns_config
 
     def _ensure_backup_root(self) -> None:
         # Archives hold the panel DB and .env.
@@ -165,6 +195,7 @@ class BackupManager:
                 or datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "components": metadata.get("components", []),
                 "summary": metadata.get("summary", ""),
+                "node": parse_node(metadata.get("node")),
             })
         return result
 
@@ -175,7 +206,9 @@ class BackupManager:
         config_contents: dict[str, str] | None = None,
         retention: int = 5,
         awg2_archive: bytes | None = None,
+        node: dict | None = None,
     ) -> dict:
+        """``node`` describes where the lists and the AWG 2.0 layer come from."""
         self._ensure_backup_root()
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         archive_name = f"adminpanelaz_{timestamp}.tar.gz"
@@ -194,6 +227,7 @@ class BackupManager:
                 include_configs=include_configs,
                 config_contents=config_contents,
                 awg2_archive=awg2_archive,
+                node=node,
             )
             os.replace(partial_path, archive_path)
         except BaseException:
@@ -204,6 +238,7 @@ class BackupManager:
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "components": components,
             "summary": ",".join(summary_parts),
+            "node": node,
         }
         meta_path = backup_meta_path(archive_path)
         try:
@@ -229,6 +264,7 @@ class BackupManager:
         include_configs: bool,
         config_contents: dict[str, str] | None,
         awg2_archive: bytes | None,
+        node: dict | None,
     ) -> None:
         with tarfile.open(archive_path, "w:gz") as tar:
             if self.db_path.exists():
@@ -245,26 +281,23 @@ class BackupManager:
                 for filename, content in config_contents.items():
                     if filename not in self.CONFIG_FILES:
                         continue
-                    tmp = self.backup_root / f".tmp_{filename}"
-                    try:
-                        _write_private_bytes(tmp, content.encode("utf-8"))
-                        tar.add(tmp, arcname=f"antizapret/config/{filename}")
-                    finally:
-                        if tmp.exists():
-                            tmp.unlink()
+                    _add_bytes(tar, f"antizapret/config/{filename}", content.encode("utf-8"))
                 if config_contents:
                     components.append("configs")
                     summary_parts.append(f"CONFIGS:{len(config_contents)}")
 
             if awg2_archive:
-                tmp = self.backup_root / ".tmp_az-awg2-backup.tar.gz"
-                try:
-                    _write_private_bytes(tmp, awg2_archive)
-                    tar.add(tmp, arcname=self.AWG2_ARCHIVE_MEMBER)
-                finally:
-                    tmp.unlink(missing_ok=True)
+                _add_bytes(tar, self.AWG2_ARCHIVE_MEMBER, awg2_archive)
                 components.append("awg2")
                 summary_parts.append("AWG2:1")
+
+            if node:
+                _add_bytes(tar, self.NODE_MEMBER, json.dumps(node, ensure_ascii=False).encode("utf-8"))
+
+            server_files = collect_server_files(self.mtls_dir, self.ddns_config)
+            for name, path in server_files.items():
+                tar.add(path, arcname=name)
+            components.extend(_server_components(server_files))
 
     def inspect_backup_archive(self, archive_path: Path) -> dict:
         path = Path(archive_path)
@@ -274,6 +307,7 @@ class BackupManager:
             with tarfile.open(path, "r:gz") as tar:
                 self._validate_tar_members(tar)
                 member_names = {m.name for m in tar.getmembers()}
+                node = self._read_node(tar)
         except tarfile.TarError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -297,13 +331,20 @@ class BackupManager:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Архив не похож на резервную копию AdminPanel (нет БД, CIDR или .env)",
             )
+        components.extend(_server_components(member_names))
 
         created_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "components": components,
             "summary": ",".join(components),
             "created_at": created_at,
+            "node": node,
         }
+
+    def _read_node(self, tar: tarfile.TarFile) -> dict | None:
+        member = next((item for item in tar.getmembers() if item.name == self.NODE_MEMBER), None)
+        extracted = tar.extractfile(member) if member is not None else None
+        return parse_node(extracted.read(64 * 1024)) if extracted else None
 
     def import_uploaded_backup(
         self,
@@ -344,6 +385,7 @@ class BackupManager:
                     "components": metadata["components"],
                     "summary": metadata["summary"],
                     "source": "upload",
+                    "node": metadata["node"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -356,6 +398,7 @@ class BackupManager:
             "created_at": metadata["created_at"],
             "components": metadata["components"],
             "summary": metadata["summary"],
+            "node": metadata["node"],
         }
 
     def load_restore_payload(self, file_name: str, *, allow_absolute_path: bool = False) -> dict:
@@ -363,6 +406,7 @@ class BackupManager:
         restored: list[str] = []
         restored_configs: dict[str, str] = {}
         files: dict[str, bytes] = {}
+        server_files: dict[str, bytes] = {}
         databases: dict[str, tarfile.TarInfo] = {}
         staged: _StagedDatabases = {}
 
@@ -403,6 +447,11 @@ class BackupManager:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Архив не содержит данных для восстановления",
                 )
+            node = self._read_node(tar)
+            for name, member in members.items():
+                extracted = tar.extractfile(member) if member.isfile() and is_server_file_member(name) else None
+                if extracted:
+                    server_files[name] = extracted.read()
             sizes = {role: member.size for role, member in databases.items()}
             self._ensure_restore_space(sizes, files)
             try:
@@ -417,7 +466,9 @@ class BackupManager:
             "restored": restored,
             "file_name": file_name,
             "configs": restored_configs,
+            "node": node,
             "_files": files,
+            "_server_files": server_files,
             "_staged": staged,
         }
 
@@ -490,13 +541,20 @@ class BackupManager:
             if targets
             else None
         )
+        env = files.get("env")
+        kept_env_keys: list[str] = []
+        # Rolling back a restore returns this server's own file, so it is taken whole.
+        if env is not None and "_pre_restore_source" not in payload:
+            current = self.env_path.read_bytes() if self.env_path.exists() else None
+            kept_env_keys = server_env_differences(env, current)
+            env = keep_server_env(env, current)
         replaced: list[tuple[str, Path]] = []
         try:
             for role, path in targets:
                 if role in staged:
                     atomic_move_into_place(staged[role][1], path)
                 else:
-                    atomic_write_bytes(path, files[role])
+                    atomic_write_bytes(path, env)
                 replaced.append((role, path))
                 if role in self.SQLITE_ROLES:
                     # A leftover WAL of the old database would be replayed onto the restored file.
@@ -509,10 +567,12 @@ class BackupManager:
         if "db" in staged:
             self._accept_custom_cidr_list()
 
-        result = {
+        result: dict = {
             "restored": list(payload.get("restored") or []),
             "file_name": payload.get("file_name"),
             "configs": dict(payload.get("configs") or {}),
+            "kept_env_keys": kept_env_keys,
+            "warnings": restore_server_files(payload.get("_server_files") or {}, self.mtls_dir, self.ddns_config),
         }
         if snapshot is not None:
             result["pre_restore_snapshot"] = str(snapshot)

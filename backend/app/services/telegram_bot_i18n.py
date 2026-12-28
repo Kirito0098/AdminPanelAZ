@@ -672,6 +672,11 @@ BK_PRESET_DAYS_BUTTON = "{days} дн."
 BK_PRESET_RETENTION_BUTTON = "{count} коп."
 BK_CUSTOM_DAYS_BUTTON = "✏️ Свой интервал"
 BK_CUSTOM_RETENTION_BUTTON = "✏️ Своё хранение"
+BK_RESTORE_NODE = "🖥 Списки AntiZapret и слой AWG 2.0 вернутся на узел <b>{node}</b>.\n\n"
+BK_RESTORE_NODE_UNKNOWN = (
+    "🖥 Списки AntiZapret и слой AWG 2.0 сняты с узла: <b>{node}</b>. В панели его не нашлось, поэтому "
+    "восстановятся только данные панели. Чтобы выбрать другой узел, откройте «Бэкапы» в веб-панели.\n\n"
+)
 BK_RESTORE_WARN = (
     "Текущие данные будут перезаписаны. "
     "После восстановления панель будет автоматически перезапущена."
@@ -774,6 +779,8 @@ MNT_BTN_START = "✅ Запустить"
 MNT_BTN_RECREATE_CONFIRM = "✅ Пересоздать"
 MNT_BTN_RESTART = "✅ Перезапустить"
 MNT_SVC_TITLE = "🔄 <b>Перезапуск службы VPN</b>\n\nВыберите службу:"
+MNT_NODE_LINE = "🖥 Узел: <b>{node_name}</b>\n\n"
+MNT_NODE_CHANGED = "❌ Активный узел сменился: был {asked}, сейчас {current}. Ничего не запущено, откройте раздел заново."
 MNT_DOALL_CONFIRM = "⚠️ Запустить <b>doall.sh</b>?\nОперация может занять несколько минут."
 MNT_RECREATE_CONFIRM = "⚠️ Пересоздать профили клиентов?\nМожет затронуть активные подключения."
 MNT_SVC_CONFIRM = (

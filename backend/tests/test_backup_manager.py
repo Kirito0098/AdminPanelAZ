@@ -463,3 +463,39 @@ def test_restored_db_does_not_treat_a_shorter_cidr_list_file_as_user_edits(tmp_p
     with Session(engine) as db:
         assert manual_entries.sync_custom_list(db, db) == own
     engine.dispose()
+
+
+def test_restore_on_another_server_keeps_its_own_address_and_brings_certificates(tmp_path: Path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for root in (old, new):
+        root.mkdir()
+    source = _manager(old, mtls_dir=old / "mtls", ddns_config=old / "ddns.env")
+    source.env_path.write_text("SECRET_KEY=archived\nBACKEND_PORT=8000\nDOMAIN=old.example.com\n", encoding="utf-8")
+    for name in ("ca.crt", "ca.key", "panel.crt", "panel.key", "agent.key", "nodes/3/agent.key"):
+        path = old / "mtls" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+    (old / "ddns.env").write_text("TOKEN=t\n", encoding="utf-8")
+    node = {"id": 3, "name": "berlin", "host": "10.0.0.3", "port": 9100, "is_local": False}
+    archive = Path(source.create_backup(node=node)["file_path"])
+
+    target = _manager(new, mtls_dir=new / "mtls", ddns_config=new / "ddns.env")
+    target.env_path.write_text("SECRET_KEY=fresh\nBACKEND_PORT=9443\n", encoding="utf-8")
+    payload = target.load_restore_payload(str(archive), allow_absolute_path=True)
+    result = target.apply_restore_payload(payload)
+
+    assert payload["node"] == node
+    assert target.env_path.read_text(encoding="utf-8").split() == ["SECRET_KEY=archived", "BACKEND_PORT=9443"]
+    assert result["kept_env_keys"] == ["BACKEND_PORT", "DOMAIN"]
+    restored = {p.relative_to(new / "mtls").as_posix() for p in (new / "mtls").rglob("*") if p.is_file()}
+    # agent.key belongs to the agent of the old server itself
+    assert restored == {"ca.crt", "ca.key", "panel.crt", "panel.key", "nodes/3/agent.key"}
+    assert (new / "mtls" / "ca.key").stat().st_mode & 0o777 == 0o600
+    assert (new / "ddns.env").read_text(encoding="utf-8") == "TOKEN=t\n"
+
+    (new / "mtls" / "ca.crt").write_text("own", encoding="utf-8")
+    (new / "ddns.env").write_text("TOKEN=own\n", encoding="utf-8")
+    result = target.apply_restore_payload(target.load_restore_payload(str(archive), allow_absolute_path=True))
+    assert (new / "mtls" / "ca.crt").read_text(encoding="utf-8") == "own"
+    assert (new / "ddns.env").read_text(encoding="utf-8") == "TOKEN=own\n"
+    assert result["warnings"]

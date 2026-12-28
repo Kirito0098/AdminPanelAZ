@@ -1,16 +1,20 @@
+import sqlite3
+from datetime import datetime
 from unittest.mock import MagicMock
 
-import sqlite3
-
 import pytest
+from fastapi import HTTPException
 
 from app.routers import backups as backups_mod
+from app.schemas import BackupRestoreRequest
 from app.services import backup_operations
 from app.services.background_gate import resume_background_work
+from app.services.process_identity import current_process_owner
 
 
 @pytest.fixture(autouse=True)
-def _release_background_pause():
+def _release_background_pause(monkeypatch):
+    monkeypatch.setattr(backup_operations, "resolve_restore_node", lambda *_a: MagicMock(id=1))
     yield
     resume_background_work()
 
@@ -27,6 +31,7 @@ def test_restore_panel_disposes_engines_before_applying_files(monkeypatch, tmp_p
     class FakeManager:
         db_path = db
         env_path = env
+        backup_root = tmp_path / "backups"
 
         def get_backup_path(self, file_name: str):
             return archive
@@ -47,7 +52,7 @@ def test_restore_panel_disposes_engines_before_applying_files(monkeypatch, tmp_p
     monkeypatch.setattr(
         backup_operations,
         "apply_backup_overlays",
-        lambda payload, mode, db=None, config_root=None: order.append(
+        lambda payload, mode, **_kw: order.append(
             f"overlays:{mode}:{len(payload.get('configs') or {})}:{int(bool((payload.get('_files') or {}).get('awg2')))}"
         ),
     )
@@ -74,9 +79,11 @@ def test_restore_backup_surfaces_overlay_warnings_after_db_restore(monkeypatch, 
         "_files": {"awg2": b"ov"},
     }
     adapter = MagicMock()
+    adapter.read_config_file.return_value = "old"
+    adapter.get_awg2_health.return_value = {"installed": False}
     adapter.write_config_file.side_effect = RuntimeError("node offline")
     adapter.restore_awg2_backup.return_value = {"success": False, "errors": ["awg-quick failed"]}
-    monkeypatch.setattr("app.services.backup_overlays.get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr("app.services.backup_overlays.get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(backup_operations, "_dispose_db_engines", lambda: order.append("dispose"))
     monkeypatch.setattr(backup_operations, "_schedule_panel_restart_after_restore", lambda: order.append("restart"))
     monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: order.append("pause"))
@@ -85,7 +92,7 @@ def test_restore_backup_surfaces_overlay_warnings_after_db_restore(monkeypatch, 
     monkeypatch.setattr(backup_operations, "_record_backup_restore_side_effects", lambda **kwargs: order.append("audit"))
 
     response = backups_mod.restore_backup(
-        MagicMock(file_name="panel.tar.gz"),
+        BackupRestoreRequest(file_name="panel.tar.gz"),
         MagicMock(),
         MagicMock(),
         MagicMock(id=1, username="admin"),
@@ -165,6 +172,7 @@ def test_pre_restore_rollback_skips_overlays_and_restarts(monkeypatch, tmp_path)
     class FakeManager:
         db_path = db
         env_path = env
+        backup_root = tmp_path / "backups"
 
         def load_pre_restore_payload(self, snapshot_id: str) -> dict:
             order.append(f"load:{snapshot_id}")
@@ -235,13 +243,19 @@ def _gate_manager(tmp_path, order, *, apply_error=None):
     class FakeManager:
         db_path = db
         env_path = env
+        backup_root = tmp_path / "backups"
 
         def get_backup_path(self, file_name: str):
             return archive
 
         def load_restore_payload(self, file_name: str) -> dict:
             order.append("load")
-            return {"restored": ["db"], "file_name": file_name, "configs": {}, "_files": {}}
+            return {
+                "restored": ["db", "configs"],
+                "file_name": file_name,
+                "configs": {"include-hosts.txt": "x"},
+                "_files": {},
+            }
 
         def apply_restore_payload(self, payload: dict) -> dict:
             order.append("apply")
@@ -273,8 +287,6 @@ def test_restore_pauses_background_work_before_touching_nodes_and_keeps_it_until
 
 
 def test_restore_is_refused_when_background_work_does_not_finish(monkeypatch, tmp_path):
-    from fastapi import HTTPException
-
     order: list[str] = []
     manager = _gate_manager(tmp_path, order)
     _patch_restore_side_effects(monkeypatch, order)
@@ -292,6 +304,30 @@ def test_restore_is_refused_when_background_work_does_not_finish(monkeypatch, tm
     assert exc.value.status_code == 409
     assert "не изменены" in exc.value.detail
     assert order == ["load", "pause"]
+
+
+@pytest.mark.parametrize(
+    ("owner", "status", "refused"),
+    [(current_process_owner(), "running", True), ("1:0", "running", False), (current_process_owner(), "completed", False)],
+)
+def test_restore_waits_for_a_running_task_but_not_for_a_dead_one(monkeypatch, tmp_path, owner, status, refused):
+    order: list[str] = []
+    manager = _gate_manager(tmp_path, order)
+    _patch_restore_side_effects(monkeypatch, order)
+    monkeypatch.setattr(backup_operations, "pause_background_work", lambda db_path, timeout: None)
+    with sqlite3.connect(manager.db_path) as conn:
+        conn.execute("CREATE TABLE background_task (owner TEXT, status TEXT, created_at DATETIME)")
+        conn.execute("INSERT INTO background_task VALUES (?, ?, ?)", (owner, status, str(datetime.utcnow())))
+    conn.close()
+
+    if refused:
+        with pytest.raises(HTTPException) as exc:
+            backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
+        assert exc.value.status_code == 409
+        assert order == ["load"]
+    else:
+        backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
+        assert "restart" in order
 
 
 def test_failed_restore_resumes_background_work(monkeypatch, tmp_path):

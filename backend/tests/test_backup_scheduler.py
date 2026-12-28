@@ -62,8 +62,8 @@ def test_cli_build_manager_sets_cidr_db_path(tmp_path: Path, monkeypatch):
 def test_collect_backup_config_contents_reads_adapter(monkeypatch):
     adapter = MagicMock()
     adapter.read_config_file.side_effect = lambda name: f"{name}-data"
-    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
-    contents = collect_backup_config_contents(MagicMock())
+    monkeypatch.setattr(backup_scheduler, "get_adapter_for_node", lambda _node: adapter)
+    contents = collect_backup_config_contents(MagicMock(), MagicMock())
     assert contents is not None
     assert contents["include-hosts.txt"] == "include-hosts.txt-data"
     assert set(contents) == set(BackupManager.CONFIG_FILES)
@@ -117,13 +117,13 @@ def test_cli_include_configs_reads_antizapret_path_from_install_env(tmp_path: Pa
 def test_collect_awg2_backup_archive_skips_when_layer_missing(monkeypatch):
     adapter = MagicMock()
     adapter.get_awg2_health.return_value = {"installed": False}
-    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_scheduler, "get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(
         backup_scheduler,
         "get_feature_service",
         lambda: MagicMock(is_enabled=lambda key: key == "awg2"),
     )
-    assert backup_scheduler.collect_awg2_backup_archive(MagicMock()) is None
+    assert backup_scheduler.collect_awg2_backup_archive(MagicMock(), MagicMock()) is None
     adapter.export_awg2_backup.assert_not_called()
 
 
@@ -131,13 +131,13 @@ def test_collect_awg2_backup_archive_exports_when_installed(monkeypatch):
     adapter = MagicMock()
     adapter.get_awg2_health.return_value = {"installed": True}
     adapter.export_awg2_backup.return_value = b"awg2-bytes"
-    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_scheduler, "get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(
         backup_scheduler,
         "get_feature_service",
         lambda: MagicMock(is_enabled=lambda key: key == "awg2"),
     )
-    assert backup_scheduler.collect_awg2_backup_archive(MagicMock()) == b"awg2-bytes"
+    assert backup_scheduler.collect_awg2_backup_archive(MagicMock(), MagicMock()) == b"awg2-bytes"
 
 
 def test_cli_include_awg2_exports_overlay(tmp_path: Path, monkeypatch):
@@ -162,7 +162,7 @@ def test_collect_awg2_backup_archive_reports_export_failure(monkeypatch):
     adapter = MagicMock()
     adapter.get_awg2_health.return_value = {"installed": True}
     adapter.export_awg2_backup.side_effect = RuntimeError("node down")
-    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_scheduler, "get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(
         backup_scheduler,
         "get_feature_service",
@@ -170,7 +170,7 @@ def test_collect_awg2_backup_archive_reports_export_failure(monkeypatch):
     )
     failures: list[str] = []
 
-    assert backup_scheduler.collect_awg2_backup_archive(MagicMock(), failures) is None
+    assert backup_scheduler.collect_awg2_backup_archive(MagicMock(), MagicMock(), failures) is None
     assert len(failures) == 1
     assert "node down" in failures[0]
 
@@ -204,18 +204,18 @@ def test_auto_backup_notifies_when_awg2_layer_is_skipped(monkeypatch, tmp_path):
     manager.create_backup.return_value = {"file_name": archive.name}
     notices: list[dict] = []
 
-    def _collect(_db, failures=None):
+    def _collect(_db, _node, failures=None):
         failures.append("RuntimeError: node down")
         return b"partial-awg2"
 
     monkeypatch.setattr(backup_scheduler, "SessionLocal", factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: manager)
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _node, _failures: None)
     monkeypatch.setattr(backup_scheduler, "collect_awg2_backup_archive", _collect)
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
     adapter = MagicMock()
     adapter.create_antizapret_backup.side_effect = RuntimeError("client.sh failed")
-    monkeypatch.setattr(backup_scheduler, "get_active_adapter", lambda _db: adapter)
+    monkeypatch.setattr(backup_scheduler, "get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr(admin_notify_service, "send_settings_change", lambda _db, **kw: notices.append(kw))
 
     backup_scheduler._run_auto_backup_once(
