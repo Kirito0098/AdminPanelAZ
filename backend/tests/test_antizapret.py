@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from app.services import antizapret
@@ -29,3 +31,19 @@ def test_client_named_like_the_header_stays_in_the_list(monkeypatch, tmp_path, m
     monkeypatch.setattr(service, "_run_client_script", lambda *_args, **_kwargs: output)
 
     assert getattr(service, method)() == [output.split("\n")[2], "ivan"]
+
+
+def test_parallel_client_deletes_do_not_restore_each_other(tmp_path):
+    """client.sh переписывает общий конфиг целиком: параллельные запуски теряли бы чужое удаление."""
+    names = [f"c{i}" for i in range(8)]
+    conf = tmp_path / "vpn.conf"
+    conf.write_text("".join(f"{name}\n" for name in names))
+    script = tmp_path / "client.sh"
+    script.write_text(
+        f'#!/bin/sh\nrest=$(grep -vx "$2" {conf})\nsleep 0.05\nprintf "%s\\n" "$rest" > {conf}\n'
+    )
+    script.chmod(0o755)
+    service = antizapret.AntiZapretService(base_path=tmp_path)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(service.delete_wireguard_client, names))
+    assert conf.read_text().split() == []

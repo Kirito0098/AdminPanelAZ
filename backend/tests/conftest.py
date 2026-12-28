@@ -24,6 +24,7 @@ _LIVE_ENV_FILES = frozenset(
 _TEST_STATE_DIR = tempfile.mkdtemp(prefix="adminpanel-tests-")
 atexit.register(shutil.rmtree, _TEST_STATE_DIR, ignore_errors=True)
 os.environ["AWG2_CLIENT_LOCK"] = os.path.join(_TEST_STATE_DIR, "awg-client.lock")
+os.environ["ANTIZAPRET_CLIENT_LOCK"] = os.path.join(_TEST_STATE_DIR, "client-sh.lock")
 os.environ["SCANNER_BLOCKS_FILE"] = os.path.join(_TEST_STATE_DIR, "scanner_blocks.json")
 os.environ["IP_SCANNER_FIREWALL_DRY_RUN"] = "true"
 
