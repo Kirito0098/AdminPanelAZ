@@ -95,7 +95,8 @@
 │   ├── uzly.md
 │   ├── proxy-nodes.md           # полная схема прокси (UI + allow-ips + NOC)
 │   ├── proxy-agent.md           # systemd install proxy_agent на RU
-│   ├── podpiska.md              # UI: Подписка (портал, unlock-ключи)
+│   ├── abonenty.md              # UI: Абоненты, Сообщения
+│   ├── podpiska.md              # UI: Портал и коды (портал, unlock-ключи)
 │   ├── nastrojki/               # инструкции по подразделам Настроек
 │   │   ├── README.md
 │   │   ├── profil.md … diagnostika.md
@@ -126,7 +127,7 @@
 | Маршрут | Страница | User doc |
 |---------|----------|----------|
 | `/` | `DashboardPage` | [`konfiguracii.md`](konfiguracii.md) |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | [`podpiska.md`](podpiska.md) |
+| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | [`abonenty.md`](abonenty.md), [`podpiska.md`](podpiska.md) |
 | `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
 | `/routing` | `RoutingPage` | [`routing-cidr.md`](routing-cidr.md) |
 | `/protocols/antizapret` | `AntizapretConfigPage` | [`antizapret-config.md`](antizapret-config.md) |
@@ -173,7 +174,7 @@
 | Маршрут | Страница | Feature toggle | User doc | Назначение |
 |---------|----------|----------------|----------|------------|
 | `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, карточки конфигов |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
+| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [abonenty](abonenty.md), [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
 | `/messages` | `MessagesPage` | `user_messaging` | — | Чат абонент ↔ администратор |
 | `/monitoring` | `MonitoringPage` (вкладки; `?tab=connections\|services\|traffic\|resources\|logs`, ресурсы — `?scope=node\|panel\|host`, журналы — `?log=…`) | `anyOf(logs_dashboard, traffic_sync, server_monitor, action_logs)` | [monitoring](monitoring.md), [traffic-monitoring](traffic-monitoring.md), [logs](logs.md), [server-monitor](server-monitor.md) | Подключения, службы, трафик, ресурсы, журналы |
 | `/traffic` | редирект → `/monitoring?tab=traffic` (query переносится) | — | [traffic-monitoring](traffic-monitoring.md) | Старый URL |

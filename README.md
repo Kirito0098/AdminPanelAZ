@@ -37,14 +37,14 @@
 | --- | --- | --- |
 | [<img src="docs/assets/telegram-promo/10-configurations.png" alt="Конфигурации" width="400">](docs/konfiguracii.md) | [<img src="docs/assets/telegram-promo/09-nodes.png" alt="Узлы VPN" width="400">](docs/uzly.md) | [<img src="docs/assets/telegram-promo/07-routing-cidr.png" alt="Маршрутизация CIDR" width="400">](docs/routing-cidr.md) |
 | [<img src="docs/assets/telegram-promo/08-routing-az-warp.png" alt="AZ-WARP" width="400">](docs/warper.md) | [<img src="docs/assets/telegram-promo/04-monitoring-noc.png" alt="Мониторинг и NOC" width="400">](docs/monitoring.md) | [<img src="docs/assets/telegram-promo/03-telegram-integration.png" alt="Telegram" width="400">](docs/Telegram.md) |
-| [<img src="docs/assets/telegram-promo/11-client-portal.png" alt="Клиентский портал" width="400">](docs/podpiska.md) | [<img src="docs/assets/telegram-promo/12-unlock-keys.png" alt="Unlock-ключи" width="400">](docs/podpiska.md) | |
+| [<img src="docs/assets/telegram-promo/11-client-portal.png" alt="Клиентский портал" width="400">](docs/podpiska.md) | [<img src="docs/assets/telegram-promo/12-unlock-keys.png" alt="Ключи продления" width="400">](docs/podpiska.md) | |
 
 ## ✨ Возможности
 
 Подробное описание каждого пункта — в **[docs/vozmozhnosti.md](docs/vozmozhnosti.md)**.
 
 - 🔌 **VPN-клиенты** — OpenVPN, WG/AWG 1.5, AWG 2.0: создание, QR-коды, блокировка, сроки и лимиты трафика ([инструкция](docs/konfiguracii.md))
-- 👥 **Абоненты и клиентский портал** — планы, срок доступа, заявки, unlock-коды, постоянные ссылки для клиентов ([инструкция](docs/podpiska.md))
+- 👥 **Абоненты и клиентский портал** — планы, срок доступа, заявки, ключи продления, постоянные ссылки для клиентов ([инструкция](docs/podpiska.md))
 - 🌍 **Несколько серверов** — узлы по HTTP / mTLS / SSH, HA-группы primary + replica, прокси-узлы ([узлы](docs/uzly.md), [HA](docs/NodeSync.md))
 - 🧭 **Маршрутизация** — CIDR-списки провайдеров (в том числе готовая база с GitHub), конфиг AntiZapret, AZ-WARP, OpenVPN/DNS-настройки ([маршрутизация](docs/routing-cidr.md))
 - 📊 **Мониторинг** — NOC, трафик по клиентам, ресурсы сервера, локальная GeoIP ([инструкция](docs/monitoring.md))
@@ -69,7 +69,7 @@ AntiZapret ставится **отдельно** на VPN-сервер — см.
 | --- | --- | --- |
 | **8000** (или выбранный) | Панель | LAN / интернет — пока панель на этом порту |
 | **9100** | Node agent | localhost или между панелью и VPN-узлом (при **SSH-транспорте** агент может слушать только `127.0.0.1`) |
-| **22** (типично) | SSH к VPN-узлу | только если включён модуль **SSH transport узлов** |
+| **22** (типично) | SSH к VPN-узлу | только если включён модуль **Связь с узлами по SSH** |
 | **80** / **443** | HTTP ACME / HTTPS | после публикации в **Настройки → Адрес сайта и HTTPS** |
 
 Порты **OpenVPN / WireGuard / AmneziaWG** задаёт **AntiZapret**, не панель.
@@ -119,9 +119,9 @@ sudo ./install.sh --proxy-only --with-systemd -y
 4. **Переключите панель на HTTPS** — **Настройки → Адрес сайта и HTTPS** (домен или DDNS + Let's Encrypt). HTTP удобен для первого входа, но для постоянной работы HTTPS надёжнее и безопаснее — [инструкция](docs/nastrojki/set-i-publikaciya.md)
 5. Если VPN на другом сервере — добавьте узел (HTTP / mTLS / SSH) — [Узлы](docs/uzly.md) · [SSH-транспорт](docs/node-ssh-transport.md)
 6. В разделе **Клиенты** нажмите **Синхронизировать** — [инструкция](docs/konfiguracii.md)
-7. **Подписка** — unlock-коды и **клиентский портал** (поддомен + «Настроить под текущую публикацию»)
+7. **Абоненты → Портал и коды** — ключи продления и **клиентский портал** (поддомен + «Настроить под текущую публикацию»)
 8. **Telegram** — раздел уже в меню; укажите bot token в UI — [инструкция](docs/Telegram.md)
-9. Для **HA** (два сервера на один домен): создайте группу синхронизации на **Узлах**, нажмите **Синхронизировать** (домен → Push full → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Узлах» отображалась версия **1.18.4**
+9. Для **HA** (два сервера на один домен): создайте группу синхронизации на **Узлах**, нажмите **Синхронизировать** (домен → полная синхронизация → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Узлах» отображалась версия **1.18.4**
 
 > [!NOTE]
 > **Авто-бэкап** после install включён (каждые **7** дней) — изменить в [Настройки → Резервные копии](docs/nastrojki/rezervnye-kopii.md).

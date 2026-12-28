@@ -20,7 +20,8 @@
 | Раздел в панели | Инструкция | Для кого |
 |-----------------|------------|----------|
 | Клиенты (конфигурации) | [konfiguracii.md](konfiguracii.md) | Все (создание — админ) |
-| Абоненты (вкладки «Абоненты» / «Портал и коды») | [podpiska.md](podpiska.md) | Только админ (модуль `user_provisioning`; вкладка — `client_portal` / `unlock_codes`) |
+| Абоненты, Сообщения | [abonenty.md](abonenty.md) | Только админ (разделы `user_provisioning`, `user_messages`) |
+| Абоненты → Портал и коды | [podpiska.md](podpiska.md) | Только админ (`client_portal` / `unlock_codes`) |
 | Наблюдение | [monitoring.md](monitoring.md), [traffic-monitoring.md](traffic-monitoring.md), [logs.md](logs.md), [server-monitor.md](server-monitor.md) | Только админ; вкладка «Трафик» — все |
 | Сеть → Узлы | [uzly.md](uzly.md) | Только админ |
 | Сеть → Прокси | [proxy-nodes.md](proxy-nodes.md) | Только админ (модуль `proxy_nodes`) |
