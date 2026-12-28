@@ -326,12 +326,9 @@ def list_unlock_codes(
     if not include_revoked:
         query = query.filter(UnlockCode.revoked_at.is_(None))
     if comment_query:
-        needle = comment_query.strip().casefold()
+        needle = comment_query.strip().lower()
         if needle:
-            # SQLite ILIKE is ASCII-only; casefold the needle in Python and match
-            # against lower(column) so Latin is case-insensitive; Cyrillic comments
-            # are typically stored lowercase and match the casefolded needle.
-            query = query.filter(func.lower(UnlockCode.comment).like(f"%{needle}%"))
+            query = query.filter(func.ulower(UnlockCode.comment).like(f"%{needle}%"))
     query = query.order_by(UnlockCode.created_at.desc(), UnlockCode.id.desc())
     if limit is not None:
         query = query.limit(limit)

@@ -7,6 +7,8 @@ the CSV header is emitted before the database is touched at all.
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import datetime, timedelta
 
 import pytest
@@ -114,3 +116,20 @@ def test_export_streams_in_batches_and_writes_header_first(db, engine):
     assert statements, "rows must come from a lazily executed query"
     assert "client249" in first_row
 
+
+@pytest.mark.parametrize(
+    ("typed", "exported"),
+    [
+        ('=HYPERLINK("http://evil")', "'=HYPERLINK(\"http://evil\")"),
+        ("x;=1+1", "x;'=1+1"),
+        ("\t@SUM(1)", "\t'@SUM(1)"),
+        ("ivan-2", "ivan-2"),
+    ],
+)
+def test_export_neutralizes_formulas_typed_as_login(client, db, typed, exported):
+    db.add(UserActionLog(username=typed, action="login_failed", created_at=datetime(2027, 1, 1)))
+    db.commit()
+
+    response = client.get("/api/logs/action-logs/export")
+
+    assert next(csv.DictReader(io.StringIO(response.text)))["username"] == exported

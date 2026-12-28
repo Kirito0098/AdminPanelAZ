@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import Connection, create_engine, event, inspect, text
+from sqlalchemy import Connection, Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import SingletonThreadPool, StaticPool
 
@@ -38,6 +38,13 @@ def apply_sqlite_connection_pragmas(cursor) -> None:
     cursor.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA foreign_keys=ON")
+
+
+@event.listens_for(Engine, "connect")
+def _add_unicode_lower(dbapi_connection, _connection_record) -> None:
+    """``func.ulower`` for search: the built-in lower() skips Cyrillic but indexes depend on it, so it stays."""
+    if hasattr(dbapi_connection, "create_function"):
+        dbapi_connection.create_function("ulower", 1, lambda value: value and str(value).lower(), deterministic=True)
 
 
 @event.listens_for(engine, "connect")

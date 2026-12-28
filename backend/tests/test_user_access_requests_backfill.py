@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 
 import pytest
 from fastapi import FastAPI
@@ -208,3 +209,17 @@ def _app(db) -> FastAPI:
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[require_admin] = lambda: db.query(User).first()
     return app
+
+
+@pytest.mark.parametrize("query", ["Иван", "иван", "ПЕТРОВ"])
+def test_request_search_ignores_case_of_russian_names(client, db, telegram, scheduled, query):
+    row = _request(db, "900000001", status="rejected")
+    row.telegram_name = "Иван Петров"
+    row.reviewed_at = datetime.utcnow()
+    db.commit()
+    uar.set_cooldown_hours(db, 24)
+
+    response = client.get("/api/users/requests", params={"q": query})
+
+    assert [item["telegram_id"] for item in response.json()] == ["900000001"]
+    assert uar.list_cooldown_blocked(db, q=query)[1] == 1

@@ -191,7 +191,7 @@ def list_cooldown_blocked(
             or_(
                 func.lower(UserAccessRequest.telegram_id).like(pattern),
                 func.lower(func.coalesce(UserAccessRequest.telegram_username, "")).like(pattern),
-                func.lower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
+                func.ulower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
             )
         )
     grouped = (

@@ -1359,7 +1359,7 @@ def test_list_unlock_codes_comment_filter_case_insensitive(db):
         code_expires_at=datetime(2031, 1, 1, tzinfo=timezone.utc),
         creator=admin,
         code="COMMENT-011",
-        comment="подарок сотрудникам",
+        comment="Подарок Сотрудникам",
     )
     create_unlock_code(
         db,

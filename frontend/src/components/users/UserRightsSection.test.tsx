@@ -7,6 +7,8 @@ import type { UserProvisionSummary } from '@/types'
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {},
   updateUser: vi.fn(async () => ({})),
+  getUserConfigGrants: vi.fn(async (): Promise<string[]> => []),
+  setUserConfigGrants: vi.fn(async () => ({})),
   getUserVpnVisibilityDefault: vi.fn(async () => ({
     policy: { routes: [], protocols: [], openvpn_groups: [], awg2_tunnel_only: true },
   })),
@@ -65,5 +67,18 @@ describe('UserRightsSection: семантика config_quota 0 и null', () => {
     await waitFor(() =>
       expect(api.updateUser).toHaveBeenCalledWith(7, { config_quota: 0 }),
     )
+  })
+})
+
+describe('UserRightsSection: доп. доступ к чужим клиентам', () => {
+  it('отзыв убирает одно разрешение и сохраняет выданные тем временем', async () => {
+    api.getUserConfigGrants.mockResolvedValueOnce(['petr', 'anna*'])
+    api.getUserConfigGrants.mockResolvedValueOnce(['petr', 'anna*', 'oleg'])
+    render(<UserRightsSection user={userWithQuota(null)} onRefresh={vi.fn()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать доступ anna*' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
+
+    await waitFor(() => expect(api.setUserConfigGrants).toHaveBeenCalledWith(7, ['petr', 'oleg']))
   })
 })
