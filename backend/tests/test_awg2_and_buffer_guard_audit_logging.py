@@ -190,6 +190,7 @@ def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch
         "_enqueue_ha_awg2_from_active",
         lambda *_a, **_k: {"attempted": False, "errors": [], "queued": False},
     )
+    monkeypatch.setattr(awg2_router, "_refuse_obfuscation_change", lambda: None)
     archive = UploadFile(filename="az-awg2-backup.tar.gz", file=io.BytesIO(b"payload"))
     request = _client_request()
 

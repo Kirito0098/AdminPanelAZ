@@ -9,9 +9,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from typing import Any
 
 from fastapi import HTTPException, status
+
+logger = logging.getLogger(__name__)
 
 CLIENT_PREFIX_ALTERNATIVE = "172"  # ALTERNATIVE_CLIENT_IP=y
 CLIENT_PREFIX_DEFAULT = "10"  # ALTERNATIVE_CLIENT_IP=n
@@ -37,6 +41,29 @@ _AWG_ENV_RE = {
     "AZ_DNS": re.compile(r"^AZ_DNS=.*$", re.MULTILINE),
     "VPN_DNS": re.compile(r"^VPN_DNS=.*$", re.MULTILINE),
 }
+
+
+_WG_SERVER_ADDRESS_RE = re.compile(r"^\s*Address\s*=\s*(172|10)\.29\.", re.MULTILINE)
+
+# shortcut: адреса в /etc/openvpn/server и WireGuard панель менять не умеет, поэтому смена закрыта;
+# открыть, когда apply_client_subnets будет менять все файлы, которые меняет setup.sh.
+CLIENT_SUBNET_SWITCH_CLOSED = (
+    "Подсети клиентов из панели сейчас не переключаются: адреса на серверах OpenVPN и WireGuard "
+    "остались бы прежними, и VPN перестал бы работать у всех. Настройка не изменена"
+)
+
+
+def refuse_client_subnet_switch(adapter: Any, requested: str, current: str | None) -> None:
+    """Пропустить только возврат к подсетям, которые узел раздаёт на самом деле."""
+    if requested == current:
+        return
+    try:
+        match = _WG_SERVER_ADDRESS_RE.search(adapter.read_wireguard_server_config("antizapret"))
+    except Exception as exc:  # noqa: BLE001 — без проверки узла смену не пропускаем
+        logger.warning("cannot read the served client subnet: %s", exc)
+        match = None
+    if match is None or match.group(1) != client_prefix(requested == "y"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CLIENT_SUBNET_SWITCH_CLOSED)
 
 
 def client_prefix(alternative: bool) -> str:

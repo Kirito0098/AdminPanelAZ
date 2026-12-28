@@ -39,6 +39,7 @@ from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 from app.services.env_file import EnvFileService
 from app.services.ip_restriction import ip_restriction_service
+from app.services.kresd_subnets import refuse_client_subnet_switch
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.antizapret_sync import enqueue_ha_routing_apply_replicas, replicate_antizapret_settings
 from app.services.node_sync.groups import find_sync_group_for_primary, is_auto_sync_enabled, require_ha_primary_for_config_ops
@@ -466,6 +467,10 @@ def put_antizapret_settings(
             for key in ("alternative_client_ip", "alternative_fake_ip")
             if key in current
         }
+    if "alternative_client_ip" in filtered:
+        refuse_client_subnet_switch(
+            adapter, filtered["alternative_client_ip"], previous_subnets.get("alternative_client_ip")
+        )
     try:
         result = adapter.update_antizapret_settings(filtered)
     except PermissionError as exc:
