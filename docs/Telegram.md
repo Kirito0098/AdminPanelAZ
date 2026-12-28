@@ -285,7 +285,7 @@ AdminPanelAZ подключает snippet `cloudflare-realip.conf` во всех
 иначе webhook видит адрес прокси и отвечает 403 —
 см. [bezopasnost.md](nastrojki/bezopasnost.md#trusted_proxy_ips).
 
-> Переключатели **Cloudflare proxy-mode** и **Доступ только через Cloudflare** ниже запускают `nginx-repair.sh` и сбрасывают `TRUSTED_PROXY_IPS` и `FORWARDED_ALLOW_IPS` к `127.0.0.1` — после них верните свои адреса ([bezopasnost.md](nastrojki/bezopasnost.md#trusted_proxy_ips)).
+> Переключатели **Cloudflare proxy-mode** и **Доступ только через Cloudflare** ниже запускают `nginx-repair.sh`; ваши адреса в `TRUSTED_PROXY_IPS` и `FORWARDED_ALLOW_IPS` сохраняются ([bezopasnost.md](nastrojki/bezopasnost.md#trusted_proxy_ips)).
 
 #### Управление в панели
 
