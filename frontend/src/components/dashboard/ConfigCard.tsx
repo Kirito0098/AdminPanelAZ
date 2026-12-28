@@ -733,7 +733,7 @@ export default function ConfigCard({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+            <div className="flex flex-auto flex-wrap items-center gap-1.5">
               {showTraffic && (
                 <IconActionLink
                   title="Статистика трафика"
