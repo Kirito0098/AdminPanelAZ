@@ -121,6 +121,13 @@ def compute_expires_at(ttl: str | None) -> datetime | None:
     return datetime.utcnow() + timedelta(seconds=parse_ttl_to_seconds(ttl))
 
 
+def awg2_client_exists_message(name: str) -> str:
+    return (
+        f"Клиент AWG 2.0 «{name}» уже есть на узле. Выберите другое имя "
+        "или нажмите «Синхронизировать», чтобы он появился в панели"
+    )
+
+
 def require_awg2_installed(adapter: Any) -> None:
     """Raise 409 with the install command when the node has no AZ-AWG2 layer or does not answer."""
     try:
@@ -1092,30 +1099,30 @@ class Awg2Service:
         ttl_value = ttl.strip() if ttl else None
         if ttl_value:
             parse_ttl_to_seconds(ttl_value)
+        if name in self.list_all_client_names():
+            raise ValueError(awg2_client_exists_message(name))
         created: list[str] = []
         outputs: list[str] = []
-        try:
-            for tunnel in AWG2_TUNNELS:
-                args = ["add", name, tunnel]
-                if ttl_value:
-                    args.extend(["--ttl", ttl_value])
+        for tunnel in AWG2_TUNNELS:
+            args = ["add", name, tunnel]
+            if ttl_value:
+                args.extend(["--ttl", ttl_value])
+            try:
                 outputs.append(self._run_awg_client(*args))
                 created.append(tunnel)
-        except Exception:
-            # awg-client may leave a conf/peer behind if it fails after writing
-            # (e.g. legacy awg-export QR overflow). Roll those back too.
-            for tunnel in AWG2_TUNNELS:
-                if tunnel in created:
-                    continue
+            except Exception as exc:
+                # awg-client may leave a conf/peer behind if it fails after writing
+                # (e.g. legacy awg-export QR overflow). Roll it back too, unless a parallel
+                # request created this name: then the conf belongs to a live client.
                 conf = AWG2_CLIENT_DIR / tunnel / f"{tunnel}-{name}-am.conf"
-                if conf.is_file():
+                if "уже существует" not in str(exc) and conf.is_file():
                     created.append(tunnel)
-            for tunnel in reversed(created):
-                try:
-                    self._run_awg_client("del", name, tunnel)
-                except Exception:
-                    logger.debug("awg2: rollback del failed name=%s tunnel=%s", name, tunnel, exc_info=True)
-            raise
+                for done in reversed(created):
+                    try:
+                        self._run_awg_client("del", name, done)
+                    except Exception:
+                        logger.debug("awg2: rollback del failed name=%s tunnel=%s", name, done, exc_info=True)
+                raise
         return "\n".join(outputs)
 
     def delete_client(self, name: str) -> str:

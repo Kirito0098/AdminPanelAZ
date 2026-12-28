@@ -42,6 +42,7 @@ from app.services.antizapret import (
 from app.services.antizapret_backup import backup_agent_timeout_seconds
 from app.services.awg2 import (
     awg2_client_agent_timeout_seconds,
+    awg2_client_exists_message,
     awg2_obfuscation_agent_timeout_seconds,
     awg2_runtime_agent_timeout_seconds,
 )
@@ -1731,6 +1732,9 @@ class RemoteNodeAdapter(NodeAdapter):
         return data.get("clients", [])
 
     def awg2_add_client(self, client_name: str, ttl: str | None = None) -> str:
+        # Агенты до 1.18.4 при отказе «имя занято» откатом удаляют чужого клиента.
+        if client_name in self.list_amneziawg2_clients():
+            raise ValueError(awg2_client_exists_message(client_name))
         payload: dict[str, str] = {"client_name": client_name}
         if ttl is not None:
             payload["ttl"] = ttl

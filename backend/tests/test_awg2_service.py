@@ -99,3 +99,35 @@ def test_read_profile_file_allows_awg2_root_and_blocks_outside(tmp_path: Path):
         with pytest.raises(HTTPException) as exc:
             svc.read_profile_file(str(outside))
     assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("on_disk_before", [True, False], ids=["name-taken", "parallel-create"])
+def test_add_client_never_deletes_client_it_did_not_create(tmp_path: Path, on_disk_before: bool):
+    bin_path = tmp_path / "awg-client"
+    bin_path.write_text("#!/bin/sh\n")
+    bin_path.chmod(0o755)
+    clients = tmp_path / "overlay" / "clients"
+    conf = clients / "antizapret" / "antizapret-ivan-am.conf"
+    conf.parent.mkdir(parents=True)
+    amnezia = tmp_path / "amnezia"
+    amnezia.mkdir()
+    if on_disk_before:
+        conf.write_text("[Interface]\n")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        conf.write_text("[Interface]\n")
+        return MagicMock(returncode=1, stdout="", stderr="Клиент 'ivan' (antizapret) уже существует")
+
+    with (
+        patch.object(awg2, "AWG2_CLIENT_BIN", bin_path),
+        patch.object(awg2, "AWG2_OVERLAY_DIR", tmp_path / "overlay"),
+        patch.object(awg2, "AWG2_CLIENT_DIR", clients),
+        patch.object(awg2, "AWG2_AMNEZIA_DIR", amnezia),
+        patch.object(awg2, "AWG2_CLIENT_LOCK", tmp_path / "lock"),
+        patch("app.services.awg2.subprocess.run", side_effect=fake_run),
+        pytest.raises(Exception, match="уже"),
+    ):
+        awg2.Awg2Service().add_client("ivan")
+    assert not any("del" in call for call in calls)
