@@ -12,6 +12,8 @@ vi.mock('@/api/client', async (importOriginal) => ({
   ...api,
 }))
 
+vi.mock('@/context/ProgressContext', () => ({ useProgress: () => ({ trackBackgroundTask: vi.fn() }) }))
+
 import CreateClientDialog from '@/components/dashboard/CreateClientDialog'
 
 function renderDialog(awg2Installed: boolean) {

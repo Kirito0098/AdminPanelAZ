@@ -39,6 +39,16 @@ export function formatChartLabel(ts: string, period: ResourceChartPeriod): strin
   return formatDate(ts, { day: '2-digit', month: '2-digit' })
 }
 
+type TimedRow = { timestamp: string }
+
+/** Пустые интервалы становятся строками без значений: линия рвётся, а ось не сжимает время. */
+export function insertGaps<T extends TimedRow>(rows: T[], gaps?: string[]): Array<T | TimedRow> {
+  if (!gaps?.length) return rows
+  return [...rows, ...gaps.map((timestamp) => ({ timestamp }))].sort((a, b) =>
+    a.timestamp.localeCompare(b.timestamp),
+  )
+}
+
 /** Ось X с подписями по времени — одинаковая во всех графиках ресурсов. */
 export function TimeXAxis() {
   return (

@@ -139,6 +139,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const loadTokenRef = useRef(0)
+  const loadingRef = useRef(true)
   // Колбэки держим в ref: иначе inline-пропсы меняют identity `load` и запускают
   // бесконечный цикл «загрузка → markRead → onRead → ре-рендер → загрузка».
   const onReadRef = useRef(onRead)
@@ -165,6 +166,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setDraft('')
     setError(null)
     setLoading(true)
+    loadingRef.current = true
     try {
       const loaded = await getUserMessages(userId, { limit: 100 })
       if (token !== loadTokenRef.current) return
@@ -180,7 +182,10 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         setError(err instanceof ApiError ? err.message : 'Не удалось загрузить переписку')
       }
     } finally {
-      if (token === loadTokenRef.current) setLoading(false)
+      if (token === loadTokenRef.current) {
+        setLoading(false)
+        loadingRef.current = false
+      }
     }
   }, [applyLoaded, userId])
 
@@ -199,6 +204,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     try {
       const next = await getUserMessages(userId, { limit: 100 })
       if (token !== loadTokenRef.current) return
+      setError(null)
       const prev = messagesRef.current
       const same =
         prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
@@ -217,7 +223,8 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.hidden) return
+      // Обновление отменило бы ещё идущую первую загрузку.
+      if (document.hidden || loadingRef.current) return
       void refresh()
     }, 10_000)
     return () => window.clearInterval(timer)
@@ -235,7 +242,9 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setWarning(null)
     try {
       const result = await sendUserMessage(userId, text)
-      setMessages((prev) => [...prev, result.message])
+      setMessages((prev) =>
+        prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
+      )
       setDraft('')
       if (!result.delivered) setWarning(result.warning ?? 'Сообщение не доставлено')
       onSentRef.current?.()
@@ -250,7 +259,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="min-h-[12rem] flex-1 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-3">
         {loading && <p className="text-xs text-muted-foreground">Загрузка…</p>}
-        {!loading && messages.length === 0 && (
+        {!loading && !error && messages.length === 0 && (
           <p className="text-xs text-muted-foreground">Сообщений пока нет.</p>
         )}
         {messages.map((message, index) => {

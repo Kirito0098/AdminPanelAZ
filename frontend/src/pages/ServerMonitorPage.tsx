@@ -56,7 +56,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { bandwidthPointLabel } from '@/lib/bandwidthPointLabel'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, formatTime } from '@/lib/datetime'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import type { BandwidthChart, ResourceHistory, ServerMetrics } from '@/types'
@@ -147,14 +147,14 @@ function formatInterfaceLabel(
 }
 
 function getUsageBarColor(percent: number) {
-  if (percent >= 80) return 'fill-destructive'
-  if (percent >= 60) return 'fill-amber-500'
+  if (percent >= 90) return 'fill-destructive'
+  if (percent >= 75) return 'fill-amber-500'
   return 'fill-emerald-500'
 }
 
 function getUsageTextColor(percent: number) {
-  if (percent >= 80) return 'text-destructive'
-  if (percent >= 60) return 'text-amber-500'
+  if (percent >= 90) return 'text-destructive'
+  if (percent >= 75) return 'text-amber-500'
   return 'text-emerald-500'
 }
 
@@ -369,6 +369,10 @@ export default function ServerMonitorPage() {
       const [m, ifData] = await Promise.all([getServerMetrics(), getServerInterfaces()])
       if (!isCurrent()) return true
       setMetrics(m)
+      // Ответ свежее последнего сообщения потока; живой поток вернёт свои цифры через пару секунд.
+      setLiveCpu(null)
+      setLiveRam(null)
+      setLiveHost(null)
       setLoadError(null)
       const list = ifData.interfaces || []
       setIfaces(list)
@@ -713,7 +717,7 @@ export default function ServerMonitorPage() {
   ) : (
     <Badge variant="secondary" className="gap-1 text-[10px]">
       <WifiOff size={10} />
-      WS
+      {snapshotTimestamp ? `Нет связи · данные на ${formatTime(snapshotTimestamp)}` : 'Нет связи'}
     </Badge>
   )
 
@@ -812,6 +816,7 @@ export default function ServerMonitorPage() {
             loading={resourceLoading}
             period={resourcePeriod}
             onPeriodChange={setResourcePeriod}
+            onRetry={() => void loadResourceHistory(resourcePeriod)}
             showLatestSummary={false}
             title="История CPU / RAM / Диск"
             description={`Снимки каждые ~60 с · ${RANGE_LABELS[resourcePeriod]}${

@@ -41,7 +41,7 @@ import {
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { formatBitrate, formatDurationShort, sessionDurationSeconds } from '@/lib/formatTraffic'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
-import { COL_CONNECTED_SINCE, COL_HANDSHAKE, COL_VPN_IP } from '@/lib/uiLabels'
+import { COL_CONNECTED_SINCE, COL_HANDSHAKE, COL_VPN_IP, TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import type { HaNodePresence, OpenVpnClient, VpnConfigHaInfo, WireGuardPeer } from '@/types'
 import type { NocSortDir, NocSortKey } from '@/components/noc/NocConnectionFilters'
@@ -216,6 +216,12 @@ function parseTime(value?: string | null): number {
   return parseTimestamp(value)?.getTime() ?? 0
 }
 
+/** 0 — сервер не прислал время в секундах. */
+function connectedSinceMs(ts?: number): number {
+  if (!ts) return 0
+  return ts > 1e12 ? ts : ts * 1000
+}
+
 // OpenVPN prints connected_since in the VPN server's local time, not UTC.
 function parseOpenVpnConnectedSince(value?: string | null): number {
   if (!value) return 0
@@ -313,12 +319,10 @@ export function buildMonitoringConnectionRows(
         vpnIp: client.virtual_address,
         rx: client.bytes_received,
         tx: client.bytes_sent,
-        timeLabel: client.connected_since,
-        sortTime: client.connected_since_ts
-          ? client.connected_since_ts > 1e12
-            ? client.connected_since_ts
-            : client.connected_since_ts * 1000
-          : parseOpenVpnConnectedSince(client.connected_since),
+        timeLabel: connectedSinceMs(client.connected_since_ts)
+          ? formatDateTime(connectedSinceMs(client.connected_since_ts))
+          : client.connected_since,
+        sortTime: connectedSinceMs(client.connected_since_ts) || parseOpenVpnConnectedSince(client.connected_since),
         durationSec: sessionDurationSeconds(client.connected_since_ts, client.connected_since),
         rxBps: rate?.rxBps ?? null,
         txBps: rate?.txBps ?? null,
@@ -457,7 +461,7 @@ function ConnectionCard({
         <div className="min-w-0 space-y-1">
           <Link
             to={`/monitoring?tab=traffic&client=${encodeURIComponent(row.clientName)}`}
-            className="truncate text-base font-semibold text-primary hover:underline"
+            className="block break-words text-base font-semibold text-primary [overflow-wrap:anywhere] hover:underline"
           >
             {row.clientName}
           </Link>
@@ -486,18 +490,18 @@ function ConnectionCard({
           <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Трафик</p>
           <p className="font-mono text-sm">
             <span className="inline-flex items-center gap-1">
-              <ArrowDownToLine size={13} className="text-primary" />
-              {formatBytes(row.rx)}
+              <ArrowDownToLine size={13} className="text-primary" aria-label={TRAFFIC_DOWN} />
+              {formatBytes(row.tx)}
             </span>
             <span className="mx-2 text-muted-foreground">/</span>
             <span className="inline-flex items-center gap-1">
-              <ArrowUpFromLine size={13} className="text-amber-500" />
-              {formatBytes(row.tx)}
+              <ArrowUpFromLine size={13} className="text-amber-500" aria-label={TRAFFIC_UP} />
+              {formatBytes(row.rx)}
             </span>
           </p>
           <p className="mt-1 font-mono text-xs text-muted-foreground">
-            ↓ {formatBitrate(row.rxBps, { pending: row.ratePending })} · ↑{' '}
-            {formatBitrate(row.txBps, { pending: row.ratePending })}
+            ↓ {formatBitrate(row.txBps, { pending: row.ratePending })} · ↑{' '}
+            {formatBitrate(row.rxBps, { pending: row.ratePending })}
           </p>
         </div>
         <div>
@@ -533,7 +537,7 @@ function ConnectionCard({
               type="button"
               variant="outline"
               size="sm"
-              className="gap-1.5 text-destructive max-md:min-h-[44px]"
+              className="h-auto min-h-9 whitespace-normal gap-1.5 text-destructive max-md:min-h-[44px]"
               onClick={() => onDisconnectOpenVpn(row.clientName, row.nodeId)}
             >
               <Unplug size={14} />
@@ -680,14 +684,14 @@ export default function MonitoringConnectionsList({
         ))}
         desktop={
           <Table
-            className="w-full table-fixed"
+            className="w-full min-w-[1080px] table-fixed"
             containerClassName="max-h-[70vh] overflow-auto rounded-xl border"
             caption="Активные VPN-подключения"
           >
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-[86px] text-xs uppercase tracking-wide">Протокол</TableHead>
-                {showNodeColumn && <TableHead className="w-[90px]">Узел</TableHead>}
+                {showNodeColumn && <TableHead className="w-[130px]">Узел</TableHead>}
                 <TableHead className="w-[140px] xl:w-[200px]" aria-sort={ariaSort('client')}>
                   <SortHeader label={NOC_SORT_LABELS.client} sortKey="client" active={sortKey === 'client'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
@@ -699,7 +703,7 @@ export default function MonitoringConnectionsList({
                 <TableHead className="w-[110px] text-right" aria-sort={ariaSort('rate')}>
                   <SortHeader label={NOC_SORT_LABELS.rate} sortKey="rate" active={sortKey === 'rate'} dir={sortDir} onSort={handleSort} className="justify-end" />
                 </TableHead>
-                <TableHead className="w-[84px]" aria-sort={ariaSort('duration')}>
+                <TableHead className="w-[124px]" aria-sort={ariaSort('duration')}>
                   <SortHeader label={NOC_SORT_LABELS.duration} sortKey="duration" active={sortKey === 'duration'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
                 <TableHead className="w-[120px]" aria-sort={ariaSort('time')}>
@@ -774,17 +778,17 @@ export default function MonitoringConnectionsList({
                   <TableCell className="font-mono text-sm">{row.vpnIp}</TableCell>
                   <TableCell className="text-right font-mono text-sm tabular-nums">
                     <div className="flex items-center justify-end gap-1">
-                      <ArrowDownToLine size={13} className="text-primary" />
-                      {formatBytes(row.rx)}
+                      <ArrowDownToLine size={13} className="text-primary" aria-label={TRAFFIC_DOWN} />
+                      {formatBytes(row.tx)}
                     </div>
                     <div className="mt-0.5 flex items-center justify-end gap-1">
-                      <ArrowUpFromLine size={13} className="text-amber-500" />
-                      {formatBytes(row.tx)}
+                      <ArrowUpFromLine size={13} className="text-amber-500" aria-label={TRAFFIC_UP} />
+                      {formatBytes(row.rx)}
                     </div>
                   </TableCell>
                   <TableCell className="text-right font-mono text-sm tabular-nums">
-                    <div>↓ {formatBitrate(row.rxBps, { pending: row.ratePending })}</div>
-                    <div className="mt-0.5">↑ {formatBitrate(row.txBps, { pending: row.ratePending })}</div>
+                    <div>↓ {formatBitrate(row.txBps, { pending: row.ratePending })}</div>
+                    <div className="mt-0.5">↑ {formatBitrate(row.rxBps, { pending: row.ratePending })}</div>
                   </TableCell>
                   <TableCell className="text-sm tabular-nums">{formatDurationShort(row.durationSec)}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">

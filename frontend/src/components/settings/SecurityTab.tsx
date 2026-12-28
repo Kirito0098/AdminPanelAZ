@@ -1188,6 +1188,14 @@ export default function SecurityTab() {
                   ) : null}
                 </div>
               )}
+              {webhookSettings && Boolean(webhookSettings.pending_count || webhookSettings.failed_count) && (
+                <SettingsAlert variant="warning" title="Не всё доставлено">
+                  В очереди: {webhookSettings.pending_count ?? 0} · не доставлено: {webhookSettings.failed_count ?? 0}
+                  {webhookSettings.last_error && (
+                    <span className="block break-words">Последняя ошибка: {webhookSettings.last_error}</span>
+                  )}
+                </SettingsAlert>
+              )}
               <Button
                 className="mt-auto w-full"
                 variant={webhookSettings?.enabled ? 'default' : 'outline'}

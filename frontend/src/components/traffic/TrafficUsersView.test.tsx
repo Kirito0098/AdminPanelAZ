@@ -59,7 +59,7 @@ describe('TrafficUsersView: сворачивание группы с выбра�
     render(
       <TrafficUsersView
         groups={[group()]}
-        maxTotalBytes={4096}
+        totalBytes={4096}
         periodLabel="за месяц"
         selectedClient="ivan-phone"
         selectedProtocol="openvpn"

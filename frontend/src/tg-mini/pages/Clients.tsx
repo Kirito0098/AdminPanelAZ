@@ -47,6 +47,7 @@ import { formatDate, formatDateTime } from '@/lib/datetime'
 import { clientStatus } from '@/tg-mini/lib/clientStatus'
 import { clientsSubtitle } from '@/tg-mini/lib/subtitles'
 import { parseTrafficLimitGb } from '@/tg-mini/lib/trafficLimit'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { formatBytes } from '@/lib/trafficFormat'
 import { selectablePlanNodes } from '@/tg-mini/lib/planNodes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
@@ -582,19 +583,19 @@ function ClientActionsDialog({
                   <div className="grid grid-cols-2 gap-2 text-sm">
                     <div className="rounded-md border border-border/70 p-2">
                       <p className="text-xs text-muted-foreground">Всего</p>
-                      <p className="font-medium">{formatBytes(stats.totals.bytes)}</p>
+                      <p className="font-medium">{formatBytes(stats.totals.period_bytes)}</p>
                     </div>
                     <div className="rounded-md border border-border/70 p-2">
                       <p className="text-xs text-muted-foreground">Сессий</p>
                       <p className="font-medium">{stats.totals.sessions}</p>
                     </div>
                     <div className="rounded-md border border-border/70 p-2">
-                      <p className="text-xs text-muted-foreground">Получено</p>
-                      <p className="font-medium">{formatBytes(stats.totals.received)}</p>
+                      <p className="text-xs text-muted-foreground">{TRAFFIC_DOWN}</p>
+                      <p className="font-medium">{formatBytes(stats.totals.period_sent)}</p>
                     </div>
                     <div className="rounded-md border border-border/70 p-2">
-                      <p className="text-xs text-muted-foreground">Отправлено</p>
-                      <p className="font-medium">{formatBytes(stats.totals.sent)}</p>
+                      <p className="text-xs text-muted-foreground">{TRAFFIC_UP}</p>
+                      <p className="font-medium">{formatBytes(stats.totals.period_received)}</p>
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">Период: {stats.period_days} дн.</p>

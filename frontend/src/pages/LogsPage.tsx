@@ -29,6 +29,7 @@ import { copyText } from '@/lib/clipboard'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import EmptyState from '@/components/ui/EmptyState'
+import RowToggle from '@/components/shared/RowToggle'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import Spinner from '@/components/ui/Spinner'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
@@ -74,6 +75,7 @@ type LogLevel = 'all' | 'error' | 'warn' | 'info'
 
 function detectLogLevel(line: string): 'error' | 'warn' | 'info' | null {
   const upper = line.toUpperCase()
+  if (upper.includes('AUTH_FAILED')) return 'error'
   if (/\b(ERROR|ERRO|FATAL|CRITICAL|CRIT)\b/.test(upper)) return 'error'
   if (/\b(WARN|WARNING)\b/.test(upper)) return 'warn'
   if (/\b(INFO)\b/.test(upper)) return 'info'
@@ -348,7 +350,12 @@ function ActionLogCard({ entry, nested = false }: ActionLogCardProps) {
           {formatDateTime(entry.created_at)}
         </span>
       </div>
-      <p className="mt-2 text-sm font-medium">{entry.username || '—'}</p>
+      <p className="mt-2 text-sm font-medium">
+        {entry.username || '—'}
+        {entry.remote_addr && (
+          <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{entry.remote_addr}</span>
+        )}
+      </p>
       {detailsText && (
         <p className="mt-1 break-words text-xs text-muted-foreground">{detailsText}</p>
       )}
@@ -419,6 +426,7 @@ function ActionLogTableRow({ entry, nested = false }: ActionLogTableRowProps) {
         {formatDateTime(entry.created_at)}
       </TableCell>
       <TableCell>{entry.username || '—'}</TableCell>
+      <TableCell className="font-mono text-xs">{entry.remote_addr || '—'}</TableCell>
       <TableCell>
         <Badge variant="secondary">{actionLogLabel(entry.action)}</Badge>
       </TableCell>
@@ -427,6 +435,12 @@ function ActionLogTableRow({ entry, nested = false }: ActionLogTableRowProps) {
       </TableCell>
     </TableRow>
   )
+}
+
+function groupAddress(group: ActionLogGroup): string {
+  const addresses = new Set(group.entries.map((entry) => entry.remote_addr).filter(Boolean))
+  if (addresses.size > 1) return `разные: ${addresses.size}`
+  return [...addresses][0] ?? '—'
 }
 
 type ActionLogGroupTableRowsProps = {
@@ -450,13 +464,14 @@ function ActionLogGroupTableRows({ group, expanded, onToggle }: ActionLogGroupTa
       <TableRow
         className="cursor-pointer hover:bg-muted/30"
         onClick={onToggle}
-        aria-expanded={expanded}
       >
         <TableCell className="text-xs">
           <div className="flex items-center gap-2">
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <div>
-              <p>{formatDateTime(newest.created_at)}</p>
+              <RowToggle open={expanded} onToggle={onToggle}>
+                {formatDateTime(newest.created_at)}
+              </RowToggle>
               <p className="text-[11px] text-muted-foreground">
                 {formatDateTime(oldest.created_at)} — {formatDateTime(newest.created_at)}
               </p>
@@ -467,6 +482,7 @@ function ActionLogGroupTableRows({ group, expanded, onToggle }: ActionLogGroupTa
           </div>
         </TableCell>
         <TableCell>{group.username || '—'}</TableCell>
+        <TableCell className="font-mono text-xs">{groupAddress(group)}</TableCell>
         <TableCell>
           <Badge variant="secondary">{actionLogLabel(group.action)}</Badge>
         </TableCell>
@@ -672,6 +688,7 @@ export default function LogsPage() {
     return actions.filter(
       (a) =>
         (a.username ?? '').toLowerCase().includes(q) ||
+        (a.remote_addr ?? '').toLowerCase().includes(q) ||
         a.action.toLowerCase().includes(q) ||
         actionLogLabel(a.action).toLowerCase().includes(q) ||
         (a.details ?? '').toLowerCase().includes(q) ||
@@ -923,7 +940,7 @@ export default function LogsPage() {
                   <Input
                     value={actionSearch}
                     onChange={(e) => setActionSearch(e.target.value)}
-                    placeholder="Поиск по пользователю, действию, деталям..."
+                    placeholder="Поиск по пользователю, IP, действию, деталям..."
                     className="pl-9"
                   />
                 </div>
@@ -964,6 +981,7 @@ export default function LogsPage() {
                           <TableRow>
                             <TableHead>Время</TableHead>
                             <TableHead>Пользователь</TableHead>
+                            <TableHead>IP</TableHead>
                             <TableHead>Действие</TableHead>
                             <TableHead>Детали</TableHead>
                           </TableRow>

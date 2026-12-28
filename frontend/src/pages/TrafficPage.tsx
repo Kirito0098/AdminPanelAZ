@@ -40,6 +40,7 @@ import TrafficPeriodControls, {
 } from '@/components/traffic/TrafficPeriodControls'
 import TrafficUsersView from '@/components/traffic/TrafficUsersView'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import RowToggle from '@/components/shared/RowToggle'
 import ShareBar from '@/components/shared/ShareBar'
 import ViewModeToggle from '@/components/shared/ViewModeToggle'
 import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
@@ -84,6 +85,7 @@ import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatDateTime } from '@/lib/datetime'
+import { formatDurationShort } from '@/lib/formatTraffic'
 import {
   isAppliedCustomValid,
   isTrafficPeriodHttpError,
@@ -91,6 +93,7 @@ import {
   parseLocalDate,
   validateCustomRange,
 } from '@/lib/trafficPeriod'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import { groupTrafficRowsByUser } from '@/lib/userGrouping'
 import {
@@ -193,8 +196,8 @@ function readStoredViewMode(): TrafficViewMode {
 const SORT_LABELS: Record<SortKey, string> = {
   total_bytes: 'Общий объём',
   traffic_period: 'За период',
-  total_received: 'RX',
-  total_sent: 'TX',
+  total_received: TRAFFIC_UP,
+  total_sent: TRAFFIC_DOWN,
   common_name: 'Имя клиента',
 }
 
@@ -250,6 +253,7 @@ function TrafficClientCard({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={expanded}
         className={cn(
           'w-full p-4 text-left transition-colors hover:bg-muted/40',
           expanded && 'bg-primary/5',
@@ -280,9 +284,9 @@ function TrafficClientCard({
       </div>
       <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
         <div>
-          <p className="text-muted-foreground">RX / TX</p>
+          <p className="text-muted-foreground">{TRAFFIC_DOWN} / {TRAFFIC_UP}</p>
           <p className="mono font-medium">
-            {formatBytes(row.total_received)} / {formatBytes(row.total_sent)}
+            {formatBytes(row.total_sent)} / {formatBytes(row.total_received)}
           </p>
         </div>
         <div>
@@ -409,11 +413,15 @@ export default function TrafficPage() {
   const [liveLoading, setLiveLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [chartLoading, setChartLoading] = useState(false)
+  const [chartError, setChartError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** Период показанных цифр: выбранный кнопкой мог ещё не загрузиться. */
+  const [loadedPeriod, setLoadedPeriod] = useState('')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [visibleCount, setVisibleCount] = useState(TRAFFIC_PAGE_SIZE)
-  const [search, setSearch] = useState('')
+  // Ссылка на клиента сужает список до него: иначе он может оказаться за первыми 50 строками.
+  const [search, setSearch] = useState(() => searchParams.get('client') ?? '')
   const [viewMode, setViewMode] = useState<TrafficViewMode>(() => readStoredViewMode())
   const [sortKey, setSortKey] = useState<SortKey>('total_bytes')
   const [resetting, setResetting] = useState(false)
@@ -458,6 +466,11 @@ export default function TrafficPage() {
           return
         }
         setData(overview)
+        setLoadedPeriod(
+          opts.period
+            ? overviewPeriodSubtitle('preset', opts.period, '', '')
+            : overviewPeriodSubtitle('custom', '30d', opts.from ?? '', opts.to ?? ''),
+        )
         setRetentionDays(overview.retention_days)
         setLoadError(null)
         setSelectedClient((current) => {
@@ -583,8 +596,10 @@ export default function TrafficPage() {
           setClientPolicy(entry.openvpn ?? null)
         }
       })
-      .catch(() => {
-        if (!cancelled) setClientPolicy(null)
+      .catch((err) => {
+        if (cancelled) return
+        setClientPolicy(null)
+        notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить лимит и блокировку клиента')
       })
       .finally(() => {
         if (!cancelled) setPolicyLoading(false)
@@ -592,7 +607,7 @@ export default function TrafficPage() {
     return () => {
       cancelled = true
     }
-  }, [selectedClient, selectedProtocol])
+  }, [selectedClient, selectedProtocol, activeNodeId, notifyError])
 
   // Resolve URL deep links (?client=<name>) which carry only the name into a
   // concrete protocol so clients that exist for both OpenVPN and WireGuard
@@ -613,6 +628,7 @@ export default function TrafficPage() {
       return
     }
     setChartLoading(true)
+    setChartError(null)
     const retentionDays = retentionDaysRef.current
     const fallbackPreset = clampChartPreset(chartPreset || '30d', retentionDays)
     // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
@@ -667,7 +683,8 @@ export default function TrafficPage() {
         }
       }
       if (!isCurrent()) return
-      notifyError(failure instanceof ApiError ? failure.message : 'Ошибка загрузки графика')
+      setChartData(null)
+      setChartError(failure instanceof ApiError ? failure.message : 'Ошибка загрузки графика')
     } finally {
       if (isCurrent()) setChartLoading(false)
     }
@@ -679,7 +696,6 @@ export default function TrafficPage() {
     chartPreset,
     chartAppliedFrom,
     chartAppliedTo,
-    notifyError,
     notifyWarning,
   ])
 
@@ -875,15 +891,6 @@ export default function TrafficPage() {
     [filteredRows, viewMode],
   )
 
-  // Максимум для полосок — по всем клиентам, а не по результату поиска, иначе при поиске полоски раздуваются.
-  const trafficViewMaxBytes = useMemo(() => {
-    if (viewMode !== 'users') return 0
-    const allRows = data?.rows ?? []
-    const rowMax = allRows.reduce((max, row) => Math.max(max, row.total_bytes), 0)
-    const groupMax = groupTrafficRowsByUser(allRows).reduce((max, group) => Math.max(max, group.totalBytes), 0)
-    return Math.max(rowMax, groupMax)
-  }, [viewMode, data?.rows])
-
   const selectedRow = useMemo(
     () =>
       data?.rows.find(
@@ -939,6 +946,14 @@ export default function TrafficPage() {
     seededChartFromUrlRef.current = true
     applyOverviewPeriodToChart()
   }, [selectedClient, applyOverviewPeriodToChart])
+
+  const clientsCardRef = useRef<HTMLDivElement>(null)
+  const scrolledFromUrlRef = useRef(!searchParams.get('client'))
+  useEffect(() => {
+    if (scrolledFromUrlRef.current || !selectedRow) return
+    scrolledFromUrlRef.current = true
+    clientsCardRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [selectedRow])
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter' || filteredRows.length === 0) return
@@ -1153,6 +1168,8 @@ export default function TrafficPage() {
       row={row}
       chartData={chartData}
       chartLoading={chartLoading}
+      chartError={chartError}
+      onChartRetry={() => void loadChart()}
       retentionDays={retentionDays}
       chartMode={chartMode}
       chartPreset={chartPreset}
@@ -1175,12 +1192,7 @@ export default function TrafficPage() {
 
   const hasRows = (data?.rows?.length ?? 0) > 0
   const showTrafficMaintenance = isAdmin && deletedRows.length > 0
-  const periodColumnSubtitle = overviewPeriodSubtitle(
-    overviewMode,
-    overviewPreset,
-    appliedFrom,
-    appliedTo,
-  )
+  const periodColumnSubtitle = loadedPeriod
 
   const headerActions = (
     <>
@@ -1236,7 +1248,7 @@ export default function TrafficPage() {
           {summary?.db_is_stale && (
             <Badge variant="warning" className="gap-1 text-[10px]">
               <Database size={10} />
-              Данные не обновлялись {summary.db_age_seconds} с
+              Данные не обновлялись {formatDurationShort(summary.db_age_seconds)}
             </Badge>
           )}
         </div>
@@ -1277,6 +1289,15 @@ export default function TrafficPage() {
         label={refreshing ? 'Обновление статистики...' : undefined}
       />
 
+      {loadError && hasRows && (
+        <SettingsAlert variant="danger" title="Не удалось обновить статистику">
+          {loadError}. Ниже — прежние данные за {periodColumnSubtitle}.{' '}
+          <Button variant="outline" size="sm" className="mt-2" onClick={handleRefresh} disabled={refreshing}>
+            Повторить
+          </Button>
+        </SettingsAlert>
+      )}
+
       {loadError && !hasRows ? (
         <Card>
           <CardContent>
@@ -1310,17 +1331,17 @@ export default function TrafficPage() {
               }
             />
             <SummaryCard
-              label="Получено (RX)"
-              value={formatBytes(summary?.period_received ?? 0)}
+              label={TRAFFIC_DOWN}
+              value={formatBytes(summary?.period_sent ?? 0)}
               icon={ArrowDownToLine}
-              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_received ?? 0)}`}
+              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_sent ?? 0)}`}
               accent="text-primary"
             />
             <SummaryCard
-              label="Отправлено (TX)"
-              value={formatBytes(summary?.period_sent ?? 0)}
+              label={TRAFFIC_UP}
+              value={formatBytes(summary?.period_received ?? 0)}
               icon={ArrowUpFromLine}
-              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_sent ?? 0)}`}
+              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_received ?? 0)}`}
               accent="text-amber-500"
             />
             <SummaryCard
@@ -1331,7 +1352,7 @@ export default function TrafficPage() {
             />
           </div>
 
-          <Card>
+          <Card ref={clientsCardRef} className="scroll-mt-20">
             <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -1343,7 +1364,7 @@ export default function TrafficPage() {
                     ? viewMode === 'users'
                       ? `${userGroups.length} пользователей · ${filteredRows.length} конфигов${selectedClient ? ` · раскрыт: ${selectedClient}` : ''}`
                       : `${filteredRows.length} из ${data?.rows.length ?? 0} клиентов · сортировка: ${SORT_LABELS[sortKey]}${selectedClient ? ` · раскрыт: ${selectedClient}` : ''}`
-                    : 'Накопленные RX/TX и трафик за выбранный период'}
+                    : 'Накопленный трафик и трафик за выбранный период'}
                   {summary?.latest_sample_at && (
                     <> · последний снимок {formatDateTime(summary.latest_sample_at)}</>
                   )}
@@ -1422,7 +1443,7 @@ export default function TrafficPage() {
               ) : viewMode === 'users' ? (
                 <TrafficUsersView
                   groups={userGroups}
-                  maxTotalBytes={trafficViewMaxBytes}
+                  totalBytes={totalBytes}
                   periodLabel={periodColumnSubtitle}
                   selectedClient={selectedClient}
                   selectedProtocol={selectedProtocol}
@@ -1449,6 +1470,8 @@ export default function TrafficPage() {
                               row={selectedRow}
                               chartData={chartData}
                               chartLoading={chartLoading}
+                              chartError={chartError}
+                              onChartRetry={() => void loadChart()}
                               retentionDays={retentionDays}
                               chartMode={chartMode}
                               chartPreset={chartPreset}
@@ -1474,10 +1497,10 @@ export default function TrafficPage() {
                           <TableHead className="w-8" />
                           <TableHead>Клиент</TableHead>
                           <TableHead>Протокол</TableHead>
-                          <TableHead className="text-right">RX</TableHead>
-                          <TableHead className="text-right">TX</TableHead>
+                          <TableHead className="text-right">{TRAFFIC_DOWN}</TableHead>
+                          <TableHead className="text-right">{TRAFFIC_UP}</TableHead>
                           <TableHead className="text-right">Всего</TableHead>
-                          <TableHead className="min-w-[8rem]">Доля</TableHead>
+                          <TableHead className="min-w-[8rem]">Доля от всего</TableHead>
                           <TableHead className="text-right">
                             За период
                             <span className="block text-[10px] font-normal text-muted-foreground">
@@ -1510,15 +1533,22 @@ export default function TrafficPage() {
                                     )}
                                   />
                                 </TableCell>
-                                <TableCell className="font-medium">{r.common_name}</TableCell>
+                                <TableCell className="font-medium">
+                                  <RowToggle
+                                    open={expanded}
+                                    onToggle={() => toggleClient(r.common_name, r.protocol_type)}
+                                  >
+                                    {r.common_name}
+                                  </RowToggle>
+                                </TableCell>
                             <TableCell>
                               <ProtocolBadge protocol={r.protocol_type} />
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                              {formatBytes(r.total_received)}
+                              {formatBytes(r.total_sent)}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                              {formatBytes(r.total_sent)}
+                              {formatBytes(r.total_received)}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
                               {formatBytes(r.total_bytes)}
@@ -1549,6 +1579,8 @@ export default function TrafficPage() {
                                         row={selectedRow}
                                         chartData={chartData}
                                         chartLoading={chartLoading}
+                                        chartError={chartError}
+                                        onChartRetry={() => void loadChart()}
                                         retentionDays={retentionDays}
                                         chartMode={chartMode}
                                         chartPreset={chartPreset}
@@ -1707,6 +1739,7 @@ export default function TrafficPage() {
                                     variant="ghost"
                                     size="sm"
                                     className="text-destructive"
+                                    aria-label={`Удалить статистику «${row.common_name}»`}
                                     disabled={maintenanceLoading || haReplicaReadonly}
                                     onClick={() => handleDeleteDeletedClient(row.common_name)}
                                   >

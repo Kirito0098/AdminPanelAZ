@@ -450,8 +450,13 @@ export default function AlertRulesCard() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{rule.name}</span>
                       <Badge variant={rule.enabled ? 'default' : 'outline'} className="text-[10px]">
-                        {rule.enabled ? 'Активно' : 'Пауза'}
+                        {rule.enabled ? 'Включено' : 'Пауза'}
                       </Badge>
+                      {rule.enabled && rule.active_since && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Сработало, ещё не прошло
+                        </Badge>
+                      )}
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold}
@@ -461,6 +466,7 @@ export default function AlertRulesCard() {
                     {rule.last_triggered_at && (
                       <p className="mt-1 text-xs text-muted-foreground">
                         Последнее срабатывание: {formatDateTime(rule.last_triggered_at)}
+                        {!rule.active_since && rule.resolved_at && ` · прошло ${formatDateTime(rule.resolved_at)}`}
                       </p>
                     )}
                   </ListRow>

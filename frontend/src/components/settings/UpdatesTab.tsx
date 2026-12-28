@@ -208,7 +208,7 @@ export default function UpdatesTab() {
           trackBackgroundTask(resp.task_id, {
             onComplete: () => {
               setUpdating(false)
-              success(resp.message || 'Обновление применено')
+              success(`${resp.message || 'Обновление применено'}. Обновите страницу (F5) в открытых вкладках панели.`)
               void load()
             },
             onError: (task, message) => {

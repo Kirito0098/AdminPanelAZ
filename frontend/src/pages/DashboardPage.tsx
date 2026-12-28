@@ -369,8 +369,17 @@ export default function DashboardPage() {
       })
   }
 
+  const shownNodeIdRef = useRef(activeNodeId)
   useEffect(() => {
     if (nodeLoading) return
+    if (shownNodeIdRef.current !== activeNodeId) {
+      // Клиенты прежнего узла под именем нового: при сбое загрузки их приняли бы за его клиентов.
+      shownNodeIdRef.current = activeNodeId
+      setConfigs([])
+      setPolicies({})
+      setSummary(null)
+      setConnectionMap(null)
+    }
     load()
   }, [nodeLoading, activeNodeId])
 

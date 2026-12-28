@@ -23,6 +23,10 @@ export const COL_VPN_IP = 'IP в VPN'
 export const COL_HANDSHAKE = 'Рукопожатие'
 export const COL_CONNECTED_SINCE = 'Подключён с'
 
+/** Направление трафика — глазами клиента: сервер получил (rx) = клиент отдал. */
+export const TRAFFIC_DOWN = 'Скачано'
+export const TRAFFIC_UP = 'Отдано'
+
 /** HA / синхронизация узлов. */
 export const HA_PRIMARY = 'Основной'
 export const HA_REPLICA = 'Реплика'

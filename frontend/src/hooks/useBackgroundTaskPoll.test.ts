@@ -34,7 +34,7 @@ describe('useBackgroundTaskPoll', () => {
     const onError = vi.fn()
     const completedFetch = vi.fn(async () => task('A', 'completed'))
     const failingFetch = vi.fn(async () => {
-      throw new ApiError('boom', 500)
+      throw new ApiError('boom', 400)
     })
     const { result } = renderHook(() => useBackgroundTaskPoll())
 
@@ -110,7 +110,7 @@ describe('useBackgroundTaskPoll', () => {
   it('does not notify twice after the poll stopped', async () => {
     const onError = vi.fn()
     const fetchTask = vi.fn(async () => {
-      throw new ApiError('boom', 500)
+      throw new ApiError('boom', 400)
     })
     const { result } = renderHook(() => useBackgroundTaskPoll())
 
@@ -124,5 +124,30 @@ describe('useBackgroundTaskPoll', () => {
     })
 
     expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { name: 'a finished task is reported after the tab slept past the limit', back: true, done: 1, failed: 0 },
+    { name: 'an outage longer than the limit ends once, without calling the task failed', back: false, done: 0, failed: 1 },
+  ])('$name', async ({ back, done, failed }) => {
+    const onComplete = vi.fn()
+    const onError = vi.fn()
+    let online = true
+    const fetchTask = vi.fn(async () => {
+      if (!online) throw new ApiError('нет связи', 0)
+      return task('S', back && fetchTask.mock.calls.length > 1 ? 'completed' : 'running')
+    })
+    const { result } = renderHook(() => useBackgroundTaskPoll())
+
+    act(() => result.current.startPoll('S', { fetchTask, onComplete, onError }))
+    await flush()
+    online = back
+    vi.setSystemTime(Date.now() + 16 * 60_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+
+    expect(onComplete).toHaveBeenCalledTimes(done)
+    expect(onError).toHaveBeenCalledTimes(failed)
   })
 })

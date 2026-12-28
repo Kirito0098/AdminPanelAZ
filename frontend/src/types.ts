@@ -575,8 +575,10 @@ export interface NocIncidentItem {
   severity: 'info' | 'warning' | 'danger'
   title: string
   detail?: string | null
-  at: string
+  /** null: сломано сейчас, но с какого времени — неизвестно. */
+  at?: string | null
   href?: string | null
+  resolved?: boolean
 }
 
 export interface NocIncidentsResponse {
@@ -590,6 +592,8 @@ export interface ConnectionHistoryPoint {
   wireguard: number
   amneziawg2?: number
   total: number
+  /** Сколько узлов не ответили: сумма неполная. */
+  nodes_silent?: number
 }
 
 export interface ConnectionHistoryResponse {
@@ -598,6 +602,7 @@ export interface ConnectionHistoryResponse {
   scope: string
   ha_mode?: 'dedupe' | 'raw'
   points: ConnectionHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface OpenVpnEventProfile {
@@ -716,6 +721,8 @@ export interface AlertRule {
   cooldown_minutes: number
   enabled: boolean
   last_triggered_at: string | null
+  active_since?: string | null
+  resolved_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -1658,6 +1665,9 @@ export interface EventWebhookSettings {
   secret_configured: boolean
   enabled: boolean
   events: EventWebhookEventToggle[]
+  pending_count?: number
+  failed_count?: number
+  last_error?: string | null
 }
 
 export interface AuditStreamSettings {
@@ -2009,6 +2019,7 @@ export interface ResourceHistory {
   period: string
   sample_count: number
   points: ResourceHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface PanelResourceHistoryPoint {
@@ -2038,6 +2049,7 @@ export interface PanelResourceHistory {
   period: string
   sample_count: number
   points: PanelResourceHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface PanelResourceCurrent {

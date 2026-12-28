@@ -154,9 +154,6 @@ export async function getFeatureToggles() {
 export async function getLightHealth() {
   return apiFetch<{
     status: string
-    app: string
-    env: string
-    scenario_preset: string
     started_at?: string
   }>('/health')
 }

@@ -31,19 +31,21 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { insertGaps } from '@/components/monitoring/resourceChartShared'
 import type { ConnectionHistoryPoint, MonitoringOverview } from '@/types'
 
 interface HistoryPoint {
   time: string
-  connections: number
-  ovpn: number
-  wg: number
-  awg2: number
+  connections?: number
+  ovpn?: number
+  wg?: number
+  awg2?: number
 }
 
 interface MonitoringChartsProps {
   data: MonitoringOverview
   serverHistory?: ConnectionHistoryPoint[]
+  serverGaps?: string[]
   historyPeriod?: '1h' | '6h' | '24h'
   onHistoryPeriodChange?: (period: '1h' | '6h' | '24h') => void
   historyLoading?: boolean
@@ -53,6 +55,7 @@ interface MonitoringChartsProps {
 export default function MonitoringCharts({
   data,
   serverHistory,
+  serverGaps,
   historyPeriod = '1h',
   onHistoryPeriodChange,
   historyLoading = false,
@@ -82,14 +85,19 @@ export default function MonitoringCharts({
 
   const serverPoints: HistoryPoint[] = useMemo(() => {
     if (!serverHistory?.length) return []
-    return serverHistory.map((p) => ({
-      time: formatTime(p.timestamp, { hour: '2-digit', minute: '2-digit' }),
-      connections: p.total,
-      ovpn: p.openvpn,
-      wg: p.wireguard,
-      awg2: p.amneziawg2 ?? 0,
-    }))
-  }, [serverHistory])
+    return insertGaps(serverHistory, serverGaps).map((p) => {
+      const time = formatTime(p.timestamp, { hour: '2-digit', minute: '2-digit' })
+      if (!('total' in p)) return { time }
+      return {
+        time,
+        connections: p.total,
+        ovpn: p.openvpn,
+        wg: p.wireguard,
+        awg2: p.amneziawg2 ?? 0,
+      }
+    })
+  }, [serverHistory, serverGaps])
+  const hasIncomplete = Boolean(serverHistory?.some((p) => p.nodes_silent))
 
   const history = serverPoints.length >= 2 ? serverPoints : liveTail
 
@@ -112,7 +120,9 @@ export default function MonitoringCharts({
         title="Подключения во времени"
         description={
           serverPoints.length >= 2
-            ? `Серверная история · ${historyPeriod}`
+            ? `Серверная история · ${historyPeriod}${
+                hasIncomplete ? ' · часть времени отвечали не все узлы, сумма неполная' : ''
+              }`
             : 'Локальный хвост (ожидание серверных точек)'
         }
         icon={TrendingUp}

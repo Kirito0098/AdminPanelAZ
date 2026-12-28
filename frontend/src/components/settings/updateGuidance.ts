@@ -1,3 +1,4 @@
+import { TASK_OUTCOME_UNKNOWN } from '@/hooks/useBackgroundTaskPoll'
 import type { BackgroundTask } from '@/types'
 
 /** Пояснение в карточке обновления / пересборки. */
@@ -45,5 +46,6 @@ export function resolveUpdateTaskErrorMessage(
   if (isLikelyBuildBusyPollError(message, task)) {
     return UPDATE_POLL_BUSY_TOAST
   }
+  if (message === TASK_OUTCOME_UNKNOWN) return message
   return task?.error || task?.message || message
 }

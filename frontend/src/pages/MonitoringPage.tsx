@@ -58,6 +58,7 @@ import NocConnectionFilters, {
   type NocSortKey,
 } from '@/components/noc/NocConnectionFilters'
 import NocDataFreshness from '@/components/noc/NocDataFreshness'
+import RowToggle from '@/components/shared/RowToggle'
 import NocIncidentFeed from '@/components/noc/NocIncidentFeed'
 import ServiceMatrix from '@/components/noc/ServiceMatrix'
 import { NodeBadge, NodeStatusBadge } from '@/components/NodeSelector'
@@ -101,6 +102,7 @@ import { usePageTab } from '@/hooks/usePageTab'
 import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { groupConnectionsByOwner } from '@/lib/connectionUserGroups'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 import { isWireGuardOnline } from '@/lib/wireguardStatus'
 import { createStorage } from '@/lib/safeStorage'
@@ -169,7 +171,7 @@ const TAB_META: Record<MonitoringTab, { label: string; icon: typeof Server; docs
     label: 'Трафик',
     icon: Network,
     docsHref: DOCS.traffic,
-    description: 'Накопленная статистика RX/TX по клиентам VPN и AntiZapret',
+    description: 'Накопленная статистика трафика по клиентам VPN и AntiZapret',
   },
   resources: {
     label: 'Ресурсы',
@@ -324,6 +326,7 @@ export default function MonitoringPage() {
   )
   const [overviewState, setOverviewState] = useState<{ key: string; data: MonitoringOverview } | null>(null)
   const [incidents, setIncidents] = useState<NocIncidentItem[]>([])
+  const [incidentsFailed, setIncidentsFailed] = useState(false)
   const [connectionHistoryPeriod, setConnectionHistoryPeriod] = useState<'1h' | '6h' | '24h'>('1h')
   const [connectionHistoryState, setConnectionHistoryState] = useState<{
     key: string
@@ -416,10 +419,12 @@ export default function MonitoringPage() {
     const request: Promise<void> = getNocIncidents(20)
       .then(
         (resp) => {
-          if (incidentsInFlightRef.current === request) setIncidents(resp.items)
+          if (incidentsInFlightRef.current !== request) return
+          setIncidents(resp.items)
+          setIncidentsFailed(false)
         },
         () => {
-          /* keep previous */
+          if (incidentsInFlightRef.current === request) setIncidentsFailed(true)
         },
       )
       .finally(() => {
@@ -478,13 +483,14 @@ export default function MonitoringPage() {
       } else if (manual) {
         setRefreshing(true)
       }
+      // Не после обзора: если он не загрузится, причину объяснит именно лента.
+      void refreshIncidents({ force: manual })
       try {
         const overview = await getMonitoring(scope, haMode, { bypassCache: manual })
         if (!isCurrent()) return
         liveAtRef.current = Date.now()
         const applied = applyOverview(overview, overviewKey)
         setLoadErrorState(null)
-        void refreshIncidents({ force: manual })
         if (manual) {
           if (overview.served_from_cache) success('Данные мониторинга из кэша')
           else if (applied) success('Данные мониторинга обновлены')
@@ -697,6 +703,14 @@ export default function MonitoringPage() {
   ])
 
   const showNodeColumn = isFederated
+  const fleetStatus: NodeStatus | undefined =
+    data?.nodes_online == null || !data.nodes_total
+      ? undefined
+      : data.nodes_online === 0
+        ? 'offline'
+        : data.nodes_online < data.nodes_total
+          ? 'unknown'
+          : 'online'
   const hasMultipleNodes = nodes.length > 1
 
   const nodeOffline = activeNode?.status === 'offline'
@@ -1031,7 +1045,7 @@ export default function MonitoringPage() {
                 ? `Все узлы (${data?.nodes_online ?? 0}/${data?.nodes_total ?? nodes.length})`
                 : (activeNode?.name ?? data?.node_name)
             }
-            status={nocActive && isFederated ? 'online' : activeNode?.status}
+            status={nocActive && isFederated ? fleetStatus : activeNode?.status}
           />
         }
         description={
@@ -1124,7 +1138,7 @@ export default function MonitoringPage() {
         )}
 
         {nocActive && (
-          <TabsContent value={tab} className="space-y-4">
+          <TabsContent value={tab} className="flex flex-col gap-4">
             <SettingsAlert variant="info" title={isFederated ? 'Сводка по всем узлам' : 'Данные активного узла'}>
               {isFederated ? (
                 <>
@@ -1148,7 +1162,7 @@ export default function MonitoringPage() {
 
             <GeoRoutingHintBanner enabled={hasMultipleNodes} />
 
-            <NocIncidentFeed items={incidents} />
+            <NocIncidentFeed items={incidents} failed={incidentsFailed} />
 
             {!isFederated && nodeOffline && (
               <SettingsAlert variant="warning" title="Узел офлайн">
@@ -1341,7 +1355,7 @@ export default function MonitoringPage() {
                                                 size={14}
                                                 className="shrink-0 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
                                               />
-                                              <span className="truncate">{node.node_name}</span>
+                                              <RowToggle onToggle={() => goToNode(node.node_id, node.node_name)}>{node.node_name}</RowToggle>
                                               {isActive && (
                                                 <span
                                                   className="size-1.5 shrink-0 rounded-full bg-primary"
@@ -1366,14 +1380,14 @@ export default function MonitoringPage() {
                                             <HealthScoreBadge score={node.health_score} level={node.health_level} />
                                           </TableCell>
                                           <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">
-                                            {node.connected_openvpn}
+                                            {node.error ? '—' : node.connected_openvpn}
                                           </TableCell>
                                           <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">
-                                            {node.connected_wireguard}
+                                            {node.error ? '—' : node.connected_wireguard}
                                           </TableCell>
                                           {awg2Enabled && (
                                             <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">
-                                              {node.connected_amneziawg2 ?? 0}
+                                              {node.error ? '—' : (node.connected_amneziawg2 ?? 0)}
                                             </TableCell>
                                           )}
                                           <TableCell
@@ -1382,8 +1396,14 @@ export default function MonitoringPage() {
                                               servicesIncomplete && 'text-amber-600 dark:text-amber-400',
                                             )}
                                           >
-                                            {node.active_services}
-                                            <span className="text-muted-foreground">/{node.total_services}</span>
+                                            {node.error ? (
+                                              '—'
+                                            ) : (
+                                              <>
+                                                {node.active_services}
+                                                <span className="text-muted-foreground">/{node.total_services}</span>
+                                              </>
+                                            )}
                                           </TableCell>
                                           <TableCell className="px-3 py-2.5">
                                             <ResourceMetricInline
@@ -1449,13 +1469,15 @@ export default function MonitoringPage() {
                                               <NodeStatusBadge status={node.status as NodeStatus} />
                                             ) : metric.key === 'vpn' ? (
                                               <span className="font-mono text-xs">
-                                                {awg2Enabled
+                                                {node.error
+                                                  ? '—'
+                                                  : awg2Enabled
                                                   ? `${node.connected_openvpn} / ${node.connected_wireguard} / ${node.connected_amneziawg2 ?? 0}`
                                                   : `${node.connected_openvpn} / ${node.connected_wireguard}`}
                                               </span>
                                             ) : metric.key === 'services' ? (
                                               <span className="font-mono text-xs">
-                                                {node.active_services}/{node.total_services}
+                                                {node.error ? '—' : `${node.active_services}/${node.total_services}`}
                                               </span>
                                             ) : metric.key === 'cpu' ? (
                                               <div className="mx-auto max-w-[12rem]">
@@ -1536,11 +1558,11 @@ export default function MonitoringPage() {
                       label="Трафик сессий"
                       value={formatBytes(totalTraffic(data))}
                       icon={Activity}
-                      sub={`RX ${formatBytes(
+                      sub={`${TRAFFIC_UP} ${formatBytes(
                         openvpnClients.reduce((s, c) => s + c.bytes_received, 0) +
                           wireguardPeers.reduce((s, p) => s + p.transfer_rx, 0) +
                           amneziawg2Peers.reduce((s, p) => s + p.transfer_rx, 0),
-                      )} · TX ${formatBytes(
+                      )} · ${TRAFFIC_DOWN} ${formatBytes(
                         openvpnClients.reduce((s, c) => s + c.bytes_sent, 0) +
                           wireguardPeers.reduce((s, p) => s + p.transfer_tx, 0) +
                           amneziawg2Peers.reduce((s, p) => s + p.transfer_tx, 0),
@@ -1548,11 +1570,13 @@ export default function MonitoringPage() {
                     />
                   </div>
 
-                  <div className="space-y-4">
+                  {/* На телефоне первым нужен список «кто подключён», графики — после него. */}
+                  <div className="order-last min-w-0 space-y-4 lg:order-none">
                     <Suspense fallback={<ChartFallback />}>
                       <MonitoringCharts
                         data={data}
                         serverHistory={connectionHistory?.points}
+                        serverGaps={connectionHistory?.gaps}
                         historyPeriod={connectionHistoryPeriod}
                         onHistoryPeriodChange={setConnectionHistoryPeriod}
                         historyLoading={connectionHistoryLoading}
@@ -1753,7 +1777,7 @@ export default function MonitoringPage() {
                                     <TableRow>
                                       <TableHead>Узел</TableHead>
                                       <TableHead>Статус</TableHead>
-                                      <TableHead className="text-right">Online</TableHead>
+                                      <TableHead className="text-right">Работают</TableHead>
                                       <TableHead className="text-right">Всего</TableHead>
                                     </TableRow>
                                   </TableHeader>
@@ -1773,14 +1797,16 @@ export default function MonitoringPage() {
                                               size={14}
                                               className="text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
                                             />
-                                            {node.node_name}
+                                            <RowToggle onToggle={() => goToNode(node.node_id, node.node_name)}>
+                                              {node.node_name}
+                                            </RowToggle>
                                           </span>
                                         </TableCell>
                                         <TableCell>
                                           <NodeStatusBadge status={node.status as NodeStatus} />
                                         </TableCell>
-                                        <TableCell className="text-right font-mono text-xs">{node.active_services}</TableCell>
-                                        <TableCell className="text-right font-mono text-xs">{node.total_services}</TableCell>
+                                        <TableCell className="text-right font-mono text-xs">{node.error ? '—' : node.active_services}</TableCell>
+                                        <TableCell className="text-right font-mono text-xs">{node.error ? '—' : node.total_services}</TableCell>
                                       </TableRow>
                                     ))}
                                   </TableBody>
@@ -1844,6 +1870,7 @@ export default function MonitoringPage() {
                     period={resourcePeriod}
                     onPeriodChange={setResourcePeriod}
                     error={resourceError}
+                    onRetry={() => void loadResourceHistory(resourcePeriod)}
                   />
                 </Suspense>
               </>

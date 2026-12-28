@@ -30,6 +30,7 @@ import {
   RANGE_LABELS,
   TimeXAxis,
   formatChartLabel,
+  insertGaps,
   type PercentAreaSeries,
   type ResourceChartPeriod,
 } from '@/components/monitoring/resourceChartShared'
@@ -64,9 +65,15 @@ const MEMORY_SERIES_LABELS: Record<string, string> = {
   total: 'Итого',
 }
 
-function buildChartRows(points: PanelResourceHistoryPoint[], period: ResourceChartPeriod) {
-  return points.map((p) => ({
+function buildChartRows(points: PanelResourceHistoryPoint[], gaps: string[] | undefined, period: ResourceChartPeriod) {
+  return insertGaps(points, gaps).map((p) => ({
     label: formatChartLabel(p.timestamp, period),
+    ...('backend_cpu_percent' in p ? chartValues(p) : {}),
+  }))
+}
+
+function chartValues(p: PanelResourceHistoryPoint) {
+  return {
     cpu: p.backend_cpu_percent,
     memory: p.backend_memory_mb,
     nginx: p.nginx_memory_mb ?? 0,
@@ -77,7 +84,7 @@ function buildChartRows(points: PanelResourceHistoryPoint[], period: ResourceCha
     hostCpu: p.host_cpu_percent,
     hostMemory: p.host_memory_percent,
     hostDisk: p.host_disk_percent,
-  }))
+  }
 }
 
 function periodStats(points: PanelResourceHistoryPoint[]) {
@@ -172,7 +179,7 @@ export default function PanelResourceHistoryCharts({
     },
   )
 
-  const chartData = useMemo(() => buildChartRows(history?.points ?? [], period), [history?.points, period])
+  const chartData = useMemo(() => buildChartRows(history?.points ?? [], history?.gaps, period), [history, period])
   const latest = history?.points?.length ? history.points[history.points.length - 1] : null
   const stats = useMemo(() => periodStats(history?.points ?? []), [history?.points])
   const showHostCharts = hasHostHistory(history?.points ?? [])

@@ -25,6 +25,7 @@ import {
   SettingsCardTitle as CardTitle,
 } from '@/components/settings/SettingsCard'
 import ToggleRow from '@/components/settings/ToggleRow'
+import Spinner from '@/components/ui/Spinner'
 import EmptyState from '@/components/ui/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -55,6 +56,9 @@ import type { User as PanelUser, UserRole, UserUpdatePayload } from '@/types'
 
 interface UsersTabProps {
   users: PanelUser[]
+  loading?: boolean
+  loadError?: string | null
+  onReload?: () => void
   currentUserId?: number
   newUsername: string
   newPassword: string
@@ -178,6 +182,9 @@ function UserCard({
 
 export default function UsersTab({
   users,
+  loading = false,
+  loadError,
+  onReload,
   currentUserId,
   newUsername,
   newPassword,
@@ -413,7 +420,21 @@ export default function UsersTab({
           />
         </CardHeader>
         <CardContent className="p-0 pt-0">
-          {displayedUsers.length === 0 ? (
+          {displayedUsers.length === 0 && loadError ? (
+            <EmptyState
+              icon={Users}
+              title="Список не загрузился"
+              description={loadError}
+              action={
+                <Button variant="outline" onClick={onReload}>
+                  Повторить
+                </Button>
+              }
+              className="py-10"
+            />
+          ) : displayedUsers.length === 0 && loading ? (
+            <Spinner label="Загрузка пользователей..." className="py-10" />
+          ) : displayedUsers.length === 0 ? (
             <EmptyState
               icon={Users}
               title="Нет учётных записей панели"

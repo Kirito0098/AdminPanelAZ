@@ -6,6 +6,7 @@ import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { formatDateTime } from '@/lib/datetime'
 import { formatBytes } from '@/lib/trafficFormat'
 import {
   CHART_COLORS,
@@ -15,6 +16,7 @@ import {
   RANGE_LABELS,
   TimeXAxis,
   formatChartLabel,
+  insertGaps,
   type PercentAreaSeries,
   type ResourceChartPeriod,
 } from '@/components/monitoring/resourceChartShared'
@@ -40,19 +42,26 @@ type ResourceHistoryChartsProps = {
   period: ResourceChartPeriod
   onPeriodChange: (period: ResourceChartPeriod) => void
   error?: string | null
+  onRetry?: () => void
   showLatestSummary?: boolean
   title?: string
   description?: string
 }
 
-function buildChartRows(points: ResourceHistoryPoint[], period: ResourceChartPeriod) {
-  return points.map((p) => ({
+function buildChartRows(points: ResourceHistoryPoint[], gaps: string[] | undefined, period: ResourceChartPeriod) {
+  return insertGaps(points, gaps).map((p) => ({
     label: formatChartLabel(p.timestamp, period),
+    ...('cpu_percent' in p ? chartValues(p) : {}),
+  }))
+}
+
+function chartValues(p: ResourceHistoryPoint) {
+  return {
     cpu: p.cpu_percent,
     memory: p.memory_percent,
     disk: p.disk_percent,
     load_1: p.load_1 ?? null,
-  }))
+  }
 }
 
 function latestPoint(points: ResourceHistoryPoint[]) {
@@ -66,12 +75,20 @@ export default function ResourceHistoryCharts({
   period,
   onPeriodChange,
   error,
+  onRetry,
   showLatestSummary = true,
   title = 'Ресурсы VPN-сервера',
   description,
 }: ResourceHistoryChartsProps) {
-  const chartData = useMemo(() => buildChartRows(data?.points ?? [], period), [data?.points, period])
+  const chartData = useMemo(() => buildChartRows(data?.points ?? [], data?.gaps, period), [data, period])
   const latest = latestPoint(data?.points ?? [])
+  // Сбор мог остановиться: «сейчас» обещало бы лишнее.
+  const latestTime = formatDateTime(latest?.timestamp, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
   const cardDescription =
     description ??
     `CPU, RAM и диск узла AntiZapret (OpenVPN, WireGuard, маршрутизация) · ${RANGE_LABELS[period]}${
@@ -110,6 +127,13 @@ export default function ResourceHistoryCharts({
               icon={Cpu}
               title="Ошибка загрузки истории ресурсов"
               description={error}
+              action={
+                onRetry && (
+                  <Button variant="outline" onClick={onRetry}>
+                    Повторить
+                  </Button>
+                )
+              }
               className="py-8"
             />
           ) : !data || chartData.length === 0 ? (
@@ -126,14 +150,14 @@ export default function ResourceHistoryCharts({
                   <div className="rounded-lg border p-3">
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <Cpu size={14} />
-                      CPU сейчас
+                      CPU в {latestTime}
                     </div>
                     <p className="mono mt-1 text-xl font-bold tabular-nums">{Math.round(latest.cpu_percent)}%</p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <MemoryStick size={14} />
-                      RAM сейчас
+                      RAM в {latestTime}
                     </div>
                     <p className="mono mt-1 text-xl font-bold tabular-nums">
                       {Math.round(latest.memory_percent)}%
@@ -146,7 +170,7 @@ export default function ResourceHistoryCharts({
                   <div className="rounded-lg border p-3">
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <HardDrive size={14} />
-                      Диск сейчас
+                      Диск в {latestTime}
                     </div>
                     <p className="mono mt-1 text-xl font-bold tabular-nums">{Math.round(latest.disk_percent)}%</p>
                   </div>
@@ -167,7 +191,7 @@ export default function ResourceHistoryCharts({
                 </div>
               </div>
 
-              {chartData.some((p) => p.load_1 != null) && (
+              {data.points.some((p) => p.load_1 != null) && (
                 <div>
                   <p className="mb-2 text-sm font-medium">Средняя загрузка за 1 минуту</p>
                   <ChartResponsive height={180}>

@@ -313,8 +313,6 @@ export default function UsersPage() {
   /** Очистка на серверах идёт в фоне: по её итогу список перечитывается. */
   const trackDeleteTask = (taskId: string) => {
     trackBackgroundTask(taskId, {
-      // Панель могла перезапуститься во время очистки: следующий опрос спросит ещё раз.
-      isTransientPollError: (err) => !(err instanceof ApiError) || err.status === 0 || err.status >= 500,
       onComplete: () => void reloadUsers(),
       onError: (_task, message) => {
         void reloadUsers()
