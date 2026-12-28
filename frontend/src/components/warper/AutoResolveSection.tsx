@@ -25,16 +25,14 @@ import { isWarperDisabled } from './utils'
 
 interface AutoResolveSectionProps {
   health: WarperHealthResponse | null
-  /** HA replica: авто-резолв только для просмотра. */
-  readonly?: boolean
   onRangesChanged: () => void
 }
 
-export default function AutoResolveSection({ health, readonly = false, onRangesChanged }: AutoResolveSectionProps) {
+export default function AutoResolveSection({ health, onRangesChanged }: AutoResolveSectionProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)

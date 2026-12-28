@@ -99,7 +99,9 @@ from app.services.ssh_tunnel_pool import (
 )
 from app.services.node_transport_preflight import preflight_transport_switch, resolve_ssh_connection_fields
 from app.services.config_apply_queue import enqueue_doall_and_replicate
+from app.services.expected_node import forget_expected_node
 from app.services.node_sync.groups import (
+    _client_counts_by_node,
     build_ha_node_context,
     find_group_for_node,
     require_ha_primary_for_config_ops,
@@ -212,7 +214,7 @@ def rolling_node_update(
 
     return background_task_service.build_accepted_payload(
         task,
-        f"Rolling update: {len(payload.node_ids)} узл(ов) в очереди",
+        f"Обновление агентов: {len(payload.node_ids)} узл(ов) в очереди",
     )
 
 
@@ -415,7 +417,11 @@ def list_nodes(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     sync_local_node(db)
     nodes = db.query(Node).order_by(Node.is_local.desc(), Node.name).all()
     duplicates = duplicate_proxy_node_ids(db)
-    return [_to_response(n, duplicate_endpoint=n.id in duplicates) for n in nodes]
+    clients = _client_counts_by_node(db, [n.id for n in nodes])
+    return [
+        _to_response(n, duplicate_endpoint=n.id in duplicates).model_copy(update={"client_count": clients.get(n.id, 0)})
+        for n in nodes
+    ]
 
 
 @router.get("/geo-routing-hint", response_model=GeoRoutingHintResponse)
@@ -625,6 +631,8 @@ def get_active(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Требуются права администратора",
         )
+    # This is the request a tab learns about a switch from: it must name the new node, not refuse.
+    forget_expected_node()
     sync_local_node(db)
     node = get_active_node(db)
     if force_check or not _should_skip_live_health_check(node):
@@ -1438,7 +1446,7 @@ def apply_node_update_endpoint(
     if _active_node_update_roll(db) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Rolling update уже выполняется — дождитесь завершения",
+            detail="Обновление агентов уже выполняется — дождитесь завершения",
         )
     if node.status == NodeStatus.offline:
         _detach_node_for_network(db, node)
@@ -1458,7 +1466,7 @@ def apply_node_update_endpoint(
                 if _active_node_update_roll(db) is not None:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
-                        detail="Rolling update уже выполняется — дождитесь завершения",
+                        detail="Обновление агентов уже выполняется — дождитесь завершения",
                     )
             result = adapter.apply_update()
     except NodeUpdateBusyError as exc:

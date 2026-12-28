@@ -127,7 +127,20 @@ import { DOCS } from '@/lib/docsUrls'
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
 type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | null
-type BulkConfirmAction = 'delete' | 'enable-mtls' | null
+function NodeDeletionNotes() {
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      <li>
+        Из панели исчезнут клиенты узла с их владельцами, сроками и лимитами, статистика трафика, теги и ссылки на
+        страницы клиентов.
+      </li>
+      <li>VPN на сервере продолжит работать: ключи клиентов останутся действующими.</li>
+      <li>Если добавить узел снова, клиенты вернутся без владельцев, сроков и истории.</li>
+    </ul>
+  )
+}
+
+type BulkConfirmAction = 'delete' | 'enable-mtls' | 'update-agents' | null
 
 type SshTransportFormState = {
   ssh_host: string
@@ -833,7 +846,7 @@ export default function NodesPage() {
     }
     const candidates = rollingUpdateCandidates(getSelectedNodes(nodes, nodeIds))
     if (candidates.length === 0) {
-      notifyError('Rolling update доступен только удалённым VPN-узлам')
+      notifyError('Обновление агентов доступно только удалённым VPN-узлам')
       return
     }
     setRollingUpdating(true)
@@ -845,19 +858,19 @@ export default function NodesPage() {
             const summary = parseRollingUpdateSummary(task)
             if (summary && summary.failed.length > 0) {
               notifyError(
-                `Rolling update: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
+                `Обновление агентов: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
               )
               if (summary.skipped.length > 0) {
                 warning(
-                  `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                  `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
                 )
               }
             } else if (summary && summary.skipped.length > 0) {
               warning(
-                `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
               )
             } else {
-              success(task.message || 'Rolling update завершён')
+              success(task.message || 'Агенты обновлены')
             }
             setSelectedNodeIds([])
             await reloadNodes()
@@ -871,7 +884,7 @@ export default function NodesPage() {
         success(result.message)
       }
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка rolling update')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление агентов')
       setRollingUpdating(false)
     }
   }
@@ -964,6 +977,12 @@ export default function NodesPage() {
   const handleBulkConfirm = async () => {
     const action = bulkConfirmAction
     if (!action) return
+
+    if (action === 'update-agents') {
+      closeBulkConfirm()
+      await handleRollingUpdate(visibleSelectedIds)
+      return
+    }
 
     const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     setConfirmLoading(true)
@@ -1061,9 +1080,10 @@ export default function NodesPage() {
     }
   }
 
-  const handleRollingUpdateSelected = () => {
-    void handleRollingUpdate(visibleSelectedIds)
-  }
+
+  const bulkDeleteTargets = getSelectedNodes(filteredNodes, visibleSelectedIds).filter(
+    (node) => !node.is_local && !getNodeDeleteBlockedReason(node),
+  )
 
   const showMtlsStatus = Boolean(mtlsStatus && (!mtlsStatus.ready || !mtlsStatus.writable))
 
@@ -1154,7 +1174,7 @@ export default function NodesPage() {
       />
 
       {rollPolling && (
-        <SettingsAlert variant="info" title="Rolling update">
+        <SettingsAlert variant="info" title="Обновление агентов">
           {rollTask?.progress_stage || rollTask?.message || 'Обновление узлов…'}
           {rollTask?.progress_percent != null && ` (${rollTask.progress_percent}%)`}
         </SettingsAlert>
@@ -1293,7 +1313,7 @@ export default function NodesPage() {
                 onSelectAll={() => setSelectedNodeIds(filteredNodes.map((n) => n.id))}
                 onClearSelection={clearNodeSelection}
                 onBulkHealth={() => void handleBulkHealth()}
-                onBulkRollingUpdate={handleRollingUpdateSelected}
+                onBulkRollingUpdate={() => openBulkConfirm('update-agents')}
                 onBulkEnableMtls={() => openBulkConfirm('enable-mtls')}
                 onBulkDelete={() => openBulkConfirm('delete')}
               />
@@ -2121,15 +2141,20 @@ export default function NodesPage() {
           confirmTarget ? (
             <>
               Узел: <strong>{confirmTarget.name}</strong>
+              {confirmAction === 'delete' ? `, клиентов: ${confirmTarget.client_count ?? 0}` : null}
             </>
           ) : undefined
         }
+        confirmPhrase={
+          confirmAction === 'delete' && confirmTarget?.client_count ? confirmTarget.name : undefined
+        }
+        confirmPhraseLabel="Введите имя узла, чтобы подтвердить удаление"
         alert={
           confirmAction === 'delete'
             ? {
                 variant: 'danger',
                 title: 'Необратимое действие',
-                children: 'Узел будет удалён из панели. Конфигурация VPN на сервере не затрагивается.',
+                children: <NodeDeletionNotes />,
               }
             : confirmAction === 'rotate-key'
               ? {
@@ -2219,16 +2244,27 @@ export default function NodesPage() {
         }}
         title={
           bulkConfirmAction === 'delete'
-            ? `Удалить ${getSelectedNodes(filteredNodes, visibleSelectedIds).filter((n) => !n.is_local).length} узл(ов)?`
+            ? `Удалить ${bulkDeleteTargets.length} узл(ов)?`
             : bulkConfirmAction === 'enable-mtls'
               ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds)).length} узл(ах)?`
-              : ''
+              : bulkConfirmAction === 'update-agents'
+                ? 'Обновить агентов по очереди?'
+                : ''
         }
         description={
           bulkConfirmAction === 'delete' ? (
             <>
-              Будут удалены только <strong>удалённые</strong> узлы из выбранных. Локальный сервер не
-              затрагивается.
+              {bulkDeleteTargets.map((node) => `${node.name} (клиентов: ${node.client_count ?? 0})`).join(', ')}
+            </>
+          ) : bulkConfirmAction === 'update-agents' ? (
+            <>
+              Узлы:{' '}
+              <strong>
+                {rollingUpdateCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds))
+                  .map((node) => node.name)
+                  .join(', ')}
+              </strong>
+              . Агент на каждом узле обновится и перезапустится, VPN-службы не затрагиваются.
             </>
           ) : bulkConfirmAction === 'enable-mtls' ? (
             <>
@@ -2242,8 +2278,7 @@ export default function NodesPage() {
             ? {
                 variant: 'danger',
                 title: 'Необратимое действие',
-                children:
-                  'Узлы будут удалены из панели. Конфигурация VPN на серверах не затрагивается.',
+                children: <NodeDeletionNotes />,
               }
             : bulkConfirmAction === 'enable-mtls'
               ? {
@@ -2254,12 +2289,19 @@ export default function NodesPage() {
                 }
               : undefined
         }
+        confirmPhrase={
+          bulkConfirmAction === 'delete' && bulkDeleteTargets.some((node) => node.client_count)
+            ? 'УДАЛИТЬ'
+            : undefined
+        }
         confirmLabel={
           bulkConfirmAction === 'delete'
             ? 'Удалить выбранные'
             : bulkConfirmAction === 'enable-mtls'
               ? 'Включить mTLS'
-              : 'Подтвердить'
+              : bulkConfirmAction === 'update-agents'
+                ? 'Обновить'
+                : 'Подтвердить'
         }
         destructive={bulkConfirmAction === 'delete'}
         loading={confirmLoading}

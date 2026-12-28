@@ -325,19 +325,15 @@ def _buffer_guard_payload(node_id: int) -> OpenVpnBufferGuardSettingsUpdate:
     )
 
 
-def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):
+def test_buffer_guard_is_configured_on_a_replica_too(db, topology, monkeypatch):
     _primary, replica, admin = topology
-    calls = _collect_log(monkeypatch)
+    _collect_log(monkeypatch)
 
-    with pytest.raises(HTTPException) as exc:
-        buffer_guard_router.update_openvpn_buffer_guard_settings(
-            payload=_buffer_guard_payload(replica.id),
-            db=db,
-            current_user=admin,
-        )
+    result = buffer_guard_router.update_openvpn_buffer_guard_settings(
+        payload=_buffer_guard_payload(replica.id), db=db, current_user=admin
+    )
 
-    assert exc.value.status_code == 403
-    assert calls == []
+    assert result.node_id == replica.id
 
 
 def test_buffer_guard_settings_and_scan_log_action(db, topology, monkeypatch):

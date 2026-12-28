@@ -7,14 +7,12 @@ import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import type { Node, WarperHealthResponse } from '@/types'
-import { INSTALL_CMD, formatAzWarpMode, formatNodeLabel } from './utils'
+import { INSTALL_CMD, formatAzWarpMode, formatNodeLabel, warperSwitchOffDialog } from './utils'
 
 interface WarperAlertsProps {
   health: WarperHealthResponse | null
   activeNode: Node | null
   loadError: string | null
-  /** HA replica: выключение AZ-WARP недоступно. */
-  readonly?: boolean
   onToggled: () => void
 }
 
@@ -30,7 +28,7 @@ function formatMissingComponents(health: WarperHealthResponse | null): string | 
   return missing.map((key) => labels[key] ?? key).join(', ')
 }
 
-export default function WarperAlerts({ health, activeNode, loadError, readonly = false, onToggled }: WarperAlertsProps) {
+export default function WarperAlerts({ health, activeNode, loadError, onToggled }: WarperAlertsProps) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [switchingOff, setSwitchingOff] = useState(false)
@@ -43,11 +41,7 @@ export default function WarperAlerts({ health, activeNode, loadError, readonly =
 
   function confirmSwitchOff() {
     confirm({
-      title: 'Выключить AZ-WARP полностью?',
-      description:
-        'DNS-патч AZ-WARP будет убран из kresd.conf, автопатч при загрузке выключен, оба резолвера AntiZapret (kresd@1 и kresd@2) перезапустятся — несколько секунд клиенты не смогут разрешать имена.',
-      confirmLabel: 'Выключить полностью',
-      destructive: true,
+      ...warperSwitchOffDialog(nodeLabel),
       onConfirm: async () => {
         setSwitchingOff(true)
         try {
@@ -93,7 +87,7 @@ export default function WarperAlerts({ health, activeNode, loadError, readonly =
           через неработающий sing-box, и клиенты получают ошибку DNS (например, Telegram не открывается). Так
           бывает, если остановить sing-box отдельно, — после перезагрузки автопатч возвращает патч.
           <div className="mt-3">
-            <Button type="button" size="sm" variant="destructive" disabled={switchingOff || readonly} onClick={confirmSwitchOff}>
+            <Button type="button" size="sm" variant="destructive" disabled={switchingOff} onClick={confirmSwitchOff}>
               Выключить полностью
             </Button>
           </div>

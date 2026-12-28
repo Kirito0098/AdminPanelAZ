@@ -148,8 +148,6 @@ function FieldError({ message }: { message: string | null }) {
 
 interface SettingsTabProps {
   health: WarperHealthResponse | null
-  /** HA replica: настройки только для просмотра. */
-  readonly?: boolean
   /** AZ-WARP обновлён: странице нужно перечитать версию и состояние. */
   onUpdated?: () => void
 }
@@ -165,11 +163,11 @@ function serverFields(mode: Record<string, unknown>) {
   }
 }
 
-export default function SettingsTab({ health, readonly = false, onUpdated }: SettingsTabProps) {
+export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [mode, setMode] = useState<Record<string, unknown>>({})
   const [warpKeys, setWarpKeys] = useState<WarperWarpKeyItem[]>([])
@@ -1167,7 +1165,7 @@ export default function SettingsTab({ health, readonly = false, onUpdated }: Set
 
       <WarperUpdatesSection
         health={health}
-        readonly={readonly}
+       
         onUpdatingChange={setUpdating}
         onUpdated={() => {
           void load()

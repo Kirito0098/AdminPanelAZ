@@ -67,13 +67,4 @@ describe('AutoResolveSection: ошибка загрузки ≠ «не подд�
     expect(screen.queryByRole('switch')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull()
   })
-
-  it('на HA-реплике переключатель авто-резолва заблокирован', async () => {
-    api.getWarperAutoResolve.mockResolvedValue({ enabled: false })
-
-    render(<AutoResolveSection health={health} readonly onRangesChanged={() => {}} />)
-
-    const toggle = (await screen.findByRole('switch')) as HTMLButtonElement
-    expect(toggle.disabled).toBe(true)
-  })
 })

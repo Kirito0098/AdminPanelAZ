@@ -106,7 +106,7 @@ export default function NodeBulkActionsBar({
             onClick={onBulkRollingUpdate}
             title={
               selectedCount > 0 && rollingCandidates.length === 0
-                ? 'Rolling update доступен только удалённым VPN-узлам'
+                ? 'Обновление агентов доступно только удалённым VPN-узлам'
                 : undefined
             }
           >
@@ -115,7 +115,7 @@ export default function NodeBulkActionsBar({
             ) : (
               <Download size={12} />
             )}
-            Rolling update
+            Обновить агентов по очереди
           </Button>
           <Button
             type="button"
@@ -169,7 +169,7 @@ export default function NodeBulkActionsBar({
                 onClick={onBulkRollingUpdate}
               >
                 <Download size={14} />
-                Rolling update
+                Обновить агентов по очереди
               </DropdownMenuItem>
               <DropdownMenuItem disabled={busy || mtlsCandidates.length === 0} onClick={onBulkEnableMtls}>
                 <Shield size={14} />

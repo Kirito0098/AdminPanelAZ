@@ -102,7 +102,7 @@ _TASK_START_PROGRESS: dict[str, tuple[str, str, int]] = {
     "node_sync_push_full": ("Синхронизация HA…", "Подготовка push-full…", 5),
     "node_sync_retry_settings": ("Повтор настроек на репликах…", "Подготовка…", 5),
     "node_sync_shared_domain": ("Применение shared domain…", "Запись хостов в setup…", 5),
-    "node_update_roll": ("Rolling update узлов…", "Подготовка очереди…", 3),
+    "node_update_roll": ("Обновление агентов по очереди…", "Подготовка очереди…", 3),
     "user_provision": ("Применение плана конфигов…", "Подготовка плана…", 5),
     "user_delete_cleanup": ("Удаление пользователя…", "Подготовка очистки…", 5),
     "bulk_user_nodes": ("Массовая выдача серверов…", "Запуск…", 5),
@@ -133,7 +133,7 @@ _TASK_DONE_PROGRESS: dict[str, str] = {
     "node_sync_push_full": "Синхронизация HA завершена",
     "node_sync_retry_settings": "Настройки отправлены на реплики",
     "node_sync_shared_domain": "Shared domain применён на узлах",
-    "node_update_roll": "Rolling update завершён",
+    "node_update_roll": "Обновление агентов завершено",
     "user_provision": "План конфигов применён",
     "user_delete_cleanup": "Пользователь удалён",
     "bulk_user_nodes": "Массовая операция с серверами завершена",
@@ -351,6 +351,9 @@ class BackgroundTaskService:
                     task.message = "Задача прервана перезапуском панели"
                     task.error = "Задача прервана перезапуском панели"
                 recovered = len(stale)
+                from app.services.node_sync.group_status import mark_interrupted_ha_syncs
+
+                mark_interrupted_ha_syncs(db, stale)
 
             self._commit_with_retry(db, apply_changes)
             return recovered

@@ -198,60 +198,9 @@ def warper_client(ha_env, monkeypatch):
     return SimpleNamespace(client_for=make, adapter=adapter)
 
 
-WARPER_MUTATIONS = [
-    ("post", "/api/warper/toggle", {"json": {}}),
-    ("post", "/api/warper/domains", {"json": {"domain": "example.com"}}),
-    ("post", "/api/warper/domains/lists/gemini", {"json": {"enable": True}}),
-    ("put", "/api/warper/domains/text", {"json": {"text": ""}}),
-    ("delete", "/api/warper/domains/example.com", {}),
-    ("post", "/api/warper/ip-ranges", {"json": {"cidr": "10.224.0.0/24"}}),
-    ("put", "/api/warper/ip-ranges/text", {"json": {"text": ""}}),
-    ("delete", "/api/warper/ip-ranges/10.224.0.0%2F24", {}),
-    ("post", "/api/warper/ip-ranges/mode", {"json": {"mode": "all_vpn"}}),
-    ("post", "/api/warper/ip-ranges/export", {"json": {"enable": True}}),
-    ("post", "/api/warper/settings/mode/warp", {"json": {"key_source": "system"}}),
-    ("post", "/api/warper/settings/mode/slave", {"json": {"link": "ss://x@host.example:8388"}}),
-    ("post", "/api/warper/settings/mode/wg", {"json": {"config_path": "/root/a.conf"}}),
-    ("post", "/api/warper/settings/mode/vless", {"json": {"link": "vless://u@h:443"}}),
-    ("post", "/api/warper/settings/mode/hy2", {"json": {"link": "hy2://u@h:443"}}),
-    (
-        "post",
-        "/api/warper/settings/mode/openvpn",
-        {"json": {"config_path": "/root/a.ovpn"}},
-    ),
-    ("post", "/api/warper/settings/ovpn/forget", {"json": {"config_path": "/root/a.ovpn"}}),
-    ("put", "/api/warper/settings/autopatch", {"json": {"enable": True}}),
-    ("post", "/api/warper/resync", {}),
-    ("post", "/api/warper/kresd/restart", {}),
-    ("post", "/api/warper/domains/update-lists", {}),
-    ("put", "/api/warper/resolve", {"json": {"enable": True}}),
-    ("post", "/api/warper/resolve/sync", {}),
-    ("post", "/api/warper/resolve/clean", {"json": {"domain": None}}),
-    ("post", "/api/warper/ip-routes/clear", {}),
-    ("put", "/api/warper/settings/fullvpn", {"json": {"enable": True}}),
-    ("put", "/api/warper/settings/subnet", {"json": {"subnet": "10.224.0.0/16"}}),
-    ("put", "/api/warper/settings/mtu", {"json": {"mtu": 1280}}),
-    ("put", "/api/warper/settings/log-level", {"json": {"level": "info"}}),
-    ("post", "/api/warper/singbox/restart", {}),
-    ("post", "/api/warper/catalog/add", {"json": {"name": "foo"}}),
-    ("post", "/api/warper/catalog/remove", {"json": {"name": "foo"}}),
-    ("post", "/api/warper/catalog/update", {}),
-    ("post", "/api/warper/catalog/refresh", {}),
-]
-
-
-@pytest.mark.parametrize(("method", "path", "kwargs"), WARPER_MUTATIONS)
-def test_warper_mutation_on_ha_replica_is_forbidden(warper_client, ha_env, method, path, kwargs):
+def test_warper_is_configured_on_a_replica_too(warper_client, ha_env):
+    """AZ-WARP settings belong to one node and are not copied, so a replica must accept them."""
     client = warper_client.client_for(ha_env.replica)
-
-    response = getattr(client, method)(path, **kwargs)
-
-    assert response.status_code == 403, response.text
-    assert not warper_client.adapter.method_calls
-
-
-def test_warper_mutation_on_ha_primary_still_works(warper_client, ha_env):
-    client = warper_client.client_for(ha_env.primary)
 
     response = client.post("/api/warper/toggle", json={"enable": True})
 

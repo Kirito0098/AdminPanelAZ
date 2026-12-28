@@ -69,7 +69,6 @@ const RECOMMENDED_THRESHOLD_WINDOW_SECONDS = 60
 type OpenVpnBufferGuardCardProps = {
   activeNodeId: number | null
   nodeName?: string | null
-  disabled?: boolean
 }
 
 function lastEventSummary(event: OpenVpnBufferGuardEvent | null): { title: string; detail: string } | null {
@@ -123,7 +122,6 @@ function lastEventSummary(event: OpenVpnBufferGuardEvent | null): { title: strin
 export default function OpenVpnBufferGuardCard({
   activeNodeId,
   nodeName,
-  disabled = false,
 }: OpenVpnBufferGuardCardProps) {
   const { success, warning: notifyWarning, error: notifyError } = useNotifications()
 
@@ -141,7 +139,7 @@ export default function OpenVpnBufferGuardCard({
   const [eventsRequests] = useState(() => createLatestRequest<number | null>(null))
 
   const busy = loading || saving || scanBusy
-  const controlsDisabled = disabled || busy || activeNodeId == null || loadError != null
+  const controlsDisabled = busy || activeNodeId == null || loadError != null
 
   const effectiveDraft = useMemo(
     () => (draft ? applyBufferGuardNumberInputs(draft, numberInputs) : null),
@@ -306,7 +304,7 @@ export default function OpenVpnBufferGuardCard({
   }
 
   const handleScan = async () => {
-    if (activeNodeId == null || disabled) return
+    if (activeNodeId == null) return
     setScanBusy(true)
     try {
       const results = (await scanBufferGuard(activeNodeId)) as OpenVpnBufferGuardScanResult[]
@@ -682,7 +680,7 @@ export default function OpenVpnBufferGuardCard({
                   size="sm"
                   className="gap-1.5"
                   onClick={() => void handleScan()}
-                  disabled={disabled || activeNodeId == null || scanBusy}
+                  disabled={activeNodeId == null || scanBusy}
                 >
                   <Zap className={cn('h-4 w-4', scanBusy && 'animate-pulse')} />
                   {scanBusy ? 'Проверка…' : 'Проверить сейчас'}

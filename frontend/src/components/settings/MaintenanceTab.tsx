@@ -390,12 +390,18 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
+  const activeNodeLine = (
+    <>
+      Узел: <strong>{activeNode?.name ?? 'активный'}</strong>
+    </>
+  )
+
   const handleRestartService = () => {
     confirm({
       title: 'Перезапустить службу?',
       description: (
         <>
-          Служба <strong>{getVpnServiceLabel(service)}</strong> будет перезапущена.
+          Служба <strong>{getVpnServiceLabel(service)}</strong> будет перезапущена. {activeNodeLine}
         </>
       ),
       alert: {
@@ -490,20 +496,28 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             busyLabel="Запуск..."
             busy={busy === 'doall'}
             variant="default"
-            onRun={async () => {
-              setBusy('doall')
-              try {
-                const resp = await runDoall()
-                trackBackgroundTask(resp.task_id, {
-                  onComplete: () => success(resp.message || 'Обновление VPN завершено'),
-                  onError: (task, message) => notifyError(task?.error || task?.message || message),
-                })
-              } catch (err) {
-                notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
-              } finally {
-                setBusy(null)
-              }
-            }}
+            onRun={() =>
+              confirm({
+                title: 'Запустить полное обновление?',
+                description: activeNodeLine,
+                alert: { variant: 'warning', children: 'Списки и маршруты пересоберутся, службы AntiZapret перезапустятся: клиенты могут кратковременно отключиться.' },
+                confirmLabel: 'Запустить обновление',
+                onConfirm: async () => {
+                  setBusy('doall')
+                  try {
+                    const resp = await runDoall()
+                    trackBackgroundTask(resp.task_id, {
+                      onComplete: () => success(resp.message || 'Обновление VPN завершено'),
+                      onError: (task, message) => notifyError(task?.error || task?.message || message),
+                    })
+                  } catch (err) {
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
+                  } finally {
+                    setBusy(null)
+                  }
+                },
+              })
+            }
           />
           <ActionRow
             icon={RotateCcw}
@@ -514,20 +528,28 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             actionLabel="Пересоздать профили"
             busyLabel="Выполняется..."
             busy={busy === 'recreate'}
-            onRun={async () => {
-              setBusy('recreate')
-              try {
-                const resp = await recreateProfiles()
-                trackBackgroundTask(resp.task_id, {
-                  onComplete: () => success(resp.message || 'Профили пересозданы'),
-                  onError: (task, message) => notifyError(task?.error || task?.message || message),
-                })
-              } catch (err) {
-                notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
-              } finally {
-                setBusy(null)
-              }
-            }}
+            onRun={() =>
+              confirm({
+                title: 'Пересоздать профили клиентов?',
+                description: activeNodeLine,
+                alert: { variant: 'warning', children: 'Все файлы .ovpn и WireGuard на узле будут созданы заново по текущим настройкам. Клиенты могут переподключиться.' },
+                confirmLabel: 'Пересоздать профили',
+                onConfirm: async () => {
+                  setBusy('recreate')
+                  try {
+                    const resp = await recreateProfiles()
+                    trackBackgroundTask(resp.task_id, {
+                      onComplete: () => success(resp.message || 'Профили пересозданы'),
+                      onError: (task, message) => notifyError(task?.error || task?.message || message),
+                    })
+                  } catch (err) {
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
+                  } finally {
+                    setBusy(null)
+                  }
+                },
+              })
+            }
           />
         </CardContent>
       </Card>

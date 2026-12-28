@@ -106,14 +106,6 @@ describe('SettingsTab черновики при смене узла', () => {
       expect(api.setWarperModeSlaveLink).toHaveBeenCalledWith('ss://AbC@host.example:8388'),
     )
   })
-
-  it('на HA-реплике блокирует проверку и установку обновлений AZ-WARP', async () => {
-    render(<SettingsTab health={HEALTH} readonly />)
-
-    const check = (await screen.findByRole('button', { name: /Проверить/ })) as HTMLButtonElement
-    expect(check.disabled).toBe(true)
-    expect(api.checkWarperUpdates).not.toHaveBeenCalled()
-  })
 })
 
 describe('SettingsTab действия рядом с несохранённым', () => {

@@ -38,8 +38,6 @@ interface DomainsTabProps {
    * `undefined` = parent still loading (wait); `null` = parent finished without data (fetch here).
    */
   initialDomains?: WarperDomainsResponse | null
-  /** HA replica: домены только для просмотра. */
-  readonly?: boolean
   onDomainsChange?: (count: number) => void
   onDomainsPayload?: (payload: WarperDomainsResponse) => void
 }
@@ -47,13 +45,12 @@ interface DomainsTabProps {
 export default function DomainsTab({
   health,
   initialDomains,
-  readonly = false,
   onDomainsChange,
   onDomainsPayload,
 }: DomainsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')

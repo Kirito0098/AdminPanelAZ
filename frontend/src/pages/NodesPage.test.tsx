@@ -188,7 +188,9 @@ describe('NodesPage: rolling update разбирает результат', () =
     expect(await screen.findByText('node-1')).toBeTruthy()
 
     fireEvent.click(screen.getByLabelText('Выбрать node-1'))
-    fireEvent.click(screen.getByRole('button', { name: 'Rolling update' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить агентов по очереди' }))
+    expect(api.rollingNodeUpdate).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
 
     await waitFor(() => expect(poll.startPoll).toHaveBeenCalled())
     const options = poll.startPoll.mock.calls[0][1] as {
@@ -323,7 +325,7 @@ describe('NodesPage обновление списка', () => {
     const groupsBefore = api.getNodeSyncGroups.mock.calls.length
     const activeBefore = api.getActiveNode.mock.calls.length
 
-    fireEvent.click(screen.getByRole('button', { name: /Обновить/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
 
     await act(async () => {
       await Promise.resolve()
@@ -394,5 +396,20 @@ describe('NodesPage выдать пользователям', () => {
     renderPage()
     expect(await screen.findByText('node-1')).toBeTruthy()
     expect(screen.getByTitle('Выдать этот сервер пользователям')).toBeTruthy()
+  })
+})
+
+describe('NodesPage: удаление узла с клиентами', () => {
+  it('показывает число клиентов и не удаляет без имени узла', async () => {
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-1', client_count: 12 })]
+    renderPage()
+    fireEvent.click(await screen.findByLabelText('Выбрать node-1'))
+    fireEvent.click(screen.getByRole('button', { name: /Удалить \(1\)/ }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('node-1')
+    expect(dialog.textContent).toContain('12')
+    const confirm = screen.getByRole('button', { name: 'Удалить выбранные' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
   })
 })

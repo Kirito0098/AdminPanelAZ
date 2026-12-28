@@ -16,21 +16,19 @@ import WarperSection from './WarperSection'
 
 interface WarperUpdatesSectionProps {
   health: WarperHealthResponse | null
-  readonly?: boolean
   onUpdatingChange?: (updating: boolean) => void
   onUpdated?: () => void
 }
 
 export default function WarperUpdatesSection({
   health,
-  readonly = false,
   onUpdatingChange,
   onUpdated,
 }: WarperUpdatesSectionProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
   const streamRef = useRef<StreamHandle | null>(null)
 
   const [info, setInfo] = useState<WarperUpdatesCheckResponse | null>(null)
