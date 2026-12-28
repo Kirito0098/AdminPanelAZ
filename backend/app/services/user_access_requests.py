@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from fastapi import HTTPException
 
+from app.services.plural import plural_ru
 from app.models import (
     ProvisioningPreset,
     TelegramRequestBan,
@@ -190,7 +191,7 @@ def list_cooldown_blocked(
             or_(
                 func.lower(UserAccessRequest.telegram_id).like(pattern),
                 func.lower(func.coalesce(UserAccessRequest.telegram_username, "")).like(pattern),
-                func.lower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
+                func.ulower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
             )
         )
     grouped = (
@@ -1040,9 +1041,9 @@ def format_requester_history(db: Session, telegram_id: str) -> str:
     rejected = sum(1 for r in requests if r.status == "rejected")
     stats: list[str] = []
     if approved:
-        stats.append(f"одобрен {approved} раз(а)")
+        stats.append(f"одобрен {plural_ru(approved, ('раз', 'раза', 'раз'))}")
     if rejected:
-        stats.append(f"отклонён {rejected} раз(а)")
+        stats.append(f"отклонён {plural_ru(rejected, ('раз', 'раза', 'раз'))}")
     if stats:
         parts.append(" · ".join(stats))
     return " · ".join(parts)
@@ -1417,6 +1418,8 @@ def approve_request(
             new_until = plan["access_until"]
             if getattr(new_until, "tzinfo", None) is not None:
                 new_until = new_until.astimezone(timezone.utc).replace(tzinfo=None)
+        elif user.access_until is None:
+            new_until = None  # "+N days" must not turn unlimited access into a limited one
         else:
             now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
             new_until = max(now_naive, user.access_until or now_naive) + timedelta(

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import User, UserActionLog, UserRole
+from app.models import Node, User, UserActionLog, UserRole, UserTrafficStatProtocol, VpnConfig, VpnType
 from app.schemas import MessageResponse, TelegramSettingsUpdate
 from app.services import admin_maintenance_operations, backup_operations
 from app.services import telegram_settings_service
@@ -24,6 +24,7 @@ from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers import settings_monitor as sm
 from app.services.telegram_bot_handlers import settings_security as sec
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
+from app.services.telegram_bot_handlers.ui import confirm_button
 
 
 @pytest.fixture()
@@ -223,6 +224,7 @@ def test_manual_backup_from_bot_honors_configured_toggles(
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("router must not be called")),
     )
 
+    confirm_button(_ctx(db, admin), "", "st:bk:do:create")
     asyncio.run(sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5))
 
     payload = captured["payload"]
@@ -269,6 +271,7 @@ def test_backup_create_handler_does_not_block_event_loop(db: Session, admin: Use
     _set_setting(db, "backup_awg2_enabled", "false")
     db.commit()
 
+    confirm_button(_ctx(db, admin), "", "st:bk:do:create")
     asyncio.run(sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5))
 
     assert on_loop_thread == [False]
@@ -307,10 +310,71 @@ def test_reboot_from_bot_does_not_call_router_and_runs_in_service(db: Session, a
     monkeypatch.setattr(smnt, "send_message", AsyncMock())
     monkeypatch.setattr(smnt, "_require_admin_ctx", AsyncMock(return_value=True))
 
+    confirm_button(_ctx(db, admin), "", "st:mnt:reboot:do:7")
     asyncio.run(smnt.handle_maintenance_callback(_ctx(db, admin), "st:mnt:reboot:do:7", message_id=5))
 
     assert called["payload"].node_id == 7
     assert called["actor"].remote_addr == "telegram:424242"
+
+
+@pytest.mark.parametrize(
+    ("operation", "suffix"), [("run_doall", "doall"), ("recreate_profiles", "recreate"), ("restart_service", "rst:0")]
+)
+def test_maintenance_runs_only_on_the_node_named_in_the_question(
+    db: Session, admin: User, monkeypatch, operation, suffix
+):
+    from app.services.telegram_bot_handlers import settings_maintenance as smnt
+
+    asked, other = Node(id=1, name="berlin", host="h1"), Node(id=2, name="paris", host="h2")
+    db.add_all([asked, other])
+    db.commit()
+    active = {"node": asked}
+    run = MagicMock(return_value={"message": "ok"} if suffix != "rst:0" else MessageResponse(message="ok"))
+    monkeypatch.setattr(admin_maintenance_operations, operation, run)
+    monkeypatch.setattr(smnt, "get_active_node", lambda _db: active["node"])
+    monkeypatch.setattr(smnt, "_require_admin_ctx", AsyncMock(return_value=True))
+    monkeypatch.setattr(smnt, "send_message", AsyncMock())
+    edit = AsyncMock()
+    monkeypatch.setattr(smnt, "_send_or_edit", edit)
+
+    def ask() -> str:
+        asyncio.run(smnt.handle_maintenance_callback(_ctx(db, admin), f"st:mnt:cfrm:{suffix}", message_id=5))
+        assert active["node"].name in edit.call_args.args[1]
+        return edit.call_args.kwargs["markup"]["inline_keyboard"][0][0]["callback_data"]
+
+    button = ask()
+    active["node"] = other
+    asyncio.run(smnt.handle_maintenance_callback(_ctx(db, admin), button, message_id=5))
+    run.assert_not_called()
+
+    asyncio.run(smnt.handle_maintenance_callback(_ctx(db, admin), ask(), message_id=5))
+    run.assert_called_once()
+
+
+def test_subscriber_traffic_covers_every_node_with_their_configs(db: Session, monkeypatch):
+    from app.services.telegram_bot_handlers import traffic
+
+    user = User(username="ivan", password_hash="x", role=UserRole.user, is_active=True)
+    db.add_all([user, Node(id=1, name="berlin", host="h1"), Node(id=2, name="paris", host="h2")])
+    db.flush()
+    for node_id, owner_id in ((1, user.id), (2, user.id)):
+        db.add(VpnConfig(node_id=node_id, client_name="ivan", vpn_type=VpnType.openvpn, owner_id=owner_id))
+    for node_id, name, total in ((1, "ivan", 10), (2, "ivan", 200), (2, "stranger", 5000)):
+        db.add(
+            UserTrafficStatProtocol(
+                node_id=node_id, common_name=name, protocol_type="openvpn", total_received=total, total_sent=0
+            )
+        )
+    db.commit()
+    monkeypatch.setattr(
+        traffic, "live_active_names_by_protocol_for_node", lambda _db, node: traffic.db_active_names_by_protocol(_db, node.id)
+    )
+
+    clients, nodes, reason = traffic.collect_traffic(db, user)
+
+    assert reason == ""
+    assert [node.name for node in nodes] == ["berlin", "paris"]
+    assert {(item["node_id"], item["total_bytes"]) for item in clients} == {(1, 10), (2, 200)}
 
 
 def test_monitor_update_uses_service_without_router(db: Session, admin: User, monkeypatch, quiet_bot):

@@ -76,7 +76,7 @@ export default function NocConnectionFilters({
         <div className="min-w-[140px] space-y-1">
           <Label className="text-[11px] text-muted-foreground">Узел</Label>
           <Select value={filterNode || ALL} onValueChange={(v) => onFilterNode(v === ALL ? '' : v)}>
-            <SelectTrigger className="h-8 text-xs max-md:min-h-[44px]">
+            <SelectTrigger aria-label="Узел" className="h-8 text-xs max-md:min-h-[44px]">
               <SelectValue placeholder="Все" />
             </SelectTrigger>
             <SelectContent>
@@ -93,7 +93,7 @@ export default function NocConnectionFilters({
       <div className="min-w-[140px] space-y-1">
         <Label className="text-[11px] text-muted-foreground">Город</Label>
         <Select value={filterCity || ALL} onValueChange={(v) => onFilterCity(v === ALL ? '' : v)}>
-          <SelectTrigger className="h-8 text-xs max-md:min-h-[44px]">
+          <SelectTrigger aria-label="Город" className="h-8 text-xs max-md:min-h-[44px]">
             <SelectValue placeholder="Все" />
           </SelectTrigger>
           <SelectContent>
@@ -110,7 +110,7 @@ export default function NocConnectionFilters({
       <div className="min-w-[140px] space-y-1">
         <Label className="text-[11px] text-muted-foreground">Провайдер</Label>
         <Select value={filterIsp || ALL} onValueChange={(v) => onFilterIsp(v === ALL ? '' : v)}>
-          <SelectTrigger className="h-8 text-xs max-md:min-h-[44px]">
+          <SelectTrigger aria-label="Провайдер" className="h-8 text-xs max-md:min-h-[44px]">
             <SelectValue placeholder="Все" />
           </SelectTrigger>
           <SelectContent>
@@ -127,7 +127,7 @@ export default function NocConnectionFilters({
       <div className="min-w-[120px] space-y-1">
         <Label className="text-[11px] text-muted-foreground">Длительность</Label>
         <Select value={minDuration} onValueChange={(v) => onMinDuration(v as MinDurationFilter)}>
-          <SelectTrigger className="h-8 text-xs max-md:min-h-[44px]">
+          <SelectTrigger aria-label="Длительность" className="h-8 text-xs max-md:min-h-[44px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -142,7 +142,7 @@ export default function NocConnectionFilters({
         <Label className="text-[11px] text-muted-foreground">Сортировка</Label>
         <div className="flex gap-1">
           <Select value={sortKey} onValueChange={(v) => onSortKey(v as NocSortKey)}>
-            <SelectTrigger className="h-8 flex-1 text-xs max-md:min-h-[44px]">
+            <SelectTrigger aria-label="Сортировка" className="h-8 flex-1 text-xs max-md:min-h-[44px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

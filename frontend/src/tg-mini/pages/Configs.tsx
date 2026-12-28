@@ -259,7 +259,7 @@ function UserConfigs() {
       const data = await getTgConfigFiles(entry.config_id)
       setFiles(data.files)
       const { vpn, antizapret } = splitProfileFilesByRoute(data.files)
-      const defaultFile = vpn[0] ?? antizapret[0] ?? data.files[0]
+      const defaultFile = antizapret[0] ?? vpn[0] ?? data.files[0]
       setSelectedPath(defaultFile?.path || '')
     } catch (err) {
       setFeedback({
@@ -424,7 +424,7 @@ function UserConfigs() {
     status && (status.suspended || status.access_expired)
       ? 'text-destructive'
       : status && status.access_days_left != null && status.access_days_left <= 7
-        ? 'text-amber-600 dark:text-amber-400'
+        ? 'text-amber-700 dark:text-amber-400'
         : ''
   const trafficLimit = status?.traffic_limit_bytes ?? null
   const trafficConsumed = status?.traffic_consumed_bytes ?? 0
@@ -481,8 +481,6 @@ function UserConfigs() {
         </Card>
       )}
 
-      <PortalLinkCard />
-
       {accessCopy && closedAccess && (
         <div
           className={cn(
@@ -502,10 +500,10 @@ function UserConfigs() {
                 <Input
                   value={redeemCode}
                   onChange={(e) => setRedeemCode(e.target.value)}
-                  placeholder="Введите unlock-ключ"
+                  placeholder="Введите ключ"
                   autoComplete="off"
                   spellCheck={false}
-                  aria-label="Unlock-ключ продления"
+                  aria-label="Ключ продления"
                 />
                 <Button type="button" onClick={handleRedeem} disabled={redeeming || !redeemCode.trim()}>
                   {redeeming ? 'Проверка…' : 'Продлить'}
@@ -532,12 +530,12 @@ function UserConfigs() {
                 Оплатить и прислать чек
               </Button>
             )}
-            {accessCopy.canRequest && chatUrl && (
+            {accessCopy.canRequest && !accessCopy.canPay && payUrl && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openExternalLink(chatUrl)}
+                onClick={() => openExternalLink(payUrl)}
               >
                 Запросить продление
               </Button>
@@ -548,63 +546,6 @@ function UserConfigs() {
 
       {redeemFeedback && <FeedbackLine feedback={redeemFeedback} />}
 
-      {planNames.length > 0 && (
-        <Card>
-          <CardContent className="space-y-2 p-3">
-            <p className="text-xs font-medium text-muted-foreground">Имена в плане</p>
-            <div className="flex flex-wrap gap-2">
-              {planNames.map((item) => (
-                <span
-                  key={item.index}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
-                >
-                  {item.name}
-                  {quota?.can_manage !== false && (
-                    <button
-                      type="button"
-                      aria-label={`Удалить имя ${item.name}`}
-                      className="text-muted-foreground hover:text-destructive"
-                      disabled={planDeleting || planApplying}
-                      onClick={() => {
-                        setPlanDelete(item)
-                        setPlanFeedback(null)
-                      }}
-                    >
-                      <Trash2 size={14} aria-hidden />
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-            {planDelete && (
-              <div className="space-y-2 rounded-md border border-destructive/40 p-2">
-                <p className="text-xs">Удалить имя «{planDelete.name}» и его конфиги на узлах?</p>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={planDeleting}
-                    onClick={() => void handlePlanDelete()}
-                  >
-                    {planDeleting ? 'Удаление…' : 'Удалить'}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={planDeleting}
-                    onClick={() => setPlanDelete(null)}
-                  >
-                    Отмена
-                  </Button>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
       {planFeedback && <FeedbackLine feedback={planFeedback} />}
 
       {!isAdmin && canCreate && (
@@ -614,7 +555,7 @@ function UserConfigs() {
         </Button>
       )}
 
-      {!isAdmin && !canCreate && (
+      {!isAdmin && !canCreate && !error && (
         <p className="text-xs text-muted-foreground">
           {createDisabledByAdmin
             ? 'Создание новых конфигов отключено администратором.'
@@ -682,9 +623,9 @@ function UserConfigs() {
                 <CardContent className="p-0">
                   <div className="flex w-full items-center justify-between gap-3 p-3 border-b border-border/80">
                     <div className="min-w-0">
-                      <span className="font-medium truncate">{group.name}</span>
+                      <span className="break-all font-medium">{group.name}</span>
                       <p className="text-xs text-muted-foreground">
-                        {visibleNodes.length} {pluralRu(visibleNodes.length, ['узел', 'узла', 'узлов'])}
+                        {visibleNodes.length} {pluralRu(visibleNodes.length, ['файл для подключения', 'файла для подключения', 'файлов для подключения'])}
                       </p>
                     </div>
                   </div>
@@ -701,9 +642,6 @@ function UserConfigs() {
                             <span className="font-medium">{entry.node_label}</span>
                             <ProtocolBadge protocol={entry.vpn_type} />
                           </div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            узел ID {entry.node_id} · конфиг #{entry.config_id}
-                          </p>
                         </div>
                         <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
                       </button>
@@ -714,6 +652,65 @@ function UserConfigs() {
             )
           })}
         </>
+      )}
+
+      <PortalLinkCard />
+
+      {planNames.length > 0 && (
+        <Card>
+          <CardContent className="space-y-2 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Ваши конфиги</p>
+            <div className="flex flex-wrap gap-2">
+              {planNames.map((item) => (
+                <span
+                  key={item.index}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
+                >
+                  {item.name}
+                  {quota?.can_manage !== false && (
+                    <button
+                      type="button"
+                      aria-label={`Удалить имя ${item.name}`}
+                      className="-my-1 -mr-2 inline-flex h-11 w-11 items-center justify-center text-muted-foreground hover:text-destructive"
+                      disabled={planDeleting || planApplying}
+                      onClick={() => {
+                        setPlanDelete(item)
+                        setPlanFeedback(null)
+                      }}
+                    >
+                      <Trash2 size={14} aria-hidden />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+            {planDelete && (
+              <div className="space-y-2 rounded-md border border-destructive/40 p-2">
+                <p className="text-xs">Удалить имя «{planDelete.name}» и его файлы на всех серверах? Подключиться с ними больше не получится.</p>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={planDeleting}
+                    onClick={() => void handlePlanDelete()}
+                  >
+                    {planDeleting ? 'Удаление…' : 'Удалить'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={planDeleting}
+                    onClick={() => setPlanDelete(null)}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       <ConfigActionDialog

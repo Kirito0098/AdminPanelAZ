@@ -17,7 +17,6 @@ from app.schemas import (
 )
 from app.services.action_log import log_action
 from app.services.node_manager import get_adapter_for_node
-from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.openvpn_buffer_guard import (
     BufferGuardAgentOutdated,
     _parse_watch_units,
@@ -116,7 +115,6 @@ def update_openvpn_buffer_guard_settings(
     current_user: User = Depends(require_admin),
 ):
     node = _get_node_or_404(db, payload.node_id)
-    require_ha_primary_for_config_ops(db, node=node)
     try:
         OpenVpnBufferGuardMode(payload.mode)
     except ValueError as exc:
@@ -161,7 +159,6 @@ def scan_openvpn_buffer_guard(
     current_user: User = Depends(require_admin),
 ):
     node = _get_node_or_404(db, payload.node_id)
-    require_ha_primary_for_config_ops(db, node=node)
     adapter = get_adapter_for_node(node)
     try:
         results = run_guard_pass(db, adapter, node.id, manual=True)

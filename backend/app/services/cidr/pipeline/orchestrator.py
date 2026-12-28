@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import FILES, ON_NODES, plural_ru
 from app.cidr_database import CidrSessionLocal
 from app.models import Node, NodeStatus
 from app.services.cidr.apply_pipeline import apply_routing_changes
@@ -13,7 +14,7 @@ from app.services.cidr.cidr_notify import (
     maybe_notify_ingest_partial,
     maybe_notify_rollback_failed,
 )
-from app.services.cidr.pipeline.deploy import compute_artifact_stamp, push_cidr_artifacts
+from app.services.cidr.pipeline.deploy import _normalize_filenames, compute_artifact_stamp, push_cidr_artifacts
 from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.file_pipeline import rollback_from_runtime_backup
@@ -67,6 +68,7 @@ def run_deploy(
     db: Session | None = None,
     node: Node | None = None,
     deployed_node_ids: set[int] | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Deploy compiled artifacts to a node.
 
@@ -75,9 +77,11 @@ def run_deploy(
 
     ``db`` + ``node`` enable the HA step: a deploy to the primary is replicated to the
     replicas of its sync group, so a failover does not serve stale lists.
+
+    ``contents`` replaces the compiled artifacts: LIST_DIR is neither read nor written.
     """
     if isinstance(adapter, RemoteNodeAdapter):
-        push_result = push_cidr_artifacts(adapter, filenames=files)
+        push_result = push_cidr_artifacts(adapter, filenames=files, contents=contents)
         sync_result = adapter.sync_cidr_providers()
         result: dict[str, Any] = {
             "mode": "remote",
@@ -87,7 +91,9 @@ def run_deploy(
             "sync": sync_result,
         }
     else:
-        sync_result = adapter.sync_cidr_providers()
+        sync_result = adapter.sync_cidr_providers(
+            only=_normalize_filenames(files) if files else None, contents=contents
+        )
         inner = sync_result.get("sync") or {}
         result = {
             "mode": "local",
@@ -228,7 +234,7 @@ def resolve_deploy_targets(
                     "status": "skipped",
                     "pushed_files": [],
                     "failed": [],
-                    "error": "Узел offline",
+                    "error": "Узел недоступен",
                 }
             )
             logger.info(
@@ -250,6 +256,7 @@ def _deploy_single_node(
     apply_after: bool,
     db: Session | None = None,
     deployed_node_ids: set[int] | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Push artifacts to one node, then optional sync/apply."""
     entry: dict[str, Any] = {
@@ -265,6 +272,7 @@ def _deploy_single_node(
             db=db,
             node=node,
             deployed_node_ids=deployed_node_ids,
+            contents=contents,
         )
     except Exception as exc:
         entry["status"] = "failed"
@@ -287,7 +295,7 @@ def _deploy_single_node(
 
     if failed:
         entry["status"] = "failed"
-        entry["error"] = f"Ошибка развёртывания: {len(failed)} файл(ов)"
+        entry["error"] = f"Ошибка развёртывания: {plural_ru(len(failed), FILES)}"
         return entry
 
     if not pushed and not synced and skipped:
@@ -304,7 +312,7 @@ def _deploy_single_node(
             ensure_openvpn_multihome=bool(node.openvpn_multihome),
         )
         entry.update(apply_result)
-    elif sync_after:
+    elif sync_after and deploy_result.get("mode") != "local":
         apply_result = run_apply(adapter, sync_after=not bool(pushed), apply_after=False)
         entry.update(apply_result)
 
@@ -391,6 +399,7 @@ def run_multi_deploy(
     sync_after: bool = True,
     apply_after: bool = False,
     triggered_by: str | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Deploy CIDR artifacts to one or more nodes; offline nodes are skipped and logged."""
     nodes, skipped = resolve_deploy_targets(
@@ -429,6 +438,7 @@ def run_multi_deploy(
             apply_after=apply_after,
             db=db,
             deployed_node_ids=deployed_node_ids,
+            contents=contents,
         )
         per_node.append(entry)
         all_pushed.extend(entry.get("pushed_files") or [])
@@ -445,16 +455,16 @@ def run_multi_deploy(
     node_count = len(success_nodes)
 
     if failed_nodes:
-        message = f"Развёртывание завершено с ошибками: {len(failed_nodes)} узел(ов)"
+        message = f"Развёртывание завершено с ошибками на {plural_ru(len(failed_nodes), ON_NODES)}"
     elif skipped_nodes and not success_nodes and not nodes:
-        message = f"Нет online-узлов для развёртывания ({len(skipped_nodes)} пропущено)"
+        message = f"Нет узлов на связи для развёртывания ({len(skipped_nodes)} пропущено)"
     elif synced_total == 0:
         message = "Нечего разворачивать: файлы не собраны (выполните сборку — этап 2)"
     elif pushed_total == 0:
-        message = f"Развёрнуто на {node_count} узел(ов): файлов {synced_total}, изменений нет"
+        message = f"Развёрнуто на {plural_ru(node_count, ON_NODES)}: файлов {synced_total}, изменений нет"
     else:
         message = (
-            f"Развёрнуто на {node_count} узел(ов), файлов: {synced_total} "
+            f"Развёрнуто на {plural_ru(node_count, ON_NODES)}, файлов: {synced_total} "
             f"(изменено {pushed_total})"
         )
 
@@ -539,7 +549,7 @@ def run_rollback(
         result["success"] = bool(deploy_result.get("success"))
         if result["success"]:
             result["message"] = (
-                f"{result.get('message', '')} · развёрнуто на {deploy_result.get('nodes_deployed', 0)} узел(ов)"
+                f"{result.get('message', '')} · развёрнуто на {plural_ru(deploy_result.get('nodes_deployed', 0), ON_NODES)}"
             ).strip(" ·")
         else:
             result["message"] = deploy_result.get("message") or result.get("message")

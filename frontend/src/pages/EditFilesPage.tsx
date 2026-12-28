@@ -65,6 +65,7 @@ import { useProgress } from '@/context/ProgressContext'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import {
   buildLightDiff,
   countDiffOps,
@@ -113,14 +114,14 @@ const FILE_META: Record<string, FileMeta> = {
   },
   include_ips: {
     description: 'IP-адреса, которые направлять через VPN',
-    hint: 'Можно указать диапазон: 10.0.0.0/24',
-    placeholder: '10.0.0.0/24\n203.0.113.5\n\nОдин адрес или диапазон — одна строка',
+    hint: 'Например: 198.51.100.0/24. К одиночному адресу панель сама добавит /32',
+    placeholder: '198.51.100.0/24\n203.0.113.5/32\n\nОдин адрес или диапазон — одна строка',
     icon: Network,
     group: 'ips',
   },
   exclude_ips: {
     description: 'IP-адреса вне маршрутизации VPN',
-    hint: 'Локальная сеть и служебные адреса',
+    hint: 'Убирает только точно такую же запись; адрес внутри большей сети не исключит',
     placeholder: '192.168.0.0/24\n\nОдин адрес или диапазон — одна строка',
     icon: Network,
     group: 'ips',
@@ -128,21 +129,21 @@ const FILE_META: Record<string, FileMeta> = {
   allow_ips: {
     description: 'Кому разрешён доступ к серверу',
     hint: 'Белый список доверенных адресов',
-    placeholder: '203.0.113.10\n\nОдин IP — одна строка',
+    placeholder: '203.0.113.10/32\n\nОдин адрес или диапазон — одна строка',
     icon: ShieldCheck,
     group: 'ips',
   },
   drop_ips: {
     description: 'Запретить форвардинг на эти адреса через AntiZapret и полный VPN',
     hint: 'Трафик к этим IP не пойдёт через VPN — например, подсети Max, VK, Telegram',
-    placeholder: '0.0.0.0/0\n\nОдин адрес или диапазон — одна строка',
+    placeholder: '149.154.160.0/20\n\nОдин адрес или диапазон — одна строка',
     icon: ShieldBan,
     group: 'ips',
   },
   forward_ips: {
     description: 'Перенаправить трафик на эти адреса через VPN',
     hint: 'Для отдельных IP вне списков доменов',
-    placeholder: '8.8.8.8\n1.1.1.1\n\nОдин IP — одна строка',
+    placeholder: '8.8.8.8/32\n1.1.1.1/32\n\nОдин адрес или диапазон — одна строка',
     icon: Zap,
     group: 'ips',
   },
@@ -264,10 +265,22 @@ function getFileMeta(key: string): FileMeta {
   return FILE_META[key] ?? DEFAULT_FILE_META
 }
 
+const PENDING_APPLY_KEY = 'adminpanelaz_edit_files_pending_apply'
+
+/** shortcut: пометка «не применено» живёт в этом браузере, для общей нужен признак на узле. */
+function readPendingApply(): number[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PENDING_APPLY_KEY) ?? '[]')
+    return Array.isArray(value) ? value.filter((id): id is number => typeof id === 'number') : []
+  } catch {
+    return []
+  }
+}
+
 export default function EditFilesPage() {
   const { user } = useAuth()
   const { activeNode, activeNodeHa, nodes, loading: nodeLoading } = useNode()
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline, trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const haReplicaReadonly = useHaReplicaReadonly()
@@ -283,6 +296,7 @@ export default function EditFilesPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [confirmApply, setConfirmApply] = useState(false)
+  const [pendingApplyNodes, setPendingApplyNodes] = useState<number[]>(readPendingApply)
   const [diffOpen, setDiffOpen] = useState(false)
   const [diffBaseline, setDiffBaseline] = useState<'saved' | 'disk'>('saved')
   const [diskContent, setDiskContent] = useState<string | null>(null)
@@ -311,6 +325,8 @@ export default function EditFilesPage() {
   const isHaReplica = activeNodeHa?.role === 'replica'
   const showTransferButton = isAdmin && nodes.length > 1 && !isHaReplica
   const hasUnsavedChanges = content !== savedContent
+  const pendingApply = activeNodeId != null && pendingApplyNodes.includes(activeNodeId)
+  useUnsavedGuard(hasUnsavedChanges)
   unsavedRef.current = hasUnsavedChanges
   loadedFileRef.current = loadedFile
 
@@ -484,6 +500,20 @@ export default function EditFilesPage() {
     if (listOk && contentOk) success('Данные обновлены')
   }
 
+  const markPendingApply = (nodeId: number | null, pending: boolean) => {
+    if (nodeId == null) return
+    setPendingApplyNodes((prev) => {
+      const rest = prev.filter((id) => id !== nodeId)
+      const next = pending ? [...rest, nodeId] : rest
+      try {
+        localStorage.setItem(PENDING_APPLY_KEY, JSON.stringify(next))
+      } catch {
+        // Без хранилища пометка живёт до перезагрузки страницы.
+      }
+      return next
+    })
+  }
+
   const handleSaveOnly = async () => {
     if (!activeKey || !isAdmin || !editorInSync) return
     const saveKey = activeKey
@@ -502,16 +532,18 @@ export default function EditFilesPage() {
         setSavedContent(saveContent)
         resetDiffBaseline()
       }
+      markPendingApply(saveNodeId, true)
+      if (resp.warnings?.length) notifyWarning(resp.warnings.join('; '))
       if (resp.task_id) {
         trackBackgroundTask(resp.task_id, {
-          onComplete: () => success('Список сохранён, фоновое применение завершено'),
+          onComplete: () => success('Список передан на реплики'),
           onError: (task, message) => notifyError(task?.error || task?.message || message),
         })
         success(
-          stillCurrent ? 'Список сохранён — применение в фоне' : `Список «${savedTitle}» сохранён — применение в фоне`,
+          `Список «${savedTitle}» сохранён, но ещё не применён. Копируется на реплики`,
         )
       } else {
-        success(stillCurrent ? 'Список сохранён на сервере' : `Список «${savedTitle}» сохранён на сервере`)
+        success(`Список «${savedTitle}» сохранён, но ещё не применён к VPN`)
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
@@ -532,7 +564,7 @@ export default function EditFilesPage() {
     try {
       const resp = await withInline(
         () => saveEditFile(saveKey, saveContent),
-        savedIsKresd ? 'Сохранение...' : 'Сохранение (doall в фоне)...',
+        savedIsKresd ? 'Сохранение...' : 'Сохранение и применение...',
       )
       const stillCurrent =
         activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
@@ -540,26 +572,31 @@ export default function EditFilesPage() {
         setSavedContent(saveContent)
         resetDiffBaseline()
       }
+      if (!savedIsKresd) markPendingApply(saveNodeId, false)
       if (resp.task_id) {
         trackBackgroundTask(resp.task_id, {
           onComplete: () =>
             success(
               stillCurrent
                 ? savedIsKresd
-                  ? 'HA-репликация DNS-файла завершена'
-                  : 'doall.sh завершён — правила маршрутизации обновлены'
+                  ? 'Файл DNS передан на реплики'
+                  : 'Правила маршрутизации обновлены'
                 : savedIsKresd
-                  ? `HA-репликация файла «${savedTitle}» завершена`
-                  : `doall.sh для файла «${savedTitle}» завершён — правила маршрутизации обновлены`,
+                  ? `Файл «${savedTitle}» передан на реплики`
+                  : `Правила маршрутизации по файлу «${savedTitle}» обновлены`,
             ),
-          onError: (task, message) => notifyError(task?.error || task?.message || message),
+          onError: (task, message) => {
+            if (!savedIsKresd) markPendingApply(saveNodeId, true)
+            notifyError(task?.error || task?.message || message)
+          },
         })
       }
+      if (resp.warnings?.length) notifyWarning(resp.warnings.join('; '))
       success(
         stillCurrent
           ? savedIsKresd
-            ? 'Сохранено — DNS обновлён, HA в фоне'
-            : 'Сохранено — doall.sh запущен в фоне'
+            ? 'Сохранено, DNS обновлён'
+            : 'Сохранено, правила применяются'
           : `Файл «${savedTitle}» сохранён`,
       )
     } catch (err) {
@@ -569,7 +606,7 @@ export default function EditFilesPage() {
     }
   }
 
-  const handleRevert = () => {
+  const revert = () => {
     if (staleDraftNodeId != null && activeKey) {
       void loadFileContent(activeKey)
     } else {
@@ -578,6 +615,16 @@ export default function EditFilesPage() {
     resetDiffBaseline()
     success('Изменения отменены')
   }
+
+  const handleRevert = () =>
+    confirm({
+      title: 'Отменить правки?',
+      description: 'Набранное пропадёт, вернётся сохранённый список.',
+      confirmLabel: 'Отменить правки',
+      cancelLabel: 'Продолжить правку',
+      destructive: true,
+      onConfirm: revert,
+    })
 
   const handleCompareWithDisk = async () => {
     if (
@@ -651,8 +698,12 @@ export default function EditFilesPage() {
           <>
             <NodeBadge name={activeNode?.name} status={activeNode?.status} />
             {hasUnsavedChanges ? (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
                 Несохранено
+              </Badge>
+            ) : pendingApply ? (
+              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                Не применено
               </Badge>
             ) : null}
           </>
@@ -897,7 +948,7 @@ export default function EditFilesPage() {
               <div className="lg:hidden">
                 <Label className="mb-1.5 block text-xs text-muted-foreground">Список</Label>
                 <Select value={activeKey ?? undefined} onValueChange={selectFile}>
-                  <SelectTrigger className="h-9 w-full min-w-0">
+                  <SelectTrigger aria-label="Список" className="h-9 w-full min-w-0">
                     <SelectValue placeholder="Выберите список" />
                   </SelectTrigger>
                   <SelectContent>
@@ -947,6 +998,7 @@ export default function EditFilesPage() {
                   placeholder={
                     activeMeta?.placeholder ?? 'Введите значения — по одному на строку'
                   }
+                  aria-label={`Содержимое списка «${active?.title ?? activeKey ?? ''}»`}
                   className={EDITOR_TEXTAREA_CLASS}
                   readOnly={nodeReadonly}
                   spellCheck={false}
@@ -964,7 +1016,7 @@ export default function EditFilesPage() {
                       aria-expanded={diffOpen}
                       onClick={() => setDiffOpen((open) => !open)}
                     >
-                      {diffOpen ? 'Скрыть diff' : 'Показать diff'}
+                      {diffOpen ? 'Скрыть отличия' : 'Показать отличия'}
                     </Button>
                     {isAdmin ? (
                       <Button
@@ -1001,6 +1053,13 @@ export default function EditFilesPage() {
                   {diffOpen && activeDiff ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
                 </div>
               )}
+
+              {pendingApply && !activeIsKresd && !fileLoading && !fileError ? (
+                <SettingsAlert variant="warning" title="Сохранено, но ещё не применено">
+                  На узле есть сохранённые списки, но VPN работает по прежним. Нажмите «Применить», чтобы они начали
+                  действовать.
+                </SettingsAlert>
+              ) : null}
 
               {isAdmin && !fileLoading && !fileError ? (
                 <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1048,11 +1107,15 @@ export default function EditFilesPage() {
                       size="sm"
                       className="w-full sm:w-auto"
                       onClick={() => setConfirmApply(true)}
-                      disabled={!hasUnsavedChanges || saving || nodeReadonly || !editorInSync}
+                      disabled={!(hasUnsavedChanges || (pendingApply && !activeIsKresd)) || saving || nodeReadonly || !editorInSync}
                       title={activeIsKresd ? 'Записать и перезапустить DNS-резолвер' : 'Записать и обновить правила VPN'}
                     >
                       {saving ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
-                      {activeIsKresd ? 'Сохранить и перезапустить DNS' : 'Сохранить и применить'}
+                      {activeIsKresd
+                        ? 'Сохранить и перезапустить DNS'
+                        : hasUnsavedChanges || !pendingApply
+                          ? 'Сохранить и применить'
+                          : 'Применить'}
                     </Button>
                   </div>
                 </div>

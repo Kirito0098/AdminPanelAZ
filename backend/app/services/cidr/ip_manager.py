@@ -91,7 +91,12 @@ class IpManager:
 
         return removed
 
-    def sync_enabled_from_list(self) -> dict:
+    def sync_enabled_from_list(
+        self, *, only: list[str] | None = None, contents: dict[str, str] | None = None
+    ) -> dict:
+        """Refresh the include files of enabled providers from ``contents`` or from the list files."""
+        if contents is not None:
+            only = list(contents)
         synced_files = 0
         updated_files = 0
         missing_sources: list[str] = []
@@ -99,18 +104,18 @@ class IpManager:
         updated: list[str] = []
 
         for fname, enabled in self.get_file_states().items():
-            if not enabled:
+            if not enabled or (only is not None and fname not in only):
                 continue
 
             source = self.list_dir / fname
-            if not source.exists():
+            if contents is None and not source.exists():
                 missing_sources.append(fname)
                 continue
 
             target = self._masked_include_path(fname)
             self.config_dir.mkdir(parents=True, exist_ok=True)
 
-            source_data = source.read_bytes()
+            source_data = contents[fname].encode() if contents is not None else source.read_bytes()
             target_data = target.read_bytes() if target.exists() else None
 
             if source_data != target_data:

@@ -175,7 +175,7 @@ export default function NotificationPopover({
       <div className="flex items-center justify-between border-t border-border/60 px-3 py-2">
         {historyLink('Вся история →')}
         {counts.attention > 0 && (
-          <span className="text-[11px] text-destructive">{counts.attention} требует внимания</span>
+          <span className="text-[11px] text-destructive">{counts.attention} {pluralRu(counts.attention, ['требует', 'требуют', 'требуют'])} внимания</span>
         )}
       </div>
     </div>

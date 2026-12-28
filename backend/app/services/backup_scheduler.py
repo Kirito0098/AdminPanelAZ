@@ -10,11 +10,13 @@ from app.models import Node
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.admin_notify import admin_notify_service
 from app.services.backup_manager import BackupManager
-from app.services.backup_telegram_privacy import TelegramBackupTooLarge, telegram_backup_payload
+from app.services.backup_nodes import backup_source_node, describe_node, nodes_left_out
+from app.services.backup_server_files import default_server_file_paths
+from app.services.backup_telegram_privacy import TelegramBackupRefused, telegram_backup_payload
 from app.services.cidr.pipeline.file_pipeline import _prune_runtime_backups
 from app.services.feature_guards import get_feature_service
 from app.services.feature_toggles import FeatureToggleService
-from app.services.node_manager import get_active_adapter
+from app.services.node_manager import get_adapter_for_node
 from app.services.telegram import send_tg_document
 from app.services.telegram_recipients import get_setting_chat_ids
 from app.services.background_gate import run_long_background_step
@@ -79,7 +81,7 @@ def _send_archive_to_telegram(
                     token, chat_id, str(send_path), caption=caption, run_async=False, filename=send_name
                 )
             ]
-    except TelegramBackupTooLarge as exc:
+    except TelegramBackupRefused as exc:
         logger.warning("Auto-backup not sent to Telegram: %s", exc)
         return str(exc)
     if failed:
@@ -108,9 +110,23 @@ def _has_nodes(db) -> bool:
     return db.query(Node.id).first() is not None
 
 
-def collect_backup_config_contents(db, failures: list[str] | None = None) -> dict[str, str] | None:
+def backup_node_line(db, node: Node | None) -> str:
+    """Caption line: whose lists are inside and which nodes are not covered."""
+    if node is None:
+        return ""
+    left_out = nodes_left_out(db, node)
+    return f"\nУзел: {node.name}" + (f". Не вошли: {', '.join(left_out)}" if left_out else "")
+
+
+def collect_backup_config_contents(
+    db, node: Node | None, failures: list[str] | None = None
+) -> dict[str, str] | None:
+    if node is None:
+        if failures is not None and _has_nodes(db):
+            failures.append("списки AntiZapret: активный узел не выбран")
+        return None
     try:
-        adapter = get_active_adapter(db)
+        adapter = get_adapter_for_node(node)
         return {
             fname: adapter.read_config_file(fname)
             for fname in BackupManager.CONFIG_FILES
@@ -122,12 +138,16 @@ def collect_backup_config_contents(db, failures: list[str] | None = None) -> dic
         return None
 
 
-def collect_awg2_backup_archive(db, failures: list[str] | None = None) -> bytes | None:
+def collect_awg2_backup_archive(db, node: Node | None, failures: list[str] | None = None) -> bytes | None:
     """Export the AZ-AWG2 overlay; an export error is appended to ``failures`` so the caller can report it."""
     if not get_feature_service().is_enabled("awg2"):
         return None
+    if node is None:
+        if failures is not None and _has_nodes(db):
+            failures.append("AWG 2.0: активный узел не выбран")
+        return None
     try:
-        adapter = get_active_adapter(db)
+        adapter = get_adapter_for_node(node)
         try:
             db.commit()
         except Exception:  # noqa: BLE001 - closing read transaction before the node call is best-effort
@@ -167,19 +187,22 @@ def _run_auto_backup_once(
             db_path=db_path,
             env_path=env_path,
             cidr_db_path=cidr_db_path,
+            **default_server_file_paths(),
         )
         retention = int(_get_setting(db, "backup_retention", "5") or "5")
         layer_failures: list[str] = []
-        config_contents = collect_backup_config_contents(db, layer_failures)
+        node = backup_source_node(db)
+        config_contents = collect_backup_config_contents(db, node, layer_failures)
         awg2_archive = None
         if _get_setting(db, "backup_awg2_enabled", "true") == "true":
-            awg2_archive = collect_awg2_backup_archive(db, layer_failures)
+            awg2_archive = collect_awg2_backup_archive(db, node, layer_failures)
         try:
             result = manager.create_backup(
                 include_configs=bool(config_contents),
                 config_contents=config_contents,
                 retention=retention,
                 awg2_archive=awg2_archive,
+                node=describe_node(node) if node is not None else None,
             )
         except Exception as exc:
             _record_auto_backup_failure(db, exc)
@@ -190,6 +213,7 @@ def _run_auto_backup_once(
         # Архив уже создан: сбой отправки или уведомления не должен запускать бэкап заново через час.
         db.commit()
         telegram_errors: list[str] = []
+        node_line = backup_node_line(db, node)
         if _get_setting(db, "backup_telegram_enabled", "false") == "true":
             from app.services.feature_guards import get_feature_service
 
@@ -203,13 +227,15 @@ def _run_auto_backup_once(
                         chat_ids,
                         manager.get_backup_path(result["file_name"]),
                         display_name=result["file_name"],
-                        caption=f"Авто-бэкап: {result['file_name']}",
+                        caption=f"Авто-бэкап: {result['file_name']}{node_line}",
                     )
                     if error:
                         telegram_errors.append(error)
-        if _get_setting(db, "backup_az_enabled", "true") == "true":
+                else:
+                    telegram_errors.append("Бэкап не отправлен в Telegram: не заданы токен бота или получатели")
+        if node is not None and _get_setting(db, "backup_az_enabled", "true") == "true":
             try:
-                adapter = get_active_adapter(db)
+                adapter = get_adapter_for_node(node)
                 az_result = adapter.create_antizapret_backup()
                 if _get_setting(db, "backup_telegram_enabled", "false") == "true":
                     from app.services.feature_guards import get_feature_service
@@ -228,7 +254,7 @@ def _run_auto_backup_once(
                                     chat_ids,
                                     Path(local_archive),
                                     display_name=archive_name,
-                                    caption=f"Авто-бэкап AntiZapret: {archive_name}",
+                                    caption=f"Авто-бэкап AntiZapret: {archive_name}{node_line}",
                                 )
                             if error:
                                 telegram_errors.append(error)

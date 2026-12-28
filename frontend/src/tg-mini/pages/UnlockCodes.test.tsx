@@ -67,7 +67,7 @@ describe('UnlockCodes error state', () => {
     render(<UnlockCodes />)
 
     expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
-    expect(screen.queryByText('Пока нет unlock-ключей')).toBeNull()
+    expect(screen.queryByText('Пока нет ключей продления')).toBeNull()
   })
 })
 

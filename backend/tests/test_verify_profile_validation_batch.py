@@ -85,6 +85,9 @@ class _NodeAdapter:
     def get_awg2_health(self):
         return {"installed": False}
 
+    def get_antizapret_settings(self) -> dict[str, str]:
+        return {"openvpn_host": "vpn.example.com", "wireguard_host": "vpn.example.com"}
+
     def get_antizapret_fingerprints(self) -> dict[str, str]:
         return {}
 

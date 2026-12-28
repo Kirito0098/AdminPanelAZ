@@ -19,6 +19,7 @@ from app.auth import require_admin
 from app.database import Base, get_db
 from app.models import User, UserRole
 from app.routers import backups as backups_router
+from app.services import backup_operations
 
 
 @pytest.fixture()
@@ -65,7 +66,7 @@ def test_list_marks_encrypted_archives(client, monkeypatch):
     manager = SimpleNamespace(
         list_backups=lambda: [_entry("adminpanelaz_1.tar.gz"), _entry("adminpanelaz_2.tar.gz.enc")]
     )
-    monkeypatch.setattr(backups_router, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
 
     response = client.get("/api/backups")
 

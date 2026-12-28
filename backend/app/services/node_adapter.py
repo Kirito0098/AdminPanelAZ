@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from app.services.antizapret import (
 from app.services.antizapret_backup import backup_agent_timeout_seconds
 from app.services.awg2 import (
     awg2_client_agent_timeout_seconds,
+    awg2_client_exists_message,
     awg2_obfuscation_agent_timeout_seconds,
     awg2_runtime_agent_timeout_seconds,
 )
@@ -81,6 +82,9 @@ _settings = get_settings()
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 120.0
+# The agent may wait 20 s for its lock and then run the client script for 120 s. Dropping the request
+# earlier reports a failure for a client that does get created.
+CLIENT_SCRIPT_TIMEOUT = 150.0
 # A switched-off node must fail fast even when the operation itself may run for minutes.
 NODE_CONNECT_TIMEOUT_SECONDS = 10.0
 # Status screens (monitoring, bot): a hung node must not hold the caller and the node slot.
@@ -293,6 +297,16 @@ def _raise_response_too_large(limit: int) -> None:
     raise_link_error(CODE_ERROR, f"Ответ агента узла превышает допустимый размер ({limit_mb} МБ)")
 
 
+def _hold_ssh_tunnel(url: str) -> AbstractContextManager[None]:
+    from app.services.ssh_tunnel_pool import hold_tunnel_for_url
+
+    try:
+        return hold_tunnel_for_url(url)
+    except ValueError:
+        # An unbuildable address is reported by the request itself.
+        return nullcontext()
+
+
 def node_agent_request(
     method: str,
     url: str,
@@ -326,7 +340,7 @@ def node_agent_request(
         else nullcontext()
     )
     supports_stream = callable(getattr(client, "stream", None))
-    with slot:
+    with slot, _hold_ssh_tunnel(url):
         try:
             if not supports_stream:
                 response = client.request(
@@ -1236,8 +1250,11 @@ class LocalNodeAdapter(NodeAdapter):
     def set_provider_enabled(self, filename: str, enabled: bool) -> dict:
         return self._cidr.set_provider_enabled(filename, enabled)
 
-    def sync_cidr_providers(self) -> dict:
-        return self._cidr.sync_providers()
+    def sync_cidr_providers(
+        self, *, only: list[str] | None = None, contents: dict[str, str] | None = None
+    ) -> dict:
+        """``only`` limits the files; ``contents`` replaces the lists of LIST_DIR (local node only)."""
+        return self._cidr.sync_providers(only=only, contents=contents)
 
     def get_route_result_files(self) -> dict:
         return self._cidr.get_result_files()
@@ -1549,6 +1566,22 @@ class LocalNodeAdapter(NodeAdapter):
         return self._warper.iter_update_stream_events()
 
 
+def _handshakes_in_panel_time(overview: dict[str, Any]) -> dict[str, Any]:
+    """Shift WireGuard handshakes by the node clock error: minutes of it hide every peer."""
+    try:
+        skew = datetime.utcnow() - datetime.fromisoformat(overview["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return overview
+    if abs(skew) < timedelta(seconds=5):
+        return overview
+    for peer in overview.get("wireguard_peers") or []:
+        try:
+            peer["latest_handshake"] = (datetime.fromisoformat(peer["latest_handshake"]) + skew).isoformat()
+        except (KeyError, TypeError, ValueError):
+            continue
+    return overview
+
+
 class RemoteNodeAdapter(NodeAdapter):
     def __init__(
         self,
@@ -1591,10 +1624,12 @@ class RemoteNodeAdapter(NodeAdapter):
         overview, _from_cache = get_cached_monitoring_overview(
             self._overview_cache_key,
             ttl,
-            lambda: self._request(
-                "GET",
-                "/monitoring/overview",
-                max_response_bytes=MAX_MONITORING_OVERVIEW_BYTES,
+            lambda: _handshakes_in_panel_time(
+                self._request(
+                    "GET",
+                    "/monitoring/overview",
+                    max_response_bytes=MAX_MONITORING_OVERVIEW_BYTES,
+                )
             ),
         )
         return overview
@@ -1687,11 +1722,12 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/clients/openvpn",
             json={"client_name": client_name, "cert_expire_days": cert_expire_days},
+            timeout=CLIENT_SCRIPT_TIMEOUT,
         )
         return data.get("message", "ok")
 
     def delete_openvpn_client(self, client_name: str) -> str:
-        data = self._request("DELETE", f"/clients/openvpn/{client_name}")
+        data = self._request("DELETE", f"/clients/openvpn/{client_name}", timeout=CLIENT_SCRIPT_TIMEOUT)
         return data.get("message", "ok")
 
     def revoke_superseded_openvpn_certs(self, client_name: str) -> int | None:
@@ -1709,11 +1745,13 @@ class RemoteNodeAdapter(NodeAdapter):
         return data.get("clients", [])
 
     def add_wireguard_client(self, client_name: str) -> str:
-        data = self._request("POST", "/clients/wireguard", json={"client_name": client_name})
+        data = self._request(
+            "POST", "/clients/wireguard", json={"client_name": client_name}, timeout=CLIENT_SCRIPT_TIMEOUT
+        )
         return data.get("message", "ok")
 
     def delete_wireguard_client(self, client_name: str) -> str:
-        data = self._request("DELETE", f"/clients/wireguard/{client_name}")
+        data = self._request("DELETE", f"/clients/wireguard/{client_name}", timeout=CLIENT_SCRIPT_TIMEOUT)
         return data.get("message", "ok")
 
     def list_wireguard_clients(self) -> list[str]:
@@ -1721,6 +1759,9 @@ class RemoteNodeAdapter(NodeAdapter):
         return data.get("clients", [])
 
     def awg2_add_client(self, client_name: str, ttl: str | None = None) -> str:
+        # Агенты до 1.18.4 при отказе «имя занято» откатом удаляют чужого клиента.
+        if client_name in self.list_amneziawg2_clients():
+            raise ValueError(awg2_client_exists_message(client_name))
         payload: dict[str, str] = {"client_name": client_name}
         if ttl is not None:
             payload["ttl"] = ttl
@@ -2448,7 +2489,7 @@ class RemoteNodeAdapter(NodeAdapter):
 
         deadline = time.monotonic() + float(timeout)
         try:
-            with httpx.stream(
+            with _hold_ssh_tunnel(self.base_url), httpx.stream(
                 "GET",
                 f"{self.base_url}{path}",
                 headers=self._headers(),
@@ -2815,11 +2856,11 @@ class RemoteNodeAdapter(NodeAdapter):
     def restart_agent_after_mtls(self) -> dict[str, Any]:
         return self._request("POST", "/system/restart-agent", json={}, timeout=30.0)
 
-    def disable_mtls(self) -> dict[str, Any]:
+    def disable_mtls(self, *, restart: bool = True) -> dict[str, Any]:
         return self._request(
             "POST",
             "/system/provision-mtls",
-            json={"enabled": False, "restart": True},
+            json={"enabled": False, "restart": restart},
             timeout=120.0,
         )
 

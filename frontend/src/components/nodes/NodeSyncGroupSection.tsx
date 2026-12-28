@@ -33,6 +33,7 @@ import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import DocsLink from '@/components/shared/DocsLink'
+import { copyText } from '@/lib/clipboard'
 import { formatDateTime } from '@/lib/datetime'
 import { DOCS } from '@/lib/docsUrls'
 import {
@@ -105,7 +106,7 @@ const AUTO_SYNC_OPERATIONS = [
   `Создание / удаление VPN-клиентов (копия конфигов ${protocolLabel('wireguard')} + профилей и PKI OpenVPN с основного; shadow VpnConfig в режиме auto)`,
   `Продление сертификата, блокировки (временные/постоянные), разблокировка, лимиты трафика, срок ${protocolLabel('wireguard')}`,
   'Отключение OpenVPN, метаданные клиента (описание, владелец)',
-  'Массовая блокировка / продление / разблокировка, импорт CSV, шаблоны клиентов',
+  'Массовая блокировка / продление / разблокировка, импорт CSV',
   'Файлы конфигурации AntiZapret: настройки (списки), редактор, файлы маршрутизации + doall',
   'Настройки setup (PUT antizapret-settings) и применение маршрутизации',
   'CIDR-провайдеры: правки файлов, сборка и развёртывание на реплику',
@@ -126,6 +127,7 @@ function verifyBadge(group: NodeSyncGroup): ReadinessBadge {
 
 function replicationBadge(group: NodeSyncGroup): ReadinessBadge {
   if (group.sync_status === 'pending') return { label: 'Репликация…', variant: 'secondary' }
+  if (group.awaiting_first_sync) return { label: 'Сначала синхронизируйте', variant: 'outline' }
   if (group.sync_status === 'failed') return { label: 'Репликация: ошибка', variant: 'destructive' }
   if (group.sync_status === 'drift') return { label: 'Репликация: есть расхождения', variant: 'destructive' }
   if (group.sync_status === 'synced') return { label: 'Репликация: OK', variant: 'default' }
@@ -253,7 +255,7 @@ function SyncGroupActions({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem disabled={syncBusy} onClick={onDomain}>
+            <DropdownMenuItem disabled={syncBusy || group.awaiting_first_sync} onClick={onDomain}>
               <Globe size={14} />
               Домен
             </DropdownMenuItem>
@@ -289,9 +291,13 @@ function SyncGroupActions({
       <Button
         variant="outline"
         size="sm"
-        disabled={syncBusy}
+        disabled={syncBusy || group.awaiting_first_sync}
         onClick={onDomain}
-        title="Только shared domain → setup + doall + client.sh 7"
+        title={
+          group.awaiting_first_sync
+            ? 'Домен запишет первая полная синхронизация'
+            : 'Записать домен группы на все узлы и пересоздать профили'
+        }
       >
         <Globe size={14} />
         Домен
@@ -394,6 +400,19 @@ function SyncGroupCard({
         />
       </div>
     </Card>
+  )
+}
+
+/** Что остаётся после расформирования группы или исключения реплики. */
+function DetachedNodeNotes() {
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      <li>
+        Удаление и блокировка клиента на одном узле больше не действуют на другом: старый профиль продолжит там
+        работать.
+      </li>
+      <li>Уберите A-запись отделённого узла из DNS, иначе клиенты будут попадать и на него.</li>
+    </ul>
   )
 }
 
@@ -912,12 +931,10 @@ export default function NodeSyncGroupSection({
       // On edit we stay non-destructive: only re-apply the domain when it changed (hosts live in
       // each member's setup); a full replica overwrite stays an explicit "Синхронизировать" click.
       if (!editing) {
-        if (autoSetup) {
-          await runHaSetup(savedGroup)
-        }
+        if (autoSetup) setSetupTarget(savedGroup)
       } else if (membersChanged) {
         setSetupTarget(savedGroup)
-      } else if (domainChanged) {
+      } else if (domainChanged && !savedGroup.awaiting_first_sync) {
         await runDomainApply(savedGroup)
       }
     } catch (err) {
@@ -959,7 +976,7 @@ export default function NodeSyncGroupSection({
       } catch {
         // Не удалось перечитать группы — покажем исходную ошибку.
       }
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка verify')
+      notifyError(err instanceof ApiError ? err.message : 'Сверка не выполнена')
     } finally {
       setActionLoading(null)
     }
@@ -986,13 +1003,13 @@ export default function NodeSyncGroupSection({
 
   const copyHost = useCallback(async (host: string) => {
     try {
-      await navigator.clipboard.writeText(host)
+      if (!(await copyText(host))) throw new Error('copy')
       setCopiedHost(host)
       window.setTimeout(() => setCopiedHost((cur) => (cur === host ? null : cur)), 1500)
     } catch {
-      // Clipboard may be blocked (no HTTPS / permissions); ignore silently.
+      notifyError(`Не удалось скопировать. Адрес: ${host}`)
     }
-  }, [])
+  }, [notifyError])
 
   const handleDelete = async () => {
     if (!deleteTarget) return
@@ -1230,8 +1247,8 @@ export default function NodeSyncGroupSection({
                 <div className="grid gap-1.5">
                   <Label>{HA_PRIMARY}</Label>
                   <Select value={primaryId} onValueChange={handlePrimaryChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Главный узел" />
+                    <SelectTrigger aria-label="Основной узел">
+                      <SelectValue placeholder="Основной узел" />
                     </SelectTrigger>
                     <SelectContent>
                       {primaryOptions.map((node) => (
@@ -1258,13 +1275,22 @@ export default function NodeSyncGroupSection({
                     ))}
                   </div>
                 </div>
+                {editing &&
+                !editing.awaiting_first_sync &&
+                [editing.primary_node_id, ...editing.replica_node_ids].some(
+                  (id) => String(id) !== primaryId && !replicaIds.includes(id),
+                ) ? (
+                  <SettingsAlert variant="warning" title="Узел выйдет из группы, ключи останутся общими">
+                    <DetachedNodeNotes />
+                  </SettingsAlert>
+                ) : null}
                 <div className="grid gap-1.5">
                   <Label>Режим синхронизации</Label>
                   <Select
                     value={syncMode}
                     onValueChange={(value) => setSyncMode(value as HaSyncMode)}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label="Режим синхронизации">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1289,9 +1315,8 @@ export default function NodeSyncGroupSection({
                       <Switch id="auto-setup" checked={autoSetup} onCheckedChange={setAutoSetup} />
                     </div>
                     {autoSetup ? (
-                      <p className="text-xs text-destructive">
-                        На реплике VPN/crypto будут удалены и заменены копией с основного (PKI, сертификаты,
-                        .ovpn, WireGuard). Выключите, если на реплике есть нужные данные.
+                      <p className="text-xs text-muted-foreground">
+                        После создания панель покажет, что будет заменено на реплике, и спросит подтверждение.
                       </p>
                     ) : (
                       <p className="text-xs text-muted-foreground">
@@ -1330,6 +1355,9 @@ export default function NodeSyncGroupSection({
             return (
               <>
                 <ol className="list-decimal space-y-0.5 pl-5">
+                  {setupTarget?.awaiting_first_sync ? (
+                    <li>Копия нынешнего состояния реплики сохраняется на сервере панели.</li>
+                  ) : null}
                   <li>
                     Запись доменов в OPENVPN_HOST / WIREGUARD_HOST на всех узлах (можно разные, как в
                     AntiZapret setup.sh).
@@ -1371,7 +1399,7 @@ export default function NodeSyncGroupSection({
               Настройка DNS для {dnsTarget ? formatHaSharedDomains(dnsTarget) : ''}
             </DialogTitle>
             <DialogDescription>
-              Создайте у DNS-провайдера записи для домена(ов) на IP всех узлов группы и включите
+              Создайте у DNS-провайдера записи для этих доменов на IP всех узлов группы и включите
               health-check для переключения, чтобы при падении одного узла трафик уходил на другой.
             </DialogDescription>
           </DialogHeader>
@@ -1463,8 +1491,20 @@ export default function NodeSyncGroupSection({
 
       <ConfirmDialog
         open={Boolean(domainApplyTarget)}
-        title="Применить shared domain"
-        description={`Записать ${domainApplyTarget ? formatHaSharedDomains(domainApplyTarget) : 'домен'} в setup на всех узлах группы «${domainApplyTarget?.name ?? ''}»?`}
+        title="Применить домен группы"
+        description={`Записать ${domainApplyTarget ? formatHaSharedDomains(domainApplyTarget) : 'домен'} в настройки всех узлов группы «${domainApplyTarget?.name ?? ''}»?`}
+        alert={{
+          variant: 'warning',
+          title: 'Клиенты OpenVPN переподключатся',
+          children: (
+            <ol className="list-decimal space-y-0.5 pl-5">
+              <li>«Адреса подключения» на каждом узле заменяются доменом группы.</li>
+              <li>Полное обновление AntiZapret и пересоздание профилей клиентов.</li>
+              <li>Перезапуск служб OpenVPN на каждом узле.</li>
+              <li>Проверка расхождений между узлами.</li>
+            </ol>
+          ),
+        }}
         confirmLabel="Применить домен"
         onConfirm={() => void handleRunDomainApply()}
         onOpenChange={(open) => {
@@ -1476,7 +1516,16 @@ export default function NodeSyncGroupSection({
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Расформировать группу синхронизации"
-        description={`Расформировать группу «${deleteTarget?.name ?? ''}»? Узлы станут независимыми: все конфиги и файлы на каждом сервере сохранятся, дальше работа с ними как с обычными нодами.`}
+        description={`Расформировать группу «${deleteTarget?.name ?? ''}»? Узлы станут независимыми, файлы на каждом сервере сохранятся.`}
+        alert={
+          deleteTarget?.awaiting_first_sync
+            ? undefined
+            : {
+                variant: 'warning',
+                title: 'Ключи клиентов на узлах останутся общими',
+                children: <DetachedNodeNotes />,
+              }
+        }
         confirmLabel="Расформировать"
         destructive
         onConfirm={() => void handleDelete()}

@@ -16,6 +16,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.database import SessionLocal  # noqa: E402
+from app.services.ip_restriction import ip_restriction_service  # noqa: E402
 from app.services.panel_port_firewall import panel_port_firewall  # noqa: E402
 from app.services.security import SecurityService  # noqa: E402
 
@@ -75,6 +76,7 @@ def cmd_disable(_: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
 
+        cleared = ip_restriction_service.clear_all_bans()
         after = service.get_settings(db)
         print("IP-whitelist отключён.")
         print(
@@ -87,6 +89,7 @@ def cmd_disable(_: argparse.Namespace) -> int:
         )
         if fw_ok:
             print("Правила AA_PANEL_WHITELIST / ipset сняты (если были).")
+        print(f"Снято блокировок адресов: {cleared}.")
         print(
             "Можно открывать панель с любого IP. "
             "После входа снова включите whitelist в UI при необходимости."
@@ -120,6 +123,7 @@ def cmd_add_ip(args: argparse.Namespace) -> int:
             service.update_settings(db, {"ip_restriction_enabled": True})
             print("IP-ограничение включено.")
 
+        ip_restriction_service.release_allowed([ip])
         service.sync_whitelist_port_firewall(db)
         _print_status(service.get_settings(db))
     finally:
@@ -145,6 +149,7 @@ def cmd_temp_ip(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         service.add_temp_whitelist(db, ip, hours)
+        ip_restriction_service.release_allowed([ip])
         service.sync_whitelist_port_firewall(db)
         print(f"IP {ip} добавлен во временный whitelist на {hours} ч.")
         _print_status(service.get_settings(db))
@@ -153,6 +158,11 @@ def cmd_temp_ip(args: argparse.Namespace) -> int:
         return 1
     finally:
         db.close()
+    return 0
+
+
+def cmd_unban(_: argparse.Namespace) -> int:
+    print(f"Снято блокировок адресов: {ip_restriction_service.clear_all_bans()}. Белый список не изменён.")
     return 0
 
 
@@ -170,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Выключить IP-ограничение и firewall whitelist (разблокировать доступ)",
     )
     p_disable.set_defaults(func=cmd_disable)
+
+    p_unban = sub.add_parser("unban", help="Снять все блокировки адресов, белый список не менять")
+    p_unban.set_defaults(func=cmd_unban)
 
     p_add = sub.add_parser("add-ip", help="Добавить IP/CIDR в постоянный whitelist")
     p_add.add_argument("ip", help="IP или CIDR, например 203.0.113.10 или 192.168.1.0/24")

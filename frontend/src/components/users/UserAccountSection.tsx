@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { useState } from 'react'
 import { Copy, Link2Off, LogIn, Phone, StickyNote, Trash2 } from 'lucide-react'
 import { createUserTelegramLinkCode } from '@/api/users'
@@ -63,7 +64,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   const handleCopyLinkCode = async () => {
     if (!linkCode) return
     try {
-      await navigator.clipboard.writeText(`/link ${linkCode}`)
+      if (!(await copyText(`/link ${linkCode}`))) throw new Error('copy')
       success('Команда /link скопирована')
     } catch {
       notifyError('Не удалось скопировать код')
@@ -232,7 +233,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
         title="Удаление аккаунта"
         description={
           hasPlan
-            ? 'Абонент будет удалён. Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.'
+            ? 'Абонент будет удалён. Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам заблокированными.'
             : 'Абонент будет удалён без возможности восстановления. Что делать с конфигами на серверах — выберите при подтверждении.'
         }
       >
@@ -271,7 +272,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
           <>
             Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
             {hasPlan
-              ? ' Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.'
+              ? ' Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам заблокированными.'
               : null}
           </>
         }
@@ -294,8 +295,8 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
               </label>
               <p className="text-xs text-muted-foreground">
                 {deleteConfigs
-                  ? 'Клиенты и профили будут удалены на их серверах. Если сервер недоступен, удаление отменится и ничего не изменится.'
-                  : 'Конфиги останутся работать и перейдут вам как администратору.'}
+                  ? 'Клиенты и профили будут удалены на их серверах. Если сервер недоступен, доступ закроется сразу, а удаление закончится, когда сервер ответит.'
+                  : 'Конфиги останутся на серверах и перейдут вам. Если доступ абонента закрыт, они останутся заблокированными.'}
               </p>
             </div>
           </div>

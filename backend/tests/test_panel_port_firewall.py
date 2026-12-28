@@ -61,3 +61,13 @@ def test_disable_removes_existing_jump_before_emptying_allow_list(monkeypatch):
     assert rules == []
     deleted_at = next(i for i, c in enumerate(calls) if c[:3] == ["iptables", "-D", "INPUT"])
     assert deleted_at < calls.index(["ipset", "flush", IPSET_ALLOW_V4])
+
+
+def test_server_itself_is_never_dropped(monkeypatch):
+    """Health checks after an update or a reinstall come over loopback."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(PanelPortFirewall, "_run_command", staticmethod(lambda args: (calls.append(args) or True, "")))
+    assert PanelPortFirewall(firewall_enabled=True, dry_run=False).sync(["203.0.113.5"], port=8000) is True
+    rules = [call for call in calls if call[:3] == ["iptables", "-A", CHAIN_V4]]
+    assert rules[0][3:] == ["-i", "lo", "-j", "RETURN"]
+    assert rules[-1][3:] == ["-j", "DROP"]

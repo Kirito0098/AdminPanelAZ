@@ -38,6 +38,7 @@ class ReplicateOperation(str, Enum):
     ROUTING_APPLY = "routing_apply"
     CIDR_DEPLOY_FILES = "cidr_deploy_files"
     OPENVPN_DISCONNECT = "openvpn_disconnect"
+    AWG2_STATE_SYNC = "awg2_state_sync"
 
 
 @dataclass
@@ -314,6 +315,7 @@ _DOMAIN_HANDLED_OPERATIONS: dict[ReplicateOperation, str] = {
     ReplicateOperation.ROUTING_APPLY: "antizapret_sync.enqueue_ha_routing_apply_replicas",
     ReplicateOperation.CIDR_DEPLOY_FILES: "provider_sync.deploy_compiled_providers_to_replicas",
     ReplicateOperation.OPENVPN_DISCONNECT: "client_ops_sync.replicate_openvpn_disconnect",
+    ReplicateOperation.AWG2_STATE_SYNC: "config_apply_queue.run_ha_awg2_sync",
     ReplicateOperation.CLIENT_DELETE: "client_sync._sync_delete_to_replicas_disk",
 }
 

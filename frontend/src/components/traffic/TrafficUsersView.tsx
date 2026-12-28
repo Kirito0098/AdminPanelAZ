@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, Clock, User } from 'lucide-react'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
+import RowToggle from '@/components/shared/RowToggle'
 import ShareBar from '@/components/shared/ShareBar'
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
@@ -14,14 +15,15 @@ import {
 } from '@/components/ui/table'
 import { formatDateTime } from '@/lib/datetime'
 import { formatBytes } from '@/lib/trafficFormat'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import type { TrafficUserGroup } from '@/lib/userGrouping'
 import { cn } from '@/lib/utils'
 import type { TrafficClientRow } from '@/types'
 
 type TrafficUsersViewProps = {
   groups: TrafficUserGroup[]
-  /** Largest row total in the current filter — the 100% reference for share bars. */
-  maxTotalBytes: number
+  /** Весь трафик узла — 100 % для доли. */
+  totalBytes: number
   periodLabel?: string
   selectedClient: string
   selectedProtocol: string
@@ -78,7 +80,7 @@ function UserSummary({ group, open }: { group: TrafficUserGroup; open: boolean }
  */
 export default function TrafficUsersView({
   groups,
-  maxTotalBytes,
+  totalBytes,
   periodLabel,
   selectedClient,
   selectedProtocol,
@@ -187,10 +189,10 @@ export default function TrafficUsersView({
               <TableHead className="w-8" />
               <TableHead>Пользователь</TableHead>
               <TableHead>Протоколы</TableHead>
-              <TableHead className="text-right">RX</TableHead>
-              <TableHead className="text-right">TX</TableHead>
+              <TableHead className="text-right">{TRAFFIC_DOWN}</TableHead>
+              <TableHead className="text-right">{TRAFFIC_UP}</TableHead>
               <TableHead className="text-right">Всего</TableHead>
-              <TableHead className="min-w-[8rem]">Доля</TableHead>
+              <TableHead className="min-w-[8rem]">Доля от всего</TableHead>
               <TableHead className="text-right">
                 За период
                 <span className="block text-[10px] font-normal text-muted-foreground">
@@ -207,7 +209,7 @@ export default function TrafficUsersView({
                 key={group.key}
                 group={group}
                 open={isGroupOpen(group)}
-                maxTotalBytes={maxTotalBytes}
+                totalBytes={totalBytes}
                 isRowSelected={isRowSelected}
                 onToggleGroup={() => toggleGroup(group.key)}
                 onToggleClient={onToggleClient}
@@ -226,7 +228,7 @@ export default function TrafficUsersView({
 function UserGroupRows({
   group,
   open,
-  maxTotalBytes,
+  totalBytes,
   isRowSelected,
   onToggleGroup,
   onToggleClient,
@@ -234,7 +236,7 @@ function UserGroupRows({
 }: {
   group: TrafficUserGroup
   open: boolean
-  maxTotalBytes: number
+  totalBytes: number
   isRowSelected: (row: TrafficClientRow) => boolean
   onToggleGroup: () => void
   onToggleClient: (clientName: string, protocol: string) => void
@@ -253,7 +255,9 @@ function UserGroupRows({
           />
         </TableCell>
         <TableCell>
-          <div className="font-medium">{group.username}</div>
+          <RowToggle open={open} onToggle={onToggleGroup}>
+            <span className="font-medium">{group.username}</span>
+          </RowToggle>
           <div className="text-[10px] text-muted-foreground">
             {group.activeConfigsCount}/{group.configsCount} конфигов
           </div>
@@ -266,16 +270,16 @@ function UserGroupRows({
           </div>
         </TableCell>
         <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-          {formatBytes(group.totalReceived)}
+          {formatBytes(group.totalSent)}
         </TableCell>
         <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-          {formatBytes(group.totalSent)}
+          {formatBytes(group.totalReceived)}
         </TableCell>
         <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
           {formatBytes(group.totalBytes)}
         </TableCell>
         <TableCell>
-          <ShareBar value={group.totalBytes} max={maxTotalBytes} />
+          <ShareBar value={group.totalBytes} max={totalBytes} />
         </TableCell>
         <TableCell className="whitespace-nowrap text-right font-mono text-xs">
           {formatBytes(group.trafficPeriod)}
@@ -310,21 +314,25 @@ function UserGroupRows({
                     )}
                   />
                 </TableCell>
-                <TableCell className="pl-6 text-sm">{row.common_name}</TableCell>
+                <TableCell className="pl-6 text-sm">
+                  <RowToggle open={rowSelected} onToggle={() => onToggleClient(row.common_name, row.protocol_type)}>
+                    {row.common_name}
+                  </RowToggle>
+                </TableCell>
                 <TableCell>
                   <ProtocolBadge protocol={row.protocol_type} />
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                  {formatBytes(row.total_received)}
+                  {formatBytes(row.total_sent)}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                  {formatBytes(row.total_sent)}
+                  {formatBytes(row.total_received)}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
                   {formatBytes(row.total_bytes)}
                 </TableCell>
                 <TableCell>
-                  <ShareBar value={row.total_bytes} max={maxTotalBytes} />
+                  <ShareBar value={row.total_bytes} max={totalBytes} />
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-mono text-xs">
                   {formatBytes(row.traffic_period)}

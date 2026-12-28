@@ -173,7 +173,7 @@ def test_extend_route_returns_access_cascade_warning(db, monkeypatch):
 
 def test_bulk_extend_puts_cascade_warning_into_warnings(db, monkeypatch):
     admin = _admin(db)
-    owner = _subscriber(db)
+    owner = _subscriber(db, access_until=datetime(2030, 1, 1))
     monkeypatch.setattr(users_router, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _k: True))
     monkeypatch.setattr(
         users_router,

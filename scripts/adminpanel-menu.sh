@@ -416,16 +416,36 @@ menu_probe_screen() {
   menu_clear
 }
 
+panel_main_pid() {
+  systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || true
+}
+
+# Служба работает и с момента перезапуска не падала: панель ещё обновляет базу.
+panel_still_starting() {
+  [[ "$1" =~ ^[1-9][0-9]*$ && "$(panel_main_pid)" == "$1" ]] && systemctl is-active --quiet "$SERVICE_NAME"
+}
+
+# 0 — отвечает, 1 — не запустилась, 2 — за 3 минуты не ответила, но служба работает.
 panel_wait_health() {
-  local i start="$SECONDS"
-  ui_info "Ожидание ответа панели (до 30 с)…"
-  for ((i = 0; i <= 15; i++)); do
+  local i start="$SECONDS" pid="" announced=false
+  ui_info "Ожидание ответа панели…"
+  for ((i = 0; ; i++)); do
     if panel_health_ok; then
       ui_ok "Панель запущена и отвечает"
       return 0
     fi
-    if ((i == 15 || SECONDS - start >= 30)); then
-      break
+    [[ "$i" -gt 0 ]] || pid="$(panel_main_pid)"
+    if ((i >= 15 || SECONDS - start >= 30)); then
+      panel_still_starting "$pid" || break
+      if ((i >= 90 || SECONDS - start >= 180)); then
+        ui_warn "Панель ещё запускается: служба работает, но не отвечает 3 минуты. Не перезапускайте её, пока идёт обновление базы"
+        ui_info "Ход запуска: sudo journalctl -u $SERVICE_NAME -f"
+        return 2
+      fi
+      if [[ "$announced" == false ]]; then
+        announced=true
+        ui_info "Панель ещё запускается, ждём до 3 минут…"
+      fi
     fi
     sleep 2
   done
@@ -728,8 +748,95 @@ panel_build_frontend() {
   return 1
 }
 
-# Метка веб-обновления, оборвавшегося после смены кода (services/system_update.py): зависимости и
-# интерфейс теперь обновлены, просить «Завершить обновление» в панели больше незачем.
+# Метка обновления, оборвавшегося после смены кода; её же ставит и читает панель (services/node_update.py).
+panel_update_unfinished() {
+  [[ -f "$INSTALL_DIR/.runtime/update-pending" ]]
+}
+
+# Прежний коммит запоминается один раз: повтор незаконченного обновления не должен его затереть.
+panel_update_mark_switched() {
+  if ! panel_update_unfinished; then
+    printf '%s\n' "$1" >"$INSTALL_DIR/.git/adminpanelaz-previous"
+  fi
+  mkdir -p "$INSTALL_DIR/.runtime"
+  git -C "$INSTALL_DIR" rev-parse HEAD >"$INSTALL_DIR/.runtime/update-pending"
+}
+
+# Команда возврата на версию до обновления — та же, что return_command в services/node_update.py.
+panel_return_hint() {
+  local previous
+  previous="$(cat "$INSTALL_DIR/.git/adminpanelaz-previous" 2>/dev/null)" || return 0
+  [[ "$previous" =~ ^[0-9a-f]{40,64}$ && "$previous" != "$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null)" ]] || return 0
+  ui_info "Вернуться на прежнюю версию: sudo git -C $INSTALL_DIR reset --keep $previous && sudo $INSTALL_DIR/scripts/adminpanel-menu.sh --after-pull && sudo systemctl restart $(panel_uses_systemd && echo "$SERVICE_NAME" || menu_agent_units | tr '\n' ' ')"
+}
+
+# Одно обновление за раз: тот же файл блокирует обновление из панели (update_lock в node_update.py).
+# Дескриптор 8 наследуют дочерние шаги, блокировка снимается вместе с процессом.
+panel_update_lock() {
+  [[ "${PANEL_UPDATE_LOCKED:-}" != 1 && -d "$INSTALL_DIR/.git" ]] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 8>"$INSTALL_DIR/.git/adminpanelaz-update.lock"
+  if ! flock -n 8; then
+    ui_fail "Сейчас уже идёт обновление: из панели или в другом окне. Дождитесь его окончания"
+    return 1
+  fi
+  export PANEL_UPDATE_LOCKED=1
+}
+
+# Смена кода могла оборваться (кончилось место, выключили сервер): файлы двух версий вперемешку. Метку ставят
+# только при чистом дереве, поэтому возвращаются лишь файлы, которые меняло само обновление.
+panel_restore_interrupted_switch() {
+  local marker="$INSTALL_DIR/.git/adminpanelaz-switching" lock="$INSTALL_DIR/.git/index.lock" target file
+  local -a changed=()
+  if [[ -f "$lock" ]] && command -v pgrep >/dev/null 2>&1 && ! pgrep -x git >/dev/null 2>&1; then
+    rm -f "$lock"
+  fi
+  [[ -f "$marker" ]] || return 0
+  target="$(cat "$marker")"
+  if [[ "$target" =~ ^[0-9a-f]{40,64}$ && "$(git -C "$INSTALL_DIR" rev-parse HEAD)" != "$target" ]]; then
+    ui_warn "Прошлая смена кода оборвалась — возвращаю прежние файлы"
+    while IFS= read -r -d '' file; do
+      rm -f -- "$INSTALL_DIR/$file"
+    done < <(git -C "$INSTALL_DIR" diff --no-renames --diff-filter=A --name-only -z HEAD "$target")
+    mapfile -d '' -t changed < <(git -C "$INSTALL_DIR" diff --no-renames --diff-filter=a --name-only -z HEAD "$target")
+    if [[ "${#changed[@]}" -gt 0 ]] \
+      && ! git -C "$INSTALL_DIR" --literal-pathspecs checkout --quiet HEAD -- "${changed[@]}"; then
+      ui_fail "Прежние файлы не вернулись: проверьте свободное место на диске и повторите"
+      return 1
+    fi
+  fi
+  rm -f "$marker"
+}
+
+panel_tree_status() {
+  git -C "$INSTALL_DIR" -c core.fileMode=false status --porcelain 2>/dev/null
+}
+
+panel_check_free_space() {
+  local free_mb
+  free_mb="$(df -Pm "$INSTALL_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  if [[ "$free_mb" =~ ^[0-9]+$ ]] && ((free_mb < 300)); then
+    ui_fail "Мало места на диске: свободно $free_mb МБ, для обновления нужно 300 МБ. Ничего не изменено"
+    return 1
+  fi
+}
+
+# Пакеты новой версии ставятся до смены кода: если pip не прошёл, на диске остаётся рабочая прежняя версия.
+panel_install_target_requirements() {
+  local requirements rc=0
+  [[ -x "$VENV_PATH/bin/pip" && -n "$(ap_venv_report_version "$VENV_PATH" || true)" ]] || return 0
+  requirements="$(mktemp)"
+  if git -C "$INSTALL_DIR" show "$1:backend/requirements.txt" >"$requirements" 2>/dev/null; then
+    ui_info "Python-зависимости новой версии…"
+    "$VENV_PATH/bin/pip" install -q -r "$requirements" || rc=1
+  fi
+  rm -f "$requirements"
+  if [[ "$rc" -ne 0 ]]; then
+    ui_fail "pip install не прошёл — обновление не начато, код прежний. Проверьте сеть и место на диске и повторите"
+  fi
+  return "$rc"
+}
+
 panel_update_mark_finished() {
   rm -f "$INSTALL_DIR/.runtime/update-pending"
 }
@@ -935,6 +1042,8 @@ panel_update() {
   fi
 
   ui_section "Обновление AdminPanelAZ"
+  panel_update_lock || return 1
+  panel_restore_interrupted_switch || return 1
   ui_info "git fetch origin…"
   if ! git -C "$INSTALL_DIR" fetch origin --quiet; then
     ui_fail "git fetch не удался"
@@ -955,6 +1064,12 @@ panel_update() {
     ui_ok "Репозиторий актуален ($(git -C "$INSTALL_DIR" rev-parse --short HEAD), $ref)"
     if [[ "$ahead" -gt 0 ]]; then
       ui_info "Локальных коммитов, которых нет в $ref: $ahead"
+    fi
+    if [[ "$PANEL_UPDATE_CODE_ONLY" != true ]] && panel_update_unfinished; then
+      ui_warn "Прошлое обновление не закончено — продолжаю его"
+      PANEL_UPDATE_CHANGED=true
+      panel_run_after_pull
+      return
     fi
     # Так досборка доходит до обновившихся меню 2.25.1: оно делало git pull без сборки интерфейса.
     if [[ "$PANEL_UPDATE_CODE_ONLY" != true ]] && frontend_build_stale; then
@@ -991,26 +1106,53 @@ panel_update() {
     panel_frontend_preflight "$remote_rev" || return 1
   fi
 
+  panel_check_free_space || return 1
+  if [[ "$PANEL_UPDATE_CODE_ONLY" != true ]] && panel_uses_systemd; then
+    # После обновления ОС прежнее окружение не запускается, его пересоздаёт следующий шаг.
+    if [[ -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]]; then
+      ui_warn "Окружение Python не запускается — обновление идёт без резервной копии"
+    elif ! panel_backup --keep-running; then
+      ui_fail "Без резервной копии обновление не начинается. Ничего не изменено"
+      return 1
+    fi
+  fi
+  panel_install_target_requirements "$remote_rev" || return 1
+
   ui_info "Коммит: $remote_rev"
   ui_info "Найдены обновления в $ref (отставание: $behind). git merge --ff-only $ref…"
-  local merge_out status_out unpushed
+  local merge_out status_out unpushed switching="$INSTALL_DIR/.git/adminpanelaz-switching"
+  if status_out="$(panel_tree_status)" && [[ -z "$status_out" ]]; then
+    printf '%s\n' "$remote_rev" >"$switching"
+  fi
   # 2.26.5: install.sh делает chmod +x файлам, которые в git лежат 644, — дерево «грязное» только
   # режимами, и обычный ff упирается в «local changes would be overwritten». Один merge без учёта
   # режимов пропускает такую копию; реальные правки содержимого по-прежнему дают отказ ниже.
   if ! merge_out="$(git -C "$INSTALL_DIR" -c core.fileMode=false merge --ff-only "$ref" 2>&1)"; then
     # После force-push на origin история расходится при чистом дереве: сброс только на upstream той же ветки.
-    if ! status_out="$(git -C "$INSTALL_DIR" -c core.fileMode=false status --porcelain 2>/dev/null)" || [[ -n "$status_out" ]]; then
+    if ! status_out="$(panel_tree_status)" || [[ -n "$status_out" ]]; then
       [[ -n "$merge_out" ]] && printf '%s\n' "$merge_out" >&2
+      if [[ -f "$switching" ]]; then
+        panel_restore_interrupted_switch || return 1
+        ui_fail "Код не сменился, прежние файлы на месте. Причина — в сообщении git выше"
+        return 1
+      fi
       ui_fail "Обновление не удалось: история расходится с $ref или есть локальные изменения — обновите вручную"
+      if [[ -n "$status_out" ]]; then
+        ui_info "Изменённые файлы:"
+        head -n 10 <<<"$status_out"
+        ui_info "Отложить правки и обновиться: git -C $INSTALL_DIR stash. Вернуть их потом: git -C $INSTALL_DIR stash pop"
+      fi
       return 1
     fi
     unpushed="$(panel_unpushed_count "$ref")"
     if [[ "$unpushed" != 0 ]]; then
+      rm -f "$switching"
       [[ -n "$merge_out" ]] && printf '%s\n' "$merge_out" >&2
       ui_fail "В локальной ветке есть коммиты, которых нет на сервере git: $unpushed (история расходится с $ref) — синхронизируйте вручную"
       return 1
     fi
     if ! git -C "$INSTALL_DIR" reset --hard --quiet "$ref"; then
+      panel_restore_interrupted_switch || return 1
       ui_fail "Обновление не удалось: git reset --hard $ref — обновите вручную"
       return 1
     fi
@@ -1018,13 +1160,19 @@ panel_update() {
   else
     [[ -n "$merge_out" ]] && printf '%s\n' "$merge_out"
   fi
+  rm -f "$switching"
+  panel_update_mark_switched "$local_rev"
   ui_ok "Код обновлён"
   PANEL_UPDATE_CHANGED=true
   if [[ "$PANEL_UPDATE_CODE_ONLY" == true ]]; then
     return 0
   fi
 
-  # bash выполняет версию меню, прочитанную до git pull: остальные шаги — уже обновлённым скриптом.
+  panel_run_after_pull
+}
+
+# bash выполняет версию меню, прочитанную до git pull: остальные шаги — уже обновлённым скриптом.
+panel_run_after_pull() {
   local menu="$INSTALL_DIR/scripts/adminpanel-menu.sh"
   INSTALL_DIR="$INSTALL_DIR" SERVICE_NAME="$SERVICE_NAME" VENV_PATH="$VENV_PATH" \
     PANEL_FRONTEND_LOCAL_BUILD_CONSENT="${PANEL_FRONTEND_LOCAL_BUILD_CONSENT:-0}" \
@@ -1059,6 +1207,7 @@ panel_after_pull() {
     if ! "$VENV_PATH/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt"; then
       ui_fail "pip install завершился с ошибкой — обновление остановлено: интерфейс не собран, systemd units не обновлены, панель не перезапускайте"
       ui_fail "Исправьте ошибку, затем: $VENV_PATH/bin/pip install -r $ROOT_DIR/backend/requirements.txt && $0 --after-pull"
+      panel_return_hint
       return 1
     fi
     ui_ok "Зависимости обновлены"
@@ -1084,6 +1233,7 @@ panel_after_pull() {
   if [[ "$frontend_ok" != true ]]; then
     ui_fail "Код уже обновлён, интерфейс — нет. Повторный $0 --update попробует собрать его снова."
     panel_frontend_manual_hint
+    panel_return_hint
     return 1
   fi
   panel_update_mark_finished
@@ -1092,8 +1242,13 @@ panel_after_pull() {
 }
 
 panel_restart_and_wait() {
+  local rc=0
   panel_restart
-  panel_wait_health
+  panel_wait_health || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    panel_return_hint
+  fi
+  return "$rc"
 }
 
 panel_offer_restart() {
@@ -1277,7 +1432,11 @@ panel_disable_ip_whitelist() {
     ui_fail "Не найден $script"
     return 1
   fi
-  bash "$script" disable
+  bash "$script" "${1:-disable}"
+}
+
+panel_unban_all() {
+  panel_disable_ip_whitelist unban
 }
 
 panel_nginx_repair() {
@@ -1287,11 +1446,12 @@ panel_nginx_repair() {
 
 menu_emergency() {
   while true; do
-    menu_screen "Аварийно" "Назад" "Восстановить nginx для панели" "Отключить белый список IP"
-    menu_read 2 назад
+    menu_screen "Аварийно" "Назад" "Восстановить nginx для панели" "Отключить белый список IP" "Снять блокировки адресов"
+    menu_read 3 назад
     case "$MENU_CHOICE" in
       1) menu_action panel_nginx_repair ;;
       2) menu_action panel_disable_ip_whitelist ;;
+      3) menu_action panel_unban_all ;;
       0) return 0 ;;
       *) menu_invalid ;;
     esac

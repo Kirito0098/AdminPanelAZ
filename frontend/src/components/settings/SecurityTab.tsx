@@ -61,6 +61,7 @@ import {
 } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { formatDateTime } from '@/lib/datetime'
 import { LABEL_LAST_SEEN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
@@ -81,6 +82,13 @@ function ListRow({
       {action ? <div className="shrink-0">{action}</div> : null}
     </li>
   )
+}
+
+/** Адрес из отказа сервера «в новом списке нет вас» или null. */
+function ownIpNotAllowed(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null
+  const payload = err.payload as { code?: string; client_ip?: string } | undefined
+  return payload?.code === 'own_ip_not_allowed' ? (payload.client_ip ?? null) : null
 }
 
 /** Card header with the shared settings icon chip. */
@@ -190,9 +198,19 @@ function formatRemainingSeconds(seconds: number): string {
 
 const TEMP_HOURS = [1, 12, 24] as const
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+function UnsavedNote() {
+  return (
+    <p className="text-xs text-amber-700 dark:text-amber-400">
+      Есть несохранённые изменения. Они начнут действовать после «Сохранить».
+    </p>
+  )
+}
+
 export default function SecurityTab() {
   const { success, error: notifyError } = useNotifications()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { confirm, close, dialogProps } = useConfirmDialog()
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
   // Набранные лимиты живут отдельно от ответа сервера: переключатели рядом его заменяют.
   const [limitsDraft, setLimitsDraft] = useState<Partial<SecuritySettings>>({})
@@ -215,6 +233,8 @@ export default function SecurityTab() {
   const [revokingSession, setRevokingSession] = useState<string | null>(null)
   const [webhookSettings, setWebhookSettings] = useState<EventWebhookSettings | null>(null)
   const [webhookError, setWebhookError] = useState<string | null>(null)
+  const [savedWebhook, setSavedWebhook] = useState<EventWebhookSettings | null>(null)
+  const [savedAudit, setSavedAudit] = useState<AuditStreamSettings | null>(null)
   const [webhookUrl, setWebhookUrl] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
   const [savingWebhooks, setSavingWebhooks] = useState(false)
@@ -276,6 +296,7 @@ export default function SecurityTab() {
         if (hookSettings) {
           setWebhookSettings(hookSettings)
           setWebhookUrl(hookSettings.url)
+          setSavedWebhook(hookSettings)
         }
         setWebhookError(null)
       } else {
@@ -287,6 +308,7 @@ export default function SecurityTab() {
           setAuditStream(auditSettings)
           setAuditHttpUrl(auditSettings.http_url)
           setAuditSyslogHost(auditSettings.syslog_host)
+          setSavedAudit(auditSettings)
         }
         setAuditStreamError(null)
       } else {
@@ -338,6 +360,7 @@ export default function SecurityTab() {
       if (hooks) {
         setWebhookSettings(hooks)
         setWebhookUrl(hooks.url)
+        setSavedWebhook(hooks)
       }
       setWebhookError(null)
     } catch (err) {
@@ -354,6 +377,7 @@ export default function SecurityTab() {
         setAuditStream(audit)
         setAuditHttpUrl(audit.http_url)
         setAuditSyslogHost(audit.syslog_host)
+        setSavedAudit(audit)
       }
       setAuditStreamError(null)
     } catch (err) {
@@ -367,11 +391,12 @@ export default function SecurityTab() {
     snapshot: { settings: SecuritySettings; allowedIps: string },
     patch?: Partial<SecuritySettings>,
     previousSettings?: SecuritySettings,
+    confirmOwnLockout = false,
   ) => {
     setSaving(true)
     try {
-      const updated = await updateSecuritySettings(
-        patch ?? {
+      const updated = await updateSecuritySettings({
+        ...(patch ?? {
           ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
           allowed_ips: parseAllowlistInput(snapshot.allowedIps).entries,
           whitelist_firewall: snapshot.settings.whitelist_firewall,
@@ -381,20 +406,58 @@ export default function SecurityTab() {
           scanner_window_seconds: snapshot.settings.scanner_window_seconds,
           block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
           ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
-        },
-      )
+        }),
+        ...(confirmOwnLockout ? { confirm_own_lockout: true } : {}),
+      })
       setSettings(updated)
-      if (!patch) {
+      if (!patch || patch.allowed_ips) {
         setAllowedIps(updated.allowed_ips.join(', '))
-        setLimitsDraft({})
       }
+      if (!patch) setLimitsDraft({})
       success('Настройки безопасности сохранены')
     } catch (err) {
       if (previousSettings) setSettings(previousSettings)
+      const missingIp = ownIpNotAllowed(err)
+      if (missingIp) {
+        askAboutOwnLockout(missingIp, snapshot, patch, previousSettings)
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
     } finally {
       setSaving(false)
     }
+  }
+
+  const askAboutOwnLockout = (
+    ip: string,
+    snapshot: { settings: SecuritySettings; allowedIps: string },
+    patch?: Partial<SecuritySettings>,
+    previousSettings?: SecuritySettings,
+  ) => {
+    const withOwnIp = [...parseAllowlistInput(snapshot.allowedIps).entries, ip]
+    confirm({
+      title: 'Вашего адреса нет в списке',
+      description: `Сейчас вы открыли панель с ${ip}. Если сохранить так, она перестанет вас пускать.`,
+      confirmLabel: 'Добавить мой адрес',
+      children: (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            close()
+            void persistSettings(snapshot, patch, previousSettings, true)
+          }}
+        >
+          Сохранить без него
+        </Button>
+      ),
+      onConfirm: () =>
+        persistSettings(
+          { ...snapshot, allowedIps: withOwnIp.join(', ') },
+          patch && { ...patch, allowed_ips: withOwnIp },
+          previousSettings,
+        ),
+    })
   }
 
   const save = () => {
@@ -476,6 +539,17 @@ export default function SecurityTab() {
     }
   }
 
+  const webhookDirty =
+    savedWebhook != null &&
+    (webhookUrl !== savedWebhook.url || Boolean(webhookSecret) || !sameJson(webhookSettings, savedWebhook))
+  const auditDirty =
+    savedAudit != null &&
+    (auditHttpUrl !== savedAudit.http_url ||
+      auditSyslogHost !== savedAudit.syslog_host ||
+      Boolean(auditSecret) ||
+      !sameJson(auditStream, savedAudit))
+  useUnsavedGuard(webhookDirty || auditDirty)
+
   const saveAuditStream = async (): Promise<boolean> => {
     if (!auditStream) return false
     setSavingAuditStream(true)
@@ -493,11 +567,12 @@ export default function SecurityTab() {
       setAuditStream(updated)
       setAuditHttpUrl(updated.http_url)
       setAuditSyslogHost(updated.syslog_host)
+      setSavedAudit(updated)
       setAuditSecret('')
-      success('Настройки audit stream сохранены')
+      success('Настройки пересылки журнала сохранены')
       return true
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить пересылку журнала')
       return false
     } finally {
       setSavingAuditStream(false)
@@ -634,7 +709,7 @@ export default function SecurityTab() {
             <ToggleRow
               id="ip-restriction"
               label="Разрешать вход только с указанных IP-адресов"
-              description="Все остальные подключения увидят страницу «Доступ запрещён»"
+              description="Остальные увидят страницу «Доступ ограничен». Список не действует на Mini App в Telegram (и для администратора), страницы клиентов, публичные ссылки и вебхук бота: их выключают отдельно, в «Модулях» и настройках Telegram"
               checked={settings.ip_restriction_enabled}
               onCheckedChange={toggleIpRestriction}
             />
@@ -669,7 +744,7 @@ export default function SecurityTab() {
                   id="whitelist-firewall"
                   label="Дополнительная блокировка на уровне сервера"
                   description={[
-                    'Закрывает доступ к панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn).',
+                    'Закрывает порт панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn). Вместе с панелью закроются Mini App, страницы клиентов, публичные ссылки и вебхук бота.',
                     settings.whitelist_firewall_active && 'Сейчас включено.',
                     !settings.whitelist_firewall_applicable &&
                       'Недоступно: панель работает через Nginx или только на localhost.',
@@ -808,14 +883,18 @@ export default function SecurityTab() {
         <CardHead
           icon={ShieldAlert}
           title="Защита от перебора и сканирования"
-          description="Автоматически блокируйте подозрительные подключения и злоумышленников, застрявших на странице отказа"
+          description="Временный запрет для адресов, которые продолжают обращаться к закрытой для них панели"
         />
         <CardContent className="space-y-3">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ToggleRow
               id="block-scanners"
-              label="Автоматически блокировать подозрительные подключения"
-              description="Сканеры портов и множественные неудачные попытки входа"
+              label="Блокировать адреса, которые продолжают обращаться к закрытой панели"
+              description={
+                settings.ip_restriction_enabled
+                  ? 'Считаются обращения с адресов не из белого списка. Неверные пароли сюда не входят: для них есть лимит попыток и капча.'
+                  : 'Сейчас не действует: сначала включите ограничение по IP. Подбор пароля и без него сдерживают лимит попыток и капча.'
+              }
               checked={settings.block_scanners}
               onCheckedChange={(checked) => saveWithSettingsPatch({ block_scanners: checked })}
             />
@@ -824,7 +903,7 @@ export default function SecurityTab() {
               <ToggleRow
                 id="block-dwell"
                 label="Блокировать «зависших» на странице отказа"
-                description="Полезно против ботов, которые долго остаются на закрытой панели"
+                description="Адрес временно блокируется только для панели: SSH и VPN продолжают работать"
                 checked={settings.block_ip_blocked_dwell}
                 onCheckedChange={(checked) => saveWithSettingsPatch({ block_ip_blocked_dwell: checked })}
               />
@@ -835,7 +914,7 @@ export default function SecurityTab() {
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 sm:grid-cols-2 md:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="scanner-max" className="text-xs">
-                  Неудачных попыток
+                  Отклонённых обращений
                 </Label>
                 <Input
                   id="scanner-max"
@@ -1142,10 +1221,19 @@ export default function SecurityTab() {
                   ) : null}
                 </div>
               )}
+              {webhookSettings && Boolean(webhookSettings.pending_count || webhookSettings.failed_count) && (
+                <SettingsAlert variant="warning" title="Не всё доставлено">
+                  В очереди: {webhookSettings.pending_count ?? 0} · не доставлено: {webhookSettings.failed_count ?? 0}
+                  {webhookSettings.last_error && (
+                    <span className="block break-words">Последняя ошибка: {webhookSettings.last_error}</span>
+                  )}
+                </SettingsAlert>
+              )}
+              {webhookDirty && <UnsavedNote />}
               <Button
                 className="mt-auto w-full"
                 variant={webhookSettings?.enabled ? 'default' : 'outline'}
-                disabled={savingWebhooks}
+                disabled={savingWebhooks || !webhookDirty}
                 onClick={async () => {
                   setSavingWebhooks(true)
                   try {
@@ -1157,10 +1245,11 @@ export default function SecurityTab() {
                     })
                     setWebhookSettings(updated)
                     setWebhookUrl(updated.url)
+                    setSavedWebhook(updated)
                     setWebhookSecret('')
-                    success('Настройки webhooks сохранены')
+                    success('Настройки уведомлений сохранены')
                   } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения webhooks')
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки уведомлений')
                   } finally {
                     setSavingWebhooks(false)
                   }
@@ -1236,7 +1325,7 @@ export default function SecurityTab() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="json">JSON (ECS-friendly)</SelectItem>
+                          <SelectItem value="json">JSON</SelectItem>
                           <SelectItem value="cef">CEF</SelectItem>
                         </SelectContent>
                       </Select>
@@ -1254,7 +1343,7 @@ export default function SecurityTab() {
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="audit-http-secret">HMAC secret</Label>
+                        <Label htmlFor="audit-http-secret">Ключ подписи (HMAC)</Label>
                         <Input
                           id="audit-http-secret"
                           type="password"
@@ -1301,10 +1390,11 @@ export default function SecurityTab() {
                   </Button>
                 </div>
               )}
+              {auditDirty && <UnsavedNote />}
               <Button
                 className="mt-auto w-full"
                 variant={auditStream?.enabled ? 'default' : 'outline'}
-                disabled={savingAuditStream || testingAuditStream}
+                disabled={savingAuditStream || testingAuditStream || !auditDirty}
                 onClick={() => void saveAuditStream()}
               >
                     <Save size={16} />

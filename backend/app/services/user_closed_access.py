@@ -54,6 +54,18 @@ def closed_access_view(user: User, now: datetime | None = None) -> dict | None:
     return None
 
 
+def access_label(user: User, now: datetime | None = None) -> str:
+    """Короткое состояние доступа для бота: «до 01.02.2026», «истёк 01.02.2026», «приостановлен»…"""
+    state = (closed_access_view(user, now) or {}).get("state")
+    if state == "suspended":
+        return "приостановлен"
+    if state == "traffic_limit":
+        return "лимит трафика исчерпан"
+    if user.access_until is None:
+        return "бессрочно"
+    return f"{'истёк' if state == 'expired' else 'до'} {user.access_until:%d.%m.%Y}"
+
+
 def grace_hold_view(
     user: User, grace_months: int, now: datetime | None = None
 ) -> dict | None:
@@ -72,13 +84,6 @@ def grace_hold_view(
     if elapsed_months <= 0:
         return None
     return {"elapsed_months": int(elapsed_months), "limit_months": int(grace_months)}
-
-
-def _requests_enabled(db: Session) -> bool:
-    """Stage 2: приём заявок на продление включён? (кнопка «Запросить продление»)."""
-    from app.services.app_setting_store import _get_setting
-
-    return _get_setting(db, "telegram_accept_access_requests", "false") == "true"
 
 
 def _admin_contact_url(db: Session) -> str | None:
@@ -103,7 +108,9 @@ def closed_access_payload(db: Session, user: User, now: datetime | None = None) 
     view = closed_access_view(user, now)
     if view is None:
         return None
-    view["requests_enabled"] = _requests_enabled(db)
-    view["contact_url"] = _admin_contact_url(db)
+    # Without a linked Telegram the bot offers only a request for a new account.
+    linked = bool((user.telegram_id or "").strip())
+    view["requests_enabled"] = linked
+    view["contact_url"] = _admin_contact_url(db) if linked else None
     view["messaging_enabled"] = _messaging_enabled()
     return view

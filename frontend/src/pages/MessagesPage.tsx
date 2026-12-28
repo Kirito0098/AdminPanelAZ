@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, MessageSquare } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
 import { getMessageThreads } from '@/api/messages'
 import ChatThread from '@/components/messages/ChatThread'
@@ -190,7 +190,7 @@ export default function MessagesPage() {
       <div className="flex min-h-0 flex-1 gap-3">
         <aside
           className={cn(
-            'w-full max-w-xs flex-col gap-2 md:flex',
+            'w-full min-w-0 flex-col gap-2 md:flex md:max-w-xs',
             hasSelected ? 'hidden md:flex' : 'flex',
           )}
         >
@@ -233,7 +233,9 @@ export default function MessagesPage() {
                   }
                 />
               ) : (
-                <p className="p-2 text-xs text-muted-foreground">Диалогов пока нет.</p>
+                <p className="p-2 text-xs text-muted-foreground">
+                  Диалогов пока нет. Чтобы написать первым, откройте карточку абонента → «Сообщения».
+                </p>
               )
             )}
             {!firstLoad &&
@@ -258,7 +260,7 @@ export default function MessagesPage() {
                       {formatRelative(thread.last_at)}
                     </span>
                   </span>
-                  <span className="truncate text-xs text-muted-foreground">
+                  <span className="block w-full truncate text-xs text-muted-foreground">
                     {thread.last_direction === 'out' ? 'Админ: ' : ''}
                     {thread.last_text}
                   </span>
@@ -307,9 +309,19 @@ export default function MessagesPage() {
                   <ChevronLeft size={16} />
                 </Button>
                 <MessageSquare size={16} aria-hidden />
-                <span className="truncate text-sm font-medium">
-                  {selected?.username ?? (firstLoad ? 'Загрузка…' : `Абонент #${selectedId}`)}
-                </span>
+                {selected ? (
+                  <Link
+                    to={`/users/${selected.user_id}`}
+                    title="Открыть карточку абонента"
+                    className="truncate text-sm font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    {selected.username}
+                  </Link>
+                ) : (
+                  <span className="truncate text-sm font-medium">
+                    {firstLoad ? 'Загрузка…' : `Абонент #${selectedId}`}
+                  </span>
+                )}
               </div>
               {firstLoad && !selected ? (
                 <p className="text-xs text-muted-foreground">Загрузка…</p>

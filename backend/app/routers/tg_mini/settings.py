@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
@@ -36,11 +37,13 @@ from app.services.admin_notify import (
     TG_NOTIFY_EVENT_GROUPS,
     TG_NOTIFY_EVENT_LABELS,
 )
+from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_adapter
 from app.services.notify_time import effective_user_timezone
 from app.services.vpn_profile_visibility import resolve_effective_visible_vpn_profiles
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _mini_notify_settings_response(db: Session, user: User) -> AdminNotifySettingsResponse:
@@ -81,16 +84,25 @@ def _mini_notify_settings_response(db: Session, user: User) -> AdminNotifySettin
     )
 
 
+def _server_ip(db: Session) -> str:
+    """Opening the Mini App must not depend on the active node: it may be down or not chosen."""
+    try:
+        with node_quick_read():
+            return get_active_adapter(db).get_server_ip() or ""
+    except Exception as exc:  # noqa: BLE001 - the address is only shown for reference
+        logger.info("Mini App: server IP is unavailable: %s", exc)
+        return ""
+
+
 @router.get("/settings")
 def mini_settings(db: Session = Depends(get_db), current_user: User = Depends(get_tg_mini_user)):
     from app.routers import tg_mini as root
 
-    adapter = get_active_adapter(db)
     token = root._get_bot_token(db)
     is_admin = current_user.role == UserRole.admin
     policy = resolve_effective_visible_vpn_profiles(db, current_user)
     return {
-        "server_ip": adapter.get_server_ip() if is_admin else "",
+        "server_ip": _server_ip(db) if is_admin else "",
         # Состояние бота — админская информация; бейдж в Mini App и так скрыт у пользователя.
         "bot_configured": bool(token) if is_admin else False,
         "user_id": current_user.id,

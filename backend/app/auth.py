@@ -187,7 +187,7 @@ def bearer_session_id(request: Request) -> str | None:
     return access_token_session_id(token.strip())
 
 
-def _web_session_revoked(db: Session, session_id: object) -> bool:
+def web_session_revoked(db: Session, session_id: object) -> bool:
     if not isinstance(session_id, str) or not session_id:
         return False
     return (
@@ -355,7 +355,7 @@ def get_active_user_from_access_token(
         return None
     if not _payload_uid_matches_user(db, payload, user):
         return None
-    if not allow_revoked_session and _web_session_revoked(db, payload.get("sid")):
+    if not allow_revoked_session and web_session_revoked(db, payload.get("sid")):
         return None
     return user
 

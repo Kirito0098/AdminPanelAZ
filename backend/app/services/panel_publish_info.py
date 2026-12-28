@@ -247,7 +247,8 @@ def resolve_request_url_root(
 
             proto = request_scheme(request) or (parsed.scheme if parsed else "") or "http"
             path = parsed.path if parsed and parsed.path else "/"
-            base = urlunsplit((proto, allowed_host, path, "", ""))
+            port = parsed.port if parsed else None
+            base = urlunsplit((proto, f"{allowed_host}:{port}" if port else allowed_host, path, "", ""))
     return append_access_path_to_url_root(base, _PathSettings())
 
 

@@ -64,7 +64,7 @@ describe('NodeBulkActionsBar: выбор только в видимом срез
     ).toBe(false)
   })
 
-  it('не запускает Rolling update для локального и прокси-узлов', () => {
+  it('не запускает обновление агентов для локального и прокси-узлов', () => {
     const ineligible = [
       { ...visibleOfflineNodes[0], id: 10, name: 'local', is_local: true },
       { ...visibleOfflineNodes[1], id: 11, name: 'proxy', node_kind: 'proxy' },
@@ -72,7 +72,7 @@ describe('NodeBulkActionsBar: выбор только в видимом срез
 
     renderBar(ineligible, [10, 11])
 
-    expect(screen.getByRole('button', { name: 'Rolling update' }).hasAttribute('disabled')).toBe(
+    expect(screen.getByRole('button', { name: 'Обновить агентов по очереди' }).hasAttribute('disabled')).toBe(
       true,
     )
   })
@@ -84,7 +84,7 @@ describe('NodeBulkActionsBar: выбор только в видимом срез
     expect(screen.getByRole('button', { name: 'Проверить здоровье' }).hasAttribute('disabled')).toBe(
       true,
     )
-    expect(screen.getByRole('button', { name: 'Rolling update' }).hasAttribute('disabled')).toBe(
+    expect(screen.getByRole('button', { name: 'Обновить агентов по очереди' }).hasAttribute('disabled')).toBe(
       true,
     )
     expect(screen.getByRole('button', { name: 'Удалить' }).hasAttribute('disabled')).toBe(true)

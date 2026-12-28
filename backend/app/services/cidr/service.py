@@ -166,9 +166,11 @@ class CidrRoutingService:
             ) from exc
         return {"filename": filename, "enabled": enabled, "cidr_count": count}
 
-    def sync_providers(self) -> dict:
+    def sync_providers(
+        self, *, only: list[str] | None = None, contents: dict[str, str] | None = None
+    ) -> dict:
         restored = self.ip_manager.restore_source_from_config()
-        sync = self.ip_manager.sync_enabled_from_list()
+        sync = self.ip_manager.sync_enabled_from_list(only=only, contents=contents)
         return {"restored": restored, "sync": sync}
 
     def read_route_file(self, file_key: str) -> dict:

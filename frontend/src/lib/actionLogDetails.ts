@@ -346,6 +346,7 @@ export function actionLogDetailsLabel(action: string, details?: string | null): 
       return formatTelegramLink(raw)
     case 'user_create':
       return formatUserCreate(raw)
+    case 'session_revoke':
     case 'user_update':
       return raw.startsWith('target=') ? `Пользователь: ${raw.slice('target='.length)}` : formatGeneric(raw)
     case 'user_delete':

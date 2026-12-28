@@ -14,7 +14,7 @@ from app.services import admin_maintenance_operations
 from app.services import telegram_bot_i18n as i18n
 from app.services.admin_action_context import actor_from_telegram_bot
 from app.services.long_task_executor import run_long_task
-from app.services.node_manager import is_vpn_node
+from app.services.node_manager import get_active_node, is_vpn_node
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services.telegram_bot_handlers.nodes import _list_nodes
@@ -22,6 +22,7 @@ from app.services.telegram_bot_handlers.settings import (
     _require_admin_ctx,
     _send_or_edit,
 )
+from app.services.telegram_bot_handlers.ui import confirm_button, take_confirmation
 
 _REBOOT_STATUS_ICON = {
     NodeStatus.online: "🟢",
@@ -144,7 +145,7 @@ async def _show_reboot_execute_confirm(
     markup = inline_keyboard(
         [
             [
-                inline_button(i18n.BTN_MNT_REBOOT_EXECUTE, callback_data=f"st:mnt:reboot:do:{node_id}"),
+                confirm_button(ctx, i18n.BTN_MNT_REBOOT_EXECUTE, callback_data=f"st:mnt:reboot:do:{node_id}"),
                 inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
             ]
         ]
@@ -185,6 +186,24 @@ async def _schedule_reboot(ctx: BotContext, node_id: int) -> None:
         await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(detail)}")
 
 
+def _node_line(node: Node) -> str:
+    return i18n.MNT_NODE_LINE.format(node_name=escape(node.name))
+
+
+async def _confirmed_active_node(ctx: BotContext, node_id_raw: str) -> Node | None:
+    """The active node, unless it was switched after the question had named another one."""
+    node = get_active_node(ctx.db)
+    if node_id_raw == str(node.id):
+        return node
+    asked = _get_node(ctx.db, int(node_id_raw)) if node_id_raw.isdigit() else None
+    await send_message(
+        ctx.bot_token,
+        ctx.chat_id,
+        i18n.MNT_NODE_CHANGED.format(asked=escape(asked.name if asked else "—"), current=escape(node.name)),
+    )
+    return None
+
+
 async def handle_settings_maintenance(ctx: BotContext, *, message_id: int | None = None) -> None:
     if not await _require_admin_ctx(ctx, feature="maintenance"):
         return
@@ -202,6 +221,9 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
 
     rest = data[len("st:mnt") :].lstrip(":")
 
+    if rest.startswith(("do:", "reboot:do:")) and not await take_confirmation(ctx, data):
+        return
+
     try:
         if rest == "":
             await handle_settings_maintenance(ctx, message_id=message_id)
@@ -217,23 +239,28 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
             return
 
         if rest == "cfrm:doall":
+            node = get_active_node(ctx.db)
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_START, callback_data="st:mnt:do:doall"),
+                        confirm_button(ctx, i18n.MNT_BTN_START, callback_data=f"st:mnt:do:doall:{node.id}"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                i18n.MNT_DOALL_CONFIRM,
+                _node_line(node) + i18n.MNT_DOALL_CONFIRM,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
-        if rest == "do:doall":
+        if rest.startswith("do:doall"):
+            node = await _confirmed_active_node(ctx, rest.removeprefix("do:doall").lstrip(":"))
+            if node is None:
+                return
+            node_line = _node_line(node)
             result = await run_long_task(
                 admin_maintenance_operations.run_doall,
                 ctx.db,
@@ -245,34 +272,41 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
                 await send_message(ctx.bot_token, ctx.chat_id, f"❌ {escape(detail)}")
                 return
             message = result.get("message", i18n.MNT_DOALL_QUEUED_FALLBACK)
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {escape(message)}")
+            await send_message(ctx.bot_token, ctx.chat_id, f"{node_line}✅ {escape(message)}")
             return
 
         if rest == "cfrm:recreate":
+            node = get_active_node(ctx.db)
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_RECREATE_CONFIRM, callback_data="st:mnt:do:recreate"),
+                        confirm_button(
+                            ctx, i18n.MNT_BTN_RECREATE_CONFIRM, callback_data=f"st:mnt:do:recreate:{node.id}"
+                        ),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                i18n.MNT_RECREATE_CONFIRM,
+                _node_line(node) + i18n.MNT_RECREATE_CONFIRM,
                 markup=markup,
                 message_id=message_id,
             )
             return
 
-        if rest == "do:recreate":
+        if rest.startswith("do:recreate"):
+            node = await _confirmed_active_node(ctx, rest.removeprefix("do:recreate").lstrip(":"))
+            if node is None:
+                return
+            node_line = _node_line(node)
             result = await run_long_task(
                 admin_maintenance_operations.recreate_profiles,
                 ctx.db,
                 _actor(ctx),
             )
             msg = result["message"] if isinstance(result, dict) else getattr(result, "message", "OK")
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {msg}")
+            await send_message(ctx.bot_token, ctx.chat_id, f"{node_line}✅ {escape(msg)}")
             return
 
         if rest.startswith("cfrm:rst:"):
@@ -281,35 +315,43 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_UNKNOWN_SERVICE)
                 return
             service = VPN_SERVICES[idx]
+            node = get_active_node(ctx.db)
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_RESTART, callback_data=f"st:mnt:do:rst:{idx}"),
+                        confirm_button(
+                            ctx, i18n.MNT_BTN_RESTART, callback_data=f"st:mnt:do:rst:{idx}:{node.id}"
+                        ),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt:svc"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                i18n.MNT_SVC_CONFIRM.format(service=escape(service)),
+                _node_line(node) + i18n.MNT_SVC_CONFIRM.format(service=escape(service)),
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest.startswith("do:rst:"):
-            idx = int(rest.split(":", 2)[2]) if rest.split(":", 2)[2].isdigit() else -1
+            idx_raw, _, node_id_raw = rest.split(":", 2)[2].partition(":")
+            idx = int(idx_raw) if idx_raw.isdigit() else -1
             if idx < 0 or idx >= len(VPN_SERVICES):
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.MNT_UNKNOWN_SERVICE)
                 return
             service = VPN_SERVICES[idx]
+            node = await _confirmed_active_node(ctx, node_id_raw)
+            if node is None:
+                return
+            node_line = _node_line(node)
             result = await run_long_task(
                 admin_maintenance_operations.restart_service,
                 ctx.db,
                 ServiceRestartRequest(service_name=service),
                 _actor(ctx),
             )
-            await send_message(ctx.bot_token, ctx.chat_id, f"✅ {result.message}")
+            await send_message(ctx.bot_token, ctx.chat_id, f"{node_line}✅ {escape(result.message)}")
             return
 
         if rest == "reboot":

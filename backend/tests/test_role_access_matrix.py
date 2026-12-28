@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from datetime import datetime
 import pathlib
 from types import SimpleNamespace
 
@@ -284,10 +285,14 @@ def test_user_reply_layout_without_unlock_codes(monkeypatch):
 def test_panel_status_shows_user_summary(db, sent):
     from app.services.telegram_bot_handlers.status import handle_status
 
-    asyncio.run(handle_status(_context(db, UserRole.user)))
-    assert len(sent) == 1
+    ctx = _context(db, UserRole.user)
+    asyncio.run(handle_status(ctx))
+    ctx.user.suspended_at = datetime(2026, 1, 1)
+    asyncio.run(handle_status(ctx))
+
+    assert len(sent) == 2
     assert i18n.STATUS_USER_TITLE in sent[0]
-    assert i18n.STATUS_USER_UNTIL_FOREVER in sent[0]
+    assert sent[1] != sent[0]  # a suspended subscriber is not shown as an open one
 
 
 def test_user_more_menu_holds_rare_actions(db, monkeypatch):

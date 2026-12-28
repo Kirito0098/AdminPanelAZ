@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.models import NodeSyncGroup
-from app.services.atomic_file import atomic_write_text
 from app.services.cidr.constants import IP_FILES
-from app.services.cidr.pipeline.constants import LIST_DIR
 from app.services.cidr.pipeline.orchestrator import run_multi_deploy
 from app.services.node_adapter import NodeAdapter
 from app.services.node_manager import get_adapter_for_node
@@ -34,30 +31,22 @@ def _filenames_to_deploy(primary_adapter: NodeAdapter) -> list[str]:
     ]
 
 
-def _stage_primary_list_files(
-    primary_adapter: NodeAdapter, filenames: list[str]
-) -> tuple[list[str], list[str]]:
-    """Copy enabled provider list files from primary into controller LIST_DIR for deploy.
+def _read_primary_lists(primary_adapter: NodeAdapter, filenames: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Read enabled provider lists from the primary.
 
-    Returns ``(staged, errors)``: an empty ``staged`` with a non-empty ``errors``
-    means the primary could not be read and must not be reported as success.
+    Returns ``(contents, errors)``: empty ``contents`` with a non-empty ``errors``
+    means the primary could not be read and must not be reported as success. The lists stay in
+    memory: LIST_DIR may hold a newer build that is not deployed to the primary yet.
     """
-    os.makedirs(LIST_DIR, exist_ok=True)
-    staged: list[str] = []
+    contents: dict[str, str] = {}
     errors: list[str] = []
     for filename in filenames:
         try:
-            data = primary_adapter.get_provider_content(filename)
-            content = data.get("content", "")
+            contents[filename] = str(primary_adapter.get_provider_content(filename).get("content") or "")
         except Exception as exc:  # noqa: BLE001 - one unreadable list must not stop the rest
-            logger.warning("HA provider deploy: skip staging %s: %s", filename, exc)
+            logger.warning("HA provider deploy: skip %s: %s", filename, exc)
             errors.append(filename)
-            continue
-        path = os.path.join(LIST_DIR, filename)
-        # LIST_DIR is shared with route_budget/deploy: a torn write would be deployed as an artifact.
-        atomic_write_text(path, content)
-        staged.append(filename)
-    return staged, errors
+    return contents, errors
 
 
 def _deploy_result_to_replicate_result(deploy: dict[str, Any]) -> ReplicateResult:
@@ -123,7 +112,8 @@ def deploy_compiled_providers_to_replicas(
         )
         return {"skipped": False, "success": False, "deploy": None, "filenames": [], "errors": result.errors}
 
-    staged, stage_errors = _stage_primary_list_files(primary_adapter, filenames)
+    contents, stage_errors = _read_primary_lists(primary_adapter, filenames)
+    staged = list(contents)
     if not staged:
         result = ReplicateResult(operation=ReplicateOperation.CIDR_DEPLOY_FILES)
         if stage_errors:
@@ -149,7 +139,7 @@ def deploy_compiled_providers_to_replicas(
     deploy = run_multi_deploy(
         db,
         target_node_ids=[node.id for node in replica_nodes],
-        files=staged,
+        contents=contents,
         sync_after=True,
         apply_after=False,
         triggered_by="ha_routing_sync",

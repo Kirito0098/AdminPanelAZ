@@ -42,6 +42,12 @@ export default {
           foreground: 'hsl(var(--card-foreground))',
         },
       },
+      textColor: {
+        destructive: {
+          DEFAULT: 'hsl(var(--destructive-text))',
+          foreground: 'hsl(var(--destructive-foreground))',
+        },
+      },
       borderRadius: {
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',

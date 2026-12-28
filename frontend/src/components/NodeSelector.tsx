@@ -140,6 +140,7 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
         }}
       >
         <SelectTrigger
+          aria-label="Активный узел"
           className={cn(
             'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
             haTriggerWidth,
@@ -193,6 +194,7 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
       }}
     >
       <SelectTrigger
+          aria-label="Активный узел"
         className={cn(
           'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
           triggerWidth,
@@ -289,11 +291,13 @@ export function NodeBadge({ name, status }: { name?: string | null; status?: Nod
 }
 
 export function NodeStatusBadge({ status, showLabel = true }: { status: NodeStatus; showLabel?: boolean }) {
-  const Icon = statusIcons[status]
+  // Вкладка старше сервера может не знать новый статус.
+  const known = status in statusIcons ? status : 'unknown'
+  const Icon = statusIcons[known]
   return (
-    <Badge variant={statusVariants[status]} className="gap-1 whitespace-nowrap font-normal">
+    <Badge variant={statusVariants[known]} className="gap-1 whitespace-nowrap font-normal">
       <Icon size={12} className="shrink-0" />
-      {showLabel && statusLabels[status]}
+      {showLabel && statusLabels[known]}
     </Badge>
   )
 }

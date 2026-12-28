@@ -79,7 +79,7 @@ def _run_scheduler(monkeypatch, tmp_path, session_factory, archive, send, *, las
     notices: list[dict] = []
     monkeypatch.setattr(backup_scheduler, "SessionLocal", session_factory)
     monkeypatch.setattr(backup_scheduler, "BackupManager", lambda **_kw: FakeManager(archive))
-    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _failures: None)
+    monkeypatch.setattr(backup_scheduler, "collect_backup_config_contents", lambda _db, _node, _failures: None)
     monkeypatch.setattr(backup_scheduler, "get_setting_chat_ids", lambda _get: ["101"])
     monkeypatch.setattr(backup_scheduler, "_is_backups_enabled", lambda: True)
     monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
@@ -155,6 +155,24 @@ def test_scheduler_send_outcome_records_or_clears_error(
         assert error == ""
         assert notices == []
     assert [c["run_async"] for c in calls] == [False]
+
+
+def test_unreadable_backup_password_is_recorded_instead_of_an_unencrypted_send(monkeypatch, tmp_path, session_factory):
+    archive = tmp_path / "panel.tar.gz"
+    archive.write_bytes(b"panel")
+    sent: list[str] = []
+
+    def unreadable(_db):
+        raise ValueError("InvalidToken")
+
+    monkeypatch.setattr(privacy, "get_backup_password", unreadable)
+
+    error, _ = _run_scheduler(
+        monkeypatch, tmp_path, session_factory, archive, lambda *_a, **_k: sent.append("x") or True
+    )
+
+    assert error
+    assert sent == []
 
 
 def test_manual_send_oversize_returns_error_without_sending(

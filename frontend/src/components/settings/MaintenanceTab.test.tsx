@@ -133,7 +133,7 @@ describe('MaintenanceTab retention', () => {
     api.updateRetentionSettings.mockRejectedValue(new api.ApiError('422 Unprocessable Entity'))
     render(<MaintenanceTab settings={null} />)
 
-    fireEvent.click(await screen.findByText('Хранение и карта'))
+    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
     fireEvent.click(toggle)
 
@@ -145,7 +145,7 @@ describe('MaintenanceTab retention', () => {
     api.getRetentionSettings.mockResolvedValue({ ...snapshot, enabled: true })
     api.updateRetentionSettings.mockResolvedValue({ ...snapshot, enabled: false })
     render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и карта'))
+    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
 
     fireEvent.change(await screen.findByLabelText('Трафик, дн.'), { target: { value: '7' } })
@@ -171,7 +171,7 @@ describe('MaintenanceTab retention', () => {
       traffic_session_retention_days: 60,
     })
     render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и карта'))
+    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
 
     fireEvent.click(await screen.findByRole('button', { name: 'Экономия (трафик 14д)' }))
 

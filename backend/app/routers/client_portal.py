@@ -103,7 +103,8 @@ def _assert_can_manage_client(user: User, db: Session, client_name: str) -> None
         raise HTTPException(status_code=404, detail="Клиент не найден")
     if user.role == UserRole.admin:
         return
-    if not any(is_config_owner(user, c) for c in configs):
+    # The link gives out every protocol of the name, a foreign one included.
+    if not all(is_config_owner(user, c) for c in configs):
         # Same 404 as missing — avoid probing client names via 403 vs 404.
         raise HTTPException(status_code=404, detail="Клиент не найден")
 

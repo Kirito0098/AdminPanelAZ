@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import FILES, NODES, ON_NODES, plural_ru
 from app.models import Node
 from app.services.cidr.apply_pipeline import apply_key_for_adapter, apply_slot
 from app.services.cidr.pipeline.orchestrator import resolve_deploy_targets
@@ -244,11 +245,11 @@ def run_edit_files_transfer(
         else ""
     )
     if nodes_success and not nodes_failed:
-        message = f"Перенесено {len(filenames)} файл(ов) на {nodes_success} узел(ов){skipped_note}"
+        message = f"Перенесено: {plural_ru(len(filenames), FILES)} на {plural_ru(nodes_success, NODES)}{skipped_note}"
     elif nodes_success:
-        message = f"Частичный успех: {nodes_success} узел(ов), ошибок: {nodes_failed}{skipped_note}"
+        message = f"Частичный успех на {plural_ru(nodes_success, ON_NODES)}, ошибок: {nodes_failed}{skipped_note}"
     elif nodes_skipped and not nodes_failed:
-        message = f"Нет подходящих целевых узлов (все пропущены или offline){skipped_note}"
+        message = f"Нет подходящих целевых узлов (все пропущены или недоступны){skipped_note}"
     else:
         message = f"Перенос не выполнен{skipped_note}"
 

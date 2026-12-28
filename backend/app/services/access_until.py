@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Literal
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.models import AmneziaWg2AccessPolicy, Node, OpenVpnAccessPolicy, WgAccessPolicy
+from app.models import AmneziaWg2AccessPolicy, Node, NodeStatus, OpenVpnAccessPolicy, WgAccessPolicy
 from app.services.access_policy import AccessPolicyService, policy_service_for_node
 from app.services.node_manager import get_adapter_for_node
 from app.services.shared_helpers import as_utc as _as_utc
 
 logger = logging.getLogger(__name__)
+
+_SLOW_NODE_SECONDS = 10
 
 Protocol = Literal["openvpn", "wireguard", "amneziawg2"]
 
@@ -116,6 +119,20 @@ def _policy_state(service: AccessPolicyService, protocol: Protocol, client_name:
     raise ValueError(f"Unsupported protocol: {protocol}")
 
 
+def write_access_until(
+    db: Session, protocol: Protocol, node_id: int, client_name: str, access_until: datetime | None, *, actor: str
+) -> None:
+    """Store the deadline on the policy row; the caller commits and reconciles the node."""
+    normalized = _normalized_client_name(protocol, client_name)
+    row = _get_row(db, protocol, node_id, normalized)
+    if row is None:
+        row = _policy_model(protocol)(node_id=node_id, client_name=normalized)
+        db.add(row)
+        db.flush()
+    _set_row_access_until(protocol, row, access_until)
+    row.updated_by = actor
+
+
 def set_access_until(
     db: Session,
     protocol: Protocol,
@@ -166,14 +183,7 @@ def set_access_until(
             _reconcile_access_until(service, protocol, normalized)
         return _policy_state(service, protocol, normalized)
 
-    row = _get_row(db, protocol, node_id, normalized)
-    if row is None:
-        row = model(node_id=node_id, client_name=normalized)
-        db.add(row)
-        db.flush()
-
-    _set_row_access_until(protocol, row, access_until)
-    row.updated_by = actor
+    write_access_until(db, protocol, node_id, normalized, access_until, actor=actor)
     if commit:
         db.commit()
     else:
@@ -213,7 +223,15 @@ def apply_due_access_blocks(db: Session) -> dict[str, int]:
     # End the read snapshot so claim UPDATEs observe concurrent redeem/PATCH commits.
     db.commit()
 
+    offline_nodes = {node_id for (node_id,) in db.query(Node.id).filter(Node.status == NodeStatus.offline)}
+    db.commit()
+    due_targets.sort(key=lambda target: target[1] in offline_nodes)
+    slow_nodes: set[int] = set()
     for protocol, node_id, client_name in due_targets:
+        if node_id in slow_nodes:
+            counts["skipped"] += 1
+            continue
+        started = time.monotonic()
         try:
             result = set_access_until(
                 db,
@@ -231,8 +249,13 @@ def apply_due_access_blocks(db: Session) -> dict[str, int]:
             logger.exception(
                 "access expiry block failed protocol=%s node_id=%s client=%s", protocol, node_id, client_name
             )
+            db.rollback()
             counts["errors"] += 1
             continue
+        finally:
+            if time.monotonic() - started > _SLOW_NODE_SECONDS:
+                # The node hangs: its other clients wait for the next pass, healthy nodes do not.
+                slow_nodes.add(node_id)
         counts[protocol] += 1
         counts["blocked"] += 1
 

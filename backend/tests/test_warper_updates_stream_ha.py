@@ -76,20 +76,6 @@ def env(monkeypatch):
         engine.dispose()
 
 
-def test_updates_stream_rejects_ha_replica_before_starting_update(env, monkeypatch):
-    adapter = SimpleNamespace(
-        warper_iter_update_stream=lambda: (_ for _ in ()).throw(AssertionError("stream started"))
-    )
-    monkeypatch.setattr(warper_router, "get_active_node", lambda _db: env.replica)
-    monkeypatch.setattr(warper_router, "get_active_adapter", lambda _db: adapter)
-    ticket = issue_stream_ticket(env.admin, "warper_update")
-
-    response = env.client.get(f"/api/warper/updates/stream?ticket={ticket}")
-
-    assert response.status_code == 403, response.text
-    assert "replica" in response.json()["detail"]
-
-
 def test_updates_stream_still_runs_on_ha_primary(env, monkeypatch):
     events = [{"event": "done", "success": True, "update_pending": False}]
     adapter = SimpleNamespace(warper_iter_update_stream=lambda: iter(events))

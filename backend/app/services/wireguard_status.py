@@ -25,4 +25,5 @@ def wireguard_peer_is_online(
     except (TypeError, ValueError):
         return False
     age_seconds = (datetime.utcnow() - parsed).total_seconds()
-    return 0 <= age_seconds <= max_age_seconds
+    # A handshake slightly "in the future" is a node clock running ahead, not a dead peer.
+    return abs(age_seconds) <= max_age_seconds

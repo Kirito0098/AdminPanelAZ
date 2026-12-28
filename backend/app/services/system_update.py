@@ -13,6 +13,10 @@ from typing import Any, Callable
 
 from app.services.node_update import (
     git_pull,
+    install_target_requirements,
+    mark_update_pending,
+    missing_mtls_files_for_restart,
+    pending_update_path,
     resolve_repo_root,
     schedule_restart,
     systemd_restart,
@@ -394,20 +398,9 @@ def update_frontend_preflight(
     return result
 
 
-def _pending_update_path(repo_root: Path) -> Path:
-    # The console update clears the same file: panel_update_mark_finished in scripts/adminpanel-menu.sh.
-    return repo_root / ".runtime" / "update-pending"
-
-
 def update_incomplete(repo_root: Path) -> bool:
     """The code was switched to a new commit, but dependencies or the interface were not updated."""
-    return _pending_update_path(repo_root).is_file()
-
-
-def _mark_update_pending(repo_root: Path) -> None:
-    marker = _pending_update_path(repo_root)
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(f"{_git_head(repo_root)}\n", encoding="utf-8")
+    return pending_update_path(repo_root).is_file()
 
 
 def _restart_log_path(repo_root: Path) -> Path:
@@ -428,6 +421,22 @@ def restart_controller(repo_root: Path) -> dict[str, Any]:
 
 def schedule_controller_restart(repo_root: Path, *, delay_seconds: float = RESTART_DELAY_SECONDS) -> None:
     schedule_restart(SYSTEMD_UNIT, _restart_log_path(repo_root), delay_seconds)
+
+
+def _restart_local_agents(repo_root: Path) -> list[str]:
+    """Agents on this server run from the same code; returns what the administrator has to finish."""
+    warnings = []
+    for unit in ("adminpanelaz-node", "adminpanelaz-proxy"):
+        active = _run_command(["systemctl", "is-active", "--quiet", unit], cwd=repo_root, timeout=10.0, label=unit)
+        if not active["success"]:
+            continue
+        if unit == "adminpanelaz-node" and missing_mtls_files_for_restart():
+            warnings.append("агент узла не перезапущен: нет его сертификатов mTLS")
+            continue
+        result = systemd_restart(unit, _restart_log_path(repo_root))
+        if not result["success"]:
+            warnings.append(f"{unit} не перезапустился")
+    return warnings
 
 
 def _require_step(
@@ -494,7 +503,21 @@ def apply_controller_update(
     output_parts.append(f"[preflight] {preflight.get('reason') or 'проверка пройдена'}")
 
     report(10, "Обновление: git fetch / pull…")
-    pull = git_pull(repo_root)
+
+
+    def prepare(target: str) -> str | None:
+        from app.services.backup_operations import create_update_backup
+
+        report(12, "Обновление: резервная копия…")
+        try:
+            backup = create_update_backup()
+        except Exception as exc:  # noqa: BLE001 - any reason cancels the update before the code is switched
+            return f"Резервная копия не создана, обновление не начато: {getattr(exc, 'detail', None) or exc}"
+        output_parts.append(f"[backup] {backup}")
+        report(20, "Обновление: зависимости новой версии…")
+        return install_target_requirements(repo_root, target)
+
+    pull = git_pull(repo_root, prepare)
     detail["git_pull"] = pull
     if pull.get("output"):
         output_parts.append(f"[git pull]\n{pull['output']}")
@@ -508,7 +531,7 @@ def apply_controller_update(
             "restarting": False,
             "detail": detail,
         }
-    _mark_update_pending(repo_root)
+    mark_update_pending(repo_root)
 
     report(25, "Обновление: каталоги данных…")
     ensure_backend_data_dirs(repo_root)
@@ -573,7 +596,7 @@ def apply_controller_update(
                 "detail": detail,
             }
 
-    _pending_update_path(repo_root).unlink(missing_ok=True)
+    pending_update_path(repo_root).unlink(missing_ok=True)
 
     # Rewrite units before restart: a unit with legacy ExecStart=…/start.sh no longer boots.
     # Soft-fail: pull/build already succeeded; units on systemd-exec-*.sh restart fine without refresh.
@@ -582,7 +605,9 @@ def apply_controller_update(
     detail["systemd_refresh"] = systemd_refresh
     if systemd_refresh.get("output"):
         output_parts.append(f"[systemd]\n{systemd_refresh['output']}")
+    warnings: list[str] = []
     if not systemd_refresh.get("success"):
+        warnings.append("файлы служб systemd не обновлены, проверьте «Настройки сервера»")
         warn = systemd_refresh.get("error") or "Ошибка обновления systemd units"
         output_parts.append(
             f"[systemd] Предупреждение: {warn}. "
@@ -590,6 +615,7 @@ def apply_controller_update(
         )
 
     report(90, "Обновление: перезапуск панели…")
+    warnings.extend(_restart_local_agents(repo_root))
     schedule_controller_restart(repo_root)
     restarting = True
     output_parts.append("[restart] Перезапуск adminpanelaz запланирован через несколько секунд")
@@ -597,7 +623,8 @@ def apply_controller_update(
     report(100, "Обновление завершено")
     return {
         "success": True,
-        "message": "Обновление применено, панель перезапускается",
+        "message": "Обновление применено, панель перезапускается"
+        + (f". Внимание: {'; '.join(warnings)}" if warnings else ""),
         "errors": [],
         "output": "\n\n".join(output_parts).strip(),
         "restarting": restarting,

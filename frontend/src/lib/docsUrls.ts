@@ -1,6 +1,7 @@
 /** Canonical GitHub docs for in-panel «Инструкция» links. */
-const DOCS_BASE =
-  'https://github.com/Kirito0098/AdminPanelAZ/blob/main/docs'
+// Руководство той же версии, что и панель: в main уже могут быть описаны кнопки, которых здесь ещё нет.
+const DOCS_REF = import.meta.env.PROD ? `v${__PANEL_VERSION__}` : 'main'
+const DOCS_BASE = `https://github.com/Kirito0098/AdminPanelAZ/blob/${DOCS_REF}/docs`
 
 function docsUrl(path: string): string {
   const clean = path.replace(/^\/+/, '')
@@ -26,6 +27,7 @@ export const DOCS = {
   nodeSsh: docsUrl('node-ssh-transport.md'),
   nodeSync: docsUrl('NodeSync.md'),
   geoIp: docsUrl('GeoIP.md'),
+  subscribers: docsUrl('abonenty.md'),
   subscription: docsUrl('podpiska.md'),
   settings: docsUrl('nastrojki/README.md'),
   profile: docsUrl('nastrojki/profil.md'),

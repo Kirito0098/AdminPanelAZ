@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import Connection, create_engine, event, inspect, text
+from sqlalchemy import Connection, Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import SingletonThreadPool, StaticPool
 
@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 _is_sqlite = settings.database_url.startswith("sqlite")
 connect_args = {"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+# A request keeps its connection while it waits for a node: the default 15 let one hung node stall the panel.
+engine = create_engine(settings.database_url, connect_args=connect_args, pool_size=10, max_overflow=60)
 
 
 WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
@@ -37,6 +38,13 @@ def apply_sqlite_connection_pragmas(cursor) -> None:
     cursor.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA foreign_keys=ON")
+
+
+@event.listens_for(Engine, "connect")
+def _add_unicode_lower(dbapi_connection, _connection_record) -> None:
+    """``func.ulower`` for search: the built-in lower() skips Cyrillic but indexes depend on it, so it stays."""
+    if hasattr(dbapi_connection, "create_function"):
+        dbapi_connection.create_function("ulower", 1, lambda value: value and str(value).lower(), deterministic=True)
 
 
 @event.listens_for(engine, "connect")
@@ -1208,66 +1216,6 @@ def _migrate_user_reminder_logs_table() -> None:
     logger.info("DB migration: created user_reminder_logs table")
 
 
-def _seed_client_templates_for_nodes() -> None:
-    from app.models import ClientTemplate, Node, VpnType
-
-    inspector = inspect(engine)
-    if "client_templates" not in inspector.get_table_names() or "nodes" not in inspector.get_table_names():
-        return
-
-    builtins = [
-        {
-            "name": "OVPN 3650d",
-            "vpn_type": VpnType.openvpn,
-            "cert_expire_days": 3650,
-            "sort_order": 10,
-        },
-        {
-            "name": "OVPN 3650d + 100 GB",
-            "vpn_type": VpnType.openvpn,
-            "cert_expire_days": 3650,
-            "traffic_limit_value": 100.0,
-            "traffic_limit_unit": "GB",
-            "sort_order": 20,
-        },
-        {
-            "name": "WireGuard базовый",
-            "vpn_type": VpnType.wireguard,
-            "sort_order": 30,
-        },
-        {
-            "name": "WG + 50 GB / мес",
-            "vpn_type": VpnType.wireguard,
-            "traffic_limit_value": 50.0,
-            "traffic_limit_unit": "GB",
-            "traffic_limit_period_days": 30,
-            "sort_order": 40,
-        },
-    ]
-
-    Session = sessionmaker(bind=engine)
-    db = Session()
-    try:
-        for node in db.query(Node).filter(Node.client_templates_seeded.is_(False)).all():
-            has_templates = (
-                db.query(ClientTemplate.id).filter(ClientTemplate.node_id == node.id).first() is not None
-            )
-            if not has_templates:
-                for item in builtins:
-                    db.add(
-                        ClientTemplate(
-                            node_id=node.id,
-                            is_builtin=True,
-                            description_template=None,
-                            **item,
-                        )
-                    )
-            node.client_templates_seeded = True
-        db.commit()
-    finally:
-        db.close()
-
-
 def _migrate_node_sync_groups_table() -> None:
     inspector = inspect(engine)
     if "node_sync_groups" in inspector.get_table_names():
@@ -1342,6 +1290,17 @@ def _migrate_node_sync_groups_sync_mode() -> None:
             logger.info(
                 "DB migration: normalized node_sync_groups.sync_mode (%s rows)", result.rowcount
             )
+
+
+def _migrate_node_sync_groups_awaiting_first_sync() -> None:
+    """Groups that never had a full sync must not get the primary's keys by a side operation."""
+    with _migration_transaction() as conn:
+        columns = _table_columns(conn, "node_sync_groups")
+        if not columns or "awaiting_first_sync" in columns:
+            return
+        conn.execute(text("ALTER TABLE node_sync_groups ADD COLUMN awaiting_first_sync BOOLEAN NOT NULL DEFAULT 0"))
+        conn.execute(text("UPDATE node_sync_groups SET awaiting_first_sync = 1 WHERE last_sync_at IS NULL"))
+        logger.info("DB migration: added node_sync_groups.awaiting_first_sync")
 
 
 def _migrate_vpn_configs_ha_links() -> None:
@@ -1654,6 +1613,18 @@ def _migrate_user_traffic_sample_node_created_index() -> None:
     logger.info("DB migration: created ix_user_traffic_sample_node_created index")
 
 
+def _migrate_node_resource_sample_node_created_index() -> None:
+    if "node_resource_sample" not in inspect(engine).get_table_names():
+        return
+    with _migration_transaction() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_node_resource_sample_node_created "
+                "ON node_resource_sample (node_id, created_at)"
+            )
+        )
+
+
 def _migrate_refresh_tokens_family_index() -> None:
     with _migration_transaction() as conn:
         conn.execute(
@@ -1813,6 +1784,43 @@ def _migrate_revoke_unmanaged_client_portal_links() -> None:
         logger.info("DB migration: revoked client portal links without manage rights rows=%s", revoked)
 
 
+_USER_PORTAL_EXPIRED_LINKS_MARKER = "migration_user_portal_expired_links_revoked_done"
+
+
+def _migrate_revoke_expired_user_portal_links() -> None:
+    """One-shot: subscriber links lost their term, so the ones already past it must not open again."""
+    if not {"user_portal_tokens", "app_settings"} <= set(inspect(engine).get_table_names()):
+        return
+    from app.services.portal_link_settings import get_portal_link_ttl_days
+
+    with Session(bind=engine) as session:
+        ttl_days = get_portal_link_ttl_days(session)
+    with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _USER_PORTAL_EXPIRED_LINKS_MARKER},
+        ).scalar():
+            return
+        revoked = 0
+        if ttl_days > 0:
+            revoked = conn.execute(
+                text(
+                    """
+                    UPDATE user_portal_tokens
+                    SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE revoked_at IS NULL AND created_at <= datetime('now', :term)
+                    """
+                ),
+                {"term": f"-{ttl_days} days"},
+            ).rowcount
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _USER_PORTAL_EXPIRED_LINKS_MARKER},
+        )
+    if revoked:
+        logger.info("DB migration: revoked expired user portal links rows=%s", revoked)
+
+
 def _migrate_user_portal_tokens_table() -> None:
     """Create user_portal_tokens and enforce one active token per user."""
     inspector = inspect(engine)
@@ -1923,6 +1931,7 @@ def _run_db_migrations() -> None:
     _migrate_node_sync_groups_table()
     _migrate_node_sync_groups_wireguard_domain()
     _migrate_node_sync_groups_sync_mode()
+    _migrate_node_sync_groups_awaiting_first_sync()
     _migrate_vpn_configs_ha_links()
     _migrate_vpn_configs_node_scope()
     _migrate_access_policy_node_scope()
@@ -1943,6 +1952,7 @@ def _run_db_migrations() -> None:
     _migrate_webauthn_credentials_table()
     _migrate_webhook_delivery_destination_type()
     _migrate_user_traffic_sample_node_created_index()
+    _migrate_node_resource_sample_node_created_index()
     _migrate_traffic_session_state_node_scoped_key()
     _migrate_traffic_session_state_active_index()
     _migrate_user_traffic_sample_node_client_index()
@@ -1953,11 +1963,13 @@ def _run_db_migrations() -> None:
         "wg_access_policy": [
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
+            ("runtime_pending", "BOOLEAN DEFAULT 0"),
         ],
         "amneziawg2_access_policies": [
             ("access_until", "DATETIME"),
             ("traffic_limit_bytes", "BIGINT"),
             ("traffic_limit_period_days", "INTEGER"),
+            ("runtime_pending", "BOOLEAN DEFAULT 0"),
         ],
         "openvpn_access_policy": [
             ("access_until", "DATETIME"),
@@ -1987,6 +1999,10 @@ def _run_db_migrations() -> None:
         ],
         "background_task": [
             ("owner", "VARCHAR(64)"),
+        ],
+        "alert_rules": [
+            ("active_since", "DATETIME"),
+            ("resolved_at", "DATETIME"),
         ],
         "server_reboot_requests": [
             ("owner", "VARCHAR(64)"),
@@ -2042,6 +2058,7 @@ def _run_db_migrations() -> None:
     _migrate_admin_panel_notification_event_mappings()
     _migrate_users_stage3()
     _migrate_users_commercial()
+    _migrate_users_traffic_used_bytes()
     _migrate_user_action_logs_user_id_index()
     _migrate_user_traffic_sample_name_norm_index()
     _migrate_user_traffic_sample_drop_node_id_index()
@@ -2054,7 +2071,7 @@ def _run_db_migrations() -> None:
     _migrate_telegram_widgets()
     _migrate_user_portal_banner()
     _migrate_revoke_unmanaged_client_portal_links()
-    _seed_client_templates_for_nodes()
+    _migrate_revoke_expired_user_portal_links()
 
 
 def _migrate_users_provisioning() -> None:
@@ -2735,6 +2752,51 @@ def _migrate_users_stage3() -> None:
             if "input" not in cols:
                 conn.execute(text("ALTER TABLE background_task ADD COLUMN input TEXT"))
                 logger.info("DB migration: added background_task.input")
+
+
+def _migrate_users_traffic_used_bytes() -> None:
+    """users.traffic_used_bytes; subscribers with a limit start from what the statistics still remember."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "users" not in tables:
+        return
+    with _migration_transaction() as conn:
+        if "traffic_used_bytes" in _table_columns(conn, "users"):
+            return
+        conn.execute(text("ALTER TABLE users ADD COLUMN traffic_used_bytes BIGINT NOT NULL DEFAULT 0"))
+        logger.info("DB migration: added users.traffic_used_bytes")
+        if not {"vpn_configs", "user_traffic_sample", "user_traffic_stat_protocol"} <= tables:
+            return
+        limited = conn.execute(
+            text(
+                "SELECT id, traffic_counter_reset_at FROM users "
+                "WHERE traffic_limit_bytes IS NOT NULL AND traffic_counter_reset_at IS NOT NULL"
+            )
+        ).all()
+        for user_id, since in limited:
+            conn.execute(
+                text(
+                    """
+                    UPDATE users SET traffic_used_bytes = COALESCE((
+                        SELECT SUM(COALESCE(s.delta_received, 0) + COALESCE(s.delta_sent, 0))
+                        FROM (
+                            SELECT DISTINCT p.node_id, p.common_name
+                            FROM vpn_configs c
+                            JOIN user_traffic_stat_protocol p
+                              ON p.node_id = c.node_id
+                             AND LOWER(TRIM(p.common_name)) = LOWER(TRIM(c.client_name))
+                            WHERE c.owner_id = :user_id
+                        ) n
+                        JOIN user_traffic_sample s
+                          ON s.node_id = n.node_id AND s.common_name = n.common_name
+                        WHERE s.created_at >= :since
+                    ), 0)
+                    WHERE id = :user_id
+                    """
+                ),
+                {"user_id": user_id, "since": since},
+            )
+        logger.info("DB migration: filled users.traffic_used_bytes rows=%s", len(limited))
 
 
 def _migrate_users_commercial() -> None:

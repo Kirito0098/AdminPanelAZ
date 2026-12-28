@@ -52,3 +52,17 @@ def test_middleware_sets_noindex_on_portal_and_public_api(monkeypatch, path: str
     response = TestClient(app).get(path)
 
     assert "noindex" in response.headers.get("x-robots-tag", "")
+
+
+@pytest.mark.parametrize("publish_mode, sent", [("nginx_le", True), ("nginx_selfsigned", False)])
+def test_hsts_covers_only_the_panel_host_and_only_a_trusted_certificate(monkeypatch, publish_mode: str, sent: bool):
+    patched = _settings_with_access_path("").model_copy(update={"behind_nginx": True, "publish_mode": publish_mode})
+    monkeypatch.setattr(http_security, "settings", patched)
+    monkeypatch.setattr(http_security, "get_settings", lambda: patched)
+    app = FastAPI()
+    app.add_middleware(http_security.HttpSecurityMiddleware)
+
+    header = TestClient(app).get("/").headers.get("strict-transport-security")
+
+    assert (header is not None) is sent
+    assert "includeSubDomains" not in (header or "")

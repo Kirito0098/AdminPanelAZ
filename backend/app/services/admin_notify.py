@@ -89,18 +89,19 @@ TG_NOTIFY_EVENT_LABELS: list[tuple[str, str]] = [
     ("settings_change", "Изменение настроек"),
     ("high_cpu", "Высокая нагрузка CPU"),
     ("high_ram", "Высокая нагрузка RAM"),
-    ("node_offline", "Узел offline / восстановление"),
+    ("node_offline", "Узел недоступен / снова на связи"),
     ("node_sync_drift", "HA: расхождение основного узла и реплики"),
     ("cidr_deploy_failed", "Ошибка развёртывания CIDR"),
     ("cidr_ingest_partial", "Частичное обновление CIDR БД"),
     ("cidr_rollback_failed", "Ошибка отката CIDR"),
-    ("noc_report", "NOC: ежедневная/еженедельная сводка"),
-    ("alert_rule", "Alert rule: срабатывание порога"),
-    ("openvpn_buffer_guard_triggered", "OpenVPN Buffer Guard"),
+    ("noc_report", "Наблюдение: ежедневная/еженедельная сводка"),
+    ("alert_rule", "Правило оповещения: порог превышен"),
+    ("openvpn_buffer_guard_triggered", "Защита OpenVPN от переполнения буфера"),
     ("bulk_user_nodes", "Массовая операция с серверами"),
     ("access_request", "Заявки на доступ"),
     ("user_message", "Сообщения в чат"),
-    ("unlock_redeem", "Активация unlock-ключа"),
+    ("unlock_redeem", "Активация ключа продления"),
+    ("user_grace_cleanup", "Истёк доступ: удалить конфиги?"),
 ]
 
 TG_NOTIFY_EVENT_GROUPS: list[tuple[str, str, str, tuple[str, ...]]] = [
@@ -118,6 +119,7 @@ TG_NOTIFY_EVENT_GROUPS: list[tuple[str, str, str, tuple[str, ...]]] = [
             "client_ban",
             "traffic_limit",
             "bulk_user_nodes",
+            "user_grace_cleanup",
         ),
     ),
     (
@@ -230,12 +232,34 @@ _PREF_KEY_MAP = {
     "traffic_limit": "traffic_limit",
     "node_online": "node_offline",
     "openvpn_buffer_guard": "openvpn_buffer_guard_triggered",
+    "alert_rule_resolved": "alert_rule",
+    "high_cpu_resolved": "high_cpu",
+    "high_ram_resolved": "high_ram",
 }
+
+# Failures an admin must learn about even when Telegram was unreachable at that moment.
+_DURABLE_TG_EVENTS = frozenset({
+    "alert_rule",
+    "alert_rule_resolved",
+    "cidr_deploy_failed",
+    "cidr_ingest_partial",
+    "cidr_rollback_failed",
+    "high_cpu",
+    "high_cpu_resolved",
+    "high_ram",
+    "high_ram_resolved",
+    "node_offline",
+    "node_online",
+    "node_sync_drift",
+    "openvpn_buffer_guard",
+    "settings_change",  # carries failed auto-backups
+})
 
 TELEGRAM_MESSAGE_MAX = 4096
 _NOTIFY_VALUE_MAX = 256
 _NOTIFY_DETAILS_MAX = 1500
 _RESOURCE_ALERT_STATE_KEY = "resource_alert_cooldowns"
+_RESOURCE_ALERT_ACTIVE_KEY = "resource_alert_active"
 _UNLINKED_LOCK_NAME = "notify-state"
 _ALLOWED_DETAIL_TAGS = frozenset({"b", "code", "i", "u", "s"})
 _ALLOWED_DETAIL_TAG_RE = re.compile(r"</?(b|code|i|u|s)>")
@@ -495,8 +519,8 @@ def _human_bytes_from_details(raw_value: str | None) -> str:
     try:
         size = float(raw_value or 0)
     except (TypeError, ValueError):
-        return "0 B"
-    return human_bytes(size, small_digits=2) or "0 B"
+        return "0 Б"
+    return human_bytes(size, small_digits=2) or "0 Б"
 
 
 def _build_traffic_limit_message(
@@ -731,6 +755,15 @@ def _save_resource_alert_state(db: Session, state: dict[str, datetime]) -> None:
         json.dumps({key: ts.isoformat() for key, ts in state.items()}),
         commit=True,
     )
+
+
+def _load_active_resource_alerts(db: Session) -> dict[str, str]:
+    """Announced high CPU/RAM alerts: key → when the value dropped below the threshold ("" — still high)."""
+    try:
+        data = json.loads(_get_setting(db, _RESOURCE_ALERT_ACTIVE_KEY, "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
 
 
 def can_send_admin_telegram(db: Session) -> bool:
@@ -1314,10 +1347,41 @@ class AdminNotifyService:
                     except Exception as exc:  # noqa: BLE001 - state failure must not silence alerts
                         self.logger.warning("resource alert state load error: %s", exc)
                         state = {}
+                    active = _load_active_resource_alerts(state_db)
+                    known_active = dict(active)
                     changed = False
                     for alert, value, threshold, source, send in metrics:
-                        if value is None or value < threshold:
+                        if value is None:
                             continue
+                        source_value = source.value if isinstance(source, SustainedMetricSource) else str(source)
+                        key = f"{alert}:{node_id}:{source_value}"
+                        effective_node_name = node_name
+                        if node_id is None:
+                            if source == SustainedMetricSource.panel_backend_cpu:
+                                effective_node_name = "Процесс панели"
+                            elif source in (
+                                SustainedMetricSource.panel_host_cpu,
+                                SustainedMetricSource.panel_host_ram,
+                            ):
+                                effective_node_name = "Хост панели"
+                        if value < threshold:
+                            if key not in active:
+                                continue
+                            below_since = _parse_state_ts(active[key])
+                            if below_since is None:
+                                active[key] = now.isoformat()
+                            elif (now - below_since).total_seconds() >= cfg.monitor_sustained_seconds:
+                                del active[key]
+                                self.send(
+                                    db,
+                                    f"{alert}_resolved",
+                                    details=f"{float(value):.1f}% (порог {float(threshold):g}%)",
+                                    node_id=node_id,
+                                    node_name=effective_node_name,
+                                )
+                            continue
+                        if key in active:
+                            active[key] = ""
                         sustained_ok, sustained_detail = is_sustained_high(
                             db,
                             source=source,
@@ -1329,20 +1393,9 @@ class AdminNotifyService:
                         )
                         if not sustained_ok:
                             continue
-                        source_value = source.value if isinstance(source, SustainedMetricSource) else str(source)
-                        key = f"{alert}:{node_id}:{source_value}"
                         last = _parse_state_ts(state.get(key))
                         if last is not None and (now - last) < cooldown:
                             continue
-                        effective_node_name = node_name
-                        if node_id is None:
-                            if source == SustainedMetricSource.panel_backend_cpu:
-                                effective_node_name = "Процесс панели"
-                            elif source in (
-                                SustainedMetricSource.panel_host_cpu,
-                                SustainedMetricSource.panel_host_ram,
-                            ):
-                                effective_node_name = "Хост панели"
                         try:
                             send(
                                 db,
@@ -1354,7 +1407,10 @@ class AdminNotifyService:
                             self.logger.warning("resource alert send error: %s", exc)
                             continue
                         state[key] = now
+                        active[key] = ""
                         changed = True
+                    if active != known_active:
+                        _set_setting(state_db, _RESOURCE_ALERT_ACTIVE_KEY, json.dumps(active), commit=True)
                     if changed:
                         try:
                             _save_resource_alert_state(state_db, state)
@@ -1622,6 +1678,26 @@ class AdminNotifyService:
                 detail_lines=detail_lines,
             )
 
+        if event_type in ("high_cpu_resolved", "high_ram_resolved"):
+            detail_lines = [_line_code("📊", "Показатель", details or "-")]
+            _append_node_detail(detail_lines, node_id=node_id, node_name=node_name)
+            subject = "процессора" if event_type == "high_cpu_resolved" else "памяти"
+            return _format_notify_card(
+                f"🟢 <b>Нагрузка {subject} снова в норме</b>",
+                when,
+                detail_lines=detail_lines,
+            )
+
+        if event_type == "user_grace_cleanup":
+            return _format_notify_card(
+                "🗑️ <b>Истёк доступ: удалить конфиги?</b>",
+                when,
+                detail_lines=[
+                    _line_code("👤", "Пользователь", target_name),
+                    _line_text("📋", "Детали", details or "-"),
+                ],
+            )
+
         if event_type == "node_offline":
             detail_lines = [_line_text("📋", "Детали", details or "Узел не отвечает на health-check")]
             _append_node_detail(detail_lines, node_id=node_id, node_name=node_name)
@@ -1643,14 +1719,14 @@ class AdminNotifyService:
                 detail_lines=detail_lines,
             )
 
-        if event_type == "alert_rule":
+        if event_type in ("alert_rule", "alert_rule_resolved"):
             detail_lines = [
                 _line_code("📋", "Правило", target_name),
                 _line_text("📊", "Условие", details or "-"),
             ]
             _append_node_detail(detail_lines, node_id=node_id, node_name=node_name)
             return _format_notify_card(
-                "🚨 <b>Alert rule</b>",
+                "🚨 <b>Сработало правило</b>" if event_type == "alert_rule" else "🟢 <b>Правило: снова в норме</b>",
                 when,
                 detail_lines=detail_lines,
             )
@@ -1797,7 +1873,7 @@ def _preview_owner_reminder_text(event_key: str, *, client_timezone: str | None 
             when,
             detail_lines=[
                 _line_code("📁", "Клиент", "demo-wg"),
-                _line_text("📋", "Детали", "Использовано 8.5 GB из 10 GB (85%)"),
+                _line_text("📋", "Детали", "Использовано 8.5 ГБ из 10 ГБ (85%)"),
             ],
         ),
         "temp_block_reminder": _format_notify_card(
@@ -1893,7 +1969,7 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
             "actor_username": "vpnuser",
             "target_name": "demo-wg",
             "target_type": "wireguard",
-            "details": "Использовано 8.5 GB из 10 GB (85%)",
+            "details": "Использовано 8.5 ГБ из 10 ГБ (85%)",
             "subject_name": "vpnuser",
             **node_ctx,
         },
@@ -1942,7 +2018,7 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
         "cidr_deploy_failed": {
             "event_type": "cidr_deploy_failed",
             "actor_username": actor_username,
-            "details": "Ошибки на 1 узел(ов): RU-1: timeout",
+            "details": "Ошибки на 1 узле: RU-1: timeout",
         },
         "cidr_ingest_partial": {
             "event_type": "cidr_ingest_partial",
@@ -1984,6 +2060,11 @@ def _preview_event_build_kwargs(event_key: str, *, actor_username: str) -> dict 
             "actor_username": "vpnuser",
             "details": "Здравствуйте, не подключается конфиг после обновления",
         },
+        "user_grace_cleanup": {
+            "event_type": "user_grace_cleanup",
+            "target_name": "vpnuser",
+            "details": "доступ истёк 3 мес. назад — удалить конфиги?",
+        },
         "unlock_redeem": {
             "event_type": "unlock_redeem",
             "actor_username": "vpnuser",
@@ -2003,9 +2084,20 @@ def _telegram_notify_backend(
     bot_token: str,
     **kwargs,
 ) -> None:
+    from app.services.event_webhooks import queue_telegram_retry
+
+    durable = event_type in _DURABLE_TG_EVENTS
     for user in recipients:
+        chat_id = user.telegram_id
+        on_result = None
+        if durable:
+
+            def on_result(ok, code, _message_id, chat_id=chat_id):
+                if not ok:
+                    queue_telegram_retry(event_type, chat_id, text, error_code=code)
+
         try:
-            result = send_tg_message(bot_token, user.telegram_id, text)
+            result = send_tg_message(bot_token, chat_id, text, on_result=on_result)
         except Exception:  # noqa: BLE001 - one recipient failure must not block the rest
             logger.warning(
                 "Telegram admin notify failed event=%s user_id=%s",
@@ -2020,6 +2112,8 @@ def _telegram_notify_backend(
                 event_type,
                 getattr(user, "id", None),
             )
+            if durable:
+                queue_telegram_retry(event_type, chat_id, text)
 
 
 register_notify_backend("telegram", _telegram_notify_backend)

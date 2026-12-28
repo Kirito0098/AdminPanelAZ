@@ -19,6 +19,8 @@ type NodeSummaryCardProps = {
 export default function NodeSummaryCard({ node, isActive, onSelect }: NodeSummaryCardProps) {
   const { isEnabled } = useFeatureModules()
   const showAwg2 = isEnabled('awg2')
+  // Узел не ответил: нули были бы неправдой.
+  const noData = Boolean(node.error)
   const servicesIncomplete =
     node.total_services > 0 && node.active_services < node.total_services
 
@@ -65,17 +67,17 @@ export default function NodeSummaryCard({ node, isActive, onSelect }: NodeSummar
       >
         <div>
           <dt className="text-muted-foreground">{protocolLabel('openvpn')}</dt>
-          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums">{node.connected_openvpn}</dd>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums">{noData ? '—' : node.connected_openvpn}</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">{protocolLabel('wireguard')}</dt>
-          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums">{node.connected_wireguard}</dd>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums">{noData ? '—' : node.connected_wireguard}</dd>
         </div>
         {showAwg2 && (
           <div>
             <dt className="text-muted-foreground">{protocolLabel('amneziawg2')}</dt>
             <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums">
-              {node.connected_amneziawg2 ?? 0}
+              {noData ? '—' : (node.connected_amneziawg2 ?? 0)}
             </dd>
           </div>
         )}
@@ -87,8 +89,14 @@ export default function NodeSummaryCard({ node, isActive, onSelect }: NodeSummar
               servicesIncomplete && 'text-amber-600 dark:text-amber-400',
             )}
           >
-            {node.active_services}
-            <span className="text-muted-foreground">/{node.total_services}</span>
+            {noData ? (
+              '—'
+            ) : (
+              <>
+                {node.active_services}
+                <span className="text-muted-foreground">/{node.total_services}</span>
+              </>
+            )}
           </dd>
         </div>
         <div>

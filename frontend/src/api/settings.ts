@@ -154,9 +154,6 @@ export async function getFeatureToggles() {
 export async function getLightHealth() {
   return apiFetch<{
     status: string
-    app: string
-    env: string
-    scenario_preset: string
     started_at?: string
   }>('/health')
 }
@@ -235,7 +232,7 @@ export async function applySecretsRotation(payload: {
   })
 }
 
-export async function updateSecuritySettings(data: Partial<SecuritySettings>) {
+export async function updateSecuritySettings(data: Partial<SecuritySettings> & { confirm_own_lockout?: boolean }) {
   return apiFetch<SecuritySettings>('/security', {
     method: 'PATCH',
     body: JSON.stringify(data),

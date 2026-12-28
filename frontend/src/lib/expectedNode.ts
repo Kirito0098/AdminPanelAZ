@@ -1,30 +1,37 @@
 /**
  * The active node is one panel-wide setting: another tab, admin, the Telegram bot or the Mini App
- * can switch it. Write requests name the node this tab shows, and the server refuses them (409)
- * when the active node is a different one.
+ * can switch it. Requests name the node this tab shows, and the server refuses them (409) when the
+ * active node is a different one. Reads count too: a list read from another node would later be
+ * saved over the shown one.
  */
 
 const EXPECTED_NODE_HEADER = 'X-Expected-Node-Id'
 const ACTIVE_NODE_CHANGED_CODE = 'active_node_changed'
 
-const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
-
 let expectedNodeId: number | null = null
 const listeners = new Set<() => void>()
+let shownWaiters: (() => void)[] = []
 
 export function setExpectedNodeId(id: number | null): void {
   expectedNodeId = id
 }
 
-export function applyExpectedNodeHeader(headers: Headers, method?: string): void {
+export function applyExpectedNodeHeader(headers: Headers): void {
   if (expectedNodeId === null) return
-  if (READ_METHODS.has((method || 'GET').toUpperCase())) return
   if (!headers.has(EXPECTED_NODE_HEADER)) headers.set(EXPECTED_NODE_HEADER, String(expectedNodeId))
 }
 
+/** Resolves once this tab knows its node again: the admin chose one, or the server is back on the shown one. */
+export function whenNodeShown(): Promise<void> {
+  return new Promise((resolve) => {
+    shownWaiters.push(resolve)
+  })
+}
+
+/** ``payload`` is the error body or its unwrapped ``detail``. */
 export function isActiveNodeChangedPayload(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object' || !('detail' in payload)) return false
-  const detail = (payload as { detail: unknown }).detail
+  if (!payload || typeof payload !== 'object') return false
+  const detail = 'detail' in payload ? payload.detail : payload
   return (
     typeof detail === 'object' &&
     detail !== null &&
@@ -65,6 +72,10 @@ export function createActiveNodeTracker() {
   const show = (id: number | null) => {
     shownNodeId = id
     setExpectedNodeId(id)
+    if (id === null) return
+    const waiters = shownWaiters
+    shownWaiters = []
+    for (const resolve of waiters) resolve()
   }
 
   return {
@@ -110,21 +121,21 @@ export async function refreshActiveNode<T extends { node: { id: number } | null 
   return outcome === 'stale' ? { outcome } : { outcome, active }
 }
 
-type NodeDeletionOutcome<T> = { moved: false } | { moved: true; active: T | null }
+type NodeDeletionOutcome<T, R> = { result: R } & ({ moved: false } | { moved: true; active: T | null })
 
 /**
  * Deletes a node from this tab. When it is the node the tab shows, the tab moves to the node the
  * server made active instead (local or another VPN node), without the "changed elsewhere" warning.
  * If that node is unknown, the tab names no node in writes until the next poll shows one.
  */
-export async function deleteNodeInTab<T extends { node: { id: number } | null }>(
+export async function deleteNodeInTab<T extends { node: { id: number } | null }, R>(
   tracker: ActiveNodeTracker,
   id: number,
-  deps: { deleteNode: (id: number) => Promise<unknown>; getActiveNode: () => Promise<T> },
-): Promise<NodeDeletionOutcome<T>> {
+  deps: { deleteNode: (id: number) => Promise<R>; getActiveNode: () => Promise<T> },
+): Promise<NodeDeletionOutcome<T, R>> {
   const deletingShown = tracker.beginDeletion(id)
-  await deps.deleteNode(id)
-  if (!deletingShown) return { moved: false }
+  const result = await deps.deleteNode(id)
+  if (!deletingShown) return { result, moved: false }
   let active: T | null = null
   try {
     active = await deps.getActiveNode()
@@ -132,7 +143,7 @@ export async function deleteNodeInTab<T extends { node: { id: number } | null }>
     active = null
   }
   tracker.finishActivation(active?.node?.id ?? null)
-  return { moved: true, active }
+  return { result, moved: true, active }
 }
 
 export function canReturnToShownNode(shownNodeId: number | null, nodes: { id: number }[]): boolean {

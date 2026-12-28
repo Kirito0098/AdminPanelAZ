@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime
 
@@ -23,9 +24,12 @@ from app.services.node_manager import (
 from app.services.node_mtls_certs import (
     ensure_panel_mtls_materials,
     generate_agent_cert_for_node,
+    panel_ca_ready,
     panel_mtls_ready,
     read_agent_bundle_for_node,
 )
+
+logger = logging.getLogger(__name__)
 
 _MTLS_HEALTH_ATTEMPTS = 12
 _MTLS_HEALTH_DELAY_SECONDS = 2.0
@@ -70,11 +74,38 @@ def _agent_answers_over_http(node: Node, api_key: str) -> bool:
     return True
 
 
+def _turn_off_mtls_in_agent_settings(node: Node, api_key: str) -> None:
+    """The agent runs over HTTP; without this its next restart may bring mTLS back. Best effort."""
+    adapter = RemoteNodeAdapter(host=node.host, port=node.port, api_key=api_key, mtls_enabled=False)
+    try:
+        adapter.disable_mtls(restart=False)
+    except Exception as exc:  # noqa: BLE001 - an old agent has no such command, the link itself works
+        logger.warning("node %s: cannot turn mTLS off in the agent settings: %s", node.id, exc)
+    finally:
+        adapter.close()
+
+
+def _require_ca_unless_first(db: Session, node: Node) -> None:
+    """A new CA cuts off every node that trusts the old one."""
+    if panel_ca_ready():
+        return
+    others = [
+        row.name
+        for row in db.query(Node).filter(Node.id != node.id, Node.mtls_enabled.is_(True)).order_by(Node.name)
+    ]
+    if others:
+        raise ValueError(
+            "В каталоге сертификатов панели нет ca.crt или ca.key. Новый центр сертификации отключил бы узлы "
+            f"с mTLS: {', '.join(others)}. Верните файлы из резервной копии или сначала переведите эти узлы на HTTP"
+        )
+
+
 def _enable_proxy_mtls_flag(db: Session, node: Node, actor: User) -> Node:
     """Flag-only mTLS for proxy nodes — certs are installed manually on proxy_agent.
 
     See docs/proxy-agent.md. Panel still needs CA/client materials to speak HTTPS.
     """
+    _require_ca_unless_first(db, node)
     ensure_panel_mtls_materials()
     if not panel_mtls_ready():
         raise RuntimeError(
@@ -102,7 +133,7 @@ def _enable_proxy_mtls_flag(db: Session, node: Node, actor: User) -> Node:
     return node
 
 
-def enable_mtls(db: Session, node: Node, actor: User) -> Node:
+def enable_mtls(db: Session, node: Node, actor: User, *, agent_already_switched: bool = False) -> Node:
     from app.services.node_transport import TRANSPORT_MTLS, resolve_transport_id
 
     if node.is_local:
@@ -117,6 +148,15 @@ def enable_mtls(db: Session, node: Node, actor: User) -> Node:
     if not api_key:
         raise ValueError("API-ключ узла недоступен")
 
+    if agent_already_switched:
+        node.transport = "mtls"
+        node.mtls_enabled = True
+        node.updated_at = datetime.utcnow()
+        db.commit()
+        update_node_from_health(node, check_node_health(node), db)
+        _log_mtls_enabled(db, node, actor)
+        return node
+
     pre_health = check_node_health(node, api_key_override=api_key)
     if pre_health.get("status") != "online":
         raise HTTPException(
@@ -125,8 +165,10 @@ def enable_mtls(db: Session, node: Node, actor: User) -> Node:
             or "Узел недоступен — включение mTLS требует доступного node agent по HTTP",
         )
 
+    _require_ca_unless_first(db, node)
     ensure_panel_mtls_materials()
-    generate_agent_cert_for_node(node.id, node.name)
+    # Always a fresh pair: turning mTLS off and on again is how certificates are reissued.
+    generate_agent_cert_for_node(node.id, force=True)
     bundle = read_agent_bundle_for_node(node.id)
 
     adapter = RemoteNodeAdapter(
@@ -166,6 +208,7 @@ def enable_mtls(db: Session, node: Node, actor: User) -> Node:
             db.add(node)
             db.commit()
             db.refresh(node)
+            _turn_off_mtls_in_agent_settings(node, api_key)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
@@ -187,9 +230,12 @@ def enable_mtls(db: Session, node: Node, actor: User) -> Node:
             )
 
     update_node_from_health(node, post_health, db)
+    _log_mtls_enabled(db, node, actor)
+    return node
 
-    settings = get_settings()
-    if settings.audit_log_enabled:
+
+def _log_mtls_enabled(db: Session, node: Node, actor: User) -> None:
+    if get_settings().audit_log_enabled:
         log_action(
             db,
             action="node_mtls_enable",
@@ -197,7 +243,6 @@ def enable_mtls(db: Session, node: Node, actor: User) -> Node:
             username=actor.username,
             details=f"name={node.name}, id={node.id}",
         )
-    return node
 
 
 def _disable_agent_mtls(node: Node, api_key: str) -> None:
@@ -230,7 +275,9 @@ def _disable_agent_mtls(node: Node, api_key: str) -> None:
         adapter.close()
 
 
-def disable_mtls(db: Session, node: Node, actor: User | None = None) -> Node:
+def disable_mtls(
+    db: Session, node: Node, actor: User | None = None, *, agent_already_switched: bool = False
+) -> Node:
     from app.services.node_transport import TRANSPORT_MTLS, resolve_transport_id
 
     if node.is_local:
@@ -241,7 +288,10 @@ def disable_mtls(db: Session, node: Node, actor: User | None = None) -> Node:
     if was_mtls_transport and _node_kind(node) != NODE_KIND_PROXY:
         api_key = get_api_key_plain(node)
         if api_key:
-            _disable_agent_mtls(node, api_key)
+            if agent_already_switched:
+                _turn_off_mtls_in_agent_settings(node, api_key)
+            else:
+                _disable_agent_mtls(node, api_key)
             was_mtls = True
 
     node.transport = "http"

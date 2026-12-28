@@ -276,3 +276,23 @@ def test_hung_firewall_probe_does_not_break_requests(monkeypatch):
     monkeypatch.setattr(firewall_tools_check.subprocess, "run", _hang)
 
     assert firewall_tools_check.check_firewall_tools().fully_ready is False
+
+
+def test_admin_is_warned_before_locking_themselves_out(client, db_factory):
+    from app.services.ip_restriction import ip_restriction_service as service
+
+    original = service.get_client_ip
+    service.get_client_ip = lambda _request: "198.51.100.7"
+    try:
+        payload = {"ip_restriction_enabled": True, "allowed_ips": ["203.0.113.0/24"]}
+        refused = client.patch("/api/security", json=payload)
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "own_ip_not_allowed"
+        assert _stored(_service_db(db_factory), "security_ip_restriction") != "true"
+
+        assert client.patch("/api/security", json={**payload, "confirm_own_lockout": True}).status_code == 200
+        # Settings that do not touch the list are saved as before, and switching off always works.
+        assert client.patch("/api/security", json={"scanner_max_attempts": 7}).status_code == 200
+        assert client.patch("/api/security", json={"ip_restriction_enabled": False}).status_code == 200
+    finally:
+        service.get_client_ip = original

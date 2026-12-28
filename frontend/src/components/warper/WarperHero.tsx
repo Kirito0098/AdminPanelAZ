@@ -4,19 +4,19 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
 import { DOCS } from '@/lib/docsUrls'
 import type { WarperHealthResponse } from '@/types'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
-import { warperToggleLabel } from './utils'
+import { warperSwitchOffDialog, warperToggleLabel } from './utils'
 
 interface WarperHeroProps {
   health: WarperHealthResponse | null
   loading: boolean
   nodeLabel: string
-  /** HA replica: переключение AZ-WARP недоступно, кнопка только просмотра. */
-  readonly?: boolean
   onRefresh: () => void
   onToggled: () => void
 }
@@ -40,9 +40,10 @@ function statusMeta(health: WarperHealthResponse | null) {
   return { label: 'Выключен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
 }
 
-export default function WarperHero({ health, loading, nodeLabel, readonly = false, onRefresh, onToggled }: WarperHeroProps) {
+export default function WarperHero({ health, loading, nodeLabel, onRefresh, onToggled }: WarperHeroProps) {
   const { success, error: notifyError } = useNotifications()
   const status = statusMeta(health)
+  const { confirm, dialogProps } = useConfirmDialog()
   const [toggling, setToggling] = useState(false)
   const canToggle = Boolean(health?.installed && !health.conflict_antizapret_warp)
 
@@ -60,7 +61,14 @@ export default function WarperHero({ health, loading, nodeLabel, readonly = fals
     }
   }
 
+  function handleClick() {
+    if (!health?.active) return void handleToggle()
+    confirm({ ...warperSwitchOffDialog(nodeLabel), onConfirm: handleToggle })
+  }
+
   return (
+    <>
+    <ConfirmDialogHost dialogProps={dialogProps} />
     <PageSectionHeader
       card
       icon={Cloud}
@@ -97,8 +105,8 @@ export default function WarperHero({ health, loading, nodeLabel, readonly = fals
           <Button
             size="sm"
             variant={health?.active ? 'secondary' : 'default'}
-            disabled={loading || toggling || !canToggle || readonly}
-            onClick={() => void handleToggle()}
+            disabled={loading || toggling || !canToggle}
+            onClick={handleClick}
           >
             <Power className="mr-1.5 h-4 w-4" />
             {warperToggleLabel(health)}
@@ -106,5 +114,6 @@ export default function WarperHero({ health, loading, nodeLabel, readonly = fals
         </>
       }
     />
+    </>
   )
 }

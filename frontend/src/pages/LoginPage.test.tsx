@@ -96,7 +96,7 @@ describe('LoginPage: поле 2FA по доступному фактору', () 
     renderAndSubmit()
 
     expect(await screen.findByRole('button', { name: 'Войти с passkey' })).toBeTruthy()
-    expect(screen.queryByLabelText('Код 2FA')).toBeNull()
+    expect(screen.queryByLabelText('Код из приложения или резервный')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Войти$/ })).toBeNull()
   })
 
@@ -110,7 +110,7 @@ describe('LoginPage: поле 2FA по доступному фактору', () 
     renderAndSubmit()
 
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Войти$/ })).toBeNull())
-    expect(screen.queryByLabelText('Код 2FA')).toBeNull()
+    expect(screen.queryByLabelText('Код из приложения или резервный')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Войти с passkey' })).toBeNull()
   })
 
@@ -123,7 +123,7 @@ describe('LoginPage: поле 2FA по доступному фактору', () 
     })
     renderAndSubmit()
 
-    expect(await screen.findByLabelText('Код 2FA')).toBeTruthy()
+    expect(await screen.findByLabelText('Код из приложения или резервный')).toBeTruthy()
     expect(screen.getByRole('button', { name: /^Войти$/ })).toBeTruthy()
   })
 })
@@ -152,14 +152,15 @@ describe('LoginPage: шаг 2FA и истёкший временный токе�
     api.login2FA.mockRejectedValue(new api.ApiError(message, 401))
     const container = renderAndSubmit()
 
-    fireEvent.change(await screen.findByLabelText('Код 2FA'), { target: { value: '123456' } })
+    fireEvent.change(await screen.findByLabelText('Код из приложения или резервный'), { target: { value: '123456' } })
     fireEvent.submit(container.querySelector('form') as HTMLFormElement)
 
-    await waitFor(() => expect(notif.error).toHaveBeenCalledWith(message))
     if (stays) {
-      expect(screen.getByLabelText('Код 2FA')).toBeTruthy()
+      expect(await screen.findByText(message)).toBeTruthy()
+      expect(screen.getByLabelText('Код из приложения или резервный')).toBeTruthy()
     } else {
-      await waitFor(() => expect(screen.queryByLabelText('Код 2FA')).toBeNull())
+      await waitFor(() => expect(notif.error).toHaveBeenCalledWith(message))
+      await waitFor(() => expect(screen.queryByLabelText('Код из приложения или резервный')).toBeNull())
     }
   })
 
@@ -167,7 +168,7 @@ describe('LoginPage: шаг 2FA и истёкший временный токе�
     auth.login.mockResolvedValue(totpChallenge)
     const container = renderAndSubmit()
 
-    await screen.findByLabelText('Код 2FA')
+    await screen.findByLabelText('Код из приложения или резервный')
     fireEvent.change(screen.getByLabelText('Логин'), { target: { value: '' } })
     fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: '' } })
     const form = container.querySelector('form') as HTMLFormElement

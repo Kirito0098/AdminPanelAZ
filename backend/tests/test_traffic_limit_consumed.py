@@ -11,7 +11,6 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.models import Node, UserTrafficSample, UserTrafficStatProtocol
 from app.services.traffic_limit import (
-    consumed_bytes_by_names,
     get_client_consumed_traffic_bytes,
     get_traffic_limit_period_bounds,
 )
@@ -105,10 +104,8 @@ def test_period_usage_sums_all_spellings_within_period(traffic):
     [
         {"node_id": 1, "period_days": 30},
         {"period_days": 30},
-        {"since": datetime(2020, 1, 1)},
-        None,
     ],
-    ids=["node", "all-nodes", "since", "user-list"],
+    ids=["node", "all-nodes"],
 )
 def test_limit_sum_is_one_aggregate_on_the_covering_index(traffic, window):
     engine = traffic.get_bind()
@@ -120,10 +117,7 @@ def test_limit_sum_is_one_aggregate_on_the_covering_index(traffic, window):
 
     event.listen(engine, "before_cursor_execute", _capture)
     try:
-        if window is None:
-            consumed_bytes_by_names(traffic, names_since=[("alice", datetime(2020, 1, 1))])
-        else:
-            get_client_consumed_traffic_bytes(traffic, client_name="alice", protocol_types={UDP, TCP}, **window)
+        get_client_consumed_traffic_bytes(traffic, client_name="alice", protocol_types={UDP, TCP}, **window)
     finally:
         event.remove(engine, "before_cursor_execute", _capture)
 

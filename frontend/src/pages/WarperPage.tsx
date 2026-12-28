@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { Activity, Globe, Library, Network, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
-import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import CatalogTab from '@/components/warper/CatalogTab'
 import DomainsTab from '@/components/warper/DomainsTab'
@@ -27,7 +26,7 @@ export default function WarperPage() {
   const { activeNode, loading: nodeLoading } = useNode()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
-  const haReplicaReadonly = useHaReplicaReadonly()
+  const onReplica = useHaReplicaReadonly()
   const [tab, setTab] = useState<WarperTab>('domains')
   // Вкладки с формами остаются смонтированными после первого открытия: иначе набранное теряется.
   const [visited, setVisited] = useState<ReadonlySet<WarperTab>>(new Set<WarperTab>(['domains']))
@@ -132,12 +131,16 @@ export default function WarperPage() {
 
   return (
     <div className="space-y-5">
-      <HaReplicaBanner />
+      {onReplica && (
+        <SettingsAlert variant="info" title="Активный узел — реплика">
+          Настройки AZ-WARP у каждого узла свои: с основного узла они не копируются. Настройте этот узел так же,
+          как основной.
+        </SettingsAlert>
+      )}
       <WarperHero
         health={health}
         loading={loading}
         nodeLabel={nodeLabel}
-        readonly={haReplicaReadonly}
         onRefresh={() => void load()}
         onToggled={() => void load()}
       />
@@ -146,7 +149,6 @@ export default function WarperPage() {
         health={health}
         activeNode={activeNode}
         loadError={loadError}
-        readonly={haReplicaReadonly}
         onToggled={() => void load()}
       />
 
@@ -208,14 +210,13 @@ export default function WarperPage() {
           <DomainsTab
             health={health}
             initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
-            readonly={haReplicaReadonly}
             onDomainsChange={setDomainCount}
             onDomainsPayload={setDomainsPayload}
           />
         </TabsContent>
 
         <TabsContent value="catalog" className="mt-0 focus-visible:outline-none">
-          <CatalogTab health={health} readonly={haReplicaReadonly} onDomainsChange={() => void load()} />
+          <CatalogTab health={health} onDomainsChange={() => void load()} />
         </TabsContent>
 
         <TabsContent
@@ -223,7 +224,7 @@ export default function WarperPage() {
           forceMount={keepMounted('ip-ranges')}
           className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
         >
-          <IpRangesTab health={health} readonly={haReplicaReadonly} />
+          <IpRangesTab health={health} />
         </TabsContent>
 
         <TabsContent value="monitoring" className="mt-0 focus-visible:outline-none">
@@ -240,7 +241,7 @@ export default function WarperPage() {
           forceMount={keepMounted('settings')}
           className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
         >
-          <SettingsTab health={health} readonly={haReplicaReadonly} onUpdated={() => void load()} />
+          <SettingsTab health={health} onUpdated={() => void load()} />
         </TabsContent>
       </Tabs>
       ) : !loading ? (

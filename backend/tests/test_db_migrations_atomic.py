@@ -195,7 +195,6 @@ def test_run_db_migrations_holds_exclusive_lock(file_engine, tmp_path: Path, mon
     observed: list[bool] = []
 
     monkeypatch.setattr(database, "_migrate_alert_rules_table", lambda: observed.append(_lock_is_held_elsewhere(lock_path)))
-    monkeypatch.setattr(database, "_seed_client_templates_for_nodes", lambda: None)
 
     database.run_db_migrations()
 
@@ -207,7 +206,6 @@ def test_run_db_migrations_holds_exclusive_lock(file_engine, tmp_path: Path, mon
 def test_run_db_migrations_adds_active_session_index_to_existing_db(file_engine, monkeypatch):
     with file_engine.begin() as conn:
         conn.execute(text("DROP INDEX ix_traffic_session_state_node_active"))
-    monkeypatch.setattr(database, "_seed_client_templates_for_nodes", lambda: None)
 
     database.run_db_migrations()
 
@@ -238,7 +236,6 @@ def test_seed_database_runs_all_schema_steps_under_one_lock(file_engine, tmp_pat
         "_migrate_alert_rules_table",
         lambda: observed.append(("migrations", _lock_is_held_elsewhere(lock_path))),
     )
-    monkeypatch.setattr(database, "_seed_client_templates_for_nodes", lambda: None)
     monkeypatch.setattr(
         main,
         "run_cidr_db_migrations",

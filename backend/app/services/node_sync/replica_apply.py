@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Node, NodeSyncGroup, ReplicaPendingChange
+from app.services.file_editor import EDITABLE_FILES, is_kresd_custom_key
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.antizapret_sync import heal_antizapret_drift
 from app.services.node_sync.client_sync import REPLICA_APPLY_TASK, ha_group_lock, ha_group_subject_key
@@ -53,7 +54,52 @@ def setup_tuning_updates(duplicate: bool, logs: bool) -> dict[str, str]:
     }
 
 
+def _apply_awg2_state(adapter, params: dict[str, Any]) -> None:
+    from app.database import SessionLocal
+    from app.services.node_sync.vpn_state_sync import sync_amneziawg2_state_from_primary
+
+    db = SessionLocal()
+    try:
+        primary = db.get(Node, params["primary_node_id"])
+        replica = db.get(Node, params["replica_node_id"])
+        if primary is None or replica is None:
+            raise RuntimeError("Узел HA-группы не найден")
+        sync_amneziawg2_state_from_primary(get_adapter_for_node(primary), adapter, db=db, replica_node=replica)
+    finally:
+        db.close()
+
+
+def _apply_config_files(adapter, params: dict[str, Any]) -> None:
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        primary = db.get(Node, params["primary_node_id"])
+        if primary is None:
+            raise RuntimeError("Основной узел HA-группы не найден")
+        source = get_adapter_for_node(primary)
+    finally:
+        db.close()
+    for file_key in params["files"]:
+        filename = EDITABLE_FILES[file_key]
+        adapter.write_config_file(filename, source.read_config_file(filename))
+
+
+def _apply_routing(_adapter, params: dict[str, Any]) -> None:
+    from app.services.background_tasks import background_task_service
+
+    background_task_service.make_routing_apply_for_node_callable(params["node_id"], recreate_profiles=False)()
+
+
+# Verify compares files and client names: it cannot see that one of these did not reach the replica.
+AWG2_STATE = "awg2_state"
+KRESD_FILES = "kresd_files"
+ROUTING_APPLY = "routing_apply"
+
 REPLICA_OPERATIONS: dict[str, _ReplicaOperation] = {
+    AWG2_STATE: _ReplicaOperation("AWG 2.0: ключи и настройки", _apply_awg2_state),
+    KRESD_FILES: _ReplicaOperation("Файлы Knot Resolver", _apply_config_files),
+    ROUTING_APPLY: _ReplicaOperation("Применение маршрутизации", _apply_routing),
     "dns_servers": _ReplicaOperation("DNS-серверы", lambda adapter, params: adapter.apply_dns_servers(**params)),
     "openvpn_tuning": _ReplicaOperation(
         "OpenVPN: профили и логи",
@@ -168,6 +214,55 @@ def _remember_change(
         row.revision += 1
         row.error = None
     db.commit()
+
+
+def record_replica_outcome(
+    db: Session, group_id: int, node_id: int, operation: str, params: dict[str, Any], error: str | None
+) -> None:
+    """Keep a failure until the replica accepts the same operation; success forgets it."""
+    if error is None:
+        db.query(ReplicaPendingChange).filter(
+            ReplicaPendingChange.group_id == group_id,
+            ReplicaPendingChange.node_id == node_id,
+            ReplicaPendingChange.operation == operation,
+        ).delete(synchronize_session=False)
+    else:
+        _remember_change(db, group_id, [node_id], operation, params)
+        db.query(ReplicaPendingChange).filter(
+            ReplicaPendingChange.group_id == group_id,
+            ReplicaPendingChange.node_id == node_id,
+            ReplicaPendingChange.operation == operation,
+        ).update({"error": error[:1000]}, synchronize_session=False)
+    db.commit()
+
+
+def record_file_transfer(
+    db: Session, group: NodeSyncGroup, transfer: dict[str, Any], file_keys: list[str], *, run_doall: bool
+) -> None:
+    """Verify sees the files of config/, but neither the Knot Resolver files nor a failed doall.sh."""
+    kresd_keys = [key for key in file_keys if is_kresd_custom_key(key)]
+    run_doall = run_doall and len(kresd_keys) < len(file_keys)
+    for entry in transfer.get("per_node") or []:
+        node_id = entry["node_id"]
+        failed = entry.get("status") != "success"
+        error = str(entry.get("error") or "файлы не переданы") if failed else None
+        if run_doall:
+            record_replica_outcome(db, group.id, node_id, ROUTING_APPLY, {"node_id": node_id}, error)
+        if not kresd_keys:
+            continue
+        done = {*(entry.get("transferred_files") or []), *(entry.get("unsupported_files") or [])}
+        owed = {key: True for key in kresd_keys if EDITABLE_FILES[key] not in done} if failed else {}
+        if owed:
+            params = {"primary_node_id": group.primary_node_id, "files": owed}
+            record_replica_outcome(db, group.id, node_id, KRESD_FILES, params, error)
+            continue
+        stored = (
+            db.query(ReplicaPendingChange.params)
+            .filter_by(group_id=group.id, node_id=node_id, operation=KRESD_FILES)
+            .scalar()
+        )
+        if stored and set(json.loads(stored)["files"]) <= set(kresd_keys):
+            record_replica_outcome(db, group.id, node_id, KRESD_FILES, {}, None)
 
 
 def pending_changes(db: Session, group: NodeSyncGroup) -> list[ReplicaPendingChange]:

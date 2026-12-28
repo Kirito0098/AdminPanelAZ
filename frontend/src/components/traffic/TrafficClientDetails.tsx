@@ -47,7 +47,7 @@ import { PercentBar } from '@/components/ui/percent-bar'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { formatDate, formatDateTime, formatTime, parseTimestamp } from '@/lib/datetime'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
-import { COL_VPN_IP } from '@/lib/uiLabels'
+import { COL_VPN_IP, TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import type { ClientAccessPolicy, TrafficChartData, TrafficClientRow, TrafficClientSessions } from '@/types'
 
 // VPN/AntiZapret — классы трафика, не протоколы: нейтральная пара,
@@ -177,6 +177,8 @@ export type TrafficClientDetailsProps = {
   chartData: TrafficChartData | null
   chartLoading: boolean
   retentionDays: number | null
+  chartError?: string | null
+  onChartRetry?: () => void
   chartMode: 'preset' | 'custom'
   chartPreset: TrafficPeriodPreset
   chartCustomFrom?: string
@@ -195,6 +197,8 @@ export default function TrafficClientDetails({
   row,
   chartData,
   chartLoading,
+  chartError,
+  onChartRetry,
   retentionDays,
   chartMode,
   chartPreset,
@@ -356,11 +360,11 @@ export default function TrafficClientDetails({
         <MetricTile
           label="Всего"
           value={formatBytes(row.total_bytes)}
-          sub={`RX ${formatBytes(row.total_received)} · TX ${formatBytes(row.total_sent)}`}
+          sub={`${TRAFFIC_DOWN} ${formatBytes(row.total_sent)} · ${TRAFFIC_UP} ${formatBytes(row.total_received)}`}
         />
         <MetricTile
           label="За период"
-          value={chartLoading && chartData == null ? '…' : formatBytes(chartData?.total ?? 0)}
+          value={chartData == null ? (chartLoading ? '…' : '—') : formatBytes(chartData.total ?? 0)}
           sub={chartPeriodLabel}
         />
       </div>
@@ -616,7 +620,7 @@ export default function TrafficClientDetails({
               <Activity size={16} />
               График трафика клиента
             </p>
-            <p className="text-xs text-muted-foreground">Дельта байт · {chartPeriodLabel}</p>
+            <p className="text-xs text-muted-foreground">{chartPeriodLabel}</p>
           </div>
           <TrafficPeriodControls
             retentionDays={chartRetentionDays}
@@ -749,6 +753,18 @@ export default function TrafficClientDetails({
                 </AreaChart>
               )}
             </ChartResponsive>
+          ) : chartError ? (
+            <EmptyState
+              icon={BarChart3}
+              title="График не загрузился"
+              description={chartError}
+              action={
+                <Button variant="outline" onClick={onChartRetry}>
+                  Повторить
+                </Button>
+              }
+              className="py-8"
+            />
           ) : (
             <EmptyState
               icon={BarChart3}

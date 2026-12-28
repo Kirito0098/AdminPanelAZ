@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from html import escape
 
 from app.services.telegram_api import send_message
@@ -9,6 +8,9 @@ from app.services.telegram_bot_data import build_dashboard_summary, build_server
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, is_admin, unlinked_message
 from app.services.telegram_bot_handlers.ui import format_bot_timestamp, nav_footer_keyboard, send_or_edit
 from app.services import telegram_bot_i18n as i18n
+from app.services.traffic_limit import human_bytes
+from app.services.user_closed_access import access_label
+from app.services.user_traffic_limit import user_consumed_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -23,17 +25,18 @@ async def handle_status(ctx: BotContext, *, message_id: int | None = None) -> No
         from app.services.telegram_bot_data import list_user_configs
 
         configs_count = len(list_user_configs(ctx.db, ctx.user))
-        until = ctx.user.access_until
-        until_text = (
-            until.strftime("%d.%m.%Y")
-            if isinstance(until, datetime)
-            else i18n.STATUS_USER_UNTIL_FOREVER
-        )
         text = i18n.STATUS_USER_BODY.format(
             title=i18n.STATUS_USER_TITLE,
             configs=configs_count,
-            until=escape(until_text),
+            access=escape(access_label(ctx.user)),
         )
+        if ctx.user.suspended_at is not None and ctx.user.suspend_reason_visible and ctx.user.suspend_reason:
+            text += i18n.STATUS_USER_REASON.format(reason=escape(ctx.user.suspend_reason))
+        if ctx.user.traffic_limit_bytes:
+            text += i18n.STATUS_USER_TRAFFIC.format(
+                used=human_bytes(user_consumed_bytes(ctx.user)) or "0 Б",
+                limit=human_bytes(ctx.user.traffic_limit_bytes),
+            )
         await send_or_edit(
             ctx,
             text,

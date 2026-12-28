@@ -12,7 +12,7 @@ export interface ApproveRequestInput {
   access_until?: string | null
   panel_login_enabled: boolean
   password?: string | null
-  preset_id?: number | null
+  traffic_limit_bytes?: number | null
 }
 
 export function buildApproveRequestPayload(data: ApproveRequestInput): ApproveRequest {
@@ -27,7 +27,7 @@ export function buildApproveRequestPayload(data: ApproveRequestInput): ApproveRe
     return { config_ids: data.config_ids ?? [], ...common }
   }
   return {
-    ...(data.preset_id != null ? { preset_id: data.preset_id } : {}),
+    ...(data.traffic_limit_bytes != null ? { traffic_limit_bytes: data.traffic_limit_bytes } : {}),
     node_ids: data.node_ids ?? [],
     protocols: data.protocols ?? [],
     config_count: data.config_count ?? 1,

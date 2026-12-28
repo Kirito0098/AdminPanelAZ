@@ -18,6 +18,7 @@ from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.deploy import compute_artifact_stamp
 from app.services.cidr.pipeline.orchestrator import run_compile, run_ingest, run_multi_deploy
+from app.services.env_file import CIDR_SCHEDULE_ENV_PREFIXES, adopt_env_file_settings
 from app.services.background_gate import run_long_background_step
 
 logger = logging.getLogger(__name__)
@@ -340,32 +341,20 @@ def _run_scheduled_refresh(settings: Settings) -> None:
 async def run_cidr_db_scheduler_loop() -> None:
     while True:
         try:
+            adopt_env_file_settings(CIDR_SCHEDULE_ENV_PREFIXES)
             settings = get_settings()
             if not _scheduler_may_run(settings):
-                await asyncio.sleep(3600)
+                await asyncio.sleep(60)
                 continue
 
             hour = max(0, min(23, int(settings.cidr_db_refresh_hour)))
             minute = max(0, min(59, int(settings.cidr_db_refresh_minute)))
             delay = _seconds_until_next_run(hour, minute)
-            logger.info(
-                "CIDR DB scheduler: next check in %.0f seconds (UTC %02d:%02d, every %d day(s))",
-                delay,
-                hour,
-                minute,
-                max(1, int(settings.cidr_db_refresh_interval_days or 1)),
-            )
-            await asyncio.sleep(delay)
-
-            settings = get_settings()
-            if not _scheduler_may_run(settings):
-                logger.info(
-                    "CIDR DB scheduler: skipped after wait "
-                    "(cidr_db_refresh_enabled=%s routing=%s)",
-                    settings.cidr_db_refresh_enabled,
-                    _is_routing_module_enabled(),
-                )
+            if delay > 60:
+                # Short naps: a new time or switch must work at once, not after the old slot.
+                await asyncio.sleep(60)
                 continue
+            await asyncio.sleep(delay)
 
             # Provider downloads, compile and deploy take minutes.
             await run_long_background_step(_run_scheduled_refresh, settings)

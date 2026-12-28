@@ -21,10 +21,11 @@ import {
   getEffectiveVisibleVpnProfiles,
   getMonitoring,
   getUsers,
+  getUnmanagedClients,
+  downloadProfileFile,
   importConfigsCsv,
   syncConfigs,
 } from '@/api/client'
-import { downloadUserConfigFile } from '@/api/users'
 import { buildDashboardSummary } from '@/lib/dashboardSummary'
 import { resolveDashboardCreateAvailability } from '@/lib/dashboardCreation'
 import {
@@ -49,6 +50,8 @@ import { NodeBadge } from '@/components/NodeSelector'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useNotifications } from '@/context/NotificationContext'
@@ -113,6 +116,7 @@ export default function DashboardPage() {
   const { success, error: notifyError, warning: notifyWarning, info: notifyInfo } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
   const { task: importTask, polling: importPolling, startPoll: startImportPoll } = useBackgroundTaskPoll()
+  const { confirm, dialogProps } = useConfirmDialog()
   const csvInputRef = useRef<HTMLInputElement>(null)
   const [csvExporting, setCsvExporting] = useState(false)
   const [csvImporting, setCsvImporting] = useState(false)
@@ -123,6 +127,7 @@ export default function DashboardPage() {
   const [summaryLoading, setSummaryLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [unmanaged, setUnmanaged] = useState<Awaited<ReturnType<typeof getUnmanagedClients>>>([])
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [policies, setPolicies] = useState<Record<string, ClientPoliciesResponseEntry>>({})
   const [policiesError, setPoliciesError] = useState<string | null>(null)
@@ -183,6 +188,21 @@ export default function DashboardPage() {
       cancelled = true
     }
   }, [user?.id, isAdmin, notifyError])
+
+  // Подсказка: если узел не ответил, о сбое скажут остальные запросы страницы.
+  useEffect(() => {
+    setUnmanaged([])
+    if (!isAdmin || activeNodeId == null || haReplicaReadonly || syncing) return
+    let cancelled = false
+    void getUnmanagedClients()
+      .then((items) => {
+        if (!cancelled) setUnmanaged(items)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin, activeNodeId, haReplicaReadonly, syncing])
 
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
@@ -349,8 +369,17 @@ export default function DashboardPage() {
       })
   }
 
+  const shownNodeIdRef = useRef(activeNodeId)
   useEffect(() => {
     if (nodeLoading) return
+    if (shownNodeIdRef.current !== activeNodeId) {
+      // Клиенты прежнего узла под именем нового: при сбое загрузки их приняли бы за его клиентов.
+      shownNodeIdRef.current = activeNodeId
+      setConfigs([])
+      setPolicies({})
+      setSummary(null)
+      setConnectionMap(null)
+    }
     load()
   }, [nodeLoading, activeNodeId])
 
@@ -376,15 +405,10 @@ export default function DashboardPage() {
   }, [isAdmin, notifyError])
 
   const handleDownload = async (config: VpnConfig, path: string, filename: string) => {
-    const ownerId = config.owner_id
-    if (ownerId == null) {
-      notifyError('У конфига не указан владелец — скачивание недоступно')
-      return
-    }
     try {
       let downloadName = filename
       await withInline(async () => {
-        const res = await downloadUserConfigFile(ownerId, config.id, path)
+        const res = await downloadProfileFile(config.id, path)
         const blob = await res.blob()
         downloadName =
           parseContentDispositionFilename(res.headers.get('Content-Disposition')) ?? filename
@@ -396,16 +420,28 @@ export default function DashboardPage() {
     }
   }
 
-  const handleSync = async () => {
+  const handleSync = async (confirmRemoved = 0) => {
     setSyncing(true)
     try {
       const result = await withInline(async () => {
-        const syncResult = await syncConfigs()
+        const syncResult = await syncConfigs(confirmRemoved)
         await load({ silent: true })
         return syncResult
       }, 'Синхронизация с AntiZapret...')
       success(result?.message || 'Конфигурации синхронизированы')
     } catch (err) {
+      const removal = err instanceof ApiError ? (err.payload as { code?: string; count?: number } | undefined) : undefined
+      if (removal?.code === 'sync_removes_clients' && removal.count) {
+        const count = removal.count
+        confirm({
+          title: 'Удалить клиентов из панели?',
+          description: (err as ApiError).message,
+          confirmLabel: `Удалить (${count}) и синхронизировать`,
+          destructive: true,
+          onConfirm: () => void handleSync(count),
+        })
+        return
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка синхронизации')
     } finally {
       setSyncing(false)
@@ -464,17 +500,25 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-4">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <PageSectionHeader
         card
         icon={Shield}
-        title="Клиенты"
-        titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
+        title={isAdmin ? 'Клиенты' : 'Мои конфиги'}
+        titleAddon={isAdmin ? <NodeBadge name={activeNode?.name} status={activeNode?.status} /> : undefined}
         description={
           <>
-            VPN-клиенты на узле{' '}
-            <strong className="font-medium text-foreground">{activeNode?.name ?? summary?.node_name ?? 'не выбран'}</strong>
-            {activeNode?.is_local ? ' (локальный controller)' : activeNode ? ' (удалённый node agent)' : ''}.
-            OpenVPN и WG/AWG 1.5.
+            {isAdmin ? (
+              <>
+                Файлы для подключения и доступ клиентов на узле{' '}
+                <strong className="font-medium text-foreground">
+                  {activeNode?.name ?? summary?.node_name ?? 'не выбран'}
+                </strong>
+                .
+              </>
+            ) : (
+              'Файлы для подключения к VPN на всех ваших серверах.'
+            )}
             {!isAdmin && user?.access_until ? ` Доступ до ${formatDate(user.access_until)}.` : ''}
           </>
         }
@@ -489,7 +533,7 @@ export default function DashboardPage() {
                   icon={syncing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                   label={syncing ? 'Синхронизация...' : 'Синхронизировать'}
                   shortLabel={syncing ? '...' : 'Синхр.'}
-                  onClick={handleSync}
+                  onClick={() => void handleSync()}
                   disabled={syncing || haReplicaReadonly}
                 />
                 <ToolbarButton
@@ -534,7 +578,7 @@ export default function DashboardPage() {
                 size="lg"
                 variant="default"
                 icon={<Plus size={18} />}
-                label="Новый клиент"
+                label={isAdmin ? 'Новый клиент' : 'Новый конфиг'}
                 shortLabel="Новый"
                 onClick={() => setShowForm(true)}
                 disabled={quotaReached || haReplicaReadonly}
@@ -598,6 +642,18 @@ export default function DashboardPage() {
         </SettingsAlert>
       )}
 
+      {unmanaged.length > 0 && (
+        <SettingsAlert variant="warning" title={`На узле есть клиенты, которых нет в панели: ${unmanaged.length}`}>
+          {unmanaged
+            .slice(0, 10)
+            .map((item) => `${item.client_name} (${protocolLabel(item.vpn_type)})`)
+            .join(', ')}
+          {unmanaged.length > 10 ? ` и ещё ${unmanaged.length - 10}` : ''}. Они могут подключаться, но сроки, лимиты и
+          блокировки панели на них не действуют. Нажмите «Синхронизировать», чтобы добавить их в панель, затем
+          назначьте владельца или удалите лишних.
+        </SettingsAlert>
+      )}
+
       {summaryLoading && !summary && (
         <div className="rounded-xl border bg-card p-6">
           <Spinner label="Загрузка сводки узла..." className="py-8" />
@@ -607,7 +663,7 @@ export default function DashboardPage() {
       {summary && (
         <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'xl:grid-cols-4' : 'xl:grid-cols-2')}>
           <MetricCard
-            label={isAdmin ? 'Всего клиентов' : 'Мои конфигурации'}
+            label={isAdmin ? 'Всего клиентов' : 'Всего'}
             value={String(summary.total_configs)}
             sub={`${protocolLabel('openvpn')} ${summary.openvpn_configs} · ${protocolLabel('wireguard')} ${summary.wireguard_configs}${summary.amneziawg2_configs ? ` · ${protocolLabel('amneziawg2')} ${summary.amneziawg2_configs}` : ''}`}
             icon={Users}
@@ -737,12 +793,18 @@ export default function DashboardPage() {
           <div className="p-6">
             <EmptyState
               icon={Shield}
-              title="Нет конфигураций"
-              description="Создайте первого VPN-клиента или синхронизируйте существующие с AntiZapret."
+              title={isAdmin ? 'Клиентов пока нет' : 'Конфигов пока нет'}
+              description={
+                isAdmin
+                  ? 'Создайте первого клиента или загрузите тех, кто уже есть на сервере.'
+                  : canCreateClient
+                    ? 'Создайте конфиг или попросите администратора.'
+                    : 'Обратитесь к администратору: он выдаст файл для подключения.'
+              }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {user?.role === 'admin' && (
-                    <Button variant="outline" onClick={handleSync} disabled={syncing || haReplicaReadonly}>
+                    <Button variant="outline" onClick={() => void handleSync()} disabled={syncing || haReplicaReadonly}>
                       {syncing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                       Синхронизировать
                     </Button>
@@ -753,7 +815,7 @@ export default function DashboardPage() {
                       disabled={quotaReached || haReplicaReadonly}
                     >
                       <Plus size={16} />
-                      Создать клиента
+                      {isAdmin ? 'Создать клиента' : 'Создать конфиг'}
                     </Button>
                   )}
                 </div>

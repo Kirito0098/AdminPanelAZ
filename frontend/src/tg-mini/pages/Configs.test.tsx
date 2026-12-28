@@ -32,9 +32,6 @@ const api = vi.hoisted(() => ({
     exists: false,
     url: null,
     created_at: null,
-    expires_at: null,
-    ttl_days: 30,
-    expired: false,
   })),
   createTgPortalLink: vi.fn(),
   rotateTgPortalLink: vi.fn(),
@@ -148,7 +145,7 @@ describe('UserConfigs', () => {
     api.redeemTgMeCode.mockRejectedValueOnce(new ApiError('Ключ уже использован', 400))
     render(<Configs />)
 
-    fireEvent.change(await screen.findByLabelText('Unlock-ключ продления'), { target: { value: 'K-1' } })
+    fireEvent.change(await screen.findByLabelText('Ключ продления'), { target: { value: 'K-1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Продлить' }))
 
     expect(await screen.findByText('Ключ уже использован')).toBeTruthy()

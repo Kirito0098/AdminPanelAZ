@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import (
+    BackgroundTask,
     ConnectionCountSample,
     NodeResourceSample,
     OpenVpnBufferGuardEvent,
@@ -39,6 +40,7 @@ REFRESH_TOKEN_EXPIRED_GRACE_DAYS = 7
 REBOOT_REQUEST_RETENTION_DAYS = 30
 BUFFER_GUARD_EVENT_RETENTION_DAYS = 30
 
+BACKGROUND_TASK_RETENTION_DAYS = 90
 NOTIFICATION_RETENTION_DAYS = 30
 RECEIPT_CLEAR_DAYS = 30
 ARCHIVE_RETENTION_DAYS = 365
@@ -164,6 +166,14 @@ def run_retention_purge(db: Session) -> dict[str, int]:
         OpenVpnBufferGuardEvent,
         OpenVpnBufferGuardEvent.ban_expires_at.is_(None),
         OpenVpnBufferGuardEvent.created_at < now - timedelta(days=BUFFER_GUARD_EVENT_RETENTION_DAYS),
+        batch_size=batch_size,
+    )
+
+    counts["background_task"] = _purge_where(
+        db,
+        BackgroundTask,
+        BackgroundTask.status.not_in(("queued", "running")),
+        BackgroundTask.created_at < now - timedelta(days=BACKGROUND_TASK_RETENTION_DAYS),
         batch_size=batch_size,
     )
 

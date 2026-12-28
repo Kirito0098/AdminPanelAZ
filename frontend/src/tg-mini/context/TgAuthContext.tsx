@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiError } from '@/api/client'
 import { isDocumentHidden } from '@/hooks/useIntervalWhenVisible'
 import { setActiveTimeZone } from '@/lib/datetime'
-import { applyThemeClass, normalizeTheme } from '@/lib/theme'
 import { getFeatureModules } from '@/api/settings'
 import {
   clearTgToken,
@@ -22,6 +21,8 @@ const FEATURE_VISIBILITY_REFRESH_COOLDOWN_MS = 60_000
 interface TgAuthContextValue {
   status: AuthStatus
   error: string | null
+  /** Вход отклонён (401/403): аккаунт не привязан. Остальные ошибки — временный сбой. */
+  notLinked: boolean
   settings: TgMiniSettings | null
   features: Record<string, boolean>
   featuresReady: boolean
@@ -34,6 +35,7 @@ const TgAuthContext = createContext<TgAuthContextValue | null>(null)
 export function TgAuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [notLinked, setNotLinked] = useState(false)
   const [settings, setSettings] = useState<TgMiniSettings | null>(null)
   const [features, setFeatures] = useState<Record<string, boolean>>({})
   const [featuresReady, setFeaturesReady] = useState(false)
@@ -43,7 +45,6 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
   const loadSettings = useCallback(async (opts?: { retry?: boolean }) => {
     const data = await getTgSettings({ retry: opts?.retry ?? true })
     setSettings(data)
-    applyThemeClass(normalizeTheme(data.theme))
     if (data.timezone) setActiveTimeZone(data.timezone)
     return data
   }, [])
@@ -123,6 +124,7 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
       clearTgToken()
       const message = err instanceof ApiError ? err.message : 'Ошибка авторизации'
       setError(message)
+      setNotLinked(err instanceof ApiError && (err.status === 401 || err.status === 403))
       setFeatures({})
       setFeaturesReady(false)
       setStatus('error')
@@ -157,13 +159,14 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
     () => ({
       status,
       error,
+      notLinked,
       settings,
       features,
       featuresReady,
       isAdmin: settings?.role === 'admin',
       retryAuth: authenticate,
     }),
-    [authenticate, error, features, featuresReady, settings, status],
+    [authenticate, error, notLinked, features, featuresReady, settings, status],
   )
 
   return <TgAuthContext.Provider value={value}>{children}</TgAuthContext.Provider>

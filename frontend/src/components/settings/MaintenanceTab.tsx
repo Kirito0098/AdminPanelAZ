@@ -54,8 +54,11 @@ import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { useNotifications } from '@/context/NotificationContext'
 import { useNode } from '@/context/NodeContext'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { copyText } from '@/lib/clipboard'
 import { DOCS } from '@/lib/docsUrls'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { cn } from '@/lib/utils'
@@ -110,6 +113,7 @@ function ActionRow({
   actionLabel,
   busyLabel,
   busy,
+  disabled = false,
   variant = 'outline',
   onRun,
 }: {
@@ -121,6 +125,7 @@ function ActionRow({
   actionLabel: string
   busyLabel: string
   busy: boolean
+  disabled?: boolean
   variant?: 'default' | 'outline'
   onRun: () => void
 }) {
@@ -148,7 +153,7 @@ function ActionRow({
         size="sm"
         variant={variant}
         className="shrink-0 gap-1.5 sm:w-auto"
-        disabled={busy}
+        disabled={busy || disabled}
         onClick={onRun}
       >
         <Icon size={14} className={busy ? 'animate-spin' : ''} />
@@ -158,9 +163,17 @@ function ActionRow({
   )
 }
 
+const RETENTION_FIELDS = [
+  { key: 'traffic_sample_retention_days', label: 'Трафик' },
+  { key: 'traffic_session_retention_days', label: 'Сессии' },
+  { key: 'action_log_retention_days', label: 'Журнал' },
+  { key: 'resource_metrics_retention_days', label: 'Метрики' },
+] as const
+
 export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const { success, error: notifyError } = useNotifications()
   const { activeNode } = useNode()
+  const haReplicaReadonly = useHaReplicaReadonly()
   const { confirm, dialogProps } = useConfirmDialog()
   const { withInline, trackBackgroundTask } = useProgress()
   const [service, setService] = useState<string>(SERVICES[0])
@@ -174,6 +187,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [rebootCancelling, setRebootCancelling] = useState<string | null>(null)
   const [rebootScheduling, setRebootScheduling] = useState(false)
   const [retention, setRetention] = useState<RetentionSettings | null>(null)
+  const [savedRetention, setSavedRetention] = useState<RetentionSettings | null>(null)
   const [purgingPhotos, setPurgingPhotos] = useState(false)
   const [retentionError, setRetentionError] = useState(false)
   const [retentionSaving, setRetentionSaving] = useState(false)
@@ -197,6 +211,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     void getRetentionSettings()
       .then((snapshot) => {
         setRetention(snapshot)
+        setSavedRetention(snapshot)
       })
       .catch(() => setRetentionError(true))
   }, [])
@@ -345,6 +360,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     try {
       const updated = await updateRetentionSettings(snapshot)
       setRetention(updated)
+      setSavedRetention(updated)
       success('Настройки очистки сохранены')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки очистки')
@@ -353,12 +369,47 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
+  /** Короче срок — ближайшая очистка сотрёт лишнее без возврата, поэтому сначала вопрос. */
+  const requestSaveRetention = (snapshot: RetentionSettings) => {
+    const invalid = validateRetention(snapshot)
+    if (invalid) {
+      notifyError(invalid)
+      return
+    }
+    const shortened = RETENTION_FIELDS.filter(({ key }) => savedRetention && snapshot[key] < savedRetention[key])
+    if (shortened.length === 0) {
+      void saveRetention(snapshot)
+      return
+    }
+    confirm({
+      title: 'Хранить данные меньше?',
+      description: 'При ближайшей очистке панель удалит более старые записи. Вернуть их можно только из резервной копии.',
+      alert: {
+        variant: 'warning',
+        title: 'Будут удалены',
+        children: (
+          <ul className="list-disc space-y-1 pl-4">
+            {shortened.map(({ key, label }) => (
+              <li key={key}>
+                {label}: старше {snapshot[key]} дн. (сейчас хранится {savedRetention?.[key]} дн.)
+              </li>
+            ))}
+          </ul>
+        ),
+      },
+      confirmLabel: 'Сохранить сроки',
+      destructive: true,
+      onConfirm: () => saveRetention(snapshot),
+    })
+  }
+
   /** Переключатель сохраняет только себя: набранные, но не сохранённые сроки остаются в форме. */
   const toggleRetention = async (enabled: boolean) => {
     setRetentionSaving(true)
     try {
       const updated = await updateRetentionSettings({ enabled })
       setRetention((prev) => (prev ? { ...prev, enabled: updated.enabled } : updated))
+      setSavedRetention((prev) => (prev ? { ...prev, enabled: updated.enabled } : updated))
       success('Настройки очистки сохранены')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки очистки')
@@ -390,12 +441,22 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
   }
 
+  const retentionDirty =
+    retention != null && savedRetention != null && JSON.stringify(retention) !== JSON.stringify(savedRetention)
+  useUnsavedGuard(retentionDirty)
+
+  const activeNodeLine = (
+    <>
+      Узел: <strong>{activeNode?.name ?? 'активный'}</strong>
+    </>
+  )
+
   const handleRestartService = () => {
     confirm({
       title: 'Перезапустить службу?',
       description: (
         <>
-          Служба <strong>{getVpnServiceLabel(service)}</strong> будет перезапущена.
+          Служба <strong>{getVpnServiceLabel(service)}</strong> будет перезапущена. {activeNodeLine}
         </>
       ),
       alert: {
@@ -413,7 +474,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
 
   const copyPath = async (path: string) => {
     try {
-      await navigator.clipboard.writeText(path)
+      if (!(await copyText(path))) throw new Error('copy')
       success('Путь скопирован')
     } catch {
       notifyError('Не удалось скопировать')
@@ -480,6 +541,11 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
+          {haReplicaReadonly && (
+            <p className="text-sm text-muted-foreground">
+              Активный узел — реплика. Эти действия запускают на основном узле, реплика получит изменения сама.
+            </p>
+          )}
           <ActionRow
             icon={Sparkles}
             title="Полное обновление"
@@ -489,21 +555,30 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             actionLabel="Запустить обновление"
             busyLabel="Запуск..."
             busy={busy === 'doall'}
+            disabled={haReplicaReadonly}
             variant="default"
-            onRun={async () => {
-              setBusy('doall')
-              try {
-                const resp = await runDoall()
-                trackBackgroundTask(resp.task_id, {
-                  onComplete: () => success(resp.message || 'Обновление VPN завершено'),
-                  onError: (task, message) => notifyError(task?.error || task?.message || message),
-                })
-              } catch (err) {
-                notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
-              } finally {
-                setBusy(null)
-              }
-            }}
+            onRun={() =>
+              confirm({
+                title: 'Запустить полное обновление?',
+                description: activeNodeLine,
+                alert: { variant: 'warning', children: 'Списки и маршруты пересоберутся, службы AntiZapret перезапустятся: клиенты могут кратковременно отключиться.' },
+                confirmLabel: 'Запустить обновление',
+                onConfirm: async () => {
+                  setBusy('doall')
+                  try {
+                    const resp = await runDoall()
+                    trackBackgroundTask(resp.task_id, {
+                      onComplete: () => success(resp.message || 'Обновление VPN завершено'),
+                      onError: (task, message) => notifyError(task?.error || task?.message || message),
+                    })
+                  } catch (err) {
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
+                  } finally {
+                    setBusy(null)
+                  }
+                },
+              })
+            }
           />
           <ActionRow
             icon={RotateCcw}
@@ -514,20 +589,29 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
             actionLabel="Пересоздать профили"
             busyLabel="Выполняется..."
             busy={busy === 'recreate'}
-            onRun={async () => {
-              setBusy('recreate')
-              try {
-                const resp = await recreateProfiles()
-                trackBackgroundTask(resp.task_id, {
-                  onComplete: () => success(resp.message || 'Профили пересозданы'),
-                  onError: (task, message) => notifyError(task?.error || task?.message || message),
-                })
-              } catch (err) {
-                notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
-              } finally {
-                setBusy(null)
-              }
-            }}
+            disabled={haReplicaReadonly}
+            onRun={() =>
+              confirm({
+                title: 'Пересоздать профили клиентов?',
+                description: activeNodeLine,
+                alert: { variant: 'warning', children: 'Все файлы .ovpn и WireGuard на узле будут созданы заново по текущим настройкам. Клиенты могут переподключиться.' },
+                confirmLabel: 'Пересоздать профили',
+                onConfirm: async () => {
+                  setBusy('recreate')
+                  try {
+                    const resp = await recreateProfiles()
+                    trackBackgroundTask(resp.task_id, {
+                      onComplete: () => success(resp.message || 'Профили пересозданы'),
+                      onError: (task, message) => notifyError(task?.error || task?.message || message),
+                    })
+                  } catch (err) {
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
+                  } finally {
+                    setBusy(null)
+                  }
+                },
+              })
+            }
           />
         </CardContent>
       </Card>
@@ -536,8 +620,8 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
         open={maintenanceOpen}
         onOpenChange={setMaintenanceOpen}
         icon={<HardDrive size={16} />}
-        title="Хранение и карта"
-        description="Автоочистка журналов, метрик и трафика; база стран для дашборда"
+        title="Хранение и страны по IP"
+        description="Автоочистка журналов, метрик и трафика; страна и провайдер у подключений"
       >
         {retentionError && (
           <LoadError
@@ -585,6 +669,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={activePresetId === preset.id}
                           onClick={() => applyRetentionPreset(preset)}
                           className={cn(
                             'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
@@ -609,6 +694,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                         <button
                           key={h}
                           type="button"
+                          aria-pressed={retention.interval_hours === h}
                           onClick={() => setRetention({ ...retention, interval_hours: h })}
                           className={cn(
                             'rounded-lg border px-3 py-1.5 text-sm transition-colors',
@@ -715,8 +801,11 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                   </div>
                 </div>
 
-                <div className="flex justify-end">
-                  <Button type="button" disabled={retentionSaving} onClick={() => void saveRetention(retention)}>
+                <div className="flex flex-wrap items-center justify-end gap-3">
+                  {retentionDirty && (
+                    <span className="text-xs text-amber-700 dark:text-amber-400">Есть несохранённые изменения</span>
+                  )}
+                  <Button type="button" disabled={retentionSaving || !retentionDirty} onClick={() => requestSaveRetention(retention)}>
                     <Save size={16} />
                     {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
                   </Button>
@@ -739,6 +828,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                 size="icon"
                 className="h-7 w-7 shrink-0"
                 disabled={geoIpLoading}
+                aria-label="Обновить состояние базы стран"
                 onClick={() => void loadGeoIpStatus()}
               >
                 <RefreshCw size={13} className={geoIpLoading ? 'animate-spin' : ''} />

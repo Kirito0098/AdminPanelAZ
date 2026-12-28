@@ -23,6 +23,7 @@ export interface NodeTransportSshFields {
 
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
   transport: NodeTransportId
+  confirm_plain_http?: boolean
 }
 
 export interface NodeTransportPreflightResult {
@@ -35,10 +36,12 @@ export interface NodeTransportPreflightResult {
   probe_error?: string | null
   ssh_host_key_fingerprint?: string | null
   requires_host_key_confirmation?: boolean
+  requires_http_confirmation?: boolean
 }
 
 export interface Node {
   id: number
+  agent_outdated?: boolean
   name: string
   portal_label?: string | null
   host: string
@@ -59,6 +62,8 @@ export interface Node {
   linked_vpn_node_id?: number | null
   last_seen_at?: string | null
   awg2_installed?: boolean | null
+  /** Только в списке узлов. */
+  client_count?: number
   metadata: Record<string, unknown>
   created_at: string
   updated_at: string
@@ -146,6 +151,8 @@ export interface NodeSyncVerifyResult {
   summary: string
   openvpn_profile_certs?: OpenVpnProfileCertsVerify
   file_detail_unavailable?: NodeSyncFileDetailNote[]
+  /** Ручной режим: на реплике другие блокировки или сроки у этих клиентов. */
+  policy_differences?: { node_id: number; node_name?: string | null; clients: string[] }[]
 }
 
 interface NodeSyncGroupMember {
@@ -173,6 +180,8 @@ export interface NodeSyncGroup {
   ready?: boolean | null
   sync_mode: HaSyncMode
   sync_status: SyncStatus
+  /** Полной синхронизации ещё не было: на реплику ничего не отправляется. */
+  awaiting_first_sync?: boolean
   last_sync_at?: string | null
   last_verify_at?: string | null
   last_sync_task_id?: string | null
@@ -400,6 +409,9 @@ export interface VpnConfig {
   ha_sync_task_id?: string | null
   /** Set when a renewed certificate could not revoke the superseded ones. */
   cert_renew_warning?: string | null
+  /** Сервер конфига и можно ли им управлять: абонент видит конфиги всех серверов. */
+  node_label?: string | null
+  on_active_node?: boolean
   /** Issued VPN tunnel IP (WireGuard AllowedIPs / OpenVPN virtual address). */
   local_ip?: string | null
   profile_files: Array<{
@@ -566,8 +578,10 @@ export interface NocIncidentItem {
   severity: 'info' | 'warning' | 'danger'
   title: string
   detail?: string | null
-  at: string
+  /** null: сломано сейчас, но с какого времени — неизвестно. */
+  at?: string | null
   href?: string | null
+  resolved?: boolean
 }
 
 export interface NocIncidentsResponse {
@@ -581,6 +595,8 @@ export interface ConnectionHistoryPoint {
   wireguard: number
   amneziawg2?: number
   total: number
+  /** Сколько узлов не ответили: сумма неполная. */
+  nodes_silent?: number
 }
 
 export interface ConnectionHistoryResponse {
@@ -589,6 +605,7 @@ export interface ConnectionHistoryResponse {
   scope: string
   ha_mode?: 'dedupe' | 'raw'
   points: ConnectionHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface OpenVpnEventProfile {
@@ -652,6 +669,12 @@ export interface BackupEntry {
   summary: string
   /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
   encrypted?: boolean
+  /** Узел, с которого сняты списки AntiZapret и слой AWG 2.0. */
+  node_name?: string | null
+  /** Тот же узел в этой панели; null — выбирает администратор. */
+  restore_node_id?: number | null
+  /** VPN-узлы, чьи списки и слой AWG 2.0 в копию не вошли. */
+  skipped_nodes?: string[]
   /** Что не вошло в только что созданную копию. */
   warnings?: string[]
   restore_message?: string | null
@@ -673,6 +696,8 @@ export interface BackupSettings {
   backup_awg2_enabled: boolean
   retention_count: number
   backup_password_set: boolean
+  last_auto_backup_at?: string | null
+  last_auto_backup_error?: string | null
 }
 
 export interface MonitorSettings {
@@ -699,6 +724,8 @@ export interface AlertRule {
   cooldown_minutes: number
   enabled: boolean
   last_triggered_at: string | null
+  active_since?: string | null
+  resolved_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -820,6 +847,8 @@ export interface ChangelogBlock {
 }
 
 export interface LatestChangelog {
+  /** Последняя версия в CHANGELOG установленного кода. */
+  installed_version?: string
   success: boolean
   version?: string
   date?: string
@@ -1641,6 +1670,9 @@ export interface EventWebhookSettings {
   secret_configured: boolean
   enabled: boolean
   events: EventWebhookEventToggle[]
+  pending_count?: number
+  failed_count?: number
+  last_error?: string | null
 }
 
 export interface AuditStreamSettings {
@@ -1992,6 +2024,7 @@ export interface ResourceHistory {
   period: string
   sample_count: number
   points: ResourceHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface PanelResourceHistoryPoint {
@@ -2021,6 +2054,7 @@ export interface PanelResourceHistory {
   period: string
   sample_count: number
   points: PanelResourceHistoryPoint[]
+  gaps?: string[]
 }
 
 export interface PanelResourceCurrent {
@@ -2726,6 +2760,8 @@ export interface ProvisioningConfigNode {
   node_label: string
   vpn_type: VpnType
   config_id: number | null
+  blocked?: boolean
+  blocked_until?: string | null
 }
 
 interface ProvisioningConfig {
@@ -2766,6 +2802,7 @@ export interface UserProvisionedCreate {
   protocols: string[]
   config_count: number
   config_quota?: number | null
+  traffic_limit_bytes?: number | null
   access_until?: string | null
   panel_login_enabled: boolean
   password?: string | null
@@ -3056,7 +3093,4 @@ export interface TgPortalLink {
   exists: boolean
   url: string | null
   created_at: string | null
-  expires_at: string | null
-  ttl_days: number
-  expired: boolean
 }

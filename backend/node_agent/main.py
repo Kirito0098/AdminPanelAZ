@@ -13,6 +13,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -36,9 +37,11 @@ from app.services.file_editor import KRESD_CUSTOM_UNITS
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
 from app.services.node_agent_provision import disable_mtls_provision, provision_mtls
 from app.services.node_agent_env import node_agent_env_lock, resolve_node_agent_env_file
+from app.services import node_update
 from app.services.node_update import (
     apply_node_update,
     check_agent_updates,
+    remember_running_commit,
     resolve_repo_root,
     schedule_agent_restart,
 )
@@ -82,6 +85,10 @@ logger = logging.getLogger("node_agent")
 _MUTATION_LOCK = threading.RLock()
 _mutation_lock_depth = 0
 _mutation_lock_handle = None
+# The panel drops a client block after 30 s; a command started later would run behind its back.
+MUTATION_LOCK_WAIT_SECONDS = 20.0
+# A hung operation must not forbid the restart forever.
+RESTART_LOCK_WAIT_SECONDS = 30 * 60.0
 _WARPER_UPDATE_LOCK = threading.Lock()
 
 
@@ -92,10 +99,33 @@ def _mutation_lock_path() -> Path | None:
     return Path(raw) / "agent-mutations.lock"
 
 
+def _node_busy_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Узел занят другой операцией, команда не выполнена — повторите через минуту",
+    )
+
+
+def _flock_until(handle, deadline: float) -> None:
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                raise _node_busy_error() from None
+            time.sleep(0.1)
+
+
 @contextmanager
-def _agent_mutation_lock():
+def _agent_mutation_lock(wait_seconds: float | None = None):
     global _mutation_lock_depth, _mutation_lock_handle
-    with _MUTATION_LOCK:
+    wait_seconds = MUTATION_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+    deadline = time.monotonic() + wait_seconds
+    if not _MUTATION_LOCK.acquire(timeout=wait_seconds):
+        raise _node_busy_error()
+    try:
         if _mutation_lock_depth == 0:
             lock_path = _mutation_lock_path()
             if lock_path is not None:
@@ -103,7 +133,7 @@ def _agent_mutation_lock():
                 try:
                     lock_path.parent.mkdir(parents=True, exist_ok=True)
                     handle = lock_path.open("a+", encoding="utf-8")
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                    _flock_until(handle, deadline)
                     _mutation_lock_handle = handle
                 except OSError:
                     if handle is not None:
@@ -122,6 +152,27 @@ def _agent_mutation_lock():
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 finally:
                     handle.close()
+    finally:
+        _MUTATION_LOCK.release()
+
+
+@contextmanager
+def _restart_guard():
+    """Hold the operation lock until systemd stops the agent."""
+    lock = _agent_mutation_lock(RESTART_LOCK_WAIT_SECONDS)
+    try:
+        lock.__enter__()
+    except HTTPException:
+        logger.warning("node agent: restarting although an operation still holds the lock")
+        yield
+        return
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+node_update.agent_restart_guard = _restart_guard
 
 
 def _run_mutation(fn, *args, **kwargs):
@@ -320,6 +371,7 @@ async def _node_agent_lifespan(_: FastAPI):
         )
     except Exception:  # noqa: BLE001 - permission tightening must not prevent the agent from starting
         pass
+    remember_running_commit(resolve_repo_root())
     try:
         from app.services.systemd_refresh import migrate_stale_systemd_units_on_startup
 
@@ -2157,6 +2209,7 @@ def rotate_api_key(
 
 
 @app.post("/system/restart-agent")
+@_serialized_mutation
 def system_restart_agent(_: None = Depends(verify_api_key)):
     repo_root = resolve_repo_root()
     if repo_root is None:
@@ -2212,6 +2265,7 @@ def system_provision_mtls(payload: ProvisionMtlsPayload, _: None = Depends(verif
 
 
 @app.post("/system/update")
+@_serialized_mutation
 def system_update(_payload: NodeUpdateRequest, _: None = Depends(verify_api_key)):
     result = apply_node_update(
         agent_version=app.version,

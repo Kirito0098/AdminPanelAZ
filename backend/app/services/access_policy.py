@@ -158,10 +158,7 @@ def _runtime_item_errors(items: list[dict]) -> list[str]:
     ]
 
 
-# Blocks and unblocks the node did not confirm: (protocol, node_id, client). The DB already holds the new
-# state, so without this the next reconcile would see no change and never repeat the command.
-# Process-local on purpose: a panel restart runs the full runtime sync anyway.
-_unconfirmed_runtime: set[tuple[str, int, str]] = set()
+_RUNTIME_POLICY_MODELS = {"wireguard": WgAccessPolicy, "amneziawg2": AmneziaWg2AccessPolicy}
 
 
 # Transient "cooldown" bans for the OpenVPN disconnect-kick feature: keep a
@@ -304,6 +301,16 @@ def delete_client_access_policies(db: Session, config: VpnConfig) -> int:
     )
 
 
+def is_technical_deadline(config: VpnConfig, deadline: datetime) -> bool:
+    """The term stamped on a config created for an admin (``admin_config_access_term``), not a chosen one."""
+    from app.services.user_subscription import MAX_ACCESS_TERM_DAYS
+
+    # A day of slack: a certificate is issued slightly before the config row is created.
+    return deadline == as_utc(config.cert_expires_at) or deadline >= as_utc(config.created_at) + timedelta(
+        days=MAX_ACCESS_TERM_DAYS - 1
+    )
+
+
 def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     """True if an admin restricted this very config: a block, a traffic limit or an earlier deadline.
 
@@ -312,8 +319,6 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     Neither does the technical term stamped on a config created for an admin (``admin_config_access_term``):
     it stays on the row when the config is handed over to a user.
     """
-    from app.services.user_subscription import MAX_ACCESS_TERM_DAYS
-
     model, policy_name, _ = _policy_target(config.vpn_type, config.client_name)
     row = db.query(model).filter(model.node_id == config.node_id, model.client_name == policy_name).first()
     if row is None:
@@ -325,10 +330,7 @@ def has_own_restriction(db: Session, config: VpnConfig) -> bool:
     if row.is_temp_blocked and (row.block_until is None or as_utc(row.block_until) > _now()):
         return True
     deadline = as_utc(row.expires_at if model is WgAccessPolicy else row.access_until)
-    if deadline is None or deadline == as_utc(config.cert_expires_at):
-        return False
-    # A day of slack: a certificate is issued slightly before the config row is created.
-    if deadline >= as_utc(config.created_at) + timedelta(days=MAX_ACCESS_TERM_DAYS - 1):
+    if deadline is None or is_technical_deadline(config, deadline):
         return False
     owner = db.get(User, config.owner_id) if config.owner_id else None
     owner_deadline = as_utc(owner.access_until) if owner is not None else None
@@ -732,7 +734,7 @@ class AccessPolicyService:
             self.db.flush()
         return row
 
-    def _ovpn_target_reason(self, state: dict, row=None) -> str | None:
+    def _target_reason(self, state: dict, row=None) -> str | None:
         """Target block_reason: sticky user-level reasons win over computed block_mode."""
         sticky = _sticky_reason(row) if row is not None else None
         if sticky:
@@ -789,7 +791,7 @@ class AccessPolicyService:
             **self._traffic_human_fields(traffic_state),
         })
 
-    def _cleanup_ovpn_temp_block(self, row: OpenVpnAccessPolicy, now: datetime) -> bool:
+    def _cleanup_temp_block(self, row, now: datetime) -> bool:
         if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
             row.is_temp_blocked = False
             row.block_until = None
@@ -871,7 +873,7 @@ class AccessPolicyService:
         with node_banned_clients_lock(node_id):
             banned = self.read_banned_clients()
             before = set(banned)
-            self._reconcile_openvpn_banned(
+            blocked = self._reconcile_openvpn_banned(
                 client_name,
                 row,
                 banned,
@@ -884,6 +886,8 @@ class AccessPolicyService:
                 self.db.commit()
             if banned != before:
                 self.write_banned_clients(banned)
+        if blocked:
+            self._disconnect_blocked_openvpn({client_name})
 
     def reconcile_openvpn_many(
         self, client_names: list[str], *, traffic_limit_changed: bool = False, force_write: bool = False
@@ -905,7 +909,7 @@ class AccessPolicyService:
             ):
                 rows[row.client_name] = row
         sums_by_key = self._traffic_sums_for_names(
-            [(row.client_name, row.traffic_limit_period_days) for row in rows.values()]
+            [(row.client_name, row.traffic_limit_period_days) for row in rows.values() if row.traffic_limit_bytes]
         )
         traffic_states = {
             name: self._ovpn_traffic_state(row, sums=sums_by_key.get(name.strip().lower(), {}))
@@ -915,21 +919,56 @@ class AccessPolicyService:
         with node_banned_clients_lock(node_id):
             banned = self.read_banned_clients()
             before = set(banned)
-            for name in names:
-                self._reconcile_openvpn_banned(
+            blocked = {
+                name
+                for name in names
+                if self._reconcile_openvpn_banned(
                     name,
                     rows.get(name),
                     banned,
                     traffic_limit_changed=traffic_limit_changed,
                     traffic_state=traffic_states.get(name),
                 )
+            }
             changed_names = {
                 name for name, row in rows.items() if row.block_reason != before_reasons.get(name)
             }
             self.db.commit()
             if banned != before or force_write:
                 self.write_banned_clients(banned)
+        self._disconnect_blocked_openvpn(blocked)
         return changed_names
+
+    def _disconnect_blocked_openvpn(self, blocked: set[str]) -> None:
+        """Close open sessions of blocked clients: OpenVPN reads banned_clients only on a new connection.
+
+        The ban itself is already written, so a node error is logged; ``repeat_openvpn_bans`` retries.
+        """
+        if not blocked or self._adapter is None:
+            return
+        from app.services.node_sync.vpn_state_sync import disconnect_openvpn_client
+
+        try:
+            connected = {client.common_name for client in self._adapter.parse_openvpn_status()}
+            errors = [disconnect_openvpn_client(self._adapter, name) for name in sorted(blocked & connected)]
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            errors = [_exception_text(exc)]
+        errors = [error for error in errors if error]
+        if errors:
+            logger.warning(
+                "Blocked OpenVPN clients are still connected on node %s: %s", self.node_id, "; ".join(errors[:5])
+            )
+
+    def repeat_openvpn_bans(self) -> None:
+        """Repeat every OpenVPN block and unblock the node may have missed; independent of traffic collection."""
+        node_id = self._require_node_id()
+        self.reconcile_openvpn_many(
+            [
+                name
+                for (name,) in self.db.query(OpenVpnAccessPolicy.client_name).filter_by(node_id=node_id)
+                if not is_node_default_policy_client(name)
+            ]
+        )
 
     def restore_openvpn_bans(self) -> None:
         """Rebuild the node's ban list from the panel database after a restore dropped banned_clients."""
@@ -956,30 +995,34 @@ class AccessPolicyService:
         *,
         traffic_limit_changed: bool = False,
         traffic_state: dict | None = None,
-    ) -> None:
-        """Bring the policy row and the node's ban list in line for one client; never touches the node itself."""
+    ) -> bool:
+        """Bring the policy row and the node's ban list in line for one client; never touches the node itself.
+
+        True when the policy blocks the client; the short disconnect and Buffer Guard bans end sessions themselves.
+        """
         node_id = self._require_node_id()
         if row is None:
             if self._openvpn_runtime_ban_active(node_id, client_name):
                 banned.add(client_name)
             else:
                 banned.discard(client_name)
-            return
+            return False
         now = _now()
-        self._cleanup_ovpn_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             row.block_reason = None
         traffic_state = self._ovpn_traffic_state(row) if traffic_state is None else traffic_state
         self._cleanup_ovpn_traffic_limit(row, traffic_state, traffic_limit_changed=traffic_limit_changed)
         state = self._ovpn_state(row, now, traffic_state=traffic_state)
-        target_reason = self._ovpn_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         if state["is_blocked"] or self._openvpn_runtime_ban_active(node_id, client_name, row):
             banned.add(client_name)
         else:
             banned.discard(client_name)
+        return bool(state["is_blocked"])
 
     def openvpn_temp_block(self, client_name: str, days: int, *, actor: str | None = None) -> dict:
         row = self._get_ovpn(client_name)
@@ -1164,34 +1207,6 @@ class AccessPolicyService:
             self.db.flush()
         return row
 
-    def _wg_target_reason(self, state: dict, row=None) -> str | None:
-        sticky = _sticky_reason(row) if row is not None else None
-        if sticky:
-            return sticky
-        if not state["is_blocked"]:
-            return None
-        mode = state["block_mode"]
-        if mode == "access_expired":
-            return "access_expired"
-        if mode == "permanent":
-            return "manual_permanent"
-        if mode == "temp":
-            return "manual_temp"
-        if mode == "traffic_limit":
-            return "traffic_limit"
-        return None
-
-    def _cleanup_wg_temp_block(self, row: WgAccessPolicy, now: datetime) -> bool:
-        if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
-            row.is_temp_blocked = False
-            row.block_until = None
-            row.block_days = None
-            if row.block_reason == "manual_temp":
-                row.block_reason = None
-            row.block_started_at = None
-            return True
-        return False
-
     # ── AmneziaWG2 ───────────────────────────────────────────────────────
 
     def _get_awg2(self, client_name: str) -> AmneziaWg2AccessPolicy:
@@ -1207,17 +1222,6 @@ class AccessPolicyService:
             self.db.add(row)
             self.db.flush()
         return row
-
-    def _cleanup_awg2_temp_block(self, row: AmneziaWg2AccessPolicy, now: datetime) -> bool:
-        if row.is_temp_blocked and row.block_until and _as_utc(row.block_until) <= now:
-            row.is_temp_blocked = False
-            row.block_until = None
-            row.block_days = None
-            if row.block_reason == "manual_temp":
-                row.block_reason = None
-            row.block_started_at = None
-            return True
-        return False
 
     def _apply_awg2_client_runtime(self, client_name: str, *, is_blocked: bool) -> dict | None:
         normalized = client_name.strip().lower()
@@ -1263,24 +1267,48 @@ class AccessPolicyService:
         )
         if blocked:
             self._confirm_reblocks("amneziawg2", items)
-            self._undo_stale_reblocks(self._awg2_blocked_by_name(blocked), self._apply_awg2_client_runtime)
+            self._undo_stale_reblocks(
+                "amneziawg2", self._awg2_blocked_by_name(blocked), self._apply_awg2_client_runtime
+            )
         return items
 
-    def _confirm_reblocks(self, protocol: str, items: list[dict]) -> None:
-        node_id = self._require_node_id()
-        for item in items:
-            if not item.get("error"):
-                _unconfirmed_runtime.discard((protocol, node_id, item["client_name"].strip().lower()))
+    def _set_runtime_pending(self, protocol: str, client_names: list[str], pending: bool) -> None:
+        """Remember in the DB which blocks and unblocks the node has not confirmed yet.
 
-    def _undo_stale_reblocks(self, blocked_by_name: dict[str, bool], apply) -> None:
+        The policy already holds the new state, so without the mark the next reconcile would see no
+        change and never repeat the command. The commit closes the transaction before the node call.
+        """
+        if not client_names:
+            return
+        model = _RUNTIME_POLICY_MODELS[protocol]
+        query = self.db.query(model).filter(
+            model.node_id == self._require_node_id(),
+            model.client_name.in_(client_names),
+            func.coalesce(model.runtime_pending, False) != pending,
+        )
+        # Usually there is nothing to change: do not take the write lock on every pass.
+        if query.first() is not None:
+            query.update({"runtime_pending": pending, "updated_at": model.updated_at}, synchronize_session=False)
+        self.db.commit()
+
+    def _confirm_reblocks(self, protocol: str, items: list[dict]) -> None:
+        self._set_runtime_pending(protocol, [item["client_name"] for item in items if not item.get("error")], False)
+
+    def _undo_stale_reblocks(self, protocol: str, blocked_by_name: dict[str, bool], apply) -> None:
         """Bring back clients an admin unblocked while the re-block batch was on its way to the node."""
-        for name, is_blocked in blocked_by_name.items():
-            if is_blocked:
-                continue
+        stale = [name for name, is_blocked in blocked_by_name.items() if not is_blocked]
+        self._set_runtime_pending(protocol, stale, True)
+        confirmed: list[str] = []
+        for name in stale:
             try:
-                apply(name, is_blocked=False)
+                error = _runtime_result_error(apply(name, is_blocked=False))
             except Exception as exc:  # noqa: BLE001 - the remaining clients must still be restored
-                logger.warning("Runtime unblock of %s after a stale re-block failed: %s", name, exc)
+                error = _exception_text(exc)
+            if error:
+                logger.warning("Runtime unblock of %s after a stale re-block failed: %s", name, error)
+            else:
+                confirmed.append(name)
+        self._set_runtime_pending(protocol, confirmed, False)
 
     def _reblock_runtime_batch(
         self,
@@ -1367,23 +1395,6 @@ class AccessPolicyService:
             consumed_bytes=consumed,
         )
 
-    def _awg2_target_reason(self, state: dict, row=None) -> str | None:
-        sticky = _sticky_reason(row) if row is not None else None
-        if sticky:
-            return sticky
-        if not state["is_blocked"]:
-            return None
-        mode = state["block_mode"]
-        if mode == "access_expired":
-            return "access_expired"
-        if mode == "permanent":
-            return "manual_permanent"
-        if mode == "temp":
-            return "manual_temp"
-        if mode == "traffic_limit":
-            return "traffic_limit"
-        return None
-
     def _awg2_state(
         self,
         row: AmneziaWg2AccessPolicy,
@@ -1446,7 +1457,7 @@ class AccessPolicyService:
             traffic_state = self._awg2_traffic_state(row)
         before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
-        self._cleanup_awg2_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
@@ -1475,24 +1486,25 @@ class AccessPolicyService:
             row.is_permanent_blocked = False
             row.block_reason = None
         state = self._awg2_state(row, now, traffic_state=traffic_state)
-        target_reason = self._awg2_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         after_blocked = bool(state["is_blocked"])
         after_reason = row.block_reason
         runtime_changed = before_blocked != after_blocked or before_reason != after_reason
+        apply_now = apply_runtime and (runtime_changed or force_runtime or bool(row.runtime_pending))
+        if apply_now:
+            row.runtime_pending = True
         # Коммит до сетевых вызовов: ошибка runtime не должна откатывать сохранённое состояние политики.
         self.db.commit()
-        retry_key = ("amneziawg2", node_id, normalized)
-        if apply_runtime and (runtime_changed or force_runtime or retry_key in _unconfirmed_runtime):
-            _unconfirmed_runtime.add(retry_key)
+        if apply_now:
             result = self._apply_awg2_client_runtime(normalized, is_blocked=after_blocked)
             runtime_error = _runtime_result_error(result)
             if runtime_error:
                 raise RuntimeError(
                     f"Не удалось применить блокировку AWG 2.0 для {normalized}: {runtime_error}"
                 )
-            _unconfirmed_runtime.discard(retry_key)
+            self._set_runtime_pending("amneziawg2", [normalized], False)
             if not after_blocked:
                 reapply_results = self._reapply_all_blocked_awg2_runtime(exclude_client=normalized)
                 reapply_errors = _runtime_item_errors(reapply_results)
@@ -1653,7 +1665,7 @@ class AccessPolicyService:
         )
         if blocked:
             self._confirm_reblocks("wireguard", items)
-            self._undo_stale_reblocks(self._wg_blocked_by_name(blocked), self._apply_wg_client_runtime)
+            self._undo_stale_reblocks("wireguard", self._wg_blocked_by_name(blocked), self._apply_wg_client_runtime)
         return items
 
     def _apply_unblock_targets(self, protocol: str, client_names: list[str], apply) -> tuple[list[dict], list[str]]:
@@ -1661,25 +1673,27 @@ class AccessPolicyService:
 
         An unreachable node ends the pass at once: every further call would wait for its own timeout.
         """
-        node_id = self._require_node_id()
-        keys = {name: (protocol, node_id, name.strip().lower()) for name in client_names}
-        _unconfirmed_runtime.update(keys.values())
+        self._set_runtime_pending(protocol, client_names, True)
         items: list[dict] = []
         errors: list[str] = []
-        for name, key in keys.items():
-            try:
-                result = apply(name, is_blocked=False)
-            except Exception as exc:  # noqa: BLE001 - reported together after the remaining clients
-                if is_node_unreachable(exc):
-                    raise
-                errors.append(f"{name}: {_exception_text(exc)}")
-                continue
-            items.append({"client_name": name, "result": result})
-            runtime_error = _runtime_result_error(result)
-            if runtime_error:
-                errors.append(f"{name}: {runtime_error}")
-            else:
-                _unconfirmed_runtime.discard(key)
+        confirmed: list[str] = []
+        try:
+            for name in client_names:
+                try:
+                    result = apply(name, is_blocked=False)
+                except Exception as exc:  # noqa: BLE001 - reported together after the remaining clients
+                    if is_node_unreachable(exc):
+                        raise
+                    errors.append(f"{name}: {_exception_text(exc)}")
+                    continue
+                items.append({"client_name": name, "result": result})
+                runtime_error = _runtime_result_error(result)
+                if runtime_error:
+                    errors.append(f"{name}: {runtime_error}")
+                else:
+                    confirmed.append(name)
+        finally:
+            self._set_runtime_pending(protocol, confirmed, False)
         return items, errors
 
     def _wg_state(
@@ -1746,7 +1760,7 @@ class AccessPolicyService:
             traffic_state = self._wg_traffic_state(row)
         before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
         before_reason = row.block_reason
-        self._cleanup_wg_temp_block(row, now)
+        self._cleanup_temp_block(row, now)
         access_expired = _policy_access_expired(row, now)
         if not access_expired and row.block_reason == "access_expired":
             # Keep is_permanent_blocked — access schedule must not wipe a manual ban.
@@ -1775,25 +1789,26 @@ class AccessPolicyService:
             row.is_permanent_blocked = False
             row.block_reason = None
         state = self._wg_state(row, now, traffic_state=traffic_state)
-        target_reason = self._wg_target_reason(state, row=row)
+        target_reason = self._target_reason(state, row=row)
         if row.block_reason != target_reason:
             row.block_reason = target_reason
         after_blocked = bool(state["is_blocked"])
         after_reason = row.block_reason
         runtime_changed = before_blocked != after_blocked or before_reason != after_reason
+        apply_now = apply_runtime and (runtime_changed or force_runtime or bool(row.runtime_pending))
+        if apply_now:
+            row.runtime_pending = True
         # Коммит до сетевых вызовов: применение runtime идёт на узел, и открытая
         # транзакция записи SQLite всё это время держит write-lock всей панели.
         self.db.commit()
-        retry_key = ("wireguard", node_id, normalized)
-        if apply_runtime and (runtime_changed or force_runtime or retry_key in _unconfirmed_runtime):
-            _unconfirmed_runtime.add(retry_key)
+        if apply_now:
             result = self._apply_wg_client_runtime(normalized, is_blocked=after_blocked)
             runtime_error = _runtime_result_error(result)
             if runtime_error:
                 raise RuntimeError(
                     f"Не удалось применить блокировку WG/AWG 1.5 для {normalized}: {runtime_error}"
                 )
-            _unconfirmed_runtime.discard(retry_key)
+            self._set_runtime_pending("wireguard", [normalized], False)
             if not after_blocked:
                 reapply_results = self._reapply_all_blocked_runtime(exclude_client=normalized)
                 reapply_errors = _runtime_item_errors(reapply_results)
@@ -2068,6 +2083,7 @@ class AccessPolicyService:
         now = _now()
         blocked_clients: list[str] = []
         unblocked_clients: list[str] = []
+        pending_clients: set[str] = set()
         changed_runtime_clients: list[tuple[str, bool]] = []
 
         self.wg_runtime_calls = 0
@@ -2083,11 +2099,11 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._wg_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            self._cleanup_wg_temp_block(row, now)
+            self._cleanup_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
             state = self._wg_state(row, now, traffic_state=traffic_state)
-            target_reason = self._wg_target_reason(state, row=row)
+            target_reason = self._target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
             after_blocked = bool(state["is_blocked"])
@@ -2098,6 +2114,8 @@ class AccessPolicyService:
                 blocked_clients.append(row.client_name)
             else:
                 unblocked_clients.append(row.client_name)
+            if row.runtime_pending:
+                pending_clients.add(row.client_name)
 
         # Коммит всегда (даже без изменений строк): runtime-вызовы не должны идти
         # под открытой read-транзакцией SQLite.
@@ -2113,7 +2131,7 @@ class AccessPolicyService:
                     name
                     for name in unblocked_clients
                     if (name, False) in changed_runtime_clients
-                    or ("wireguard", target_node, name.strip().lower()) in _unconfirmed_runtime
+                    or name in pending_clients
                 ]
             runtime["unblocked"], runtime_errors = self._apply_unblock_targets(
                 "wireguard", unblock_targets, self._apply_wg_client_runtime
@@ -2173,6 +2191,7 @@ class AccessPolicyService:
         now = _now()
         blocked_clients: list[str] = []
         unblocked_clients: list[str] = []
+        pending_clients: set[str] = set()
         changed_runtime_clients: list[tuple[str, bool]] = []
 
         self.wg_runtime_calls = 0
@@ -2186,11 +2205,11 @@ class AccessPolicyService:
             )
             before_blocked = bool(self._awg2_state(row, now, traffic_state=traffic_state)["is_blocked"])
             before_reason = row.block_reason
-            self._cleanup_awg2_temp_block(row, now)
+            self._cleanup_temp_block(row, now)
             if row.block_reason == "traffic_limit" and not traffic_state.get("traffic_limit_exceeded"):
                 row.block_reason = None
             state = self._awg2_state(row, now, traffic_state=traffic_state)
-            target_reason = self._awg2_target_reason(state, row=row)
+            target_reason = self._target_reason(state, row=row)
             if row.block_reason != target_reason:
                 row.block_reason = target_reason
             after_blocked = bool(state["is_blocked"])
@@ -2201,6 +2220,8 @@ class AccessPolicyService:
                 blocked_clients.append(row.client_name)
             else:
                 unblocked_clients.append(row.client_name)
+            if row.runtime_pending:
+                pending_clients.add(row.client_name)
 
         # Коммит всегда (даже без изменений строк): runtime-вызовы не должны идти
         # под открытой read-транзакцией SQLite.
@@ -2216,7 +2237,7 @@ class AccessPolicyService:
                     name
                     for name in unblocked_clients
                     if (name, False) in changed_runtime_clients
-                    or ("amneziawg2", target_node, name.strip().lower()) in _unconfirmed_runtime
+                    or name in pending_clients
                 ]
             runtime["unblocked"], runtime_errors = self._apply_unblock_targets(
                 "amneziawg2", unblock_targets, self._apply_awg2_client_runtime

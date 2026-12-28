@@ -149,3 +149,22 @@ def test_provisioned_create_rejects_quota_below_config_count(db, monkeypatch):
 
     assert exc.value.status_code == 400
     assert db.query(User).filter(User.username == "petr").first() is None
+
+
+def test_provisioned_create_stores_traffic_limit(db, monkeypatch):
+    admin = _admin(db)
+    monkeypatch.setattr(users_router, "enqueue_user_provision", lambda *_a, **_k: SimpleNamespace(id="t1"))
+    monkeypatch.setattr(users_router, "recompute_provision_state", lambda _db, _user: "pending")
+    payload = UserProvisionedCreate(
+        username="petr",
+        client_base_name="petr",
+        node_ids=[1],
+        protocols=["wireguard"],
+        traffic_limit_bytes=5 * 1024**3,
+    )
+
+    users_router.create_provisioned_user(payload, _request(), db=db, admin=admin)
+
+    created = db.query(User).filter(User.username == "petr").one()
+    assert created.traffic_limit_bytes == 5 * 1024**3
+    assert created.traffic_counter_reset_at is not None

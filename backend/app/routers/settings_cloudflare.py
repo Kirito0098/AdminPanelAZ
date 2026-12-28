@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_admin
@@ -33,6 +33,7 @@ def get_cloudflare_proxy_settings(db: Session = Depends(get_db), _: User = Depen
 @router.patch("/settings/cloudflare-proxy", response_model=CloudflareProxySettingsResponse)
 def update_cloudflare_proxy_settings(
     payload: CloudflareProxySettingsUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
@@ -54,6 +55,15 @@ def update_cloudflare_proxy_settings(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Нет валидного списка IP Cloudflare. Нажмите «Обновить сейчас».",
+        )
+
+    if payload.origin_lock_enabled is True and not before["origin_lock_enabled"] and "cf-ray" not in request.headers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Вы открыли панель не через Cloudflare. Если домен не проксируется, замок закроет панель для всех. "
+                "Включите для домена оранжевое облако, откройте панель по домену и повторите"
+            ),
         )
 
     enabled_changing = next_enabled != before["enabled"]

@@ -127,6 +127,8 @@ class PanelPortFirewall:
         # DROP только после успешного RETURN, иначе панель закроется для всех.
         steps = (
             ["iptables", "-F", CHAIN_V4],
+            # Health checks, the console menu and diagnostics come from the server itself.
+            ["iptables", "-A", CHAIN_V4, "-i", "lo", "-j", "RETURN"],
             [
                 "iptables",
                 "-A",

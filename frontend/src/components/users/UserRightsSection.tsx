@@ -9,6 +9,7 @@ import { PercentBar } from '@/components/ui/percent-bar'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
 import type { UserProvisionSummary } from '@/types'
+import UserGrantsSection from './UserGrantsSection'
 import UserSection from './UserSection'
 import UserVisibilitySection from './UserVisibilitySection'
 
@@ -205,6 +206,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
 
       <MiniAppRightsSection user={user} onRefresh={onRefresh} />
       <UserVisibilitySection user={user} onRefresh={onRefresh} />
+      <UserGrantsSection userId={user.id} />
     </div>
   )
 }

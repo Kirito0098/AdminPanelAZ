@@ -48,6 +48,11 @@ def _record(**values: str) -> None:
         db.commit()
 
 
+def _claim(update_id: object) -> bool:
+    with SessionLocal() as db:
+        return claim_telegram_update(db, update_id)
+
+
 async def poll_once(offset: int) -> int:
     config = await run_background_step(_polling_config)
     if config is None:
@@ -66,9 +71,9 @@ async def poll_once(offset: int) -> int:
         update_id = update.get("update_id")
         if isinstance(update_id, int):
             offset = max(offset, update_id + 1)
-        with SessionLocal() as db:
-            if not claim_telegram_update(db, update_id):
-                continue
+        # Not run_background_step: a step skipped during a restore would drop the update.
+        if not await asyncio.to_thread(_claim, update_id):
+            continue
         try:
             await run_on_bot_loop(_handle_update(update, mini_app_url=mini_app_url))
         except Exception:  # noqa: BLE001 - one broken update must not stop the polling loop
@@ -91,5 +96,8 @@ async def run_telegram_polling_loop() -> None:
             raise
         except Exception as exc:  # noqa: BLE001 - a relay/Bot API failure pauses and retries the loop
             logger.warning("Telegram polling through relay node failed: %s", exc)
-            await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
+            try:
+                await run_background_step(_record, telegram_relay_last_error=str(exc)[:500])
+            except Exception:  # noqa: BLE001 - a busy database must not end the polling loop
+                logger.warning("Telegram polling error was not saved", exc_info=True)
             await asyncio.sleep(ERROR_PAUSE_SECONDS)

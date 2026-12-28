@@ -7,6 +7,7 @@ from html import escape
 
 from fastapi import HTTPException
 
+from app.models import Node
 from app.schemas import BackupCreateRequest, BackupRestoreRequest, BackupSettingsUpdate, BackupTestTelegramRequest
 from app.services import backup_operations
 from app.services.admin_action_context import actor_from_telegram_bot
@@ -22,6 +23,7 @@ from app.services.telegram_bot_handlers.settings import (
     _require_admin_ctx,
     _send_or_edit,
 )
+from app.services.telegram_bot_handlers.ui import confirm_button, take_confirmation
 
 _LIST_PAGE_SIZE = 5
 _BACKUP_TOKEN_LEN = 16
@@ -42,18 +44,18 @@ _ASK_CALLBACKS = {
 
 def _format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
-        return f"{size_bytes} B"
+        return f"{size_bytes} Б"
     if size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    return f"{size_bytes / (1024 * 1024):.1f} MB"
+        return f"{size_bytes / 1024:.1f} КБ"
+    return f"{size_bytes / (1024 * 1024):.1f} МБ"
 
 
 def _get_backup_settings(ctx: BotContext):
     return backup_operations.get_backup_settings(ctx.db)
 
 
-def _list_backups():
-    return backup_operations.list_backups()
+def _list_backups(db=None):
+    return backup_operations.list_backups(db)
 
 
 def _actor(ctx: BotContext):
@@ -73,14 +75,27 @@ def _backup_token(file_name: str) -> str:
     return hashlib.sha256(file_name.encode("utf-8")).hexdigest()[:_BACKUP_TOKEN_LEN]
 
 
-def _backup_by_token(token: str):
+def _backup_by_token(token: str, db=None):
     """Return (entry, list_index) for the archive with this token, or (None, -1)."""
     if len(token) != _BACKUP_TOKEN_LEN:
         return None, -1
-    for idx, entry in enumerate(_list_backups()):
+    for idx, entry in enumerate(_list_backups(db)):
         if _backup_token(entry.file_name) == token:
             return entry, idx
     return None, -1
+
+
+_SKIP_NODE_LAYERS = "x"
+
+
+def _restore_node_text(ctx: BotContext, entry) -> tuple[str, str]:
+    """What happens to the node, and the node id for the confirmation button."""
+    if not {"configs", "awg2"} & set(entry.components):
+        return "", ""
+    node = ctx.db.get(Node, entry.restore_node_id) if entry.restore_node_id else None
+    if node is None:
+        return i18n.BK_RESTORE_NODE_UNKNOWN.format(node=escape(entry.node_name or "—")), _SKIP_NODE_LAYERS
+    return i18n.BK_RESTORE_NODE.format(node=escape(node.name)), str(node.id)
 
 
 def _format_backup_menu(settings, backups) -> str:
@@ -260,6 +275,9 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
 
     rest = data[len("st:bk") :].lstrip(":")
 
+    if rest.startswith("do:") and not await take_confirmation(ctx, data):
+        return
+
     try:
         if rest == "":
             await handle_settings_backups(ctx, message_id=message_id)
@@ -358,7 +376,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
+                        confirm_button(ctx, i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:bk"),
                     ]
                 ]
@@ -414,7 +432,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
+                        confirm_button(ctx, i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
                         inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
@@ -444,35 +462,43 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
 
         if rest.startswith("cfrm:rst:"):
             token = rest.split(":", 2)[2]
-            entry, idx = _backup_by_token(token)
+            entry, idx = _backup_by_token(token, ctx.db)
             if entry is None:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
+            node_text, node_id = _restore_node_text(ctx, entry)
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}"),
+                        confirm_button(
+                            ctx, i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}:{node_id}"
+                        ),
                         inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
             )
             await _send_or_edit(
                 ctx,
-                i18n.BK_RESTORE_PROMPT.format(file_name=entry.file_name, restore_warn=i18n.BK_RESTORE_WARN),
+                i18n.BK_RESTORE_PROMPT.format(file_name=entry.file_name, restore_warn=node_text + i18n.BK_RESTORE_WARN),
                 markup=markup,
                 message_id=message_id,
             )
             return
 
         if rest.startswith("do:rst:"):
-            entry, _ = _backup_by_token(rest.split(":", 2)[2])
+            token, _, node_id = rest.split(":", 2)[2].partition(":")
+            entry, _ = _backup_by_token(token)
             if entry is None:
                 await send_message(ctx.bot_token, ctx.chat_id, i18n.BK_NOT_FOUND)
                 return
             response = await run_long_task(
                 backup_operations.restore_backup,
                 ctx.db,
-                BackupRestoreRequest(file_name=entry.file_name),
+                BackupRestoreRequest(
+                    file_name=entry.file_name,
+                    node_id=int(node_id) if node_id.isdigit() else None,
+                    skip_node_layers=node_id == _SKIP_NODE_LAYERS,
+                ),
                 _actor(ctx),
             )
             detail = getattr(response, "detail", None)

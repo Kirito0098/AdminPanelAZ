@@ -42,6 +42,7 @@ import { Switch } from '@/components/ui/switch'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import {
   buildProfileLiveCopy,
   formatComparedProfileHint,
@@ -456,6 +457,7 @@ export default function FeatureTogglesTab() {
 
   const dirtyCount = items.filter((item) => draft[item.key] !== item.enabled).length
   const dirty = dirtyCount > 0
+  useUnsavedGuard(dirty)
 
   const markRestartPending = () => {
     sessionStorage.setItem(RESTART_BANNER_KEY, '1')
@@ -625,6 +627,35 @@ export default function FeatureTogglesTab() {
   const enabledCount = Object.values(draft).filter(Boolean).length
   const queryActive = query.trim().length > 0
 
+  /** Выключение модуля может закрыть доступ абонентам: последствия называем до сохранения. */
+  const requestSave = () => {
+    const losses = items.filter((item) => item.enabled && !draft[item.key] && item.disable_hint)
+    if (losses.length === 0) {
+      void save()
+      return
+    }
+    confirm({
+      title: 'Выключить разделы?',
+      description: 'После сохранения и перезапуска панели перестанет работать:',
+      alert: {
+        variant: 'warning',
+        title: 'Последствия',
+        children: (
+          <ul className="list-disc space-y-1 pl-4">
+            {losses.map((item) => (
+              <li key={item.key}>
+                <strong>{item.label}.</strong> {item.disable_hint}
+              </li>
+            ))}
+          </ul>
+        ),
+      },
+      confirmLabel: 'Выключить и сохранить',
+      destructive: true,
+      onConfirm: save,
+    })
+  }
+
   const save = async () => {
     setSaving(true)
     try {
@@ -699,7 +730,7 @@ export default function FeatureTogglesTab() {
             type="button"
             size="sm"
             className="h-9 gap-1.5"
-            onClick={() => void save()}
+            onClick={requestSave}
             disabled={!dirty || saving || applyingPreset !== null || unlinking}
           >
             <Save size={14} />
@@ -908,7 +939,7 @@ export default function FeatureTogglesTab() {
             Несохранено: {dirtyCount}{' '}
             {dirtyCount === 1 ? 'изменение' : dirtyCount < 5 ? 'изменения' : 'изменений'}
           </p>
-          <Button type="button" className="gap-1.5 shadow-lg" onClick={() => void save()} disabled={saving || applyingPreset !== null || unlinking}>
+          <Button type="button" className="gap-1.5 shadow-lg" onClick={requestSave} disabled={saving || applyingPreset !== null || unlinking}>
             <Save size={16} />
             {saving ? 'Сохранение...' : 'Сохранить изменения'}
           </Button>

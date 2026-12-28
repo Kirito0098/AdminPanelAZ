@@ -6,6 +6,7 @@ or died with the panel process must not leave it behind.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models import BackgroundTask, NodeSyncGroup, SyncStatus
+from app.models import BackgroundTask, NodeSyncGroup, ReplicaPendingChange, SyncStatus
 from app.services.process_identity import is_owner_alive
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,29 @@ def _claim_is_fresh(group: NodeSyncGroup, now: datetime) -> bool:
     if not isinstance(updated_at, datetime):
         return False
     return now - updated_at < timedelta(seconds=CLAIM_GRACE_SECONDS)
+
+
+def mark_interrupted_ha_syncs(db: Session, tasks: list[BackgroundTask]) -> None:
+    """A client or AWG 2.0 change that a restart cut off never reached the replicas. No commit."""
+    for task in tasks:
+        subject = str(task.subject_key or "")
+        if task.task_type not in ("ha_client_sync", "ha_awg2_sync") or not subject.startswith("ha-group:"):
+            continue
+        group = db.get(NodeSyncGroup, int(subject.removeprefix("ha-group:")))
+        if group is None:
+            continue
+        if group.sync_status != SyncStatus.pending:
+            group.sync_status = SyncStatus.failed
+            group.last_sync_error = "Перенос на реплики прерван перезапуском панели: нажмите «Синхронизировать»"
+        if task.task_type != "ha_awg2_sync":
+            continue
+        # The check compares only AWG 2.0 client names, so the unsent keys are remembered here.
+        for node_id in json.loads(group.replica_node_ids or "[]"):
+            owed = {"group_id": group.id, "node_id": node_id, "operation": "awg2_state"}
+            if db.query(ReplicaPendingChange).filter_by(**owed).first() is None:
+                params = {"primary_node_id": group.primary_node_id, "replica_node_id": node_id}
+                db.add(ReplicaPendingChange(**owed, params=json.dumps(params), error="прервано перезапуском панели"))
+                db.flush()
 
 
 def recover_stuck_pending_groups(db: Session) -> int:

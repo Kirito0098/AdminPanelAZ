@@ -92,7 +92,7 @@ def test_import_archive_rejects_partial_archive_before_mutation(tmp_path: Path):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         payload = b"[Interface]\nPrivateKey = bbb=\n"
-        info = tarfile.TarInfo(name="amneziawg/antizapret-awg.conf")
+        info = tarfile.TarInfo(name="clients/antizapret/antizapret-ivan-am.conf")
         info.size = len(payload)
         archive.addfile(info, io.BytesIO(payload))
     with (
@@ -103,7 +103,7 @@ def test_import_archive_rejects_partial_archive_before_mutation(tmp_path: Path):
         patch.object(awg2, "AWG2_EXPIRY_TSV", tmp_path / "overlay" / "expiry.tsv"),
     ):
         svc = awg2.Awg2Service()
-        with pytest.raises(ValueError, match="нет состояния AZ-AWG2"):
+        with pytest.raises(ValueError, match="нет конфигов сервера"):
             svc.import_state_archive(buffer.getvalue())
     assert (tmp_path / "amnezia" / "antizapret-awg.conf").read_text() == "[Interface]\nPrivateKey = aaa=\n"
     assert (tmp_path / "overlay" / "clients" / "antizapret" / "antizapret-ivan-am.conf").read_text() == "[Interface]\n"
@@ -185,3 +185,33 @@ def test_import_archive_failure_keeps_previous_state(tmp_path: Path, monkeypatch
         awg2.Awg2Service().import_state_archive(data)
 
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+def test_last_client_can_be_removed_on_a_replica(tmp_path: Path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.services.node_sync import vpn_state_sync
+
+    _seed_awg2_tree(tmp_path)
+    monkeypatch.setattr(awg2, "AWG2_CLIENT_DIR", tmp_path / "overlay" / "clients")
+    monkeypatch.setattr(awg2, "AWG2_AMNEZIA_DIR", tmp_path / "amnezia")
+    monkeypatch.setattr(awg2, "AWG2_EXPIRY_TSV", tmp_path / "overlay" / "expiry.tsv")
+    monkeypatch.setattr(awg2, "_ensure_replica_installed", lambda: None)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive.add(tmp_path / "amnezia" / "antizapret-awg.conf", arcname="amneziawg/antizapret-awg.conf")
+    primary, replica = MagicMock(), MagicMock()
+    primary.export_awg2_state_archive.return_value = buffer.getvalue()
+    replica.get_awg2_health.return_value = {"installed": True}
+    replica.apply_awg2_runtime.return_value = {"success": True}
+
+    vpn_state_sync.sync_amneziawg2_state_from_primary(primary, replica)
+
+    sent = replica.import_awg2_state_archive.call_args.args[0]
+    with tarfile.open(fileobj=io.BytesIO(sent), mode="r:gz") as archive:
+        # Older agents refuse an archive without any file in clients/.
+        assert any(m.isfile() and m.name.startswith("clients/") for m in archive.getmembers())
+    awg2.Awg2Service().import_state_archive(sent)
+    assert awg2.Awg2Service().list_all_client_names() == []
+    awg2.Awg2Service().import_state_archive(buffer.getvalue())
+    assert awg2.Awg2Service().list_all_client_names() == []

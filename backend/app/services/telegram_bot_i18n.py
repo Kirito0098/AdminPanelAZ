@@ -230,10 +230,10 @@ BOT_COMMANDS_ADMIN: tuple[tuple[str, str], ...] = BOT_COMMANDS_USER + (
     ("status", "Статус панели (admin)"),
     ("settings", "Настройки панели (admin)"),
     ("nodes", "VPN-узлы (admin)"),
-    ("cidr", "Статус CIDR pipeline (admin)"),
+    ("cidr", "Состояние списков CIDR (admin)"),
     ("warper", "Статус AZ-WARP (admin)"),
     ("awg2", "Статус AWG 2.0 (admin)"),
-    ("unlock", "Генерация unlock-кода (admin)"),
+    ("unlock", "Генерация ключа продления (admin)"),
 )
 
 # --- /start ---
@@ -294,8 +294,8 @@ HELP_LINES_ADMIN = (
     "• /traffic — трафик по всем конфигам",
 )
 HELP_FOOTER = "<i>💡 Кнопки внизу чата — основной способ навигации.</i>"
-HELP_ADMIN_CIDR = "• /cidr — статус CIDR pipeline"
-HELP_ADMIN_UNLOCK = "• /unlock — генерация unlock-ключа"
+HELP_ADMIN_CIDR = "• /cidr — состояние списков CIDR"
+HELP_ADMIN_UNLOCK = "• /unlock — генерация ключа продления"
 HELP_ADMIN_WARPER = "• /warper — статус AZ-WARP"
 HELP_ADMIN_AWG2 = "• /awg2 — статус AWG 2.0"
 
@@ -323,14 +323,15 @@ STATUS_SERVER_UNAVAILABLE = "\n🖥 <i>Мониторинг сервера ({nod
 STATUS_FOOTER = "\n\n🕐 <i>Обновлено: {timestamp}</i>"
 STATUS_UNAVAILABLE = "⚠️ Не удалось получить статус: узел недоступен. Попробуйте позже."
 STATUS_USER_TITLE = "🔐 <b>Мой доступ</b>"
-STATUS_USER_BODY = "{title}\nКонфигов: <b>{configs}</b>\nДоступ до: <b>{until}</b>"
-STATUS_USER_UNTIL_FOREVER = "бессрочно"
+STATUS_USER_BODY = "{title}\nКонфигов: <b>{configs}</b>\nДоступ: <b>{access}</b>"
+STATUS_USER_REASON = "\nПричина: {reason}"
+STATUS_USER_TRAFFIC = "\nТрафик: <b>{used}</b> из <b>{limit}</b>"
 
 # --- /configs ---
 
 CONFIGS_LIST = (
     "📁 <b>Конфигурации</b> · {filter_label}\n"
-    "Стр. {page}/{total_pages} · <b>{count}</b> конфиг(ов){hint}\n\n"
+    "Стр. {page}/{total_pages} · конфигов: <b>{count}</b>{hint}\n\n"
     "{preview}\n"
     "<i>Выберите клиента ↓</i>"
 )
@@ -357,7 +358,7 @@ CONFIGS_FILTER_EMPTY = "<i>Нет клиентов с файлами этого 
 CONFIGS_NODE_NO_FILES = (
     "⚠️ На узле <b>{node}</b> нет файлов профилей — скачивать нечего.\n\n"
     "Сделайте узел активным (<b>Узлы</b> → «Сделать активным») и нажмите "
-    "<b>Настройки → Обслуживание → Пересоздать профили</b>."
+    "<b>Настройки → Обслуживание VPN → Пересоздать профили</b>."
 )
 
 # --- /traffic ---
@@ -534,6 +535,9 @@ BK_ARCHIVE_COUNT_LINE = "Архивов на сервере: <b>{count}</b>"
 BK_LAST_TITLE = "Последние:"
 BK_ENTRY_LINE = "• <code>{file_name}</code> ({size})"
 BK_ENTRY_INDEXED_LINE = "{index}. <code>{file_name}</code>\n   {size} · {created_at}"
+CONFIRM_BUTTON_EXPIRED = (
+    "⌛ Кнопка уже использована или устарела, ничего не выполнено. Откройте раздел заново: /settings"
+)
 BK_NOT_FOUND = "❌ Архив не найден."
 BK_CREATE_PROMPT = "Создать бэкап сейчас?\nСостав: панель, конфиги VPN и включённые AZ/AWG 2.0."
 BK_DELETE_PROMPT = "⚠️ Удалить архив?\n<code>{file_name}</code>"
@@ -624,31 +628,31 @@ UNLOCK_CODES_DISABLED = "Раздел кодов доступа отключён
 # --- /unlock (create unlock code) ---
 
 UNLOCK_ROOT_TEXT = (
-    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "🎟 <b>Создание ключа продления</b>\n\n"
     "Введите срок продления в днях, затем выберите протоколы и режим кода.\n"
     "Можно быстро выбрать один из пресетов ниже."
 )
 UNLOCK_MODE_TEXT = (
-    "🎟 <b>Создание unlock-ключа</b>\n\n"
+    "🎟 <b>Создание ключа продления</b>\n\n"
     "Срок продления: <b>{days}</b> дн.\n"
     "Протоколы: <b>{protocols}</b>\n\n"
     "Выберите режим кода:"
 )
 UNLOCK_CREATED_TEXT = (
-    "✅ <b>Unlock-ключ создан</b>\n\n"
+    "✅ <b>Ключ продления создан</b>\n\n"
     "Код: <code>{code}</code>\n"
     "Срок продления: <b>{days}</b> дн.\n"
     "Режим: <b>{mode}</b>\n"
     "Активаций: <b>{count}</b>\n"
     "Протоколы: <b>{protocols}</b>"
 )
-UNLOCK_CANCELLED = "Создание unlock-ключа отменено."
-UNLOCK_BAD_PRESET = "Неизвестный пресет unlock-ключа."
-UNLOCK_BAD_ACTION = "Неизвестное действие unlock-ключа."
-UNLOCK_NEED_DRAFT = "Сначала задайте срок и протоколы unlock-ключа."
+UNLOCK_CANCELLED = "Создание ключа продления отменено."
+UNLOCK_BAD_PRESET = "Неизвестный пресет ключа продления."
+UNLOCK_BAD_ACTION = "Неизвестное действие ключа продления."
+UNLOCK_NEED_DRAFT = "Сначала задайте срок и протоколы ключа продления."
 UNLOCK_DAYS_INVALID = "Введите срок продления в днях."
 UNLOCK_DAYS_RANGE = "Срок продления должен быть от 1 до 3650 дней."
-UNLOCK_PROTOCOLS_EMPTY = "Введите протоколы для unlock-ключа."
+UNLOCK_PROTOCOLS_EMPTY = "Введите протоколы для ключа продления."
 UNLOCK_PROTOCOLS_UNKNOWN = "Неизвестный протокол. Используйте OpenVPN, WG/AWG 1.5, AWG 2.0 или «все»."
 UNLOCK_PROTOCOLS_NEED_ONE = "Введите хотя бы один протокол."
 UNLOCK_MODE_INVALID = "Выберите режим Single или Multi."
@@ -668,6 +672,11 @@ BK_PRESET_DAYS_BUTTON = "{days} дн."
 BK_PRESET_RETENTION_BUTTON = "{count} коп."
 BK_CUSTOM_DAYS_BUTTON = "✏️ Свой интервал"
 BK_CUSTOM_RETENTION_BUTTON = "✏️ Своё хранение"
+BK_RESTORE_NODE = "🖥 Списки AntiZapret и слой AWG 2.0 вернутся на узел <b>{node}</b>.\n\n"
+BK_RESTORE_NODE_UNKNOWN = (
+    "🖥 Списки AntiZapret и слой AWG 2.0 сняты с узла: <b>{node}</b>. В панели его не нашлось, поэтому "
+    "восстановятся только данные панели. Чтобы выбрать другой узел, откройте «Бэкапы» в веб-панели.\n\n"
+)
 BK_RESTORE_WARN = (
     "Текущие данные будут перезаписаны. "
     "После восстановления панель будет автоматически перезапущена."
@@ -770,6 +779,8 @@ MNT_BTN_START = "✅ Запустить"
 MNT_BTN_RECREATE_CONFIRM = "✅ Пересоздать"
 MNT_BTN_RESTART = "✅ Перезапустить"
 MNT_SVC_TITLE = "🔄 <b>Перезапуск службы VPN</b>\n\nВыберите службу:"
+MNT_NODE_LINE = "🖥 Узел: <b>{node_name}</b>\n\n"
+MNT_NODE_CHANGED = "❌ Активный узел сменился: был {asked}, сейчас {current}. Ничего не запущено, откройте раздел заново."
 MNT_DOALL_CONFIRM = "⚠️ Запустить <b>doall.sh</b>?\nОперация может занять несколько минут."
 MNT_RECREATE_CONFIRM = "⚠️ Пересоздать профили клиентов?\nМожет затронуть активные подключения."
 MNT_SVC_CONFIRM = (

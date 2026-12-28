@@ -141,8 +141,6 @@ _MINI_APP_CALLS = [
     ("POST", "/api/users/999/extend"),
     ("POST", "/api/users/999/traffic-counter/reset"),
     ("DELETE", "/api/users/999"),
-    ("GET", "/api/client-templates"),
-    ("POST", "/api/client-templates/999/apply"),
     ("GET", "/api/client-access/policies"),
     *(
         ("POST", f"/api/client-access/{proto}/{action}")
@@ -163,16 +161,15 @@ _PANEL_ONLY_CALLS = [
     ("GET", "/api/configs/export"),
     ("POST", "/api/users/bulk"),
     ("POST", "/api/client-access/openvpn/disconnect"),
-    ("POST", "/api/client-templates"),
 ]
 
 
 @pytest.fixture
 def real_client(db_factory):
-    from app.routers import client_access, client_templates, configs, me, tg_mini, unlock_codes, users
+    from app.routers import client_access, configs, me, tg_mini, unlock_codes, users
 
     app = FastAPI()
-    for module in (configs, users, client_templates, client_access, unlock_codes, me, tg_mini):
+    for module in (configs, users, client_access, unlock_codes, me, tg_mini):
         app.include_router(module.router, prefix="/api")
     app.dependency_overrides[get_db] = _db_override(db_factory)
     return TestClient(app, raise_server_exceptions=False)

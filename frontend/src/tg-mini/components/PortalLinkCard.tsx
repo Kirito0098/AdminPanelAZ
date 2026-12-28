@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, ExternalLink, Link2, Loader2, RefreshCw } from 'lucide-react'
 import { ApiError } from '@/api/client'
@@ -5,21 +6,11 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { createTgPortalLink, getTgPortalLink, rotateTgPortalLink } from '@/tg-mini/api'
-import { formatDateTime } from '@/lib/datetime'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
 import type { TgPortalLink } from '@/types'
 
 function errorText(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Не удалось получить ссылку портала'
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** Ссылка клиентского портала для самого абонента: получить, скопировать, перевыпустить. */
@@ -101,8 +92,7 @@ export default function PortalLinkCard() {
 
   if (!featuresReady || !enabled) return null
 
-  const expired = Boolean(link?.expired)
-  const hasLink = Boolean(link?.exists && link.url && !expired)
+  const hasLink = Boolean(link?.exists && link.url)
 
   return (
     <Card>
@@ -127,16 +117,12 @@ export default function PortalLinkCard() {
               {link.url}
             </p>
             <p className="text-xs text-muted-foreground">
-              {link.expires_at
-                ? `Действует до ${formatDateTime(link.expires_at)}`
-                : 'Срок действия не ограничен'}
+              Ссылка постоянная
             </p>
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            {expired
-              ? 'Срок действия ссылки истёк — получите новую.'
-              : 'Ссылка ещё не создана. Получите её и отправьте себе.'}
+            Ссылка ещё не создана. Получите её и отправьте себе.
           </p>
         )}
 
@@ -150,7 +136,7 @@ export default function PortalLinkCard() {
               ) : (
                 <Link2 size={14} />
               )}
-              {expired ? 'Получить новую' : 'Получить ссылку'}
+              Получить ссылку
             </Button>
           ) : (
             <>

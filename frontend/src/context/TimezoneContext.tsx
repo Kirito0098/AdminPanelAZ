@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { updateSettings } from '@/api/client'
+import { ApiError, updateSettings } from '@/api/client'
 import { getBrowserTimeZone, getTimeZoneLabel, setActiveTimeZone } from '@/lib/datetime'
 import { useAuth } from './AuthContext'
+import { useNotifications } from './NotificationContext'
 
 interface TimezoneOption {
   value: string
@@ -60,8 +61,10 @@ export function TimezoneProvider({ children }: { children: React.ReactNode }) {
     setActiveTimeZone(tz)
   }, [user?.timezone])
 
+  const { error: notifyError } = useNotifications()
   const setTimeZone = useCallback(
     async (tz: string) => {
+      const previous = timeZone
       const value = (tz || '').trim()
       setTimeZoneState(value)
       setActiveTimeZone(value)
@@ -69,12 +72,14 @@ export function TimezoneProvider({ children }: { children: React.ReactNode }) {
         try {
           await updateSettings({ timezone: value })
           await refreshUser()
-        } catch {
-          /* local timezone still applied */
+        } catch (err) {
+          setTimeZoneState(previous)
+          setActiveTimeZone(previous)
+          notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить часовой пояс')
         }
       }
     },
-    [user, refreshUser],
+    [user, refreshUser, timeZone, notifyError],
   )
 
   const options = useMemo<TimezoneOption[]>(() => {

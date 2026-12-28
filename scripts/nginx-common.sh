@@ -714,6 +714,19 @@ nginx_normalize_access_path() {
   if [[ ! "$raw" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*(/[a-zA-Z0-9][a-zA-Z0-9_-]*)*$ ]]; then
     nginx_die "Некорректный ACCESS_PATH: ${raw}"
   fi
+  # Те же занятые адреса, что в backend/app/services/panel_paths.py: с ними панель не запустится.
+  case "$raw" in
+    api | api/* | assets | assets/* | metrics | metrics/*)
+      nginx_die "ACCESS_PATH /${raw} занят самой панелью, выберите другой"
+      ;;
+    p | p/*)
+      # Старые установки могли выбрать /p: сохранённое значение работает, новое не принимаем.
+      local saved
+      saved="$(nginx_env_get ACCESS_PATH)"
+      saved="${saved#/}"
+      [[ "${saved%/}" == "$raw" ]] || nginx_die "ACCESS_PATH /${raw} занят страницами клиентов, выберите другой"
+      ;;
+  esac
   printf '/%s' "$raw"
 }
 
@@ -1591,7 +1604,12 @@ nginx_apply_behind_proxy_env() {
   nginx_env_set BEHIND_NGINX "true"
   nginx_env_set HTTPS_PUBLIC_PORT "$https_public_port"
   nginx_env_set HTTP_ACME_PORT "$http_acme_port"
-  nginx_env_set TRUSTED_PROXY_IPS "127.0.0.1"
+  # Адрес своего прокси перед сервером, заданный владельцем, сохраняем.
+  local trusted
+  trusted="$(nginx_env_get TRUSTED_PROXY_IPS)"
+  trusted="${trusted//[[:space:]]/}"
+  [[ ",${trusted}," == *",127.0.0.1,"* ]] || trusted="127.0.0.1${trusted:+,$trusted}"
+  nginx_env_set TRUSTED_PROXY_IPS "$trusted"
   nginx_env_set FORWARDED_ALLOW_IPS "127.0.0.1"
   nginx_env_set REFRESH_TOKEN_COOKIE_SECURE "true"
   nginx_env_set ENFORCE_HTTPS "true"

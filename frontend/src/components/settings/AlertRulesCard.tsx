@@ -304,7 +304,7 @@ export default function AlertRulesCard() {
             >
               <FormField label="Что отслеживать">
                 <Select value={metric} onValueChange={handleMetricChange}>
-                  <SelectTrigger className="h-10">
+                  <SelectTrigger className="h-10" aria-label="Что отслеживать">
                     <SelectValue placeholder="Выберите метрику" />
                   </SelectTrigger>
                   <SelectContent>
@@ -318,9 +318,9 @@ export default function AlertRulesCard() {
               </FormField>
 
               {selectedMetric?.requires_node && (
-                <FormField label="Сервер VPN">
+                <FormField label="Узел">
                   <Select value={nodeId || undefined} onValueChange={setNodeId}>
-                    <SelectTrigger className="h-10">
+                    <SelectTrigger className="h-10" aria-label="Узел">
                       <SelectValue placeholder="Выберите узел" />
                     </SelectTrigger>
                     <SelectContent>
@@ -440,6 +440,7 @@ export default function AlertRulesCard() {
                           variant="outline"
                           size="sm"
                           className="border-destructive/30 text-destructive hover:bg-destructive/10"
+                          aria-label="Удалить правило"
                           onClick={() => handleDelete(rule)}
                         >
                           <Trash2 size={14} />
@@ -450,8 +451,13 @@ export default function AlertRulesCard() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{rule.name}</span>
                       <Badge variant={rule.enabled ? 'default' : 'outline'} className="text-[10px]">
-                        {rule.enabled ? 'Активно' : 'Пауза'}
+                        {rule.enabled ? 'Включено' : 'Пауза'}
                       </Badge>
+                      {rule.enabled && rule.active_since && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Сработало, ещё не прошло
+                        </Badge>
+                      )}
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold}
@@ -461,6 +467,7 @@ export default function AlertRulesCard() {
                     {rule.last_triggered_at && (
                       <p className="mt-1 text-xs text-muted-foreground">
                         Последнее срабатывание: {formatDateTime(rule.last_triggered_at)}
+                        {!rule.active_since && rule.resolved_at && ` · прошло ${formatDateTime(rule.resolved_at)}`}
                       </p>
                     )}
                   </ListRow>

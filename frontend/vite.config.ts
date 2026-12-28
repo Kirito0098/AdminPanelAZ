@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -103,7 +104,10 @@ export default defineConfig(({ mode }) => {
   const isTgMini = mode === 'tg-mini'
   const devAccessPath = (process.env.VITE_ACCESS_PATH || '').replace(/\/+$/, '')
 
+  const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+
   return {
+    define: { __PANEL_VERSION__: JSON.stringify(version) },
     plugins: [react(), cspNoncePlaceholder(), cspNoncePlaceholderPost(), ...(isTgMini ? [tgMiniMoveScriptToBody()] : [])],
     esbuild: {
       target: 'es2022',

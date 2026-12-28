@@ -11,12 +11,14 @@ from app.models import AlertRule, AlertRuleMetric, CidrDbRefreshLog, Node, NodeS
 from app.schemas import MonitoringNodeSummary, NocIncidentItem, NocIncidentsResponse
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
-from app.services.node_manager import is_vpn_node, get_active_node
+from app.services.node_manager import _resolve_active_node, is_vpn_node, node_metadata_dict
 from app.services.node_remote_cache import (
     FEDERATED_OVERVIEW_CACHE_KEY,
     get_cached_monitoring_overview,
 )
 from app.config import get_settings
+from app.services.feature_guards import get_feature_service
+from app.services.node_status_notify import OFFLINE_SINCE_META_KEY
 from app.services.shared_helpers import utcnow_naive as _utcnow
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,14 @@ def _as_naive_utc(dt: datetime | None) -> datetime | None:
     return dt
 
 
+def _offline_since(node: Node) -> datetime | None:
+    raw = node_metadata_dict(node).get(OFFLINE_SINCE_META_KEY)
+    try:
+        return _as_naive_utc(datetime.fromisoformat(str(raw)))
+    except ValueError:
+        return node.last_seen_at
+
+
 def _alert_severity(metric: AlertRuleMetric | str) -> str:
     key = metric.value if hasattr(metric, "value") else str(metric)
     if key in {
@@ -53,26 +63,23 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
     now = _utcnow()
     items: list[NocIncidentItem] = []
 
+    rules_checked = get_settings().alert_rules_enabled and get_feature_service().is_enabled("alert_rules")
     alert_since = now - timedelta(days=_ALERT_WINDOW_DAYS)
-    rules = (
-        db.query(AlertRule)
-        .filter(AlertRule.last_triggered_at.isnot(None))
-        .order_by(AlertRule.last_triggered_at.desc())
-        .all()
-    )
-    for rule in rules:
+    for rule in db.query(AlertRule).order_by(AlertRule.last_triggered_at.desc()).all():
         triggered = _as_naive_utc(rule.last_triggered_at)
-        if triggered is None or triggered < alert_since:
+        active = rules_checked and rule.enabled and rule.active_since is not None
+        if not active and (triggered is None or triggered < alert_since):
             continue
         items.append(
             NocIncidentItem(
                 id=f"alert:{rule.id}",
                 kind="alert_rule",
-                severity=_alert_severity(rule.metric),  # type: ignore[arg-type]
+                severity=_alert_severity(rule.metric) if active else "info",  # type: ignore[arg-type]
                 title=rule.name,
                 detail=format_rule_condition(rule),
-                at=triggered,
+                at=_as_naive_utc(rule.active_since) if active else triggered,
                 href="/settings/monitoring",
+                resolved=not active,
             )
         )
 
@@ -98,19 +105,20 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
         status = node.status.value
         summary = summary_by_id.get(node.id)
         error = summary.error if summary else None
-        if status != NodeStatus.online.value and status != "online":
+        if status != NodeStatus.online.value:
+            unknown = status == NodeStatus.unknown.value
             items.append(
                 NocIncidentItem(
                     id=f"node_offline:{node.id}",
                     kind="node_offline",
                     severity="danger",
-                    title=f"Узел offline: {node.name}",
-                    detail=f"status={status}",
-                    at=now,
+                    title=f"Состояние узла неизвестно: {node.name}" if unknown else f"Узел не в сети: {node.name}",
+                    detail=str(error)[:240] if error else None,
+                    at=None if unknown else _offline_since(node),
                     href="/nodes",
                 )
             )
-        if error:
+        elif error:
             role = "прокси-узла" if not is_vpn_node(node) else "VPN-узла"
             items.append(
                 NocIncidentItem(
@@ -119,45 +127,41 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
                     severity="danger",
                     title=f"Ошибка {role}: {node.name}",
                     detail=str(error)[:240],
-                    at=now,
                     href="/nodes",
                 )
             )
         if summary is not None:
             score = summary.health_score
             level = summary.health_level
-            if level and level != "ok" and status in {NodeStatus.online.value, "online"}:
+            if level and level != "ok" and status == NodeStatus.online.value:
                 role_nom = "Прокси-узел" if not is_vpn_node(node) else "VPN-узел"
                 items.append(
                     NocIncidentItem(
                         id=f"node_unhealthy:{node.id}",
                         kind="node_unhealthy",
                         severity="danger" if level == "critical" else "warning",
-                        title=f"{role_nom} нездоров: {node.name}",
-                        detail=f"health_score={score} level={level}",
-                        at=now,
+                        title=f"{role_nom} перегружен или работает не полностью: {node.name}",
+                        detail=f"Оценка состояния: {score} из 100",
                         href="/nodes",
                     )
                 )
 
     try:
-        active = get_active_node(db)
+        active = _resolve_active_node(db)  # covers all nodes: the node a tab shows does not matter
         active_payload = next((p for p in payloads if p["node"].id == active.id), None)
         if active_payload is not None:
             for service in active_payload["services"]:
                 if service.active:
                     continue
                 name = service.name or "unknown"
-                status = service.status or "inactive"
                 items.append(
                     NocIncidentItem(
                         id=f"service_down:{active.id}:{name}",
                         kind="service_down",
                         severity="warning",
                         title=f"Служба неактивна: {name}",
-                        detail=f"node={active.name} status={status}",
-                        at=now,
-                        href="/logs",
+                        detail=f"Узел: {active.name}",
+                        href="/monitoring?tab=services",
                     )
                 )
     except Exception:
@@ -177,9 +181,9 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
         if status in _CIDR_OK_STATUSES and int(row.providers_failed or 0) == 0:
             continue
         started = _as_naive_utc(row.started_at) or now
-        detail_parts = [f"status={status}"]
+        detail_parts = []
         if row.providers_failed:
-            detail_parts.append(f"providers_failed={row.providers_failed}")
+            detail_parts.append(f"Не загружено списков провайдеров: {row.providers_failed}")
         if row.error:
             detail_parts.append(str(row.error)[:160])
         items.append(
@@ -188,11 +192,12 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
                 kind="cidr_failure",
                 severity="warning",
                 title="Ошибка обновления CIDR",
-                detail="; ".join(detail_parts),
+                detail="; ".join(detail_parts) or None,
                 at=started,
                 href="/routing",
             )
         )
 
-    items.sort(key=lambda item: item.at, reverse=True)
+    # What is broken now comes first, then the newest.
+    items.sort(key=lambda item: (not item.resolved, item.at or now), reverse=True)
     return NocIncidentsResponse(items=items[:limit], generated_at=now)

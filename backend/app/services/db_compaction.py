@@ -139,7 +139,7 @@ def compact_database(
         conn.close()
 
 
-def _has_active_tasks() -> bool:
+def has_active_tasks() -> bool:
     with SessionLocal() as db:
         return (
             db.query(BackgroundTask.id).filter(BackgroundTask.status.in_(("queued", "running"))).first() is not None
@@ -149,7 +149,7 @@ def _has_active_tasks() -> bool:
 def run_nightly_compaction() -> str:
     if SessionLocal.kw["bind"].dialect.name != "sqlite":
         return "nothing"
-    if _has_active_tasks():
+    if has_active_tasks():
         return "busy"
     return compact_database(resolve_main_db_path())
 

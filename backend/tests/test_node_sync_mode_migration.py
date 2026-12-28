@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -87,3 +88,33 @@ def test_migration_normalizes_legacy_sync_modes(file_engine):
             assert stored.sync_mode == expected, raw
     finally:
         check.close()
+
+
+def test_migration_marks_only_never_synced_groups(file_engine):
+    factory = sessionmaker(bind=file_engine)
+    with factory() as session:
+        primary = Node(name="p", host="127.0.0.1", port=9100, api_key_hash="h", api_key_encrypted="e")
+        session.add(primary)
+        session.flush()
+        for name, synced_at in (("synced", datetime(2026, 1, 1)), ("never", None)):
+            session.add(
+                NodeSyncGroup(
+                    name=name, shared_domain="vpn.example.com", primary_node_id=primary.id, last_sync_at=synced_at
+                )
+            )
+        session.commit()
+    with file_engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE node_sync_groups DROP COLUMN awaiting_first_sync")
+
+    database._migrate_node_sync_groups_awaiting_first_sync()
+    with factory() as session:
+        assert {g.name: g.awaiting_first_sync for g in session.query(NodeSyncGroup)} == {
+            "synced": False,
+            "never": True,
+        }
+        session.query(NodeSyncGroup).update({"awaiting_first_sync": False})
+        session.commit()
+
+    database._migrate_node_sync_groups_awaiting_first_sync()
+    with factory() as session:
+        assert not session.query(NodeSyncGroup).filter(NodeSyncGroup.awaiting_first_sync.is_(True)).count()

@@ -124,10 +124,6 @@ class Login2FARequest(BaseModel):
     code: str = Field(min_length=6, max_length=16)
 
 
-class TelegramOidcTokenRequest(BaseModel):
-    id_token: str = Field(min_length=20)
-
-
 class TwoFASetupRequest(BaseModel):
     current_password: str | None = Field(default=None, max_length=256)
 
@@ -157,7 +153,7 @@ class TwoFABackupCodesResponse(BaseModel):
     backup_codes: list[str]
 
 
-class PasskeyRegisterOptionsRequest(BaseModel):
+class PasskeyReauthRequest(BaseModel):
     current_password: str | None = Field(default=None, max_length=256)
     totp_code: str | None = Field(default=None, max_length=16)
 
@@ -258,6 +254,8 @@ class NodeSshFields(BaseModel):
 
 class NodeTransportUpdate(NodeSshFields):
     transport: str
+    # mTLS does not answer: the admin agrees to send the node API key over plain HTTP.
+    confirm_plain_http: bool = False
 
 
 class NodeSshHostKeyProbe(BaseModel):
@@ -279,6 +277,7 @@ class NodeTransportPreflightResponse(BaseModel):
     probe_error: str | None = None
     ssh_host_key_fingerprint: str | None = None
     requires_host_key_confirmation: bool = False
+    requires_http_confirmation: bool = False
 
 
 class NodeRemoteHostsBody(BaseModel):
@@ -488,6 +487,7 @@ class UserProvisionedCreate(BaseModel):
     protocols: list[str]
     config_count: int = Field(default=1, ge=1, le=20)
     config_quota: int | None = Field(default=None, ge=0, le=1000)
+    traffic_limit_bytes: int | None = Field(default=None, ge=0)
     access_until: AccessUntilInput | None = None
     panel_login_enabled: bool = False
     password: str | None = None
@@ -565,6 +565,8 @@ class ProvisioningConfigNode(BaseModel):
     node_label: str
     vpn_type: str
     config_id: int | None = None
+    blocked: bool = False
+    blocked_until: datetime | None = None
 
 
 class ProvisioningConfig(BaseModel):
@@ -750,6 +752,9 @@ class VpnConfigResponse(BaseModel):
     ha_sync_task_id: str | None = None
     cert_renew_warning: str | None = None
     local_ip: str | None = None
+    # Абонент видит конфиги всех серверов; управлять ими можно только на активном узле панели.
+    node_label: str | None = None
+    on_active_node: bool = True
 
     model_config = {"from_attributes": True}
 
@@ -789,55 +794,6 @@ class ConfigTagResponse(BaseModel):
 
 class ConfigTagsAssignRequest(BaseModel):
     tag_ids: list[int] = Field(default_factory=list)
-
-
-class ClientTemplateCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
-    vpn_type: VpnType
-    cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
-    traffic_limit_value: float | None = Field(default=None, gt=0)
-    traffic_limit_unit: str | None = Field(default=None, max_length=8)
-    traffic_limit_period_days: int | None = Field(default=None, ge=1, le=3650)
-    description_template: str | None = Field(default=None, max_length=255)
-    sort_order: int = 0
-
-    @model_validator(mode="after")
-    def _limit_value_and_unit_together(self):
-        has_value = self.traffic_limit_value is not None
-        has_unit = bool((self.traffic_limit_unit or "").strip())
-        if has_value != has_unit:
-            raise ValueError("Лимит трафика: укажите значение и единицу вместе или не указывайте оба")
-        return self
-
-
-class ClientTemplateUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=64)
-    cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
-    traffic_limit_value: float | None = Field(default=None, gt=0)
-    traffic_limit_unit: str | None = Field(default=None, max_length=8)
-    traffic_limit_period_days: int | None = Field(default=None, ge=1, le=3650)
-    description_template: str | None = Field(default=None, max_length=255)
-    sort_order: int | None = None
-
-
-class ClientTemplateResponse(BaseModel):
-    id: int
-    name: str
-    vpn_type: VpnType
-    cert_expire_days: int | None
-    traffic_limit_value: float | None
-    traffic_limit_unit: str | None
-    traffic_limit_period_days: int | None
-    description_template: str | None
-    sort_order: int
-    is_builtin: bool
-
-    model_config = {"from_attributes": True}
-
-
-class ClientTemplateApplyRequest(BaseModel):
-    client_name: str = Field(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
-    owner_id: int | None = None
 
 
 class BulkConfigOpRequest(BaseModel):
@@ -1031,8 +987,11 @@ class NocIncidentItem(BaseModel):
     severity: Literal["info", "warning", "danger"]
     title: str
     detail: str | None = None
-    at: datetime
+    # None: it is broken now, but nobody recorded since when.
+    at: datetime | None = None
     href: str | None = None
+    # Over: listed for history, not as a problem.
+    resolved: bool = False
 
 
 class NocIncidentsResponse(BaseModel):
@@ -1046,6 +1005,7 @@ class ConnectionHistoryPoint(BaseModel):
     wireguard: int
     amneziawg2: int = 0
     total: int
+    nodes_silent: int = 0
 
 
 class ConnectionHistoryResponse(BaseModel):
@@ -1054,6 +1014,8 @@ class ConnectionHistoryResponse(BaseModel):
     scope: str = "node"
     ha_mode: str = "dedupe"
     points: list[ConnectionHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class ResourceHistoryPoint(BaseModel):
@@ -1074,6 +1036,8 @@ class ResourceHistoryResponse(BaseModel):
     period: str
     sample_count: int
     points: list[ResourceHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class _PanelHostMetrics(BaseModel):
@@ -1107,6 +1071,8 @@ class PanelResourceHistoryResponse(BaseModel):
     period: str
     sample_count: int
     points: list[PanelResourceHistoryPoint]
+    # Intervals without samples: the chart shows a break there.
+    gaps: list[datetime] = []
 
 
 class PanelResourceCurrentResponse(_PanelHostMetrics):
@@ -1156,6 +1122,10 @@ class BackupEntry(BaseModel):
     components: list[str] = []
     summary: str = ""
     encrypted: bool = False
+    # Node the lists and the AWG 2.0 layer were taken from, and the node of this panel it corresponds to.
+    node_name: str | None = None
+    restore_node_id: int | None = None
+    skipped_nodes: list[str] = []
     warnings: list[str] = []
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
@@ -1184,6 +1154,9 @@ class BackupTestTelegramRequest(BaseModel):
 class BackupRestoreRequest(BaseModel):
     file_name: str
     password: str | None = None
+    # Where the lists and the AWG 2.0 layer go; omitted = the node they were taken from.
+    node_id: int | None = None
+    skip_node_layers: bool = False
 
 
 class BackupSettingsResponse(BaseModel):
@@ -1194,6 +1167,8 @@ class BackupSettingsResponse(BaseModel):
     backup_awg2_enabled: bool = True
     retention_count: int = 5
     backup_password_set: bool = False
+    last_auto_backup_at: str | None = None
+    last_auto_backup_error: str | None = None
 
 
 class BackupSettingsUpdate(BaseModel):
@@ -1241,6 +1216,8 @@ class AlertRuleResponse(BaseModel):
     cooldown_minutes: int
     enabled: bool
     last_triggered_at: datetime | None = None
+    active_since: datetime | None = None
+    resolved_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -1554,6 +1531,7 @@ class ChangelogBlockResponse(BaseModel):
 
 class LatestChangelogResponse(BaseModel):
     success: bool = True
+    installed_version: str = ""
     version: str = ""
     date: str = ""
     sections: list[ChangelogSection] = []
@@ -1992,6 +1970,7 @@ class MessageResponse(BaseModel):
     message: str
     detail: Any | None = None
     task_id: str | None = None
+    warnings: list[str] | None = None
 
 
 class BackgroundTaskResponse(BaseModel):
@@ -2223,7 +2202,11 @@ class NodeResponse(NodeBase):
     last_seen_at: datetime | None = None
     metadata: dict[str, Any] = {}
     awg2_installed: bool | None = None
+    # The agent is older than the one shipped with this panel: some fixes do not work on the node yet.
+    agent_outdated: bool = False
     duplicate_proxy_endpoint: bool = False
+    # Filled in the node list only: the deletion dialog shows what disappears.
+    client_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -2351,6 +2334,12 @@ class NodeSyncFileDetailNote(BaseModel):
     detail: str
 
 
+class NodeSyncPolicyDifference(BaseModel):
+    node_id: int
+    node_name: str | None = None
+    clients: list[str] = []
+
+
 class NodeSyncVerifyResponse(BaseModel):
     ready: bool
     shared_domain: str
@@ -2360,6 +2349,8 @@ class NodeSyncVerifyResponse(BaseModel):
     summary: str = ""
     openvpn_profile_certs: OpenVpnProfileCertsVerify | None = None
     file_detail_unavailable: list[NodeSyncFileDetailNote] = []
+    # manual_full: blocks, terms and limits are not copied by themselves, so this is a warning.
+    policy_differences: list[NodeSyncPolicyDifference] = []
     auto_heal_failures: int | None = None
 
 
@@ -2387,6 +2378,7 @@ class NodeSyncGroupResponse(BaseModel):
     warnings: list[str] = []
     sync_mode: str
     sync_status: SyncStatus
+    awaiting_first_sync: bool = False
     last_sync_at: datetime | None = None
     last_verify_at: datetime | None = None
     last_sync_task_id: str | None = None

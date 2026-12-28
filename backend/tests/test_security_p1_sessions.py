@@ -28,7 +28,7 @@ from app.auth import (
 )
 from app.config import get_settings
 from app.database import Base, get_db
-from app.models import ActiveWebSession, RefreshToken, User, UserRole
+from app.models import ActiveWebSession, RefreshToken, User, UserActionLog, UserRole, WebAuthnCredential
 from app.routers import auth as auth_router
 from app.routers import me as me_router
 from app.routers import session as session_router
@@ -43,6 +43,7 @@ from app.schemas import (
 )
 from app.services import ip_restriction as ip_restriction_module
 from app.services import totp_service
+from app.services import webauthn_service as webauthn_module
 from app.services.active_web_session import active_web_session_service
 from app.services.auth_rate_limit import AuthRateLimitService
 from app.services.client_portal import sync_portal_domain_after_restore
@@ -283,7 +284,7 @@ def test_monitoring_stream_closes_after_session_revocation(tmp_path, monkeypatch
             return False
 
     async def _run():
-        response = await monitoring.monitoring_stream(_Request(), ticket=ticket, scope="node", ha_mode="dedupe")
+        response = monitoring.monitoring_stream(_Request(), ticket=ticket, scope="node", ha_mode="dedupe")
         generator = response.body_iterator
         first = await asyncio.wait_for(generator.__anext__(), 2)
         assert first.startswith("data:")
@@ -549,6 +550,104 @@ def test_passkey_registration_denied_for_old_session_without_reauth(mem_db, monk
     assert verify.status_code == 400
 
 
+def _totp_user(db, secret: str, **kwargs) -> User:
+    return _add_user(
+        db,
+        "totp_user",
+        role=UserRole.admin,
+        totp_enabled=True,
+        totp_secret_encrypted=totp_service.encrypt_totp_secret(secret),
+        **kwargs,
+    )
+
+
+def _old_token_headers(user: User) -> dict[str, str]:
+    token = create_access_token({"sub": user.username, "uid": user.id, "role": "admin", "tv": 0})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _add_passkey(db, user: User) -> WebAuthnCredential:
+    row = WebAuthnCredential(user_id=user.id, credential_id="AAAA", public_key="AAAA", sign_count=0, nickname="key")
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_passkey_delete_requires_reauth(mem_db, monkeypatch):
+    monkeypatch.setattr(auth_router.settings, "audit_log_enabled", False)
+    user = _add_user(mem_db, "alice", role=UserRole.admin, password_hash=get_password_hash("Secret-123"))
+    url = f"/api/auth/passkeys/{_add_passkey(mem_db, user).id}"
+    client = _auth_test_client(mem_db)
+    headers = _old_token_headers(user)
+
+    assert client.delete(url, headers=headers).status_code == 400
+    assert client.request("DELETE", url, headers=headers, json={"current_password": "nope"}).status_code == 400
+    assert mem_db.query(WebAuthnCredential).count() == 1
+    assert client.request("DELETE", url, headers=headers, json={"current_password": "Secret-123"}).status_code == 200
+    assert mem_db.query(WebAuthnCredential).count() == 0
+
+
+def test_totp_guesses_in_profile_are_limited(mem_db, monkeypatch):
+    monkeypatch.setattr(auth_router.settings, "audit_log_enabled", False)
+    monkeypatch.setattr(totp_service, "auth_rate_limit_service", AuthRateLimitService())
+    secret = pyotp.random_base32()
+    user = _totp_user(mem_db, secret)
+    client = _auth_test_client(mem_db)
+
+    def disable(code: str) -> int:
+        return client.post("/api/auth/2fa/disable", json={"code": code}, headers=_old_token_headers(user)).status_code
+
+    assert [disable("not-a-code") for _ in range(settings.auth_rate_limit_max_attempts)] == [
+        400
+    ] * settings.auth_rate_limit_max_attempts
+    assert disable(pyotp.TOTP(secret).now()) == 429
+    mem_db.refresh(user)
+    assert user.totp_enabled is True
+
+
+def test_passkey_options_release_the_database_before_storing_the_challenge(mem_db, monkeypatch):
+    """The challenge goes through another connection: an open write transaction here would block it."""
+    secret = pyotp.random_base32()
+    user = _totp_user(mem_db, secret)
+    in_transaction: list[bool] = []
+
+    def options(db, *_a):
+        in_transaction.append(db.connection().connection.in_transaction)
+        return {"challenge": "x"}
+
+    monkeypatch.setattr(auth_router.webauthn_service, "registration_options", options)
+
+    response = _auth_test_client(mem_db).post(
+        "/api/auth/passkeys/register/options",
+        json={"totp_code": pyotp.TOTP(secret).now()},
+        headers=_old_token_headers(user),
+    )
+
+    assert response.status_code == 200
+    assert in_transaction == [False]
+
+
+def test_bad_passkey_answer_is_refused_counted_and_logged(mem_db, monkeypatch):
+    monkeypatch.setattr(auth_router.settings, "audit_log_enabled", True)
+    limiter = AuthRateLimitService()
+    failures: list[str] = []
+    monkeypatch.setattr(limiter, "record_failure", failures.append)
+    monkeypatch.setattr(auth_router, "auth_rate_limit_service", limiter)
+    monkeypatch.setattr(webauthn_module, "_pop_challenge", lambda *_a, **_k: b"challenge")
+    user = _add_user(mem_db, "alice", role=UserRole.admin)
+    _add_passkey(mem_db, user)
+    monkeypatch.setattr(auth_router, "_user_from_2fa_token", lambda *_a: user)
+
+    response = _auth_test_client(mem_db).post(
+        "/api/auth/login/passkey/verify",
+        json={"temp_token": "t", "session_key": "s", "credential": {"id": "AAAA", "rawId": "AAAA"}},
+    )
+
+    assert response.status_code == 401
+    assert len(failures) == 1
+    assert mem_db.query(UserActionLog).filter_by(action="passkey_login_failed").count() == 1
+
+
 # ---------------------------------------------------------------------------
 # SEC-auth-F8: TOTP replay and atomic backup-code consumption
 # ---------------------------------------------------------------------------
@@ -790,6 +889,7 @@ def test_cloudflare_proxy_endpoints_require_vpn_network(mem_db, monkeypatch):
     with pytest.raises(HTTPException) as patch_exc:
         settings_cloudflare.update_cloudflare_proxy_settings(
             settings_cloudflare.CloudflareProxySettingsUpdate(auto_update=True),
+            request=None,
             db=mem_db,
             _=admin,
         )
@@ -892,3 +992,21 @@ def test_env_file_get_env_value_last_assignment_wins(tmp_path: Path):
     path.write_text("MY_KEY=first\n# comment\nMY_KEY=second\n", encoding="utf-8")
 
     assert EnvFileService(path).get_env_value("MY_KEY") == "second"
+
+
+def test_cloudflare_lock_is_refused_from_outside_cloudflare(mem_db, monkeypatch):
+    from app.services import cloudflare_proxy_settings as cf_service
+
+    state = {"enabled": True, "origin_lock_enabled": False}
+    monkeypatch.setattr(settings_cloudflare, "_require_vpn_network_feature", lambda: None)
+    monkeypatch.setattr(cf_service, "get_cloudflare_proxy_state", lambda _db: dict(state))
+    monkeypatch.setattr(cf_service, "has_valid_origin_allow_snippet", lambda: True)
+
+    with pytest.raises(HTTPException) as exc:
+        settings_cloudflare.update_cloudflare_proxy_settings(
+            settings_cloudflare.CloudflareProxySettingsUpdate(origin_lock_enabled=True),
+            request=SimpleNamespace(headers={}),
+            db=mem_db,
+            _=None,
+        )
+    assert exc.value.status_code == 409

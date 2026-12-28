@@ -11,7 +11,7 @@ NPM_LOG="$TMP/npm.log"
 mkdir -p "$TMP/git-only-bin" "$TMP/npm-bin"
 ln -s "$(command -v git)" "$TMP/git-only-bin/git"
 # Меню и обновлённый --after-pull используют базовые coreutils; npm в этом окружении нет.
-for tool in bash readlink dirname sed head awk cut mktemp rm; do
+for tool in bash readlink dirname sed head awk cut mktemp rm mkdir cat df; do
   ln -s "$(command -v "$tool")" "$TMP/git-only-bin/$tool"
 done
 # npm — отдельная программа: шаги после git pull выполняет уже обновлённый скрипт в новом процессе bash.
@@ -70,11 +70,12 @@ build_dist() {
 run_update() {
   local npm_available="${1:-true}" fn="${2:-panel_update}" path="$TMP/npm-bin:$PATH"
   [[ "$npm_available" == true ]] || path="$TMP/git-only-bin"
-  NPM_LOG="$NPM_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" FN="$fn" TEST_PATH="$path" bash -c '
+  NPM_LOG="$NPM_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" SYSTEMD_UNIT_DIR="$TMP/units" FN="$fn" TEST_PATH="$path" bash -c '
     set -euo pipefail
     source "$1/scripts/adminpanel-menu.sh"
     require_root() { :; }
     panel_uses_systemd() { return 0; }
+    panel_backup() { :; }
     systemctl() { echo "systemctl $*"; }
     PATH="$TEST_PATH"
     eval "$FN"

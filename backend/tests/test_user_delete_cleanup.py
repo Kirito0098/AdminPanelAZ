@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -12,9 +13,22 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, NodeSyncGroup, User, UserActionLog, UserRole, VpnConfig, VpnType
+from app.models import (
+    BackgroundTask,
+    Node,
+    NodeStatus,
+    NodeSyncGroup,
+    User,
+    UserActionLog,
+    UserRole,
+    VpnConfig,
+    VpnType,
+    WgAccessPolicy,
+)
 from app.routers import users as users_router
 from app.services import user_provisioning as provisioning
+from app.services.access_policy import AccessPolicyService
+from app.services.user_blocks import reconcile_user_blocks_for_node
 
 
 @pytest.fixture()
@@ -243,30 +257,99 @@ def test_delete_user_without_plan_deprovisions_configs_on_their_nodes(factory, m
         assert db.query(VpnConfig).count() == 0
 
 
-def test_delete_user_without_plan_refuses_when_a_node_is_offline(factory, monkeypatch):
-    """Офлайн-узел: отказ до любых изменений, ни пользователь, ни конфиг не тронуты."""
-    user_id = _seed(factory, node_status=NodeStatus.offline)
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "app.services.config_provisioning.get_adapter_for_node",
-        lambda _node: _wireguard_adapter(calls),
-    )
-    _stub_delete_side_effects(monkeypatch)
+def _policy_blocks(db) -> dict[str, str]:
+    return {row.client_name: row.block_reason for row in db.query(WgAccessPolicy).filter_by(is_permanent_blocked=True)}
 
+
+def _stub_node_calls(monkeypatch) -> list[str]:
+    deleted: list[str] = []
+    monkeypatch.setattr(
+        "app.services.config_provisioning.get_adapter_for_node", lambda _node: _wireguard_adapter(deleted)
+    )
+    monkeypatch.setattr("app.services.user_blocks.get_adapter_for_node", lambda _node: MagicMock())
+    monkeypatch.setattr("app.services.config_provisioning.reapply_wireguard_blocks", lambda *_a, **_k: None)
+    monkeypatch.setattr(AccessPolicyService, "reconcile_wg", lambda *_a, **_k: None)
+    return deleted
+
+
+def test_deletion_waits_for_an_offline_node_with_access_closed_and_finishes_itself(factory, monkeypatch):
+    user_id = _seed(factory, node_status=NodeStatus.offline)
+    _stub_delete_side_effects(monkeypatch)
+    deleted = _stub_node_calls(monkeypatch)
+    updates = _capture_updates(monkeypatch)
+    queued: list[int] = []
+
+    def _enqueue(*, user_id, actor_username):
+        queued.append(user_id)
+
+    monkeypatch.setattr(users_router, "enqueue_user_delete_cleanup", _enqueue)
+    monkeypatch.setattr(provisioning, "enqueue_user_delete_cleanup", _enqueue)
     with factory() as db:
         admin = db.query(User).filter(User.role == UserRole.admin).one()
-        user = db.get(User, user_id)
-        with pytest.raises(HTTPException) as exc:
-            users_router._delete_user_core(db, user, admin, MagicMock())
+        _name, pending, _removed = users_router._delete_user_core(db, db.get(User, user_id), admin, MagicMock())
+    assert pending is True
+    assert queued == [user_id]
 
-    assert exc.value.status_code == 409
-    detail = exc.value.detail
-    assert detail["code"] == "user_delete_nodes_offline"
-    assert calls == []
+    assert provisioning.run_user_delete_cleanup("task", user_id, "admin")["success"] is False
+    assert updates[-1]["status"] == "failed"
     with factory() as db:
-        assert db.get(User, user_id) is not None
-        config = db.query(VpnConfig).one()
-        assert config.owner_id == user_id
+        assert db.get(User, user_id).suspended_at is not None
+        provisioning.resume_user_deletions(db)
+        assert queued == [user_id]
+        node = db.query(Node).one()
+        node.status = NodeStatus.online
+        db.commit()
+        reconcile_user_blocks_for_node(db, node)
+        assert _policy_blocks(db) == {"test-wg": "user_suspended"}
+        provisioning.resume_user_deletions(db)
+    assert queued == [user_id, user_id]
+
+    assert provisioning.run_user_delete_cleanup("task", user_id, "admin")["success"] is True
+    assert deleted == ["test-wg"]
+    with factory() as db:
+        assert db.get(User, user_id) is None
+
+
+def test_failed_deletion_is_not_retried_every_minute(factory, monkeypatch):
+    user_id = _seed(factory)
+    queued: list[int] = []
+    monkeypatch.setattr(
+        provisioning, "enqueue_user_delete_cleanup", lambda *, user_id, actor_username: queued.append(user_id)
+    )
+    with factory() as db:
+        task = BackgroundTask(
+            id="t1", task_type="user_delete_cleanup", status="failed", subject_key=f"user:{user_id}"
+        )
+        db.add(task)
+        db.commit()
+        provisioning.resume_user_deletions(db)
+        assert queued == []
+        task.created_at -= timedelta(hours=1)
+        db.commit()
+        provisioning.resume_user_deletions(db)
+        assert queued == [user_id]
+
+
+@pytest.mark.parametrize("path", ["cleanup_off_plan", "transfer_of_suspended"])
+def test_configs_left_to_the_admin_stay_blocked(factory, monkeypatch, path):
+    user_id = _seed(factory)
+    _stub_delete_side_effects(monkeypatch)
+    _stub_node_calls(monkeypatch)
+    _capture_updates(monkeypatch)
+    if path == "cleanup_off_plan":
+        monkeypatch.setattr(provisioning, "user_has_plan", lambda _user: True)
+        monkeypatch.setattr(provisioning, "is_in_plan_config", lambda *_a, **_k: False)
+        assert provisioning.run_user_delete_cleanup("task", user_id, "admin")["success"] is True
+    else:
+        with factory() as db:
+            admin = db.query(User).filter(User.role == UserRole.admin).one()
+            user = db.get(User, user_id)
+            user.suspended_at = datetime(2026, 1, 1)
+            db.commit()
+            users_router._delete_user_core(db, user, admin, MagicMock(), delete_configs=False)
+    with factory() as db:
+        assert db.get(User, user_id) is None
+        assert _policy_blocks(db) == {"test-wg": "manual_permanent"}
 
 
 def test_delete_user_without_plan_transfers_configs_when_asked(factory, monkeypatch):

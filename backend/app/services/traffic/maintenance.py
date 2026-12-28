@@ -17,6 +17,7 @@ from app.models import (
     VpnType,
 )
 from app.services.protocols import protocol_badge
+from app.services.traffic.ha_aggregate import resolve_traffic_scope
 from app.services.traffic.collector import (
     _parse_status_timestamp,
     build_session_key,
@@ -143,8 +144,9 @@ class TrafficMaintenanceService:
     ) -> tuple[list[dict], dict]:
         stats_keys: set[tuple[str, str]] = set()
         openvpn_identities: set[str] = set()
+        # A client of an HA group may work only through another node of it.
         for row in self.db.query(UserTrafficStatProtocol).filter(
-            UserTrafficStatProtocol.node_id == self.node_id
+            UserTrafficStatProtocol.node_id.in_(resolve_traffic_scope(self.db, self.node_id).node_ids)
         ).all():
             identity = normalize_traffic_client_identity(row.common_name)
             proto = (row.protocol_type or "").strip().lower()

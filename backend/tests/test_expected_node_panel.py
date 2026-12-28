@@ -16,13 +16,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth import require_admin
+from app.auth import get_current_user, require_admin
 from app.database import Base, get_db
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserRole
-from app.routers import client_access
+from app.routers import client_access, edit_files
 from app.routers import nodes as nodes_router_module
 from app.services.app_setting_store import _set_setting
-from app.services.node_manager import ACTIVE_NODE_KEY
+from app.services.file_editor import EDITABLE_FILES
+from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node
 from app.services.expected_node import ExpectedNodeMiddleware
 
 
@@ -174,3 +175,23 @@ def test_panel_activation_of_primary_switches_active_node(client, nodes):
 
     assert resp.status_code == 200
     assert resp.json()["node"]["id"] == primary.id
+
+
+def test_read_for_another_node_is_refused_but_the_active_node_is_told(client, nodes, db, admin, monkeypatch):
+    primary, replica = nodes
+    adapter = type("Adapter", (), {"read_config_file": lambda _self, _name: "list of primary"})()
+    monkeypatch.setattr(edit_files, "get_active_adapter", lambda session: (get_active_node(session), adapter)[1])
+    client.app.include_router(edit_files.router, prefix="/api")
+    client.app.dependency_overrides[get_current_user] = lambda: admin
+    key = next(iter(EDITABLE_FILES))
+    shown = {"X-Expected-Node-Id": str(primary.id)}
+    other = {"X-Expected-Node-Id": str(replica.id)}
+
+    assert client.get(f"/api/edit-files/{key}", headers=shown).json()["content"] == "list of primary"
+    refused = client.get(f"/api/edit-files/{key}", headers=other)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "active_node_changed"
+    # A tab learns about the switch from this request, so it must answer.
+    active = client.get("/api/nodes/active", headers=other)
+    assert active.status_code == 200, active.text
+    assert active.json()["node"]["id"] == primary.id

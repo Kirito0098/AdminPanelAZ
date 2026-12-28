@@ -19,6 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import DatePickerField from '@/components/ui/DatePickerField'
+import { useProgress } from '@/context/ProgressContext'
 import { CLIENT_NAME_HINT, isValidClientName } from '@/lib/clientName'
 import { accessDateToIso } from '@/lib/accessUntil'
 import { setProfileTrafficLimits } from '@/lib/profileTrafficLimit'
@@ -79,6 +80,7 @@ export default function CreateClientDialog({
   onInfo,
   withProgress,
 }: CreateClientDialogProps) {
+  const { trackBackgroundTask } = useProgress()
   const availableProtocols = useMemo(
     () =>
       PROTOCOL_ORDER.filter((type) => {
@@ -234,7 +236,7 @@ export default function CreateClientDialog({
     const accessDateSnapshot = accessUntilDate
     const created: VpnType[] = []
     let lastHaWarning: string | undefined
-    let haSyncQueued = false
+    const haSyncTaskIds: string[] = []
     let trafficWarning: string | null = null
 
     try {
@@ -251,7 +253,7 @@ export default function CreateClientDialog({
             })
             created.push(vpnType)
             if (result.ha_replicate_warning) lastHaWarning = result.ha_replicate_warning
-            if (result.ha_sync_task_id) haSyncQueued = true
+            if (result.ha_sync_task_id) haSyncTaskIds.push(result.ha_sync_task_id)
             await applyAccessUntil(trimmedName, vpnType, accessDateSnapshot)
           } catch (err) {
             if (created.length === 0) {
@@ -294,8 +296,13 @@ export default function CreateClientDialog({
         onWarning(`Профиль создан, но ${trafficWarning}`)
       }
       if (lastHaWarning) onWarning(lastHaWarning)
-      else if (haSyncQueued) {
+      else if (haSyncTaskIds.length > 0) {
         ;(onInfo ?? onSuccess)('HA-синхронизация запущена в фоне')
+      }
+      for (const taskId of haSyncTaskIds) {
+        trackBackgroundTask(taskId, {
+          onError: (_task, message) => onWarning(`Клиент создан, но на реплики не скопирован: ${message}`),
+        })
       }
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Ошибка создания клиента')
@@ -486,6 +493,7 @@ export default function CreateClientDialog({
                           disabled={submitting}
                         />
                         <select
+                          aria-label="Единица лимита"
                           className={cn(
                             'rounded-md border border-input bg-background px-2 text-sm',
                             fieldClass,
@@ -495,9 +503,9 @@ export default function CreateClientDialog({
                           onChange={(e) => setLimitUnit(e.target.value)}
                           disabled={submitting}
                         >
-                          <option value="MB">MB</option>
-                          <option value="GB">GB</option>
-                          <option value="TB">TB</option>
+                          <option value="MB">МБ</option>
+                          <option value="GB">ГБ</option>
+                          <option value="TB">ТБ</option>
                         </select>
                       </div>
                     </div>

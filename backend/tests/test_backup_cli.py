@@ -70,7 +70,7 @@ def test_cli_restore_applies_sqlite_then_local_overlays(tmp_path, monkeypatch, c
     ]
     out = capsys.readouterr().out
     assert "panel.tar.gz" in out
-    assert "Push full" in out
+    assert "HA" in out
     assert "Примен" in out
 
 
@@ -298,3 +298,23 @@ def test_cli_create_keeps_as_many_archives_as_the_panel(tmp_path, monkeypatch, s
     )
     assert module.cmd_create(args) == 0
     assert created[0]["retention"] == expected
+
+
+def test_cli_decrypt_writes_private_file_and_never_overwrites(tmp_path, monkeypatch, capsys):
+    module = _load_cli()
+    source = tmp_path / "backup-1.2.3.4.tar.gz.enc"
+    source.write_bytes(encrypt_backup_bytes(b"vpn archive", "secret"))
+    target = tmp_path / "backup-1.2.3.4.tar.gz"
+
+    monkeypatch.setenv("BACKUP_PASSWORD", "wrong")
+    assert module.main(["decrypt", str(source)]) == 1
+    assert not target.exists()
+
+    monkeypatch.setenv("BACKUP_PASSWORD", "secret")
+    assert module.main(["decrypt", str(source)]) == 0
+    assert target.read_bytes() == b"vpn archive"
+    assert target.stat().st_mode & 0o777 == 0o600
+
+    target.write_bytes(b"mine")
+    assert module.main(["decrypt", str(source)]) == 1
+    assert target.read_bytes() == b"mine"

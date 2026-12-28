@@ -305,18 +305,7 @@ def test_get_settings_hides_antizapret_path_for_user(monkeypatch):
     monkeypatch.setattr(
         settings_router,
         "get_active_adapter",
-        lambda _db: SimpleNamespace(read_file=lambda *_a, **_k: ""),
-    )
-    monkeypatch.setattr(
-        settings_router,
-        "_read_config_files_parallel",
-        lambda *_a, **_k: {
-            "include-hosts.txt": "h",
-            "exclude-hosts.txt": "h",
-            "include-ips.txt": "h",
-            "exclude-ips.txt": "h",
-            "allow-ips.txt": "h",
-        },
+        lambda _db: SimpleNamespace(read_config_file=lambda _name: "h"),
     )
     monkeypatch.setattr(
         settings_router,

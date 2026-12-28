@@ -177,7 +177,7 @@ def test_ensure_panel_mtls_materials_repairs_partial_directory(tmp_path, monkeyp
 def test_mtls_certs_have_subject_and_authority_key_identifiers(tmp_path, monkeypatch):
     monkeypatch.setattr(node_mtls_certs, "_mtls_root", lambda: tmp_path)
     result = node_mtls_certs.ensure_panel_mtls_materials()
-    agent = node_mtls_certs.generate_agent_cert_for_node(1, "node-1")
+    agent = node_mtls_certs.generate_agent_cert_for_node(1)
     ca_cert = x509.load_pem_x509_certificate(result.ca_cert.read_bytes())
     ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
     for path in (result.panel_cert, agent.agent_cert):
@@ -210,7 +210,7 @@ def test_generate_agent_cert_regenerates_half_written_pair(tmp_path, monkeypatch
     paths.agent_cert.parent.mkdir(parents=True, exist_ok=True)
     paths.agent_cert.write_text("stale cert", encoding="utf-8")
 
-    result = node_mtls_certs.generate_agent_cert_for_node(1, "node-1")
+    result = node_mtls_certs.generate_agent_cert_for_node(1)
 
     assert result.agent_cert.is_file() and result.agent_key.is_file()
     assert "BEGIN CERTIFICATE" in result.agent_cert.read_text(encoding="utf-8")
@@ -220,7 +220,7 @@ def test_generate_agent_cert_regenerates_half_written_pair(tmp_path, monkeypatch
 def test_certificates_are_backdated_for_clock_skew(tmp_path, monkeypatch):
     monkeypatch.setattr(node_mtls_certs, "_mtls_root", lambda: tmp_path)
     node_mtls_certs.ensure_panel_mtls_materials()
-    node_mtls_certs.generate_agent_cert_for_node(7, "node-7")
+    node_mtls_certs.generate_agent_cert_for_node(7)
     now = datetime.now(timezone.utc)
     paths = node_mtls_certs._agent_paths(7, tmp_path)
     for path in (tmp_path / "ca.crt", node_mtls_certs._panel_paths(tmp_path).panel_cert, paths.agent_cert):

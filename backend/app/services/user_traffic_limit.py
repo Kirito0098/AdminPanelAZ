@@ -1,8 +1,7 @@
-"""Per-user traffic accounting and enforcement on top of ``get_client_consumed_traffic_bytes``.
+"""Per-user traffic limit on top of ``User.traffic_used_bytes``.
 
-Считает потреблённый пользователем трафик с момента ``User.traffic_counter_reset_at``
-по всем его конфигам на всех узлах (включая HA-тени с тем же ``client_name``).
-Без ``traffic_limit_bytes`` или без ``traffic_counter_reset_at`` — ноль.
+The traffic collector adds the usage of every config (HA replicas included) to its owner; the counter
+starts over with ``User.traffic_counter_reset_at``. Deleting a config or pruning statistics does not lower it.
 
 Enforcement (`reconcile_user_traffic_limits`) вешает / снимает sticky блок
 ``user_traffic_limit`` и шлёт напоминания 80/95% один раз на счётный период.
@@ -14,18 +13,13 @@ import logging
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
-from app.models import User, VpnConfig
+from app.models import User
 from app.services.admin_notify import admin_notify_service
 from app.services.app_setting_store import _get_setting
 from app.services.feature_guards import get_feature_service
 from app.services.self_service import record_reminder_sent, reminder_ever_sent
 from app.services.telegram import send_tg_message
-from app.services.traffic_limit import (
-    consumed_bytes_by_names,
-    human_bytes,
-    normalize_client_name,
-    normalize_traffic_since,
-)
+from app.services.traffic_limit import human_bytes
 from app.services.user_blocks import apply_user_block, lift_user_block
 
 logger = logging.getLogger(__name__)
@@ -34,61 +28,11 @@ REMINDER_USER_TRAFFIC = "user_traffic_limit"
 TRAFFIC_REMINDER_PCT = (80, 95)
 
 
-def _owned_config_names(db: Session, user_id: int) -> list[str]:
-    """Уникальные имена owned-конфигов пользователя (без HA-теневиков по primary_config_id)."""
-    names: set[str] = set()
-    for config in (
-        db.query(VpnConfig)
-        .filter(VpnConfig.owner_id == user_id, VpnConfig.ha_primary_config_id.is_(None))
-        .all()
-    ):
-        name = (config.client_name or "").strip()
-        if name:
-            names.add(name)
-    return sorted(names)
-
-
-def user_consumed_bytes(db: Session, user: User) -> int:
-    """Байт, потребил пользователь с ``traffic_counter_reset_at`` по все узлы.
-
-    Суммируется по уникальным именам — конфиг с одинаковым именем на первичном узле и на
-    его HA-реплике учитывается один раз (запрос по имени без фильтра node_id уже охватывает
-    все узлы для этого имени).
-    """
+def user_consumed_bytes(user: User) -> int:
+    """Bytes used since ``traffic_counter_reset_at``; zero without a limit."""
     if not user.traffic_limit_bytes or not user.traffic_counter_reset_at:
         return 0
-    names = _owned_config_names(db, user.id)
-    if not names:
-        return 0
-    totals = consumed_bytes_by_names(
-        db, names_since=[(name, user.traffic_counter_reset_at) for name in names]
-    )
-    return sum(sum(by_since.values()) for by_since in totals.values())
-
-
-def users_consumed_bytes(db: Session, users: list[User], names_by_user) -> dict[int, int]:
-    """То же, что ``user_consumed_bytes``, для списка абонентов — одним агрегатным запросом.
-
-    ``names_by_user`` — уже собранные имена owned-конфигов ``{user_id: iterable[str]}``,
-    чтобы список не делал запрос на каждого пользователя.
-    """
-    limited = [u for u in users if u.traffic_limit_bytes and u.traffic_counter_reset_at]
-    totals = consumed_bytes_by_names(
-        db,
-        names_since=[
-            (name, user.traffic_counter_reset_at)
-            for user in limited
-            for name in names_by_user.get(user.id, ())
-        ],
-    )
-    consumed: dict[int, int] = {}
-    for user in limited:
-        since = normalize_traffic_since(user.traffic_counter_reset_at)
-        consumed[user.id] = sum(
-            totals.get(normalize_client_name(name), {}).get(since, 0)
-            for name in names_by_user.get(user.id, ())
-        )
-    return consumed
+    return int(user.traffic_used_bytes or 0)
 
 
 def _tg_text_exhausted(limit: int) -> str:
@@ -204,7 +148,7 @@ def reconcile_user_traffic_limits(db: Session) -> dict:
             user.traffic_counter_reset_at = now
             db.add(user)
             db.commit()
-        consumed = user_consumed_bytes(db, user)
+        consumed = user_consumed_bytes(user)
         if _remind_threshold(db, user, consumed=consumed, limit=limit):
             reminded += 1
         if consumed >= limit and not user.traffic_limit_blocked:

@@ -48,7 +48,7 @@ def list_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _run(providers, cidrs_by_provider, *, limit):
+def _run(providers, cidrs_by_provider, *, limit, **context):
     meta_rows = [
         SimpleNamespace(
             provider_key=name,
@@ -69,6 +69,7 @@ def _run(providers, cidrs_by_provider, *, limit):
         cidr_db=session,
         selected_files=list(providers),
         total_cidr_limit=limit,
+        **context,
     )
 
 
@@ -137,3 +138,30 @@ def test_non_empty_provider_writes_file(list_dir):
     assert _routes(list_dir / AKAMAI) == ["1.1.1.0/24", "2.2.2.0/24"]
     assert [item["file"] for item in result["updated"]] == [AKAMAI]
     assert result["quality_report"]["providers"][AKAMAI]["status"] == "updated"
+
+
+def test_limit_is_shared_by_enabled_providers_and_never_cuts_own_entries(list_dir):
+    many = [f"10.{i}.{j}.0/24" for i in range(10) for j in range(0, 100, 2)]
+    small = [f"20.0.{i}.0/24" for i in range(0, 30, 2)]
+    own = "20.0.28.7/32"
+    result = _run(
+        [AKAMAI, CLOUDFLARE],
+        {AKAMAI: many, CLOUDFLARE: [*small[:-1], own]},
+        limit=100,
+        enabled_files={CLOUDFLARE},
+    )
+    # Akamai is enabled nowhere: it takes nothing from Cloudflare and is capped on its own.
+    assert len(_routes(list_dir / CLOUDFLARE)) == len(small)
+    assert len(_routes(list_dir / AKAMAI)) == 100
+    assert result["global_route_optimization"]["compressed_total_cidr_count"] == len(small)
+
+    result = _run(
+        [AKAMAI, CLOUDFLARE],
+        {AKAMAI: many, CLOUDFLARE: [*small[:-1], own]},
+        limit=100,
+        enabled_files={AKAMAI, CLOUDFLARE},
+        own_cidrs={CLOUDFLARE: [own]},
+    )
+    assert own in _routes(list_dir / CLOUDFLARE)
+    assert result["global_route_optimization"]["compressed_total_cidr_count"] == 100
+    assert result["quality_report"]["warnings"]

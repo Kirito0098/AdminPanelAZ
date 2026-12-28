@@ -45,8 +45,8 @@ AWG2_REPLICA_NOT_INSTALLED_MSG = (
     "Установите AWG 2.0 на реплике и повторите синхронизацию."
 )
 AWG2_PRIMARY_EMPTY_STATE_MSG = (
-    "На primary нет состояния AWG 2.0 (пустые конфиги сервера или клиентов). "
-    "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
+    "На primary нет состояния AWG 2.0 (пустые конфиги сервера). "
+    "Дождитесь завершения установки на primary и повторите синхронизацию."
 )
 
 
@@ -83,6 +83,21 @@ def _archive_awg2_state_status(data: bytes) -> str:
             return "missing"
     except tarfile.TarError:
         return "missing"
+
+
+def _with_clients_placeholder(data: bytes) -> bytes:
+    """Agents up to 1.18.3 refuse an archive without files in ``clients/``, so the last client could not be removed."""
+    buffer = io.BytesIO()
+    with (
+        tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as source,
+        tarfile.open(fileobj=buffer, mode="w:gz") as target,
+    ):
+        for member in source.getmembers():
+            target.addfile(member, source.extractfile(member) if member.isfile() else None)
+        placeholder = tarfile.TarInfo("clients/.empty")
+        placeholder.mode = 0o600
+        target.addfile(placeholder)
+    return buffer.getvalue()
 
 
 class ReplicaRuntimeError(RuntimeError):
@@ -373,7 +388,7 @@ def _disconnect_result_error(result) -> str | None:
     return message
 
 
-def _disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
+def disconnect_openvpn_client(replica_adapter, client_name: str) -> str | None:
     """Kill the client on every server; agents before 2.26 lack per-unit kill, so fall back to disconnect."""
     kill_errors: list[str] = []
     for unit in OPENVPN_SERVER_UNITS:
@@ -415,7 +430,7 @@ def _revoked_clients_to_disconnect(replica_adapter, before: PkiState | None, aft
 def _disconnect_openvpn_clients(replica_adapter, client_names: list[str]) -> None:
     failures = [
         failure
-        for failure in (_disconnect_openvpn_client(replica_adapter, name) for name in client_names)
+        for failure in (disconnect_openvpn_client(replica_adapter, name) for name in client_names)
         if failure
     ]
     if failures:
@@ -598,8 +613,11 @@ def sync_amneziawg2_state_from_primary(
         primary_adapter.export_awg2_state_archive(),
         source="AZ-AWG2",
     )
-    if _archive_awg2_state_status(archive) == "missing":
+    state = _archive_awg2_state_status(archive)
+    if state == "missing":
         raise Awg2EmptyStateError(AWG2_PRIMARY_EMPTY_STATE_MSG)
+    if state == "installed_empty":
+        archive = _with_clients_placeholder(archive)
 
     reblock = db is not None and replica_node is not None
     try:

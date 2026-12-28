@@ -1,5 +1,5 @@
 export const PANEL_USER_DELETE_CONFIG_WARNING =
-  'VPN-конфиги пользователя на серверах (если есть) тоже будут удалены без возможности восстановления.'
+  'Его VPN-конфиги будут удалены на серверах без возможности восстановления. Если у него есть план, конфиги вне плана перейдут вам заблокированными.'
 
 export function panelUserDeleteResultMessage(
   serverMessage: string | null | undefined,

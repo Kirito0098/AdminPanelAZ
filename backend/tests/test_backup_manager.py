@@ -397,3 +397,105 @@ def test_retention_counts_only_archives_with_metadata(tmp_path: Path):
     assert {second, third} <= left
     assert first not in left
     assert stale_partial.name not in left
+
+
+def test_restore_does_not_load_the_database_into_memory(tmp_path: Path):
+    import tracemalloc
+
+    mgr = _manager(tmp_path)
+    mgr.db_path.unlink()
+    conn = sqlite3.connect(mgr.db_path)
+    conn.execute("CREATE TABLE t(x BLOB)")
+    conn.executemany("INSERT INTO t VALUES (zeroblob(?))", [(1024 * 1024,)] * 30)
+    conn.commit()
+    conn.close()
+    name = mgr.create_backup()["file_name"]
+
+    tracemalloc.start()
+    try:
+        applied = mgr.restore_backup(name)
+        mgr.apply_restore_payload(mgr.load_pre_restore_payload(Path(applied["pre_restore_snapshot"]).name))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 10 * 1024 * 1024
+    assert not list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+
+def test_abandoned_restore_payload_leaves_no_database_copy(tmp_path: Path):
+    mgr = _manager(tmp_path)
+    payload = mgr.load_restore_payload(mgr.create_backup()["file_name"])
+    assert list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+    del payload
+
+    assert not list(mgr.db_path.parent.glob(f"{BackupManager.STAGING_PREFIX}*"))
+
+
+def test_restored_db_does_not_treat_a_shorter_cidr_list_file_as_user_edits(tmp_path: Path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.cidr_models import CidrBase
+    from app.database import Base
+    from app.services.app_setting_store import _set_setting
+    from app.services.cidr.pipeline import constants, manual_entries
+
+    own = ["10.1.0.0/24", "10.3.0.0/24", "10.5.0.0/24"]
+    monkeypatch.setattr(constants, "LIST_DIR", str(tmp_path))
+    list_file = tmp_path / manual_entries.CUSTOM_PROVIDER_KEY
+    list_file.write_text("\n".join(own), encoding="utf-8")
+    mgr = _manager(tmp_path)
+    engine = create_engine(f"sqlite:///{mgr.db_path}")
+    Base.metadata.create_all(engine)
+    CidrBase.metadata.create_all(engine)
+    with Session(engine) as db:
+        manual_entries.store_manual_cidrs(db, manual_entries.CUSTOM_PROVIDER_KEY, own)
+        _set_setting(db, manual_entries.CUSTOM_LIST_SEEN_KEY, list_file.read_text(encoding="utf-8"), commit=True)
+    engine.dispose()
+    archive = mgr.create_backup()["file_name"]
+    # A later build cut the file to the route limit.
+    list_file.write_text(own[0], encoding="utf-8")
+
+    mgr.restore_backup(archive)
+
+    with Session(engine) as db:
+        assert manual_entries.sync_custom_list(db, db) == own
+    engine.dispose()
+
+
+def test_restore_on_another_server_keeps_its_own_address_and_brings_certificates(tmp_path: Path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for root in (old, new):
+        root.mkdir()
+    source = _manager(old, mtls_dir=old / "mtls", ddns_config=old / "ddns.env")
+    source.env_path.write_text("SECRET_KEY=archived\nBACKEND_PORT=8000\nDOMAIN=old.example.com\n", encoding="utf-8")
+    for name in ("ca.crt", "ca.key", "panel.crt", "panel.key", "agent.key", "nodes/3/agent.key"):
+        path = old / "mtls" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+    (old / "ddns.env").write_text("TOKEN=t\n", encoding="utf-8")
+    node = {"id": 3, "name": "berlin", "host": "10.0.0.3", "port": 9100, "is_local": False}
+    archive = Path(source.create_backup(node=node)["file_path"])
+
+    target = _manager(new, mtls_dir=new / "mtls", ddns_config=new / "ddns.env")
+    target.env_path.write_text("SECRET_KEY=fresh\nBACKEND_PORT=9443\n", encoding="utf-8")
+    payload = target.load_restore_payload(str(archive), allow_absolute_path=True)
+    result = target.apply_restore_payload(payload)
+
+    assert payload["node"] == node
+    assert target.env_path.read_text(encoding="utf-8").split() == ["SECRET_KEY=archived", "BACKEND_PORT=9443"]
+    assert result["kept_env_keys"] == ["BACKEND_PORT", "DOMAIN"]
+    restored = {p.relative_to(new / "mtls").as_posix() for p in (new / "mtls").rglob("*") if p.is_file()}
+    # agent.key belongs to the agent of the old server itself
+    assert restored == {"ca.crt", "ca.key", "panel.crt", "panel.key", "nodes/3/agent.key"}
+    assert (new / "mtls" / "ca.key").stat().st_mode & 0o777 == 0o600
+    assert (new / "ddns.env").read_text(encoding="utf-8") == "TOKEN=t\n"
+
+    (new / "mtls" / "ca.crt").write_text("own", encoding="utf-8")
+    (new / "ddns.env").write_text("TOKEN=own\n", encoding="utf-8")
+    result = target.apply_restore_payload(target.load_restore_payload(str(archive), allow_absolute_path=True))
+    assert (new / "mtls" / "ca.crt").read_text(encoding="utf-8") == "own"
+    assert (new / "ddns.env").read_text(encoding="utf-8") == "TOKEN=own\n"
+    assert result["warnings"]

@@ -62,3 +62,17 @@ describe('ProxyNodePanel: DESTINATION во время обновления ст�
     expect(input.value).toBe('2.2.2.2')
   })
 })
+
+it('смена адреса назначения показывает «было → станет» и ждёт подтверждения', async () => {
+  api.putProxyDestination.mockResolvedValue({ installed: true, destination_ip: '2.2.2.2' })
+  render(<ProxyNodePanel node={node} />)
+  fireEvent.change(await screen.findByLabelText('DESTINATION IP'), { target: { value: '2.2.2.2' } })
+  fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }))
+
+  const dialog = await screen.findByRole('dialog')
+  for (const part of ['proxy-a', '1.1.1.1', '2.2.2.2']) expect(dialog.textContent).toContain(part)
+  expect(api.putProxyDestination).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Сменить адрес' }))
+  await waitFor(() => expect(api.putProxyDestination).toHaveBeenCalledWith(5, '2.2.2.2'))
+})

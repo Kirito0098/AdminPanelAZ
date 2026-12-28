@@ -7,7 +7,27 @@ from sqlalchemy.orm import Session
 from app.services.admin_action_context import AdminActor, audit_admin_action
 from app.services.firewall_tools_check import cached_firewall_tools_status
 from app.services.ip_restriction import ip_restriction_service
-from app.services.security import SecurityService
+from app.services.security import SecurityService, parse_allowed_network
+
+
+class OwnAddressNotAllowed(Exception):
+    """The new allowlist would lock out the administrator who saves it."""
+
+    def __init__(self, client_ip: str) -> None:
+        super().__init__(client_ip)
+        self.client_ip = client_ip
+
+
+def _refuse_own_lockout(db: Session, service: SecurityService, changes: dict, client_ip: str) -> None:
+    if parse_allowed_network(client_ip) is None or None in map(parse_allowed_network, changes.get("allowed_ips", [])):
+        return  # nothing to compare with, or a broken entry that update_settings names itself
+    current = service.get_settings(db)
+    enabled = changes.get("ip_restriction_enabled", current["ip_restriction_enabled"])
+    candidate = {**current, "ip_restriction_enabled": enabled}
+    if "allowed_ips" in changes:
+        candidate["allowed_ips"] = changes["allowed_ips"]
+    if candidate["allowed_ips"] and not service.is_ip_allowed(db, client_ip, settings=candidate):
+        raise OwnAddressNotAllowed(client_ip)
 
 
 def _with_firewall_tools(settings: dict) -> dict:
@@ -28,8 +48,13 @@ def get_scanner_bans() -> list[dict]:
     return ip_restriction_service.get_active_bans()
 
 
-def update_security_settings(db: Session, changes: dict, actor: AdminActor) -> dict:
+def update_security_settings(
+    db: Session, changes: dict, actor: AdminActor, *, protect_client_ip: str | None = None
+) -> dict:
+    """``protect_client_ip``: refuse a list without this address (``OwnAddressNotAllowed``)."""
     service = SecurityService()
+    if protect_client_ip and {"ip_restriction_enabled", "allowed_ips"} & changes.keys():
+        _refuse_own_lockout(db, service, changes, protect_client_ip)
     result = service.update_settings(db, changes)
     if "allowed_ips" in changes:
         ip_restriction_service.release_allowed(result["allowed_ips"])

@@ -32,6 +32,7 @@ import {
   LABEL_CHAT_ID,
   LABEL_TELEGRAM_ID,
 } from '@/lib/uiLabels'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import MiniLimitsForm from '@/tg-mini/components/MiniLimitsForm'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
@@ -95,7 +96,7 @@ function CopyableValue({ value, label }: { value: string; label: string }) {
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value)
+      if (!(await copyText(value))) throw new Error('copy')
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       setHint('Скопировано')
       window.setTimeout(() => setHint(null), 1600)

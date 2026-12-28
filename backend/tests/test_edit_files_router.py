@@ -416,3 +416,16 @@ def test_save_edit_file_keeps_adapter_http_exception_status(monkeypatch):
         )
 
     assert exc_info.value.status_code == 503
+
+
+def test_ip_lists_are_brought_to_the_form_antizapret_reads():
+    from app.services.file_editor import excluded_inside_routes, normalize_edit_file
+
+    text = "# note\n203.0.113.5\n10.0.0.0/255.0.0.0\n1.2.3.4/24 # office\n"
+    assert normalize_edit_file("allow_ips", text) == "# note\n203.0.113.5/32\n10.0.0.0/8\n# office\n1.2.3.0/24\n"
+    assert normalize_edit_file("include_hosts", "0.0.0.0/0") == "0.0.0.0/0"
+    for bad in ("0.0.0.0/0", "2001:db8::/32", "AS13335", "example.com"):
+        with pytest.raises(HTTPException) as exc:
+            normalize_edit_file("include_ips", f"1.1.1.0/24\n{bad}")
+        assert exc.value.status_code == 400
+    assert excluded_inside_routes("1.2.0.0/16\n5.5.5.0/24", "1.2.3.4/32\n5.5.5.0/24") == ["1.2.3.4/32"]

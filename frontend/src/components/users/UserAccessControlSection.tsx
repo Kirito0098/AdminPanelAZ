@@ -31,7 +31,7 @@ import UserSection from './UserSection'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
-import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
+import { formatDate, parseTimestamp } from '@/lib/datetime'
 import type { UserProvisioningCard, UserProvisionSummary } from '@/types'
 import SuspendUserDialog, { type SuspendUserPayload } from './SuspendUserDialog'
 
@@ -41,7 +41,7 @@ interface UserAccessControlSectionProps {
 }
 
 
-/** Продление доступа и приостановка (модуль «Пользователи (абоненты)»). */
+/** Продление доступа и приостановка (модуль «Абоненты»). */
 function AccessLifecycleCard({
   user,
   busy,
@@ -249,7 +249,6 @@ function ClientPortalCard({
   const { success } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [url, setUrl] = useState<string | null>(null)
-  const [expiresAt, setExpiresAt] = useState<string | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const applyLink = async (
@@ -261,7 +260,6 @@ function ClientPortalCard({
     try {
       const link = await action()
       setUrl(link.url)
-      setExpiresAt(link.expires_at ?? null)
       const copied = await copyText(link.url)
       success(copied ? message : 'Ссылка создана — скопируйте её вручную')
     } catch (err) {
@@ -299,9 +297,7 @@ function ClientPortalCard({
                 {url}
               </p>
               <p className="text-xs text-muted-foreground">
-                {expiresAt
-                  ? `Ссылка действует до ${formatDateTime(expiresAt)}`
-                  : 'Срок действия ссылки не ограничен'}
+                Действует, пока вы её не отзовёте или не перевыпустите
               </p>
             </div>
           ) : (
@@ -358,7 +354,7 @@ function ClientPortalCard({
             </Button>
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Отозвать ссылку или выпустить новую для всех абонентов можно в разделе «Подписка».
+            Отозвать ссылку или выпустить новую для всех абонентов можно на вкладке «Портал и коды».
           </p>
         </div>
       </UserSection>
@@ -374,11 +370,11 @@ export default function UserAccessControlSection({
   const { user } = card
   const { isEnabled } = useFeatureModules()
   const { success, warning, error: notifyError } = useNotifications()
-  // Приостановка/продление — только при включённом модуле «Пользователи (абоненты)».
+  // Приостановка/продление — только при включённом модуле «Абоненты».
   const provisioningOn = isEnabled('user_provisioning')
   // Ссылка портала — только при включённом «Клиентском портале».
   const clientPortalEnabled = isEnabled('client_portal')
-  // Ключ продления — при включённых unlock-кодах и хотя бы одном VPN-протоколе.
+  // Ключ продления — при включённом модуле ключей и хотя бы одном VPN-протоколе.
   const unlockEnabled = isEnabled('unlock_codes')
   const unlockProtocols = (
     [
@@ -392,6 +388,7 @@ export default function UserAccessControlSection({
 
   const [busy, setBusy] = useState(false)
   const [unlockOpen, setUnlockOpen] = useState(false)
+  const { confirm, dialogProps } = useConfirmDialog()
 
   const run = async (action: () => Promise<string | null | void>, message: string) => {
     setBusy(true)
@@ -408,16 +405,27 @@ export default function UserAccessControlSection({
   }
 
   const handleExtend = (days: number) => {
-    void run(async () => {
-      const updated = await extendUserAccess(user.id, days)
-      return updated?.access_cascade_warning ?? null
-    }, `Доступ продлён на ${days} дн.`)
+    const extend = () =>
+      run(async () => {
+        const updated = await extendUserAccess(user.id, days)
+        return updated?.access_cascade_warning ?? null
+      }, `Доступ продлён на ${days} дн.`)
+    if (user.access_until != null) {
+      void extend()
+      return
+    }
+    confirm({
+      title: `Поставить срок «${user.username}»?`,
+      description: `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`,
+      confirmLabel: 'Поставить срок',
+      onConfirm: extend,
+    })
   }
 
   const handleSetAccessUntil = (value: string | null) => {
     const iso = value ? accessDateToIso(value) : null
     if (value && !iso) return
-    void run(
+    const apply = () => run(
       async () => {
         const updated = await updateUser(user.id, { access_until: iso })
         return updated?.access_cascade_warning ?? null
@@ -426,6 +434,16 @@ export default function UserAccessControlSection({
         ? `Доступ установлен до ${formatDate(iso)}`
         : 'Срок доступа снят — доступ бессрочный',
     )
+    if (iso) {
+      void apply()
+      return
+    }
+    confirm({
+      title: `Сделать доступ «${user.username}» бессрочным?`,
+      description: `Сейчас доступ до ${formatDate(user.access_until)}. После снятия срока он сам не закончится.`,
+      confirmLabel: 'Снять срок',
+      onConfirm: apply,
+    })
   }
 
   const handleSuspend = (data: {
@@ -462,7 +480,7 @@ export default function UserAccessControlSection({
           <UserSection
             icon={KeyRound}
             title="Ключ продления"
-            description="Создать unlock-ключ для абонента и отправить в Telegram, если он привязан."
+            description="Создать ключ продления для абонента и отправить в Telegram, если он привязан."
           >
             <Button
               type="button"
@@ -488,6 +506,7 @@ export default function UserAccessControlSection({
           onCreated={() => onRefresh()}
         />
       ) : null}
+      <ConfirmDialogHost dialogProps={dialogProps} />
     </>
   )
 }

@@ -1,13 +1,7 @@
 import { SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { GRID_COLS_OPTIONS } from '@/lib/configCardViewPrefs'
 import {
   USERS_CARD_FIELD_LABELS,
@@ -24,8 +18,8 @@ const FIELD_KEYS = Object.keys(USERS_CARD_FIELD_LABELS) as UsersCardFieldKey[]
 
 export default function UsersCardViewSettings({ prefs, onChange }: UsersCardViewSettingsProps) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover>
+      <PopoverTrigger asChild>
         <Button
           type="button"
           variant="outline"
@@ -36,17 +30,18 @@ export default function UsersCardViewSettings({ prefs, onChange }: UsersCardView
         >
           <SlidersHorizontal size={16} />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-72 p-3">
-        <DropdownMenuLabel className="px-0 text-xs font-medium text-muted-foreground">
+      </PopoverTrigger>
+      <PopoverContent align="end" aria-label="Настройки карточек" className="w-72 p-3">
+        <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Столбцы
-        </DropdownMenuLabel>
+        </p>
         <div className="mb-3 flex flex-wrap items-center gap-1 rounded-xl border bg-muted/30 p-1">
           {GRID_COLS_OPTIONS.map((option) => (
             <Button
               key={option.value}
               type="button"
               size="sm"
+              aria-pressed={prefs.gridCols === option.value}
               variant={prefs.gridCols === option.value ? 'default' : 'ghost'}
               className="h-7 flex-1 px-2 text-xs"
               onClick={() => onChange({ ...prefs, gridCols: option.value })}
@@ -56,11 +51,11 @@ export default function UsersCardViewSettings({ prefs, onChange }: UsersCardView
           ))}
         </div>
 
-        <DropdownMenuSeparator className="my-2" />
+        <div className="my-2 h-px bg-border" />
 
-        <DropdownMenuLabel className="px-0 text-xs font-medium text-muted-foreground">
+        <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Показывать
-        </DropdownMenuLabel>
+        </p>
         <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
           {FIELD_KEYS.map((key) => (
             <label key={key} className="flex items-center gap-2 text-sm">
@@ -74,7 +69,7 @@ export default function UsersCardViewSettings({ prefs, onChange }: UsersCardView
             </label>
           ))}
         </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverContent>
+    </Popover>
   )
 }

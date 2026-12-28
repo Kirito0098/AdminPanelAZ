@@ -139,8 +139,11 @@ source "$ROOT_DIR/scripts/adminpanel-menu.sh"
 
 WITH_SYSTEMD=false
 WITH_NODE_AGENT=false
+WITH_PROXY_AGENT=false
 NODE_ONLY=false
 PROXY_ONLY=false
+# --reinstall уже поставил пакеты, окружение Python и интерфейс до удаления сервисов.
+REINSTALL_PREPARED=false
 FORCE=false
 NON_INTERACTIVE=false
 ACCEPT_DEFAULTS=false
@@ -453,6 +456,12 @@ show_main_menu() {
   done
 }
 
+# База помнит узлы: без /etc/adminpanelaz/mtls поставленная заново панель не свяжется с ними по mTLS.
+keep_node_mtls_with_database() {
+  local -n _keep_args=$1
+  [[ " ${_keep_args[*]} " == *" --purge "* || " ${_keep_args[*]} " == *" --remove-env "* ]] || _keep_args+=(--keep-agent-pki)
+}
+
 collect_uninstall_options() {
   local -n _out_args=$1
   _out_args=(--remove-system-config)
@@ -462,6 +471,7 @@ collect_uninstall_options() {
     if [[ "$PURGE_REPO" == true ]]; then
       _out_args+=(--purge)
     fi
+    keep_node_mtls_with_database _out_args
     return 0
   fi
 
@@ -470,6 +480,7 @@ collect_uninstall_options() {
     if [[ "$PURGE_REPO" == true ]]; then
       _out_args+=(--purge)
     fi
+    keep_node_mtls_with_database _out_args
     return 0
   fi
 
@@ -496,6 +507,7 @@ collect_uninstall_options() {
     _out_args+=(--purge)
     PURGE_REPO=true
   fi
+  keep_node_mtls_with_database _out_args
 }
 
 run_uninstall_action() {
@@ -507,6 +519,7 @@ run_uninstall_action() {
 
   log "Запуск удаления..."
   "$ROOT_DIR/scripts/uninstall.sh" "${uninstall_args[@]}"
+  rm -f "$(reinstall_pending_file)"
 }
 
 collect_full_purge_uninstall_args() {
@@ -573,10 +586,50 @@ backup_env_for_reinstall() {
   fi
 }
 
+unit_file_installed() {
+  [[ -f "${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/$1.service" ]]
+}
+
+reinstall_pending_file() {
+  printf '%s' "$ROOT_DIR/.reinstall-backup/unfinished-roles"
+}
+
+# Что стоит на сервере: panel, node, proxy. После оборвавшейся переустановки юнитов уже нет — роли помнит файл.
+reinstall_roles() {
+  local role unit
+  for role in panel node proxy; do
+    unit=adminpanelaz
+    [[ "$role" == panel ]] || unit="adminpanelaz-$role"
+    if unit_file_installed "$unit" || grep -qxs "$role" "$(reinstall_pending_file)" || [[ "$role" == panel && "$PANEL_WAS_INSTALLED" == true ]]; then
+      printf '%s\n' "$role"
+    fi
+  done
+}
+
+# Переустановка ставит то же, что было: узел не превращается в панель, агенты рядом с панелью возвращаются.
+apply_reinstall_roles() {
+  local roles=" $1 "
+  if [[ "$roles" == *" proxy "* ]]; then
+    WITH_PROXY_AGENT=true
+  fi
+  if [[ "$roles" == *" panel "* || "$NODE_ONLY" == true || "$PROXY_ONLY" == true || -n "${WIZ_INSTALL_TYPE:-}" ]]; then
+    return 0
+  fi
+  if [[ "$roles" == *" node "* ]]; then
+    NODE_ONLY=true
+    export WIZ_INSTALL_TYPE=node
+  elif [[ "$roles" == *" proxy "* ]]; then
+    PROXY_ONLY=true
+    export WIZ_INSTALL_TYPE=proxy
+  fi
+}
+
 run_reinstall_action() {
   resolve_project_dir
   ensure_executable_scripts
   detect_installed_panel
+  local roles
+  roles="$(reinstall_roles | tr '\n' ' ')"
 
   local interactive=false
   if [[ "$NON_INTERACTIVE" != true && "$ACCEPT_DEFAULTS" != true && -t 0 ]]; then
@@ -584,7 +637,7 @@ run_reinstall_action() {
     ui_show_banner
     ui_section "Переустановка AdminPanelAZ"
     ui_info_box "" \
-      "Резервная копия .env → удаление сервисов и состояния → новая установка."
+      "Резервная копия .env → загрузка пакетов и интерфейса → удаление сервисов и состояния → новая установка."
     echo
     if ! ui_confirm "Продолжить переустановку?" "n"; then
       print_info "Переустановка отменена."
@@ -602,11 +655,16 @@ run_reinstall_action() {
   backup_env_for_reinstall
   EXISTING_PANEL_HANDLED=true
 
+  apply_reinstall_roles "$roles"
+  if [[ -n "${roles// /}" ]]; then
+    WITH_SYSTEMD=true
+  fi
+
   local -a uninstall_args=(--purge-state --keep-agent-pki --skip-confirm)
-  if [[ "$KEEP_PANEL_SETTINGS" == true ]]; then
-    # Удаление снимает и агента узла на этом же сервере — ставим его обратно.
-    [[ ! -f "${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/adminpanelaz-node.service" ]] || WITH_NODE_AGENT=true
-  else
+  if [[ "$roles" == *panel*node* ]]; then
+    WITH_NODE_AGENT=true
+  fi
+  if [[ "$KEEP_PANEL_SETTINGS" != true ]]; then
     # Вопросы — до удаления: отказ в мастере оставляет работающую панель.
     run_wizard_if_needed
     uninstall_args+=(--remove-nginx --remove-firewall)
@@ -614,6 +672,14 @@ run_reinstall_action() {
   if [[ "$NON_INTERACTIVE" == true || "$ACCEPT_DEFAULTS" == true ]]; then
     uninstall_args+=(--yes)
   fi
+
+  # Всё, чему нужны сеть и место, — пока прежние сервисы работают: сбой здесь их не трогает.
+  check_os
+  install_system_deps
+  setup_backend
+  setup_frontend
+  REINSTALL_PREPARED=true
+  tr ' ' '\n' <<<"$roles" >"$(reinstall_pending_file)"
 
   log "Удаление перед переустановкой..."
   "$ROOT_DIR/scripts/uninstall.sh" "${uninstall_args[@]}"
@@ -670,6 +736,35 @@ keep_panel_settings() {
   log "Панель уже установлена: настройки backend/.env сохраняются"
 }
 
+# База и .env есть, а службы нет: первая установка оборвалась или панель удалили, оставив данные.
+# «Обновить» здесь нечего.
+offer_unfinished_install() {
+  local choice=""
+  while true; do
+    ui_info_box "Панель не установлена, но её данные на месте" \
+      "Прошлая установка не закончена, или панель удалили и оставили данные." \
+      "1) Продолжить с мастером (рекомендуется) — база, клиенты и узлы останутся, вопросы зададим заново" \
+      "2) Поставить с прежними настройками из backend/.env, без вопросов" \
+      "0) Отмена"
+    read -r -p "Выберите пункт [1]: " choice
+    case "${choice:-1}" in
+      1)
+        backup_env_for_reinstall
+        return 0
+        ;;
+      2)
+        keep_panel_settings
+        return 0
+        ;;
+      0)
+        print_info "Ничего не изменено."
+        exit 0
+        ;;
+      *) print_warn "Неизвестный пункт: $choice" ;;
+    esac
+  done
+}
+
 # «Новая установка» поверх рабочей панели: раньше мастер молча сбрасывал домен, HTTPS, портал и пароль.
 handle_existing_panel() {
   local choice=""
@@ -678,6 +773,14 @@ handle_existing_panel() {
   fi
   EXISTING_PANEL_HANDLED=true
   detect_installed_panel
+  if [[ -f "$(reinstall_pending_file)" && "$NODE_ONLY" != true && "$PROXY_ONLY" != true && -z "${WIZ_INSTALL_TYPE:-}" ]]; then
+    print_warn "Прошлая переустановка оборвалась: сервисы сняты, настройки и база на месте."
+    if [[ "$NON_INTERACTIVE" == true || "$ACCEPT_DEFAULTS" == true || ! -t 0 ]] \
+      || prompt_yes_no "Продолжить её?" "y"; then
+      run_reinstall_action
+      exit 0
+    fi
+  fi
   if [[ "$PANEL_WAS_INSTALLED" != true || "$NODE_ONLY" == true || "$PROXY_ONLY" == true \
     || "${WIZ_INSTALL_TYPE:-}" == node || "${WIZ_INSTALL_TYPE:-}" == proxy ]]; then
     return 0
@@ -688,6 +791,10 @@ handle_existing_panel() {
   fi
   if [[ "$NON_INTERACTIVE" == true || "$ACCEPT_DEFAULTS" == true || ! -t 0 ]]; then
     keep_panel_settings
+    return 0
+  fi
+  if ! unit_file_installed adminpanelaz; then
+    offer_unfinished_install
     return 0
   fi
   while true; do
@@ -1147,6 +1254,7 @@ install_node_selected() {
 }
 
 install_proxy_selected() {
+  [[ "${WITH_PROXY_AGENT:-false}" != true ]] || return 0
   if [[ "$PROXY_ONLY" == true ]] || [[ "${WIZ_INSTALL_TYPE:-}" == "proxy" ]]; then
     if [[ "$WIZARD_RAN" == true ]]; then
       wizard_install_proxy
@@ -2278,16 +2386,16 @@ run_install_flow() {
   check_antizapret
   install_set_step "Проверка доступности портов"
   install_preflight_ports
-  install_system_deps
+  [[ "$REINSTALL_PREPARED" == true ]] || install_system_deps
   ensure_executable_scripts
   setup_env
   setup_node_env
   setup_proxy_env
-  setup_backend
+  [[ "$REINSTALL_PREPARED" == true ]] || setup_backend
   seed_admin_user_from_env
   seed_wizard_db_settings
   sync_scenario_db_settings
-  setup_frontend
+  [[ "$REINSTALL_PREPARED" == true ]] || setup_frontend
   setup_runtime_dirs
 
   if install_controller_selected; then
@@ -2331,6 +2439,7 @@ run_install_flow() {
   fi
 
   setup_console_command
+  rm -f "$(reinstall_pending_file)"
   install_set_step "завершение"
   print_post_install "$GENERATED_NODE_KEY"
 }

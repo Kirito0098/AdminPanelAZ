@@ -140,7 +140,7 @@ export default function SubscriberRulesPanel() {
             open={policyOpen}
             onOpenChange={setPolicyOpen}
             title="Видимость VPN-профилей по умолчанию"
-            description="Что видят обычные пользователи без персонального исключения (исключение — в карточке абонента, вкладка «Аккаунт»)"
+            description="Что видят обычные пользователи без персонального исключения (исключение — в карточке абонента, вкладка «Права»)"
             icon={<EyeOff size={16} />}
             className="border-border/60"
           >

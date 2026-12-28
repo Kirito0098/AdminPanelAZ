@@ -9,7 +9,7 @@ interface ClosedAccessCopy {
   title: string
   /** Пояснение под заголовком (причина приостановки и т.п.). */
   description: string | null
-  /** Показать действие «Ввести ключ» (продление unlock-кодом). */
+  /** Показать действие «Ввести ключ» (продление ключом). */
   canRedeem: boolean
   /** Подпись основного действия продления. */
   redeemLabel: string
@@ -30,7 +30,7 @@ export function closedAccessCopy(view: ClosedAccessView | null | undefined): Clo
       return {
         tone: 'danger',
         title: day ? `Доступ истёк ${day}` : 'Доступ истёк',
-        description: 'Продлите доступ unlock-ключом, чтобы снова пользоваться конфигами.',
+        description: 'Продлите доступ ключом, чтобы снова подключаться.',
         canRedeem: true,
         redeemLabel: 'Ввести ключ',
         canRequest: Boolean(view.requests_enabled),
@@ -41,7 +41,7 @@ export function closedAccessCopy(view: ClosedAccessView | null | undefined): Clo
       return {
         tone: 'danger',
         title: 'Лимит трафика исчерпан',
-        description: 'Откроется после продления — введите unlock-ключ.',
+        description: 'Доступ откроется после продления: введите ключ.',
         canRedeem: true,
         redeemLabel: 'Ввести ключ',
         canRequest: Boolean(view.requests_enabled),

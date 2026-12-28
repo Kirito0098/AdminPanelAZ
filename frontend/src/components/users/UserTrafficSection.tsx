@@ -1,3 +1,5 @@
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { lazy, Suspense, useState } from 'react'
 import { Gauge, RotateCcw } from 'lucide-react'
 import { ApiError } from '@/api/client'
@@ -59,6 +61,8 @@ export default function UserTrafficSection({ card, onRefresh }: UserTrafficSecti
     setLimitOpen(true)
   }
 
+  const { confirm, dialogProps } = useConfirmDialog()
+
   const handleSave = () => {
     const gb = Number.parseFloat(limitGb.replace(',', '.'))
     if (!Number.isFinite(gb) || gb <= 0) {
@@ -72,19 +76,32 @@ export default function UserTrafficSection({ card, onRefresh }: UserTrafficSecti
   }
 
   const handleClear = () => {
-    void run(async () => {
-      await setUserTrafficLimit(user.id, null)
-    }, 'Ограничение трафика снято')
+    confirm({
+      title: `Снять лимит трафика «${user.username}»?`,
+      description: 'Трафик перестанет ограничиваться. Если доступ закрыт из-за лимита, он откроется.',
+      confirmLabel: 'Снять лимит',
+      onConfirm: () =>
+        run(async () => {
+          await setUserTrafficLimit(user.id, null)
+        }, 'Лимит трафика снят'),
+    })
   }
 
   const handleResetCounter = () => {
-    void run(async () => {
-      await resetUserTrafficCounter(user.id)
-    }, 'Счётчик трафика сброшен')
+    confirm({
+      title: `Сбросить счётчик трафика «${user.username}»?`,
+      description: `Израсходовано ${formatBytes(consumedBytes)}, отсчёт начнётся с нуля.`,
+      confirmLabel: 'Сбросить',
+      onConfirm: () =>
+        run(async () => {
+          await resetUserTrafficCounter(user.id)
+        }, 'Счётчик трафика сброшен'),
+    })
   }
 
   return (
     <div className="space-y-4">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <UserSection
         icon={Gauge}
         title="Лимит трафика"
@@ -161,7 +178,7 @@ export default function UserTrafficSection({ card, onRefresh }: UserTrafficSecti
                   Сбросить счётчик
                 </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={handleClear} disabled={busy}>
-                  Снять ограничение
+                  Снять лимит
                 </Button>
               </div>
             </>

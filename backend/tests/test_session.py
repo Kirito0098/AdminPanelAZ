@@ -67,7 +67,7 @@ def _user(db) -> User:
 def test_heartbeat_reports_revoked_session_instead_of_401(db):
     user = _user(db)
     token = auth_router._issue_token_pair(user, db, Response(), _request())
-    security_router.revoke_active_session(token.web_session_id, db=db, _=user)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=user)
 
     app = FastAPI()
     app.include_router(session_router.router, prefix="/api")

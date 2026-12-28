@@ -15,6 +15,10 @@ from app.services.shared_helpers import format_avg_peak
 from app.services.traffic_limit import human_bytes
 
 
+def _count(value: float | int | None) -> str:
+    return "—" if value is None else f"{value:g}"
+
+
 def _hsl(h: float, s: float, l: float) -> str:
     r, g, b = hls_to_rgb(h / 360.0, l / 100.0, s / 100.0)
     return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
@@ -289,17 +293,17 @@ class NocWeeklyImageRenderer:
             },
             {
                 "label": "Трафик за 7 дней",
-                "value": human_bytes(summary.get("period_traffic_bytes")) or "0 B",
-                "sub": f"накопительно: {human_bytes(summary.get('total_traffic_bytes')) or '0 B'}",
+                "value": human_bytes(summary.get("period_traffic_bytes")) or "0 Б",
+                "sub": f"накопительно: {human_bytes(summary.get('total_traffic_bytes')) or '0 Б'}",
             },
             {
                 "label": f"{protocol_badge('openvpn')} сессии",
-                "value": f"{summary.get('total_openvpn', 0)} / {summary.get('total_openvpn_peak', 0)}",
+                "value": f"{_count(summary.get('total_openvpn'))} / {_count(summary.get('total_openvpn_peak'))}",
                 "sub": "среднее / пик",
             },
             {
                 "label": f"{protocol_badge('wireguard')} сессии",
-                "value": f"{summary.get('total_wireguard', 0)} / {summary.get('total_wireguard_peak', 0)}",
+                "value": f"{_count(summary.get('total_wireguard'))} / {_count(summary.get('total_wireguard_peak'))}",
                 "sub": "среднее / пик",
             },
         ]
@@ -308,8 +312,8 @@ class NocWeeklyImageRenderer:
                 {
                     "label": f"{protocol_badge('amneziawg2')} сессии",
                     "value": (
-                        f"{summary.get('total_amneziawg2', 0)} / "
-                        f"{summary.get('total_amneziawg2_peak', 0)}"
+                        f"{_count(summary.get('total_amneziawg2'))} / "
+                        f"{_count(summary.get('total_amneziawg2_peak'))}"
                     ),
                     "sub": "среднее / пик",
                 }
@@ -414,20 +418,20 @@ class NocWeeklyImageRenderer:
             values = [
                 str(node.get("name") or ""),
                 status,
-                f"{node.get('openvpn', 0)}/{node.get('openvpn_peak', 0)}",
-                f"{node.get('wireguard', 0)}/{node.get('wireguard_peak', 0)}",
+                f"{_count(node.get('openvpn'))}/{_count(node.get('openvpn_peak'))}",
+                f"{_count(node.get('wireguard'))}/{_count(node.get('wireguard_peak'))}",
             ]
             if awg2_enabled:
                 values.append(
-                    f"{node.get('amneziawg2', 0)}/{node.get('amneziawg2_peak', 0)}"
+                    f"{_count(node.get('amneziawg2'))}/{_count(node.get('amneziawg2_peak'))}"
                 )
             values.extend(
                 [
                     _format_resource_avg_peak(node.get("cpu_percent"), node.get("cpu_peak")) or "-",
                     _format_resource_avg_peak(node.get("memory_percent"), node.get("memory_peak")) or "-",
                     _format_resource_avg_peak(node.get("disk_percent"), node.get("disk_peak")) or "-",
-                    human_bytes(node.get("period_traffic_bytes")) or "0 B",
-                    human_bytes(node.get("traffic_bytes")) or "0 B",
+                    human_bytes(node.get("period_traffic_bytes")) or "0 Б",
+                    human_bytes(node.get("traffic_bytes")) or "0 Б",
                 ]
             )
             cx = x0 + 10
@@ -462,7 +466,7 @@ class NocWeeklyImageRenderer:
         for idx, client in enumerate(top_clients):
             row_h = 32
             name = str(client.get("common_name") or "-")
-            traffic = human_bytes(client.get("traffic_bytes")) or "0 B"
+            traffic = human_bytes(client.get("traffic_bytes")) or "0 Б"
             bytes_val = int(client.get("traffic_bytes") or 0)
             pct = bytes_val / max_bytes
 

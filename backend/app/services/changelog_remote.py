@@ -50,6 +50,19 @@ def parse_version_blocks(content: str) -> list[dict[str, Any]]:
     return blocks
 
 
+def installed_version() -> str:
+    """Последний выпуск из CHANGELOG установленного кода; пусто, если файла нет."""
+    root = resolve_repo_root()
+    try:
+        content = (root / "CHANGELOG.md").read_text(encoding="utf-8") if root else ""
+    except OSError:
+        return ""
+    return next(
+        (m.group(1).strip() for m in VERSION_HEADER.finditer(content) if m.group(1).strip().lower() != "unreleased"),
+        "",
+    )
+
+
 def _raw_changelog_url(repo_root: Path, branch: str) -> str | None:
     remote = _git_run(["remote", "get-url", "origin"], repo_root, timeout=10.0)
     url = remote.stdout.strip()

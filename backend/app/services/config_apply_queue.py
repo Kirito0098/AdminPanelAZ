@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -13,8 +14,12 @@ from app.services.background_tasks import background_task_service, find_active_h
 from app.services.cidr.apply_pipeline import apply_key_for_adapter, apply_slot
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.config_sync import maybe_replicate_config_files
-from app.services.node_sync.groups import find_sync_group_for_primary, get_replica_nodes
-from app.services.node_sync.vpn_state_sync import sync_amneziawg2_state_from_primary
+from app.services.node_sync.groups import awaits_first_sync, find_sync_group_for_primary, get_replica_nodes
+from app.services.node_sync.vpn_state_sync import (
+    Awg2NotInstalledError,
+    ReplicaRuntimeError,
+    sync_amneziawg2_state_from_primary,
+)
 from app.services.openvpn_profile_repair import recreate_openvpn_profiles
 from app.services.profile_delivery import load_node_remote_hosts
 
@@ -23,6 +28,22 @@ logger = logging.getLogger(__name__)
 CONFIG_APPLY_TASK = "config_apply"
 RECREATE_PROFILES_TASK = "recreate_profiles"
 HA_AWG2_SYNC_TASK = "ha_awg2_sync"
+
+# A saved file must be applied: the task waits for the running apply of the node instead of skipping doall.
+APPLY_WAIT_SECONDS = 30 * 60
+APPLY_POLL_SECONDS = 3.0
+
+
+def _wait_for_task(task_id: str) -> bool:
+    """Wait until the task ends. Tasks wait only for older ones, so they cannot block each other."""
+    deadline = time.monotonic() + APPLY_WAIT_SECONDS
+    while True:
+        task = background_task_service.get_task(task_id)
+        if task is None or task.status not in ("queued", "running"):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(APPLY_POLL_SECONDS)
 
 
 def enqueue_doall_and_replicate(
@@ -42,34 +63,29 @@ def enqueue_doall_and_replicate(
     captured_replicate = bool(run_replicate)
     captured_node_id = int(node_id)
 
-    # Files are already on disk, so a second doall is not queued behind a running
-    # heavy apply (it would only fail on the apply slot); HA replication still runs.
-    skipped_doall: str | None = None
+    wait_for: str | None = None
     if captured_doall:
         check_db = SessionLocal()
         try:
             active = find_active_heavy_apply_task(check_db, node_id=captured_node_id)
+            wait_for = active.id if active is not None else None
         finally:
             check_db.close()
-        if active is not None:
-            skipped_doall = active.task_type
-            captured_doall = False
-            logger.warning(
-                "config_apply: %s is running, doall skipped for node %s",
-                skipped_doall,
-                captured_node_id,
-            )
 
     def _callable(progress_updater=None) -> dict[str, Any]:
+        if wait_for is not None:
+            if progress_updater:
+                progress_updater(5, "Ждём, пока закончится другое применение на узле…")
+            if not _wait_for_task(wait_for):
+                message = "Файлы сохранены, но не применены: узел слишком долго занят другим применением"
+                return {"success": False, "message": message, "error": message, "node_id": captured_node_id}
         db = SessionLocal()
         try:
             node = db.get(Node, captured_node_id)
             if node is None:
                 raise RuntimeError(f"Узел {captured_node_id} не найден")
             adapter = get_adapter_for_node(node)
-            output = (
-                f"doall пропущен: уже выполняется {skipped_doall}" if skipped_doall else ""
-            )
+            output = ""
             if captured_doall:
                 if progress_updater:
                     progress_updater(15, f"{node.name}: doall.sh…")
@@ -174,20 +190,27 @@ def enqueue_recreate_profiles(
 
 
 def run_ha_awg2_sync(db: Session, *, primary_node_id: int) -> dict[str, Any]:
-    """Sync AWG2 overlay primary → replicas. Best-effort errors list (never raises)."""
-    errors: list[dict[str, str | None]] = []
+    """Sync AWG2 overlay primary → replicas; a failure marks the group and the task (never raises)."""
+    from app.services.node_sync.replica_apply import AWG2_STATE, record_replica_outcome
+    from app.services.node_sync.replicate import (
+        ReplicateOperation,
+        ReplicateResult,
+        finalize_replicate_outcome,
+    )
+
     try:
         group = find_sync_group_for_primary(db, primary_node_id)
-        if not group:
+        if not group or awaits_first_sync(group):
             return {"attempted": False, "errors": []}
         primary = db.get(Node, primary_node_id)
         if primary is None:
-            return {"attempted": True, "errors": [{"node_name": None, "error": "primary not found"}]}
+            raise RuntimeError("Основной узел не найден")
         primary_adapter = get_adapter_for_node(primary)
-        replicas = get_replica_nodes(db, group)
-        if not replicas:
-            return {"attempted": True, "errors": []}
-        for replica in replicas:
+        result = ReplicateResult(operation=ReplicateOperation.AWG2_STATE_SYNC)
+        for replica in get_replica_nodes(db, group):
+            entry = {"node_id": replica.id, "node_name": replica.name}
+            params = {"primary_node_id": primary_node_id, "replica_node_id": replica.id}
+            error: str | None = None
             try:
                 sync_amneziawg2_state_from_primary(
                     primary_adapter,
@@ -195,12 +218,33 @@ def run_ha_awg2_sync(db: Session, *, primary_node_id: int) -> dict[str, Any]:
                     db=db,
                     replica_node=replica,
                 )
-            except Exception as exc:  # noqa: BLE001
-                errors.append({"node_name": replica.name, "error": str(exc)})
-        return {"attempted": True, "errors": errors}
+                result.successes.append(entry)
+            except Exception as exc:  # noqa: BLE001 - one replica must not stop the rest
+                db.rollback()
+                logger.warning("HA AWG2 sync failed on replica %s: %s", entry["node_name"], exc)
+                error = str(getattr(exc, "detail", None) or exc) or type(exc).__name__
+                target = result.drifts if isinstance(exc, ReplicaRuntimeError) else result.errors
+                target.append({**entry, "error": error})
+                if isinstance(exc, Awg2NotInstalledError):
+                    # Verify reports the missing layer itself, a retry cannot help.
+                    continue
+            record_replica_outcome(db, group.id, entry["node_id"], AWG2_STATE, params, error)
+        finalize_replicate_outcome(db, group, result, set_synced_on_success=False)
+        errors = [*result.errors, *result.drifts]
+        if not errors:
+            return {"attempted": True, "errors": []}
+        return _ha_awg2_failure([{"node_name": item["node_name"], "error": item["error"]} for item in errors])
     except Exception as exc:  # noqa: BLE001
         logger.warning("HA AWG2 sync failed to start: %s", exc)
-        return {"attempted": True, "errors": [{"node_name": None, "error": str(exc)}]}
+        return _ha_awg2_failure([{"node_name": None, "error": str(exc)}])
+
+
+def _ha_awg2_failure(errors: list[dict[str, str | None]]) -> dict[str, Any]:
+    details = "; ".join(
+        f"«{item['node_name']}»: {item['error']}" if item["node_name"] else str(item["error"]) for item in errors
+    )
+    message = f"AWG 2.0 не обновлён на репликах. {details}"
+    return {"success": False, "attempted": True, "errors": errors, "message": message, "error": message}
 
 
 def enqueue_ha_awg2_sync(
@@ -212,7 +256,7 @@ def enqueue_ha_awg2_sync(
     db = SessionLocal()
     try:
         group = find_sync_group_for_primary(db, primary_node_id)
-        if not group:
+        if not group or awaits_first_sync(group):
             return None
         group_id = group.id
     finally:

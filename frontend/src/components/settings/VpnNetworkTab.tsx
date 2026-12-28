@@ -31,6 +31,7 @@ import type {
 } from '@/types'
 import {
   buildPublishConfirmPlan,
+  domainChangeTodo,
   currentDomainSslStatus,
   domainFromSslSuggestion,
   formatAzVpnHostConflictMessage,
@@ -384,6 +385,7 @@ export default function VpnNetworkTab() {
       normalizedAccessPath,
       nginxSubpathIntegrate,
     )
+    const todoAfterDomainChange = selectedMode === 'http_direct' ? [] : domainChangeTodo(domain, settings)
     confirm({
       title: 'Применить настройки доступа?',
       description: (
@@ -403,6 +405,16 @@ export default function VpnNetworkTab() {
         ),
       },
       children: (
+        <div className="space-y-3">
+        {todoAfterDomainChange.length > 0 && (
+          <SettingsAlert variant="warning" title="Домен меняется. Что придётся сделать после">
+            <ul className="list-disc space-y-1.5 pl-4">
+              {todoAfterDomainChange.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </SettingsAlert>
+        )}
         <div className="rounded-lg border bg-muted/25 px-3 py-2.5 text-sm">
           <dl className="grid gap-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -429,6 +441,7 @@ export default function VpnNetworkTab() {
               </div>
             )}
           </dl>
+        </div>
         </div>
       ),
       confirmLabel: 'Применить',
@@ -549,6 +562,7 @@ export default function VpnNetworkTab() {
           setPublishAwait({
             accessUrl: expectedAccessUrl,
             status: 'failed',
+            notStarted: true,
             message: formatPublishStartError(err),
           })
         }
@@ -655,7 +669,7 @@ export default function VpnNetworkTab() {
                 ? `${settings.mode_title} · ${settings.primary_urls[0].url}`
                 : settings.mode_title
             }
-            icon={<Badge variant={modeBadgeVariant(settings)}>{modeLabel}</Badge>}
+            icon={<Badge variant={modeBadgeVariant(settings)} className="whitespace-nowrap">{modeLabel}</Badge>}
           >
             <div className="grid gap-6 lg:grid-cols-[1fr_minmax(240px,300px)]">
               <ul className="space-y-2">

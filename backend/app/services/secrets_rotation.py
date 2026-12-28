@@ -186,7 +186,7 @@ def _build_warnings(defn: SecretDefinition, settings: Settings) -> list[str]:
     if defn.secret_id == "node_agent_api_key":
         warnings.append("Перезапустите node agent после применения нового ключа.")
     if defn.secret_id == "telegram_bot_token":
-        warnings.append("После смены токена зарегистрируйте webhook заново (Настройки → Telegram).")
+        warnings.append("После смены токена зарегистрируйте webhook заново (раздел «Telegram»).")
     if defn.requires_restart and defn.secret_id == "secret_key":
         warnings.append("Перезапустите панель для полного применения SECRET_KEY.")
     if settings.is_production:
@@ -435,7 +435,7 @@ class SecretsRotationService:
         if defn.secret_id == "node_agent_api_key":
             next_steps.append("Перезапустите node agent.")
         if defn.secret_id == "telegram_bot_token":
-            next_steps.append("Зарегистрируйте webhook в Настройки → Telegram.")
+            next_steps.append("Зарегистрируйте webhook в разделе «Telegram».")
 
         result = {
             "secret_id": secret_id,

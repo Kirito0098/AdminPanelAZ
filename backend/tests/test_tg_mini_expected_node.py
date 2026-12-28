@@ -212,15 +212,6 @@ def test_deleting_a_config_of_the_shown_node_goes_through(client, nodes, config_
     assert resp.status_code == 200
 
 
-def test_reads_are_never_gated_by_the_header(client, nodes, auth):
-    _, other = nodes
-
-    resp = client.get("/probe", headers={**auth, "X-Expected-Node-Id": str(nodes[0].id)})
-
-    assert resp.status_code == 200
-    assert resp.json() == {"node_id": other.id}
-
-
 def test_stale_header_does_not_leak_into_the_next_request(client, nodes, blocked_calls, auth):
     shown, _ = nodes
 

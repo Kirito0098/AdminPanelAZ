@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import (
     AlertRule,
+    AmneziaWg2AccessPolicy,
     CidrDbRefreshLog,
     ConnectionCountSample,
     Node,
@@ -36,6 +37,7 @@ from app.services.notify_time import _timezone_suffix, format_notify_when, resol
 from app.services.protocols import protocol_badge, protocol_from_profile
 from app.services.resource_metrics import get_latest_samples_by_node, get_resource_stats_by_node
 from app.services.telegram import send_tg_message, send_tg_message_result, send_tg_photo
+from app.services.traffic.collector import last_traffic_poll
 from app.services.traffic_limit import human_bytes
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,7 @@ DAILY_REPORT_DAYS = 1
 DAILY_TOP_CLIENTS_LIMIT = 3
 WEEKLY_TOP_CLIENTS_LIMIT = 5
 _CIDR_OK_STATUSES = frozenset({"ok", "success"})
+_SESSION_PROTOCOLS = ("openvpn", "wireguard", "amneziawg2")
 
 
 def _to_naive_utc(dt: datetime) -> datetime:
@@ -54,227 +57,46 @@ def _to_naive_utc(dt: datetime) -> datetime:
     return dt
 
 
-def _session_active_interval(
-    session: TrafficSessionState,
-    since: datetime,
-    until: datetime,
-) -> tuple[datetime, datetime] | None:
-    """Active interval of a session clipped to [since, until), or None if no overlap."""
-    since_n = _to_naive_utc(since)
-    until_n = _to_naive_utc(until)
-    if until_n <= since_n:
-        return None
-
-    connected_ts = int(session.connected_since_ts or 0)
-    protocol = protocol_from_profile(session.profile)
-    is_wg = protocol in {"wireguard", "amneziawg2"}
-
-    if connected_ts > 0:
-        sess_start = datetime.utcfromtimestamp(connected_ts)
-    elif is_wg:
-        if session.is_active or session.ended_at:
-            sess_start = since_n
-        else:
-            return None
-    elif session.last_seen_at:
-        sess_start = session.last_seen_at
-    else:
-        return None
-
-    if session.is_active:
-        sess_end = until_n
-    elif session.ended_at:
-        sess_end = session.ended_at
-    elif session.last_seen_at:
-        sess_end = session.last_seen_at
-    else:
-        return None
-
-    overlap_start = max(sess_start, since_n)
-    overlap_end = min(sess_end, until_n)
-    if overlap_end <= overlap_start:
-        return None
-    return overlap_start, overlap_end
-
-
-def _peak_concurrent(intervals: list[tuple[datetime, datetime]]) -> int:
-    if not intervals:
-        return 0
-    events: list[tuple[datetime, int]] = []
-    for start, end in intervals:
-        events.append((start, 1))
-        events.append((end, -1))
-    events.sort(key=lambda item: (item[0], 0 if item[1] < 0 else 1))
-    current = 0
-    peak = 0
-    for _, delta in events:
-        current += delta
-        peak = max(peak, current)
-    return peak
-
-
-def _query_period_sessions(db: Session, *, since: datetime) -> list[TrafficSessionState]:
-    """Сессии, пересекающиеся с периодом [since, until).
-
-    Верхняя граница намеренно не фильтруется в SQL: у сессии, активной на конец
-    периода, ended_at пуст или выходит за окно. Пересечение с until обрезается в
-    _session_active_interval, поэтому начавшиеся после until строки отбрасываются
-    и на метрики не влияют (лишние строки — только чтение). См. dead-code-audit
-    §7.3 п.6: это не баг, поведение осознанное.
-    """
-    since_n = _to_naive_utc(since)
-    return (
-        db.query(TrafficSessionState)
-        .filter(
-            or_(
-                TrafficSessionState.is_active == true(),
-                TrafficSessionState.ended_at >= since_n,
-                TrafficSessionState.last_seen_at >= since_n,
-            )
-        )
-        .all()
-    )
-
-
-def _session_stats_by_node(
-    db: Session,
-    *,
-    since: datetime,
-    until: datetime,
+def _connection_stats(
+    db: Session, *, since: datetime, until: datetime
 ) -> tuple[dict[int, dict[str, float | int]], dict[str, int]]:
-    """Average/peak concurrent OpenVPN and WG/AWG 1.5 sessions per node and fleet-wide peaks."""
-    since_n = _to_naive_utc(since)
-    until_n = _to_naive_utc(until)
-    period_seconds = (until_n - since_n).total_seconds()
-    if period_seconds <= 0:
-        return {}, {"openvpn_peak": 0, "wireguard_peak": 0}
-
-    overlap_totals: dict[int, dict[str, float]] = defaultdict(lambda: {"openvpn": 0.0, "wireguard": 0.0})
-    intervals_by_node: dict[int, dict[str, list[tuple[datetime, datetime]]]] = defaultdict(
-        lambda: {"openvpn": [], "wireguard": []}
-    )
-    fleet_intervals: dict[str, list[tuple[datetime, datetime]]] = {"openvpn": [], "wireguard": []}
-
-    for session in _query_period_sessions(db, since=since):
-        protocol = protocol_from_profile(session.profile)
-        if protocol == "amneziawg2":
-            continue
-        interval = _session_active_interval(session, since, until)
-        if interval is None:
-            continue
-        start, end = interval
-        node_id = int(session.node_id)
-        bucket = "wireguard" if protocol == "wireguard" else "openvpn"
-        overlap_totals[node_id][bucket] += (end - start).total_seconds()
-        intervals_by_node[node_id][bucket].append(interval)
-        fleet_intervals[bucket].append(interval)
-
-    node_ids = set(overlap_totals) | set(intervals_by_node)
-    by_node = {
-        node_id: {
-            "openvpn": round(overlap_totals[node_id]["openvpn"] / period_seconds, 1),
-            "wireguard": round(overlap_totals[node_id]["wireguard"] / period_seconds, 1),
-            "openvpn_peak": _peak_concurrent(intervals_by_node[node_id]["openvpn"]),
-            "wireguard_peak": _peak_concurrent(intervals_by_node[node_id]["wireguard"]),
-        }
-        for node_id in node_ids
-    }
-    fleet_peaks = {
-        "openvpn_peak": _peak_concurrent(fleet_intervals["openvpn"]),
-        "wireguard_peak": _peak_concurrent(fleet_intervals["wireguard"]),
-    }
-    return by_node, fleet_peaks
-
-
-def _awg2_stats_from_connection_samples(
-    samples: list,
-    *,
-    since: datetime,
-    until: datetime,
-) -> tuple[dict[int, dict[str, float | int]], dict[str, int]]:
-    """Average/peak AWG 2.0 connection counts from ConnectionCountSample rows.
-
-    Fleet peak is the max over time of the sum of per-node counts (carry-forward
-    sweep as samples arrive).
-    """
-    since_n = _to_naive_utc(since)
-    until_n = _to_naive_utc(until)
-    if until_n <= since_n:
-        return {}, {"amneziawg2_peak": 0}
-
-    filtered = [
-        sample for sample in samples if since_n <= _to_naive_utc(sample.created_at) < until_n
-    ]
-
-    if not filtered:
-        return {}, {"amneziawg2_peak": 0}
-
-    counts_by_node: dict[int, list[int]] = defaultdict(list)
-    for sample in filtered:
-        counts_by_node[sample.node_id].append(max(0, sample.amneziawg2_count))
-
-    by_node: dict[int, dict[str, float | int]] = {}
-    for node_id, values in counts_by_node.items():
-        by_node[node_id] = {
-            "amneziawg2": round(sum(values) / len(values), 1),
-            "amneziawg2_peak": max(values) if values else 0,
-        }
-
-    # Fleet peak: max over time of sum(amneziawg2_count across nodes)
-    ordered = sorted(filtered, key=lambda s: _to_naive_utc(s.created_at))
-    current: dict[int, int] = {}
-    fleet_peak = 0
-    for sample in ordered:
-        current[sample.node_id] = max(0, sample.amneziawg2_count)
-        fleet_peak = max(fleet_peak, sum(current.values()))
-
-    return by_node, {"amneziawg2_peak": int(fleet_peak)}
-
-
-def _latest_awg2_counts_by_node(db: Session) -> dict[int, int]:
-    """Latest amneziawg2_count per node from connection samples."""
-    subq = (
+    """Average/peak connections per node and fleet-wide peaks; empty when the history is off."""
+    samples = (
         db.query(
             ConnectionCountSample.node_id,
-            func.max(ConnectionCountSample.created_at).label("max_created"),
+            ConnectionCountSample.openvpn_count,
+            ConnectionCountSample.wireguard_count,
+            ConnectionCountSample.amneziawg2_count,
         )
-        .group_by(ConnectionCountSample.node_id)
-        .subquery()
-    )
-    rows = (
-        db.query(ConnectionCountSample)
-        .join(
-            subq,
-            (ConnectionCountSample.node_id == subq.c.node_id)
-            & (ConnectionCountSample.created_at == subq.c.max_created),
-        )
-        .all()
-    )
-    return {sample.node_id: max(0, sample.amneziawg2_count) for sample in rows}
-
-
-def _query_awg2_connection_samples(
-    db: Session,
-    *,
-    since: datetime,
-    until: datetime,
-) -> list[ConnectionCountSample]:
-    since_n = _to_naive_utc(since)
-    until_n = _to_naive_utc(until)
-    return (
-        db.query(ConnectionCountSample)
         .filter(
-            ConnectionCountSample.created_at >= since_n,
-            ConnectionCountSample.created_at < until_n,
+            ConnectionCountSample.created_at >= _to_naive_utc(since),
+            ConnectionCountSample.created_at < _to_naive_utc(until),
         )
         .order_by(ConnectionCountSample.created_at.asc())
         .all()
     )
+    counts_by_node: dict[int, list[tuple[int, ...]]] = defaultdict(list)
+    current: dict[int, tuple[int, ...]] = {}
+    fleet_peaks: dict[str, int] = {}
+    for node_id, *raw in samples:
+        counts = tuple(max(0, int(value or 0)) for value in raw)
+        counts_by_node[node_id].append(counts)
+        current[node_id] = counts
+        for protocol, total in zip(_SESSION_PROTOCOLS, map(sum, zip(*current.values(), strict=True)), strict=True):
+            fleet_peaks[protocol] = max(fleet_peaks.get(protocol, 0), total)
+
+    by_node: dict[int, dict[str, float | int]] = {}
+    for node_id, rows in counts_by_node.items():
+        stats = by_node.setdefault(node_id, {})
+        for protocol, values in zip(_SESSION_PROTOCOLS, zip(*rows, strict=True), strict=True):
+            stats[protocol] = round(sum(values) / len(values), 1)
+            stats[f"{protocol}_peak"] = max(values)
+    return by_node, fleet_peaks
 
 
 def _format_session_count(value: float | int | None) -> str:
     if value is None:
-        return "0"
+        return "—"
     if isinstance(value, float):
         if value.is_integer():
             return str(int(value))
@@ -288,55 +110,21 @@ def build_noc_summary(db: Session) -> dict:
     latest_metrics = get_latest_samples_by_node(db)
     traffic_totals = get_traffic_totals_by_node(db)
     awg2_enabled = is_awg2_enabled(db)
-    awg2_latest = _latest_awg2_counts_by_node(db) if awg2_enabled else {}
-
-    active_rows = (
-        db.query(
-            TrafficSessionState.node_id,
-            TrafficSessionState.profile,
-            func.count(TrafficSessionState.id),
-        )
-        .filter(TrafficSessionState.is_active == true())
-        .group_by(TrafficSessionState.node_id, TrafficSessionState.profile)
-        .all()
-    )
-
-    sessions_by_node: dict[int, dict[str, int]] = {}
-    total_ovpn = 0
-    total_wg = 0
-    for node_id, profile, count in active_rows:
-        protocol = protocol_from_profile(profile)
-        if protocol == "amneziawg2":
-            continue
-        bucket = sessions_by_node.setdefault(int(node_id), {"openvpn": 0, "wireguard": 0})
-        if protocol == "wireguard":
-            bucket["wireguard"] += int(count or 0)
-            total_wg += int(count or 0)
-        else:
-            bucket["openvpn"] += int(count or 0)
-            total_ovpn += int(count or 0)
 
     node_lines: list[dict] = []
     nodes_online = 0
     total_traffic = 0
-    total_awg2 = 0
     for node in nodes:
         if node.status == NodeStatus.online:
             nodes_online += 1
-        sessions = sessions_by_node.get(node.id, {"openvpn": 0, "wireguard": 0})
         sample = latest_metrics.get(node.id)
         traffic = int(traffic_totals.get(node.id) or 0)
         total_traffic += traffic
-        awg2_count = int(awg2_latest.get(node.id) or 0) if awg2_enabled else 0
-        total_awg2 += awg2_count
         node_lines.append(
             {
                 "node_id": node.id,
                 "name": node.name,
                 "status": node.status.value,
-                "openvpn": sessions["openvpn"],
-                "wireguard": sessions["wireguard"],
-                "amneziawg2": awg2_count,
                 "cpu_percent": round(sample.cpu_percent, 1) if sample else None,
                 "memory_percent": round(sample.memory_percent, 1) if sample else None,
                 "traffic_bytes": traffic,
@@ -347,9 +135,6 @@ def build_noc_summary(db: Session) -> dict:
         "timestamp": datetime.now(timezone.utc),
         "nodes_total": len(nodes),
         "nodes_online": nodes_online,
-        "total_openvpn": total_ovpn,
-        "total_wireguard": total_wg,
-        "total_amneziawg2": total_awg2,
         "total_traffic_bytes": total_traffic,
         "awg2_enabled": awg2_enabled,
         "nodes": node_lines,
@@ -450,12 +235,13 @@ def _format_lag_duration(seconds: int | None) -> str:
 
 def _traffic_sync_status(db: Session) -> dict:
     settings = get_settings()
-    last_sample = db.query(func.max(UserTrafficSample.created_at)).scalar()
+    last_sample = last_traffic_poll(db)
     lag_seconds = None
     if last_sample is not None:
         lag_seconds = max(0, int((datetime.utcnow() - last_sample).total_seconds()))
     stale_threshold = int(settings.traffic_db_stale_seconds or 600)
-    stale = lag_seconds is None or lag_seconds > stale_threshold
+    collecting = get_feature_service().is_enabled("traffic_sync")
+    stale = collecting and (lag_seconds is None or lag_seconds > stale_threshold)
     return {
         "lag_seconds": lag_seconds,
         "stale": stale,
@@ -468,7 +254,7 @@ def _traffic_limit_summary(db: Session, *, since: datetime, until: datetime) -> 
     until_n = _to_naive_utc(until)
     blocked_now = 0
     blocks_in_period = 0
-    for model in (OpenVpnAccessPolicy, WgAccessPolicy):
+    for model in (OpenVpnAccessPolicy, WgAccessPolicy, AmneziaWg2AccessPolicy):
         blocked_now += (
             db.query(model)
             .filter(
@@ -537,64 +323,23 @@ def _enrich_summary_with_period_resource_averages(
     }
 
 
-def _enrich_summary_with_period_session_averages(
+def _enrich_summary_with_connections(
     summary: dict,
     *,
     stats_by_node: dict[int, dict[str, float | int]],
     fleet_peaks: dict[str, int],
 ) -> None:
-    total_ovpn = 0.0
-    total_wg = 0.0
+    """``None`` means the history has no samples: not the same as nobody connected."""
     for node in summary.get("nodes") or []:
-        node_id = int(node.get("node_id") or 0)
-        stats = stats_by_node.get(node_id) or {
-            "openvpn": 0.0,
-            "wireguard": 0.0,
-            "openvpn_peak": 0,
-            "wireguard_peak": 0,
-        }
-        node["openvpn"] = stats.get("openvpn", 0.0)
-        node["wireguard"] = stats.get("wireguard", 0.0)
-        node["openvpn_peak"] = int(stats.get("openvpn_peak") or 0)
-        node["wireguard_peak"] = int(stats.get("wireguard_peak") or 0)
-        total_ovpn += float(node["openvpn"])
-        total_wg += float(node["wireguard"])
-
-    summary["total_openvpn"] = round(total_ovpn, 1)
-    summary["total_wireguard"] = round(total_wg, 1)
-    summary["total_openvpn_peak"] = int(fleet_peaks.get("openvpn_peak") or 0)
-    summary["total_wireguard_peak"] = int(fleet_peaks.get("wireguard_peak") or 0)
-
-
-def _enrich_summary_with_period_awg2_averages(
-    summary: dict,
-    *,
-    stats_by_node: dict[int, dict[str, float | int]],
-    fleet_peaks: dict[str, int],
-    enabled: bool,
-) -> None:
-    summary["awg2_enabled"] = bool(enabled)
-    if not enabled:
-        for node in summary.get("nodes") or []:
-            node["amneziawg2"] = 0
-            node["amneziawg2_peak"] = 0
-        summary["total_amneziawg2"] = 0
-        summary["total_amneziawg2_peak"] = 0
-        return
-
-    total_awg2 = 0.0
-    for node in summary.get("nodes") or []:
-        node_id = int(node.get("node_id") or 0)
-        stats = stats_by_node.get(node_id) or {
-            "amneziawg2": 0.0,
-            "amneziawg2_peak": 0,
-        }
-        node["amneziawg2"] = stats.get("amneziawg2", 0.0)
-        node["amneziawg2_peak"] = int(stats.get("amneziawg2_peak") or 0)
-        total_awg2 += float(node["amneziawg2"])
-
-    summary["total_amneziawg2"] = round(total_awg2, 1)
-    summary["total_amneziawg2_peak"] = int(fleet_peaks.get("amneziawg2_peak") or 0)
+        stats = stats_by_node.get(int(node.get("node_id") or 0), {})
+        for protocol in _SESSION_PROTOCOLS:
+            node[protocol] = stats.get(protocol)
+            node[f"{protocol}_peak"] = stats.get(f"{protocol}_peak")
+    for protocol in _SESSION_PROTOCOLS:
+        summary[f"total_{protocol}"] = (
+            round(sum(stats[protocol] for stats in stats_by_node.values()), 1) if stats_by_node else None
+        )
+        summary[f"total_{protocol}_peak"] = fleet_peaks.get(protocol)
 
 
 def build_noc_report_data(
@@ -628,27 +373,8 @@ def build_noc_report_data(
 
     resource_stats_by_node = get_resource_stats_by_node(db, since=since, until=until)
     _enrich_summary_with_period_resource_averages(summary, stats_by_node=resource_stats_by_node)
-    session_stats_by_node, session_fleet_peaks = _session_stats_by_node(db, since=since, until=until)
-    _enrich_summary_with_period_session_averages(
-        summary,
-        stats_by_node=session_stats_by_node,
-        fleet_peaks=session_fleet_peaks,
-    )
-
-    awg2_enabled = bool(summary.get("awg2_enabled"))
-    if awg2_enabled:
-        awg2_samples = _query_awg2_connection_samples(db, since=since, until=until)
-        awg2_stats_by_node, awg2_fleet_peaks = _awg2_stats_from_connection_samples(
-            awg2_samples, since=since, until=until
-        )
-    else:
-        awg2_stats_by_node, awg2_fleet_peaks = {}, {"amneziawg2_peak": 0}
-    _enrich_summary_with_period_awg2_averages(
-        summary,
-        stats_by_node=awg2_stats_by_node,
-        fleet_peaks=awg2_fleet_peaks,
-        enabled=awg2_enabled,
-    )
+    connections_by_node, fleet_peaks = _connection_stats(db, since=since, until=until)
+    _enrich_summary_with_connections(summary, stats_by_node=connections_by_node, fleet_peaks=fleet_peaks)
 
     if top_clients_limit is None:
         top_clients_limit = (
@@ -711,22 +437,25 @@ def format_noc_report_message(
     lines.append(f"Узлы: <b>{summary['nodes_online']}/{summary['nodes_total']}</b> online")
     awg2_enabled = bool(summary.get("awg2_enabled"))
     session_avg_parts = [
-        f"{protocol_badge('openvpn')} <b>{_format_session_count(summary['total_openvpn'])}</b>",
-        f"{protocol_badge('wireguard')} <b>{_format_session_count(summary['total_wireguard'])}</b>",
+        f"{protocol_badge('openvpn')} <b>{_format_session_count(summary.get('total_openvpn'))}</b>",
+        f"{protocol_badge('wireguard')} <b>{_format_session_count(summary.get('total_wireguard'))}</b>",
     ]
     session_peak_parts = [
-        f"{protocol_badge('openvpn')} <b>{summary.get('total_openvpn_peak', 0)}</b>",
-        f"{protocol_badge('wireguard')} <b>{summary.get('total_wireguard_peak', 0)}</b>",
+        f"{protocol_badge('openvpn')} <b>{_format_session_count(summary.get('total_openvpn_peak'))}</b>",
+        f"{protocol_badge('wireguard')} <b>{_format_session_count(summary.get('total_wireguard_peak'))}</b>",
     ]
     if awg2_enabled:
         session_avg_parts.append(
-            f"{protocol_badge('amneziawg2')} <b>{_format_session_count(summary.get('total_amneziawg2', 0))}</b>"
+            f"{protocol_badge('amneziawg2')} <b>{_format_session_count(summary.get('total_amneziawg2'))}</b>"
         )
         session_peak_parts.append(
-            f"{protocol_badge('amneziawg2')} <b>{summary.get('total_amneziawg2_peak', 0)}</b>"
+            f"{protocol_badge('amneziawg2')} <b>{_format_session_count(summary.get('total_amneziawg2_peak'))}</b>"
         )
-    lines.append(f"Сессии, {average_label}: {' · '.join(session_avg_parts)}")
-    lines.append(f"Макс. одновременно, {peak_label}: {' · '.join(session_peak_parts)}")
+    if summary.get("total_openvpn") is None:
+        lines.append("Сессии: нет данных, история подключений не велась")
+    else:
+        lines.append(f"Сессии, {average_label}: {' · '.join(session_avg_parts)}")
+        lines.append(f"Макс. одновременно, {peak_label}: {' · '.join(session_peak_parts)}")
 
     period_traffic_label = human_bytes(summary.get("period_traffic_bytes"))
     if period_traffic_label:
@@ -804,7 +533,7 @@ def format_noc_report_message(
         lines.append("")
         lines.append(f"<b>Топ клиентов ({traffic_window}):</b>")
         for idx, client in enumerate(top_clients, start=1):
-            client_label = human_bytes(client.get("traffic_bytes")) or "0 B"
+            client_label = human_bytes(client.get("traffic_bytes")) or "0 Б"
             lines.append(f"{idx}. {html.escape(str(client.get('common_name') or '—'))} — {client_label}")
 
     nodes = summary.get("nodes") or []
@@ -813,13 +542,13 @@ def format_noc_report_message(
     for node in nodes:
         status_icon = "🟢" if node.get("status") == NodeStatus.online.value else "🔴"
         parts = [
-            f"{protocol_badge('openvpn')} {_format_session_count(node.get('openvpn', 0))} (макс. {node.get('openvpn_peak', 0)})",
-            f"{protocol_badge('wireguard')} {_format_session_count(node.get('wireguard', 0))} (макс. {node.get('wireguard_peak', 0)})",
+            f"{protocol_badge('openvpn')} {_format_session_count(node.get('openvpn'))} (макс. {_format_session_count(node.get('openvpn_peak'))})",
+            f"{protocol_badge('wireguard')} {_format_session_count(node.get('wireguard'))} (макс. {_format_session_count(node.get('wireguard_peak'))})",
         ]
         if awg2_enabled:
             parts.append(
-                f"{protocol_badge('amneziawg2')} {_format_session_count(node.get('amneziawg2', 0))}"
-                f" (макс. {node.get('amneziawg2_peak', 0)})"
+                f"{protocol_badge('amneziawg2')} {_format_session_count(node.get('amneziawg2'))}"
+                f" (макс. {_format_session_count(node.get('amneziawg2_peak'))})"
             )
         if node.get("cpu_percent") is not None:
             cpu_peak = node.get("cpu_peak")

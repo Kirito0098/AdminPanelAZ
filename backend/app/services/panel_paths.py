@@ -15,9 +15,10 @@ _RESERVED_PREFIXES = frozenset(
         "/.well-known",
         "/metrics",
         "/robots.txt",
-        "/p",
     }
 )
+# The client portal lives here. Allowed before 2.27.2, so a stored value must not stop the panel.
+PORTAL_PREFIX = "/p"
 _SEGMENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 
 
@@ -63,7 +64,10 @@ def normalize_access_path_input(raw: str | None) -> str:
         return ""
     if value.startswith("//") or "//" in value.rstrip("/"):
         raise AccessPathError("ACCESS_PATH must not contain '//'")
-    return normalize_access_path(value)
+    normalized = normalize_access_path(value)
+    if normalized == PORTAL_PREFIX or normalized.startswith(f"{PORTAL_PREFIX}/"):
+        raise AccessPathError(f"ACCESS_PATH '{normalized}' conflicts with reserved path {PORTAL_PREFIX}")
+    return normalized
 
 
 def access_path(settings: Settings) -> str:

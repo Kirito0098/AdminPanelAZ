@@ -49,3 +49,23 @@ def test_user_limit_failure_does_not_break_collection(monkeypatch):
     rolled_back: list[bool] = []
     worker._reconcile_user_limits(SimpleNamespace(rollback=lambda: rolled_back.append(True)))
     assert rolled_back == [True]
+
+
+def test_hung_node_gets_short_timeout_and_offline_node_is_skipped(calls, monkeypatch):
+    from app.models import Node, NodeStatus
+    from app.services import node_adapter
+
+    _settings(monkeypatch, after_sync=False)
+    with worker.SessionLocal() as db:
+        for name, status in (("up", NodeStatus.online), ("down", NodeStatus.offline)):
+            db.add(Node(name=name, host=f"{name}.example", port=9100, status=status))
+        db.commit()
+    asked: list[tuple[str, float | None]] = []
+
+    def hung(node):
+        asked.append((node.name, node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read))
+        raise TimeoutError
+
+    monkeypatch.setattr(worker, "get_adapter_for_node", hung)
+    worker._collect_all_nodes()
+    assert asked == [("up", node_adapter.QUICK_READ_TIMEOUT_SECONDS)]

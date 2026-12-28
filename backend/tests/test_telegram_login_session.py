@@ -18,7 +18,6 @@ from app.database import Base
 from app.models import ActiveWebSession, RefreshToken, User, UserRole
 from app.routers import auth as auth_router
 from app.routers import security as security_router
-from app.schemas import TelegramOidcTokenRequest
 from app.services import refresh_token as rt
 
 settings = get_settings()
@@ -90,7 +89,7 @@ def test_telegram_redirect_session_can_be_revoked(db, user):
     response = auth_router._telegram_login_redirect(user, db, _request())
     params = parse_qs(urlsplit(response.headers["location"]).fragment)
 
-    security_router.revoke_active_session(params["session"][0], db=db, _=user)
+    security_router.revoke_active_session(params["session"][0], _request(), db=db, admin=user)
 
     assert get_active_user_from_access_token(db, params["token"][0]) is None
     with pytest.raises(Exception):
@@ -126,24 +125,6 @@ def test_both_redirect_endpoints_open_a_session(db, user, monkeypatch, endpoint)
 
     params = parse_qs(urlsplit(response.headers["location"]).fragment)
     _assert_full_session(db, params["token"][0], params["session"][0], _cookie(response), "tg-alice")
-
-
-def test_oidc_token_endpoint_returns_a_session_and_sets_the_cookie(db, user, monkeypatch):
-    class _Features:
-        def is_enabled(self, _name):
-            return True
-
-    monkeypatch.setattr("app.services.feature_guards.get_feature_service", lambda: _Features())
-    monkeypatch.setattr(auth_router, "_get_telegram_oidc_settings", lambda _db: (True, "cid", "secret"))
-    monkeypatch.setattr(auth_router, "verify_id_token", lambda *_a, **_k: {"sub": "777"})
-    monkeypatch.setattr(auth_router, "telegram_id_from_claims", lambda _c: "777")
-    monkeypatch.setattr(auth_router, "_complete_telegram_login", lambda _db, _req, _tg, mini=False: user)
-    response = Response()
-
-    result = auth_router.telegram_oidc_token(TelegramOidcTokenRequest(id_token="i" * 32), _request(), response, db)
-
-    assert result.token_type == "bearer"
-    _assert_full_session(db, result.access_token, result.web_session_id, _cookie(response), "tg-alice")
 
 
 def test_complete_telegram_login_writes_login_success_audit(db, user, monkeypatch):

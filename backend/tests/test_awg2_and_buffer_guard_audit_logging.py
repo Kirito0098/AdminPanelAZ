@@ -190,6 +190,7 @@ def test_awg2_restore_obfuscation_mutations_log_action(db, topology, monkeypatch
         "_enqueue_ha_awg2_from_active",
         lambda *_a, **_k: {"attempted": False, "errors": [], "queued": False},
     )
+    monkeypatch.setattr(awg2_router, "_refuse_obfuscation_change", lambda: None)
     archive = UploadFile(filename="az-awg2-backup.tar.gz", file=io.BytesIO(b"payload"))
     request = _client_request()
 
@@ -224,7 +225,7 @@ class _StreamRequest:
 
 
 async def _consume_awg2_stream(**kwargs):
-    response = await awg2_router.awg2_install_stream(
+    response = awg2_router.awg2_install_stream(
         request=_StreamRequest(),
         ticket="ticket",
         **kwargs,
@@ -248,15 +249,13 @@ def test_awg2_install_stream_on_replica_is_forbidden(db, topology, monkeypatch):
     _wire_install_stream(monkeypatch, db, replica, adapter, admin)
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(
-            awg2_router.awg2_install_stream(
-                request=SimpleNamespace(),
-                ticket="ticket",
-                mode="install",
-                preset=None,
-                template=None,
-                mtu=None,
-            )
+        awg2_router.awg2_install_stream(
+            request=SimpleNamespace(),
+            ticket="ticket",
+            mode="install",
+            preset=None,
+            template=None,
+            mtu=None,
         )
 
     assert exc.value.status_code == 403
@@ -326,19 +325,15 @@ def _buffer_guard_payload(node_id: int) -> OpenVpnBufferGuardSettingsUpdate:
     )
 
 
-def test_buffer_guard_settings_on_replica_is_forbidden(db, topology, monkeypatch):
+def test_buffer_guard_is_configured_on_a_replica_too(db, topology, monkeypatch):
     _primary, replica, admin = topology
-    calls = _collect_log(monkeypatch)
+    _collect_log(monkeypatch)
 
-    with pytest.raises(HTTPException) as exc:
-        buffer_guard_router.update_openvpn_buffer_guard_settings(
-            payload=_buffer_guard_payload(replica.id),
-            db=db,
-            current_user=admin,
-        )
+    result = buffer_guard_router.update_openvpn_buffer_guard_settings(
+        payload=_buffer_guard_payload(replica.id), db=db, current_user=admin
+    )
 
-    assert exc.value.status_code == 403
-    assert calls == []
+    assert result.node_id == replica.id
 
 
 def test_buffer_guard_settings_and_scan_log_action(db, topology, monkeypatch):

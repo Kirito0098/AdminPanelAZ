@@ -81,7 +81,7 @@ export default function TelegramHero({ tg }: TelegramHeroProps) {
           <>
             Ваш бот: <span className="font-mono text-foreground">{botLabel}</span>
             {tg.settings?.bot_token_set && (
-              <span className="text-muted-foreground/60">
+              <span className="text-muted-foreground">
                 {' '}
                 · {tg.relayEnabled ? 'связь с Telegram через узел' : 'подключён к панели'}
               </span>

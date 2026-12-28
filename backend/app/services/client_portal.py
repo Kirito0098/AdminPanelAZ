@@ -28,6 +28,7 @@ from app.models import (
     OpenVpnAccessPolicy,
     User,
     UserPortalToken,
+    UserRole,
     UserTrafficSample,
     UserTrafficStatProtocol,
     VpnConfig,
@@ -43,11 +44,11 @@ from app.services.profile_download_name import build_profile_download_filename, 
 from app.services.profile_files import profile_files_batch_key
 from app.services.portal_link_settings import get_portal_link_ttl_days, portal_link_expires_at
 from app.services.ssh_tunnel_pool import SshTunnelError
+from app.services.traffic.ha_aggregate import resolve_traffic_scope
 from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic_limit import (
     AMNEZIAWG2_PROTOCOL,
     TRAFFIC_LIMIT_PERIOD_DAYS_ALLOWED,
-    get_client_consumed_traffic_bytes,
     get_traffic_limit_period_bounds,
     human_bytes,
     resolve_traffic_limit_state,
@@ -62,6 +63,9 @@ from app.services.vpn_profile_visibility import (
 
 logger = logging.getLogger(__name__)
 
+# Один текст и код на все причины отказа: по ответу нельзя узнать, была ли такая ссылка.
+PORTAL_LINK_NOT_FOUND = "Ссылка устарела или отозвана. Попросите у администратора новую."
+
 # Same as the node health check: a hung node must not hold the portal for HTTP_TIMEOUT.
 PORTAL_NODE_TIMEOUT_SECONDS = 10.0
 
@@ -70,7 +74,7 @@ _HOSTNAME_RE = re.compile(
 )
 
 PORTAL_RESTORE_HINT = (
-    "Данные портала и unlock восстановлены из БД. "
+    "Данные портала и ключи продления восстановлены из БД. "
     "Nginx/TLS портала не входят в архив — откройте Подписка и нажмите "
     "«Настроить под текущую публикацию»."
 )
@@ -301,10 +305,10 @@ def assert_portal_host(db: Session, request_host: str | None) -> None:
     """
     expected = get_portal_domain(db)
     if not expected:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     got = _request_host(request_host)
     if got != expected.lower():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
 
 
 def _origin_host(origin: str) -> str:
@@ -441,7 +445,7 @@ def _owned_portal_targets(db: Session, *, user_id: int) -> list[tuple[int, str]]
     return targets
 
 
-def _portal_token_expired(db: Session, row: ClientPortalToken | UserPortalToken) -> bool:
+def _portal_token_expired(db: Session, row: ClientPortalToken) -> bool:
     if row.created_at is None:
         return False
     expires_at = portal_link_expires_at(row.created_at, get_portal_link_ttl_days(db))
@@ -607,7 +611,8 @@ def _creator_still_manages(db: Session, creator: User, row: ClientPortalToken) -
         )
         .all()
     )
-    return any(is_config_owner(creator, config) for config in configs)
+    # The link serves every protocol of the name, so all of them must belong to its creator.
+    return bool(configs) and all(is_config_owner(creator, config) for config in configs)
 
 
 def revoke_client_portal_links(db: Session, *, node_id: int, client_name: str) -> int:
@@ -635,8 +640,6 @@ def get_or_create_user_portal_token(
     ensure_portal_user(db, user_id)
     existing = _active_user_token(db, user_id=user_id)
     if existing:
-        if _portal_token_expired(db, existing):
-            return rotate_user_portal_token(db, user_id=user_id, creator=creator)
         return existing
     row = UserPortalToken(
         token=_new_token_value(db, prefix=USER_PORTAL_TOKEN_PREFIX),
@@ -737,13 +740,13 @@ def get_valid_portal_token(db: Session, token: str) -> PortalTokenResolution:
     if row.revoked_at is not None:
         raise _invalid_portal_link()
 
-    if row.created_at is not None:
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        expires_at = portal_link_expires_at(row.created_at, get_portal_link_ttl_days(db))
-        if expires_at is not None and now >= expires_at:
-            raise _invalid_portal_link()
-
+    # A subscriber's link has no term: it is where an expired subscription is renewed.
     if kind == "client":
+        if _portal_token_expired(db, row):
+            raise _invalid_portal_link()
+        creator = db.get(User, row.created_by_user_id) if row.created_by_user_id else None
+        if creator is not None and creator.role != UserRole.admin and not _creator_still_manages(db, creator, row):
+            raise _invalid_portal_link()
         return PortalTokenResolution(kind="client", client_row=row)
     owner = db.get(User, row.user_id)
     if owner is None or not owner.is_active:
@@ -808,7 +811,8 @@ def _owner_for_config(db: Session, config: VpnConfig) -> User | None:
     return db.get(User, config.owner_id)
 
 
-def _list_files_for_configs(db: Session, configs: list[VpnConfig]) -> list[dict]:
+def _list_files_for_configs(db: Session, configs: list[VpnConfig], *, strict: bool = False) -> list[dict]:
+    """``strict`` raises 503 when the node does not answer instead of returning no files."""
     if not configs:
         return []
     adapter = _adapter_for_node_id(db, configs[0].node_id)
@@ -851,6 +855,8 @@ def _list_files_for_configs(db: Session, configs: list[VpnConfig]) -> list[dict]
                     type(exc).__name__,
                     exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
                 )
+                if strict:
+                    raise _portal_server_unavailable() from exc
                 files = []
         else:
             files = files_by_key.get(profile_files_batch_key(config.client_name, config.vpn_type), [])
@@ -902,7 +908,7 @@ def _setting_value(db: Session, key: str, default: str = "") -> str:
 
 
 def _format_bytes_label(n: int) -> str:
-    return human_bytes(max(0, int(n or 0)), units=("B", "KiB", "MiB", "GiB", "TiB"), digits=2) or "0 B"
+    return human_bytes(max(0, int(n or 0)), digits=2) or "0 Б"
 
 
 _PORTAL_PROTOCOL_TRAFFIC_TYPES: dict[str, frozenset[str]] = {
@@ -1048,18 +1054,23 @@ def _traffic_by_protocol_for_clients(
     clients: dict[str, set[str]],
     policies: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Per-protocol traffic for portal clients, matching stored names case-insensitively."""
+    """Per-protocol traffic for portal clients, matching stored names case-insensitively.
+
+    A limit counts on every node separately, so a limited protocol shows this node only;
+    without a limit the client sees the sum over the HA group.
+    """
     requested_names = {
         (name or "").strip().lower(): name for name in clients if (name or "").strip()
     }
     result: dict[str, dict[str, int]] = {name: {} for name in clients}
     if not requested_names:
         return result
+    scope_ids = resolve_traffic_scope(db, node_id).node_ids
 
     variants: dict[str, list[str]] = {}
     for (stored_name,) in (
         db.query(UserTrafficStatProtocol.common_name)
-        .filter(UserTrafficStatProtocol.node_id == node_id)
+        .filter(UserTrafficStatProtocol.node_id.in_(scope_ids))
         .distinct()
         .all()
     ):
@@ -1082,6 +1093,7 @@ def _traffic_by_protocol_for_clients(
                 periods_needed.add(period)
 
     totals: dict[str, dict[str, int]] = {}
+    group_totals: dict[str, dict[str, int]] = {}
     window_totals: dict[int, dict[str, dict[str, int]]] = {period: {} for period in periods_needed}
     all_variants = sorted({name for names in variants.values() for name in names})
     now = datetime.now(timezone.utc)
@@ -1096,25 +1108,28 @@ def _traffic_by_protocol_for_clients(
     )
     created_at = created_at_not_indexed()
     for chunk in _name_chunks(all_variants):
-        for stored_name, protocol_type, total in (
+        for stat_node_id, stored_name, protocol_type, total in (
             db.query(
+                UserTrafficStatProtocol.node_id,
                 UserTrafficStatProtocol.common_name,
                 UserTrafficStatProtocol.protocol_type,
                 func.sum(total_expr),
             )
             .filter(
-                UserTrafficStatProtocol.node_id == node_id,
+                UserTrafficStatProtocol.node_id.in_(scope_ids),
                 UserTrafficStatProtocol.common_name.in_(chunk),
             )
             .group_by(
+                UserTrafficStatProtocol.node_id,
                 UserTrafficStatProtocol.common_name,
                 UserTrafficStatProtocol.protocol_type,
             )
             .all()
         ):
-            bucket = totals.setdefault(str(stored_name), {})
             ptype = str(protocol_type or "")
-            bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
+            for target in (group_totals, totals) if stat_node_id == node_id else (group_totals,):
+                bucket = target.setdefault(str(stored_name), {})
+                bucket[ptype] = bucket.get(ptype, 0) + int(total or 0)
         for period, (start, end) in bounds.items():
             if start is None or end is None:
                 continue
@@ -1149,7 +1164,11 @@ def _traffic_by_protocol_for_clients(
         for protocol in protocols:
             allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
             period = protocol_periods.get((client_name, protocol))
-            source = window_totals.get(period, {}) if period is not None else totals
+            limited = getattr((policies.get(client_name) or {}).get(protocol), "traffic_limit_bytes", None)
+            if period is not None:
+                source = window_totals.get(period, {})
+            else:
+                source = totals if limited else group_totals
             consumed = sum(
                 _sum_protocol_traffic(source.get(stored, {}), allowed) for stored in stored_names
             )
@@ -1165,17 +1184,9 @@ def _traffic_for_client_protocols(
     policy_map: dict[str, object],
     protocols: set[str],
 ) -> dict[str, int]:
-    traffic: dict[str, int] = {}
-    for protocol in protocols:
-        allowed = _PORTAL_PROTOCOL_TRAFFIC_TYPES.get(protocol)
-        traffic[protocol] = get_client_consumed_traffic_bytes(
-            db,
-            client_name=client_name,
-            node_id=node_id,
-            period_days=_portal_traffic_period(policy_map.get(protocol)),
-            protocol_types=allowed,
-        )
-    return traffic
+    return _traffic_by_protocol_for_clients(
+        db, node_id=node_id, clients={client_name: protocols}, policies={client_name: policy_map}
+    )[client_name]
 
 
 def _earliest_datetime(values: list[datetime | None]) -> datetime | None:
@@ -1376,6 +1387,30 @@ def _apply_user_subscription_status(status_payload: dict, user: User) -> dict:
     return updated
 
 
+def user_access_status(user: User, *, servers_unavailable: bool) -> dict:
+    """Subscription state from the panel database: known even when no server answers."""
+    from app.services.user_closed_access import closed_access_view
+
+    state = (closed_access_view(user) or {}).get("state")
+    if state in ("suspended", "traffic_limit"):
+        status_key, status_label = "blocked", "Заблокирована"
+    elif state == "expired":
+        status_key, status_label = "expired", "Истекла"
+    else:
+        status_key, status_label = "active", "Активна"
+    until = user.access_until
+    return {
+        "status": status_key,
+        "status_label": status_label,
+        "expires_at": until.isoformat() + "Z" if until else None,
+        # A single profile may still have its own term, which this summary does not know.
+        "expires_label": "—" if until is None and servers_unavailable else _format_expires_label(until),
+        "traffic_used_bytes": None,
+        "traffic_limit_bytes": None,
+        "traffic_label": "—",
+    }
+
+
 def _build_node_portal_entries(
     db: Session,
     *,
@@ -1479,7 +1514,7 @@ def _build_client_portal_entry(
 def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
     base = resolve_portal_base_url(db)
     if not base:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     from app.services.feature_guards import get_feature_service
 
     with node_request_timeout_cap(PORTAL_NODE_TIMEOUT_SECONDS):
@@ -1492,6 +1527,7 @@ def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
         )
     from app.services.portal_app_links import get_effective_app_links
 
+    node_info = _portal_node_info(db, [token_row.node_id]).get(token_row.node_id)
     return {
         "kind": "client",
         "node_id": token_row.node_id,
@@ -1503,6 +1539,7 @@ def build_portal_payload(db: Session, token_row: ClientPortalToken) -> dict:
         "unlock_codes_enabled": get_feature_service().is_enabled("unlock_codes"),
         "status": entry["status"],
         "status_by_protocol": entry.get("status_by_protocol") or {},
+        "servers_unavailable": not entry["files"] and node_info is not None and node_info.offline,
     }
 
 
@@ -1540,7 +1577,7 @@ def portal_banner_payload(user: User) -> dict | None:
 def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
     base = resolve_portal_base_url(db)
     if not base:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     user = ensure_portal_user(db, token_row.user_id)
     from app.services.feature_guards import get_feature_service
 
@@ -1555,6 +1592,7 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
         for node_id, client_names in names_by_node.items():
             info = node_info.get(node_id)
             if info is not None and info.offline:
+                failed_nodes.add(node_id)
                 continue
             try:
                 entries = _build_node_portal_entries(
@@ -1605,6 +1643,8 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
         "unlock_codes_enabled": get_feature_service().is_enabled("unlock_codes"),
         "closed_access": closed_access_payload(db, user),
         "portal_banner": portal_banner_payload(user),
+        "access": user_access_status(user, servers_unavailable=bool(failed_nodes)),
+        "servers_unavailable": bool(failed_nodes),
         "nodes": nodes,
     }
 
@@ -1612,11 +1652,18 @@ def build_user_portal_payload(db: Session, token_row: UserPortalToken) -> dict:
 def build_public_portal_payload(db: Session, resolution: PortalTokenResolution) -> dict:
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         return build_portal_payload(db, resolution.client_row)
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     return build_user_portal_payload(db, resolution.user_row)
+
+
+def _portal_server_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Сервер временно недоступен. Повторите попытку через несколько минут",
+    )
 
 
 def _read_client_portal_profile(
@@ -1644,7 +1691,7 @@ def _read_client_portal_profile(
         query = query.filter(VpnConfig.owner_id == owner_id)
     configs = query.all()
     with node_request_timeout_cap(PORTAL_NODE_TIMEOUT_SECONDS):
-        allowed_files = _list_files_for_configs(db, configs)
+        allowed_files = _list_files_for_configs(db, configs, strict=True)
         if file_id:
             path = next(
                 (
@@ -1683,7 +1730,7 @@ def read_portal_profile(
     """
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         return _read_client_portal_profile(
             db,
             node_id=resolution.client_row.node_id,
@@ -1693,7 +1740,7 @@ def read_portal_profile(
         )
 
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
     if not ((path or "").strip() or (file_id or "").strip()):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Не указан файл")
     if path and ".." in path:
@@ -1709,9 +1756,11 @@ def read_portal_profile(
         name_miss = int(bool(hint_name) and target_client_name.strip().lower() != hint_name)
         return (node_miss, name_miss)
 
+    unavailable = False
     for target_node_id, target_client_name in sorted(targets, key=hint_misses):
         info = node_info.get(target_node_id)
         if info is not None and info.offline:
+            unavailable = True
             continue
         try:
             return _read_client_portal_profile(
@@ -1732,6 +1781,7 @@ def read_portal_profile(
                     target_client_name,
                     exc.status_code,
                 )
+                unavailable = unavailable or exc.status_code >= 500
                 continue
             raise
         except _EXPECTED_PORTAL_NODE_ERRORS as exc:
@@ -1742,7 +1792,10 @@ def read_portal_profile(
                 type(exc).__name__,
                 exc_info=not isinstance(exc, _EXPECTED_PORTAL_NODE_ERRORS),
             )
+            unavailable = True
             continue
+    if unavailable:
+        raise _portal_server_unavailable()
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Файл не найден")
 
 
@@ -1752,7 +1805,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
 
     if resolution.kind == "client":
         if resolution.client_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
         result = unlock_codes_service.redeem_unlock_code(
             db,
             code=code,
@@ -1771,7 +1824,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
         }
 
     if resolution.user_row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PORTAL_LINK_NOT_FOUND)
 
     # A user portal covers several profiles, so a profile that does not fit the
     # code (or is manually blocked by an admin) must not abort the redeem —
@@ -1807,7 +1860,7 @@ def redeem_public_portal_code(db: Session, resolution: PortalTokenResolution, *,
     raise ValueError(last_retryable_error or "Профили пользователя не найдены")
 
 
-def _link_expires_at(db: Session, row: ClientPortalToken | UserPortalToken) -> str | None:
+def _link_expires_at(db: Session, row: ClientPortalToken) -> str | None:
     expires_at = portal_link_expires_at(row.created_at, get_portal_link_ttl_days(db))
     return expires_at.isoformat() + "Z" if expires_at else None
 
@@ -1831,5 +1884,5 @@ def user_link_response(db: Session, row: UserPortalToken) -> dict:
         "user_id": row.user_id,
         "url": portal_page_url(db, row.token),
         "revoked": row.revoked_at is not None,
-        "expires_at": _link_expires_at(db, row),
+        "expires_at": None,
     }

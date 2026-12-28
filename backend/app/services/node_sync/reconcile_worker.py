@@ -21,6 +21,7 @@ from app.services.node_sync.groups import (
     AUTO_HEAL_SUSPENDED_PREFIX,
     auto_heal_max_failures,
     auto_heal_suspended_text,
+    awaits_first_sync,
     is_auto_sync_enabled,
 )
 from app.services.node_sync.policy_sync import heal_policy_drift
@@ -72,7 +73,11 @@ def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool
                 actions.add("antizapret")
                 has_healable = True
                 continue
-            if kind == "shadow_configs":
+            if kind == "group_domain":
+                # Applying the domain restarts OpenVPN on every node: only by the «Домен» button.
+                has_unhealable = True
+                continue
+            if kind in {"shadow_configs", "client_policies"}:
                 actions.add("policy")
                 has_healable = True
                 continue
@@ -198,7 +203,10 @@ def _attempt_incremental_heal(
 
 
 def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, bool]:
-    """Verify and heal one group; returns (drift item for notification, stop the tick)."""
+    """Verify and heal one group; returns (drift item for notification, the check ended in "ready").
+
+    ``(None, False)`` means the check was skipped: that says nothing about the group's health.
+    """
     prior_verify: dict[str, Any] | None = None
     if group.last_verify_result:
         try:
@@ -215,7 +223,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     result = verify_sync_group(db, group)
 
     if result.get("ready"):
-        return None, False
+        return None, True
     if group_is_pending(db, group) or replica_sync_in_progress(group.id):
         return None, False
 
@@ -225,7 +233,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     heal = _HealOutcome()
     if auto_heal and not heal_suspended:
         if background_pause_requested():
-            return None, True
+            return None, False
         heal = _attempt_incremental_heal(db, group, result)
         if heal.attempted and heal.ok:
             result = verify_sync_group(db, group)
@@ -235,7 +243,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
                     group.name,
                     group.shared_domain,
                 )
-                return None, False
+                return None, True
 
     # Дрейф (файлы скопированы, runtime не применён) — не неудачная попытка
     # автолечения: счётчик растёт только на реальные ошибки и на непонятное
@@ -287,7 +295,7 @@ def _reconcile_group(db, group: NodeSyncGroup) -> tuple[dict[str, Any] | None, b
     if just_suspended:
         drift_item["hint"] = (
             f"Автолечение приостановлено после {heal_failures} неудачных попыток подряд: "
-            "запустите «Синхронизировать» (Push full) вручную или устраните расхождение на primary"
+            "запустите «Синхронизировать» вручную или устраните расхождение на primary"
         )
     logger.warning(
         "Node sync drift: group=%s domain=%s summary=%s heal_failures=%s notify=%s",
@@ -313,18 +321,18 @@ def reconcile_sync_groups_once() -> dict:
                 logger.info("Node sync reconcile stopped: backup restore in progress")
                 break
             group_id = group.id
-            if group.sync_status == SyncStatus.pending:
+            if group.sync_status == SyncStatus.pending or awaits_first_sync(group):
                 continue
             checked += 1
             try:
-                drift_item, stop_tick = _reconcile_group(db, group)
+                drift_item, healthy = _reconcile_group(db, group)
             except Exception as exc:  # noqa: BLE001 - one group must not stop the tick
                 logger.warning("Node sync reconcile: group %s failed: %s", group_id, exc)
                 db.rollback()
                 continue
             if drift_item is not None:
                 drift_groups.append(drift_item)
-            elif not stop_tick and not group_is_pending(db, group):
+            elif healthy and not group_is_pending(db, group):
                 healthy_groups.append(
                     {
                         "group_id": group_id,
@@ -332,9 +340,6 @@ def reconcile_sync_groups_once() -> dict:
                         "shared_domain": group.shared_domain,
                     }
                 )
-            if stop_tick:
-                logger.info("Node sync reconcile stopped: backup restore in progress")
-                break
         return {
             "node_sync_reconcile": "ok",
             "checked": checked,

@@ -1,5 +1,4 @@
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -25,8 +24,8 @@ from app.schemas import (
     VisibleVpnProfilesPolicy,
 )
 from app.services.admin_notify import admin_notify_service
-from app.services.env_file import EnvFileService
-from app.services.file_editor import EDITABLE_FILES
+from app.services.env_file import RETENTION_ENV_PREFIXES, EnvFileService, adopt_env_file_settings
+from app.services.file_editor import EDITABLE_FILES, normalize_edit_file
 from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
@@ -61,12 +60,6 @@ _SETTINGS_FIELD_TO_FILE_KEY: dict[str, str] = {
     "exclude_ips": "exclude_ips",
     "allow_ips": "allow_ips",
 }
-
-
-def _read_config_files_parallel(adapter, filenames: tuple[str, ...]) -> dict[str, str]:
-    with ThreadPoolExecutor(max_workers=len(filenames)) as pool:
-        contents = list(pool.map(adapter.read_config_file, filenames))
-    return dict(zip(filenames, contents, strict=True))
 
 
 def _settings_response(
@@ -107,7 +100,8 @@ def get_settings(
     node = get_active_node(db)
     file_contents: dict[str, str] = {}
     if is_admin:
-        file_contents = _read_config_files_parallel(get_active_adapter(db), _CONFIG_FILE_NAMES)
+        adapter = get_active_adapter(db)
+        file_contents = {name: adapter.read_config_file(name) for name in _CONFIG_FILE_NAMES}
 
     return _settings_response(
         current_user,
@@ -191,16 +185,24 @@ def update_settings(
             current_user.noc_weekly_dow = raw
         db.add(current_user)
 
-    if current_user.role.value == "admin":
+    lists_sent = any(getattr(payload, name) is not None for name in _SETTINGS_FIELD_TO_FILE_KEY)
+    # Theme and timezone belong to the user, not to the node: a replica must not refuse them.
+    if current_user.role.value == "admin" and lists_sent:
         require_ha_primary_for_config_ops(db)
         adapter = get_active_adapter(db)
         changed_file_keys: list[str] = []
         content_overrides: dict[str, str] = {}
         payload_fields = payload.model_dump(exclude_unset=True)
+        # All lists are checked before the first one is written.
+        file_texts = {
+            field_name: normalize_edit_file(file_key, payload_fields[field_name])
+            for field_name, file_key in _SETTINGS_FIELD_TO_FILE_KEY.items()
+            if payload_fields.get(field_name) is not None
+        }
         for field_name, file_key in _SETTINGS_FIELD_TO_FILE_KEY.items():
-            if field_name not in payload_fields:
+            if field_name not in file_texts:
                 continue
-            content = payload_fields[field_name]
+            content = file_texts[field_name]
             adapter.write_config_file(EDITABLE_FILES[file_key], content)
             changed_file_keys.append(file_key)
             content_overrides[file_key] = content
@@ -285,6 +287,7 @@ def update_monitor_settings(
 
 @router.get("/retention", response_model=RetentionSettingsResponse)
 def get_retention_settings(_: User = Depends(require_admin)):
+    adopt_env_file_settings(RETENTION_ENV_PREFIXES, ENV_FILE)
     cfg = load_app_config()
     return RetentionSettingsResponse(
         enabled=cfg.retention_enabled,

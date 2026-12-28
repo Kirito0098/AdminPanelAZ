@@ -522,6 +522,11 @@ def run_guard_pass(
                             "ban_expires_at": ban_expires_at.isoformat(),
                         }
                     )
+                    # The client reconnected after the first kill; the ban only stops the next connection.
+                    try:
+                        _kill_client(node, adapter, unit, top_cn)
+                    except Exception:  # noqa: BLE001 - the ban is in place and works at the next renegotiation
+                        logger.warning("buffer guard: kill after ban failed node_id=%s", node_id, exc_info=True)
 
             # Derive high-level result label from actions that succeeded.
             kinds = {str(a.get("type") or "") for a in actions if a.get("success", True)}

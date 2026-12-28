@@ -12,6 +12,7 @@ import { groupConnectionsByOwner } from '@/lib/connectionUserGroups'
 import { formatDateTime } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
 import { formatBytes } from '@/lib/trafficFormat'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
 
 type MonitoringUsersListProps = {
@@ -121,9 +122,9 @@ export default function MonitoringUsersList({
               </div>
               <div className="flex shrink-0 items-center gap-4 pl-11 sm:pl-0">
                 <div className="text-right">
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">RX / TX</p>
+                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{TRAFFIC_DOWN} / {TRAFFIC_UP}</p>
                   <p className="mono text-sm font-medium tabular-nums">
-                    {formatBytes(group.rx)} / {formatBytes(group.tx)}
+                    {formatBytes(group.tx)} / {formatBytes(group.rx)}
                   </p>
                 </div>
                 <ChevronDown

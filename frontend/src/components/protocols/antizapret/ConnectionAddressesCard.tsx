@@ -97,7 +97,7 @@ export default function ConnectionAddressesCard({
                   to="/protocols/openvpn"
                   className="font-medium text-primary underline-offset-4 hover:underline"
                 >
-                  OpenVPN (панель) →
+                  Протоколы → OpenVPN →
                 </Link>
               </p>
             </div>

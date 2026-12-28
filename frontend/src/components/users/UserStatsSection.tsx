@@ -10,6 +10,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import { formatBytes } from '@/lib/trafficFormat'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { nodeLabelMap } from '@/lib/nodeLabels'
@@ -113,8 +114,8 @@ export default function UserStatsSection({ userId }: UserStatsSectionProps) {
       >
         <div className="space-y-3">
           <div className="grid gap-2 sm:grid-cols-3">
-            <UserMetric icon={ArrowDownToLine} label="Получено" value={formatBytes(totals.period_received)} />
-            <UserMetric icon={ArrowUpFromLine} label="Отправлено" value={formatBytes(totals.period_sent)} />
+            <UserMetric icon={ArrowDownToLine} label={TRAFFIC_DOWN} value={formatBytes(totals.period_sent)} />
+            <UserMetric icon={ArrowUpFromLine} label={TRAFFIC_UP} value={formatBytes(totals.period_received)} />
             <UserMetric
               icon={Database}
               label="Всего за период"

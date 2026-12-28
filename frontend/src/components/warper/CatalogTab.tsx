@@ -35,15 +35,13 @@ import { isWarperDisabled } from './utils'
 
 interface CatalogTabProps {
   health: WarperHealthResponse | null
-  /** HA replica: каталог только для просмотра. */
-  readonly?: boolean
   onDomainsChange?: () => void
 }
 
-export default function CatalogTab({ health, readonly = false, onDomainsChange }: CatalogTabProps) {
+export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<WarperCatalogItem[]>([])

@@ -12,7 +12,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import Node, NodeSyncGroup, SyncStatus, User, UserRole
+from app.models import Node, NodeSyncGroup, ReplicaPendingChange, SyncStatus, User, UserRole
 from app.services.config_import import import_clients_from_disk
 from app.services.node_adapter import LocalNodeAdapter
 from app.services.node_manager import get_adapter_for_node
@@ -72,7 +72,7 @@ def _busy_blocker(node_id: int, node_name: str) -> dict[str, Any]:
         "node_name": node_name,
         "code": "node_busy",
         "message": "Агент узла занят другой операцией",
-        "hint": "Узел доступен, но занят другой операцией — повторите Push full через несколько секунд.",
+        "hint": "Узел доступен, но занят другой операцией — повторите синхронизацию через несколько секунд.",
     }
 
 
@@ -232,7 +232,7 @@ def _run_push_full_impl(
             f"{item.get('node_name')}: {item.get('code')} — {item.get('message')}"
             for item in link_blockers
         ]
-        raise RuntimeError("Push full прерван: проблемы связи. " + "; ".join(parts))
+        raise RuntimeError("Полная синхронизация прервана: проблемы связи. " + "; ".join(parts))
 
     group.sync_status = SyncStatus.pending
     group.last_sync_error = None
@@ -249,7 +249,7 @@ def _run_push_full_impl(
         archive_path, archive_tmp = _primary_archive_path(primary_adapter, backup_info)
     except Exception as exc:
         raise RuntimeError(
-            f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['backup_primary']}» ({primary_name}): "
+            f"Полная синхронизация: ошибка на шаге «{PUSH_FULL_STEP_LABELS['backup_primary']}» ({primary_name}): "
             f"{_error_text(exc)}"
         ) from exc
     archive_name = backup_info.get("archive_name") or "backup.tar.gz"
@@ -260,7 +260,7 @@ def _run_push_full_impl(
         if archive_tmp is not None:
             archive_tmp.cleanup()
         raise RuntimeError(
-            f"Push full: ошибка на шаге «{PUSH_FULL_STEP_LABELS['host_copy']}» ({primary_name}): "
+            f"Полная синхронизация: ошибка на шаге «{PUSH_FULL_STEP_LABELS['host_copy']}» ({primary_name}): "
             f"{_error_text(exc)}"
         ) from exc
 
@@ -408,6 +408,12 @@ def _run_push_full_impl(
                             replica_name,
                             exc,
                         )
+                # The restore brought these files and ran doall.sh, AWG 2.0 is copied above.
+                db.query(ReplicaPendingChange).filter(
+                    ReplicaPendingChange.group_id == group.id,
+                    ReplicaPendingChange.node_id == replica_id,
+                    ReplicaPendingChange.operation.in_(["awg2_state", "kresd_files", "routing_apply"]),
+                ).delete(synchronize_session=False)
                 restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
             except Exception as exc:
                 failed.append(
@@ -451,6 +457,7 @@ def _run_push_full_impl(
     restored_ids = {int(item["node_id"]) for item in restored if item.get("node_id") is not None}
 
     if all_restored:
+        group.awaiting_first_sync = False
         if is_auto_sync_enabled(group):
             shadow_link_result = link_shadow_configs_for_group(db, group)
         else:
@@ -476,12 +483,12 @@ def _run_push_full_impl(
         ]
         group.last_sync_error = "; ".join(error_parts)
         success = False
-        message = f"Push full: ошибки на {len(failed)} из {len(replica_ids)} реплик"
+        message = f"Полная синхронизация: ошибки на репликах, {len(failed)} из {len(replica_ids)}"
     elif shadow_warning or verify_not_ready:
         group.sync_status = SyncStatus.failed
-        group.last_sync_error = shadow_warning or str(verify_result.get("summary") or "Verify не готов")
+        group.last_sync_error = shadow_warning or str(verify_result.get("summary") or "Сверка не закончена")
         success = False
-        message = "Push full завершён с предупреждениями — см. last_sync_error"
+        message = "Полная синхронизация завершена с предупреждениями: причина в карточке группы"
     else:
         group.sync_status = SyncStatus.synced
         group.last_sync_error = None
@@ -492,7 +499,7 @@ def _run_push_full_impl(
     if success:
         progress(98, "Обновление статуса узлов…", "health_refresh")
         _refresh_group_node_health(db, group)
-    progress(100, "Push full завершён" if success else "Push full завершился с ошибкой", "done")
+    progress(100, "Полная синхронизация завершена" if success else "Полная синхронизация завершилась с ошибкой", "done")
     restart_names = [item.get("node_name") for item in openvpn_restart if item.get("restarted")]
     if success and restart_names:
         message += f". OpenVPN перезапущен на: {', '.join(str(n) for n in restart_names if n)}"

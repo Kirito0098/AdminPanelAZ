@@ -69,7 +69,8 @@ load_panel_publish_settings() {
 
 prompt_domain_if_needed() {
   if [[ -n "$DOMAIN" ]]; then
-    nginx_validate_domain "$DOMAIN"
+    # Панель без домена хранит здесь IP сервера, как и при публикации.
+    nginx_is_safe_host "$DOMAIN" || nginx_die "Неверный DOMAIN в ${ENV_FILE}: ${DOMAIN}"
     # Уже сохранённый DOMAIN: только предупреждение — иначе repair не сможет починить доступ.
     warn_if_domain_is_az_vpn_host "$DOMAIN"
     return 0
@@ -207,7 +208,6 @@ nginx_log "Настройки: ${ENV_FILE}"
 
 load_panel_publish_settings
 prompt_domain_if_needed
-nginx_validate_domain "$DOMAIN"
 
 # Обрыв между удалением старых сайтов и установкой нового возвращает старые; после фиксации — ничего не делает.
 trap nginx_install_txn_rollback EXIT

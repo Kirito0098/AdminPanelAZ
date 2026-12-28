@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import re
 import time
 from pathlib import Path
@@ -11,6 +12,8 @@ from threading import Lock
 import httpx
 
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 # OpenVPN status may prefix peers as tcp4:, udp4-server:, tcp6-client:, etc.
 _PROTOCOL_PREFIX_RE = re.compile(
@@ -22,6 +25,8 @@ _GEO_CACHE_MAX_ENTRIES = 2_000
 _geo_cache: dict[str, tuple[float, dict[str, str | None]]] = {}
 _geo_cache_lock = Lock()
 _local_geo_initialized = False
+_GEO_NETWORK_PAUSE_SECONDS = 300
+_geo_network_retry_at = 0.0
 
 
 def strip_protocol_prefix(address: str) -> str:
@@ -245,6 +250,7 @@ def lookup_ip_geo(ip: str | None, *, allow_network: bool = True) -> dict[str, st
 def lookup_ips_geo(
     ips: list[str | None], *, allow_network: bool = True
 ) -> dict[str, dict[str, str | None]]:
+    global _geo_network_retry_at
     normalized_ips: list[str] = []
     seen: set[str] = set()
     for ip in ips:
@@ -267,7 +273,7 @@ def lookup_ips_geo(
             payload = _lookup_local_geo(lookup_ip) or _empty_geo()
             results[lookup_ip] = payload
             _write_geo_cache(lookup_ip, payload)
-        elif allow_network:
+        elif allow_network and time.monotonic() >= _geo_network_retry_at:
             to_fetch.append(lookup_ip)
         else:
             # Cache-only best effort: no local DB and network disabled, so do not
@@ -293,11 +299,12 @@ def lookup_ips_geo(
                     payload = _geo_from_api_item(item)
                     results[lookup_ip] = payload
                     _write_geo_cache(lookup_ip, payload)
-        except Exception:
-            for lookup_ip in chunk:
-                results[lookup_ip] = lookup_ip_geo(lookup_ip, allow_network=allow_network)
+        except Exception:  # noqa: BLE001 - geo is optional; asking address by address took minutes
+            logger.info("ip-api.com is unavailable; next attempt in %d s", _GEO_NETWORK_PAUSE_SECONDS)
+            _geo_network_retry_at = time.monotonic() + _GEO_NETWORK_PAUSE_SECONDS
+            break
 
-        for lookup_ip in chunk:
-            results.setdefault(lookup_ip, _empty_geo())
+    for lookup_ip in to_fetch:
+        results.setdefault(lookup_ip, _empty_geo())
 
     return results

@@ -1107,7 +1107,7 @@ def test_user_payload_caps_node_request_timeout_only_inside_portal():
 def test_portal_download_caps_node_request_timeout():
     seen: list = []
 
-    def fake_list(_db, _configs):
+    def fake_list(_db, _configs, **_kwargs):
         seen.append(node_adapter._effective_timeout(node_adapter.HTTP_TIMEOUT).read)
         return [{"path": "/tmp/alice.conf"}]
 
@@ -1435,7 +1435,7 @@ def portal_download_db():
 
 @contextlib.contextmanager
 def _portal_download_patches():
-    def fake_list(_db, configs):
+    def fake_list(_db, configs, **_kwargs):
         return [{"path": _PORTAL_DOWNLOAD_PATHS[configs[0].node_id]}]
 
     def fake_read(_adapter, paths, _hosts):
@@ -1782,7 +1782,7 @@ def test_build_portal_status_uses_traffic_period_window(status_db):
     assert status["traffic_used_bytes"] == gib
     assert status["traffic_limit_bytes"] == 10 * gib
     assert status["status"] == "active"
-    assert status["traffic_label"] == "1.00 GiB / 10.00 GiB"
+    assert status["traffic_label"] == "1.00 ГБ / 10.00 ГБ"
 
 
 def test_build_portal_status_mixed_protocols_compare_per_protocol(status_db):

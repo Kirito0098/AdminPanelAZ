@@ -71,8 +71,8 @@ export default function TelegramDisableSection() {
           children: (
             <span>
               Перезапустите панель на странице{' '}
-              <Link to="/settings/maintenance" className="font-medium text-foreground underline underline-offset-4">
-                Настройки → Обслуживание
+              <Link to="/settings/panel_ops" className="font-medium text-foreground underline underline-offset-4">
+                Настройки → Перезапуск и пересборка
               </Link>
               . Раздел Telegram исчезнет из меню.
             </span>

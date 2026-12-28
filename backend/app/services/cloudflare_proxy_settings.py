@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.cloudflare_realip import (
+    content_hash as compute_content_hash,
     fetch_cloudflare_proxy_snippets,
     is_valid_origin_allow_conf,
 )
@@ -67,6 +68,14 @@ def _env_service() -> EnvFileService:
 def origin_allow_snippet_path() -> Path:
     base = Path(os.environ.get("NGINX_SNIPPETS_DIR", "/etc/nginx/snippets"))
     return base / "cloudflare-origin-allow.conf"
+
+
+def _live_realip_hash() -> str | None:
+    try:
+        text = origin_allow_snippet_path().with_name("cloudflare-realip.conf").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return compute_content_hash(text)
 
 
 def has_valid_origin_allow_snippet() -> bool:
@@ -184,8 +193,8 @@ def _mark_failure(db: Session, error: str) -> None:
 def refresh_cloudflare_ips(db: Session, *, force: bool = False) -> dict:
     try:
         realip_body, allow_body, content_hash = fetch_cloudflare_proxy_snippets()
-        state = get_cloudflare_proxy_state(db)
-        if not force and state.get("last_hash") == content_hash:
+        # Compared with the file, not with the stored hash: nginx repair puts the repository lists back.
+        if not force and _live_realip_hash() == content_hash:
             _mark_success(db, content_hash=content_hash)
             return {
                 "success": True,

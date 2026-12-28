@@ -346,7 +346,14 @@ def _apply_total_route_limit(
     dpi_priority_files=None,
     dpi_mandatory_files=None,
     dpi_priority_min_budget=0,
+    enabled_files=None,
 ):
+    """Cut the lists to the route limit of one node.
+
+    ``pinned`` CIDRs of an entry (typed in by the user) are never cut; the rest of the limit is
+    shared by the files in ``enabled_files``. A file enabled on no node loads no routes, so it is
+    only capped by the whole limit. ``enabled_files=None`` means "unknown": all files share.
+    """
     if not entries:
         return entries, None
 
@@ -354,16 +361,48 @@ def _apply_total_route_limit(
         return entries, None
 
     route_limit = int(total_limit)
-    original_total = sum(len(item.get("cidrs") or []) for item in entries)
+    if enabled_files is not None:
+        idle = {str(item.get("file") or "") for item in entries} - set(enabled_files)
+        if idle:
+            shared, meta = _apply_total_route_limit(
+                [item for item in entries if str(item.get("file") or "") not in idle],
+                route_limit,
+                dpi_priority_files=dpi_priority_files,
+                dpi_mandatory_files=dpi_mandatory_files,
+                dpi_priority_min_budget=dpi_priority_min_budget,
+            )
+            by_file = {str(item.get("file") or ""): item for item in shared}
+            for item in entries:
+                name = str(item.get("file") or "")
+                if name in idle:
+                    by_file[name] = _apply_total_route_limit([item], route_limit)[0][0]
+            meta = meta or _route_limit_meta(route_limit, 0, 0, [], {"strategy": "none", "limit": route_limit})
+            meta["idle_files"] = sorted(idle)
+            return [by_file[str(item.get("file") or "")] for item in entries], meta
 
-    counts = {str(item.get("file") or ""): len(item.get("cidrs") or []) for item in entries}
-    budgets, budget_meta = _allocate_route_budget(
-        counts,
-        route_limit,
-        dpi_priority_files=dpi_priority_files,
-        dpi_mandatory_files=dpi_mandatory_files,
-        dpi_priority_min_budget=dpi_priority_min_budget,
-    )
+    original_total = sum(len(item.get("cidrs") or []) for item in entries)
+    if original_total <= route_limit:
+        return entries, _route_limit_meta(
+            route_limit, original_total, original_total, [], {"strategy": "none", "limit": route_limit}
+        )
+
+    pinned = {str(item.get("file") or ""): list(item.get("pinned") or []) for item in entries}
+    pinned_total = sum(len(cidrs) for cidrs in pinned.values())
+    counts = {
+        str(item.get("file") or ""): len(item.get("cidrs") or []) - len(pinned[str(item.get("file") or "")])
+        for item in entries
+    }
+    if pinned_total >= route_limit:
+        budgets = dict.fromkeys(counts, 0)
+        budget_meta = _route_budget_meta(route_limit, original_total, {}, set(), set(), 0)
+    else:
+        budgets, budget_meta = _allocate_route_budget(
+            counts,
+            route_limit - pinned_total,
+            dpi_priority_files=dpi_priority_files,
+            dpi_mandatory_files=dpi_mandatory_files,
+            dpi_priority_min_budget=dpi_priority_min_budget,
+        )
     if budget_meta is None:
         return entries, None
 
@@ -379,8 +418,17 @@ def _apply_total_route_limit(
         item = dict(entry)
         file_name = str(item.get("file") or "")
         cidrs = list(item.get("cidrs") or [])
+        kept = pinned[file_name]
         budget = budgets.get(file_name, len(cidrs))
-        compressed_cidrs, compression_meta = _compress_cidrs_to_limit(cidrs, budget)
+        compressed_cidrs, compression_meta = _compress_cidrs_to_limit(
+            [cidr for cidr in cidrs if cidr not in set(kept)] if kept else cidrs, budget
+        )
+        if kept:
+            compressed_cidrs = _normalize_cidrs([*kept, *compressed_cidrs])
+            budget += len(kept)
+            if compression_meta:
+                compression_meta["original_cidr_count"] += len(kept)
+                compression_meta["compressed_cidr_count"] += len(kept)
         item["cidrs"] = compressed_cidrs
         if compression_meta and compression_meta.get("compressed_cidr_count", len(compressed_cidrs)) < compression_meta.get("original_cidr_count", len(cidrs)):
             item["global_route_optimization"] = compression_meta

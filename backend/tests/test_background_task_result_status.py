@@ -140,3 +140,45 @@ def test_result_without_success_key_still_completes(task_factory):
         assert task.error is None
         assert task.finished_at is not None
         assert task.progress_percent == 100
+
+
+def test_oversized_result_stays_readable_and_keeps_failures(task_factory):
+    task_id = _create_task(task_factory, task_type="config_bulk_op")
+    failed = [{"client_name": f"bad{i}", "ok": False, "error": "узел недоступен"} for i in range(3)]
+    succeeded = [{"client_name": f"client{i}", "ok": True, "config_id": i} for i in range(3000)]
+    summary = {"total": 3003, "succeeded": succeeded, "failed": failed}
+
+    bg_tasks.background_task_service.run_background_task(
+        task_id, lambda: {"message": "готово", "output": json.dumps(summary, ensure_ascii=False)}
+    )
+
+    with task_factory() as db:
+        output = db.get(BackgroundTask, task_id).output
+    assert len(output) <= bg_tasks.MAX_OUTPUT_CHARS
+    result = json.loads(output)
+    assert result["failed"] == failed
+    assert result["total"] == 3003
+    assert len(result["succeeded"]) + result["truncated"]["succeeded"] == 3000
+
+
+@pytest.mark.parametrize("mode", ["nginx_le", "uvicorn_le"])
+def test_publish_restarts_the_panel_once_after_the_portal_script(monkeypatch, tmp_path, mode):
+    """systemd would kill a portal script still running when the panel restarts."""
+    steps: list[str] = []
+    service = bg_tasks.BackgroundTaskService()
+    monkeypatch.setattr(bg_tasks, "APP_ROOT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        service, "run_checked_command", lambda args, **_kwargs: (steps.append(args[1].rsplit("/", 1)[-1]), ("", ""))[1]
+    )
+    monkeypatch.setattr("app.services.system_update._systemd_unit_installed", lambda: True)
+    monkeypatch.setattr(
+        "app.services.system_update.schedule_controller_restart", lambda _root: steps.append("restart")
+    )
+
+    result = service.task_vpn_network_publish(
+        {"mode": mode, "domain": "vpn.example.com", "configure_portal": True, "portal_domain": "my.example.com"}
+    )
+
+    assert steps == ["nginx-setup.sh", "nginx-setup-portal.sh", "restart"]
+    assert result["panel_restarted"] is True

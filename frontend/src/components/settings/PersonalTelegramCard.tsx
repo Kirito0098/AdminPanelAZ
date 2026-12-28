@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { useEffect, useState } from 'react'
 import { Copy, ExternalLink, Link2Off, Send } from 'lucide-react'
 import { ApiError, getTelegramBotInfo, getTelegramLinkCode, updateUser } from '@/api/client'
@@ -53,7 +54,7 @@ export default function PersonalTelegramCard() {
       setExpiresIn(result.expires_in_seconds)
       const command = `/link ${result.code}`
       try {
-        await navigator.clipboard.writeText(command)
+        if (!(await copyText(command))) throw new Error('copy')
         success(`Код скопирован (действует ${result.expires_in_seconds} сек)`)
       } catch {
         success(`Код привязки создан (действует ${result.expires_in_seconds} сек)`)
@@ -68,7 +69,7 @@ export default function PersonalTelegramCard() {
   const handleCopyLinkCode = async () => {
     if (!linkCode) return
     try {
-      await navigator.clipboard.writeText(`/link ${linkCode}`)
+      if (!(await copyText(`/link ${linkCode}`))) throw new Error('copy')
       success('Команда /link скопирована')
     } catch {
       notifyError('Не удалось скопировать')

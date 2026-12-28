@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     security_headers_enabled: bool = True
     enforce_https: bool = False
     hsts_max_age: int = 31536000
+    publish_mode: str = ""
     content_security_policy: str = (
         "default-src 'self'; "
         "script-src 'self' https://telegram.org https://oauth.telegram.org; "
@@ -201,7 +202,7 @@ class Settings(BaseSettings):
     openapi_docs_allowed_ips: str = ""
     config_csv_import_async_threshold: int = 100
     event_webhook_timeout_seconds: float = 5.0
-    event_webhook_max_attempts: int = 5
+    event_webhook_max_attempts: int = 30  # pauses grow to an hour: about a day
     event_webhook_retry_interval_seconds: int = 60
 
     @field_validator("auth_rate_limit_backend", "api_rate_limit_backend")

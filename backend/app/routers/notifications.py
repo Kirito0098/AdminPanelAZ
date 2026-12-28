@@ -332,7 +332,7 @@ def post_notification_state(
     "/stream",
     summary="SSE-поток уведомлений (авторизация через stream ticket)",
 )
-async def notifications_stream(
+def notifications_stream(
     request: Request,
     ticket: str = Query(..., description="Разовый ticket из POST /api/stream-ticket"),
 ):

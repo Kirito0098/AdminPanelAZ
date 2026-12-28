@@ -58,20 +58,24 @@ export async function createBackup(
   })
 }
 
-export async function restoreBackup(fileName: string, password?: string) {
+export async function restoreBackup(
+  fileName: string,
+  options: { password?: string; nodeId?: number; skipNodeLayers?: boolean } = {},
+) {
   return apiFetch<BackupRestoreResponse>('/backups/restore', {
     method: 'POST',
     body: JSON.stringify({
       file_name: fileName,
-      ...(password ? { password } : {}),
+      password: options.password,
+      node_id: options.nodeId,
+      skip_node_layers: options.skipNodeLayers,
     }),
   })
 }
 
-export async function uploadBackup(file: File, restore = false, password?: string) {
+export async function uploadBackup(file: File, password?: string) {
   const form = new FormData()
   form.append('file', file)
-  form.append('restore', restore ? 'true' : 'false')
   if (password) form.append('password', password)
   return apiFetch<BackupEntry>('/backups/upload', {
     method: 'POST',
@@ -392,6 +396,7 @@ export async function checkSystemUpdates(force = false) {
   return apiFetch<{
     updates_available: boolean
     update_incomplete?: boolean
+    return_command?: string | null
     commits_behind?: number
     local_hash?: string
     remote_hash?: string

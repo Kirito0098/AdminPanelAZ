@@ -20,7 +20,7 @@ export default function MiniPageHeader({ title, subtitle, onRefresh, refreshing 
           type="button"
           variant="outline"
           size="sm"
-          className="shrink-0"
+          className="min-w-[44px] shrink-0"
           disabled={refreshing}
           onClick={onRefresh}
         >

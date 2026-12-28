@@ -28,12 +28,12 @@ const STALE_OPTIONS: { value: Exclude<StaleFilter, null>; label: string }[] = [
 const FILTERS: { id: string; label: string }[] = [
   { id: 'all', label: 'Все' },
   { id: 'attention', label: 'Требуют внимания' },
-  { id: 'unmanaged', label: 'Без набора' },
-  { id: 'expiring', label: 'Истекать ≤ 7 дн.' },
+  { id: 'unmanaged', label: 'Без плана' },
+  { id: 'expiring', label: 'Истекает за 7 дней' },
   { id: 'expired', label: 'Истёк' },
   { id: 'suspended', label: 'Приостановлены' },
   { id: 'inactive', label: 'Отключены' },
-  { id: 'deleting', label: 'Удаляется' },
+  { id: 'deleting', label: 'Удаляются' },
 ]
 
 export const USERS_FILTER_IDS: readonly string[] = FILTERS.map((item) => item.id)

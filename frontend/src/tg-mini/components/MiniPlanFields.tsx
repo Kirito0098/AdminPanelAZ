@@ -42,8 +42,9 @@ export default function MiniPlanFields({
             <button
               key={node.id}
               type="button"
+              aria-pressed={nodeIds.includes(node.id)}
               className={cn(
-                'rounded-md border px-2 py-1 text-xs',
+                'min-h-[44px] rounded-md border px-3 text-xs',
                 nodeIds.includes(node.id) ? 'border-primary bg-primary/10' : 'border-border',
               )}
               onClick={() => onNodeIdsChange(toggle(nodeIds, node.id))}
@@ -61,8 +62,9 @@ export default function MiniPlanFields({
             <button
               key={protocol}
               type="button"
+              aria-pressed={protocols.includes(protocol)}
               className={cn(
-                'rounded-md border px-2 py-1 text-xs',
+                'min-h-[44px] rounded-md border px-3 text-xs',
                 protocols.includes(protocol) ? 'border-primary bg-primary/10' : 'border-border',
               )}
               onClick={() => onProtocolsChange(toggle(protocols, protocol))}

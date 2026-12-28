@@ -1,4 +1,6 @@
 """DB-backed CIDR file generation pipeline."""
+import bisect
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +13,8 @@ from app.services.cidr.pipeline.antifilter import (
 )
 from app.services.cidr.pipeline import constants
 from app.services.cidr.pipeline.constants import _get_openvpn_route_total_cidr_limit
+from app.services.cidr.pipeline.deploy import list_compile_artifacts
+from app.services.cidr.pipeline.enabled_providers import enabled_provider_files
 from app.services.cidr.pipeline.geo import (
     _exclude_ru_country_cidrs,
     _is_strict_geo_country_set,
@@ -21,6 +25,7 @@ from app.services.cidr.pipeline.geo import (
 )
 from app.services.cidr.pipeline.ipv4_ranges import collapse_cidrs
 from app.services.cidr.pipeline.parsers import _normalize_cidrs, _render_file_content
+from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 from app.services.cidr.pipeline.route_limits import _apply_total_route_limit
 from app.services.cidr.pipeline.file_pipeline import (
     _emit_progress,
@@ -109,6 +114,15 @@ def _collapse_cidrs(cidrs):
         return list(cidrs)
 
 
+def _own_cidrs(db, cidr_db) -> dict[str, list[str]]:
+    """What the user typed in, by provider: the route limit never cuts it."""
+    from app.services.cidr.pipeline.manual_entries import custom_entries, list_manual_cidrs, read_custom_list
+
+    own = {name: list_manual_cidrs(db, name) for name in IP_FILES}
+    own[CUSTOM_PROVIDER_KEY] = custom_entries(db, cidr_db, read_custom_list())
+    return own
+
+
 def update_cidr_files_from_db(
     selected_files=None,
     region_scopes=None,
@@ -133,7 +147,8 @@ def update_cidr_files_from_db(
     db = SessionLocal()
     cidr_db = CidrSessionLocal()
     try:
-        return _update_cidr_files_from_db_impl(
+        enabled_files, node_warnings = enabled_provider_files(db)
+        result = _update_cidr_files_from_db_impl(
             db=db,
             cidr_db=cidr_db,
             selected_files=selected_files,
@@ -147,7 +162,11 @@ def update_cidr_files_from_db(
             dpi_mandatory_files=dpi_mandatory_files,
             dpi_priority_min_budget=dpi_priority_min_budget,
             progress_callback=progress_callback,
+            enabled_files=enabled_files,
+            own_cidrs=_own_cidrs(db, cidr_db),
         )
+        result["warnings"] = [*node_warnings, *(result.get("quality_report") or {}).get("warnings", [])]
+        return result
     finally:
         cidr_db.close()
         db.close()
@@ -159,6 +178,8 @@ class _CidrPlan:
 
     files: list[str] = field(default_factory=list)
     entries: list[dict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    enabled_files: set[str] | None = None
     counts_before_limit: dict[str, int] = field(default_factory=dict)
     skipped: list[dict] = field(default_factory=list)
     quality: dict[str, dict] = field(default_factory=dict)
@@ -168,6 +189,65 @@ class _CidrPlan:
     def skip(self, file_name: str, reason: str) -> None:
         self.skipped.append({"file": file_name, "reason": reason})
         self.quality[file_name].update(status="skipped", skip_reason=reason)
+
+
+def _covering_cidrs(cidrs, own):
+    """Collapsed CIDRs that carry the user's own entries (an entry may be merged into a bigger one)."""
+    if not own:
+        return []
+    networks = [ipaddress.ip_network(value) for value in _normalize_cidrs(own)]
+    starts = sorted(int(net.network_address) for net in networks)
+    covering = []
+    for cidr in cidrs:
+        net = ipaddress.ip_network(cidr)
+        index = bisect.bisect_left(starts, int(net.network_address))
+        if index < len(starts) and starts[index] <= int(net.broadcast_address):
+            covering.append(cidr)
+    return covering
+
+
+_SKIP_REASONS = {
+    "no_db_data": "нет данных в БД, обновите её",
+    "empty_after_geo_filter": "ничего не осталось после фильтра по регионам",
+    "empty_after_ru_exclusion": "ничего не осталось после исключения российских сетей",
+    "empty_after_antifilter": "ничего не осталось после Антифильтра",
+    "empty_after_total_limit": "не хватило места в лимите маршрутов",
+}
+
+
+def _provider_name(file_name: str) -> str:
+    return str(IP_FILES[file_name].get("name") or file_name)
+
+
+def _limit_warnings(plan: _CidrPlan) -> list[str]:
+    enabled_files = plan.enabled_files
+    limit = (plan.limit_meta or {}).get("limit")
+    shared, idle = [], []
+    for item in plan.entries:
+        name, kept = item["file"], len(item.get("cidrs") or [])
+        before = plan.counts_before_limit[name]
+        if 0 < kept < before:
+            target = shared if enabled_files is None or name in enabled_files else idle
+            target.append(f"{_provider_name(name)} — {kept} из {before}")
+    warnings = []
+    if shared:
+        warnings.append(f"Лимит {limit} маршрутов: списки взяты не целиком: {'; '.join(shared)}")
+    if idle:
+        warnings.append(f"Не включены ни на одном узле и урезаны до лимита {limit}: {'; '.join(idle)}")
+    used = int((plan.limit_meta or {}).get("compressed_total_cidr_count") or 0)
+    if limit and used > limit:
+        warnings.append(f"Свои записи не урезаются, и маршрутов стало {used} при лимите {limit}")
+    elif enabled_files and limit:
+        # Lists built earlier load the same node.
+        artifacts = list_compile_artifacts()
+        others = [name for name in artifacts if name in enabled_files and name not in plan.files]
+        total = used + sum(int(artifacts[name]["cidr_count"]) for name in others)
+        if others and total > limit:
+            warnings.append(
+                f"Вместе с собранными раньше списками включённых провайдеров получится {total} маршрутов "
+                f"при лимите {limit}. Соберите всех включённых сразу"
+            )
+    return warnings
 
 
 def _requested_files(selected_files):
@@ -223,10 +303,12 @@ def _plan_cidr_files(
     dpi_mandatory_files,
     dpi_priority_min_budget,
     progress_callback,
+    enabled_files=None,
+    own_cidrs=None,
 ) -> _CidrPlan:
     from app.models import ProviderCidr, ProviderMeta
 
-    plan = _CidrPlan(files=files)
+    plan = _CidrPlan(files=files, enabled_files=enabled_files)
     af_index = None
     if filter_by_antifilter:
         _emit_progress(progress_callback, 4, "Загрузка антифильтра из БД…")
@@ -282,6 +364,7 @@ def _plan_cidr_files(
             plan.skip(file_name, skip_reason)
             _emit_progress(progress_callback, progress, f"Файл {file_name} пропущен: {skip_reason}")
             continue
+        entry["pinned"] = _covering_cidrs(entry["cidrs"], (own_cidrs or {}).get(file_name) or [])
         plan.entries.append({"file": file_name, **entry})
         plan.counts_before_limit[file_name] = len(entry["cidrs"])
 
@@ -292,12 +375,14 @@ def _plan_cidr_files(
         dpi_priority_files=dpi_priority_files,
         dpi_mandatory_files=dpi_mandatory_files,
         dpi_priority_min_budget=dpi_priority_min_budget,
+        enabled_files=enabled_files,
     )
     for item in plan.entries:
         count = len(item.get("cidrs") or [])
         plan.quality[item["file"]]["final_after_limit_count"] = count
         if not count:
             plan.skip(item["file"], "empty_after_total_limit")
+    plan.warnings.extend(_limit_warnings(plan))
     return plan
 
 
@@ -306,7 +391,6 @@ def _quality_report(plan: _CidrPlan) -> dict:
         return sum(int(item.get(key) or 0) for item in plan.quality.values())
 
     limit_meta = plan.limit_meta or {}
-    warning = limit_meta.get("warning")
     return {
         "providers": plan.quality,
         "totals": {
@@ -318,8 +402,23 @@ def _quality_report(plan: _CidrPlan) -> dict:
             "final_after_limit_cidrs": total("final_after_limit_count"),
         },
         "dropped_mandatory_files": (limit_meta.get("dpi_mandatory") or {}).get("dropped_mandatory_files", []),
-        "warnings": [warning] if warning else [],
+        "warnings": _plan_warnings(plan),
     }
+
+
+def _plan_warnings(plan: _CidrPlan) -> list[str]:
+    limit_warning = (plan.limit_meta or {}).get("warning")
+    skipped = [
+        f"{_provider_name(item['file'])}: {_SKIP_REASONS.get(item['reason'], 'последнее обновление не удалось')}"
+        for item in plan.skipped
+        if (plan.enabled_files is None or item["file"] in plan.enabled_files)
+        and (item["file"], item["reason"]) != (CUSTOM_PROVIDER_KEY, "no_db_data")
+    ]
+    return [
+        *([limit_warning] if limit_warning else []),
+        *plan.warnings,
+        *([f"Не собраны, на узлах останутся прежние списки: {'; '.join(skipped)}"] if skipped else []),
+    ]
 
 
 def _update_cidr_files_from_db_impl(
@@ -337,9 +436,15 @@ def _update_cidr_files_from_db_impl(
     dpi_mandatory_files=None,
     dpi_priority_min_budget=0,
     progress_callback=None,
+    enabled_files=None,
+    own_cidrs=None,
 ):
-    from app.services.cidr.pipeline.manual_entries import remember_custom_list, sync_custom_list
-    from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+    from app.services.cidr.pipeline.manual_entries import (
+        parse_list,
+        read_custom_list,
+        remember_custom_list,
+        sync_custom_list,
+    )
 
     _emit_progress(progress_callback, 2, "Подготовка: чтение данных из БД")
     files = _requested_files(selected_files)
@@ -367,6 +472,8 @@ def _update_cidr_files_from_db_impl(
         dpi_mandatory_files=dpi_mandatory_files,
         dpi_priority_min_budget=dpi_priority_min_budget,
         progress_callback=progress_callback,
+        enabled_files=enabled_files,
+        own_cidrs=own_cidrs,
     )
     if plan.error:
         _emit_progress(progress_callback, 100, plan.error)
@@ -378,6 +485,18 @@ def _update_cidr_files_from_db_impl(
     os.makedirs(constants.LIST_DIR, exist_ok=True)
     updated = []
     failed = []
+    if (
+        {"file": CUSTOM_PROVIDER_KEY, "reason": "no_db_data"} in plan.skipped
+        and parse_list(read_custom_list() or "")
+        and not sync_custom_list(db, cidr_db)
+    ):
+        # The user removed the last own entry: unlike a failed download, an empty list is the result.
+        plan.skipped = [item for item in plan.skipped if item["file"] != CUSTOM_PROVIDER_KEY]
+        content = _render_file_content(CUSTOM_PROVIDER_KEY, [], "db:manual")
+        write_list_text(Path(constants.LIST_DIR) / CUSTOM_PROVIDER_KEY, content)
+        remember_custom_list(db, content)
+        plan.quality[CUSTOM_PROVIDER_KEY].update(status="updated", skip_reason=None)
+        updated.append({"file": CUSTOM_PROVIDER_KEY, "cidr_count": 0, "source": "db:manual"})
     for item in plan.entries:
         file_name = item["file"]
         cidrs = item.get("cidrs") or []
@@ -451,7 +570,8 @@ def estimate_cidr_matches_from_db(
     db = SessionLocal()
     cidr_db = CidrSessionLocal()
     try:
-        return _estimate_cidr_matches_from_db_impl(
+        enabled_files, node_warnings = enabled_provider_files(db)
+        result = _estimate_cidr_matches_from_db_impl(
             db=db,
             cidr_db=cidr_db,
             selected_files=selected_files,
@@ -465,7 +585,11 @@ def estimate_cidr_matches_from_db(
             dpi_mandatory_files=dpi_mandatory_files,
             dpi_priority_min_budget=dpi_priority_min_budget,
             progress_callback=progress_callback,
+            enabled_files=enabled_files,
+            own_cidrs=_own_cidrs(db, cidr_db),
         )
+        result["warnings"] = [*node_warnings, *(result.get("quality_report") or {}).get("warnings", [])]
+        return result
     finally:
         cidr_db.close()
         db.close()
@@ -486,6 +610,8 @@ def _estimate_cidr_matches_from_db_impl(
     dpi_mandatory_files=None,
     dpi_priority_min_budget=0,
     progress_callback=None,
+    enabled_files=None,
+    own_cidrs=None,
 ):
     _emit_progress(progress_callback, 3, "Подготовка оценки CIDR из БД...")
     files = _requested_files(selected_files)
@@ -512,6 +638,8 @@ def _estimate_cidr_matches_from_db_impl(
         dpi_mandatory_files=dpi_mandatory_files,
         dpi_priority_min_budget=dpi_priority_min_budget,
         progress_callback=progress_callback,
+        enabled_files=enabled_files,
+        own_cidrs=own_cidrs,
     )
     if plan.error:
         _emit_progress(progress_callback, 100, plan.error)

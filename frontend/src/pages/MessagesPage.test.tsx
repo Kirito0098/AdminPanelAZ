@@ -250,7 +250,7 @@ describe('MessagesPage: состояния списка', () => {
     renderPage()
 
     expect(await screen.findByText('Не удалось загрузить диалоги')).toBeTruthy()
-    expect(screen.queryByText('Диалогов пока нет.')).toBeNull()
+    expect(screen.queryByText(/Диалогов пока нет/)).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
 
@@ -263,14 +263,14 @@ describe('MessagesPage: состояния списка', () => {
 
     renderPage()
 
-    expect(await screen.findByText('Диалогов пока нет.')).toBeTruthy()
+    expect(await screen.findByText(/Диалогов пока нет/)).toBeTruthy()
 
     fireEvent.change(screen.getByPlaceholderText(/Поиск по логину/), {
       target: { value: 'zzz' },
     })
 
     expect(await screen.findByText('Ничего не найдено')).toBeTruthy()
-    expect(screen.queryByText('Диалогов пока нет.')).toBeNull()
+    expect(screen.queryByText(/Диалогов пока нет/)).toBeNull()
     await waitFor(() =>
       expect(messagesApi.getMessageThreads).toHaveBeenLastCalledWith(
         expect.objectContaining({ q: 'zzz' }),
@@ -284,7 +284,7 @@ describe('MessagesPage: состояния списка', () => {
         expect.objectContaining({ q: undefined }),
       ),
     )
-    expect(await screen.findByText('Диалогов пока нет.')).toBeTruthy()
+    expect(await screen.findByText(/Диалогов пока нет/)).toBeTruthy()
   })
 
   it('поиск не показывает «Загрузка…» поверх старого списка', async () => {
@@ -342,7 +342,7 @@ describe('MessagesPage: фильтр «Непрочитанные»', () => {
 
     renderPage()
 
-    await screen.findByText('Диалогов пока нет.')
+    await screen.findByText(/Диалогов пока нет/)
     const filter = screen.getByRole('button', { name: 'Непрочитанные' })
     expect(filter.getAttribute('aria-pressed')).toBe('false')
 

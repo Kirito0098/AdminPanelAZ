@@ -5,8 +5,14 @@
 адреса, а DNS и fake-IP останутся на старых.
 """
 
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
 from app.services.kresd_subnets import (
     fake_pool,
+    refuse_client_subnet_switch,
     with_awg_services_env,
     with_client_subnets,
     with_fake_cidr,
@@ -80,3 +86,23 @@ def test_awg_services_env_subnets_switch_and_restore():
     assert "MTU=1320" in switched
     assert "AZ_PORT=24258" in switched
     assert with_awg_services_env(switched, alternative=True) == AWG_SERVICES_ENV
+
+
+@pytest.mark.parametrize(
+    "served,requested,current,allowed",
+    [
+        ("Address = 172.29.8.1/21", "n", "y", False),
+        ("Address = 10.29.8.1/21", "y", "n", False),
+        ("Address = 172.29.8.1/21", "y", "n", True),
+        ("Address = 172.29.8.1/21", "y", "y", True),
+        ("", "n", "y", False),
+    ],
+)
+def test_client_subnet_switch_allows_only_return_to_served_subnet(served, requested, current, allowed):
+    adapter = SimpleNamespace(read_wireguard_server_config=lambda _iface: f"[Interface]\n{served}\n")
+    if allowed:
+        refuse_client_subnet_switch(adapter, requested, current)
+        return
+    with pytest.raises(HTTPException) as exc:
+        refuse_client_subnet_switch(adapter, requested, current)
+    assert exc.value.status_code == 409

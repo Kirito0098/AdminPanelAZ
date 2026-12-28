@@ -51,25 +51,49 @@ _VPN_PROTOCOLS = {
 }
 
 
-def _delete_client_on_node(adapter, config: VpnConfig) -> None:
-    if config.vpn_type == VpnType.openvpn:
-        adapter.delete_openvpn_client(config.client_name)
-    elif config.vpn_type == VpnType.amneziawg2:
-        adapter.awg2_delete_client(config.client_name)
+def _delete_client_on_node(adapter, client_name: str, vpn_type: VpnType) -> None:
+    if vpn_type == VpnType.openvpn:
+        adapter.delete_openvpn_client(client_name)
+    elif vpn_type == VpnType.amneziawg2:
+        adapter.awg2_delete_client(client_name)
     else:
-        adapter.delete_wireguard_client(config.client_name)
+        adapter.delete_wireguard_client(client_name)
 
 
-def _remove_client_after_failed_commit(adapter, client_name: str, vpn_type: VpnType) -> bool:
+def list_node_clients(adapter, vpn_type: VpnType) -> set[str]:
+    """Lower-cased names of the clients the node itself has, imported into the panel or not."""
+    if vpn_type == VpnType.openvpn:
+        names = adapter.list_openvpn_clients()
+    elif vpn_type == VpnType.amneziawg2:
+        names = adapter.list_amneziawg2_clients()
+    else:
+        names = adapter.list_wireguard_clients()
+    return {name.strip().lower() for name in names}
+
+
+def _config_exists(db: Session, *, node_id: int, client_name: str, vpn_type: VpnType) -> bool:
+    return (
+        db.query(VpnConfig.id)
+        .filter(
+            VpnConfig.node_id == node_id,
+            VpnConfig.client_name == client_name,
+            VpnConfig.vpn_type == vpn_type,
+        )
+        .first()
+        is not None
+    )
+
+
+def _remove_unsaved_client(
+    db: Session, adapter, *, node_id: int, client_name: str, vpn_type: VpnType
+) -> bool:
+    """Remove what this very call created; a client saved meanwhile by a parallel request stays."""
     try:
-        if vpn_type == VpnType.openvpn:
-            adapter.delete_openvpn_client(client_name)
-        elif vpn_type == VpnType.amneziawg2:
-            adapter.awg2_delete_client(client_name)
-        else:
-            adapter.delete_wireguard_client(client_name)
+        if _config_exists(db, node_id=node_id, client_name=client_name, vpn_type=vpn_type):
+            return False
+        _delete_client_on_node(adapter, client_name, vpn_type)
         return True
-    except Exception as exc:  # noqa: BLE001 — the commit error is the one to report; a leftover client is warned about
+    except Exception as exc:  # noqa: BLE001 — the first error is the one to report; a leftover client is warned about
         logger.warning(
             "provision rollback: could not delete client %s on the node: %s", client_name, exc
         )
@@ -131,22 +155,18 @@ def provision_config(
     cert_expire_days: int | None = None,
     ttl: int | None = None,
     description: str | None = None,
+    node_clients: set[str] | None = None,
+    finish_node: bool = True,
 ) -> tuple[VpnConfig, str | None, str | None]:
     """Create a client profile on an explicit node.
+
+    For a batch: ``node_clients`` is ``list_node_clients`` read once, and with ``finish_node=False`` the
+    caller patches OpenVPN profiles and re-applies WireGuard blocks once at the end.
 
     Returns ``(config, ha_replicate_warning, ha_sync_task_id)``.
     Never consults the active node. HA crypto sync runs in a background task.
     """
-    existing = (
-        db.query(VpnConfig)
-        .filter(
-            VpnConfig.node_id == node.id,
-            VpnConfig.client_name == client_name,
-            VpnConfig.vpn_type == vpn_type,
-        )
-        .first()
-    )
-    if existing:
+    if _config_exists(db, node_id=node.id, client_name=client_name, vpn_type=vpn_type):
         raise ValueError("Конфигурация уже существует")
     validate_new_client_name(db, node_id=node.id, client_name=client_name, owner_id=owner.id)
     assert_name_not_reserved_by_other_user(db, client_name, owner_id=owner.id)
@@ -155,34 +175,45 @@ def provision_config(
     enforce_can_create_vpn_type(db, actor, vpn_type)
     adapter = get_adapter_for_node(node)
 
+    if vpn_type == VpnType.amneziawg2:
+        require_awg2_installed(adapter)
+    if node_clients is None:
+        node_clients = list_node_clients(adapter, vpn_type)
+    if client_name.lower() in node_clients:
+        # client.sh would hand out the existing client's keys instead of refusing.
+        if actor.role == UserRole.admin:
+            raise ValueError(
+                f"Клиент «{client_name}» уже есть на сервере, но не загружен в панель. "
+                "Нажмите «Синхронизировать», чтобы он появился, или выберите другое имя"
+            )
+        raise ValueError(f"Имя «{client_name}» уже занято на сервере. Выберите другое")
+
     awg2_expires_at = None
     resolved_cert_days = cert_expire_days
     if vpn_type == VpnType.openvpn:
         # Не передавать None в Easy-RSA (становится строкой "None" → интерактивный сбой).
-        if actor.role == UserRole.admin:
-            resolved_cert_days = cert_expire_days or 3650
-        else:
-            resolved_cert_days = 3650
-        adapter.add_openvpn_client(client_name, resolved_cert_days)
-        finalize_openvpn_profiles_after_add(
-            adapter,
-            client_names=[client_name],
-            hosts=load_node_remote_hosts(db, node.id),
-        )
-    elif vpn_type == VpnType.wireguard:
-        adapter.add_wireguard_client(client_name)
+        resolved_cert_days = (cert_expire_days or 3650) if actor.role == UserRole.admin else 3650
     elif vpn_type == VpnType.amneziawg2:
-        require_awg2_installed(adapter)
-        try:
-            awg2_expires_at = compute_expires_at(ttl)
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
-        if ttl:
+        awg2_expires_at = compute_expires_at(ttl)
+    try:
+        if vpn_type == VpnType.openvpn:
+            adapter.add_openvpn_client(client_name, resolved_cert_days)
+            if finish_node:
+                finalize_openvpn_profiles_after_add(
+                    adapter,
+                    client_names=[client_name],
+                    hosts=load_node_remote_hosts(db, node.id),
+                )
+        elif vpn_type == VpnType.wireguard:
+            adapter.add_wireguard_client(client_name)
+        elif ttl:
             adapter.awg2_add_client(client_name, ttl=ttl)
         else:
             adapter.awg2_add_client(client_name)
-    else:
-        raise ValueError("Неизвестный тип VPN")
+    except Exception:
+        # After a timeout the client may exist on the node, and the next attempt would find its name taken.
+        _remove_unsaved_client(db, adapter, node_id=node.id, client_name=client_name, vpn_type=vpn_type)
+        raise
 
     config = VpnConfig(
         node_id=node.id,
@@ -200,7 +231,11 @@ def provision_config(
         db.commit()
     except Exception as exc:  # noqa: BLE001 — the node client already exists and must not stay unmanaged
         db.rollback()
-        removed = _remove_client_after_failed_commit(adapter, client_name, vpn_type)
+        if _config_exists(db, node_id=node.id, client_name=client_name, vpn_type=vpn_type):
+            raise ValueError("Конфигурация уже существует") from exc
+        removed = _remove_unsaved_client(
+            db, adapter, node_id=node.id, client_name=client_name, vpn_type=vpn_type
+        )
         if removed:
             detail = f"Не удалось сохранить конфигурацию «{client_name}»: клиент на узле удалён, повторите создание"
         else:
@@ -211,13 +246,18 @@ def provision_config(
         if vpn_type == VpnType.wireguard:
             reapply_wireguard_blocks(db, node, adapter)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
-    if vpn_type == VpnType.wireguard:
+    if vpn_type == VpnType.wireguard and finish_node:
         reapply_wireguard_blocks(db, node, adapter)
     db.refresh(config)
 
-    inherit = inherit_owner_access_restrictions(
-        db, config, actor=actor, node=node, adapter=adapter
-    )
+    try:
+        inherit = inherit_owner_access_restrictions(
+            db, config, actor=actor, node=node, adapter=adapter
+        )
+    except Exception as exc:  # noqa: BLE001 — the client is saved; the periodic checks repeat the term and the block
+        db.rollback()
+        logger.warning("owner restrictions were not applied to %s: %s", client_name, exc)
+        inherit = {"warning": "Срок и блокировка владельца пока не применены на сервере, панель повторит попытку"}
 
     ha_replicate_warning: str | None = None
     ha_sync_task_id: str | None = None
@@ -271,7 +311,7 @@ def deprovision_config(
     node = db.get(Node, config.node_id)
     adapter = get_adapter_for_node(node)
     try:
-        _delete_client_on_node(adapter, config)
+        _delete_client_on_node(adapter, config.client_name, config.vpn_type)
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             raise

@@ -28,7 +28,28 @@ HEALTH_METADATA_KEYS = (
 )
 
 # Keep in sync with node agent HTTP API; shared by local adapter and node_agent/main.py.
-NODE_AGENT_VERSION = "1.18.3"
+NODE_AGENT_VERSION = "1.18.4"
+
+
+def is_agent_outdated(version: object) -> bool:
+    """True when the agent is older than the one of this panel; an unknown version is not a complaint."""
+    try:
+        return tuple(map(int, str(version).split("."))) < tuple(map(int, NODE_AGENT_VERSION.split(".")))
+    except ValueError:
+        return False
+
+
+CLOCK_SKEW_WARN_SECONDS = 60
+
+
+def clock_skew_seconds(agent_timestamp: object) -> int:
+    """How far the node clock is ahead of the panel; 0 when the agent does not report its time."""
+    try:
+        ahead = datetime.fromisoformat(str(agent_timestamp)) - datetime.now(timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return 0
+    return int(ahead.total_seconds())
+
 
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
 

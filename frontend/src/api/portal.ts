@@ -43,6 +43,7 @@ export interface PortalNodeEntry {
 
 interface ClientPortalMetaResponse extends PortalClientEntry {
   kind?: 'client'
+  servers_unavailable?: boolean
   brand_title: string
   unlock_codes_enabled: boolean
   /** Переопределения ссылок на приложения из настроек панели (Fider #41). */
@@ -62,6 +63,10 @@ interface UserPortalMetaResponse {
   app_links?: PortalAppLinks
   /** Состояние закрытого доступа (спека 7.4); null — доступ открыт. */
   closed_access: ClosedAccessView | null
+  /** Состояние подписки из базы панели: известно и без ответа серверов. */
+  access?: PortalStatusMeta
+  /** Часть серверов не ответила, их профилей в списке нет. */
+  servers_unavailable?: boolean
   /** Баннер портала (Stage 4) — уведомление о массовой операции с серверами. */
   portal_banner: PortalBanner | null
   nodes: PortalNodeEntry[]
@@ -121,6 +126,9 @@ async function publicFetch(path: string, init: RequestInit): Promise<Response> {
   }
 }
 
+/** Сервер ответил, что ссылки нет или она отозвана: повторять бесполезно, нужна новая. */
+export class PortalLinkError extends Error {}
+
 async function publicFetchJson<T>(path: string, init: RequestInit, fallback: string): Promise<T> {
   const res = await publicFetch(path, init)
   if (!res.ok) {
@@ -131,7 +139,7 @@ async function publicFetchJson<T>(path: string, init: RequestInit, fallback: str
     } catch {
       /* ignore */
     }
-    throw new Error(detail)
+    throw [403, 404, 410].includes(res.status) ? new PortalLinkError(detail) : new Error(detail)
   }
   return (await res.json()) as T
 }

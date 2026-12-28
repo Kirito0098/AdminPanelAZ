@@ -405,12 +405,19 @@ def test_seed_database_releases_migrations_lock_and_closes_session_before_adapte
     def _record(_conn, _cursor, statement, _parameters, _context, _executemany):
         statements.append(statement)
 
+    def _join_client_seed() -> None:
+        for thread in threading.enumerate():
+            if thread.name == "seed-vpn-clients":
+                thread.join(timeout=10)
+
     event.listen(engine, "before_cursor_execute", _record)
     try:
         main.seed_database()
+        _join_client_seed()
         first_pass = list(statements)
         statements.clear()
         main.seed_database()
+        _join_client_seed()
         second_pass = list(statements)
     finally:
         event.remove(engine, "before_cursor_execute", _record)

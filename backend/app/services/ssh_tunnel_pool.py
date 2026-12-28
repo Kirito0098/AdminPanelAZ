@@ -8,9 +8,12 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import asyncssh
 
@@ -45,6 +48,7 @@ class _TunnelSession:
     listener: Any
     local_port: int
     last_used: float
+    active_requests: int = 0
 
 
 @dataclass(frozen=True)
@@ -220,6 +224,21 @@ class SshTunnelPool:
                 self._assert_open()
             return EnsureResult(local_port=session.local_port)
 
+    @contextmanager
+    def hold(self, local_port: int) -> Iterator[None]:
+        """Keep the tunnel out of idle cleanup while a request runs through it."""
+        with self._lock:
+            session = next((s for s in self._sessions.values() if s.local_port == local_port), None)
+            if session is not None:
+                session.active_requests += 1
+        try:
+            yield
+        finally:
+            if session is not None:
+                with self._lock:
+                    session.active_requests -= 1
+                    session.last_used = self._time()
+
     def drop(self, node_id: int) -> None:
         with self._lock:
             session = self._sessions.pop(int(node_id), None)
@@ -286,7 +305,8 @@ class SshTunnelPool:
             expired = [
                 node_id
                 for node_id, session in self._sessions.items()
-                if (cutoff is not None and session.last_used <= cutoff) or not self._is_alive(session)
+                if (cutoff is not None and not session.active_requests and session.last_used <= cutoff)
+                or not self._is_alive(session)
             ]
             sessions = [self._sessions.pop(node_id) for node_id in expired]
         self._close_sessions_noexcept(sessions)
@@ -493,6 +513,15 @@ def get_ssh_tunnel_pool() -> SshTunnelPool:
         if _pool_singleton is None:
             _pool_singleton = SshTunnelPool()
         return _pool_singleton
+
+
+def hold_tunnel_for_url(url: str) -> AbstractContextManager[None]:
+    """``SshTunnelPool.hold`` for a node URL; does nothing for nodes reached without a tunnel."""
+    pool = _pool_singleton
+    parts = urlsplit(url)
+    if pool is None or parts.hostname != "127.0.0.1" or parts.port is None:
+        return nullcontext()
+    return pool.hold(parts.port)
 
 
 def _shutdown_singleton() -> None:

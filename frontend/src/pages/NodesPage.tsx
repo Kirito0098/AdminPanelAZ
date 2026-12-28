@@ -1,3 +1,4 @@
+import { pluralRu } from '@/lib/plural'
 import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -127,7 +128,20 @@ import { DOCS } from '@/lib/docsUrls'
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
 type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | null
-type BulkConfirmAction = 'delete' | 'enable-mtls' | null
+function NodeDeletionNotes() {
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      <li>
+        Из панели исчезнут клиенты узла с их владельцами, сроками и лимитами, статистика трафика, теги и ссылки на
+        страницы клиентов.
+      </li>
+      <li>VPN на сервере продолжит работать: ключи клиентов останутся действующими.</li>
+      <li>Если добавить узел снова, клиенты вернутся без владельцев, сроков и истории.</li>
+    </ul>
+  )
+}
+
+type BulkConfirmAction = 'delete' | 'enable-mtls' | 'update-agents' | null
 
 type SshTransportFormState = {
   ssh_host: string
@@ -192,6 +206,8 @@ export default function NodesPage() {
   const [healthLoading, setHealthLoading] = useState<number | null>(null)
   const [activateLoading, setActivateLoading] = useState<number | null>(null)
   const [updateNodeTarget, setUpdateNodeTarget] = useState<Node | null>(null)
+  /** mTLS молчит: сервер ждёт отдельного согласия отправить ключ узла по HTTP. */
+  const [plainHttpNotice, setPlainHttpNotice] = useState<string | null>(null)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
   const [confirmTarget, setConfirmTarget] = useState<Node | null>(null)
   const [confirmLoading, setConfirmLoading] = useState(false)
@@ -496,6 +512,7 @@ export default function NodesPage() {
   const closeConfirm = () => {
     setConfirmAction(null)
     setConfirmTarget(null)
+    setPlainHttpNotice(null)
   }
 
   const closeSshDialog = () => {
@@ -690,9 +707,9 @@ export default function NodesPage() {
     setConfirmLoading(true)
     try {
       if (action === 'delete') {
-        await deleteNode(target.id)
+        const { message } = await deleteNode(target.id)
         closeConfirm()
-        success('Узел удалён')
+        success(message)
       } else if (action === 'rotate-key') {
         await rotateNodeApiKey(target.id)
         closeConfirm()
@@ -738,7 +755,12 @@ export default function NodesPage() {
         }
       } else if (action === 'switch-http') {
         const wasMtls = nodeTransportId(target) === 'mtls'
-        const preflight = await preflightNodeTransport(target.id, 'http')
+        const body: NodeTransportPatchBody = { transport: 'http', confirm_plain_http: plainHttpNotice !== null }
+        const preflight = await preflightNodeTransport(target.id, body)
+        if (!preflight.ok && preflight.requires_http_confirmation) {
+          setPlainHttpNotice([preflight.message, preflight.hint].filter(Boolean).join('. '))
+          return
+        }
         if (!preflight.ok) {
           const detail = [preflight.message, preflight.hint, preflight.probe_error]
             .filter(Boolean)
@@ -746,13 +768,11 @@ export default function NodesPage() {
           notifyError(detail || 'Переключение на HTTP сейчас невозможно')
           return
         }
-        await patchNodeTransport(target.id, 'http')
+        await patchNodeTransport(target.id, body)
         closeConfirm()
         success(`Способ связи «${target.name}»: HTTP`)
-        if (wasMtls) {
-          warning(
-            'Агент по-прежнему может работать с mTLS. Для полного отключения настройте узел вручную.',
-          )
+        if (wasMtls && isProxyNode(target)) {
+          warning('proxy_agent по-прежнему может работать с mTLS: его настройки меняются на самом сервере.')
         }
         await reloadNodes()
       } else if (action === 'restart-agent') {
@@ -833,7 +853,7 @@ export default function NodesPage() {
     }
     const candidates = rollingUpdateCandidates(getSelectedNodes(nodes, nodeIds))
     if (candidates.length === 0) {
-      notifyError('Rolling update доступен только удалённым VPN-узлам')
+      notifyError('Обновление агентов доступно только удалённым VPN-узлам')
       return
     }
     setRollingUpdating(true)
@@ -845,19 +865,19 @@ export default function NodesPage() {
             const summary = parseRollingUpdateSummary(task)
             if (summary && summary.failed.length > 0) {
               notifyError(
-                `Rolling update: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
+                `Обновление агентов: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
               )
               if (summary.skipped.length > 0) {
                 warning(
-                  `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                  `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
                 )
               }
             } else if (summary && summary.skipped.length > 0) {
               warning(
-                `Rolling update: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
+                `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
               )
             } else {
-              success(task.message || 'Rolling update завершён')
+              success(task.message || 'Агенты обновлены')
             }
             setSelectedNodeIds([])
             await reloadNodes()
@@ -871,7 +891,7 @@ export default function NodesPage() {
         success(result.message)
       }
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка rolling update')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление агентов')
       setRollingUpdating(false)
     }
   }
@@ -913,7 +933,7 @@ export default function NodesPage() {
       await reloadNodes()
 
       if (offline === 0) {
-        success(`Проверка здоровья: ${online} узл(ов) в сети`)
+        success(`Проверка здоровья: на связи ${online} ${pluralRu(online, ['узел', 'узла', 'узлов'])}`)
       } else if (online === 0) {
         notifyError(
           errors.length > 0
@@ -943,7 +963,7 @@ export default function NodesPage() {
       }
       if (blocked.length > 0) {
         warning(
-          `${blocked.length} из ${remoteSelected.length} узл(ов) в HA-группе — будут пропущены. Сначала расформируйте группу синхронизации.`,
+          `В HA-группе ${blocked.length} из ${remoteSelected.length}: эти узлы будут пропущены. Сначала расформируйте группу синхронизации.`,
         )
       }
     }
@@ -964,6 +984,12 @@ export default function NodesPage() {
   const handleBulkConfirm = async () => {
     const action = bulkConfirmAction
     if (!action) return
+
+    if (action === 'update-agents') {
+      closeBulkConfirm()
+      await handleRollingUpdate(visibleSelectedIds)
+      return
+    }
 
     const selected = getSelectedNodes(filteredNodes, visibleSelectedIds)
     setConfirmLoading(true)
@@ -1051,7 +1077,7 @@ export default function NodesPage() {
           }
         } else {
           warning(
-            `mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов). ${issues.join('; ')}`,
+            `mTLS включён на узлах: ${enabled} из ${mtlsCandidates.length}. ${issues.join('; ')}`,
           )
         }
       }
@@ -1061,9 +1087,10 @@ export default function NodesPage() {
     }
   }
 
-  const handleRollingUpdateSelected = () => {
-    void handleRollingUpdate(visibleSelectedIds)
-  }
+
+  const bulkDeleteTargets = getSelectedNodes(filteredNodes, visibleSelectedIds).filter(
+    (node) => !node.is_local && !getNodeDeleteBlockedReason(node),
+  )
 
   const showMtlsStatus = Boolean(mtlsStatus && (!mtlsStatus.ready || !mtlsStatus.writable))
 
@@ -1109,7 +1136,7 @@ export default function NodesPage() {
             accent="green"
             sub={
               nodes.length > 0
-                ? `${Math.round((onlineCount / nodes.length) * 100)}% флота`
+                ? `${Math.round((onlineCount / nodes.length) * 100)}% узлов`
                 : undefined
             }
           />
@@ -1154,7 +1181,7 @@ export default function NodesPage() {
       />
 
       {rollPolling && (
-        <SettingsAlert variant="info" title="Rolling update">
+        <SettingsAlert variant="info" title="Обновление агентов">
           {rollTask?.progress_stage || rollTask?.message || 'Обновление узлов…'}
           {rollTask?.progress_percent != null && ` (${rollTask.progress_percent}%)`}
         </SettingsAlert>
@@ -1293,13 +1320,13 @@ export default function NodesPage() {
                 onSelectAll={() => setSelectedNodeIds(filteredNodes.map((n) => n.id))}
                 onClearSelection={clearNodeSelection}
                 onBulkHealth={() => void handleBulkHealth()}
-                onBulkRollingUpdate={handleRollingUpdateSelected}
+                onBulkRollingUpdate={() => openBulkConfirm('update-agents')}
                 onBulkEnableMtls={() => openBulkConfirm('enable-mtls')}
                 onBulkDelete={() => openBulkConfirm('delete')}
               />
 
               <ResponsiveDataView
-                breakpoint="xl"
+                breakpoint="wide"
                 mobile={filteredNodes.map((node) => (
                   <NodeCard
                     key={node.id}
@@ -1466,7 +1493,7 @@ export default function NodesPage() {
                                       title={meta.lastError}
                                     >
                                       {isWrongVersionSslError(meta.lastError)
-                                        ? 'Несовпадение протокола HTTP/HTTPS — см. подсказку при раскрытии карточки'
+                                        ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
                                         : meta.lastError}
                                     </div>
                                   )}
@@ -2112,7 +2139,7 @@ export default function NodesPage() {
                 : confirmAction === 'switch-http'
                   ? confirmTarget && nodeTransportId(confirmTarget) === 'ssh'
                     ? 'Переключить на HTTP?'
-                    : 'Сбросить mTLS в панели?'
+                    : 'Вернуть узел на HTTP?'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
                     : ''
@@ -2121,15 +2148,20 @@ export default function NodesPage() {
           confirmTarget ? (
             <>
               Узел: <strong>{confirmTarget.name}</strong>
+              {confirmAction === 'delete' ? `, клиентов: ${confirmTarget.client_count ?? 0}` : null}
             </>
           ) : undefined
         }
+        confirmPhrase={
+          confirmAction === 'delete' && confirmTarget?.client_count ? confirmTarget.name : undefined
+        }
+        confirmPhraseLabel="Введите имя узла, чтобы подтвердить удаление"
         alert={
           confirmAction === 'delete'
             ? {
                 variant: 'danger',
                 title: 'Необратимое действие',
-                children: 'Узел будет удалён из панели. Конфигурация VPN на сервере не затрагивается.',
+                children: <NodeDeletionNotes />,
               }
             : confirmAction === 'rotate-key'
               ? {
@@ -2173,14 +2205,21 @@ export default function NodesPage() {
                         children:
                           'Панель начнёт ходить к агенту напрямую по host:port узла. Агент должен слушать публичный адрес.',
                       }
-                    : {
-                        variant: 'warning',
-                        title: 'Только флаг в панели',
-                        children:
-                          confirmTarget && isProxyNode(confirmTarget)
-                            ? 'Сбрасывается флаг mTLS в базе панели. proxy_agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.'
-                            : 'Сбрасывается флаг mTLS в базе панели. Node agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.',
-                      }
+                    : plainHttpNotice
+                      ? { variant: 'danger', title: 'Ключ узла уйдёт без шифрования', children: plainHttpNotice }
+                      : confirmTarget && isProxyNode(confirmTarget)
+                        ? {
+                            variant: 'warning',
+                            title: 'Только флаг в панели',
+                            children:
+                              'Сбрасывается флаг mTLS в базе панели. proxy_agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.',
+                          }
+                        : {
+                            variant: 'warning',
+                            title: 'Связь станет незашифрованной',
+                            children:
+                              'Панель выключит mTLS на узле, агент перезапустится (5–30 секунд). Чтобы выдать сертификаты заново, после этого снова включите HTTPS + mTLS.',
+                          }
                   : confirmAction === 'restart-agent'
                     ? {
                         variant: 'warning',
@@ -2202,7 +2241,9 @@ export default function NodesPage() {
                 : confirmAction === 'switch-http'
                   ? confirmTarget && nodeTransportId(confirmTarget) === 'ssh'
                     ? 'Переключить на HTTP'
-                    : 'Сбросить mTLS'
+                    : plainHttpNotice
+                      ? 'Всё равно вернуть HTTP'
+                      : 'Вернуть HTTP'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
                     : 'Подтвердить'
@@ -2219,16 +2260,27 @@ export default function NodesPage() {
         }}
         title={
           bulkConfirmAction === 'delete'
-            ? `Удалить ${getSelectedNodes(filteredNodes, visibleSelectedIds).filter((n) => !n.is_local).length} узл(ов)?`
+            ? `Удалить ${bulkDeleteTargets.length} ${pluralRu(bulkDeleteTargets.length, ['узел', 'узла', 'узлов'])}?`
             : bulkConfirmAction === 'enable-mtls'
               ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds)).length} узл(ах)?`
-              : ''
+              : bulkConfirmAction === 'update-agents'
+                ? 'Обновить агентов по очереди?'
+                : ''
         }
         description={
           bulkConfirmAction === 'delete' ? (
             <>
-              Будут удалены только <strong>удалённые</strong> узлы из выбранных. Локальный сервер не
-              затрагивается.
+              {bulkDeleteTargets.map((node) => `${node.name} (клиентов: ${node.client_count ?? 0})`).join(', ')}
+            </>
+          ) : bulkConfirmAction === 'update-agents' ? (
+            <>
+              Узлы:{' '}
+              <strong>
+                {rollingUpdateCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds))
+                  .map((node) => node.name)
+                  .join(', ')}
+              </strong>
+              . Агент на каждом узле обновится и перезапустится, VPN-службы не затрагиваются.
             </>
           ) : bulkConfirmAction === 'enable-mtls' ? (
             <>
@@ -2242,8 +2294,7 @@ export default function NodesPage() {
             ? {
                 variant: 'danger',
                 title: 'Необратимое действие',
-                children:
-                  'Узлы будут удалены из панели. Конфигурация VPN на серверах не затрагивается.',
+                children: <NodeDeletionNotes />,
               }
             : bulkConfirmAction === 'enable-mtls'
               ? {
@@ -2254,12 +2305,19 @@ export default function NodesPage() {
                 }
               : undefined
         }
+        confirmPhrase={
+          bulkConfirmAction === 'delete' && bulkDeleteTargets.some((node) => node.client_count)
+            ? 'УДАЛИТЬ'
+            : undefined
+        }
         confirmLabel={
           bulkConfirmAction === 'delete'
             ? 'Удалить выбранные'
             : bulkConfirmAction === 'enable-mtls'
               ? 'Включить mTLS'
-              : 'Подтвердить'
+              : bulkConfirmAction === 'update-agents'
+                ? 'Обновить'
+                : 'Подтвердить'
         }
         destructive={bulkConfirmAction === 'delete'}
         loading={confirmLoading}

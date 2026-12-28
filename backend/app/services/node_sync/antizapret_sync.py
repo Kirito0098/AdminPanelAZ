@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -169,6 +170,29 @@ def heal_antizapret_drift(
     }
 
 
+def _recorded_routing_apply(group_id: int, node_id: int, apply: Callable[..., dict[str, Any]]):
+    """Verify cannot see a failed doall.sh, so the failure is kept until the replica applies it."""
+
+    def _callable(progress_updater=None) -> dict[str, Any]:
+        from app.database import SessionLocal
+        from app.services.node_sync.replica_apply import ROUTING_APPLY, record_replica_outcome
+
+        error: str | None = None
+        try:
+            return apply(progress_updater)
+        except Exception as exc:
+            error = str(getattr(exc, "detail", None) or exc) or type(exc).__name__
+            raise
+        finally:
+            db = SessionLocal()
+            try:
+                record_replica_outcome(db, group_id, node_id, ROUTING_APPLY, {"node_id": node_id}, error)
+            finally:
+                db.close()
+
+    return _callable
+
+
 def enqueue_ha_routing_apply_replicas(
     db: Session,
     group: NodeSyncGroup,
@@ -191,8 +215,12 @@ def enqueue_ha_routing_apply_replicas(
             # recreate_profiles=False: client.sh 7 on a replica would rebuild
             # .ovpn from replica-local PKI and break byte-parity with primary;
             # routing changes do not affect profile contents.
-            background_task_service.make_routing_apply_for_node_callable(
-                replica_node.id, recreate_profiles=False
+            _recorded_routing_apply(
+                group.id,
+                replica_node.id,
+                background_task_service.make_routing_apply_for_node_callable(
+                    replica_node.id, recreate_profiles=False
+                ),
             ),
             created_by_username=created_by_username,
             queued_message=f"Применение маршрутизации на replica «{replica_node.name}»…",

@@ -19,6 +19,7 @@ from app.services.telegram_bot_data import (
     config_node_label,
     find_configs_by_name,
     list_user_configs,
+    viewer_configs_query,
     node_labels,
 )
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard, unlinked_message
@@ -474,11 +475,7 @@ def _after_send_keyboard(config_id: int, *, filter_key: str = "all") -> dict:
 async def _get_accessible_config(ctx: BotContext, config_id: int) -> VpnConfig | None:
     from app.services.config_access import can_view_config
 
-    config = (
-        ctx.db.query(VpnConfig)
-        .filter(VpnConfig.id == config_id, VpnConfig.ha_primary_config_id.is_(None))
-        .first()
-    )
+    config = viewer_configs_query(ctx.db, ctx.user).filter(VpnConfig.id == config_id).first()
     if not config:
         return None
     if not can_view_config(ctx.user, config, ctx.db):

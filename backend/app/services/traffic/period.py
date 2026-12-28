@@ -52,7 +52,7 @@ def _error(message: str, retention_days: int) -> TrafficPeriodError:
 def _retention_error(retention_days: int) -> TrafficPeriodError:
     return _error(
         f"Данные трафика хранятся только {retention_days} дн. "
-        "(Настройки → Обслуживание).",
+        "(Настройки → Обслуживание VPN).",
         retention_days,
     )
 

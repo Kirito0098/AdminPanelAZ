@@ -29,6 +29,7 @@ type WizardStep = 'select' | 'configure' | 'preview' | 'confirm' | 'done'
 export default function SecretsRotationWizard() {
   const { success, error: notifyError } = useNotifications()
   const [catalog, setCatalog] = useState<SecretRotationItem[]>([])
+  const [catalogError, setCatalogError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [wizardOpen, setWizardOpen] = useState(false)
   const [step, setStep] = useState<WizardStep>('select')
@@ -41,8 +42,9 @@ export default function SecretsRotationWizard() {
   const loadCatalog = async () => {
     try {
       setCatalog(await getSecretsRotationCatalog())
+      setCatalogError(null)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки секретов')
+      setCatalogError(err instanceof ApiError ? err.message : 'Сервер не ответил')
     }
   }
 
@@ -164,9 +166,18 @@ export default function SecretsRotationWizard() {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          <SettingsAlert variant="info" title="Безопасный flow">
-            предпросмотр → подтверждение → запись. Подробнее см. SECURITY.md в репозитории.
-          </SettingsAlert>
+          {catalogError ? (
+            <SettingsAlert variant="danger" title="Не удалось загрузить список секретов">
+              <p>{catalogError}</p>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void loadCatalog()}>
+                Повторить
+              </Button>
+            </SettingsAlert>
+          ) : (
+            <SettingsAlert variant="info" title="Как это работает">
+              Сначала предпросмотр, затем подтверждение и только потом запись.
+            </SettingsAlert>
+          )}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {catalog.map((item) => (
               <div

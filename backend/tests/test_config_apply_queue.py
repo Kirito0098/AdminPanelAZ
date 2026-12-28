@@ -67,3 +67,37 @@ def test_enqueue_doall_and_replicate_passes_recreate_profiles_false():
     assert captured.get("recreate_profiles") is False
     replicate.assert_called_once()
     db.commit.assert_called_once()
+
+
+def test_save_during_another_apply_waits_and_then_applies(monkeypatch):
+    """The file must not stay unapplied while the task reports success."""
+    statuses = iter(["running", "running", "completed"])
+    calls: list[str] = []
+    db = MagicMock()
+    db.get.return_value = SimpleNamespace(id=3, name="primary", openvpn_multihome=False)
+    monkeypatch.setattr(queue, "SessionLocal", lambda: db)
+    monkeypatch.setattr(queue, "APPLY_POLL_SECONDS", 0)
+    monkeypatch.setattr(queue, "find_active_heavy_apply_task", lambda *_a, **_k: SimpleNamespace(id="running-1"))
+    monkeypatch.setattr(queue, "get_adapter_for_node", lambda _node: MagicMock())
+    monkeypatch.setattr(queue, "maybe_replicate_config_files", lambda *_a, **_k: None)
+    service = queue.background_task_service
+
+    def get_task(_task_id):
+        calls.append("poll")
+        return SimpleNamespace(status=next(statuses))
+
+    monkeypatch.setattr(service, "get_task", get_task)
+    monkeypatch.setattr(service, "task_run_doall", lambda *_a, **_k: calls.append("doall") or {"output": "ok"})
+    monkeypatch.setattr(service, "enqueue_background_task", lambda _type, runner, **_k: runner)
+
+    run = queue.enqueue_doall_and_replicate(
+        node_id=3, file_keys=["include_hosts"], content_overrides=None, created_by_username="admin"
+    )
+    assert run(None)["success"] is True
+    assert calls == ["poll", "poll", "poll", "doall"]
+
+    monkeypatch.setattr(queue, "APPLY_WAIT_SECONDS", -1)
+    monkeypatch.setattr(service, "get_task", lambda _task_id: SimpleNamespace(status="running"))
+    calls.clear()
+    assert run(None)["success"] is False
+    assert calls == []

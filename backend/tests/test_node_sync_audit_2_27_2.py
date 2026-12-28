@@ -35,6 +35,7 @@ def db():
 def _stubs(monkeypatch):
     monkeypatch.setattr(node_sync_router, "validate_sync_group_payload", lambda *_a, **_k: [])
     monkeypatch.setattr(node_sync_router, "raise_if_preflight_errors", lambda _errors: None)
+    monkeypatch.setattr(node_sync_router, "replica_sync_in_progress", lambda _group_id: False)
     monkeypatch.setattr(node_sync_router, "_reject_shared_domains_panel_conflict", lambda *_a: None)
     monkeypatch.setattr(node_sync_router, "link_primary_configs_to_group", lambda *_a, **_k: None)
     monkeypatch.setattr(node_sync_router, "link_shadow_configs_for_group", lambda *_a, **_k: None)
@@ -247,6 +248,8 @@ def test_sync_group_mutations_write_action_log(db, monkeypatch):
     stub = NodeSyncPushFullResponse(task_id="task-1", group_id=group.id, message="queued")
     monkeypatch.setattr(node_sync_router, "_enqueue_pending_group_task", lambda *_a, **_k: stub)
     node_sync_router.setup_sync_group(group.id, admin, db=db)
+    group.awaiting_first_sync = False
+    db.commit()
     node_sync_router.apply_shared_domain_endpoint(group.id, admin, db=db)
     node_sync_router.delete_sync_group(group.id, admin, db=db)
 

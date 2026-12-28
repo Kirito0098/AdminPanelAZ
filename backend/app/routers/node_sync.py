@@ -32,7 +32,9 @@ from app.services.feature_guards import module_disabled_message
 from app.services.feature_toggles import is_nodes_enabled
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_sync.groups import (
+    AWAITING_FIRST_SYNC_TEXT,
     apply_group_fields,
+    awaits_first_sync,
     effective_openvpn_domain,
     effective_wireguard_domain,
     format_shared_domains_label,
@@ -47,7 +49,8 @@ from app.services.node_sync.groups import (
 from app.services.node_sync.dissolve import clear_shadow_links_for_group, dissolve_sync_group
 from app.services.node_sync.group_status import mark_group_sync_failed, try_claim_pending
 from app.services.node_sync.manual_link import link_primary_configs_to_group
-from app.services.node_sync.client_sync import ha_group_subject_key
+from app.services.node_sync.client_sync import ha_group_subject_key, replica_sync_in_progress
+from app.services.node_sync.primary_switch import carry_client_data_to_new_primary
 from app.services.node_sync.replica_apply import RETRY_SETTINGS_TASK, make_retry_settings_callable
 from app.services.node_sync.setup import make_group_setup_callable
 from app.services.node_sync.shadow_link import link_shadow_configs_for_group
@@ -161,6 +164,20 @@ def _sync_mode_or_400(raw: str) -> str:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+def _reject_if_awaiting_first_sync(group: NodeSyncGroup) -> None:
+    if awaits_first_sync(group):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=AWAITING_FIRST_SYNC_TEXT)
+
+
+def _reject_if_changes_on_the_way(group: NodeSyncGroup) -> None:
+    """The queued task would read the new primary and wipe the client it was started for."""
+    if replica_sync_in_progress(group.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Изменения ещё передаются на реплики, повторите через минуту",
+        )
+
+
 def _reject_if_pending(group: NodeSyncGroup) -> None:
     if group.sync_status == SyncStatus.pending:
         raise HTTPException(
@@ -251,16 +268,13 @@ def create_sync_group(
         replica_node_ids=json.dumps(sorted(set(payload.replica_node_ids))),
         sync_mode=_sync_mode_or_400(payload.sync_mode or "manual_full"),
         sync_status=SyncStatus.unknown,
+        awaiting_first_sync=True,
     )
     db.add(group)
     db.commit()
     db.refresh(group)
     _move_active_off_group_replicas(db, group)
-    if is_auto_sync_enabled(group):
-        link_shadow_configs_for_group(db, group)
-        db.commit()
-    else:
-        link_primary_configs_to_group(db, group)
+    link_primary_configs_to_group(db, group)
     _log_group_action(
         db,
         action="node_sync_group_create",
@@ -283,7 +297,7 @@ def get_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     return _to_response(group, db)
 
 
@@ -298,7 +312,7 @@ def update_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
 
     primary_id = payload.primary_node_id if payload.primary_node_id is not None else group.primary_node_id
@@ -357,8 +371,17 @@ def update_sync_group(
     new_mode_value = new_sync_mode if new_sync_mode is not None else group.sync_mode
     mode_changed = new_mode_value.strip().lower() != previous_sync_mode.strip().lower()
 
+    if membership_changed or mode_changed:
+        _reject_if_changes_on_the_way(group)
     if membership_changed:
+        if (
+            primary_id != old_primary_id
+            and primary_id in old_replica_ids
+            and not awaits_first_sync(group)
+        ):
+            carry_client_data_to_new_primary(db, old_primary_id, primary_id)
         dissolve_sync_group(db, group)
+        group.awaiting_first_sync = True
     apply_group_fields(
         group,
         name=payload.name,
@@ -374,11 +397,7 @@ def update_sync_group(
     db.refresh(group)
     _move_active_off_group_replicas(db, group)
     if membership_changed:
-        if is_auto_sync_enabled(group):
-            link_shadow_configs_for_group(db, group)
-            db.commit()
-        else:
-            link_primary_configs_to_group(db, group)
+        link_primary_configs_to_group(db, group)
         # Primary swap: assignments on old primary → new primary.
         if primary_id != old_primary_id:
             user_ids = [
@@ -442,8 +461,9 @@ def delete_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
+    _reject_if_changes_on_the_way(group)
     details = (
         f"group_id={group.id}, name={group.name}, primary_node_id={group.primary_node_id}, "
         f"replica_node_ids={group.replica_node_ids}"
@@ -459,7 +479,10 @@ def delete_sync_group(
         request=request,
     )
     return MessageResponse(
-        message="Sync group расформирована: узлы независимы, конфиги и файлы на каждом сервере сохранены"
+        message=(
+            "Группа расформирована: файлы на каждом сервере сохранены. Ключи клиентов на узлах одинаковые: "
+            "удаление или блокировка на одном узле больше не действует на другом"
+        )
     )
 
 
@@ -472,7 +495,7 @@ def sync_group_status(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
 
     progress_percent = None
     progress_stage = None
@@ -509,7 +532,7 @@ def setup_sync_group(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     if group.sync_status == SyncStatus.pending:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
@@ -576,7 +599,7 @@ def apply_shared_domain_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     if group.sync_status == SyncStatus.pending:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
@@ -593,6 +616,7 @@ def apply_shared_domain_endpoint(
         exclude_group_id=group.id,
     )
     raise_if_preflight_errors(errors)
+    _reject_if_awaiting_first_sync(group)
     _reject_shared_domains_panel_conflict(
         effective_openvpn_domain(group),
         effective_wireguard_domain(group),
@@ -619,8 +643,8 @@ def apply_shared_domain_endpoint(
         admin=admin,
         task_type="node_sync_shared_domain",
         task_callable_factory=make_shared_domain_callable,
-        queued_message="Применение shared domain поставлено в очередь",
-        accepted_message="Применение shared domain запущено в фоне (setup + doall.sh + client.sh 7)",
+        queued_message="Применение общего домена поставлено в очередь",
+        accepted_message="Применение общего домена запущено в фоне",
     )
     _log_group_action(
         db,
@@ -644,7 +668,7 @@ def verify_sync_group_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     result = verify_sync_group(db, group)
     return NodeSyncVerifyResponse(**result)
 
@@ -664,8 +688,9 @@ def retry_replica_settings_endpoint(
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync group не найдена")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
     _reject_if_pending(group)
+    _reject_if_awaiting_first_sync(group)
     subject_key = ha_group_subject_key(group.id)
     task = background_task_service.find_active_task(RETRY_SETTINGS_TASK, subject_key=subject_key)
     if task is None:

@@ -98,6 +98,7 @@ function createdGroup(): NodeSyncGroup {
     sync_status: 'unknown',
     created_at: '2026-01-01T00:00:00',
     updated_at: '2026-01-01T00:00:00',
+    awaiting_first_sync: true,
   }
 }
 
@@ -242,13 +243,13 @@ describe('NodeSyncGroupSection: обновление статуса из кон�
     const { rerender } = render(
       <NodeSyncGroupSection nodes={nodes} groupsLoaded initialGroups={[group]} />,
     )
-    expect(screen.getAllByText('Репликация: —').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Сначала синхронизируйте').length).toBeGreaterThan(0)
 
     rerender(
       <NodeSyncGroupSection
         nodes={nodes}
         groupsLoaded
-        initialGroups={[{ ...group, sync_status: 'synced' }]}
+        initialGroups={[{ ...group, sync_status: 'synced', awaiting_first_sync: false }]}
       />,
     )
 
@@ -495,5 +496,22 @@ describe('NodeSyncGroupSection: offline-участники в редактиро
 
     expect(select.value).toBe('10')
     expect(option?.textContent).toContain('Не в сети')
+  })
+})
+
+describe('NodeSyncGroupSection: первая синхронизация новой группы', () => {
+  it('создание с настройкой сначала спрашивает про замену реплики', async () => {
+    renderSection()
+    fireEvent.click(screen.getByRole('button', { name: /Создать группу/ }))
+    fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA' } })
+    fireEvent.change(screen.getByLabelText('Домен OpenVPN'), { target: { value: 'ovpn.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'replica-12' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }))
+
+    const confirm = await screen.findByRole('button', { name: 'Синхронизировать' })
+    expect(api.createNodeSyncGroup).toHaveBeenCalled()
+    expect(api.setupNodeSyncGroup).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(api.setupNodeSyncGroup).toHaveBeenCalledWith(5))
   })
 })

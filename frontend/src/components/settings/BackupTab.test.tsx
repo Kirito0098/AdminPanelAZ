@@ -26,6 +26,9 @@ vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif 
 vi.mock('@/context/ProgressContext', () => ({
   useProgress: () => ({ withInline: (fn: () => Promise<unknown>) => fn() }),
 }))
+vi.mock('@/context/NodeContext', () => ({
+  useNode: () => ({ nodes: [{ id: 7, name: 'berlin', node_kind: 'vpn' }], syncGroups: [] }),
+}))
 vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
 vi.mock('@/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({
@@ -96,8 +99,9 @@ describe('BackupTab restore', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: 'Восстановить' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
 
-    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', undefined))
+    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', {}))
     await waitFor(() => expect(notif.success).toHaveBeenCalled())
     expect(notif.error).not.toHaveBeenCalled()
     expect(api.getBackups).toHaveBeenCalledTimes(1)
@@ -115,8 +119,9 @@ describe('BackupTab restore', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: 'Восстановить' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
 
-    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', undefined))
+    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('adminpanelaz_2026.tar.gz', {}))
     await waitFor(() =>
       expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Списки AntiZapret не восстановлены')),
     )
@@ -124,10 +129,10 @@ describe('BackupTab restore', () => {
   })
 
   it('shows a warning when upload-and-restore reports overlay warnings', async () => {
-    api.uploadBackup.mockResolvedValueOnce({
-      ...entry,
-      restore_message: 'Восстановление выполнено. Панель будет перезапущена через несколько секунд.',
-      restore_detail: { warnings: ['Слой AWG 2.0 не применён после восстановления: awg-quick failed'] },
+    api.uploadBackup.mockResolvedValueOnce({ ...entry })
+    api.restoreBackup.mockResolvedValueOnce({
+      message: 'Восстановление выполнено.',
+      detail: { warnings: ['Слой AWG 2.0 не применён после восстановления: awg-quick failed'] },
     })
     render(
       <MemoryRouter>
@@ -143,11 +148,35 @@ describe('BackupTab restore', () => {
       },
     })
 
-    await waitFor(() => expect(api.uploadBackup).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
+    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalled())
     await waitFor(() =>
       expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Слой AWG 2.0 не применён')),
     )
     expect(notif.success).not.toHaveBeenCalled()
+  })
+
+  it('sends the lists to the node they were taken from and asks when that node is unknown', async () => {
+    const withLists = { ...entry, components: ['db', 'configs'], node_name: 'berlin' }
+    api.getBackups.mockResolvedValue([
+      { ...withLists, file_name: 'known.tar.gz', restore_node_id: 7 },
+      { ...withLists, file_name: 'unknown.tar.gz', restore_node_id: null },
+    ])
+    render(
+      <MemoryRouter>
+        <BackupTab />
+      </MemoryRouter>,
+    )
+
+    const [known, unknown] = await screen.findAllByRole('button', { name: 'Восстановить' })
+    fireEvent.click(unknown)
+    const blocked = await screen.findByRole('button', { name: 'Восстановить и перезапустить' })
+    expect((blocked as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+
+    fireEvent.click(known)
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
+    await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('known.tar.gz', { nodeId: 7 }))
   })
 
   it('creates only one archive on a double click', async () => {

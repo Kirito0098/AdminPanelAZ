@@ -41,6 +41,7 @@ def db():
 def _stubs(monkeypatch):
     monkeypatch.setattr(node_sync_router, "validate_sync_group_payload", lambda *_a, **_k: [])
     monkeypatch.setattr(node_sync_router, "raise_if_preflight_errors", lambda _errors: None)
+    monkeypatch.setattr(node_sync_router, "replica_sync_in_progress", lambda _group_id: False)
     monkeypatch.setattr(node_sync_router, "_reject_shared_domains_panel_conflict", lambda *_a: None)
     monkeypatch.setattr(node_sync_router, "link_primary_configs_to_group", lambda *_a, **_k: None)
     monkeypatch.setattr(node_sync_router, "link_shadow_configs_for_group", lambda *_a, **_k: None)
@@ -69,6 +70,10 @@ def test_create_accepts_both_real_modes(db):
     db.expire_all()
     group = db.query(NodeSyncGroup).one()
     assert group.sync_mode == "auto"
+    # The replica keeps its own keys until the first full sync.
+    assert response.awaiting_first_sync is True
+    assert is_auto_sync_enabled(group) is False
+    group.awaiting_first_sync = False
     assert is_auto_sync_enabled(group) is True
 
 

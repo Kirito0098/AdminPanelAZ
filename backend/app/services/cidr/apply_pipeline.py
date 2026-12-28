@@ -10,22 +10,25 @@ enqueue guards (``HEAVY_APPLY_TASK_TYPES`` in ``background_tasks``) reject a
 second task up front; the slot covers the window between that guard and the
 actual run, and direct callers that never enqueue a task.
 
-Known limitation: the slot is a process lock, which covers the single uvicorn
-worker in production (tasks run in its ``ThreadPoolExecutor``). A multi-worker
-deployment would need a DB-level lock.
+The slot is a thread lock plus a file lock, so it also holds between panel processes.
 """
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import logging
+import os
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from fastapi import HTTPException
 
+from app.services.access_policy import _banned_clients_lock_dir
 from app.services.openvpn_multihome import maybe_ensure_openvpn_multihome
 from app.services.openvpn_profile_repair import recreate_openvpn_profiles
 
@@ -58,6 +61,7 @@ _DEFAULT_APPLY_KEY = ""
 # the same task nests applies (task doall → HA file replicate → replica doall).
 _APPLY_LOCKS: dict[str, threading.RLock] = {}
 _APPLY_GUARD = threading.Lock()
+_APPLY_FILES: dict[str, int] = {}
 
 # Per-step progress; the task runner owns 0 and 100.
 _STEP_PROGRESS: dict[str, tuple[int, str]] = {
@@ -103,9 +107,34 @@ def apply_slot(*, timeout: float = 0.0, node_key: str | None = None) -> Iterator
     if not acquired:
         raise HTTPException(status_code=409, detail=APPLY_BUSY_MESSAGE)
     try:
-        yield
+        # Other panel processes do not see the RLock; a nested apply already holds the file.
+        fd = None if key in _APPLY_FILES else _lock_apply_file(key, timeout=timeout)
+        try:
+            if fd is not None:
+                _APPLY_FILES[key] = fd
+            yield
+        finally:
+            if fd is not None:
+                del _APPLY_FILES[key]
+                os.close(fd)
     finally:
         lock.release()
+
+
+def _lock_apply_file(key: str, *, timeout: float) -> int:
+    name = hashlib.sha256(key.encode()).hexdigest()[:16]
+    path = _banned_clients_lock_dir() / f"apply-{name}.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise HTTPException(status_code=409, detail=APPLY_BUSY_MESSAGE) from None
+            time.sleep(0.2)
 
 
 def _step_text(value: Any) -> str:

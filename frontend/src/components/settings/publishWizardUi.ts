@@ -199,6 +199,24 @@ function filterPublishWarningsForMode(mode: string, warnings: string[]): string[
   return warnings
 }
 
+/** Что перестанет работать на новом домене, пока не сделать руками. Пусто, если домен прежний. */
+export function domainChangeTodo(domain: string, settings: VpnNetworkSettings | null): string[] {
+  const nextHost = domainHost(domain)
+  let currentHost = ''
+  try {
+    currentHost = new URL(settings?.primary_urls[0]?.url ?? '').hostname
+  } catch {
+    return []
+  }
+  // По IP-адресу ключи входа и вебхук бота не работали и раньше.
+  if (!nextHost || /^[\d.]+$|^\[/.test(currentHost) || nextHost.toLowerCase() === currentHost.toLowerCase()) return []
+  return [
+    `Ключи входа (отпечаток, Face ID, USB-ключ) привязаны к ${currentHost}: на новом адресе их нужно добавить заново. Проверьте, что можете войти по паролю.`,
+    'Бот Telegram: откройте «Telegram → Команды бота» и нажмите «Переподключить», иначе он перестанет отвечать.',
+    'Вход через Telegram: укажите новый домен в BotFather.',
+  ]
+}
+
 export function buildPublishConfirmPlan(
   mode: string,
   modeInfo: VpnNetworkPublishMode,

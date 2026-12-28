@@ -9,6 +9,7 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   passkey_register: 'Регистрация passkey',
   passkey_delete: 'Удаление passkey',
   passkey_login_failed: 'Неудачный вход по passkey',
+  session_revoke: 'Отзыв сессии',
   telegram_link: 'Привязка Telegram',
 
   // Пользователи
@@ -163,8 +164,8 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   user_bulk_notify: 'Массовое уведомление абонентов',
   access_request_approve: 'Одобрение заявки',
   access_request_reject: 'Отклонение заявки',
-  access_request_cooldown_release: 'Снятие кулдауна заявок',
-  access_request_cooldown_update: 'Изменение кулдауна заявок',
+  access_request_cooldown_release: 'Снятие паузы заявок',
+  access_request_cooldown_update: 'Изменение паузы заявок',
   client_access_until_sync_from_owner: 'Синхронизация срока доступа с владельцем',
   openvpn_set_access_until: 'Изменение срока доступа OpenVPN',
   wg_set_access_until: 'Изменение срока доступа WG/AWG 1.5',

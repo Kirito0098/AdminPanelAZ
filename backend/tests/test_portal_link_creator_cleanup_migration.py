@@ -1,6 +1,8 @@
-"""One-shot upgrade cleanup: revoke client portal links whose creator cannot manage the client."""
+"""One-shot upgrade cleanups of portal links."""
 
 from __future__ import annotations
+
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -9,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import database
 from app.database import Base
-from app.models import AppSetting, ClientPortalToken, Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import AppSetting, ClientPortalToken, Node, NodeStatus, User, UserPortalToken, UserRole, VpnConfig, VpnType
 
 ADMIN, OWNER, OTHER = 1, 2, 3
 
@@ -76,3 +78,23 @@ def test_cleanup_runs_once(factory):
     database._migrate_revoke_unmanaged_client_portal_links()
 
     assert _active_tokens(factory) == {"c_after_upgrade"}
+
+
+@pytest.mark.parametrize("ttl_days, active", [("30", {"u_fresh"}), ("0", {"u_fresh", "u_old"})])
+def test_expired_subscriber_links_are_revoked_once(factory, ttl_days, active):
+    old = datetime.utcnow() - timedelta(days=31)
+    with factory() as db:
+        db.add(AppSetting(key="portal_link_ttl_days", value=ttl_days))
+        db.add(UserPortalToken(token="u_old", user_id=OWNER, created_at=old))
+        db.add(UserPortalToken(token="u_fresh", user_id=OTHER))
+        db.commit()
+
+    database._migrate_revoke_expired_user_portal_links()
+    with factory() as db:
+        db.add(UserPortalToken(token="u_aged_after_upgrade", user_id=ADMIN, created_at=old))
+        db.commit()
+    database._migrate_revoke_expired_user_portal_links()
+
+    with factory() as db:
+        rows = db.query(UserPortalToken).filter(UserPortalToken.revoked_at.is_(None))
+        assert {row.token for row in rows} == active | {"u_aged_after_upgrade"}

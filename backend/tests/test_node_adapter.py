@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 import httpx
@@ -125,3 +126,21 @@ def test_dead_node_fails_on_connect_but_long_reads_survive(monkeypatch, adapter_
         adapter._request("GET", "/status", timeout=720.0)
 
     assert [(t.connect, t.read) for t in seen] == [(10.0, 720.0), (5.0, 20.0)]
+
+
+def test_handshakes_follow_the_panel_clock_when_the_node_clock_is_off():
+    now = datetime.utcnow()
+    ahead = timedelta(minutes=10)
+    overview = node_adapter._handshakes_in_panel_time(
+        {
+            "timestamp": (now + ahead).isoformat(),
+            "wireguard_peers": [
+                {"latest_handshake": (now + ahead - timedelta(seconds=30)).isoformat()},
+                {"latest_handshake": None},
+            ],
+        }
+    )
+
+    age = datetime.utcnow() - datetime.fromisoformat(overview["wireguard_peers"][0]["latest_handshake"])
+    assert 29 <= age.total_seconds() < 35
+    assert overview["wireguard_peers"][1]["latest_handshake"] is None

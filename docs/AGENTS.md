@@ -28,7 +28,7 @@ Russian GFM manuals. `docs/README.md` is the user-guide index; `docs/PROJECT_MAP
 - **Docs are product contracts and ship with code**: any UI, route, setting or feature change updates the matching Russian doc + `docs/README.md` index + `PROJECT_MAP.md` tables in the same change (az-docs-sync).
 - Fixed page skeleton: title → (blockquote redirect note) → `Зачем эта страница` → `Кто может пользоваться` (role table) → `Как открыть` → scenarios → `Частые вопросы` → `Будьте осторожны` → footer `[← Все руководства](README.md)`.
 - Filenames: user docs Russian transliteration (`uzly.md`, `podpiska.md`), developer docs English (`PROJECT_MAP.md`, `NodeSync.md`).
-- Cross-doc links use explicit anchors `{#…}` — heading text is a stable URL; `frontend/src/lib/docsUrls.ts` links some docs into the UI.
+- Cross-doc links use GitHub's own heading anchors (`#текст-заголовка`; GitHub does not support `{#…}`) — heading text is a stable URL; `frontend/src/lib/docsUrls.ts` links some docs into the UI.
 - Domain spelling: `WG/AWG 1.5`, `AWG 2.0`/`amneziawg2`, `AZ-WARP`, `AZ-AWG2`; "active node" is the global gate for node-scoped actions (`X-Expected-Node-Id` 409 contract).
 - Node-agent behavior is version-gated in prose (e.g. "agent ≥ 1.15.0") — update gates when the agent gains features.
 

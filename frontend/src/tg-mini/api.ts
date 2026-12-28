@@ -83,8 +83,8 @@ setApiTransport({
   token: () => tgToken,
   prepareHeaders(headers, { base, options }) {
     // Обе базы — API этой панели; записи называют узел, который Mini App показывает (как панель).
-    if (base === PANEL_API_BASE || base === TG_API_BASE) {
-      applyExpectedNodeHeader(headers, options.method)
+    if ((options.method ?? 'GET') !== 'GET' && (base === PANEL_API_BASE || base === TG_API_BASE)) {
+      applyExpectedNodeHeader(headers)
     }
   },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),
@@ -172,7 +172,7 @@ export async function getTgMeConfigs(): Promise<{
   }>('/me/configs')
 }
 
-/** Продление доступа unlock-кодом (owner scope) — Mini App. */
+/** Продление доступа ключом (owner scope) — Mini App. */
 export async function redeemTgMeCode(code: string): Promise<{
   grant_days: number
   protocols_applied: string[]

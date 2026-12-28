@@ -1,3 +1,4 @@
+import { formatDurationShort } from '@/lib/formatTraffic'
 import { Check, Globe, Server } from 'lucide-react'
 import ProxyNodePanel from '@/components/nodes/ProxyNodePanel'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
@@ -147,6 +148,15 @@ export default function NodeCard({
           <div>
             <p className="text-xs text-muted-foreground">Agent</p>
             <p className="font-mono text-xs">{meta.agentVersion ?? '—'}</p>
+            {node.agent_outdated && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">устарел, обновите узел</p>
+            )}
+            {typeof node.metadata?.clock_skew_seconds === 'number' && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                часы {node.metadata.clock_skew_seconds > 0 ? 'спешат' : 'отстают'} на{' '}
+                {formatDurationShort(Math.abs(node.metadata.clock_skew_seconds))}: проверьте время на сервере
+              </p>
+            )}
           </div>
         </div>
         <div className="rounded-md border border-border/60 bg-muted/20 p-3 space-y-2">

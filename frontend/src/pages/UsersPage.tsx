@@ -36,7 +36,7 @@ import {
 } from '@/api/users'
 import { useAuth } from '@/context/AuthContext'
 import AppDialog from '@/components/shared/AppDialog'
-import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import ToolbarButton from '@/components/shared/ToolbarButton'
 import MetricCard from '@/components/noc/MetricCard'
@@ -125,14 +125,6 @@ type DeletableUser = {
   username: string
 }
 
-function isUserDeleteNodesOffline(payload: unknown): boolean {
-  return (
-    Boolean(payload) &&
-    typeof payload === 'object' &&
-    (payload as { code?: unknown }).code === 'user_delete_nodes_offline'
-  )
-}
-
 export default function UsersPage() {
   const { userId } = useParams<{ userId: string }>()
   const navigate = useNavigate()
@@ -173,7 +165,6 @@ export default function UsersPage() {
     totalPages,
     safePage,
     pagedUsers,
-    bulkTargetIds,
     pagedUserIds,
     allPageSelected,
     somePageSelected,
@@ -189,6 +180,10 @@ export default function UsersPage() {
   const [focusRequestId, setFocusRequestId] = useState<number | null>(null)
   /** Уже обработанный deep-link (?requests=1 / ?request=<id>), чтобы не открывать диалог циклично. */
   const consumedRequestsParamRef = useRef<string | null>(null)
+  const selectedUsers = useMemo(() => {
+    const ids = new Set(selectedIds)
+    return users.filter((u) => ids.has(u.id))
+  }, [users, selectedIds])
   const [bulkDialog, setBulkDialog] = useState<{
     open: boolean
     action: BulkNodesAction
@@ -207,14 +202,11 @@ export default function UsersPage() {
   // Быстрая приостановка из карточки списка: причина и уведомление спрашиваем в диалоге.
   const [suspendTarget, setSuspendTarget] = useState<User | null>(null)
   // Отказ удалить конфиги из-за offline-серверов: предлагаем передать их администратору.
-  const [transferOffer, setTransferOffer] = useState<{ user: DeletableUser; message: string } | null>(
-    null,
-  )
 
   const provisioningOn = isEnabled('user_provisioning')
 
   // «Портал и коды» — прежняя /subscription внутри «Абонентов». Вкладка видна,
-  // если включён портал или unlock-коды; при единственной вкладке панель не рисуем.
+  // если включён портал или ключи продления; при единственной вкладке панель не рисуем.
   const portalTabAvailable = isEnabled('client_portal') || isEnabled('unlock_codes')
   const availableTabs = useMemo<UsersTab[]>(
     () => (portalTabAvailable ? ['users', 'portal'] : ['users']),
@@ -324,8 +316,6 @@ export default function UsersPage() {
   /** Очистка на серверах идёт в фоне: по её итогу список перечитывается. */
   const trackDeleteTask = (taskId: string) => {
     trackBackgroundTask(taskId, {
-      // Панель могла перезапуститься во время очистки: следующий опрос спросит ещё раз.
-      isTransientPollError: (err) => !(err instanceof ApiError) || err.status === 0 || err.status >= 500,
       onComplete: () => void reloadUsers(),
       onError: (_task, message) => {
         void reloadUsers()
@@ -391,6 +381,7 @@ export default function UsersPage() {
         protocols: data.protocols!,
         config_count: data.config_count!,
         config_quota: data.config_quota ?? null,
+        traffic_limit_bytes: data.traffic_limit_bytes ?? null,
         access_until: data.access_until ?? null,
         panel_login_enabled: data.panel_login_enabled,
         password: data.password ?? null,
@@ -455,18 +446,16 @@ export default function UsersPage() {
     try {
       const result = await deleteProvisionedUser(user.id, deleteConfigs)
       success(
-        deleteConfigs
-          ? `Пользователь «${user.username}» удалён`
-          : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
+        result.task_id
+          ? `Удаление «${user.username}» запущено`
+          : deleteConfigs
+            ? `Пользователь «${user.username}» удалён`
+            : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
       )
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
       if (result.task_id) trackDeleteTask(result.task_id)
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && isUserDeleteNodesOffline(err.payload)) {
-        setTransferOffer({ user, message: err.message })
-        return
-      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
     }
   }
@@ -485,7 +474,8 @@ export default function UsersPage() {
       description: (
         <>
           Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
-          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.
+          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам
+          заблокированными.
         </>
       ),
       confirmLabel: 'Удалить',
@@ -553,8 +543,10 @@ export default function UsersPage() {
   const handleExtend = (user: User, days: number) => {
     confirm({
       title: `Продлить доступ «${user.username}» на ${days} дн.?`,
-      description: `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
-      confirmLabel: 'Продлить',
+      description: user.access_until == null
+        ? `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`
+        : `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
+      confirmLabel: user.access_until == null ? 'Поставить срок' : 'Продлить',
       onConfirm: () => performExtend(user, days),
     })
   }
@@ -710,15 +702,8 @@ export default function UsersPage() {
         card
         icon={Users}
         title="Абоненты"
-        docsHref={DOCS.users}
-        description={
-          <>
-            Абоненты VPN: сроки доступа, лимиты трафика и конфиги, привязанные к узлам.
-            {provisioningOn
-              ? ' Предоставление конфигов включено.'
-              : ' Модуль выключен в Настройках → Разделы.'}
-          </>
-        }
+        docsHref={DOCS.subscribers}
+        description="Абоненты VPN: сроки доступа, лимиты трафика и конфиги, привязанные к узлам."
         actions={
           tab === 'users' ? (
             <>
@@ -747,8 +732,8 @@ export default function UsersPage() {
                   variant="outline"
                   className="bg-card/80"
                   icon={<CalendarClock size={16} />}
-                  label="Кулдаун"
-                  shortLabel="Кулдаун"
+                  label="Пауза заявок"
+                  shortLabel="Пауза заявок"
                   onClick={() => setCooldownOpen(true)}
                 />
               )}
@@ -764,7 +749,7 @@ export default function UsersPage() {
                 size="lg"
                 variant="default"
                 icon={<UserPlus size={18} />}
-                label="Создать пользователя"
+                label="Создать абонента"
                 shortLabel="Создать"
                 onClick={() => setCreateOpen(true)}
                 disabled={!provisioningOn}
@@ -794,7 +779,7 @@ export default function UsersPage() {
               <MetricCard
                 label="Всего"
                 value={String(listMetrics.total)}
-                sub={`${filteredUsers.length} на экране`}
+                sub={`${filteredUsers.length} по фильтру`}
                 icon={Users}
                 accent="cyan"
               />
@@ -858,7 +843,7 @@ export default function UsersPage() {
                     </CardTitle>
                     <CardDescription className="mt-1">
                       {filteredUsers.length > 0
-                        ? `${users.length} ${pluralRu(users.length, ['пользователь', 'пользователя', 'пользователей'])} · ${filteredUsers.length} на экране`
+                        ? `${users.length} ${pluralRu(users.length, ['абонент', 'абонента', 'абонентов'])} · ${filteredUsers.length} по фильтру`
                         : 'Абоненты не найдены'}
                     </CardDescription>
                   </div>
@@ -992,6 +977,11 @@ export default function UsersPage() {
                   <UsersBulkBar
                     selectedCount={selectedIds.length}
                     filteredCount={filteredUsers.length}
+                    hiddenCount={selectedIds.filter((id) => !filteredUsers.some((u) => u.id === id)).length}
+                    onSelectFiltered={() =>
+                      setSelectedIds((prev) => [...new Set([...prev, ...filteredUsers.map((u) => u.id)])])
+                    }
+                    onClearSelection={() => setSelectedIds([])}
                     busy={
                       backgroundTask?.task_type === 'bulk_user_nodes' &&
                       ['queued', 'running'].includes(backgroundTask.status)
@@ -1032,7 +1022,7 @@ export default function UsersPage() {
                           aria-label="Создать первого пользователя"
                         >
                           <UserPlus size={15} />
-                          Создать пользователя
+                          Создать абонента
                         </Button>
                       ) : null
                     }
@@ -1065,7 +1055,7 @@ export default function UsersPage() {
                         showSelect={provisioningOn}
                         viewPrefs={viewPrefs}
                         actionBusy={cardBusyId === u.id}
-                        onSuspend={() => setSuspendTarget(u)}
+                        onSuspend={u.role === 'admin' ? undefined : () => setSuspendTarget(u)}
                         onResume={() => void handleResume(u)}
                         onDelete={() => void handleDeleteUser(u)}
                         onSelectChange={(checked) =>
@@ -1180,21 +1170,6 @@ export default function UsersPage() {
 
       <ConfirmDialogHost dialogProps={confirmProps} />
 
-      <ConfirmDialog
-        open={transferOffer !== null}
-        onOpenChange={(open) => {
-          if (!open) setTransferOffer(null)
-        }}
-        title="Серверы недоступны"
-        description={transferOffer?.message}
-        confirmLabel="Передать конфиги мне"
-        onConfirm={() => {
-          const target = transferOffer?.user
-          setTransferOffer(null)
-          if (target) void handleDeleteUser(target, { skipConfirm: true, deleteConfigs: false })
-        }}
-      />
-
       {createOpen || approveReq !== null ? (
         <CreateUserDialog
           open={createOpen || approveReq !== null}
@@ -1230,8 +1205,7 @@ export default function UsersPage() {
         <BulkUsersActionDialog
           open={bulkActionOpen}
           onOpenChange={setBulkActionOpen}
-          userIds={bulkTargetIds}
-          explicitSelection={selectedIds.length > 0}
+          targets={selectedUsers}
           onDone={() => {
             void reloadUsers()
             setSelectedIds([])
@@ -1243,8 +1217,7 @@ export default function UsersPage() {
         <BulkUsersNotifyDialog
           open={notifyOpen}
           onOpenChange={setNotifyOpen}
-          users={filteredUsers}
-          selectedIds={selectedIds}
+          users={selectedUsers}
           onStarted={handleNotifyStarted}
         />
       )}

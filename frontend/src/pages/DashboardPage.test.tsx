@@ -23,6 +23,8 @@ const api = vi.hoisted(() => ({
   getMonitoring: vi.fn(),
   importConfigsCsv: vi.fn(),
   syncConfigs: vi.fn(),
+  downloadProfileFile: vi.fn(),
+  getUnmanagedClients: vi.fn(async (): Promise<{ client_name: string; vpn_type: string }[]> => []),
   getUsers: vi.fn(),
 }))
 
@@ -352,5 +354,32 @@ describe('DashboardPage и медленный мониторинг', () => {
 
     await waitFor(() => expect(screen.getByTestId('cards').textContent).toContain('1 cards'))
     expect(api.getConfigProfileFiles).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DashboardPage синхронизация', () => {
+  it('показывает клиентов узла, которых нет в панели', async () => {
+    api.getUnmanagedClients.mockResolvedValueOnce([{ client_name: 'ghost', vpn_type: 'openvpn' }])
+    renderPage()
+
+    expect(await screen.findByText(/ghost/)).toBeTruthy()
+  })
+
+  it('удаляет клиентов из панели только после подтверждения', async () => {
+    const refusal = Object.assign(new api.ApiError('На узле нет клиентов'), {
+      status: 409,
+      payload: { code: 'sync_removes_clients', count: 2 },
+    })
+    api.syncConfigs.mockRejectedValueOnce(refusal).mockResolvedValueOnce({ message: 'Синхронизация: удалено 2' })
+    renderPage()
+    await waitFor(() => expect(api.getConfigs).toHaveBeenCalled())
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Синхр/ })[0])
+    const confirmButton = await screen.findByRole('button', { name: /Удалить \(2\)/ })
+    expect(api.syncConfigs).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(confirmButton)
+    await waitFor(() => expect(api.syncConfigs).toHaveBeenLastCalledWith(2))
+    expect(notif.error).not.toHaveBeenCalled()
   })
 })

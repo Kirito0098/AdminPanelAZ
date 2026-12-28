@@ -47,6 +47,7 @@ from app.services.telegram_api import (
     set_webhook_sync,
 )
 from app.services.telegram_bot_command_rate_limit import get_bot_command_rate_limits, set_bot_command_rate_limits
+from app.services.active_web_session import active_web_session_service
 from app.services.telegram_link import notify_telegram_unlinked, release_telegram_of_pending_deletion
 from app.services.telegram_recipients import (
     ALL_RECIPIENTS_SETTING,
@@ -406,6 +407,7 @@ def update_admin_notify_settings(
     *,
     details: str | None = None,
     audit: bool = True,
+    keep_session_id: str | None = None,
 ) -> AdminNotifySettingsResponse:
     old_telegram_id = admin.telegram_id
     apply_notify_recipient_update(
@@ -434,6 +436,9 @@ def update_admin_notify_settings(
             admin.telegram_id = tg_id
         else:
             admin.telegram_id = None
+        active_web_session_service.end_sessions_after_telegram_change(
+            db, admin, old_telegram_id=old_telegram_id, keep_session_id=keep_session_id
+        )
     if payload.events is not None:
         merged = admin.merged_tg_notify_events()
         for key in DEFAULT_TG_NOTIFY_EVENTS:

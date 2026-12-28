@@ -18,7 +18,9 @@ from app.database import Base
 from app.models import ActiveWebSession, RefreshToken, User, UserRole
 from app.routers import auth as auth_router
 from app.routers import security as security_router
-from app.schemas import PasswordChangeRequest
+from app.routers import settings_telegram as settings_telegram_router
+from app.routers import users as users_router
+from app.schemas import AdminNotifySettingsUpdate, PasswordChangeRequest, UserUpdate
 from app.services import refresh_token as rt
 from app.services.active_web_session import active_web_session_service
 
@@ -112,7 +114,7 @@ def test_revoked_session_access_token_is_rejected_other_sessions_keep_working(db
     revoked, _ = _login(db, admin)
     other, _ = _login(db, admin)
 
-    security_router.revoke_active_session(revoked.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(revoked.web_session_id, _request(), db=db, admin=admin)
 
     assert get_active_user_from_access_token(db, revoked.access_token) is None
     assert get_active_user_from_access_token(db, other.access_token).username == "alice"
@@ -122,7 +124,7 @@ def test_revoked_session_cannot_refresh_and_is_not_treated_as_theft(db, admin):
     revoked, revoked_cookie = _login(db, admin)
     other, other_cookie = _login(db, admin)
 
-    security_router.revoke_active_session(revoked.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(revoked.web_session_id, _request(), db=db, admin=admin)
 
     status, access, _ = _refresh(db, revoked_cookie)
     assert (status, access) == (401, None)
@@ -141,7 +143,7 @@ def test_refresh_keeps_the_session_id_in_new_access_tokens(db, admin):
     assert status == 200
     assert _claims(access)["sid"] == token.web_session_id
 
-    security_router.revoke_active_session(token.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=admin)
     assert get_active_user_from_access_token(db, access) is None
     assert _refresh(db, new_cookie)[0] == 401
 
@@ -150,7 +152,7 @@ def test_revoking_unknown_session_is_404_and_touches_no_tokens(db, admin):
     _, cookie = _login(db, admin)
 
     with pytest.raises(HTTPException) as exc:
-        security_router.revoke_active_session("f" * 32, db=db, _=admin)
+        security_router.revoke_active_session("f" * 32, _request(), db=db, admin=admin)
 
     assert exc.value.status_code == 404
     assert _refresh(db, cookie)[0] == 200
@@ -158,7 +160,7 @@ def test_revoking_unknown_session_is_404_and_touches_no_tokens(db, admin):
 
 def test_revoked_session_outlives_stale_cleanup_until_its_access_tokens_expire(db, admin):
     token, _ = _login(db, admin)
-    security_router.revoke_active_session(token.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=admin)
     row = db.query(ActiveWebSession).filter_by(session_id=token.web_session_id).one()
     now = datetime.utcnow()
     row.last_seen_at = now - timedelta(days=2)
@@ -179,7 +181,7 @@ def test_revoked_session_outlives_stale_cleanup_until_its_access_tokens_expire(d
 
 def test_nightly_cleanup_also_keeps_recently_revoked_sessions(db, admin):
     token, _ = _login(db, admin)
-    security_router.revoke_active_session(token.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=admin)
     row = db.query(ActiveWebSession).filter_by(session_id=token.web_session_id).one()
     row.last_seen_at = datetime.utcnow() - timedelta(days=3)
     db.commit()
@@ -207,7 +209,7 @@ def test_password_change_keeps_the_tab_bound_to_its_session(db, admin, monkeypat
     new_cookie = response.headers["set-cookie"].split(";", 1)[0].split("=", 1)[1]
     assert _claims(result.access_token)["sid"] == token.web_session_id
     assert _family(db, new_cookie) == token.web_session_id
-    security_router.revoke_active_session(token.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=admin)
     assert get_active_user_from_access_token(db, result.access_token) is None
     assert _refresh(db, new_cookie)[0] == 401
 
@@ -219,7 +221,7 @@ def _session_row(db, session_id: str) -> ActiveWebSession | None:
 
 def test_logout_without_tokens_does_not_lift_a_revocation(db, admin):
     token, _ = _login(db, admin)
-    security_router.revoke_active_session(token.web_session_id, db=db, _=admin)
+    security_router.revoke_active_session(token.web_session_id, _request(), db=db, admin=admin)
 
     auth_router.logout(_request(session_header=token.web_session_id), Response(), db)
 
@@ -294,7 +296,7 @@ def test_refresh_of_pre_upgrade_token_starts_a_revocable_session(db, admin):
     active_web_session_service.touch_active_web_session(
         db, "alice", request=_request(bearer=access), session_id=sid, force=True
     )
-    security_router.revoke_active_session(sid, db=db, _=admin)
+    security_router.revoke_active_session(sid, _request(), db=db, admin=admin)
     assert get_active_user_from_access_token(db, access) is None
     assert _refresh(db, new_cookie)[0] == 401
 
@@ -305,3 +307,94 @@ def test_tokens_without_a_session_id_still_work(db, admin):
     legacy = create_access_token({"sub": "alice", "role": "admin", "tv": 0})
 
     assert get_active_user_from_access_token(db, legacy).username == "alice"
+
+
+@pytest.mark.parametrize("new_telegram_id", ["222", ""])
+@pytest.mark.parametrize("own_change", [True, False])
+def test_telegram_change_ends_sessions_opened_before_it(db, admin, monkeypatch, own_change, new_telegram_id):
+    monkeypatch.setattr(users_router, "notify_telegram_unlinked", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.telegram_bot_commands.resync_user_chat_commands_sync", lambda *_a: None)
+    admin.telegram_id = "111"
+    boss = User(username="boss", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(boss)
+    db.commit()
+    current, current_cookie = _login(db, admin)
+    stolen, stolen_cookie = _login(db, admin)
+
+    users_router.update_user(
+        admin.id,
+        UserUpdate(telegram_id=new_telegram_id),
+        _request(bearer=current.access_token),
+        db=db,
+        current_user=admin if own_change else boss,
+    )
+
+    assert get_active_user_from_access_token(db, stolen.access_token) is None
+    assert _refresh(db, stolen_cookie)[0] == 401
+    assert (get_active_user_from_access_token(db, current.access_token) is not None) is own_change
+    assert (_refresh(db, current_cookie)[0] == 200) is own_change
+
+
+def test_saving_the_same_or_first_telegram_keeps_sessions(db, admin, monkeypatch):
+    monkeypatch.setattr("app.services.telegram_bot_commands.resync_user_chat_commands_sync", lambda *_a: None)
+    boss = User(username="boss", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(boss)
+    db.commit()
+    token, _ = _login(db, admin)
+
+    for _ in range(2):
+        users_router.update_user(admin.id, UserUpdate(telegram_id="111"), _request(), db=db, current_user=boss)
+
+    assert get_active_user_from_access_token(db, token.access_token) is not None
+
+
+def test_admin_notify_telegram_change_keeps_only_the_current_session(db, admin, monkeypatch):
+    monkeypatch.setattr("app.services.telegram_settings_service.notify_telegram_unlinked", lambda *_a, **_k: None)
+    admin.telegram_id = "111"
+    db.commit()
+    current, _ = _login(db, admin)
+    stolen, stolen_cookie = _login(db, admin)
+
+    settings_telegram_router.update_admin_notify_settings(
+        AdminNotifySettingsUpdate(telegram_id="222"), _request(bearer=current.access_token), db=db, admin=admin
+    )
+
+    assert get_active_user_from_access_token(db, current.access_token) is not None
+    assert get_active_user_from_access_token(db, stolen.access_token) is None
+    assert _refresh(db, stolen_cookie)[0] == 401
+
+
+@pytest.mark.parametrize("own_change, via_settings", [(True, True), (True, False), (False, False)])
+def test_new_telegram_is_never_saved_without_ending_old_sessions(db, admin, monkeypatch, own_change, via_settings):
+    """Every commit that shows the new Telegram already shows every old session as revoked."""
+    monkeypatch.setattr(users_router, "notify_telegram_unlinked", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.telegram_settings_service.notify_telegram_unlinked", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.telegram_bot_commands.resync_user_chat_commands_sync", lambda *_a: None)
+    admin.telegram_id = "111"
+    boss = User(username="boss", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(boss)
+    db.commit()
+    current, _ = _login(db, admin)
+    old_ids = [_login(db, admin)[0].web_session_id for _ in range(2)]
+    states: list[tuple[str, int]] = []
+
+    def record(session):
+        telegram_id = session.query(User.telegram_id).filter(User.id == admin.id).scalar()
+        live = session.query(RefreshToken).filter(
+            RefreshToken.family_id.in_(old_ids), RefreshToken.revoked.is_(False)
+        )
+        states.append((telegram_id, live.count()))
+
+    real_commit = db.commit
+    monkeypatch.setattr(db, "commit", lambda: (real_commit(), record(db)))
+    request = _request(bearer=current.access_token)
+    if via_settings:
+        settings_telegram_router.update_admin_notify_settings(
+            AdminNotifySettingsUpdate(telegram_id="222"), request, db=db, admin=admin
+        )
+    else:
+        users_router.update_user(
+            admin.id, UserUpdate(telegram_id="222"), request, db=db, current_user=admin if own_change else boss
+        )
+
+    assert states and all(state == ("222", 0) for state in states)

@@ -128,6 +128,14 @@ export function Calendar(props: CalendarProps) {
     }
   }
 
+  const sameMonth = (d?: Date) =>
+    Boolean(d && d.getMonth() === view.getMonth() && d.getFullYear() === view.getFullYear() && !isOutsideBounds(d, fromDate, toDate))
+  const focusDay =
+    mode === 'single'
+      ? ([props.selected, new Date()].find(sameMonth) ??
+        cells.find((d) => d.getMonth() === view.getMonth() && !isOutsideBounds(d, fromDate, toDate)))
+      : undefined
+
   return (
     <div className="w-[280px] select-none p-2">
       <div className="mb-2 flex items-center justify-between gap-1">
@@ -141,7 +149,7 @@ export function Calendar(props: CalendarProps) {
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <div className="text-sm font-medium capitalize">{monthLabel(view)}</div>
+        <div className="text-sm font-medium">{monthLabel(view)}</div>
         <Button
           type="button"
           variant="ghost"
@@ -183,6 +191,9 @@ export function Calendar(props: CalendarProps) {
               type="button"
               disabled={clickDisabled}
               aria-disabled={clickDisabled || undefined}
+              aria-label={day.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}
+              aria-pressed={isSingleSelected || isStart || isEnd || inRange}
+              data-calendar-focus={focusDay && sameDay(day, focusDay) ? '' : undefined}
               onClick={() => handleDayClick(day)}
               className={cn(
                 'flex h-8 w-full items-center justify-center rounded-md text-sm transition-colors',

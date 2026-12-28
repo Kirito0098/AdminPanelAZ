@@ -42,6 +42,7 @@ def _ok_preflight(current: str = "http", wanted: str = "http"):
         probe_status="online",
         probe_error=None,
         http_status=200,
+        agent_already_switched=False,
     )
 
 
@@ -139,7 +140,7 @@ def test_patch_ssh_rejected_when_toggle_off(db, monkeypatch):
             db=db,
         )
     assert exc.value.status_code == 403
-    assert "SSH transport узлов" in str(exc.value.detail)
+    assert "Связь с узлами по SSH" in str(exc.value.detail)
 
     db.refresh(node)
     assert node.transport == "http"
@@ -272,7 +273,7 @@ def test_patch_transport_proxy_http_to_mtls(db, monkeypatch):
     node = _add_node(db, kind="proxy", transport="http")
     admin = SimpleNamespace(id=1, username="admin")
 
-    def _fake_enable(db_session, n, actor):
+    def _fake_enable(db_session, n, actor, **_kwargs):
         n.transport = "mtls"
         n.mtls_enabled = True
         db_session.add(n)
@@ -438,7 +439,7 @@ def test_create_node_ssh_rejected_when_toggle_off(db, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         nodes_router.create_node(payload, request, admin=admin, db=db)
     assert exc.value.status_code == 403
-    assert "SSH transport узлов" in str(exc.value.detail)
+    assert "Связь с узлами по SSH" in str(exc.value.detail)
     assert db.query(Node).filter(Node.name == "vpn-ssh-2").count() == 0
 
 
@@ -1033,7 +1034,7 @@ def test_patch_ssh_to_http_logs_transport_http_not_mtls_disable(db, monkeypatch)
     monkeypatch.setattr(nodes_router, "get_ssh_tunnel_pool", lambda: MagicMock())
     node = _add_node(db, transport="ssh")
 
-    def fake_disable(db_session, target, actor):
+    def fake_disable(db_session, target, actor, **_kwargs):
         target.transport = "http"
         target.mtls_enabled = False
         db_session.add(target)
@@ -1054,3 +1055,52 @@ def test_patch_ssh_to_http_logs_transport_http_not_mtls_disable(db, monkeypatch)
     actions = _actions(db)
     assert "node_transport_http" in actions
     assert "node_mtls_disable" not in actions
+
+
+def test_deleted_node_leaves_neither_its_certificate_nor_its_relay_role(db, monkeypatch):
+    """SQLite may reuse the id: the next node must not get the old private key or the bot token."""
+    from app.routers import nodes as nodes_router
+    from app.services.app_setting_store import _get_setting, _set_setting
+    from app.services.node_mtls_certs import (
+        agent_cert_path_for_node,
+        ensure_panel_mtls_materials,
+        generate_agent_cert_for_node,
+    )
+    from app.services.telegram_transport import RELAY_NODES_SETTING
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "get_ssh_tunnel_pool", lambda: MagicMock())
+    monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", False)
+    node = _add_node(db, name="gone", transport="mtls")
+    ensure_panel_mtls_materials()
+    generate_agent_cert_for_node(node.id)
+    _set_setting(db, RELAY_NODES_SETTING, f"77,{node.id}")
+    db.commit()
+    node_id = node.id
+
+    nodes_router.delete_node(node_id, MagicMock(), admin=SimpleNamespace(id=1, username="admin"), db=db)
+
+    assert not agent_cert_path_for_node(node_id).exists()
+    assert _get_setting(db, RELAY_NODES_SETTING) == "77"
+
+
+def test_node_card_survives_when_certificates_are_already_sent(db, monkeypatch):
+    from app.routers import nodes as nodes_router
+    from app.schemas import NodeCreate
+
+    monkeypatch.setattr(nodes_router, "is_nodes_enabled", lambda _db: True)
+    monkeypatch.setattr(nodes_router, "validate_node_host", lambda host: host)
+    monkeypatch.setattr(nodes_router, "store_api_key", lambda key: ("hash", "enc"))
+    monkeypatch.setattr(nodes_router, "get_active_node_id", lambda _db: 1)
+    monkeypatch.setattr(nodes_router.settings, "audit_log_enabled", False)
+    monkeypatch.setattr(nodes_router, "check_node_health", lambda *_a, **_k: {"status": "offline", "error": "silent"})
+
+    def _sent_but_silent(session, node, _admin):
+        node.transport, node.mtls_enabled = "mtls", True
+        session.commit()
+        raise HTTPException(status_code=503, detail="silent")
+
+    monkeypatch.setattr(nodes_router, "enable_mtls", _sent_but_silent)
+    payload = NodeCreate(name="late", host="10.0.0.68", api_key="secret-key-1", transport="mtls")
+    response = nodes_router.create_node(payload, MagicMock(), admin=SimpleNamespace(id=1, username="admin"), db=db)
+    assert (response.transport, response.status) == ("mtls", NodeStatus.offline)

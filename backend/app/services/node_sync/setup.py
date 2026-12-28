@@ -15,7 +15,9 @@ from typing import Any, Callable
 from app.models import NodeSyncGroup, SyncStatus
 from app.services.node_sync.client_sync import ha_group_lock
 from app.services.node_sync.group_status import fail_group_on_error
+from app.services.node_sync.groups import awaits_first_sync
 from app.services.node_sync.push_full import run_push_full
+from app.services.node_sync.replica_copy import save_replica_copies
 from app.services.node_sync.shared_domain import apply_shared_domain_to_members
 
 logger = logging.getLogger(__name__)
@@ -51,10 +53,15 @@ def make_group_setup_callable(group_id: int) -> Callable[..., dict[str, Any]]:
         try:
             group = db.get(NodeSyncGroup, captured_group_id)
             if group is None:
-                raise RuntimeError("Sync group не найдена")
+                raise RuntimeError("Группа синхронизации не найдена")
 
             with ha_group_lock(captured_group_id):
                 with fail_group_on_error(db, captured_group_id):
+                    replica_copies: list[str] = []
+                    if awaits_first_sync(group):
+                        if progress_updater:
+                            progress_updater(1, "Копия реплик перед первой синхронизацией…")
+                        replica_copies = save_replica_copies(db, group)
                     if progress_updater:
                         progress_updater(2, "Запись общего домена на узлы…")
                     domain_result = apply_shared_domain_to_members(
@@ -90,6 +97,8 @@ def make_group_setup_callable(group_id: int) -> Callable[..., dict[str, Any]]:
 
             if success:
                 message = "HA-группа настроена и проверена"
+                if replica_copies:
+                    message += f". Прежние данные реплик сохранены на сервере панели: {', '.join(replica_copies)}"
             elif push_ok and not domain_ok:
                 message = "Синхронизация выполнена, но запись домена прошла с ошибками"
             else:
@@ -98,7 +107,11 @@ def make_group_setup_callable(group_id: int) -> Callable[..., dict[str, Any]]:
             return {
                 "message": message,
                 "output": json.dumps(
-                    {"shared_domain": domain_result, "push_full": push_result},
+                    {
+                        "shared_domain": domain_result,
+                        "push_full": push_result,
+                        "replica_copies": replica_copies,
+                    },
                     ensure_ascii=False,
                 ),
                 "success": success,

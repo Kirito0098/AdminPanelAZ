@@ -1,5 +1,6 @@
 """Multi-file AntiZapret editor (ported from AdminAntizapret file_editor.py)."""
 
+import ipaddress
 from pathlib import Path
 
 from fastapi import HTTPException, status
@@ -55,6 +56,65 @@ FILE_TITLES: dict[str, str] = {
     "kresd_custom2": "DNS-политики (полный VPN)",
     "kresd_custom3": "DNS-политики (Proxy DNS)",
 }
+
+IP_LIST_KEYS = frozenset({"include_ips", "exclude_ips", "allow_ips", "drop_ips", "forward_ips", "deny_ips"})
+_MAX_IP_LIST_ERRORS = 10
+
+
+def normalize_edit_file(file_key: str, content: str) -> str:
+    """Check and normalise an IP list; other files stay as they are."""
+    return normalize_ip_list(content, EDITABLE_FILES[file_key]) if file_key in IP_LIST_KEYS else content
+
+
+def normalize_ip_list(content: str, filename: str) -> str:
+    """Bring a list to the only form AntiZapret reads: ``a.b.c.d/1..32``.
+
+    parse.sh silently drops a bare IP, ``/0`` and a dotted mask. The panel checks here, so nodes
+    with an old agent get a correct list too.
+    """
+    lines: list[str] = []
+    errors: list[str] = []
+    for number, raw in enumerate(content.splitlines(), start=1):
+        line = raw.strip()
+        if not line or not line[0].isalnum():  # parse.sh treats these as comments
+            lines.append(raw)
+            continue
+        value, mark, comment = line.partition("#")
+        try:
+            network = ipaddress.IPv4Network(value.strip(), strict=False)
+            if network.prefixlen == 0:
+                raise ValueError
+        except ValueError:
+            errors.append(f"строка {number}: {line[:60]}")
+            continue
+        if mark:  # a comment on the same line would spoil the address
+            lines.append(f"# {comment.strip()}")
+        lines.append(str(network))
+    if errors:
+        shown = "; ".join(errors[:_MAX_IP_LIST_ERRORS])
+        more = f" и ещё {len(errors) - _MAX_IP_LIST_ERRORS}" if len(errors) > _MAX_IP_LIST_ERRORS else ""
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{filename}: нужен IPv4-адрес или подсеть от /1 до /32. {shown}{more}",
+        )
+    return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
+
+
+def excluded_inside_routes(include: str, exclude: str) -> list[str]:
+    """Exclusions AntiZapret will not honour: it drops only a route that equals the exclusion."""
+
+    def networks(text: str) -> list[ipaddress.IPv4Network]:
+        found = []
+        for line in text.splitlines():
+            try:
+                found.append(ipaddress.IPv4Network(line.strip(), strict=False))
+            except ValueError:
+                continue
+        return found
+
+    routes = networks(include)
+    return [str(net) for net in networks(exclude) if any(net != route and net.subnet_of(route) for route in routes)]
+
 
 # Knot Resolver files live in /etc/knot-resolver, not config/; kresd@1 loads custom.lua,
 # kresd@2 custom2.lua, kresd@3 custom3.lua (Proxy DNS, AntiZapret-VPN с 19.10.2026).

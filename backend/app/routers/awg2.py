@@ -206,6 +206,18 @@ def awg2_restore(
     }
 
 
+def _refuse_obfuscation_change() -> None:
+    # shortcut: awg-obfuscation без путей к *-awg.conf меняет профили, но не сервер, и гасит обычный
+    # WireGuard; открыть, когда Awg2Service передаст пути и сверит конфиг сервера после запуска.
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            "Смена обфускации AWG 2.0 временно закрыта: сервер остался бы со старыми параметрами, "
+            "и клиенты AWG 2.0 отключились бы. Ничего не изменено"
+        ),
+    )
+
+
 @router.get("/obfuscation")
 def get_obfuscation(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     node = get_active_node(db)
@@ -224,6 +236,7 @@ def regenerate_obfuscation(
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
+    _refuse_obfuscation_change()
     try:
         result = get_active_adapter(db).awg2_obfuscation_regenerate()
     except Exception as exc:  # noqa: BLE001
@@ -253,6 +266,7 @@ def apply_obfuscation(
 ):
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
+    _refuse_obfuscation_change()
     try:
         result = get_active_adapter(db).awg2_obfuscation_apply(**payload.model_dump())
     except Exception as exc:  # noqa: BLE001
@@ -274,7 +288,7 @@ def apply_obfuscation(
 
 
 @router.get("/install/stream")
-async def awg2_install_stream(
+def awg2_install_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
     mode: str = Query(..., pattern="^(install|update)$"),
@@ -335,12 +349,18 @@ async def awg2_install_stream(
         finally:
             log_db.close()
 
+    def _open_adapter():
+        adapter_db = SessionLocal()
+        try:
+            return get_active_adapter(adapter_db)
+        finally:
+            adapter_db.close()
+
     async def event_generator():
-        db = SessionLocal()
         last_auth_check = 0.0
         outcome = "cancelled"
         try:
-            adapter = get_active_adapter(db)
+            adapter = await asyncio.to_thread(_open_adapter)
             chunks = iterate_in_thread(
                 _iter_awg2_install_sse(
                     adapter,
@@ -369,7 +389,6 @@ async def awg2_install_stream(
             outcome = "error"
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
         finally:
-            db.close()
             _log_stream_complete(outcome)
 
     return StreamingResponse(

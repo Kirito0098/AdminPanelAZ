@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import NODES, plural_ru
 from app.database import SessionLocal
 from app.models import BackgroundTask, Node, NodeStatus
 from app.services.background_tasks import background_task_service
@@ -35,7 +36,7 @@ LOCAL_NODE_UPDATE_MESSAGE = (
     "Локальный узел обновляется вместе с панелью — отдельное обновление агента не требуется"
 )
 AGENT_RETURN_TIMEOUT_MESSAGE = "Узел обновлён, но agent не вернулся после перезапуска"
-ROLL_ACTIVE_MESSAGE = "Rolling update уже выполняется — дождитесь завершения"
+ROLL_ACTIVE_MESSAGE = "Обновление агентов уже выполняется — дождитесь завершения"
 NODE_UPDATE_BUSY_MESSAGE = "Обновление этого узла уже выполняется"
 
 
@@ -317,7 +318,7 @@ def enqueue_node_update_roll(
         ]
         if not_updatable:
             names = ", ".join(node.name or str(node.id) for node in not_updatable)
-            raise ValueError(f"Rolling update доступен только удалённым VPN-узлам: {names}")
+            raise ValueError(f"Обновление агентов доступно только удалённым VPN-узлам: {names}")
 
         active = (
             db.query(BackgroundTask)
@@ -342,7 +343,7 @@ def enqueue_node_update_roll(
             "node_update_roll",
             task_callable,
             created_by_username=actor_username,
-            queued_message=f"Rolling update: {len(unique_ids)} узл(ов)",
+            queued_message=f"Обновление агентов: {plural_ru(len(unique_ids), NODES)}",
             subject_key="node_update_roll",
         )
         return task.id

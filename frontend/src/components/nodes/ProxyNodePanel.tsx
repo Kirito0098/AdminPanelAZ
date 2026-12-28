@@ -8,12 +8,14 @@ import {
   updateNode,
 } from '@/api/client'
 import ProxyLinkSelect from '@/components/proxy/ProxyLinkSelect'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useNotifications } from '@/context/NotificationContext'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import {
   PROXY_LINK_NONE,
   linkedVpnNodeIdFromSelectorValue,
@@ -40,6 +42,7 @@ export default function ProxyNodePanel({
   onUpdated,
 }: ProxyNodePanelProps) {
   const { success, error: notifyError } = useNotifications()
+  const { confirm, dialogProps } = useConfirmDialog()
   const [status, setStatus] = useState<ProxyStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -97,12 +100,31 @@ export default function ProxyNodePanel({
     }
   }
 
-  const handleSaveDestination = async () => {
+  const askSaveDestination = () => {
     const trimmed = destination.trim()
     if (!trimmed) {
       notifyError('Укажите DESTINATION IP')
       return
     }
+    const current = status?.destination_ip ?? node.destination_ip
+    confirm({
+      title: 'Сменить адрес назначения прокси?',
+      description: (
+        <>
+          Узел <strong>{node.name}</strong>: было <code>{current || 'не задан'}</code>, станет{' '}
+          <code>{trimmed}</code>
+        </>
+      ),
+      alert: {
+        variant: 'warning',
+        children: 'Все клиенты этого прокси сразу пойдут на новый адрес. Если VPN-сервера там нет, связь пропадёт.',
+      },
+      confirmLabel: 'Сменить адрес',
+      onConfirm: () => saveDestination(trimmed),
+    })
+  }
+
+  const saveDestination = async (trimmed: string) => {
     setSaving(true)
     try {
       applyStatus(await putProxyDestination(node.id, trimmed), { forceDestination: true })
@@ -144,6 +166,7 @@ export default function ProxyNodePanel({
 
   return (
     <div className="space-y-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm font-medium">Прокси (proxy_agent)</p>
@@ -229,7 +252,7 @@ export default function ProxyNodePanel({
                 type="button"
                 size="sm"
                 disabled={saving || loading || savingLink}
-                onClick={() => void handleSaveDestination()}
+                onClick={askSaveDestination}
               >
                 {saving ? (
                   <Loader2 size={14} className="animate-spin" />

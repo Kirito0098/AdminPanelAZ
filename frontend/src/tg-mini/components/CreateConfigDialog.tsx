@@ -404,14 +404,15 @@ export default function CreateConfigDialog({
                         disabled={submitting}
                       />
                       <select
+                        aria-label="Единица лимита"
                         className="w-[5.5rem] shrink-0 rounded-md border border-input bg-background px-2 text-sm"
                         value={limitUnit}
                         onChange={(e) => setLimitUnit(e.target.value)}
                         disabled={submitting}
                       >
-                        <option value="MB">MB</option>
-                        <option value="GB">GB</option>
-                        <option value="TB">TB</option>
+                        <option value="MB">МБ</option>
+                        <option value="GB">ГБ</option>
+                        <option value="TB">ТБ</option>
                       </select>
                     </div>
                   </div>

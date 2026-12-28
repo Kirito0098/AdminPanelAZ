@@ -91,8 +91,8 @@ def _stream_upload(source: BinaryIO, destination: Path, limit: int) -> int:
 
 
 @router.get("", response_model=list[BackupEntry])
-def list_backups(_: User = Depends(require_admin)):
-    return [_backup_entry(row) for row in _get_backup_manager().list_backups()]
+def list_backups(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return backup_operations.list_backups(db)
 
 
 @router.get("/settings", response_model=BackupSettingsResponse)
@@ -131,6 +131,7 @@ def upload_backup(
     file: UploadFile = File(...),
     restore: bool = Form(False),
     password: str | None = Form(None),
+    node_id: int | None = Form(None),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -158,7 +159,9 @@ def upload_backup(
     actor = actor_from_request(admin, request)
     audit_admin_action(db, actor, "settings_backup_upload", f"file={result['file_name']}")
     if restore:
-        restore_result = _restore_panel_and_restart(manager, result["file_name"], db, password=password)
+        restore_result = _restore_panel_and_restart(
+            manager, result["file_name"], db, password=password, node_id=node_id
+        )
         _record_backup_restore_side_effects(
             actor=actor,
             file_name=result["file_name"],
@@ -184,7 +187,7 @@ def upload_backup(
         subject_name=result["file_name"],
         client_timezone=actor.client_timezone,
     )
-    return _backup_entry(result)
+    return _backup_entry(result, db)
 
 
 @router.post("/restore", response_model=MessageResponse)

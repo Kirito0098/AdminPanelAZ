@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from typing import Any, Callable
 
 from sqlalchemy.orm import Session
@@ -35,6 +34,7 @@ from app.services.node_sync.groups import (
     parse_replica_node_ids,
 )
 from app.services.node_sync.openvpn_restart import restart_all_openvpn_servers
+from app.services.node_sync.verify import verify_sync_group
 from app.services.node_sync.vpn_state_sync import copy_openvpn_profiles_from_primary
 from app.services.openvpn_remote_hosts import (
     align_remote_hosts_to_domain,
@@ -316,18 +316,20 @@ def make_shared_domain_callable(group_id: int) -> Callable[..., dict[str, Any]]:
         try:
             group = db.get(NodeSyncGroup, captured_group_id)
             if group is None:
-                raise RuntimeError("Sync group не найдена")
+                raise RuntimeError("Группа синхронизации не найдена")
 
             with fail_group_on_error(db, captured_group_id):
                 result = apply_shared_domain_to_members(
                     db, group, run_apply=True, progress_callback=progress_updater
                 )
 
-            group.last_sync_at = datetime.utcnow()
             if result.get("success"):
-                if group.sync_status == SyncStatus.pending:
-                    group.sync_status = SyncStatus.synced
-                group.last_sync_error = None
+                # The domain moves no clients or keys: only a check may say the group is in sync.
+                with fail_group_on_error(db, captured_group_id):
+                    verify_result = verify_sync_group(db, group)
+                ready = bool(verify_result.get("ready"))
+                group.sync_status = SyncStatus.synced if ready else SyncStatus.failed
+                group.last_sync_error = None if ready else str(verify_result.get("summary") or "")
             else:
                 group.sync_status = SyncStatus.failed
                 group.last_sync_error = "; ".join(
@@ -339,7 +341,7 @@ def make_shared_domain_callable(group_id: int) -> Callable[..., dict[str, Any]]:
                 "message": (
                     _shared_domain_success_message(result)
                     if result.get("success")
-                    else "Применение shared domain завершилось с ошибками"
+                    else "Применение общего домена завершилось с ошибками"
                 ),
                 "output": json.dumps(result, ensure_ascii=False),
                 "success": bool(result.get("success")),

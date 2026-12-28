@@ -85,18 +85,18 @@ export default function RoutingPageHeader({
           <Button
             variant="outline"
             size="sm"
-            className="w-full sm:w-auto"
             disabled={pipelineBusy || readonly}
             onClick={onSyncProviders}
+            title="Передать на узел списки провайдеров. Правила не применяются"
           >
             <RefreshCw size={14} className="mr-1.5" />
             Синхронизировать
           </Button>
           <Button
             size="sm"
-            className="w-full sm:w-auto"
             disabled={pipelineBusy || readonly}
             onClick={onApplyDoall}
+            title="Запустить doall.sh на узле: списки, правила и профили WireGuard"
           >
             <Play size={14} className="mr-1.5" />
             Применить маршрутизацию

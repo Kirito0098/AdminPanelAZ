@@ -123,6 +123,11 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
   )
 }
 
+const PAGE_SIZE = 100
+
+/** Черновики живут, пока открыта панель: другой диалог или закрытая карточка их не стирает. */
+const drafts = new Map<number, string>()
+
 interface ChatThreadProps {
   userId: number
   onSent?: () => void
@@ -132,13 +137,24 @@ interface ChatThreadProps {
 /** Лента диалога с абонентом: история и поле ответа (Enter — отправить). */
 export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) {
   const [messages, setMessages] = useState<UserMessageItem[]>([])
-  const [draft, setDraft] = useState('')
+  const [draft, setDraftState] = useState(() => drafts.get(userId) ?? '')
+  const setDraft = useCallback(
+    (value: string) => {
+      if (value) drafts.set(userId, value)
+      else drafts.delete(userId)
+      setDraftState(value)
+    },
+    [userId],
+  )
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const loadTokenRef = useRef(0)
+  const loadingRef = useRef(true)
   // Колбэки держим в ref: иначе inline-пропсы меняют identity `load` и запускают
   // бесконечный цикл «загрузка → markRead → onRead → ре-рендер → загрузка».
   const onReadRef = useRef(onRead)
@@ -152,9 +168,13 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setMessages((prev) => {
       const nextMax = next.reduce((max, message) => (message.id > max ? message.id : max), 0)
       const known = new Set(next.map((message) => message.id))
-      const newerLocal = prev.filter((message) => !known.has(message.id) && message.id > nextMax)
-      if (newerLocal.length === 0) return next
-      return [...next, ...newerLocal].sort((a, b) => a.id - b.id)
+      const nextMin = next.reduce((min, message) => Math.min(min, message.id), Infinity)
+      // Догруженное начало переписки и только что отправленное в ответ сервера не входят.
+      const kept = prev.filter(
+        (message) => !known.has(message.id) && (message.id > nextMax || message.id < nextMin),
+      )
+      if (kept.length === 0) return next
+      return [...next, ...kept].sort((a, b) => a.id - b.id)
     })
   }, [])
 
@@ -162,13 +182,15 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     const token = ++loadTokenRef.current
     // Смена диалога не должна показывать сообщения предыдущего абонента.
     setMessages([])
-    setDraft('')
+    setDraftState(drafts.get(userId) ?? '')
     setError(null)
     setLoading(true)
+    loadingRef.current = true
     try {
-      const loaded = await getUserMessages(userId, { limit: 100 })
+      const loaded = await getUserMessages(userId, { limit: PAGE_SIZE })
       if (token !== loadTokenRef.current) return
       applyLoaded(loaded)
+      setHasOlder(loaded.length === PAGE_SIZE)
       await markMessagesRead(
         userId,
         loaded.map((message) => message.id),
@@ -180,7 +202,10 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         setError(err instanceof ApiError ? err.message : 'Не удалось загрузить переписку')
       }
     } finally {
-      if (token === loadTokenRef.current) setLoading(false)
+      if (token === loadTokenRef.current) {
+        setLoading(false)
+        loadingRef.current = false
+      }
     }
   }, [applyLoaded, userId])
 
@@ -197,11 +222,12 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   const refresh = useCallback(async () => {
     const token = ++loadTokenRef.current
     try {
-      const next = await getUserMessages(userId, { limit: 100 })
+      const next = await getUserMessages(userId, { limit: PAGE_SIZE })
       if (token !== loadTokenRef.current) return
+      setError(null)
       const prev = messagesRef.current
       const same =
-        prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
+        prev.length >= next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
       if (same) return
       applyLoaded(next)
       await markMessagesRead(
@@ -217,15 +243,39 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.hidden) return
+      // Обновление отменило бы ещё идущую первую загрузку.
+      if (document.hidden || loadingRef.current) return
       void refresh()
     }, 10_000)
     return () => window.clearInterval(timer)
   }, [refresh])
 
+  const loadOlder = async () => {
+    const first = messagesRef.current[0]
+    if (!first || loadingOlder) return
+    const token = loadTokenRef.current
+    setLoadingOlder(true)
+    try {
+      const older = await getUserMessages(userId, { limit: PAGE_SIZE, beforeId: first.id })
+      setMessages((prev) => {
+        if (prev[0]?.id !== first.id) return prev
+        return [...older, ...prev]
+      })
+      setHasOlder(older.length === PAGE_SIZE)
+    } catch (err) {
+      if (token === loadTokenRef.current) {
+        setError(err instanceof ApiError ? err.message : 'Не удалось загрузить более ранние сообщения')
+      }
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  // К последнему сообщению прокручиваем, когда оно сменилось, а не когда догрузили начало.
+  const lastMessageId = messages[messages.length - 1]?.id
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length])
+  }, [lastMessageId])
 
   const submit = async () => {
     const text = draft.trim()
@@ -235,7 +285,9 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     setWarning(null)
     try {
       const result = await sendUserMessage(userId, text)
-      setMessages((prev) => [...prev, result.message])
+      setMessages((prev) =>
+        prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
+      )
       setDraft('')
       if (!result.delivered) setWarning(result.warning ?? 'Сообщение не доставлено')
       onSentRef.current?.()
@@ -250,8 +302,21 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="min-h-[12rem] flex-1 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-3">
         {loading && <p className="text-xs text-muted-foreground">Загрузка…</p>}
-        {!loading && messages.length === 0 && (
+        {!loading && !error && messages.length === 0 && (
           <p className="text-xs text-muted-foreground">Сообщений пока нет.</p>
+        )}
+        {hasOlder && messages.length > 0 && (
+          <div className="flex justify-center">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loadingOlder}
+              onClick={() => void loadOlder()}
+            >
+              {loadingOlder ? 'Загрузка…' : 'Показать более ранние'}
+            </Button>
+          </div>
         )}
         {messages.map((message, index) => {
           const day = formatDate(message.created_at)
@@ -293,8 +358,8 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         })}
         <div ref={bottomRef} />
       </div>
-      {warning && <p className="text-xs text-amber-600">{warning}</p>}
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {warning && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <div className="flex flex-col gap-1">
         <div className="flex items-end gap-2">
           <Textarea

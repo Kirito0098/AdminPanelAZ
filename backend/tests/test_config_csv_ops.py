@@ -12,6 +12,7 @@ the line number.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -25,9 +26,20 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, OpenVpnAccessPolicy, User, UserRole, VpnConfig, VpnType
+from app.models import (
+    ConfigTag,
+    Node,
+    NodeStatus,
+    OpenVpnAccessPolicy,
+    User,
+    UserRole,
+    VpnConfig,
+    VpnConfigTagLink,
+    VpnType,
+)
 from app.routers import configs as configs_router
-from app.services import config_csv_ops
+from app.services import config_csv_ops, config_provisioning
+from app.services.config_tags import get_tags_for_configs
 from app.services.app_setting_store import _set_setting
 from app.services.node_manager import ACTIVE_NODE_KEY
 
@@ -108,10 +120,10 @@ def _row(**overrides: str) -> dict[str, str]:
 
 
 def _patch_import_seams(monkeypatch, *, adapter_for, fallback_adapter, tmp_path: Path):
-    monkeypatch.setattr(config_csv_ops, "get_adapter_for_node", adapter_for, raising=False)
-    monkeypatch.setattr(config_csv_ops, "get_active_adapter", lambda _db: fallback_adapter, raising=False)
-    monkeypatch.setattr(config_csv_ops, "get_node_antizapret_path", lambda _db: tmp_path, raising=False)
-    monkeypatch.setattr(config_csv_ops, "require_vpn_type", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(config_csv_ops, "get_adapter_for_node", adapter_for)
+    monkeypatch.setattr(config_provisioning, "get_adapter_for_node", adapter_for)
+    monkeypatch.setattr("app.services.access_until.get_adapter_for_node", adapter_for)
+    monkeypatch.setattr(config_provisioning, "require_vpn_type", lambda *_args, **_kwargs: None)
 
 
 def test_import_row_creates_client_on_config_node(db, monkeypatch, tmp_path):
@@ -186,8 +198,9 @@ def test_import_row_marks_created_client_when_policy_fails_and_queues_replicatio
 
     monkeypatch.setattr(config_csv_ops, "policy_service_for_node", policy_factory, raising=False)
     replicated: list[int] = []
+    monkeypatch.setattr(config_provisioning, "find_sync_group_for_primary", lambda *_a, **_k: object())
     monkeypatch.setattr(
-        config_csv_ops,
+        config_provisioning,
         "enqueue_maybe_replicate_create",
         lambda _db, **kwargs: replicated.append(kwargs["node_id"]),
     )
@@ -369,3 +382,59 @@ def test_import_endpoint_captures_active_node_at_request_time(db, monkeypatch):
     assert response.status_code == 200
     assert captured["node_id"] == active_node.id
     assert captured["node_id"] != config_node.id
+
+
+def _import_exported(db, monkeypatch, tmp_path, *, source: Node, target: Node, admin: User) -> list[dict]:
+    adapter = _fake_adapter("target")
+    _patch_import_seams(monkeypatch, adapter_for=lambda _node: adapter, fallback_adapter=adapter, tmp_path=tmp_path)
+    exported = "".join(config_csv_ops.iter_config_export_csv(db, node_id=source.id))
+    return [
+        config_csv_ops._import_single_row(
+            db,
+            row=row,
+            node_id=target.id,
+            default_owner_id=admin.id,
+            owner_by_username={user.username: user.id for user in db.query(User)},
+            actor_username="admin",
+        )
+        for row in config_csv_ops.parse_import_csv(exported.encode())
+    ]
+
+
+@pytest.mark.parametrize("suspended", [False, True])
+def test_export_and_import_keep_term_tags_and_owner_block(db, monkeypatch, tmp_path, suspended):
+    source, target = _two_nodes(db)
+    admin = _admin(db)
+    owner = User(
+        username="petr",
+        password_hash="x",
+        role=UserRole.user,
+        is_active=True,
+        suspended_at=datetime(2026, 1, 1) if suspended else None,
+    )
+    db.add(owner)
+    db.commit()
+    config = VpnConfig(node_id=source.id, client_name="petr", vpn_type=VpnType.openvpn, owner_id=owner.id)
+    tag = ConfigTag(node_id=source.id, name="семья")
+    db.add_all([config, tag])
+    db.flush()
+    db.add(VpnConfigTagLink(vpn_config_id=config.id, tag_id=tag.id))
+    db.add(
+        OpenVpnAccessPolicy(
+            node_id=source.id,
+            client_name="petr",
+            access_until=datetime(2030, 5, 1, 12, 0),
+            is_permanent_blocked=suspended,
+            block_reason="user_suspended" if suspended else None,
+        )
+    )
+    db.commit()
+
+    results = _import_exported(db, monkeypatch, tmp_path, source=source, target=target, admin=admin)
+
+    assert [item["ok"] for item in results] == [True], results
+    policy = db.query(OpenVpnAccessPolicy).filter_by(node_id=target.id).one()
+    assert policy.access_until == datetime(2030, 5, 1, 12, 0)
+    assert (policy.is_permanent_blocked, policy.block_reason) == (suspended, "user_suspended" if suspended else None)
+    imported = results[0]["config_id"]
+    assert [item.name for item in get_tags_for_configs(db, [imported])[imported]] == ["семья"]

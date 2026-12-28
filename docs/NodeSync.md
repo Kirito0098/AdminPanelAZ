@@ -7,9 +7,18 @@
 ## MVP (этап 5.1–5.3)
 
 - **Sync Group** — primary + 1+ replica, shared domains (`shared_domain` → `OPENVPN_HOST`, `shared_domain_wireguard` → `WIREGUARD_HOST`; пустой WG-домен = тот же, что OpenVPN). Домен — имя хоста или IPv4 без схемы, порта и пути: `https://ovpn.example.com/`, `ovpn.example.com:443`, `ovpn.example.com/path` отклоняются с понятной ошибкой ещё в форме, до запроса к узлам. Уже сохранённое «грязное» значение остаётся редактируемым, чтобы легаси-группу можно было переименовать. В группу входят **только VPN-узлы**: прокси-узел (`node_kind=proxy`) в primary или replica отклоняется с ошибкой 400 «В HA-группу можно включать только VPN-узлы». Старые группы с прокси-узлом не меняются автоматически — в списке групп появляется предупреждение, и узел нужно убрать из группы вручную.
-- **Push full** — `client.sh 8` на primary → transfer → **HA restore** на replica (`?ha_replica=true`): **wipe-and-replace** VPN/crypto (PKI `easyrsa3`, server WireGuard `.conf`, каталоги профилей OVPN/WG/AWG) — **без `client.sh 7`**. Каталог `config/` — **merge** (как раньше). Дополнительно копирует непустые `OPENVPN_HOST` / `WIREGUARD_HOST` из `setup` primary на каждую replica **перед** restore. После restore — **байт-копия `.ovpn`** с primary, **prune** VPN-клиентов only-on-replica, restart OpenVPN + apply WireGuard runtime. Если на primary установлен слой AZ-AWG2 — overlay копируется на replica (`sync_amneziawg2_state_from_primary`). Ошибки copy/prune/restart/AWG2 → `sync_status=failed` (не warning).
+- **Полная синхронизация** (кнопка **Синхронизировать**, в журналах и ниже — push full) — `client.sh 8` на primary → transfer → **HA restore** на replica (`?ha_replica=true`): **wipe-and-replace** VPN/crypto (PKI `easyrsa3`, server WireGuard `.conf`, каталоги профилей OVPN/WG/AWG) — **без `client.sh 7`**. Каталог `config/` — **merge** (как раньше). Дополнительно копирует непустые `OPENVPN_HOST` / `WIREGUARD_HOST` из `setup` primary на каждую replica **перед** restore. После restore — **байт-копия `.ovpn`** с primary, **prune** VPN-клиентов only-on-replica, restart OpenVPN + apply WireGuard runtime. Если на primary установлен слой AZ-AWG2 — overlay копируется на replica (`sync_amneziawg2_state_from_primary`). Ошибки copy/prune/restart/AWG2 → `sync_status=failed` (не warning).
 - **Блокировки WG/AWG 1.5 / AWG 2.0 на replica** — `wg syncconf` из конфигов primary возвращает peer'ов, убранных из runtime блокировкой. Поэтому после копирования политик доступа в Push full и после каждой HA crypto sync (create/delete/renew, heal) панель заново блокирует на replica всех заблокированных по её политикам клиентов: node agent 1.11.0 — пакетно (`…/runtime/block-batch`), старый агент — по одному клиенту. Если синхронизация упала после применения состояния primary, блокировки всё равно возвращаются, а исходная ошибка сообщается. Сбой блокировки одного клиента не останавливает остальных; синхронизация помечается неуспешной с именами клиентов.
 - **Verify** — списки OVPN/WG клиентов + checksums PKI/WG/config/**`.ovpn`** + **read-only проверка сертификатов в `.ovpn`** (профили проверяет узел: на агенте ≥ 1.18.1 — одним запросом)
+
+### До первой синхронизации
+
+Пока новую группу (или группу с новой репликой либо новым основным узлом) ни разу не синхронизировали целиком, панель **ничего** не отправляет на реплики: ни клиентов, ни настройки, ни домен. В списке групп стоит «Сначала синхронизируйте», а **Домен** недоступен. Иначе обычное создание клиента стёрло бы на запасном сервере его собственные ключи.
+
+- Перед первой полной синхронизацией панель сохраняет копию каждой реплики на своём сервере: `<каталог бэкапов>/ha-replica-copies/node-<номер>-<время>/`. Не удалось сохранить: синхронизация останавливается, реплика не изменена. Эти копии панель сама не удаляет.
+- Если синхронизацию оборвал перезапуск панели, группа получает состояние «ошибка», а не остаётся навсегда в «Репликация…».
+- При смене основного узла владельцы, сроки, теги и ссылки портала переходят на записи нового основного узла.
+- **Расформирование группы** ничего не удаляет на серверах. Клиенты реплики остаются рабочими, но блокировки и сроки основного узла на них больше не переносятся. Окно подтверждения об этом напоминает.
 
 ### OpenVPN-профили и HA
 
@@ -22,6 +31,7 @@
 - **Verify** сравнивает и то, что реплика реально запустила: peer WireGuard на интерфейсах `antizapret`/`vpn` (`wg show`, расхождение `wireguard_peers`) и клиентов AZ-AWG2, если он установлен на primary (`awg2_clients`).
 - **Verify** в режиме `auto` сравнивает и настройки AntiZapret (`setup`): расхождение `antizapret_settings` с перечнем ключей. Ключ, которого не знает старый агент, расхождением не считается. В `manual_full` настройки намеренно не сравниваются: панель их не копирует.
 - **Изменения DNS-серверов и OpenVPN** (MTU, DCO, протоколы, патч, профили и логи), которые реплика не приняла, панель запоминает. Verify показывает их как `replica_change` с причиной, и группа не считается готовой, пока реплика изменение не примет.
+- **Verify** сравнивает адреса подключения на узлах с доменом группы (расхождение `group_domain`) и блокировки клиентов (`client_policies`). В `auto` разные блокировки считаются расхождением, в `manual_full` это предупреждение со списком клиентов: панель их в этом режиме не переносит.
 - Кнопка **Повторить** в отчёте проверки снова отправляет на реплики недошедшие настройки и запускает проверку. Полная синхронизация для этого не нужна.
 
 ### AWG 2.0 HA crypto-sync
@@ -38,7 +48,6 @@
 | GET/POST | `/api/nodes/sync-groups` |
 | GET/PUT/DELETE | `/api/nodes/sync-groups/{id}` |
 | POST | `/api/nodes/sync-groups/{id}/setup` |
-| POST | `/api/nodes/sync-groups/{id}/push-full` |
 | POST | `/api/nodes/sync-groups/{id}/apply-shared-domain` |
 | POST | `/api/nodes/sync-groups/{id}/verify` |
 | POST | `/api/nodes/sync-groups/{id}/retry-settings` |
@@ -81,7 +90,8 @@ API принимает ровно два значения — `auto` и `manual_
 
 **Операционные правила (оба режима):**
 
-- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках**, настройки OpenVPN (MTU/DCO/протоколы/патч), **AZ-AWG2 restore и обфускация**, **все изменения AZ-WARP** и **теги конфигов** отвечают **403**; чтение и SSE-потоки доступны).
+- Работайте с HA **только на primary** (на replica create/delete/renew/block, правки defaults, **редактор файлов**, **маршрутизация**, **списки доменов/IP в настройках**, настройки OpenVPN (MTU/DCO/протоколы/патч), **AZ-AWG2 restore и обфускация** и **теги конфигов** отвечают **403**; чтение и SSE-потоки доступны).
+- **AZ-WARP и OpenVPN Buffer Guard** настраиваются на каждом сервере отдельно, в том числе на реплике. С основного узла они не копируются.
 - Правки по SSH вне панели → drift; устранение: Push full или (в `auto`, opt-in) incremental auto-heal.
 - После split-brain, смены primary или состава группы — **Push full**.
 - DNS панель не настраивает — второй A-record добавляется у регистратора **после Verify ready=true**.
@@ -97,7 +107,7 @@ API принимает ровно два значения — `auto` и `manual_
 | Temp / permanent block, unblock | Та же политика в БД + runtime (iptables/WG) |
 | Set / clear traffic limit | Те же `traffic_limit_*` + reconcile runtime |
 | WG set-expiry | Тот же `expires_at` + runtime |
-| Срок доступа профиля (`access_until`): правка в карточке, каскад со срока пользователя, продление unlock-кодом | Тот же `access_until` в политике на replica; сбой на реплике → `sync_status=failed` |
+| Срок доступа профиля (`access_until`): правка в карточке, каскад со срока пользователя, продление ключом продления | Тот же `access_until` в политике на replica; сбой на реплике → `sync_status=failed` |
 | OpenVPN disconnect | Разрыв сессии на primary и replica (если клиент онлайн). Кулдаун-бан (по умолчанию 15 с, `OPENVPN_DISCONNECT_COOLDOWN_SECONDS`) хранится в строке политики клиента (`openvpn_access_policy.cooldown_until`) и переживает перезапуск панели: срок снимает любой пересчёт политик (тик трафика, проверка доступа), а повторный бан с новым сроком не снимается старым таймером |
 | OpenVPN tuning: протоколы (UDP/TCP), патч (сборка из исходников) | То же применение на каждой replica (`sync_mode=auto`); сбой реплики не валит ответ панели — он уходит в `warnings` ответа (primary уже применён) |
 | PATCH: description, owner | Обновление shadow `VpnConfig` (метаданные панели) |
@@ -107,7 +117,7 @@ API принимает ровно два значения — `auto` и `manual_
 
 **Consumed traffic (байты)** — **не** синхронизируются; считаются per node. Паритет — лимит, блок и policy row.
 
-> **Мониторинг трафика** при этом умеет показывать **суммарный** объём логического клиента по всем узлам группы (UI-агрегация, хранение остаётся per node). Лимит трафика по-прежнему проверяется по каждому узлу отдельно. См. [traffic-monitoring.md](traffic-monitoring.md).
+> **Наблюдение → Трафик** при этом умеет показывать **суммарный** объём логического клиента по всем узлам группы (UI-агрегация, хранение остаётся per node). Лимит трафика по-прежнему проверяется по каждому узлу отдельно. См. [traffic-monitoring.md](traffic-monitoring.md).
 
 #### Файлы AntiZapret (`/root/antizapret/config/`)
 

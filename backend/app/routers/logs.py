@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
@@ -13,6 +14,8 @@ from app.services.node_manager import get_active_adapter
 
 ACTION_LOG_CSV_HEADERS = ("id", "username", "action", "details", "remote_addr", "created_at")
 ACTION_LOG_EXPORT_BATCH_SIZE = 500
+# Excel in the Russian locale splits cells by ";", so a formula may also start after it.
+_CSV_FORMULA_START = re.compile(r'(^|[;\t\r\n])[\s"]*(?=[=+\-@])')
 
 router = APIRouter(prefix="/logs", tags=["logs"])
 
@@ -41,6 +44,11 @@ def _action_log_query(db: Session):
     return db.query(UserActionLog).order_by(UserActionLog.created_at.desc())
 
 
+def _csv_text(value: str | None) -> str:
+    """A failed login stores any typed name: a leading apostrophe keeps spreadsheets from running it."""
+    return _CSV_FORMULA_START.sub(r"\g<0>'", value or "")
+
+
 def _iter_action_log_csv(query):
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -52,9 +60,9 @@ def _iter_action_log_csv(query):
         writer.writerow(
             [
                 row.id,
-                row.username or "",
+                _csv_text(row.username),
                 row.action,
-                row.details or "",
+                _csv_text(row.details),
                 row.remote_addr or "",
                 row.created_at.isoformat(),
             ]

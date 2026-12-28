@@ -13,7 +13,7 @@ Hand-written shadcn-style layer (a `components.json` exists, but primitives are 
 - Extended beyond stock shadcn: `Badge` gains `success`/`warning` variants + borderless pill; `Button` icon variant is 44px mobile tap target (`h-9 w-9 max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation`).
 - THREE progress systems coexist — pick by surface: `progress.tsx` (Radix-like), `ProgressBar.tsx` (`AppProgress`, `GlobalProgressBar`, `InlineProgressBar` — app-level), `percent-bar.tsx` (SVG, CSP-safe, no inline style). Never build progress with `<div style={{width}}>`.
 - CSP: avoid inline `style` for dynamic visual values; SVG geometry or utility classes. Only sanctioned `style=`: `DatePickerField` portal positioning.
-- `ui/dialog.tsx` special-cases the date picker (`[data-datepicker-portal]` stops Radix closing on calendar clicks; `DatePickerField` needs `pointer-events-auto` because Radix sets `pointer-events:none` on body).
+- `ui/dialog.tsx` не закрывается по клику мимо, если внутри есть поля или кликнули по уведомлению; `DatePickerField` и окна с кнопками внутри — на `ui/popover.tsx`, не на `DropdownMenu` (меню глушит Tab).
 - Mobile/Telegram-mini first-class: `max-md:` sizing, `dvh` heights, `touch-manipulation`, compact tabs class `orientation-compact-tabs-trigger`.
 - Accessibility: every interactive control carries `aria-label`/`aria-pressed` and explicit `type="button"`.
 

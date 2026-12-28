@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.plural import FILES, ON_NODES, plural_ru
 from app.config import get_settings
 from app.models import Node
 from app.services.cidr.ip_manager import masked_include_name
@@ -194,6 +195,12 @@ def _preview_node(
                 filename, controller_count, providers, include_counts
             )
 
+        if is_local and include_entry["include_status"] in (INCLUDE_IN_SYNC, INCLUDE_STALE):
+            # The list file of the local node is the build itself: compare with what the node uses.
+            node_content = (local_config_dir / include_entry["include_file"]).read_text(
+                encoding="utf-8", errors="replace"
+            )
+            node_count = include_entry["include_cidr_count"]
         diff = _diff_stats(controller_content, node_content)
         controller_path = _artifact_path(filename)
         file_entry = {
@@ -292,12 +299,12 @@ def compute_deploy_preview(
     has_stale = bool(stale_files)
 
     if errors:
-        message = f"Preview готов с ошибками на {len(errors)} узел(ов)"
+        message = f"Предпросмотр готов с ошибками на {plural_ru(len(errors), ON_NODES)}"
     elif not preview_nodes:
-        message = "Нет online-узлов для preview"
+        message = "Нет узлов на связи: предпросмотр не построить"
     elif unread_files:
         message = (
-            f"Preview неполный: {unread_files} файл(ов) не прочитано с узлов — сравнение неполное"
+            f"Сравнение неполное: с узлов не прочитано {plural_ru(unread_files, FILES)}"
         )
     elif any_changes and has_stale:
         message = "Обнаружены отличия и устаревшие include-файлы — deploy изменит маршруты на узлах"

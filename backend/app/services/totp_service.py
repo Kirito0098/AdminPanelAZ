@@ -17,6 +17,7 @@ from sqlalchemy.orm import object_session
 
 from app.config import get_settings
 from app.models import User
+from app.services.auth_rate_limit import auth_rate_limit_service
 from app.services.crypto import decrypt_secret, encrypt_secret as _encrypt_secret
 
 BACKUP_CODE_COUNT = 8
@@ -143,5 +144,9 @@ def encrypt_backup_codes(codes: list[str]) -> str:
 
 
 def require_valid_totp(user: User, code: str) -> None:
+    key = f"totp_code:{user.id}"
+    auth_rate_limit_service.check(key, detail="Слишком много неверных кодов. Повторите позже.")
     if not verify_totp_code(user, code):
+        auth_rate_limit_service.record_failure(key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Неверный код 2FA")
+    auth_rate_limit_service.record_success(key)

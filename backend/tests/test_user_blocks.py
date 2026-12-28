@@ -1,5 +1,6 @@
 """user_blocks.apply_user_block / lift_user_block — shared user-level VPN block helpers."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,7 +17,7 @@ from app.models import (
     VpnConfig,
     VpnType,
 )
-from app.services.user_blocks import apply_user_block, lift_user_block
+from app.services.user_blocks import active_config_blocks, apply_user_block, lift_user_block
 
 
 @pytest.fixture
@@ -137,3 +138,34 @@ def test_lift_user_suspended_clears_only_that_reason(db, user_with_config):
         row = _policy_row(db, config)
         assert row.is_permanent_blocked is False
         assert row.block_reason != "user_suspended"
+
+
+@pytest.mark.parametrize(
+    ("change", "op"), [(apply_user_block, "set_block_reason"), (lift_user_block, "lift_block_reason")]
+)
+def test_replicas_get_the_change_while_the_primary_is_offline(db, node, user_with_config, monkeypatch, change, op):
+    node.status = NodeStatus.offline
+    db.commit()
+    sent = []
+    monkeypatch.setattr("app.services.user_blocks.maybe_replicate_policy_op", lambda _db, **kw: sent.append(kw["op"]))
+
+    result = change(db, user_with_config, "user_suspended", actor="admin")
+
+    assert sent == [op]
+    assert result["skipped_offline"] == 1
+
+
+def test_active_config_blocks_reports_live_blocks_only(db, user_with_config):
+    configs = list(user_with_config.vpn_configs)
+    assert active_config_blocks(db, configs) == {}
+
+    apply_user_block(db, user_with_config, "user_suspended", actor="admin")
+    assert active_config_blocks(db, configs) == {config.id: None for config in configs}
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for shift, expected in ((timedelta(hours=1), True), (timedelta(hours=-1), False)):
+        for config in configs:
+            row = _policy_row(db, config)
+            row.is_permanent_blocked, row.is_temp_blocked, row.block_until = False, True, now + shift
+        db.commit()
+        assert bool(active_config_blocks(db, configs)) is expected

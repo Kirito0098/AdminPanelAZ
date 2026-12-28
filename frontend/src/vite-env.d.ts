@@ -10,6 +10,12 @@ interface TelegramWebApp {
   MainButton?: {
     isVisible?: boolean
   }
+  /** Есть с Bot API 6.1. */
+  BackButton?: {
+    show: () => void
+    hide: () => void
+    onClick: (callback: () => void) => void
+  }
   onEvent: (eventType: string, callback: () => void) => void
   offEvent?: (eventType: string, callback: () => void) => void
   HapticFeedback?: {
@@ -22,6 +28,9 @@ interface TelegramWebApp {
   colorScheme: 'light' | 'dark'
   platform?: string
 }
+
+/** Версия из package.json, подставляет Vite при сборке. */
+declare const __PANEL_VERSION__: string
 
 interface Window {
   Telegram?: {

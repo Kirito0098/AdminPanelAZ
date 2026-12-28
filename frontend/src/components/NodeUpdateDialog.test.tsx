@@ -68,7 +68,7 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
 
     const applyButton = await screen.findByRole('button', { name: 'Применить' })
     await waitFor(() => expect((applyButton as HTMLButtonElement).disabled).toBe(false))
-    expect(screen.getByText('1 коммит(ов)')).toBeTruthy()
+    expect(screen.getByText('есть обновление')).toBeTruthy()
 
     api.checkNodeUpdates.mockRejectedValueOnce(new api.ApiError('Узел недоступен'))
     fireEvent.click(screen.getByRole('button', { name: /Проверить/ }))
@@ -79,7 +79,7 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
         true,
       ),
     )
-    expect(screen.queryByText('1 коммит(ов)')).toBeNull()
+    expect(screen.queryByText('есть обновление')).toBeNull()
     expect(screen.getByText('Узел недоступен')).toBeTruthy()
   })
 })

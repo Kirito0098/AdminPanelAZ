@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, or_, true
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
+from app.auth import bearer_session_id, get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
 from app.config import get_settings
 from app.database import get_db
 from app.models import (
@@ -87,7 +87,7 @@ from app.services.bulk_user_nodes import (
     build_bulk_nodes_preview,
     enqueue_bulk_user_nodes,
 )
-from app.services.user_provisioning import USER_DELETE_CLEANUP_TASK_TYPE
+from app.services.user_provisioning import USER_DELETE_CLEANUP_TASK_TYPE, is_node_offline
 from app.services.client_names import (
     assert_client_base_name_valid,
     assert_name_not_reserved_by_other_user,
@@ -117,9 +117,16 @@ from app.services.notify_time import effective_user_timezone, get_client_timezon
 from app.services.node_manager import get_adapter_for_node, node_metadata_dict
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
+from app.services.chart_timezone import resolve_chart_timezone
 from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
-from app.services.user_blocks import apply_user_block, format_user_block_warning, lift_user_block
+from app.services.user_blocks import (
+    active_config_blocks,
+    apply_user_block,
+    format_user_block_warning,
+    keep_client_blocked,
+    lift_user_block,
+)
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
@@ -470,7 +477,7 @@ def _user_list_traffic(
     """Потреблённый трафик и последняя активность для списка (только при traffic_sync)."""
     from sqlalchemy import func
 
-    from app.services.user_traffic_limit import users_consumed_bytes
+    from app.services.user_traffic_limit import user_consumed_bytes
 
     consumed: dict[int, int] = {}
     last_seen: dict[int, datetime | None] = {}
@@ -498,7 +505,7 @@ def _user_list_traffic(
             .all()
         )
         name_seen = {r[0]: r[1] for r in rows}
-    consumed = users_consumed_bytes(db, users, names_by_user)
+    consumed = {u.id: user_consumed_bytes(u) for u in users if u.traffic_limit_bytes and u.traffic_counter_reset_at}
     for u in users:
         names = names_by_user.get(u.id, set())
         if not names:
@@ -658,6 +665,10 @@ def create_provisioned_user(
         desired_protocols=json.dumps(protocols),
         access_until=payload.access_until,
         config_quota=payload.config_quota,
+        traffic_limit_bytes=payload.traffic_limit_bytes or None,
+        traffic_counter_reset_at=(
+            datetime.now(timezone.utc).replace(tzinfo=None) if payload.traffic_limit_bytes else None
+        ),
         telegram_id=(payload.telegram_id or "").strip() or None,
         must_change_password=password_change_required_on_admin_set(db),
         provision_state="unmanaged",
@@ -867,7 +878,7 @@ def list_access_requests(
             or_(
                 func.lower(UserAccessRequest.telegram_id).like(pattern),
                 func.lower(func.coalesce(UserAccessRequest.telegram_username, "")).like(pattern),
-                func.lower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
+                func.ulower(func.coalesce(UserAccessRequest.telegram_name, "")).like(pattern),
             )
         )
     rows = (
@@ -939,7 +950,7 @@ def release_requests_cooldown(
         )
     return MessageResponse(
         message=(
-            f"Кулдаун снят ({released})" if released else "Этот Telegram ID не в кулдауне"
+            "Пауза снята" if released else "Для этого Telegram ID паузы нет"
         )
     )
 
@@ -1370,6 +1381,9 @@ _ADMIN_ONLY_FIELD_RULES: tuple[tuple[str, bool, str], ...] = (
 
 def _resolve_access_until_input(payload: Any, actor: User) -> None:
     """Bare `YYYY-MM-DD` from old clients → end of that day in the actor's panel timezone."""
+    # Присваивание помечает поле присланным: без проверки PATCH другого поля снимал бы срок.
+    if "access_until" not in payload.model_fields_set:
+        return
     payload.access_until = resolve_access_until_input(
         payload.access_until, effective_user_timezone(actor)
     )
@@ -1554,6 +1568,14 @@ def update_user(
             user.visible_vpn_profiles = policy_to_json(normalized)
     if "note" in payload.model_fields_set:
         user.note = (payload.note or "").strip() or None
+
+    if payload.telegram_id is not None:
+        active_web_session_service.end_sessions_after_telegram_change(
+            db,
+            user,
+            old_telegram_id=old_telegram_id,
+            keep_session_id=bearer_session_id(request) if current_user.id == user.id else None,
+        )
 
     cascade_warning: str | None = None
     if access_until_updated:
@@ -1774,6 +1796,7 @@ def _group_provision_configs(
         if node_ids
         else {}
     )
+    blocks = active_config_blocks(db, configs)
     by_name: dict[str, list[dict]] = defaultdict(list)
     for config in configs:
         by_name[config.client_name].append(
@@ -1782,6 +1805,8 @@ def _group_provision_configs(
                 "node_label": labels.get(config.node_id, str(config.node_id)),
                 "vpn_type": config.vpn_type.value,
                 "config_id": config.id,
+                "blocked": config.id in blocks,
+                "blocked_until": blocks.get(config.id),
             }
         )
     return [
@@ -1837,7 +1862,7 @@ def get_provisioning(
     from app.services.user_traffic_limit import user_consumed_bytes
 
     grace_hold = grace_hold_view(user, get_grace_months(db))
-    consumed = user_consumed_bytes(db, user)
+    consumed = user_consumed_bytes(user)
     online = bool(_user_list_online(db, [user]).get(user.id, False))
 
     return UserProvisioningCard(
@@ -2214,9 +2239,10 @@ def config_delete(
 @tg_mini_token_allowed
 def user_stats(
     user_id: int,
+    request: Request,
     days: int = Query(default=30, ge=1, le=365),
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     """D13: трафик пользователя по его конфигам (тень HA складывается в primary-узел)."""
     user = db.get(User, user_id)
@@ -2227,7 +2253,13 @@ def user_stats(
     until_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     since_utc = until_utc - timedelta(days=days)
 
-    rows, totals = collect_user_traffic(db, user_id, since_utc=since_utc, until_utc=until_utc)
+    rows, totals = collect_user_traffic(
+        db,
+        user_id,
+        since_utc=since_utc,
+        until_utc=until_utc,
+        tz_name=resolve_chart_timezone(user=admin, request=request),
+    )
     return UserStatsResponse(user_id=user_id, period_days=days, rows=rows, totals=totals)
 
 
@@ -2285,66 +2317,41 @@ def put_user_config_access_endpoint(
     return MessageResponse(message="Доступ к клиентам обновлён")
 
 
-def _delete_config_targets(db: Session, user: User) -> list[tuple[VpnConfig, Node]]:
-    """Owned primary-конфиги абонента и их узлы; отказ до изменений, если узел не готов."""
+def _delete_config_targets(db: Session, user: User) -> tuple[list[VpnConfig], bool]:
+    """Owned primary-конфиги абонента и признак «часть узлов недоступна»; HA-реплика → отказ."""
     configs = (
         db.query(VpnConfig)
         .filter(VpnConfig.owner_id == user.id, VpnConfig.ha_primary_config_id.is_(None))
         .order_by(VpnConfig.id)
         .all()
     )
-    targets: list[tuple[VpnConfig, Node]] = []
-    offline: list[str] = []
-    seen: set[int] = set()
+    offline = False
     for config in configs:
         node = db.get(Node, config.node_id)
-        if node is None:
-            if config.node_id not in seen:
-                seen.add(config.node_id)
-                offline.append(f"#{config.node_id}")
-            continue
         require_ha_primary_for_client_ops(db, node=node)
-        # Локальный узел — это сам хост панели: сетевой доступности у него нет.
-        if not node.is_local and node.status != NodeStatus.online:
-            if node.id not in seen:
-                seen.add(node.id)
-                offline.append(node.name)
-            continue
-        targets.append((config, node))
+        offline = offline or is_node_offline(node)
+    return configs, offline
+
+
+def _keep_transferred_configs_blocked(db: Session, user: User, *, actor: str) -> None:
+    """Закрытый доступ не должен открыться оттого, что владельцем стал администратор."""
+    if user.suspended_at is None and not user.traffic_limit_blocked:
+        return
+    configs, offline = _delete_config_targets(db, user)
     if offline:
-        names = "», «".join(offline)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "user_delete_nodes_offline",
-                "message": (
-                    f"Не удалось удалить конфиги: серверы недоступны — «{names}». "
-                    "Удаление отменено, ничего не изменено. Повторите, когда серверы будут "
-                    "доступны, или передайте конфиги администратору."
-                ),
-                "nodes": offline,
-            },
+            detail=(
+                "Доступ абонента закрыт, а сервер с его конфигами недоступен: передать их закрытыми нельзя. "
+                "Удалите абонента вместе с конфигами или повторите, когда сервер ответит."
+            ),
         )
-    return targets
-
-
-def _deprovision_configs_before_delete(
-    db: Session, user: User, current_user: User, request: Request
-) -> int:
-    """Удалить клиентов абонента без плана на их узлах (как config_delete).
-
-    Сначала проверяются все узлы: офлайн или replica → отказ до любых изменений.
-    Возвращает число удалённых конфигов.
-    """
-    targets = _delete_config_targets(db, user)
-    for config, node in targets:
-        require_ha_primary_for_client_ops(db, node=node)
-        deprovision_config(db, config=config, actor_username=current_user.username, notify=False, request=request)
-    return len(targets)
+    for config in configs:
+        keep_client_blocked(db, config, actor=actor)
 
 
 def _delete_user_core(db, user, current_user, request, *, delete_configs: bool = True) -> tuple[str, bool, int]:
-    """Удалить абонента (без плана) или запустить фоновую очистку (с планом).
+    """Удалить абонента (без плана) или запустить фоновую очистку (с планом либо при недоступном узле).
 
     ``delete_configs`` действует только для абонента без плана: True — удалить
     owned primary-конфиги на их узлах, False — передать их удаляющему админу.
@@ -2384,18 +2391,26 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
                 "message": "У пользователя выполняется задача предоставления конфигов",
             },
         )
-    has_plan = user_has_plan(user)
+    in_background = user_has_plan(user)
     removed_configs = 0
-    # Сетевые вызовы до любых записей: отказ по offline/replica оставляет всё как было.
-    if not has_plan and delete_configs:
-        removed_configs = _deprovision_configs_before_delete(db, user, current_user, request)
+    # Сетевые вызовы до любых записей: отказ реплики оставляет всё как было.
+    if not in_background and delete_configs:
+        configs, in_background = _delete_config_targets(db, user)
+        if not in_background:
+            removed_configs = len(configs)
+            for config in configs:
+                deprovision_config(
+                    db, config=config, actor_username=current_user.username, notify=False, request=request
+                )
+    elif not in_background:
+        _keep_transferred_configs_blocked(db, user, actor=current_user.username)
     delete_user_write_archive(db, user)
     revoke_user_bound_unlock_codes(db, user.id)
     if user.role != UserRole.admin:
         revoke_creator_portal_links(db, user.id, keep_accessible=False)
         db.flush()
     remote_addr = _client_ip(request)
-    if not has_plan:
+    if not in_background:
         purge_user_before_delete(db, user, current_user)
         db.delete(user)
         db.commit()
@@ -2548,10 +2563,15 @@ def bulk_users(
     warnings: list[str] = []
     notify_ids: list[int] = []
     succeeded = 0
+    unlimited = 0
     for uid in payload.user_ids:
         user = db.get(User, uid)
         if user is None:
             failed.append(BulkUsersFailure(user_id=uid, username="", error="Пользователь не найден"))
+            continue
+        username = user.username
+        if payload.action == "extend" and user.access_until is None:
+            unlimited += 1
             continue
         try:
             warning = _apply_bulk_action(db, user, payload, current_user, request)
@@ -2563,13 +2583,19 @@ def bulk_users(
             ):
                 notify_ids.append(user.id)
             if warning:
-                warnings.append(f"{user.username}: {warning}")
+                warnings.append(f"{username}: {warning}")
         except HTTPException as exc:
-            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-            failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=detail))
+            # Otherwise the next user's commit would save this one's half-done changes.
+            db.rollback()
+            detail = exc.detail.get("message") if isinstance(exc.detail, dict) else None
+            detail = str(detail or exc.detail)
+            failed.append(BulkUsersFailure(user_id=uid, username=username, error=detail))
         except Exception as exc:  # noqa: BLE001 — не прерывать остальных
-            logger.exception("bulk users action=%s user=%s failed", payload.action, user.id)
-            failed.append(BulkUsersFailure(user_id=uid, username=user.username, error=str(exc)))
+            db.rollback()
+            logger.exception("bulk users action=%s user=%s failed", payload.action, uid)
+            failed.append(BulkUsersFailure(user_id=uid, username=username, error=str(exc)))
+    if unlimited:
+        warnings.append(f"Бессрочных абонентов пропущено: {unlimited}. Срок им можно задать в карточке")
     # Одна фоновая рассылка на всю операцию: раньше на каждого абонента создавался
     # отдельный демон-поток send_tg_message, а токен читался из БД в цикле.
     notified = 0

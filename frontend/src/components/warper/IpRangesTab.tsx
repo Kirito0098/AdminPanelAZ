@@ -42,14 +42,12 @@ function isKnownRouteMode(value: string | undefined): value is RouteMode {
 
 interface IpRangesTabProps {
   health: WarperHealthResponse | null
-  /** HA replica: подсети только для просмотра. */
-  readonly?: boolean
 }
 
-export default function IpRangesTab({ health, readonly = false }: IpRangesTabProps) {
+export default function IpRangesTab({ health }: IpRangesTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
@@ -216,7 +214,7 @@ export default function IpRangesTab({ health, readonly = false }: IpRangesTabPro
               }}
               disabled={disabled || busy || saving || loading || routeMode == null}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger aria-label="Режим маршрутов" className="w-full">
                 <SelectValue placeholder={loading ? 'Загрузка…' : 'Неизвестно'} />
               </SelectTrigger>
               <SelectContent>
@@ -284,7 +282,7 @@ export default function IpRangesTab({ health, readonly = false }: IpRangesTabPro
         </div>
       </StatusPanel>
 
-      <AutoResolveSection health={health} readonly={readonly} onRangesChanged={() => void load()} />
+      <AutoResolveSection health={health} onRangesChanged={() => void load()} />
     </div>
   )
 }

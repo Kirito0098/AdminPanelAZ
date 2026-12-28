@@ -1,3 +1,4 @@
+from datetime import datetime
 import asyncio
 import json
 import logging
@@ -21,6 +22,7 @@ from app.schemas import (
     ResourceHistoryPoint,
     ResourceHistoryResponse,
 )
+from app.services.connection_history import BUCKET_SECONDS as CONNECTION_BUCKET_SECONDS
 from app.services.connection_history import query_connection_history
 from app.services.monitoring_overview import (
     build_federated_monitoring_overview,
@@ -34,8 +36,10 @@ from app.services.node_remote_cache import (
 )
 from app.services.panel_resource_collector import collect_panel_metrics
 from app.services.panel_resource_metrics import VALID_PERIODS as PANEL_VALID_PERIODS
+from app.services.panel_resource_metrics import BUCKET_SECONDS as PANEL_BUCKET_SECONDS
 from app.services.panel_resource_metrics import query_history as query_panel_history
-from app.services.resource_metrics import VALID_PERIODS, query_history
+from app.services.resource_metrics import BUCKET_SECONDS as RESOURCE_BUCKET_SECONDS
+from app.services.resource_metrics import VALID_PERIODS, history_gaps, query_history
 from app.services.stream_ticket import (
     admin_from_stream_ticket,
     stream_access_allowed,
@@ -154,7 +158,7 @@ def monitoring_incidents(
 
 
 @router.get("/stream")
-async def monitoring_stream(
+def monitoring_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
     scope: str = Query(default="node", pattern="^(node|all)$"),
@@ -213,6 +217,14 @@ async def monitoring_stream(
     )
 
 
+def _gaps(points: list[dict], bucket_seconds: int, interval_seconds: int | None = None) -> list[datetime]:
+    return history_gaps(
+        [point["timestamp"] for point in points],
+        bucket_seconds,
+        interval_seconds=int(interval_seconds or get_settings().resource_metrics_interval_seconds or 60),
+    )
+
+
 @router.get("/resource-history", response_model=ResourceHistoryResponse)
 def resource_history(
     period: str = "1d",
@@ -232,6 +244,7 @@ def resource_history(
         period=period,
         sample_count=sample_count,
         points=[ResourceHistoryPoint(**p) for p in points],
+        gaps=_gaps(points, RESOURCE_BUCKET_SECONDS[period]),
     )
 
 
@@ -261,6 +274,7 @@ def connection_history(
         scope=scope,
         ha_mode=ha_mode,
         points=[ConnectionHistoryPoint(**p) for p in points],
+        gaps=_gaps(points, CONNECTION_BUCKET_SECONDS[period]),
     )
 
 
@@ -280,6 +294,7 @@ def panel_resource_history(
         period=period,
         sample_count=sample_count,
         points=[PanelResourceHistoryPoint(**p) for p in points],
+        gaps=_gaps(points, PANEL_BUCKET_SECONDS[period], get_settings().panel_resource_metrics_interval_seconds),
     )
 
 

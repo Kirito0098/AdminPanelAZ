@@ -12,7 +12,7 @@ import {
 } from '@/api/client'
 import { authenticatePasskey } from '@/lib/passkeys'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import Spinner from '@/components/ui/Spinner'
@@ -38,14 +38,13 @@ export default function LoginPage() {
   const [tgBot, setTgBot] = useState('')
   const [tgOidcStartUrl, setTgOidcStartUrl] = useState('')
   const [tgLegacyEnabled, setTgLegacyEnabled] = useState(false)
-  const [tgLoginReason, setTgLoginReason] = useState<string | null>(null)
-  const [telegramModuleEnabled, setTelegramModuleEnabled] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [needs2FA, setNeeds2FA] = useState(false)
   const [passkeyAvailable, setPasskeyAvailable] = useState(false)
   const [totpAvailable, setTotpAvailable] = useState(true)
   const [tempToken, setTempToken] = useState('')
   const [totpCode, setTotpCode] = useState('')
+  const [codeError, setCodeError] = useState('')
   const telegramLoginRef = useRef<HTMLDivElement>(null)
   const telegramAuthCallback = useMemo(
     () => (typeof window !== 'undefined' ? publicApiUrl('/auth/telegram') : ''),
@@ -102,15 +101,8 @@ export default function LoginPage() {
     getTelegramLoginConfig()
       .catch(() => null)
       .then((tgConfig) => {
-        if (!tgConfig) {
-          setTgLoginReason('Не удалось загрузить настройки Telegram')
-          return
-        }
-        if (tgConfig.module_enabled === false) {
-          setTelegramModuleEnabled(false)
-          setTgLoginReason('Модуль Telegram отключён в настройках модулей')
-          return
-        }
+        // Почему вход через Telegram не настроен, видно в разделе «Telegram», а не посетителю.
+        if (!tgConfig || tgConfig.module_enabled === false) return
         setTgOidcStartUrl('')
         setTgLegacyEnabled(false)
         setTgBot('')
@@ -126,24 +118,6 @@ export default function LoginPage() {
             setTgBot(tgConfig.bot_username)
           }
         }
-
-        if (tgConfig.enabled) {
-          setTgLoginReason(null)
-          return
-        }
-        if (method === 'oidc' && tgConfig.auth_method === 'oidc' && !tgConfig.oidc_start_url) {
-          setTgLoginReason('OpenID Connect выбран, но Client ID/Secret не заполнены')
-          return
-        }
-        if (method === 'legacy' && !tgConfig.bot_username) {
-          setTgLoginReason('Укажите токен и username бота на вкладке «Бот и авторизация»')
-          return
-        }
-        if (!method) {
-          setTgLoginReason('Настройте вход в разделе «Telegram → Бот и авторизация»')
-          return
-        }
-        setTgLoginReason('Завершите настройку выбранного способа входа')
       })
   }, [])
 
@@ -185,6 +159,7 @@ export default function LoginPage() {
     setNeeds2FA(false)
     setTempToken('')
     setTotpCode('')
+    setCodeError('')
     setPasskeyAvailable(false)
     setTotpAvailable(true)
   }
@@ -227,7 +202,8 @@ export default function LoginPage() {
       const needsCaptcha =
         err instanceof ApiError &&
         (err.status === 400 || msg.toLowerCase().includes('капч'))
-      notifyError(msg)
+      if (needs2FA && err instanceof ApiError && !msg.includes('истекла')) setCodeError(msg)
+      else notifyError(msg)
       if (needsCaptcha) {
         setCaptchaRequired(true)
         await refreshCaptcha()
@@ -260,7 +236,7 @@ export default function LoginPage() {
           <div className="mx-auto mb-2 flex h-14 w-14 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Shield size={28} />
           </div>
-          <CardTitle className="text-2xl">Панель администратора</CardTitle>
+          <h1 className="text-2xl font-semibold leading-none tracking-tight">Панель администратора</h1>
           <CardDescription>Вход в панель</CardDescription>
         </CardHeader>
         <CardContent className="min-w-0">
@@ -298,15 +274,26 @@ export default function LoginPage() {
                 {totpAvailable ? (
                   <div className="space-y-2">
                     <Label htmlFor="totp" className="text-sm">
-                      Код 2FA
+                      Код из приложения или резервный
                     </Label>
                     <Input
                       id="totp"
                       value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value.replace(/\s/g, ''))}
+                      onChange={(e) => {
+                        setTotpCode(e.target.value.replace(/\s/g, ''))
+                        setCodeError('')
+                      }}
                       placeholder="123456"
                       autoComplete="one-time-code"
+                      autoFocus
+                      aria-invalid={Boolean(codeError)}
+                      aria-describedby={codeError ? 'totp-error' : undefined}
                     />
+                    {codeError && (
+                      <p id="totp-error" role="alert" className="text-sm text-destructive">
+                        {codeError}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   !passkeyAvailable && (
@@ -376,11 +363,6 @@ export default function LoginPage() {
                 )}
               </Button>
             )}
-            {telegramModuleEnabled && !tgOidcStartUrl && !tgBot && tgLoginReason && (
-              <p className="rounded-md border border-dashed px-3 py-2 text-center text-xs text-muted-foreground">
-                {tgLoginReason}
-              </p>
-            )}
           </form>
           {(tgOidcStartUrl || tgLegacyEnabled) && (
             <div className="space-y-3 border-t pt-4">
@@ -396,9 +378,6 @@ export default function LoginPage() {
                 <div className="max-w-full overflow-hidden">
                   <div ref={telegramLoginRef} className="flex min-h-[44px] max-w-full justify-center overflow-hidden" />
                 </div>
-              )}
-              {telegramModuleEnabled && tgLoginReason && (tgOidcStartUrl || tgBot) && (
-                <p className="text-center text-xs text-muted-foreground">{tgLoginReason}</p>
               )}
             </div>
           )}

@@ -48,6 +48,16 @@ def parse_relay_node_ids(raw: str) -> list[int]:
     return [int(part) for part in raw.split(",") if part.strip()]
 
 
+def forget_relay_node(db, node_id: int) -> None:
+    """A new node may get the id of a deleted one: it must not start receiving the bot token."""
+    from app.services.app_setting_store import _get_setting, _set_setting
+
+    ids = parse_relay_node_ids(_get_setting(db, RELAY_NODES_SETTING))
+    if node_id in ids:
+        _set_setting(db, RELAY_NODES_SETTING, ",".join(str(item) for item in ids if item != node_id))
+        db.commit()
+
+
 def current_relay_setting() -> str:
     """Relay node ids as stored ("3,1,5"), or "" when Telegram is reached directly."""
     from app.database import SessionLocal

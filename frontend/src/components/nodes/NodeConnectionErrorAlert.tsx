@@ -25,9 +25,9 @@ export default function NodeConnectionErrorAlert({
           </>
         ) : transport === 'mtls' ? (
           <>
-            Панель подключается по HTTPS, а узел отвечает по HTTP. Временно отключите глобальный{' '}
-            <code className="text-xs">NODE_AGENT_MTLS_ENABLED</code> в <code className="text-xs">.env</code>{' '}
-            или сбросьте флаг mTLS для узла вручную.
+            Панель подключается по HTTPS, а узел отвечает по HTTP: на нём выключен mTLS или его переустановили.
+            Переключите способ связи на <strong>HTTP</strong>, затем снова на <strong>HTTPS + mTLS</strong> — панель
+            выдаст узлу новые сертификаты.
           </>
         ) : isProxy ? (
           <>

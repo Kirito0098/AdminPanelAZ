@@ -13,6 +13,7 @@ from app.services.chart_timezone import (
     naive_utc_to_local,
     resolve_chart_timezone,
 )
+from app.services.traffic.sample_query import created_at_not_indexed
 from app.services.traffic.period import (
     TrafficPeriodError,
     TrafficPeriodWindow,
@@ -155,8 +156,8 @@ def _aggregate_rows(base_query, bucket, protocol_filter, tz):
                 func.sum(case((network == "antizapret", delta), else_=0)).label("antizapret_bytes"),
             )
             .filter(
-                UserTrafficSample.created_at >= seg_start,
-                UserTrafficSample.created_at < seg_end,
+                created_at_not_indexed() >= seg_start,
+                created_at_not_indexed() < seg_end,
             )
             .group_by(bucket_key, protocol)
         )
@@ -286,9 +287,9 @@ def fetch_traffic_chart(
         UserTrafficSample.common_name.in_(traffic_client_name_variants(db, scope_ids, client)),
     )
     if since_dt is not None:
-        base_query = base_query.filter(UserTrafficSample.created_at >= since_dt)
+        base_query = base_query.filter(created_at_not_indexed() >= since_dt)
     if until_dt is not None:
-        base_query = base_query.filter(UserTrafficSample.created_at < until_dt)
+        base_query = base_query.filter(created_at_not_indexed() < until_dt)
 
     if bucket == "minute5":
         samples = base_query.order_by(UserTrafficSample.created_at.asc()).all()

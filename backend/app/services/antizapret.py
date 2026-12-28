@@ -1,3 +1,4 @@
+import fcntl
 import functools
 import io
 import logging
@@ -8,8 +9,10 @@ import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,7 @@ from app.config import get_settings
 from app.models import VpnType
 from app.schemas import MonitoringService, OpenVpnClient, WireGuardPeer
 from app.services.antizapret_backup import AntizapretBackupService
+from app.services.cidr.list_files import write_list_text
 from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
@@ -58,6 +62,11 @@ PROFILE_FILE_SUFFIXES = frozenset({".ovpn", ".conf"})
 EASYRSA3_ROOT = Path("/etc/openvpn/easyrsa3")
 EASYRSA_INDEX_PATH = EASYRSA3_ROOT / "pki" / "index.txt"
 EASYRSA_BIN = "/usr/share/easy-rsa/easyrsa"
+
+# client.sh правит общие конфиги через ``sed -i``: параллельный запуск возвращает удалённого клиента.
+CLIENT_SCRIPT_LOCK = Path(os.environ.get("ANTIZAPRET_CLIENT_LOCK", "/run/antizapret-client.lock"))
+CLIENT_SCRIPT_LOCK_WAIT_SECONDS = 120.0
+_CLIENT_SCRIPT_READ_COMMANDS = frozenset({"3", "6"})
 
 # EasyRSA refuses to revoke a certificate that is already revoked. Such a client is already dead,
 # so deleting it must clean the leftover files instead of failing the whole operation.
@@ -135,6 +144,31 @@ def openvpn_patch_build_agent_timeout_seconds() -> float:
     return _panel_timeout_for_budget(OPENVPN_PATCH_BUILD_TIMEOUT_SECONDS)
 
 
+@contextmanager
+def _client_files_lock() -> Iterator[None]:
+    """One client.sh/easyrsa change at a time, across threads and panel processes."""
+    try:
+        handle = CLIENT_SCRIPT_LOCK.open("a+", encoding="utf-8")
+    except OSError:
+        logger.warning("cannot open %s, continuing unlocked", CLIENT_SCRIPT_LOCK, exc_info=True)
+        yield
+        return
+    with handle:
+        deadline = time.monotonic() + CLIENT_SCRIPT_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Узел занят другой операцией с клиентами, команда не выполнена — повторите через минуту",
+                    ) from None
+                time.sleep(0.05)
+        yield
+
+
 def _kill_process_group(proc: subprocess.Popen) -> None:
     """Kill the whole doall.sh tree: update.sh/parse.sh/curl keep writing config/ after a timeout."""
     try:
@@ -208,14 +242,16 @@ class AntiZapretService:
                 detail=f"Скрипт AntiZapret не найден: {self.client_script}",
             )
         cmd = [str(self.client_script), *args]
+        lock = nullcontext() if args[0] in _CLIENT_SCRIPT_READ_COMMANDS else _client_files_lock()
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            with lock:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
@@ -290,15 +326,16 @@ class AntiZapretService:
     def _run_easyrsa(self, *args: str, timeout: int = 120) -> str:
         env = {**os.environ, "LC_ALL": "C", "EASYRSA_PKI": str(EASYRSA_INDEX_PATH.parent), "EASYRSA_CRL_DAYS": "3650"}
         try:
-            result = subprocess.run(
-                [EASYRSA_BIN, *args],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-                env=env,
-                cwd=str(EASYRSA3_ROOT),
-            )
+            with _client_files_lock():
+                result = subprocess.run(
+                    [EASYRSA_BIN, *args],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                    env=env,
+                    cwd=str(EASYRSA3_ROOT),
+                )
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
@@ -419,7 +456,8 @@ class AntiZapretService:
         clients: list[str] = []
         for line in output.splitlines():
             line = line.strip()
-            if line and not line.startswith("OpenVPN") and line != "client names:":
+            # The header has spaces; a client may be named OpenVPN-something.
+            if line and not (line.startswith("OpenVPN") and " " in line) and line != "client names:":
                 clients.append(line)
         return clients
 
@@ -459,7 +497,8 @@ class AntiZapretService:
         clients: list[str] = []
         for line in output.splitlines():
             line = line.strip()
-            if line and not line.startswith("WireGuard") and line != "client names:":
+            # The header has spaces; a client may be named WireGuard-something.
+            if line and not (line.startswith("WireGuard") and " " in line) and line != "client names:":
                 clients.append(line)
         return clients
 
@@ -791,7 +830,8 @@ class AntiZapretService:
         if filename in KRESD_CUSTOM_UNITS:
             self._write_kresd_custom(path, content)
             return
-        path.write_text(content, encoding="utf-8")
+        # Resolved: replacing a symlink would leave its target stale.
+        write_list_text(path.resolve(), content)
 
     def _write_kresd_custom(self, path: Path, content: str) -> None:
         """Write custom.lua / custom2.lua / custom3.lua and restart its kresd; restore the old file if kresd fails."""

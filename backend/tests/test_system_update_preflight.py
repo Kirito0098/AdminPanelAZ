@@ -122,7 +122,7 @@ def test_update_aborts_before_pull_when_preflight_blocks(tmp_path: Path, monkeyp
         lambda *_args, **_kwargs: {"blocked": True, "reason": "готовой сборки нет"},
     )
 
-    def fail_pull(_repo):
+    def fail_pull(*_args):
         raise AssertionError("git pull не должен вызываться после отказа предпроверки")
 
     monkeypatch.setattr(system_update, "git_pull", fail_pull)
@@ -148,7 +148,7 @@ def test_update_without_fallback_permission_does_not_run_npm(tmp_path: Path, mon
         "update_frontend_preflight",
         lambda *_args, **_kwargs: {"blocked": False, "reason": "готовой сборки нет"},
     )
-    monkeypatch.setattr(system_update, "git_pull", lambda _repo: {"success": True, "output": "pull", "error": None})
+    monkeypatch.setattr(system_update, "git_pull", lambda *_args: {"success": True, "output": "pull", "error": None})
     monkeypatch.setattr(
         system_update,
         "install_frontend_artifact",

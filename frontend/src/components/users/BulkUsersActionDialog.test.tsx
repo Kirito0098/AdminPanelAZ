@@ -23,6 +23,8 @@ vi.mock('@/api/client', () => api)
 vi.mock('@/api/users', () => usersApi)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 
+const users = (ids: number[]) => ids.map((id) => ({ id, username: `u${id}` }))
+
 const okResult = {
   total: 2,
   succeeded: 2,
@@ -45,11 +47,11 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
   it('повторное применение после очистки выбора шлёт исходных абонентов, а не весь фильтр', async () => {
     const onDone = vi.fn()
     const view = render(
-      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1, 2]} onDone={onDone} />,
+      <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2])} onDone={onDone} />,
     )
 
     expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
     expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
       action: 'extend',
@@ -59,11 +61,11 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
     expect(await screen.findByText(/Успешно: 2/)).toBeTruthy()
 
     view.rerender(
-      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1, 2, 3, 4]} onDone={onDone} />,
+      <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2, 3, 4])} onDone={onDone} />,
     )
 
     expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(2))
     expect(usersApi.bulkUsers.mock.calls[1][0]).toMatchObject({
       action: 'extend',
@@ -75,7 +77,7 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
 describe('BulkUsersActionDialog: лимит трафика', () => {
   function renderLimit(initial = '') {
     const view = render(
-      <BulkUsersActionDialog open explicitSelection onOpenChange={vi.fn()} userIds={[1]} onDone={vi.fn()} />,
+      <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1])} onDone={vi.fn()} />,
     )
     fireEvent.change(screen.getByLabelText('Действие'), {
       target: { value: 'set_traffic_limit' },
@@ -88,7 +90,7 @@ describe('BulkUsersActionDialog: лимит трафика', () => {
   it.each(['abc', '-1', '0', '10abc'])('не отправляет мусорный ввод %j и не снимает лимит', async (raw) => {
     const { input } = renderLimit(raw)
 
-    const button = screen.getByRole('button', { name: 'Применить' }) as HTMLButtonElement
+    const button = screen.getByRole('button', { name: /: \d+$/ }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
     expect(screen.getByText(/положительное число/i)).toBeTruthy()
     fireEvent.click(button)
@@ -99,7 +101,7 @@ describe('BulkUsersActionDialog: лимит трафика', () => {
   it('отправляет положительный лимит в байтах', async () => {
     renderLimit('100')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
     expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
       action: 'set_traffic_limit',
@@ -111,7 +113,7 @@ describe('BulkUsersActionDialog: лимит трафика', () => {
   it('пустое поле снимает лимит как null', async () => {
     renderLimit('')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
     expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
       action: 'set_traffic_limit',
@@ -128,7 +130,7 @@ describe('BulkUsersActionDialog: удаление', () => {
     screen.getByRole('button', { name: /^Удалить/ }) as HTMLButtonElement
 
   it('отправляет число и фразу только после ввода фразы, а при новом открытии сбрасывает действие', async () => {
-    const props = { onOpenChange: vi.fn(), userIds: [1, 2], onDone: vi.fn(), explicitSelection: true }
+    const props = { onOpenChange: vi.fn(), targets: users([1, 2]), onDone: vi.fn() }
     const view = render(<BulkUsersActionDialog open {...props} />)
     chooseDelete()
     expect(submitButton().disabled).toBe(true)
@@ -146,14 +148,5 @@ describe('BulkUsersActionDialog: удаление', () => {
     view.rerender(<BulkUsersActionDialog open={false} {...props} />)
     view.rerender(<BulkUsersActionDialog open {...props} />)
     expect((screen.getByLabelText('Действие') as HTMLSelectElement).value).toBe('extend')
-  })
-
-  it('не даёт удалить весь фильтр без отмеченных абонентов', () => {
-    render(
-      <BulkUsersActionDialog open onOpenChange={vi.fn()} userIds={[1, 2]} explicitSelection={false} onDone={vi.fn()} />,
-    )
-    chooseDelete()
-    expect(submitButton().disabled).toBe(true)
-    expect(document.getElementById('bulkDeletePhrase')).toBeNull()
   })
 })

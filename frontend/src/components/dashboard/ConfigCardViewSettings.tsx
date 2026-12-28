@@ -2,13 +2,7 @@ import { Pipette, SlidersHorizontal } from 'lucide-react'
 import { useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Input } from '@/components/ui/input'
 import {
   ACCENT_OPTIONS,
@@ -64,8 +58,8 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover>
+      <PopoverTrigger asChild>
         <Button
           type="button"
           variant="outline"
@@ -76,17 +70,18 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
         >
           <SlidersHorizontal size={16} />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-72 p-3">
-        <DropdownMenuLabel className="px-0 text-xs font-medium text-muted-foreground">
+      </PopoverTrigger>
+      <PopoverContent align="end" aria-label="Настройки карточек" className="w-72 p-3">
+        <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Столбцы
-        </DropdownMenuLabel>
+        </p>
         <div className="mb-3 flex flex-wrap items-center gap-1 rounded-xl border bg-muted/30 p-1">
           {GRID_COLS_OPTIONS.map((option) => (
             <Button
               key={option.value}
               type="button"
               size="sm"
+              aria-pressed={prefs.gridCols === option.value}
               variant={prefs.gridCols === option.value ? 'default' : 'ghost'}
               className="h-7 flex-1 px-2 text-xs"
               onClick={() => setGridCols(option.value)}
@@ -96,11 +91,11 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           ))}
         </div>
 
-        <DropdownMenuSeparator className="my-2" />
+        <div className="my-2 h-px bg-border" />
 
-        <DropdownMenuLabel className="px-0 text-xs font-medium text-muted-foreground">
+        <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Показывать
-        </DropdownMenuLabel>
+        </p>
         <div className="mb-3 max-h-48 space-y-2 overflow-y-auto pr-1">
           {FIELD_KEYS.map((key) => (
             <label
@@ -116,11 +111,11 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           ))}
         </div>
 
-        <DropdownMenuSeparator className="my-2" />
+        <div className="my-2 h-px bg-border" />
 
-        <DropdownMenuLabel className="px-0 text-xs font-medium text-muted-foreground">
+        <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Цвет кнопок
-        </DropdownMenuLabel>
+        </p>
         <div className="flex flex-wrap items-center gap-2">
           {ACCENT_OPTIONS.map((option) => {
             const active = prefs.buttonAccent === option.value
@@ -208,9 +203,9 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           </div>
         )}
         <p className="mt-2 text-[10px] leading-snug text-muted-foreground">
-          «По умолчанию» — VPN cyan, AntiZapret amber. Остальные и свой цвет — единый акцент всех кнопок.
+          «По умолчанию» — VPN бирюзовый, AntiZapret янтарный. Остальные и свой цвет — единый акцент всех кнопок.
         </p>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverContent>
+    </Popover>
   )
 }

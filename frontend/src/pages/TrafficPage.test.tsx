@@ -146,7 +146,7 @@ describe('TrafficPage сброс статистики', () => {
 
     const dialog = await openResetDialog()
     expect(within(dialog).getByText('Сбросить статистику трафика?')).toBeTruthy()
-    expect(within(dialog).getByText(/Будет удалена накопленная статистика за всё время/)).toBeTruthy()
+    expect(within(dialog).getByText(/Будет удалена вся накопленная статистика/)).toBeTruthy()
     expect(
       within(dialog).getByText('Отменить нельзя — восстановить старые цифры невозможно.'),
     ).toBeTruthy()

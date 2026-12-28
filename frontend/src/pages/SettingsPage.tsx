@@ -57,6 +57,9 @@ export default function SettingsPage() {
   const { confirm, dialogProps } = useConfirmDialog()
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [users, setUsers] = useState<User[]>([])
+  const [usersLoading, setUsersLoading] = useState(true)
+  const [usersError, setUsersError] = useState<string | null>(null)
+  const [usersReload, setUsersReload] = useState(0)
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newRole, setNewRole] = useState<UserRole>('user')
@@ -106,18 +109,20 @@ export default function SettingsPage() {
     const loadUsersList = async () => {
       try {
         const list = await getUsers()
-        if (!cancelled) setUsers(list)
+        if (cancelled) return
+        setUsers(list)
+        setUsersError(null)
       } catch (err) {
-        if (!cancelled) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки пользователей')
-        }
+        if (!cancelled) setUsersError(err instanceof ApiError ? err.message : 'Ошибка загрузки пользователей')
+      } finally {
+        if (!cancelled) setUsersLoading(false)
       }
     }
     void loadUsersList()
     return () => {
       cancelled = true
     }
-  }, [activeSection, isAdmin, user?.role, notifyError])
+  }, [activeSection, isAdmin, user?.role, usersReload])
 
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault()
@@ -276,6 +281,9 @@ export default function SettingsPage() {
         return (
           <UsersTab
             users={users}
+            loading={usersLoading}
+            loadError={usersError}
+            onReload={() => setUsersReload((n) => n + 1)}
             currentUserId={user?.id}
             newUsername={newUsername}
             newPassword={newPassword}

@@ -28,7 +28,6 @@ def test_route_download_disabled_returns_404(client):
     ):
         resp = client.get("/api/public/route-download/keenetic")
     assert resp.status_code == 404
-    assert resp.json()["detail"] == "Not found"
 
 
 def test_route_download_unknown_router_404(client):

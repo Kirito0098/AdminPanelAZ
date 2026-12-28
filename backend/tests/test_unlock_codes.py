@@ -1359,7 +1359,7 @@ def test_list_unlock_codes_comment_filter_case_insensitive(db):
         code_expires_at=datetime(2031, 1, 1, tzinfo=timezone.utc),
         creator=admin,
         code="COMMENT-011",
-        comment="подарок сотрудникам",
+        comment="Подарок Сотрудникам",
     )
     create_unlock_code(
         db,
@@ -1778,3 +1778,22 @@ def test_create_unlock_code_rejects_expiry_in_the_past(db):
         )
 
     assert db.query(UnlockCode).count() == 0
+
+
+def test_redeem_refused_when_client_traffic_limit_keeps_access_closed(db):
+    """Продление не сбросит собственный лимит клиента: код должен остаться неиспользованным."""
+    node = _make_node(db)
+    admin = _make_user(db)
+    owner = _make_user(db, username="ivan", role=UserRole.user)
+    _owned_client(
+        db, node.id, owner.id, "ivan", datetime.utcnow() + timedelta(days=5),
+        is_permanent_blocked=True, block_reason="traffic_limit",
+    )
+    code = _owner_code(db, admin, "TRAFFIC-LIMIT")
+
+    for user_id in (None, owner.id):
+        with pytest.raises(ValueError):
+            _redeem_at_owner_now(db, code="TRAFFIC-LIMIT", client_name="ivan", node_id=node.id, user_id=user_id)
+
+    db.expire_all()
+    assert db.get(UnlockCode, code.id).redemption_count == 0

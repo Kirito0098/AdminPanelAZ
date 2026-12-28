@@ -53,6 +53,10 @@ _REDEEM_CLIENT_NOT_ALLOWED_MESSAGE = (
 _REDEEM_PROTOCOL_MISMATCH_MESSAGE = (
     "Ключ не подходит к протоколам вашего конфига. Напишите администратору."
 )
+_REDEEM_TRAFFIC_LIMIT_MESSAGE = (
+    "Исчерпан лимит трафика: ключ продлевает срок, но доступ не откроет. "
+    "Ключ не использован, обратитесь к администратору."
+)
 _REDEEM_MANUAL_BLOCK_MESSAGE = (
     "Аккаунт заблокирован администратором — продление ключом недоступно. "
     "Напишите администратору."
@@ -322,12 +326,9 @@ def list_unlock_codes(
     if not include_revoked:
         query = query.filter(UnlockCode.revoked_at.is_(None))
     if comment_query:
-        needle = comment_query.strip().casefold()
+        needle = comment_query.strip().lower()
         if needle:
-            # SQLite ILIKE is ASCII-only; casefold the needle in Python and match
-            # against lower(column) so Latin is case-insensitive; Cyrillic comments
-            # are typically stored lowercase and match the casefolded needle.
-            query = query.filter(func.lower(UnlockCode.comment).like(f"%{needle}%"))
+            query = query.filter(func.ulower(UnlockCode.comment).like(f"%{needle}%"))
     query = query.order_by(UnlockCode.created_at.desc(), UnlockCode.id.desc())
     if limit is not None:
         query = query.limit(limit)
@@ -499,7 +500,8 @@ def _clear_policy_block(row, *, actor: str) -> None:
     # Check the permanent flag even if reconcile rewrote block_reason to access_expired.
     if row.is_permanent_blocked:
         return
-    if reason in ("manual_permanent", "manual_temp"):
+    # A new term does not lift an exhausted traffic limit either.
+    if reason in ("manual_permanent", "manual_temp", "traffic_limit", "user_traffic_limit"):
         return
     row.is_temp_blocked = False
     row.is_permanent_blocked = False
@@ -517,7 +519,7 @@ def _is_manual_admin_block(row) -> bool:
     if reason in {"manual_permanent", "manual_temp", "user_suspended"}:
         return True
     if reason in USER_LEVEL_BLOCK_REASONS:
-        # user_traffic_limit — не админский бан: owner продлевает через unlock-код,
+        # user_traffic_limit — не админский бан: owner продлевает через ключ продления,
         # хук продления (on_user_access_extended) снимает блок и сбрасывает счётчик.
         # user_suspended обработан выше — такая активация запрещена.
         return reason == "user_suspended"
@@ -545,6 +547,22 @@ def _redeem_block_message(rows) -> str | None:
         if _is_manual_admin_block(row):
             return _REDEEM_MANUAL_BLOCK_MESSAGE
     return None
+
+
+def _stays_closed_by_traffic(db: Session, policy_rows: dict, protocols: list[str], owner: User | None) -> bool:
+    """True if a new term would not open anything: the traffic limit keeps every client closed."""
+    # Extending the owner resets the owner's own counter, a client extension does not.
+    closing = {"traffic_limit"} if owner is not None else {"traffic_limit", "user_traffic_limit"}
+    rows = [policy_rows.get(protocol) for protocol in protocols]
+    if owner is not None:
+        rows = []
+        for config in db.query(VpnConfig).filter(
+            VpnConfig.owner_id == owner.id, VpnConfig.ha_primary_config_id.is_(None)
+        ):
+            protocol = config.vpn_type.value
+            name = config.client_name if protocol == "openvpn" else config.client_name.lower()
+            rows.append(_policy_rows_for_client(db, config.node_id, name)[protocol])
+    return bool(rows) and all(row is not None and (row.block_reason or "") in closing for row in rows)
 
 
 def _require_unlock_codes_enabled() -> None:
@@ -682,6 +700,9 @@ def redeem_unlock_code(
         )
         if block_message is not None:
             raise ValueError(block_message)
+
+        if _stays_closed_by_traffic(db, policy_rows, protocols_applied, owner_user):
+            raise ValueError(_REDEEM_TRAFFIC_LIMIT_MESSAGE)
 
         # Atomic slot reservation — works on SQLite (page write lock) and Postgres.
         reserved = db.execute(

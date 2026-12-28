@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, Integer
@@ -125,6 +126,24 @@ def purge_old_samples(db: Session) -> int:
     if deleted:
         db.commit()
     return deleted
+
+
+def history_gaps(timestamps: list[datetime], bucket_seconds: int, *, interval_seconds: int = 60) -> list[datetime]:
+    """Starts of the buckets nobody filled (until now), so a chart breaks the line instead of joining the ends."""
+    buckets = sorted({int(ts.replace(tzinfo=timezone.utc).timestamp()) // bucket_seconds for ts in timestamps})
+    if not buckets:
+        return []
+    # A poll a little late leaves one empty minute; that is not an outage.
+    shortest = max(1, math.ceil(3 * interval_seconds / bucket_seconds))
+    current = int(datetime.now(timezone.utc).timestamp()) // bucket_seconds
+    gaps: list[datetime] = []
+    for previous, following in zip(buckets, [*buckets[1:], max(current, buckets[-1] + 1)], strict=True):
+        if following - previous - 1 >= shortest:
+            gaps.extend(
+                datetime.fromtimestamp(bucket * bucket_seconds, timezone.utc).replace(tzinfo=None)
+                for bucket in range(previous + 1, following)
+            )
+    return gaps
 
 
 def query_history(db: Session, node_id: int, period: str) -> tuple[list[dict[str, Any]], int]:

@@ -3,11 +3,15 @@ import time
 
 from datetime import datetime
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.services.plural import CLIENTS, plural_ru
 from app.auth import get_current_user, require_admin, tg_mini_token_allowed
 from app.database import get_db
 from app.models import Node, NodeSyncGroup, User, UserRole, VpnConfig, VpnType
@@ -45,12 +49,19 @@ from app.services.config_csv_ops import (
     should_import_async,
 )
 from app.services.config_tags import get_tags_for_configs, resolve_config_ids_by_tags
-from app.services.feature_guards import get_feature_service, require_vpn_type
+from app.services.file_download import attachment_response
+from app.services.client_portal import portal_node_label
+from app.services.feature_guards import get_feature_service, module_disabled_message, require_vpn_type
 from app.services.ip_restriction import ip_restriction_service
 from app.services.node_adapter import NodeAdapter
 from app.services.client_local_ip import build_client_local_ip_map
-from app.services.config_import import format_config_disk_sync_message, import_clients_from_disk
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.config_import import (
+    ConfigSyncRemovalNotConfirmed,
+    format_config_disk_sync_message,
+    import_clients_from_disk,
+    list_unmanaged_clients,
+)
+from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
 from app.services.node_sync.client_sync import (
     enqueue_maybe_replicate_cert_renew,
     maybe_replicate_config_metadata,
@@ -67,8 +78,8 @@ from app.services.openvpn_group import (
     list_openvpn_groups,
     set_user_openvpn_group,
 )
-from app.services.profile_delivery import load_node_remote_hosts
-from app.services.profile_download_name import enrich_profile_files
+from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
+from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
 from app.services.profile_files import profile_files_batch_key
 from app.services.vpn_profile_visibility import (
     POLICY_GROUP_TO_SETTING,
@@ -153,6 +164,21 @@ def _get_config_for_active_node(db: Session, config_id: int) -> VpnConfig | None
     return None
 
 
+def _get_config_for_viewer(db: Session, current_user: User, config_id: int) -> VpnConfig | None:
+    config = _get_config_for_active_node(db, config_id)
+    if config is not None or current_user.role == UserRole.admin:
+        return config
+    return (
+        db.query(VpnConfig)
+        .filter(
+            VpnConfig.id == config_id,
+            VpnConfig.owner_id == current_user.id,
+            VpnConfig.ha_primary_config_id.is_(None),
+        )
+        .first()
+    )
+
+
 def _ha_info_for_config(
     db: Session,
     config: VpnConfig,
@@ -197,6 +223,8 @@ def _to_response(
     viewer: User | None = None,
     owners: dict[int, User] | None = None,
     ha_groups: dict[int, NodeSyncGroup] | None = None,
+    node_label: str | None = None,
+    on_active_node: bool = True,
 ) -> VpnConfigResponse:
     if owners is not None:
         owner = owners.get(config.owner_id)
@@ -244,11 +272,24 @@ def _to_response(
         ha_sync_task_id=ha_sync_task_id,
         cert_renew_warning=cert_renew_warning,
         local_ip=local_ip,
+        node_label=node_label,
+        on_active_node=on_active_node,
     )
 
 
 def _list_accessible_configs(db: Session, current_user: User) -> list[VpnConfig]:
-    query = _scoped_config_query(db)
+    """Админ работает с активным узлом; абонент узел не переключает и видит свои конфиги на всех.
+
+    Доп. доступ выдан по имени без узла, поэтому действует только на активном: на другом
+    узле то же имя может быть у чужого клиента.
+    """
+    if current_user.role == UserRole.admin:
+        query = _scoped_config_query(db)
+    else:
+        query = db.query(VpnConfig).filter(
+            VpnConfig.ha_primary_config_id.is_(None),
+            or_(VpnConfig.owner_id == current_user.id, VpnConfig.node_id == _scoped_config_node_id(db)),
+        )
     return list_accessible_configs(db, current_user, query)
 
 
@@ -325,6 +366,33 @@ def _fetch_profile_files_map(
     return result
 
 
+def _profile_files_by_node(
+    db: Session,
+    configs: list[VpnConfig],
+    *,
+    openvpn_group: str | None,
+    visibility_policy: dict | None,
+) -> dict[int, list[dict[str, str]]]:
+    """Файлы с узла каждого конфига; молчащий чужой узел не прячет файлы остальных."""
+    scoped_node_id = _scoped_config_node_id(db)
+    by_node: dict[int, list[VpnConfig]] = {}
+    for config in configs:
+        by_node.setdefault(config.node_id, []).append(config)
+    result: dict[int, list[dict[str, str]]] = {}
+    for node_id, node_configs in by_node.items():
+        try:
+            adapter = get_active_adapter(db) if node_id == scoped_node_id else get_adapter_for_node(db.get(Node, node_id))
+            result.update(
+                _fetch_profile_files_map(
+                    adapter, node_configs, openvpn_group=openvpn_group, visibility_policy=visibility_policy
+                )
+            )
+        except HTTPException:
+            if len(by_node) == 1:
+                raise
+    return result
+
+
 def _viewer_visibility_policy(db: Session, current_user: User) -> dict:
     return resolve_effective_visible_vpn_profiles(db, current_user)
 
@@ -380,6 +448,15 @@ def get_visible_vpn_profiles(
     )
 
 
+@router.get("/unmanaged")
+def get_unmanaged_clients(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict[str, str]]:
+    """Клиенты активного узла, которых нет в панели."""
+    return list_unmanaged_clients(db, get_active_node(db))
+
+
 @router.get("/assignable", response_model=list[VpnConfigAssignableItem])
 def list_assignable_configs(
     db: Session = Depends(get_db),
@@ -423,15 +500,17 @@ def list_configs(
     openvpn_group = resolve_openvpn_group_for_user(db, current_user)
     configs = _list_accessible_configs(db, current_user)
     if tag_ids:
-        node_id = _scoped_config_node_id(db)
-        allowed_ids = {c.id for c in configs}
-        matched = set(resolve_config_ids_by_tags(db, node_id, tag_ids))
-        configs = [c for c in configs if c.id in matched and c.id in allowed_ids]
+        matched = {
+            config_id
+            for node_id in {c.node_id for c in configs}
+            for config_id in resolve_config_ids_by_tags(db, node_id, tag_ids)
+        }
+        configs = [c for c in configs if c.id in matched]
     adapter = get_active_adapter(db) if include_files else None
     files_map: dict[int, list[dict[str, str]]] = {}
-    if include_files and adapter is not None and configs:
-        files_map = _fetch_profile_files_map(
-            adapter,
+    if include_files and configs:
+        files_map = _profile_files_by_node(
+            db,
             configs,
             openvpn_group=openvpn_group,
             visibility_policy=visibility_policy,
@@ -439,8 +518,19 @@ def list_configs(
     tags_map = get_tags_for_configs(db, [c.id for c in configs]) if configs else {}
     owners = _owners_for_configs(db, configs)
     ha_groups = _sync_groups_for_configs(db, configs)
+    # У администратора в списке только активный узел: подписи и лишние запросы ему не нужны.
+    here_ids = {c.id for c in configs}
+    node_labels: dict[int, str] = {}
+    if current_user.role != UserRole.admin and configs:
+        scoped_node_id = _scoped_config_node_id(db)
+        here_ids = {c.id for c in configs if c.node_id == scoped_node_id}
+        node_labels = {
+            node.id: portal_node_label(node)
+            for node in db.query(Node).filter(Node.id.in_({c.node_id for c in configs})).all()
+        }
+    here = [c for c in configs if c.id in here_ids]
     local_ip_map: dict[str, str] = {}
-    if configs:
+    if here:
         try:
             ip_adapter = adapter or get_active_adapter(db)
             active = get_active_node(db)
@@ -448,7 +538,7 @@ def list_configs(
                 ip_adapter,
                 db,
                 node_id=active.id,
-                configs=configs,
+                configs=here,
             )
         except Exception:
             local_ip_map = {}
@@ -459,16 +549,18 @@ def list_configs(
             include_files=include_files,
             openvpn_group=openvpn_group,
             adapter=adapter,
-            profile_files=files_map.get(c.id) if include_files else None,
+            profile_files=files_map.get(c.id, []) if include_files else None,
             visibility_policy=visibility_policy,
             tags=[
                 ConfigTagResponse(id=t.id, name=t.name, color=t.color)
                 for t in tags_map.get(c.id, [])
             ],
-            local_ip=local_ip_map.get(c.client_name.strip().lower()),
+            local_ip=local_ip_map.get(c.client_name.strip().lower()) if c.id in here_ids else None,
             viewer=current_user,
             owners=owners,
             ha_groups=ha_groups,
+            node_label=node_labels.get(c.node_id),
+            on_active_node=c.id in here_ids,
         )
         for c in configs
     ]
@@ -493,9 +585,8 @@ def list_profile_files(
             ) from exc
         configs = [c for c in configs if c.id in id_set]
 
-    adapter = get_active_adapter(db)
-    files_map = _fetch_profile_files_map(
-        adapter,
+    files_map = _profile_files_by_node(
+        db,
         configs,
         openvpn_group=openvpn_group,
         visibility_policy=visibility_policy,
@@ -598,7 +689,7 @@ def import_configs_csv(
         )
         return background_task_service.build_accepted_payload(
             task,
-            f"Импорт {len(rows)} клиент(ов) поставлен в очередь",
+            f"Импорт поставлен в очередь: {plural_ru(len(rows), CLIENTS)}",
         )
 
     result = run_config_csv_import(
@@ -706,6 +797,25 @@ def create_config(
     )
 
 
+@router.get("/{config_id}/profile-file")
+def download_profile_file(
+    config_id: int,
+    path: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Скачать файл профиля: владелец, администратор или тот, кому выдан доступ к клиенту."""
+    if not get_feature_service().is_enabled("qr_downloads"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=module_disabled_message("qr_downloads"))
+    config = _get_config_for_viewer(db, current_user, config_id)
+    if config is None or not can_view_config(current_user, config, db):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Конфигурация не найдена")
+    adapter = get_adapter_for_node(db.get(Node, config.node_id))
+    _require_profile_path_allowed(db, current_user, config, path, adapter=adapter)
+    content = read_profile_files_for_delivery(adapter, [path], load_node_remote_hosts(db, config.node_id))[0]
+    return attachment_response(content, build_profile_download_filename(config.client_name, path=path))
+
+
 @router.get("/{config_id}", response_model=VpnConfigResponse)
 @tg_mini_token_allowed
 def get_config(
@@ -780,6 +890,7 @@ def delete_config(
 
 @router.post("/sync", response_model=MessageResponse)
 def sync_from_antizapret(
+    confirm_removed: Annotated[int, Query(ge=0, description="Сколько удалений из панели подтвердил человек")] = 0,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
     request: Request = None,
@@ -790,7 +901,13 @@ def sync_from_antizapret(
     if not owner:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Администратор не найден")
 
-    result = import_clients_from_disk(db, get_active_node(db), owner.id)
+    try:
+        result = import_clients_from_disk(db, get_active_node(db), owner.id, max_removals=confirm_removed)
+    except ConfigSyncRemovalNotConfirmed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "sync_removes_clients", "message": exc.message, "count": exc.count},
+        ) from exc
     log_action(
         db,
         action="config_sync",

@@ -184,6 +184,10 @@ ROOT_DIR="$FAKE_ROOT" bash -c '
   run_install_flow() { :; }
   detect_installed_panel() { :; }
   run_wizard_if_needed() { :; }
+  for fn in reinstall_roles apply_reinstall_roles check_os install_system_deps setup_backend setup_frontend; do
+    eval "$fn() { :; }"
+  done
+  reinstall_pending_file() { echo /dev/null; }
   NON_INTERACTIVE=true
   ACCEPT_DEFAULTS=false
   FORCE=false PANEL_WAS_INSTALLED=false KEEP_PANEL_SETTINGS=false ENV_BACKUP_DIR=x
@@ -214,6 +218,21 @@ ADMINPANELAZ_CONFIG_DIR="$CONFIG" bash -c '
   remove_system_config
 ' bash "$(extract "$ROOT_DIR/scripts/uninstall.sh" remove_system_config)"
 [[ ! -e "$CONFIG/mtls" ]] || fail "полное удаление должно убирать PKI"
+echo "  OK"
+
+echo "[test] обычное удаление оставляет ключи узлов вместе с базой, --purge убирает"
+uninstall_options() {
+  bash -c '
+    set -euo pipefail
+    NON_INTERACTIVE=true ACCEPT_DEFAULTS=false PURGE_REPO="$1"
+    eval "$2"
+    collect_uninstall_options args
+    echo "${args[*]}"
+  ' bash "$1" "$(extract "$ROOT_DIR/install.sh" keep_node_mtls_with_database)
+$(extract "$ROOT_DIR/install.sh" collect_uninstall_options)"
+}
+[[ "$(uninstall_options false)" == *--keep-agent-pki* ]] || fail "ключи узлов удаляются, хотя база остаётся"
+[[ "$(uninstall_options true)" != *--keep-agent-pki* ]] || fail "--purge должен убирать ключи узлов"
 echo "  OK"
 
 echo "All agent reinstall checks passed."

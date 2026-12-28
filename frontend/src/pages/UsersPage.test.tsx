@@ -43,7 +43,7 @@ const list = vi.hoisted(() => ({
   totalPages: 1,
   safePage: 0,
   pagedUsers: [] as unknown[],
-  bulkTargetIds: [] as unknown[],
+  selectedIds: [] as number[],
   pagedUserIds: [] as unknown[],
   allPageSelected: false,
   somePageSelected: false,
@@ -274,7 +274,7 @@ describe('UsersPage: деструктив из списка подтвержда
   it('удаление спрашивает последствие и удаляет только после подтверждения', async () => {
     renderPage()
 
-    expect(await screen.findByText('Всем в фильтре: 1')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Удалить andrew' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Удалить andrew' }))
 
     const dialog = await screen.findByRole('dialog')

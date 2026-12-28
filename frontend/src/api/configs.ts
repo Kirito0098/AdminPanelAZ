@@ -33,6 +33,10 @@ export async function getAssignableConfigs() {
   return apiFetch<AssignableConfig[]>('/configs/assignable')
 }
 
+export async function downloadProfileFile(configId: number, path: string) {
+  return apiFetchResponse(`/configs/${configId}/profile-file?path=${encodeURIComponent(path)}`)
+}
+
 export async function getConfigQuota() {
   return apiFetch<SelfServiceQuota>('/configs/quota')
 }
@@ -73,8 +77,14 @@ export async function updateConfig(
   })
 }
 
-export async function syncConfigs() {
-  return apiFetch<{ message: string }>('/configs/sync', { method: 'POST' })
+/** Клиенты активного узла, которых нет в панели. */
+export async function getUnmanagedClients() {
+  return apiFetch<{ client_name: string; vpn_type: VpnType }[]>('/configs/unmanaged')
+}
+
+/** Без подтверждения сервер отвечает 409 `sync_removes_clients`, если из панели пропадут клиенты. */
+export async function syncConfigs(confirmRemoved = 0) {
+  return apiFetch<{ message: string }>(`/configs/sync?confirm_removed=${confirmRemoved}`, { method: 'POST' })
 }
 
 export async function getConfigTags() {

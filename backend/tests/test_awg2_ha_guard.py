@@ -121,6 +121,19 @@ def test_awg2_mutating_ops_on_replica_are_forbidden(db, topology, monkeypatch, i
     assert adapter.calls == []
 
 
+@pytest.mark.parametrize("invoke", [_regenerate, _apply])
+def test_obfuscation_change_is_closed_on_primary(db, topology, monkeypatch, invoke):
+    primary, _replica, admin = topology
+    _active(monkeypatch, primary)
+    adapter = _adapter(monkeypatch)
+
+    with pytest.raises(HTTPException) as exc:
+        invoke(db, admin)
+
+    assert exc.value.status_code == 409
+    assert adapter.calls == []
+
+
 def test_restore_on_primary_still_works(db, topology, monkeypatch):
     primary, _replica, admin = topology
     _active(monkeypatch, primary)

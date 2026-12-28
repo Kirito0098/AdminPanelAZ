@@ -132,22 +132,6 @@ describe('WarperPage: роль', () => {
   })
 })
 
-describe('WarperPage: HA-реплика', () => {
-  it('показывает баннер «только просмотр»', async () => {
-    ha.activeNodeHa = {
-      role: 'replica',
-      primary_node_name: 'node-primary',
-      group_name: 'grp',
-      shared_domain: 'domain',
-    }
-    api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })
-
-    renderPage()
-
-    expect(await screen.findByText(/только просмотр/i)).toBeTruthy()
-  })
-})
-
 describe('WarperPage: частичный отказ загрузки', () => {
   it('показывает предупреждение при отказе статуса и даёт повторить', async () => {
     api.getWarperHealth.mockResolvedValue({ installed: true, active: true, conflict_antizapret_warp: false })

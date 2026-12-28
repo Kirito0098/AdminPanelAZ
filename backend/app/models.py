@@ -17,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database import Base
 from app.cidr_models import ProviderCidr  # noqa: F401 — re-export for backward-compatible imports
@@ -67,6 +67,7 @@ DEFAULT_TG_NOTIFY_EVENTS: dict[str, bool] = {
     "access_request": True,
     "user_message": True,
     "unlock_redeem": True,
+    "user_grace_cleanup": True,
 }
 
 # Категории колокольчика в панели. Единственный источник правды для API и фильтра ленты.
@@ -76,6 +77,7 @@ BELL_NOTIFY_CATEGORIES: tuple[str, ...] = ("requests", "security", "nodes", "ser
 # so a muted "settings_change" keeps HA drift muted after the split.
 TG_NOTIFY_EVENT_INHERITS: dict[str, str] = {
     "node_sync_drift": "settings_change",
+    "user_grace_cleanup": "access_request",
 }
 
 
@@ -123,6 +125,8 @@ class User(Base):
     )
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_counter_reset_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Usage since the reset, added by the traffic collector: statistics are pruned and configs are deleted.
+    traffic_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     # Chat abonent ↔ admin: время входа в режим переписки (None — режим выключен).
     chat_mode_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_blocked: Mapped[bool] = mapped_column(
@@ -136,6 +140,11 @@ class User(Base):
     vpn_configs: Mapped[list["VpnConfig"]] = relationship(back_populates="owner")
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(back_populates="user")
     webauthn_credentials: Mapped[list["WebAuthnCredential"]] = relationship(back_populates="user")
+
+    @validates("traffic_counter_reset_at")
+    def _restart_traffic_counter(self, _key: str, value: datetime | None) -> datetime | None:
+        self.traffic_used_bytes = 0
+        return value
 
     def get_tg_notify_events(self) -> dict[str, bool]:
         try:
@@ -284,6 +293,8 @@ class VpnConfigTagLink(Base):
 
 
 class ClientTemplate(Base):
+    """Feature removed; rows of old databases stay until their node is deleted."""
+
     __tablename__ = "client_templates"
     __table_args__ = (UniqueConstraint("node_id", "name", name="uq_client_template_node_name"),)
 
@@ -329,6 +340,8 @@ class NodeSyncGroup(Base):
     replica_node_ids: Mapped[str] = mapped_column(Text, default="[]")
     sync_mode: Mapped[str] = mapped_column(String(32), default="manual_full")
     sync_status: Mapped[SyncStatus] = mapped_column(Enum(SyncStatus), default=SyncStatus.unknown)
+    # New or changed membership: nothing is sent to the replicas until a full sync succeeds.
+    awaiting_first_sync: Mapped[bool] = mapped_column(Boolean, default=False)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_verify_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_sync_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -472,6 +485,8 @@ class WgAccessPolicy(Base):
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A block or unblock the node has not confirmed: the next policy sync repeats it.
+    runtime_pending: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -492,6 +507,8 @@ class AmneziaWg2AccessPolicy(Base):
     block_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_limit_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A block or unblock the node has not confirmed: the next policy sync repeats it.
+    runtime_pending: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -673,6 +690,7 @@ class UserActionLog(Base):
 
 class NodeResourceSample(Base):
     __tablename__ = "node_resource_sample"
+    __table_args__ = (Index("ix_node_resource_sample_node_created", "node_id", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id"), index=True)
@@ -936,6 +954,7 @@ class AlertRuleOperator(str, enum.Enum):
 class AlertRuleMetric(str, enum.Enum):
     ovpn_online_total = "ovpn_online_total"
     wg_online_total = "wg_online_total"
+    awg2_online_total = "awg2_online_total"
     nodes_online = "nodes_online"
     nodes_offline = "nodes_offline"
     node_offline_seconds = "node_offline_seconds"
@@ -954,6 +973,9 @@ class AlertRule(Base):
     cooldown_minutes: Mapped[int] = mapped_column(Integer, default=30)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Set while the condition holds; empty means the rule is back to normal.
+    active_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

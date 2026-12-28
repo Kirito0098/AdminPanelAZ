@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models import Node, VpnConfig, VpnType
 from app.services.client_portal import cleanup_deleted_client_records
+from app.services.monitoring_overview import _known_offline
 from app.services.node_manager import is_vpn_node, get_adapter_for_node
 from app.services.node_sync.client_sync import enqueue_maybe_replicate_delete, purge_ha_shadow_configs
 from app.services.node_sync.groups import find_sync_group_for_primary
@@ -122,7 +123,7 @@ def run_awg2_expire_once(db_session_factory: Callable[[], Session] = SessionLoca
         refreshed = 0
         for node_id in node_ids:
             node = db.get(Node, node_id)
-            if node is None or not is_vpn_node(node):
+            if node is None or not is_vpn_node(node) or _known_offline(node):
                 continue
             # One unreachable or un-provisioned node must not abort expiry for the others.
             try:

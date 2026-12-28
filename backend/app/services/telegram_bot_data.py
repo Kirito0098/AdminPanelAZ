@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
-from sqlalchemy.orm import Session
+from fastapi import HTTPException
+from sqlalchemy import or_
+from sqlalchemy.orm import Query, Session
 
-from app.models import User, VpnConfig
+from app.models import User, UserRole, VpnConfig
 from app.services.feature_guards import get_feature_service
 from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_sync.groups import find_sync_group_containing_node
 from app.services.traffic_limit import human_bytes
 from app.services.wireguard_status import wireguard_peer_is_online
 
@@ -115,6 +118,23 @@ def config_node_label(db: Session, config: VpnConfig) -> str:
     return node_labels(db, {config.node_id}).get(config.node_id, str(config.node_id))
 
 
+def viewer_configs_query(db: Session, user: User) -> Query:
+    """Свои конфиги на всех узлах, чужие только на активном; HA-тени скрыты.
+
+    Доп. доступ выдан по имени без узла: на другом узле то же имя может быть у чужого клиента.
+    """
+    query = db.query(VpnConfig).filter(VpnConfig.ha_primary_config_id.is_(None))
+    if user.role == UserRole.admin:
+        return query
+    try:
+        active = get_active_node(db)
+    except HTTPException:  # узлов нет или активный удалён
+        return query.filter(VpnConfig.owner_id == user.id)
+    group, _role = find_sync_group_containing_node(db, active.id)
+    node_id = group.primary_node_id if group else active.id
+    return query.filter(or_(VpnConfig.owner_id == user.id, VpnConfig.node_id == node_id))
+
+
 def list_user_configs(db: Session, user: User, *, node_id: int | None = None) -> list[VpnConfig]:
     """Доступные конфиги пользователя по всем узлам; HA-тени скрыты.
 
@@ -123,7 +143,7 @@ def list_user_configs(db: Session, user: User, *, node_id: int | None = None) ->
     """
     from app.services.config_access import list_accessible_configs
 
-    query = db.query(VpnConfig).filter(VpnConfig.ha_primary_config_id.is_(None))
+    query = viewer_configs_query(db, user)
     if node_id is not None:
         query = query.filter(VpnConfig.node_id == node_id)
     configs = list_accessible_configs(db, user, query)

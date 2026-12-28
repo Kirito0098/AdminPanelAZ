@@ -41,13 +41,12 @@ from app.schemas import (
     PasskeyAuthVerifyRequest,
     PasskeyCredentialResponse,
     PasskeyListResponse,
-    PasskeyRegisterOptionsRequest,
+    PasskeyReauthRequest,
     PasskeyRegisterOptionsResponse,
     PasskeyRegisterVerifyRequest,
     PasskeyRenameRequest,
     PasswordChangeRequest,
     PasswordChangeResponse,
-    TelegramOidcTokenRequest,
     Token,
     TwoFABackupCodesResponse,
     TwoFADisableRequest,
@@ -622,29 +621,6 @@ def _telegram_oidc_callback_response(request: Request, db: Session) -> RedirectR
         return _oidc_login_error_redirect(detail)
 
 
-@router.post("/telegram/oidc/token", response_model=Token)
-def telegram_oidc_token(
-    payload: TelegramOidcTokenRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    from app.services.feature_guards import get_feature_service
-
-    if not get_feature_service().is_enabled("telegram"):
-        raise HTTPException(status_code=503, detail="Модуль Telegram отключён")
-    oidc_enabled, client_id, client_secret = _get_telegram_oidc_settings(db)
-    if not oidc_enabled or not client_id or not client_secret:
-        raise HTTPException(status_code=503, detail="Telegram OpenID Connect не настроен")
-    try:
-        claims = verify_id_token(payload.id_token.strip(), client_id=client_id)
-        tg_id = telegram_id_from_claims(claims)
-    except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    user = _complete_telegram_login(db, request, tg_id, mini=False)
-    return _issue_token_pair(user, db, response, request)
-
-
 @router.get("/telegram")
 def telegram_login_callback(request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
     token, _, max_age = _get_telegram_auth_settings(db)
@@ -934,6 +910,7 @@ def twofa_regenerate_backup(
 
 
 def _require_passkey_reauth(
+    db: Session,
     user: User,
     *,
     token: str,
@@ -944,11 +921,13 @@ def _require_passkey_reauth(
     if current_password:
         require_sensitive_reauth(user, token=token, current_password=current_password)
         return
-    if totp_code:
-        if not verify_totp_code(user, totp_code):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Неверный код 2FA")
-        return
+    # Before the code: a one-time code was already spent on getting this challenge.
     if session_key and has_registration_challenge(session_key, user_id=user.id):
+        return
+    if totp_code:
+        require_valid_totp(user, totp_code)
+        # The challenge is written through another connection and would wait for this one.
+        db.commit()
         return
     require_sensitive_reauth(user, token=token)
 
@@ -956,12 +935,13 @@ def _require_passkey_reauth(
 @router.post("/passkeys/register/options", response_model=PasskeyRegisterOptionsResponse)
 def passkey_register_options(
     request: Request,
-    payload: PasskeyRegisterOptionsRequest | None = Body(default=None),
+    payload: PasskeyReauthRequest | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     token: str = Depends(oauth2_scheme),
 ):
     _require_passkey_reauth(
+        db,
         current_user,
         token=token,
         current_password=payload.current_password if payload else None,
@@ -980,6 +960,7 @@ def passkey_register_verify(
     token: str = Depends(oauth2_scheme),
 ):
     _require_passkey_reauth(
+        db,
         current_user,
         token=token,
         current_password=payload.current_password,
@@ -1037,9 +1018,18 @@ def passkey_rename(
 def passkey_delete(
     credential_id: int,
     request: Request,
+    payload: PasskeyReauthRequest | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
+    _require_passkey_reauth(
+        db,
+        current_user,
+        token=token,
+        current_password=payload.current_password if payload else None,
+        totp_code=payload.totp_code if payload else None,
+    )
     webauthn_service.delete_passkey(db, current_user, credential_id)
     if settings.audit_log_enabled:
         log_action(

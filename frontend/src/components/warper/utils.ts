@@ -20,6 +20,15 @@ export function warperToggleLabel(health: WarperHealthResponse | null): string {
   return 'Включить'
 }
 
+export function warperSwitchOffDialog(nodeLabel: string) {
+  return {
+    title: 'Выключить AZ-WARP полностью?',
+    description: `Узел: ${nodeLabel}. DNS-патч AZ-WARP будет убран из kresd.conf, автопатч при загрузке выключен, оба резолвера AntiZapret (kresd@1 и kresd@2) перезапустятся — несколько секунд клиенты не смогут разрешать имена.`,
+    confirmLabel: 'Выключить полностью',
+    destructive: true,
+  }
+}
+
 /** Shows the new switch position while saving and puts the previous one back if the save failed. */
 export async function saveSwitch<T>(
   previous: T,

@@ -17,7 +17,7 @@ Environment=ADMINPANELAZ_STATE_DIR=/var/lib/adminpanelaz
 ExecStart=/opt/AdminPanelAZ/scripts/systemd-exec-panel.sh
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=30
+TimeoutStopSec=45
 
 StandardOutput=journal
 StandardError=journal

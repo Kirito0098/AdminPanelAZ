@@ -18,11 +18,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import Node, NodeStatus, User, UserRole, VpnConfig, VpnType
+from app.models import Node, NodeStatus, User, UserConfigAccess, UserRole, VpnConfig, VpnType
 from app.services import node_adapter, telegram_bot_data
 from app.services.node_manager import set_active_node_id
 from app.services.profile_files import profile_files_batch_key
 from app.services.telegram_bot_handlers import configs as handler
+from app.services.telegram_bot_handlers import traffic as traffic_handler
 from app.services.telegram_bot_handlers.base import BotContext, load_telegram_bot_settings_snapshot
 
 
@@ -692,3 +693,33 @@ def test_bot_reads_from_the_node_are_short(ctx, nodes, configs, monkeypatch):
     handler._load_config_protocol_map(ctx, list(configs))
 
     assert limits == [node_adapter.QUICK_READ_TIMEOUT_SECONDS] * 3
+
+
+def test_name_grant_does_not_reach_a_namesake_on_another_node(db, nodes, user, configs, ctx, monkeypatch):
+    """Доступ выдан по имени без узла: бот не показывает и не отдаёт тёзку с неактивного узла."""
+    germany, usa = nodes
+    _local, mine_on_usa = configs
+    stranger = User(username="petr", password_hash="x", role=UserRole.user, is_active=True)
+    db.add(stranger)
+    db.flush()
+    granted, namesake = (
+        VpnConfig(node_id=node.id, client_name="shared", vpn_type=VpnType.openvpn, owner_id=stranger.id)
+        for node in nodes
+    )
+    db.add_all([granted, namesake, UserConfigAccess(user_id=user.id, config_group="shared")])
+    db.commit()
+
+    visible = {config.id for config in telegram_bot_data.list_user_configs(db, user)}
+    assert granted.id in visible and mine_on_usa.id in visible
+    assert namesake.id not in visible
+    assert asyncio.run(handler._get_accessible_config(ctx, granted.id)) is not None
+    assert asyncio.run(handler._get_accessible_config(ctx, namesake.id)) is None
+
+    monkeypatch.setattr(traffic_handler, "live_active_names_by_protocol_for_node", lambda _db, _node: {})
+    monkeypatch.setattr(
+        traffic_handler.TrafficCollectorService,
+        "get_summary",
+        lambda *_a, **_k: ([SimpleNamespace(common_name="shared")], None),
+    )
+    monkeypatch.setattr(traffic_handler, "_aggregate_clients", lambda found: [node_id for node_id, _row in found])
+    assert traffic_handler.collect_traffic(db, user)[0] == [germany.id]

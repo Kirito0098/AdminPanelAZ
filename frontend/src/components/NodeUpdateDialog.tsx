@@ -47,7 +47,7 @@ function GitBlock({ title, info }: { title: string; info: GitStatus | null }) {
           {info.error ? (
             <Badge variant="destructive">ошибка</Badge>
           ) : info.updates_available ? (
-            <Badge variant="destructive">{info.commits_behind ?? '?'} коммит(ов)</Badge>
+            <Badge variant="destructive">есть обновление</Badge>
           ) : (
             <Badge variant="success">актуально</Badge>
           )}

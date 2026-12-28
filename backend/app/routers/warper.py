@@ -58,7 +58,6 @@ from app.schemas import (
 from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
 from app.services.node_manager import get_active_adapter, get_active_node
-from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.chart_timezone import resolve_chart_timezone
 from app.services.stream_ticket import (
     admin_from_stream_ticket,
@@ -69,13 +68,6 @@ from app.services.warper import SINGBOX_ACTIONS, enrich_warper_traffic_payload, 
 
 router = APIRouter(prefix="/warper", tags=["warper"])
 settings = get_settings()
-
-
-def _require_ha_primary_dependency(
-    db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
-) -> None:
-    require_ha_primary_for_config_ops(db, node=get_active_node(db))
 
 
 def _node_meta(node) -> dict:
@@ -136,7 +128,7 @@ def warper_doctor(_: User = Depends(require_admin), db: Session = Depends(get_db
     )
 
 
-@router.post("/toggle", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/toggle", response_model=WarperActionResponse)
 def warper_toggle(
     payload: WarperToggleRequest | None = None,
     current_user: User = Depends(require_admin),
@@ -175,7 +167,7 @@ def warper_domains_list(_: User = Depends(require_admin), db: Session = Depends(
     )
 
 
-@router.post("/domains", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/domains", response_model=WarperActionResponse)
 def warper_domains_add(
     payload: WarperDomainCreate,
     current_user: User = Depends(require_admin),
@@ -188,7 +180,7 @@ def warper_domains_add(
     return _action_response(result, node)
 
 
-@router.post("/domains/lists/{name}", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/domains/lists/{name}", response_model=WarperActionResponse)
 def warper_domains_list_toggle(
     name: str,
     payload: WarperDomainListToggle,
@@ -215,7 +207,7 @@ def warper_domains_text_get(_: User = Depends(require_admin), db: Session = Depe
     return WarperTextContentResponse(content=adapter.get_warper_user_domains_text(), **_node_meta(node))
 
 
-@router.put("/domains/text", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/domains/text", response_model=WarperActionResponse)
 def warper_domains_text_save(
     payload: WarperTextSaveRequest,
     current_user: User = Depends(require_admin),
@@ -229,7 +221,7 @@ def warper_domains_text_save(
     return _action_response(result, node)
 
 
-@router.delete("/domains/{domain:path}", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.delete("/domains/{domain:path}", response_model=WarperActionResponse)
 def warper_domains_remove(
     domain: str,
     current_user: User = Depends(require_admin),
@@ -253,7 +245,7 @@ def warper_ip_ranges_list(_: User = Depends(require_admin), db: Session = Depend
     )
 
 
-@router.post("/ip-ranges", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/ip-ranges", response_model=WarperActionResponse)
 def warper_ip_ranges_add(
     payload: WarperIpRangeCreate,
     current_user: User = Depends(require_admin),
@@ -273,7 +265,7 @@ def warper_ip_ranges_text_get(_: User = Depends(require_admin), db: Session = De
     return WarperTextContentResponse(content=adapter.get_warper_ip_ranges_text(), **_node_meta(node))
 
 
-@router.put("/ip-ranges/text", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/ip-ranges/text", response_model=WarperActionResponse)
 def warper_ip_ranges_text_save(
     payload: WarperTextSaveRequest,
     current_user: User = Depends(require_admin),
@@ -287,7 +279,7 @@ def warper_ip_ranges_text_save(
     return _action_response(result, node)
 
 
-@router.delete("/ip-ranges/{cidr:path}", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.delete("/ip-ranges/{cidr:path}", response_model=WarperActionResponse)
 def warper_ip_ranges_remove(
     cidr: str,
     current_user: User = Depends(require_admin),
@@ -300,7 +292,7 @@ def warper_ip_ranges_remove(
     return _action_response(result, node)
 
 
-@router.post("/ip-ranges/mode", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/ip-ranges/mode", response_model=WarperActionResponse)
 def warper_ip_ranges_mode(
     payload: WarperIpRangeModeUpdate,
     current_user: User = Depends(require_admin),
@@ -313,7 +305,7 @@ def warper_ip_ranges_mode(
     return _action_response(result, node)
 
 
-@router.post("/ip-ranges/export", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/ip-ranges/export", response_model=WarperActionResponse)
 def warper_ip_ranges_export(
     payload: WarperIpExportUpdate,
     current_user: User = Depends(require_admin),
@@ -379,7 +371,7 @@ def warper_settings_options(_: User = Depends(require_admin), db: Session = Depe
     )
 
 
-@router.post("/settings/mode/warp", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/warp", response_model=WarperActionResponse)
 def warper_settings_mode_warp(
     payload: WarperModeWarpUpdate,
     current_user: User = Depends(require_admin),
@@ -398,7 +390,7 @@ def warper_settings_mode_warp(
     return _action_response(result, node)
 
 
-@router.post("/settings/mode/slave", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/slave", response_model=WarperActionResponse)
 def warper_settings_mode_slave(
     payload: WarperModeSlaveUpdate,
     current_user: User = Depends(require_admin),
@@ -426,7 +418,7 @@ def warper_settings_mode_slave(
     return _action_response(result, node)
 
 
-@router.post("/settings/mode/wg", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/wg", response_model=WarperActionResponse)
 def warper_settings_mode_wg(
     payload: WarperModeWgUpdate,
     current_user: User = Depends(require_admin),
@@ -441,7 +433,7 @@ def warper_settings_mode_wg(
     return _action_response(result, node)
 
 
-@router.post("/settings/mode/vless", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/vless", response_model=WarperActionResponse)
 def warper_settings_mode_vless(
     payload: WarperModeLinkUpdate,
     current_user: User = Depends(require_admin),
@@ -454,7 +446,7 @@ def warper_settings_mode_vless(
     return _action_response(result, node)
 
 
-@router.post("/settings/mode/hy2", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/hy2", response_model=WarperActionResponse)
 def warper_settings_mode_hy2(
     payload: WarperModeLinkUpdate,
     current_user: User = Depends(require_admin),
@@ -467,7 +459,7 @@ def warper_settings_mode_hy2(
     return _action_response(result, node)
 
 
-@router.post("/settings/mode/openvpn", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/mode/openvpn", response_model=WarperActionResponse)
 def warper_settings_mode_openvpn(
     payload: WarperModeOpenVpnUpdate,
     current_user: User = Depends(require_admin),
@@ -486,7 +478,7 @@ def warper_settings_mode_openvpn(
     return _action_response(result, node)
 
 
-@router.post("/settings/ovpn/forget", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/settings/ovpn/forget", response_model=WarperActionResponse)
 def warper_settings_ovpn_forget(
     payload: WarperOvpnConfigRequest,
     current_user: User = Depends(require_admin),
@@ -501,7 +493,7 @@ def warper_settings_ovpn_forget(
     return _action_response(result, node)
 
 
-@router.put("/settings/autopatch", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/settings/autopatch", response_model=WarperActionResponse)
 def warper_settings_autopatch(
     payload: WarperEnableUpdate,
     current_user: User = Depends(require_admin),
@@ -514,7 +506,7 @@ def warper_settings_autopatch(
     return _action_response(result, node)
 
 
-@router.post("/resync", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/resync", response_model=WarperActionResponse)
 def warper_resync(
     current_user: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
@@ -525,7 +517,7 @@ def warper_resync(
     return _action_response(result, node)
 
 
-@router.post("/kresd/restart", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/kresd/restart", response_model=WarperActionResponse)
 def warper_kresd_restart(
     current_user: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
@@ -536,7 +528,7 @@ def warper_kresd_restart(
     return _action_response(result, node)
 
 
-@router.post("/domains/update-lists", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/domains/update-lists", response_model=WarperActionResponse)
 def warper_domains_update_lists(
     current_user: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
@@ -556,7 +548,7 @@ def warper_resolve_get(_: User = Depends(require_admin), db: Session = Depends(g
     return WarperAutoResolveResponse(enabled=enabled, **_node_meta(node))
 
 
-@router.put("/resolve", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/resolve", response_model=WarperActionResponse)
 def warper_resolve_set(
     payload: WarperEnableUpdate,
     current_user: User = Depends(require_admin),
@@ -569,7 +561,7 @@ def warper_resolve_set(
     return _action_response(result, node)
 
 
-@router.post("/resolve/sync", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/resolve/sync", response_model=WarperActionResponse)
 def warper_resolve_sync(
     force: bool = Query(False),
     current_user: User = Depends(require_admin),
@@ -582,7 +574,7 @@ def warper_resolve_sync(
     return _action_response(result, node)
 
 
-@router.post("/resolve/clean", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/resolve/clean", response_model=WarperActionResponse)
 def warper_resolve_clean(
     payload: WarperResolveCleanRequest,
     current_user: User = Depends(require_admin),
@@ -605,7 +597,7 @@ def warper_ip_routes(_: User = Depends(require_admin), db: Session = Depends(get
     return WarperIpRoutesResponse(routes=adapter.get_warper_ip_routes(), **_node_meta(node))
 
 
-@router.post("/ip-routes/clear", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/ip-routes/clear", response_model=WarperActionResponse)
 def warper_ip_routes_clear(
     current_user: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
@@ -632,7 +624,7 @@ def warper_singbox_status(_: User = Depends(require_admin), db: Session = Depend
     return WarperSingboxStatusResponse(**payload, **_node_meta(node))
 
 
-@router.put("/settings/fullvpn", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/settings/fullvpn", response_model=WarperActionResponse)
 def warper_settings_fullvpn(
     payload: WarperFullVpnUpdate,
     current_user: User = Depends(require_admin),
@@ -645,7 +637,7 @@ def warper_settings_fullvpn(
     return _action_response(result, node)
 
 
-@router.put("/settings/subnet", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/settings/subnet", response_model=WarperActionResponse)
 def warper_settings_subnet(
     payload: WarperSubnetUpdate,
     current_user: User = Depends(require_admin),
@@ -658,7 +650,7 @@ def warper_settings_subnet(
     return _action_response(result, node)
 
 
-@router.put("/settings/mtu", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/settings/mtu", response_model=WarperActionResponse)
 def warper_settings_mtu(
     payload: WarperMtuUpdate,
     current_user: User = Depends(require_admin),
@@ -671,7 +663,7 @@ def warper_settings_mtu(
     return _action_response(result, node)
 
 
-@router.put("/settings/log-level", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.put("/settings/log-level", response_model=WarperActionResponse)
 def warper_settings_log_level(
     payload: WarperLogLevelUpdate,
     current_user: User = Depends(require_admin),
@@ -684,7 +676,7 @@ def warper_settings_log_level(
     return _action_response(result, node)
 
 
-@router.post("/singbox/{action}", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/singbox/{action}", response_model=WarperActionResponse)
 def warper_singbox_action(
     action: str,
     current_user: User = Depends(require_admin),
@@ -732,7 +724,7 @@ def warper_catalog_show(
     return WarperCatalogShowResponse(**payload, **_node_meta(node))
 
 
-@router.post("/catalog/add", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/catalog/add", response_model=WarperActionResponse)
 def warper_catalog_add(
     payload: WarperCatalogNameRequest,
     current_user: User = Depends(require_admin),
@@ -745,7 +737,7 @@ def warper_catalog_add(
     return _action_response(result, node)
 
 
-@router.post("/catalog/remove", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/catalog/remove", response_model=WarperActionResponse)
 def warper_catalog_remove(
     payload: WarperCatalogNameRequest,
     current_user: User = Depends(require_admin),
@@ -758,7 +750,7 @@ def warper_catalog_remove(
     return _action_response(result, node)
 
 
-@router.post("/catalog/update", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/catalog/update", response_model=WarperActionResponse)
 def warper_catalog_update(
     name: str = Query("", max_length=128),
     current_user: User = Depends(require_admin),
@@ -773,7 +765,7 @@ def warper_catalog_update(
     return _action_response(result, node)
 
 
-@router.post("/catalog/refresh", response_model=WarperActionResponse, dependencies=[Depends(_require_ha_primary_dependency)])
+@router.post("/catalog/refresh", response_model=WarperActionResponse)
 def warper_catalog_refresh(
     current_user: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
@@ -804,7 +796,7 @@ def _iter_warper_update_sse(adapter) -> Iterator[str]:
 
 
 @router.get("/updates/stream")
-async def warper_updates_stream(
+def warper_updates_stream(
     request: Request,
     ticket: str = Query(..., description="One-time ticket from POST /api/stream-ticket"),
 ):
@@ -813,7 +805,6 @@ async def warper_updates_stream(
         stream_admin = admin_from_stream_ticket(db, ticket, "warper_update")
         stream_ctx = stream_ticket_context(stream_admin)
         node = get_active_node(db)
-        require_ha_primary_for_config_ops(db, node=node)
         _log_warper_action(db, stream_admin, node, "warper_update_start")
     finally:
         db.close()
@@ -825,11 +816,17 @@ async def warper_updates_stream(
         finally:
             check_db.close()
 
+    def _open_adapter():
+        adapter_db = SessionLocal()
+        try:
+            return get_active_adapter(adapter_db)
+        finally:
+            adapter_db.close()
+
     async def event_generator():
-        db = SessionLocal()
         last_auth_check = 0.0
         try:
-            adapter = get_active_adapter(db)
+            adapter = await asyncio.to_thread(_open_adapter)
             chunks = iterate_in_thread(_iter_warper_update_sse(adapter))
             try:
                 async for chunk in chunks:
@@ -844,8 +841,6 @@ async def warper_updates_stream(
                 await chunks.aclose()
         except Exception as exc:
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
-        finally:
-            db.close()
 
     return StreamingResponse(
         event_generator(),

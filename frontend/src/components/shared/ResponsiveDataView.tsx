@@ -1,13 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-type ResponsiveBreakpoint = 'md' | 'lg' | 'xl'
+type ResponsiveBreakpoint = 'md' | 'lg' | 'xl' | 'wide'
 
-/** Tailwind default min-widths for `md` / `lg` / `xl`. */
+/** Tailwind default min-widths; `wide` is for tables whose actions do not fit a laptop. */
 const MIN_WIDTH_PX: Record<ResponsiveBreakpoint, number> = {
   md: 768,
   lg: 1024,
   xl: 1280,
+  wide: 1680,
 }
 
 interface ResponsiveDataViewProps {

@@ -25,6 +25,20 @@ def atomic_write_bytes(path: Path | str, data: bytes) -> None:
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
+    _fsync_directory(target)
+
+
+def atomic_move_into_place(source: Path, path: Path | str) -> None:
+    """Replace ``path`` with the file ``source`` from the same file system, without reading it into memory."""
+    target = Path(path).resolve()
+    os.chmod(source, 0o600)
+    with source.open("rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(source, target)
+    _fsync_directory(target)
+
+
+def _fsync_directory(target: Path) -> None:
     # The new content is already in place; failing the caller now would report a write that succeeded.
     try:
         dir_fd = os.open(target.parent, os.O_RDONLY)

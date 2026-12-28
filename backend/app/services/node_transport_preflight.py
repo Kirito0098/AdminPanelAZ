@@ -17,6 +17,7 @@ from app.services.feature_guards import module_disabled_message
 from app.services.feature_toggles import is_node_ssh_transport_enabled
 from app.services.node_adapter import RemoteNodeAdapter
 from app.services.node_manager import get_api_key_plain, validate_node_host
+from app.services.node_mtls_certs import agent_cert_path_for_node
 from app.services.node_transport import TRANSPORT_HTTP, TRANSPORT_MTLS, TRANSPORT_SSH, resolve_transport_id
 from app.services.proxy_node_adapter import ProxyNodeAdapter
 from app.services.ssh_tunnel_pool import (
@@ -43,6 +44,9 @@ class TransportPreflightResult:
     http_status: int = 400
     ssh_host_key_fingerprint: str | None = None
     requires_host_key_confirmation: bool = False
+    requires_http_confirmation: bool = False
+    # The agent already works the wanted way: only the panel record is out of date.
+    agent_already_switched: bool = False
 
 
 @dataclass(frozen=True)
@@ -323,7 +327,7 @@ def preflight_transport_switch(
             current=current,
             wanted=wanted,
             message=module_disabled_message("node_ssh_transport"),
-            hint="Включите модуль «SSH transport узлов» в Настройки → Модули.",
+            hint="Включите модуль «Связь с узлами по SSH» в Настройки → Разделы панели.",
             http_status=status.HTTP_403_FORBIDDEN,
         )
 
@@ -384,14 +388,43 @@ def preflight_transport_switch(
                 message="Агент отвечает по HTTPS + mTLS — можно отключить mTLS и вернуть HTTP",
                 probe_status=probe_status,
             )
+        if not body.confirm_plain_http:
+            # Even the probe sends the API key, so nothing goes over HTTP before the admin agrees.
+            return TransportPreflightResult(
+                ok=False,
+                current=current,
+                wanted=wanted,
+                message="Агент не отвечает по HTTPS + mTLS",
+                hint=(
+                    "Если узел переустановлен или mTLS на нём выключен, можно вернуться на HTTP. "
+                    "API-ключ узла уйдёт по сети без шифрования"
+                ),
+                probe_status=probe_status,
+                probe_error=probe_error,
+                requires_http_confirmation=True,
+            )
+        http_ok, http_status, http_error = _probe_direct(node, api_key=api_key, mtls=False)
+        if http_ok:
+            return TransportPreflightResult(
+                ok=True,
+                current=current,
+                wanted=wanted,
+                message="Агент уже отвечает по HTTP — в панели сменится только способ связи",
+                probe_status=http_status,
+                agent_already_switched=True,
+            )
         return TransportPreflightResult(
             ok=False,
             current=current,
             wanted=wanted,
-            message="Агент не отвечает по HTTPS + mTLS на публичном host:port",
-            hint="Проверьте mTLS-сертификаты панели и узла, затем повторите переключение на HTTP.",
-            probe_status=probe_status,
-            probe_error=probe_error,
+            message="Агент не отвечает ни по HTTPS + mTLS, ни по HTTP",
+            hint=(
+                "Проверьте, что служба adminpanelaz-node на узле запущена, порт открыт и API-ключ в карточке верный. "
+                "Чтобы выключить mTLS на самом узле, поставьте NODE_AGENT_MTLS_ENABLED=false в backend/node_agent.env "
+                "и перезапустите службу"
+            ),
+            probe_status=http_status,
+            probe_error=http_error,
         )
 
     if wanted == TRANSPORT_HTTP:
@@ -426,6 +459,15 @@ def preflight_transport_switch(
                 wanted=wanted,
                 message="Агент доступен по HTTP — можно выдавать mTLS-сертификаты",
                 probe_status=probe_status,
+            )
+        if agent_cert_path_for_node(node.id).is_file() and _probe_direct(node, api_key=api_key, mtls=True)[0]:
+            return TransportPreflightResult(
+                ok=True,
+                current=current,
+                wanted=wanted,
+                message="Агент уже отвечает по HTTPS + mTLS — в панели сменится только способ связи",
+                probe_status="online",
+                agent_already_switched=True,
             )
         return TransportPreflightResult(
             ok=False,

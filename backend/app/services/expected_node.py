@@ -1,7 +1,8 @@
-"""Reject writes aimed at a node other than the one the admin sees in the UI.
+"""Reject requests aimed at a node other than the one the admin sees in the UI.
 
 The active node is a single panel-wide setting: another tab, another admin, the Telegram bot
 or the Mini App can switch it between the moment a page loads and the moment it saves.
+Reads are checked too: a list read from another node would later be saved over the shown one.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ EXPECTED_NODE_HEADER = "X-Expected-Node-Id"
 ACTIVE_NODE_CHANGED_CODE = "active_node_changed"
 
 _HEADER_KEY = EXPECTED_NODE_HEADER.lower().encode("latin-1")
-_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _MAX_ID_DIGITS = 18
 
 _expected_node_id: ContextVar[int | None] = ContextVar("expected_node_id", default=None)
@@ -69,16 +69,12 @@ def ensure_expected_node(node: Node) -> None:
 
 
 class ExpectedNodeMiddleware:
-    """Binds ``X-Expected-Node-Id`` of a write request for :func:`ensure_expected_node`."""
+    """Binds ``X-Expected-Node-Id`` of a request for :func:`ensure_expected_node`."""
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        # lifespan and websocket scopes carry no method and pass through as reads.
-        if str(scope.get("method", "GET")).upper() in _READ_METHODS:
-            await self.app(scope, receive, send)
-            return
         raw = next(
             (value.decode("latin-1") for key, value in scope.get("headers") or [] if key.lower() == _HEADER_KEY),
             None,

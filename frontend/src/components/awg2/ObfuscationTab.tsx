@@ -35,6 +35,9 @@ const FPS = [
   { value: 'safari', label: 'safari' },
 ] as const
 
+// Сервер отвечает на смену обфускации отказом 409 (routers/awg2.py): скрипт узла меняет только профили.
+const CHANGE_CLOSED: boolean = true
+
 interface ObfuscationTabProps {
   health: Awg2HealthResponse | null
   /** HA replica: профиль обфускации только для просмотра. */
@@ -70,7 +73,8 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   const [mtu, setMtu] = useState('')
   const [host, setHost] = useState('')
 
-  const disabled = !health?.installed || readonly || loadError != null
+  const unavailable = !health?.installed || readonly || loadError != null
+  const disabled = unavailable || CHANGE_CLOSED
 
   const applyProfileToForm = useCallback((data: Awg2ObfuscationResponse) => {
     if (data.preset) setPreset(data.preset)
@@ -205,6 +209,12 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   return (
     <div className="space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      {CHANGE_CLOSED && (
+        <SettingsAlert variant="warning" title="Смена обфускации временно закрыта">
+          Новые параметры попали бы в профили клиентов, но не на сервер, и клиенты {protocolLabel('amneziawg2')} отключились
+          бы. Текущий профиль работает и показан ниже.
+        </SettingsAlert>
+      )}
       {reimportAlert && (
         <SettingsAlert variant="warning" title="Требуется переимпорт">
           Параметры обфускации изменились. Переимпортируйте клиентские конфиги {protocolLabel('amneziawg2')} на устройствах.
@@ -247,7 +257,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
             variant="outline"
             size="sm"
             className="shrink-0 gap-1.5 self-start"
-            disabled={busy || disabled}
+            disabled={busy || unavailable}
             onClick={() => void load()}
           >
             <RefreshCw className="h-4 w-4" />

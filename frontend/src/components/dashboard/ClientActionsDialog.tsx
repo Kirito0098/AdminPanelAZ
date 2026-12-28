@@ -412,6 +412,7 @@ export default function ClientActionsDialog({
     (userRole === 'user' &&
       currentUserId != null &&
       config.owner_id === currentUserId &&
+      config.on_active_node !== false &&
       canManageConfigs)
   const canManage = isAdmin
   const canDelete = canManageOwn
@@ -429,13 +430,16 @@ export default function ClientActionsDialog({
   const status = getConfigStatus(config, policy)
   const StatusIcon = statusIcons[status.variant]
 
-  const runAction = async (key: string, fn: () => Promise<void>) => {
+  /** false — действие не выполнено: окно ввода остаётся открытым с тем, что набрали. */
+  const runAction = async (key: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusyAction(key)
     try {
       await fn()
       await onRefresh()
+      return true
     } catch (err) {
       onNotifyError(err instanceof ApiError ? err.message : 'Ошибка выполнения действия')
+      return false
     } finally {
       setBusyAction(null)
     }
@@ -446,14 +450,23 @@ export default function ClientActionsDialog({
     setPromptMessage(message)
     setNumberValue(defaultVal)
     setPendingAction(() => async (days?: number) => {
-      const parsed = days ?? Number.parseInt(numberValue, 10)
-      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 3650) {
-        onNotifyError('Значение должно быть от 1 до 3650')
-        return
-      }
-      await action(parsed)
+      if (days != null) await action(days)
     })
     setPromptMode('number')
+  }
+
+  const openTrafficLimit = () => {
+    const current = policy?.traffic_limit_bytes
+    setLimitValue(current ? String(+(current / 1024 ** 3).toFixed(3)) : '10')
+    setLimitUnit('GB')
+    setLimitPeriodDays(current ? String(policy?.traffic_limit_period_days ?? '') : '7')
+    setPromptTitle('Лимит трафика профиля')
+    setPromptMessage(
+      profileVpnTypes.size > 1
+        ? `Лимит для «${config.client_name}» применится ко всем конфигурациям: ${profileProtocolsLabel}`
+        : `Укажите лимит для клиента «${config.client_name}»`,
+    )
+    setPromptMode('traffic-limit')
   }
 
   const askConfirm = (title: string, message: string, action: () => Promise<void>) => {
@@ -621,8 +634,8 @@ export default function ClientActionsDialog({
       setAccessUntilConflict(null)
       onNotifySuccess(
         result.access_until
-          ? `Срок доступа синхронизирован с пользователем: до ${formatDate(result.access_until)}`
-          : 'Срок доступа синхронизирован с пользователем',
+          ? `Срок доступа взят у абонента: до ${formatDate(result.access_until)}`
+          : 'Срок доступа взят у абонента',
       )
       await onRefresh()
     } catch (err) {
@@ -640,13 +653,13 @@ export default function ClientActionsDialog({
       onNotifyError('Срок должен быть от 1 до 3650 дней')
       return
     }
-    setPromptMode(null)
-    await runAction('renew-cert', async () => {
+    const done = await runAction('renew-cert', async () => {
       const renewed = await updateConfig(config.id, { cert_expire_days: days })
       if (renewed.cert_renew_warning) onNotifyError(renewed.cert_renew_warning)
       else onNotifySuccess('Сертификат продлён')
       onOpenChange(false)
     })
+    if (done) setPromptMode(null)
   }
 
   const handleWgUnblock = async () => {
@@ -659,7 +672,7 @@ export default function ClientActionsDialog({
       await unblockConfig(config)
       onNotifySuccess(
         wgAccessExpired
-          ? 'Блокировка снята временно; при истёкшем доступе воркер снова отключит'
+          ? 'Блокировка снята ненадолго: срок доступа истёк, панель снова закроет клиента'
           : 'Блокировка снята',
       )
     })
@@ -693,7 +706,7 @@ export default function ClientActionsDialog({
               await unblockConfig(config)
               onNotifySuccess(
                 blockMode === 'access_expired'
-                  ? 'Блокировка снята временно; при истёкшем доступе воркер снова отключит'
+                  ? 'Блокировка снята ненадолго: срок доступа истёк, панель снова закроет клиента'
                   : 'Блокировка снята',
               )
             }),
@@ -707,7 +720,7 @@ export default function ClientActionsDialog({
           onClick: () =>
             askConfirm(
               'Отключить клиента',
-              `Принудительно отключить активную сессию «${config.client_name}» через management socket?`,
+              `Принудительно отключить активную сессию «${config.client_name}»?`,
               async () => {
                 await openvpnDisconnect(config.client_name)
                 onNotifySuccess('Клиент отключён')
@@ -726,18 +739,7 @@ export default function ClientActionsDialog({
           label: 'Лимит трафика',
           icon: <Gauge size={14} />,
           hidden: !canManage || haReplicaReadonly,
-          onClick: () => {
-            setLimitValue('10')
-            setLimitUnit('GB')
-            setLimitPeriodDays('7')
-            setPromptTitle('Лимит трафика профиля')
-            setPromptMessage(
-              profileVpnTypes.size > 1
-                ? `Лимит для «${config.client_name}» применится ко всем конфигурациям: ${profileProtocolsLabel}`
-                : `Укажите лимит для клиента «${config.client_name}»`,
-            )
-            setPromptMode('traffic-limit')
-          },
+          onClick: openTrafficLimit,
         },
         {
           key: 'clear-traffic-limit',
@@ -785,7 +787,7 @@ export default function ClientActionsDialog({
                 await unblockConfig(config)
                 onNotifySuccess(
                   blockMode === 'access_expired'
-                    ? 'Блокировка снята временно; при истёкшем доступе воркер снова отключит'
+                    ? 'Блокировка снята ненадолго: срок доступа истёк, панель снова закроет клиента'
                     : 'Блокировка снята',
                 )
               }),
@@ -795,18 +797,7 @@ export default function ClientActionsDialog({
             label: 'Лимит трафика',
             icon: <Gauge size={14} />,
             hidden: !canManage || haReplicaReadonly,
-            onClick: () => {
-              setLimitValue('10')
-              setLimitUnit('GB')
-              setLimitPeriodDays('7')
-              setPromptTitle('Лимит трафика профиля')
-              setPromptMessage(
-                profileVpnTypes.size > 1
-                  ? `Лимит для «${config.client_name}» применится ко всем конфигурациям: ${profileProtocolsLabel}`
-                  : `Укажите лимит для клиента «${config.client_name}»`,
-              )
-              setPromptMode('traffic-limit')
-            },
+            onClick: openTrafficLimit,
           },
           {
             key: 'clear-traffic-limit',
@@ -873,18 +864,7 @@ export default function ClientActionsDialog({
           label: 'Лимит трафика',
           icon: <Gauge size={14} />,
           hidden: !canManage || haReplicaReadonly,
-          onClick: () => {
-            setLimitValue('10')
-            setLimitUnit('GB')
-            setLimitPeriodDays('7')
-            setPromptTitle('Лимит трафика профиля')
-            setPromptMessage(
-              profileVpnTypes.size > 1
-                ? `Лимит для «${config.client_name}» применится ко всем конфигурациям: ${profileProtocolsLabel}`
-                : `Укажите лимит для клиента «${config.client_name}»`,
-            )
-            setPromptMode('traffic-limit')
-          },
+          onClick: openTrafficLimit,
         },
         {
           key: 'clear-traffic-limit',
@@ -913,7 +893,7 @@ export default function ClientActionsDialog({
       onClick: () =>
         askConfirm(
           'Бессрочная блокировка',
-          `Заблокировать клиента «${config.client_name}» до ручной разблокировки?`,
+          `Заблокировать «${config.client_name}» (${protocolLabel(config.vpn_type)}) до ручной разблокировки?`,
           async () => {
             await permanentBlockConfig(config)
             onNotifySuccess('Клиент заблокирован')
@@ -926,7 +906,7 @@ export default function ClientActionsDialog({
       icon: <Trash2 size={14} />,
       hidden: !canDelete || haReplicaReadonly,
       onClick: () =>
-        askConfirm('Подтверждение удаления', `Удалить профиль «${config.client_name}»?`, async () => {
+        askConfirm('Подтверждение удаления', `Удалить «${config.client_name}» (${protocolLabel(config.vpn_type)})? Подключиться с этим файлом больше не получится.`, async () => {
           await deleteConfig(config.id)
           onNotifySuccess(`Клиент «${config.client_name}» удалён`)
           onOpenChange(false)
@@ -972,10 +952,12 @@ export default function ClientActionsDialog({
   const submitPrompt = async (e?: FormEvent, daysOverride?: number) => {
     e?.preventDefault()
     if (!pendingAction) return
+    if (promptMode === 'number' && !(daysOverride && daysOverride >= 1 && daysOverride <= 3650)) {
+      onNotifyError('Укажите число дней от 1 до 3650')
+      return
+    }
+    if (!(await runAction('prompt', () => pendingAction(daysOverride)))) return
     setPromptMode(null)
-    await runAction('prompt', async () => {
-      await pendingAction(daysOverride)
-    })
     setPendingAction(null)
   }
 
@@ -1029,7 +1011,7 @@ export default function ClientActionsDialog({
               {hasAzProfiles(config, tab) && (
                 <Badge
                   variant="outline"
-                  className="border-amber-500/40 text-[10px] text-amber-600 dark:text-amber-400"
+                  className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400"
                 >
                   AZ
                 </Badge>
@@ -1039,7 +1021,7 @@ export default function ClientActionsDialog({
                   Политика: {policyNodeName}
                 </Badge>
               ) : policyMissing ? (
-                <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-600 dark:text-amber-400">
+                <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400">
                   Политика не загружена
                 </Badge>
               ) : null}
@@ -1090,13 +1072,18 @@ export default function ClientActionsDialog({
                       users={ownerCandidates}
                       value={config.owner_id}
                       onChange={(ownerId) => void handleOwnerChange(ownerId)}
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || haReplicaReadonly}
                       currentOwner={
                         config.owner_id != null && config.owner_username
                           ? { id: config.owner_id, username: config.owner_username }
                           : undefined
                       }
                     />
+                  )}
+                  {isAdmin && ownerCandidates.length > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Новому владельцу перейдут все протоколы этого имени, срок и блокировки станут как у него.
+                    </p>
                   )}
                 </div>
               </ProfileSection>
@@ -1168,7 +1155,7 @@ export default function ClientActionsDialog({
                           <Loader2 size={14} className="shrink-0 animate-spin" />
                         ) : null}
                         <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                          Синхронизировать с юзером
+                          Взять срок абонента
                         </span>
                       </Button>
                     )}
@@ -1196,7 +1183,7 @@ export default function ClientActionsDialog({
 
             {isAdmin && unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
               <ProfileSection
-                title="Unlock-ключ"
+                title="Ключ продления"
                 description="Создайте ключ продления с протоколами этого клиента."
               >
                 <Button
@@ -1207,7 +1194,7 @@ export default function ClientActionsDialog({
                   onClick={() => setUnlockCodeDialogOpen(true)}
                 >
                   <Unlock size={14} />
-                  Создать unlock-ключ
+                  Создать ключ продления
                 </Button>
               </ProfileSection>
             )}
@@ -1217,7 +1204,7 @@ export default function ClientActionsDialog({
                 title="Клиентский портал"
                 description={
                   <>
-                    Постоянная ссылка на страницу установки для{' '}
+                    Ссылка на страницу установки (срок — в настройках портала) для{' '}
                     <span className="font-medium text-foreground">{config.client_name}</span>.
                     {portalUrl ? (
                       <>
@@ -1328,7 +1315,8 @@ export default function ClientActionsDialog({
                         size="sm"
                         variant={active ? 'default' : 'outline'}
                         className="h-7 text-xs"
-                        disabled={busyAction === 'tags'}
+                        aria-pressed={active}
+                        disabled={busyAction === 'tags' || haReplicaReadonly}
                         onClick={() => void toggleConfigTag(tag.id)}
                       >
                         {tag.name}
@@ -1510,10 +1498,9 @@ export default function ClientActionsDialog({
                 onNotifyError('Период лимита: 1, 7 или 30 дней')
                 return
               }
-              setPromptMode(null)
-              void runAction('traffic-limit', async () => {
-                await applyProfileTrafficLimit(value, limitUnit, period)
-              })
+              void runAction('traffic-limit', () => applyProfileTrafficLimit(value, limitUnit, period)).then(
+                (done) => done && setPromptMode(null),
+              )
             }}
             className="space-y-4"
           >
@@ -1531,12 +1518,13 @@ export default function ClientActionsDialog({
                 />
                 <select
                   className="rounded-md border border-input bg-background px-2 text-sm"
+                  aria-label="Единица лимита"
                   value={limitUnit}
                   onChange={(e) => setLimitUnit(e.target.value)}
                 >
-                  <option value="MB">MB</option>
-                  <option value="GB">GB</option>
-                  <option value="TB">TB</option>
+                  <option value="MB">МБ</option>
+                  <option value="GB">ГБ</option>
+                  <option value="TB">ТБ</option>
                 </select>
               </div>
             </div>
@@ -1626,8 +1614,8 @@ export default function ClientActionsDialog({
         onOpenChange={(open) => {
           if (!open && busyAction !== 'access-until') setAccessUntilConflict(null)
         }}
-        title="Срок клиента расходится со сроком пользователя"
-        description="У клиента и владельца будут разные даты доступа. Обычно лучше синхронизировать срок с пользователем."
+        title="Срок клиента отличается от срока абонента"
+        description="У клиента и владельца будут разные даты доступа. Обычно срок клиента должен совпадать со сроком абонента."
         confirmLabel="Сохранить поверх"
         cancelLabel="Отмена"
         loading={busyAction === 'access-until'}
@@ -1641,7 +1629,7 @@ export default function ClientActionsDialog({
           children: (
             <div className="space-y-1">
               <p>
-                Срок пользователя:{' '}
+                Срок абонента:{' '}
                 <span className="font-mono">
                   {accessUntilConflict?.userAccessUntil
                     ? formatDate(accessUntilConflict.userAccessUntil)
@@ -1657,7 +1645,7 @@ export default function ClientActionsDialog({
                 </span>
               </p>
               <p className="text-xs text-muted-foreground">
-                Кнопка «Синхронизировать с юзером» вернёт клиенту тот же срок, что у владельца.
+                Кнопка «Взять срок абонента» вернёт клиенту тот же срок, что у владельца.
               </p>
             </div>
           ),

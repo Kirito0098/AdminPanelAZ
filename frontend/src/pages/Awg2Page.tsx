@@ -175,7 +175,7 @@ export default function Awg2Page() {
             <Awg2HelpStub health={health} />
           </TabsContent>
         </Tabs>
-      ) : !loading ? (
+      ) : !loading && !loadError ? (
         <Awg2InstallPrompt health={health} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={() => void load()} />
       ) : null}
     </div>

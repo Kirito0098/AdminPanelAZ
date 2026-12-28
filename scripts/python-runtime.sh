@@ -240,7 +240,8 @@ ap_ensure_venv() {
   # -L: после обновления ОС bin/python — ссылка в никуда, и новый venv поверх неё не заработает.
   if [[ -x "${venv_dir}/bin/python" || -L "${venv_dir}/bin/python" ]]; then
     ver="$(ap_venv_report_version "$venv_dir" || true)"
-    if ap_python_version_allowed "$ver"; then
+    # Без pip окружение недоделано: его создание оборвали.
+    if ap_python_version_allowed "$ver" && [[ -x "${venv_dir}/bin/pip" ]]; then
       mm="$(ap_python_mm "$ver")"
       ap_python_set_active_version "$mm"
       _ap_python_log "venv OK: ${venv_dir} (Python ${ver})"

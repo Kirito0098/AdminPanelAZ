@@ -82,6 +82,7 @@
 ├── docs/
 │   ├── README.md                # оглавление пользовательских руководств
 │   ├── konfiguracii.md          # UI: Конфигурации
+│   ├── keenetic.md              # подключение роутера Keenetic (без страницы в UI)
 │   ├── monitoring.md
 │   ├── traffic-monitoring.md
 │   ├── routing-cidr.md
@@ -94,7 +95,8 @@
 │   ├── uzly.md
 │   ├── proxy-nodes.md           # полная схема прокси (UI + allow-ips + NOC)
 │   ├── proxy-agent.md           # systemd install proxy_agent на RU
-│   ├── podpiska.md              # UI: Подписка (портал, unlock-ключи)
+│   ├── abonenty.md              # UI: Абоненты, Сообщения
+│   ├── podpiska.md              # UI: Портал и коды (портал, unlock-ключи)
 │   ├── nastrojki/               # инструкции по подразделам Настроек
 │   │   ├── README.md
 │   │   ├── profil.md … diagnostika.md
@@ -125,7 +127,7 @@
 | Маршрут | Страница | User doc |
 |---------|----------|----------|
 | `/` | `DashboardPage` | [`konfiguracii.md`](konfiguracii.md) |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | [`podpiska.md`](podpiska.md) |
+| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | [`abonenty.md`](abonenty.md), [`podpiska.md`](podpiska.md) |
 | `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
 | `/routing` | `RoutingPage` | [`routing-cidr.md`](routing-cidr.md) |
 | `/protocols/antizapret` | `AntizapretConfigPage` | [`antizapret-config.md`](antizapret-config.md) |
@@ -172,7 +174,7 @@
 | Маршрут | Страница | Feature toggle | User doc | Назначение |
 |---------|----------|----------------|----------|------------|
 | `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, карточки конфигов |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
+| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [abonenty](abonenty.md), [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
 | `/messages` | `MessagesPage` | `user_messaging` | — | Чат абонент ↔ администратор |
 | `/monitoring` | `MonitoringPage` (вкладки; `?tab=connections\|services\|traffic\|resources\|logs`, ресурсы — `?scope=node\|panel\|host`, журналы — `?log=…`) | `anyOf(logs_dashboard, traffic_sync, server_monitor, action_logs)` | [monitoring](monitoring.md), [traffic-monitoring](traffic-monitoring.md), [logs](logs.md), [server-monitor](server-monitor.md) | Подключения, службы, трафик, ресурсы, журналы |
 | `/traffic` | редирект → `/monitoring?tab=traffic` (query переносится) | — | [traffic-monitoring](traffic-monitoring.md) | Старый URL |
@@ -208,7 +210,7 @@
 | Роутер | Домен |
 |--------|-------|
 | `auth`, `session`, `users` | Аутентификация, 2FA, пользователи, роли |
-| `configs`, `configs_bulk`, `config_tags`, `client_templates`, `client_access` | VPN-клиенты, массовые операции, теги, шаблоны, блокировки, лимиты, сроки (`access_until`) |
+| `configs`, `configs_bulk`, `config_tags`, `client_access` | VPN-клиенты, массовые операции, теги, блокировки, лимиты, сроки (`access_until`) |
 | `client_portal`, `public_portal`, `unlock_codes` | Подписка: admin API ссылок портала (`/portal`, `c_…` / `u_…`), публичный портал без входа (`/public/portal/{token}`, redeem), unlock-ключи |
 | `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); **admin** `POST /nodes/ssh-host-key/discover` (отпечаток SSH host key для подтверждения) и поле `ssh_host_key_fingerprint` в `NodeResponse`; при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle, `/api/nodes` в ALWAYS_ALLOWED) |
 | `node_sync` | HA / sync groups (`/nodes/sync-groups`) |
@@ -348,7 +350,7 @@
 - `run_cidr_db_scheduler_loop` — обновление CIDR
 - `run_wg_policy_sync_loop` — синхронизация WG-политик
 - `run_node_sync_reconcile_loop` — сверка HA-групп
-- `run_nightly_idle_restart_loop` — ночной рестарт
+- `run_nightly_idle_restart_loop` — ночной рестарт (по часам сервера; на новых установках выключен)
 - `run_node_key_rotation_loop` — ротация ключей узлов
 - `run_cert_sync_loop` — синхронизация сертификатов
 - `run_retention_loop` — очистка старых данных

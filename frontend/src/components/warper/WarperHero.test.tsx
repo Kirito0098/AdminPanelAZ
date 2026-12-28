@@ -22,36 +22,23 @@ const health = {
 
 afterEach(cleanup)
 
-describe('WarperHero: тумблер AZ-WARP', () => {
-  it('двойной клик не переключает дважды и шлёт желаемое состояние', async () => {
+describe('WarperHero: выключение AZ-WARP', () => {
+  it('спрашивает с именем узла, двойной клик не переключает дважды и шлёт желаемое состояние', async () => {
     render(
       <MemoryRouter>
-        <WarperHero health={health} loading={false} nodeLabel="node" onRefresh={vi.fn()} onToggled={vi.fn()} />
+        <WarperHero health={health} loading={false} nodeLabel="node-7" onRefresh={vi.fn()} onToggled={vi.fn()} />
       </MemoryRouter>,
     )
     const button = screen.getByRole('button', { name: /Выключить/i })
 
     fireEvent.click(button)
-    fireEvent.click(button)
+    expect(api.postWarperToggle).not.toHaveBeenCalled()
+    const confirm = await screen.findByRole('button', { name: 'Выключить полностью' })
+    expect(screen.getByRole('dialog').textContent).toContain('node-7')
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
 
     await waitFor(() => expect(api.postWarperToggle).toHaveBeenCalledTimes(1))
     expect(api.postWarperToggle).toHaveBeenCalledWith(false)
-  })
-
-  it('на HA-реплике переключатель заблокирован', () => {
-    render(
-      <MemoryRouter>
-        <WarperHero
-          health={health}
-          loading={false}
-          nodeLabel="node"
-          readonly
-          onRefresh={vi.fn()}
-          onToggled={vi.fn()}
-        />
-      </MemoryRouter>,
-    )
-
-    expect((screen.getByRole('button', { name: /Выключить/i }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.auth import access_token_session_id, oauth2_scheme, require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import AppSetting, User
+from app.models import ActiveWebSession, AppSetting, User
 from app.services.action_log import log_action
 from app.services.ip_restriction import ip_restriction_service
 from app.schemas import (
@@ -86,6 +86,8 @@ class SecuritySettingsUpdate(BaseModel):
     portal_domain: str | None = None
     portal_title: str | None = Field(default=None, max_length=64)
     portal_link_ttl_days: int | None = Field(default=None, ge=0, le=3650)
+    # The admin agrees to a list that does not contain their current address.
+    confirm_own_lockout: bool = False
 
 
 class EventWebhookSettingsUpdate(BaseModel):
@@ -247,10 +249,23 @@ def update_security(
     from app.services import security_operations
     from app.services.admin_action_context import actor_from_request
 
+    actor = actor_from_request(admin, request)
     try:
         return security_operations.update_security_settings(
-            db, payload.model_dump(exclude_none=True), actor_from_request(admin, request)
+            db,
+            payload.model_dump(exclude_none=True, exclude={"confirm_own_lockout"}),
+            actor,
+            protect_client_ip=None if payload.confirm_own_lockout else actor.remote_addr,
         )
+    except security_operations.OwnAddressNotAllowed as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "own_ip_not_allowed",
+                "client_ip": exc.client_ip,
+                "message": f"Вашего адреса {exc.client_ip} нет в списке: после сохранения панель вас не пустит",
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -464,11 +479,22 @@ def list_active_sessions(
 @router.delete("/active-sessions/{session_id}")
 def revoke_active_session(
     session_id: str,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    from app.services.admin_action_context import actor_from_request, audit_admin_action
+
     if not active_web_session_service.revoke_session(db, session_id):
         raise HTTPException(status_code=404, detail="Сессия не найдена")
+    row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()
+    audit_admin_action(
+        db,
+        actor_from_request(admin, request),
+        "session_revoke",
+        f"target={row.username}" if row else None,
+        check_enabled=True,
+    )
     return {"message": "Сессия отозвана"}
 
 

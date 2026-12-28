@@ -67,11 +67,6 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
         const total = Number(data.summary?.total ?? 0)
         if (dryRun) {
           setAppliedSummary(null)
-          success(
-            updated > 0
-              ? `Требуют обновления ${updated} из ${total} профилей`
-              : 'Маршруты всех профилей актуальны',
-          )
         } else {
           success(`AWG2: обновлено ${updated} из ${total} профилей`)
           setAppliedSummary(data.summary)
@@ -201,7 +196,7 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
       {!appliedSummary && summary && (
         <SettingsAlert variant={failed > 0 ? 'warning' : 'info'} title={result?.dry_run ? 'Предпросмотр' : 'Готово'}>
           {result?.dry_run ? 'Файлы профилей не изменялись. ' : ''}
-          Профилей: {summary.total}, обновлено: {summary.updated}, без изменений: {summary.unchanged}, ошибок:{' '}
+          Профилей: {summary.total}, {result?.dry_run ? 'требуют обновления' : 'обновлено'}: {summary.updated}, без изменений: {summary.unchanged}, ошибок:{' '}
           {summary.failed}. Маршрутов в списке: {result?.routes?.length ?? 0}.
         </SettingsAlert>
       )}

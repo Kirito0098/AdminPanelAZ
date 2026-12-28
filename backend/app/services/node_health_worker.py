@@ -8,10 +8,10 @@ from fastapi import HTTPException
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Node
-from app.services.node_key_rotation import complete_pending_key_rotation
-from app.services.node_manager import check_node_health, update_node_from_health
+from app.models import Node, NodeStatus
 from app.services.background_gate import run_background_step
+from app.services.node_key_rotation import complete_pending_key_rotation
+from app.services.node_manager import check_node_health, is_vpn_node, update_node_from_health
 
 logger = logging.getLogger(__name__)
 
@@ -84,19 +84,33 @@ def _poll_all_nodes():
             except Exception as exc:  # noqa: BLE001 - one node must not stop the rest of the tick
                 db.rollback()
                 logger.warning("Node health poll failed for %s: %s", node.name, exc)
+        _resume_user_deletions(db)
     finally:
         db.close()
 
 
+def _resume_user_deletions(db) -> None:
+    from app.services.user_provisioning import resume_user_deletions
+
+    try:
+        resume_user_deletions(db)
+    except Exception as exc:  # noqa: BLE001 - health polling must survive; the next tick retries
+        db.rollback()
+        logger.warning("Unfinished user deletions were not resumed: %s", exc)
+
+
 def _replay_user_blocks(db, node: Node) -> None:
-    """Apply user suspend / traffic-limit blocks that were skipped while the node was offline."""
+    """Repeat blocks the node missed: user suspend / traffic limit and, without traffic collection, every OpenVPN one."""
+    from app.services.access_policy import policy_service_for_node
     from app.services.user_blocks import reconcile_user_blocks_for_node
 
     try:
         reconcile_user_blocks_for_node(db, node)
+        if is_vpn_node(node) and node.status == NodeStatus.online:
+            policy_service_for_node(db, node).repeat_openvpn_bans()
     except Exception as exc:  # noqa: BLE001 - health polling must survive; the next tick retries
         db.rollback()
-        logger.warning("User block replay failed for node %s: %s", node.name, exc)
+        logger.warning("Block replay failed for node %s: %s", node.name, exc)
 
 
 def _finish_key_rotation(db, node: Node, health: dict) -> dict:

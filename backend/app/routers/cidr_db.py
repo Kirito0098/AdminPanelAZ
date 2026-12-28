@@ -46,7 +46,7 @@ from app.services.cidr.pipeline.deploy import list_compile_artifacts
 from app.services.cidr.pipeline.deploy_preview import compute_deploy_preview
 from app.services.cidr.pipeline.file_pipeline import list_runtime_backups
 from app.services.cidr.route_budget import build_route_budget_payload
-from app.services.env_file import EnvFileService
+from app.services.env_file import CIDR_SCHEDULE_ENV_PREFIXES, EnvFileService, adopt_env_file_settings
 from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.notify_time import get_client_timezone_from_request
@@ -216,6 +216,7 @@ def get_cidr_db_schedule(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    adopt_env_file_settings(CIDR_SCHEDULE_ENV_PREFIXES, _ENV_FILE)
     return _build_schedule_response(db)
 
 

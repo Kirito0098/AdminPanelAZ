@@ -16,7 +16,7 @@ from app.routers import configs as configs_router
 from app.services import awg2_expire_worker, bulk_config_ops
 from app.services import client_portal
 from app.services.client_portal import cleanup_deleted_client_records, get_or_create_portal_token
-from app.services.config_import import _remove_stale_configs
+from app.services.config_import import _remove_configs
 
 
 @pytest.fixture()
@@ -160,7 +160,7 @@ def test_config_import_stale_removal_revokes_link(factory):
         _config(db, "alice")
         _link(db, "alice", "c_alice")
 
-        assert _remove_stale_configs(db, 1, set(), set(), set()) == 1
+        _remove_configs(db, db.query(VpnConfig).filter(VpnConfig.node_id == 1).all())
         db.commit()
 
         assert _active_links(db, "alice") == []

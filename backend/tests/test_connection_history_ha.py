@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -27,6 +27,7 @@ from app.models import (
 from app.routers import monitoring as monitoring_router
 from app.schemas import WireGuardPeer
 from app.services import connection_history
+from app.services.resource_metrics import history_gaps
 
 
 @pytest.fixture()
@@ -113,6 +114,7 @@ def _session(node_id: int, name: str) -> TrafficSessionState:
         real_address="203.0.113.7:1194",
         virtual_address="10.8.0.5",
         is_active=True,
+        last_seen_at=datetime.utcnow(),
     )
 
 
@@ -269,3 +271,63 @@ def test_connection_count_deduped_columns_migration_is_idempotent(tmp_path, monk
         "wireguard_deduped_count",
         "amneziawg2_deduped_count",
     } <= columns
+
+
+def _raising(exc):
+    def call(*_args):
+        raise exc
+
+    return call
+
+
+@pytest.mark.parametrize(
+    ("status", "awg2_error", "written"),
+    [
+        (NodeStatus.offline, None, 0),
+        (NodeStatus.online, HTTPException(status_code=504, detail="timeout"), 0),
+        (NodeStatus.online, HTTPException(status_code=409, detail="not installed"), 1),
+        (NodeStatus.online, HTTPException(status_code=404, detail="old agent"), 1),
+    ],
+)
+def test_unanswered_poll_is_a_gap_not_zero_clients(factory, monkeypatch, status, awg2_error, written):
+    with factory() as db:
+        db.add(Node(id=1, name="node-a", host="h1", is_local=False, status=status, node_kind="vpn"))
+        db.commit()
+        adapter = _adapter()
+        adapter.get_awg2_monitoring = _raising(awg2_error)
+        monkeypatch.setattr(connection_history, "is_awg2_enabled", lambda _db: True)
+        monkeypatch.setattr(connection_history, "is_vpn_node", lambda _node: True)
+        monkeypatch.setattr(connection_history, "get_adapter_for_node", lambda _node: adapter)
+
+        assert connection_history.collect_connection_samples(db) == written
+        assert db.query(ConnectionCountSample).count() == written
+
+
+def test_node_that_stopped_answering_is_marked_not_counted_as_zero(factory):
+    now = datetime.utcnow().replace(minute=0, second=0, microsecond=0)
+    with factory() as db:
+        db.add_all([Node(id=1, name="a", host="h1"), Node(id=2, name="b", host="h2")])
+        db.commit()
+        for minutes, counts in ((60, {1: 1, 2: 5}), (59, {1: 1}), (58, {1: 1}), (57, {1: 0}), (45, {1: 1})):
+            for node_id, count in counts.items():
+                db.add(
+                    ConnectionCountSample(
+                        node_id=node_id, openvpn_count=count, created_at=now - timedelta(minutes=minutes)
+                    )
+                )
+        db.commit()
+
+        points, _ = connection_history.query_connection_history(db, period="24h", scope="all")
+
+    # Three polls of four saw the client of node 1: the average is rounded, not cut to zero.
+    assert [(point["openvpn"], point["nodes_silent"]) for point in points] == [(6, 0), (1, 1)]
+
+
+def test_history_gaps_mark_silence_but_not_one_late_poll():
+    now = datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
+    start = now - timedelta(minutes=60)
+    minutes = [0, 1, 3, 4, 30, *range(31, 61)]
+
+    gaps = history_gaps([start + timedelta(minutes=m) for m in minutes], 60)
+
+    assert gaps == [start + timedelta(minutes=m) for m in range(5, 30)]

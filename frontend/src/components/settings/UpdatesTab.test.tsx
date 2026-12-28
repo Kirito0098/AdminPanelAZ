@@ -37,6 +37,7 @@ vi.mock('@/components/shared/ConfirmDialog', () => ({
 }))
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
+  Link: () => null,
 }))
 
 const UP_TO_DATE = {

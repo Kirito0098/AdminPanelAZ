@@ -46,7 +46,7 @@ const ADMIN_COMMANDS: CommandRow[] = [
   { command: '/cidr', description: 'Статус CIDR pipeline (если модуль маршрутизации включён)', access: 'admin' },
   { command: '/warper', description: 'Статус AZ-WARP (если модуль включён)', access: 'admin' },
   { command: '/awg2', description: 'Статус AWG 2.0 (если модуль включён)', access: 'admin' },
-  { command: '/unlock', description: 'Генерация unlock-кода доступа', access: 'admin' },
+  { command: '/unlock', description: 'Генерация ключа продления', access: 'admin' },
 ]
 
 const ACCESS_LABELS = {
@@ -196,7 +196,7 @@ export default function TelegramBotCommandsGuide() {
             <span className="text-muted-foreground/60">•</span>
             <span>
               Убедитесь, что модуль <strong className="text-foreground">Telegram</strong> включён в{' '}
-              <strong className="text-foreground">Настройки → Модули</strong>.
+              <strong className="text-foreground">Настройки → Разделы панели</strong>.
             </span>
           </li>
           <li className="flex gap-2">

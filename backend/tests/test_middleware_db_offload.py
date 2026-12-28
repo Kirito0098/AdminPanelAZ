@@ -118,7 +118,7 @@ def test_ip_restriction_hard_deny(ip_service):
     response = ip_service.client.get(f"{main_module._API_PREFIX}/ping")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Доступ заблокирован на уровне сервера"}
+    assert response.json() == {"detail": "Адрес временно заблокирован"}
 
 
 def test_ip_restriction_denied_api_request_is_recorded(ip_service):
@@ -158,7 +158,7 @@ def test_tg_mini_hard_deny_applies_to_banned_ip(ip_service):
     response = ip_service.client.get(f"{main_module._API_PREFIX}/tg-mini/auth")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Доступ заблокирован на уровне сервера"}
+    assert response.json() == {"detail": "Адрес временно заблокирован"}
 
 
 def test_tg_mini_ignores_panel_allowlist(ip_service):

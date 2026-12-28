@@ -38,6 +38,7 @@ import {
   setWarperMtu,
   setWarperSubnet,
 } from '@/api/client'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
@@ -148,8 +149,6 @@ function FieldError({ message }: { message: string | null }) {
 
 interface SettingsTabProps {
   health: WarperHealthResponse | null
-  /** HA replica: настройки только для просмотра. */
-  readonly?: boolean
   /** AZ-WARP обновлён: странице нужно перечитать версию и состояние. */
   onUpdated?: () => void
 }
@@ -165,11 +164,11 @@ function serverFields(mode: Record<string, unknown>) {
   }
 }
 
-export default function SettingsTab({ health, readonly = false, onUpdated }: SettingsTabProps) {
+export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
-  const disabled = isWarperDisabled(health) || readonly
+  const disabled = isWarperDisabled(health)
 
   const [mode, setMode] = useState<Record<string, unknown>>({})
   const [warpKeys, setWarpKeys] = useState<WarperWarpKeyItem[]>([])
@@ -233,6 +232,7 @@ export default function SettingsTab({ health, readonly = false, onUpdated }: Set
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
   const logLevelDirty = Boolean(logLevel) && logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
+  useUnsavedGuard(mtuDirty || logLevelDirty || subnetDirty)
 
   const resetServerFields = useCallback(() => {
     serverRef.current = serverFields({})
@@ -1027,7 +1027,7 @@ export default function SettingsTab({ health, readonly = false, onUpdated }: Set
               <Label>Уровень логов</Label>
               <div className="flex gap-2">
                 <Select value={logLevel || undefined} onValueChange={setLogLevel} disabled={controlsDisabled}>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Уровень логов">
                     <SelectValue placeholder="Неизвестно" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1167,7 +1167,7 @@ export default function SettingsTab({ health, readonly = false, onUpdated }: Set
 
       <WarperUpdatesSection
         health={health}
-        readonly={readonly}
+       
         onUpdatingChange={setUpdating}
         onUpdated={() => {
           void load()

@@ -1,3 +1,4 @@
+import { TASK_OUTCOME_UNKNOWN } from '@/hooks/useBackgroundTaskPoll'
 import type { BackgroundTask } from '@/types'
 
 /** Пояснение в карточке обновления / пересборки. */
@@ -10,13 +11,13 @@ export const UPDATE_CONFIRM_DURATION_NOTICE =
   'Процесс может занять продолжительное время (до 15–20 минут на слабом VPS). Не прерывайте его и не запускайте повторно.'
 
 /** Заголовок блока про ложную ошибку опроса. */
-export const UPDATE_POLL_BUSY_ALERT_TITLE = 'Если появилась «Ошибка опроса» с HTML-кодом'
+export const UPDATE_POLL_BUSY_ALERT_TITLE = 'Если во время обновления появилась ошибка'
 
 /** Пояснение ложной ошибки опроса во время сборки. */
 export const UPDATE_POLL_BUSY_ALERT_BODY =
-  'Скорее всего сервер сейчас занят сборкой проекта и временно не отвечает на запросы статуса — это нормально для слабых VPS. ' +
+  'Сервер занят сборкой и может несколько минут не отвечать. ' +
   'Ничего не предпринимайте: не нажимайте «Применить обновление» снова и не перезагружайте сервер. ' +
-  'Подождите 5–15 минут, обновите страницу (F5) и проверьте, совпали ли хеши «Установлено» и «На сервере» в этом разделе.'
+  'Подождите 5–15 минут, обновите страницу (F5) и сравните версии «Установлено» и «Доступно» на странице «Обновление панели».'
 
 /** Короткое уведомление при срабатывании опроса во время сборки. */
 const UPDATE_POLL_BUSY_TOAST =
@@ -45,5 +46,6 @@ export function resolveUpdateTaskErrorMessage(
   if (isLikelyBuildBusyPollError(message, task)) {
     return UPDATE_POLL_BUSY_TOAST
   }
+  if (message === TASK_OUTCOME_UNKNOWN) return message
   return task?.error || task?.message || message
 }

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import HTTPException, status
@@ -36,16 +38,25 @@ from app.services.background_gate import pause_background_work, resume_backgroun
 from app.services.background_tasks import background_task_service
 from app.services.backup_manager import BackupManager
 from app.services.backup_overlays import apply_backup_overlays
-from app.services.backup_scheduler import collect_awg2_backup_archive, layer_failure
+from app.services.backup_nodes import (
+    backup_source_node,
+    describe_node,
+    match_backup_node,
+    nodes_left_out,
+    resolve_restore_node,
+)
+from app.services.backup_scheduler import _LAST_ERROR_KEY, backup_node_line, collect_awg2_backup_archive, layer_failure
+from app.services.backup_server_files import default_server_file_paths
 from app.services.backup_telegram_privacy import (
     GROUP_PAUSE_MESSAGE,
-    TelegramBackupTooLarge,
+    TelegramBackupRefused,
     backup_password_is_set,
     decrypted_backup_archive,
     set_backup_password,
     telegram_backup_payload,
 )
-from app.services.node_manager import get_active_adapter
+from app.services.node_manager import get_active_node, get_adapter_for_node
+from app.services.process_identity import is_owner_alive
 from app.services.node_update import resolve_repo_root
 from app.services.notify_time import get_client_timezone_from_request
 from app.services.system_update import RESTART_DELAY_SECONDS, restart_controller
@@ -66,9 +77,11 @@ RESTORE_APPLY_HINT = (
     "иначе маршрутизация может остаться устаревшей."
 )
 RESTORE_PUSH_FULL_HINT = (
-    "Если есть HA-реплики, выполните Push full "
-    "(списки AntiZapret и/или слой AZ-AWG2 восстановлены на активном узле)."
+    "Если узел входит в HA-группу, нажмите «Синхронизировать»: "
+    "восстановленные списки AntiZapret и слой AWG 2.0 сами на реплики не уйдут."
 )
+# A task stuck in a live process must not block a restore for good.
+RESTORE_TASK_MAX_AGE = timedelta(hours=6)
 
 
 def _project_root() -> Path:
@@ -112,6 +125,12 @@ def _restore_response(restore_result: dict) -> MessageResponse:
         hints.append(RESTORE_APPLY_HINT)
     if "configs" in restored or "awg2" in restored:
         hints.append(RESTORE_PUSH_FULL_HINT)
+    if restore_result.get("node_copy"):
+        hints.append(f"Прежние списки и слой AWG 2.0 узла сохранены: {restore_result['node_copy']}.")
+    if restore_result.get("kept_env_keys"):
+        hints.append(
+            f"Настройки этого сервера оставлены прежними: {', '.join(restore_result['kept_env_keys'])}."
+        )
     if restore_result.get("portal_reprovision_needed"):
         hints.append(str(restore_result.get("portal_hint") or PORTAL_RESTORE_HINT))
     if hints:
@@ -132,6 +151,7 @@ def _get_backup_manager() -> BackupManager:
         db_path=db_path,
         cidr_db_path=cidr_db_path,
         env_path=app_root / ".env",
+        **default_server_file_paths(),
     )
 
 
@@ -139,8 +159,13 @@ def _is_encrypted_name(file_name: str) -> bool:
     return str(file_name).lower().endswith(".enc")
 
 
-def _backup_entry(result: dict) -> BackupEntry:
+def _backup_entry(result: dict, db: Session | None = None) -> BackupEntry:
     data = dict(result)
+    source = data.pop("node", None)
+    data["node_name"] = source["name"] if source else None
+    if db is not None:
+        node = match_backup_node(db, source)
+        data["restore_node_id"] = node.id if node is not None else None
     data["encrypted"] = _is_encrypted_name(data.get("file_name", ""))
     return BackupEntry(**data)
 
@@ -161,6 +186,8 @@ def _backup_settings_response(db: Session) -> BackupSettingsResponse:
         backup_awg2_enabled=_get_setting(db, "backup_awg2_enabled", "true") == "true",
         retention_count=int(_get_setting(db, "backup_retention", "5") or "5"),
         backup_password_set=backup_password_is_set(db),
+        last_auto_backup_at=_get_setting(db, "backup_auto_last_run", "") or None,
+        last_auto_backup_error=_get_setting(db, _LAST_ERROR_KEY, "") or None,
     )
 
 
@@ -200,8 +227,8 @@ def update_backup_settings(
     return _backup_settings_response(db)
 
 
-def list_backups() -> list[BackupEntry]:
-    return [_backup_entry(row) for row in _get_backup_manager().list_backups()]
+def list_backups(db: Session | None = None) -> list[BackupEntry]:
+    return [_backup_entry(row, db) for row in _get_backup_manager().list_backups()]
 
 
 def _telegram_credentials(db: Session) -> tuple[str, list[str]] | None:
@@ -212,10 +239,11 @@ def _telegram_credentials(db: Session) -> tuple[str, list[str]] | None:
     return None
 
 
-def _reject_oversize_telegram_backup(exc: TelegramBackupTooLarge, *, send_to_telegram: bool) -> None:
+def _refuse_telegram_backup(exc: TelegramBackupRefused, warnings: list[str], *, send_to_telegram: bool) -> None:
     if send_to_telegram:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     logger.warning("Бэкап не отправлен в Telegram: %s", exc)
+    warnings.append(str(exc))
 
 
 def _create_backup_with_optional_telegram(
@@ -231,8 +259,12 @@ def _create_backup_with_optional_telegram(
     manager = _get_backup_manager()
     retention = int(_get_setting(db, "backup_retention", "5") or "5")
     config_contents: dict[str, str] | None = None
+    needs_node = include_configs or include_awg2_backup or include_antizapret_backup
+    node = get_active_node(db) if include_configs else backup_source_node(db) if needs_node else None
+    node_line = backup_node_line(db, node) if needs_node else ""
+    skipped_nodes = nodes_left_out(db, node) if needs_node else []
     if include_configs:
-        adapter = get_active_adapter(db)
+        adapter = get_adapter_for_node(node)
         _end_db_read(db)
         config_contents = {
             fname: adapter.read_config_file(fname)
@@ -240,14 +272,16 @@ def _create_backup_with_optional_telegram(
         }
 
     warnings: list[str] = []
-    awg2_archive = collect_awg2_backup_archive(db, warnings) if include_awg2_backup else None
+    awg2_archive = collect_awg2_backup_archive(db, node, warnings) if include_awg2_backup else None
 
+    source = describe_node(node) if node is not None else None
     _end_db_read(db)
     result = manager.create_backup(
         include_configs=include_configs,
         config_contents=config_contents,
         retention=retention,
         awg2_archive=awg2_archive,
+        node=source,
     )
 
     send_tg = send_to_telegram or _get_setting(db, "backup_telegram_enabled", "false") == "true"
@@ -260,6 +294,8 @@ def _create_backup_with_optional_telegram(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Укажите токен бота и chat_id в настройках Telegram",
             )
+        if not tg:
+            warnings.append("В Telegram не отправлено: не заданы токен бота или получатели")
 
     _end_db_read(db)
     if tg:
@@ -277,12 +313,14 @@ def _create_backup_with_optional_telegram(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=GROUP_PAUSE_MESSAGE,
                     )
+                if not recipients:
+                    warnings.append(GROUP_PAUSE_MESSAGE)
                 for chat_id in recipients:
                     sent = send_tg_document(
                         bot_token,
                         chat_id,
                         str(send_path),
-                        caption=f"{panel_caption_prefix}: {result['file_name']}",
+                        caption=f"{panel_caption_prefix}: {result['file_name']}{node_line}",
                         run_async=False,
                         filename=send_name,
                     )
@@ -297,12 +335,15 @@ def _create_backup_with_optional_telegram(
                             chat_id,
                             send_path,
                         )
-        except TelegramBackupTooLarge as exc:
-            _reject_oversize_telegram_backup(exc, send_to_telegram=send_to_telegram)
+                        warnings.append(f"Telegram: архив не доставлен в чат {chat_id}")
+        except TelegramBackupRefused as exc:
+            _refuse_telegram_backup(exc, warnings, send_to_telegram=send_to_telegram)
 
-    if include_antizapret_backup:
+    if include_antizapret_backup and node is None:
+        warnings.append("бэкап AntiZapret: активный узел не выбран")
+    elif include_antizapret_backup:
         try:
-            adapter = get_active_adapter(db)
+            adapter = get_adapter_for_node(node)
             _end_db_read(db)
             az_result = adapter.create_antizapret_backup()
             if tg and az_result.get("archive_path"):
@@ -318,7 +359,7 @@ def _create_backup_with_optional_telegram(
                                     tg[0],
                                     chat_id,
                                     str(send_path),
-                                    caption=f"{az_caption_prefix}: {archive_name}",
+                                    caption=f"{az_caption_prefix}: {archive_name}{node_line}",
                                     run_async=False,
                                     filename=send_name,
                                 )
@@ -333,8 +374,9 @@ def _create_backup_with_optional_telegram(
                                         chat_id,
                                         archive_name,
                                     )
-                    except TelegramBackupTooLarge as exc:
-                        _reject_oversize_telegram_backup(exc, send_to_telegram=send_to_telegram)
+                                    warnings.append(f"Telegram: архив AntiZapret не доставлен в чат {chat_id}")
+                    except TelegramBackupRefused as exc:
+                        _refuse_telegram_backup(exc, warnings, send_to_telegram=send_to_telegram)
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001 — без отправки в Telegram сбой оверлея AntiZapret не валит бэкап
@@ -343,7 +385,7 @@ def _create_backup_with_optional_telegram(
             logger.warning("AntiZapret backup (client.sh 8) failed: %s", exc)
             warnings.append(layer_failure("бэкап AntiZapret", exc))
 
-    return {**result, "warnings": warnings}
+    return {**result, "warnings": warnings, "skipped_nodes": skipped_nodes}
 
 
 def create_backup(
@@ -372,6 +414,15 @@ def create_backup(
     return _backup_entry(result)
 
 
+def create_update_backup() -> str:
+    """Database and .env before a panel update: its migrations cannot be undone."""
+    from app.database import SessionLocal
+
+    with closing(SessionLocal()) as db:
+        retention = int(_get_setting(db, "backup_retention", "5") or "5")
+    return _get_backup_manager().create_backup(retention=retention)["file_name"]
+
+
 def delete_backup(file_name: str, actor: AdminActor, db: Session | None = None) -> MessageResponse:
     _get_backup_manager().delete_backup(file_name)
     if db is not None:
@@ -379,8 +430,25 @@ def delete_backup(file_name: str, actor: AdminActor, db: Session | None = None) 
     return MessageResponse(message=f"Архив {file_name} удалён")
 
 
+def _has_running_tasks(db_path: Path) -> bool:
+    """A running task would write into the database file that is being replaced."""
+    since = (datetime.utcnow() - RESTORE_TASK_MAX_AGE).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=10)) as conn:
+            owners = conn.execute(
+                "SELECT owner FROM background_task WHERE status IN ('queued', 'running') AND created_at > ?",
+                (since,),
+            ).fetchall()
+    except sqlite3.Error:
+        # A damaged database is a reason to restore, not to refuse.
+        return False
+    return any(is_owner_alive(owner) for (owner,) in owners)
+
+
 @contextmanager
 def _background_work_paused(manager: BackupManager):
+    if _has_running_tasks(manager.db_path):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RESTORE_BUSY_MESSAGE)
     try:
         pause_background_work(manager.db_path, timeout=RESTORE_PAUSE_TIMEOUT_SECONDS)
     except TimeoutError:
@@ -398,6 +466,8 @@ def _restore_panel_and_restart(
     db: Session,
     *,
     password: str | None = None,
+    node_id: int | None = None,
+    skip_node_layers: bool = False,
 ) -> dict:
     archive_path = manager.get_backup_path(file_name)
     try:
@@ -411,11 +481,24 @@ def _restore_panel_and_restart(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     payload["file_name"] = file_name
+    if skip_node_layers:
+        payload["configs"] = {}
+        payload["_files"].pop("awg2", None)
+        payload["restored"] = [item for item in payload["restored"] if item not in ("configs", "awg2")]
+    node = None
+    if payload.get("configs") or (payload.get("_files") or {}).get("awg2"):
+        node = resolve_restore_node(db, payload.get("node"), node_id)
     with _background_work_paused(manager):
-        overlay_warnings = apply_backup_overlays(payload, mode="adapter", db=db) or []
+        overlay_warnings = (
+            apply_backup_overlays(payload, mode="adapter", db=db, node=node, backup_root=manager.backup_root) or []
+            if node is not None
+            else []
+        )
         result = _apply_local_restore_and_restart(manager, payload)
         if overlay_warnings:
             result["warnings"] = [*(result.get("warnings") or []), *overlay_warnings]
+        if payload.get("node_copy"):
+            result["node_copy"] = payload["node_copy"]
         return result
 
 
@@ -485,7 +568,14 @@ def _record_backup_restore_side_effects(
 def restore_backup(db: Session, payload: BackupRestoreRequest, actor: AdminActor) -> MessageResponse:
     manager = _get_backup_manager()
     _end_db_read(db)
-    result = _restore_panel_and_restart(manager, payload.file_name, db, password=payload.password)
+    result = _restore_panel_and_restart(
+        manager,
+        payload.file_name,
+        db,
+        password=payload.password,
+        node_id=payload.node_id,
+        skip_node_layers=payload.skip_node_layers,
+    )
     _record_backup_restore_side_effects(actor=actor, file_name=payload.file_name, details=payload.file_name)
     result.pop("configs", None)
     return _restore_response(result)

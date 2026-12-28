@@ -133,7 +133,7 @@ describe('CreateUserDialog: квота и ошибки загрузки', () => 
     fireEvent.change(screen.getByLabelText('Базовое имя конфигов'), { target: { value: 'ivan' } })
     fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Узел node-1' }))
-    fireEvent.change(screen.getByLabelText('Квота имён на пользователя (необязательно)'), {
+    fireEvent.change(screen.getByLabelText('Квота имён на абонента (необязательно)'), {
       target: { value: '0' },
     })
     fireEvent.click(screen.getByRole('button', { name: /Далее/ }))

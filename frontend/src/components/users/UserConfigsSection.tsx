@@ -32,7 +32,9 @@ import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { protocolLabel } from '@/lib/vpnTypes'
 import UserSection from './UserSection'
 import UserAccessSection from './UserAccessSection'
-import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { formatDate } from '@/lib/datetime'
 
 interface ConfigEntry extends ProvisioningConfigNode {
   userId: number
@@ -72,7 +74,7 @@ function fileDisplayName(file: UserConfigFile): string {
 
 const ACCESS_OP_MESSAGES: Record<'block_temp' | 'block_perm' | 'unblock', string> = {
   block_temp: 'Доступ к конфигу заблокирован на 7 дней',
-  block_perm: 'Доступ к конфигу заблокирован навсегда',
+  block_perm: 'Доступ к конфигу заблокирован без срока',
   unblock: 'Доступ к конфигу разблокирован',
 }
 
@@ -83,6 +85,7 @@ export default function UserConfigsSection({
   onDirtyChange,
 }: UserConfigsSectionProps) {
   const { success, error: notifyError } = useNotifications()
+  const { confirm, dialogProps } = useConfirmDialog()
   // Два взгляда на конфиги: что выдано на узлах и что требует план.
   const [segment, setSegment] = useState<ConfigSegment>('issued')
   // План монтируется при первом открытии и остаётся смонтированным:
@@ -203,6 +206,15 @@ export default function UserConfigsSection({
     }
   }
 
+  const askPermanentBlock = (entry: ConfigEntry) =>
+    confirm({
+      title: `Заблокировать ${protocolLabel(entry.vpn_type)} у «${entry.clientName}»?`,
+      description: `Узел ${entry.node_label}. Конфиг не заработает, пока вы сами не снимете блокировку.`,
+      confirmLabel: 'Заблокировать',
+      destructive: true,
+      onConfirm: () => handleAccessToggle(entry, 'block_perm'),
+    })
+
   const openDelete = (entry: ConfigEntry) => {
     setDeleteTarget(entry)
   }
@@ -231,6 +243,7 @@ export default function UserConfigsSection({
 
   return (
     <div className="space-y-4">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <div
         className="inline-flex items-center gap-1 rounded-xl border bg-muted/40 p-1"
         role="tablist"
@@ -339,6 +352,13 @@ export default function UserConfigsSection({
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-sm font-medium">{entry.node_label}</span>
                                   <ProtocolBadge protocol={entry.vpn_type} />
+                                  {entry.blocked && (
+                                    <Badge variant="destructive" className="text-[10px]">
+                                      {entry.blocked_until
+                                        ? `Заблокирован до ${formatDate(entry.blocked_until)}`
+                                        : 'Заблокирован'}
+                                    </Badge>
+                                  )}
                                 </div>
                                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                                   узел ID {entry.node_id}
@@ -372,21 +392,24 @@ export default function UserConfigsSection({
                                     </Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end" className="w-56">
-                                    <DropdownMenuItem
-                                      onClick={() => void handleAccessToggle(configEntry, 'block_temp')}
-                                    >
-                                      Заблокировать на 7 дней
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      onClick={() => void handleAccessToggle(configEntry, 'block_perm')}
-                                    >
-                                      Заблокировать навсегда
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      onClick={() => void handleAccessToggle(configEntry, 'unblock')}
-                                    >
-                                      Разблокировать
-                                    </DropdownMenuItem>
+                                    {entry.blocked ? (
+                                      <DropdownMenuItem
+                                        onClick={() => void handleAccessToggle(configEntry, 'unblock')}
+                                      >
+                                        Разблокировать
+                                      </DropdownMenuItem>
+                                    ) : (
+                                      <DropdownMenuItem
+                                        onClick={() => void handleAccessToggle(configEntry, 'block_temp')}
+                                      >
+                                        Заблокировать на 7 дней
+                                      </DropdownMenuItem>
+                                    )}
+                                    {!(entry.blocked && !entry.blocked_until) && (
+                                      <DropdownMenuItem onClick={() => askPermanentBlock(configEntry)}>
+                                        Заблокировать без срока
+                                      </DropdownMenuItem>
+                                    )}
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                                 <Button

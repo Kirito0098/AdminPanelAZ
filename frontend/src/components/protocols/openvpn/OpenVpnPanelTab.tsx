@@ -300,7 +300,8 @@ export default function OpenVpnPanelTab({
           hint="Профили, логи, MTU/DCO/патч/протоколы OpenVPN и защита буфера"
         />
         <OpenVpnTuningCard activeNodeId={activeNodeId} nodeName={nodeName} disabled={disabled} />
-        <OpenVpnBufferGuardCard activeNodeId={activeNodeId} nodeName={nodeName} disabled={disabled} />
+        {/* Своя настройка каждого узла: на реплику с основного не копируется. */}
+        <OpenVpnBufferGuardCard activeNodeId={activeNodeId} nodeName={nodeName} />
       </section>
     </div>
   )

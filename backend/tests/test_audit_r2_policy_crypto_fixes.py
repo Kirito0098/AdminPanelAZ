@@ -231,7 +231,11 @@ def test_awg2_installed_with_zero_clients_is_not_empty_state_error():
 
     vpn_state_sync.sync_amneziawg2_state_from_primary(primary, replica)
 
-    replica.import_awg2_state_archive.assert_called_once_with(archive)
+    sent = replica.import_awg2_state_archive.call_args.args[0]
+    with tarfile.open(fileobj=io.BytesIO(sent), mode="r:gz") as tar:
+        assert tar.extractfile("amneziawg/awg0.conf").read() == b"x"
+        # agents up to 1.18.3 refuse an archive without files in clients/
+        assert any(name.startswith("clients/") for name in tar.getnames())
 
 
 def test_awg2_missing_server_state_still_raises_empty_state_error():
@@ -550,13 +554,13 @@ def test_disconnect_openvpn_client_falls_back_when_kill_success_false():
     )
     adapter.disconnect_openvpn_client.return_value = {"success": True}
 
-    assert vpn_state_sync._disconnect_openvpn_client(adapter, "bob") is None
+    assert vpn_state_sync.disconnect_openvpn_client(adapter, "bob") is None
     adapter.disconnect_openvpn_client.assert_called_once_with("bob")
 
     adapter.disconnect_openvpn_client.reset_mock()
     adapter.kill_openvpn_client.side_effect = None
     adapter.kill_openvpn_client.return_value = {"success": True}
-    assert vpn_state_sync._disconnect_openvpn_client(adapter, "bob") is None
+    assert vpn_state_sync.disconnect_openvpn_client(adapter, "bob") is None
     adapter.disconnect_openvpn_client.assert_not_called()
 
     adapter.kill_openvpn_client.side_effect = None
@@ -565,10 +569,10 @@ def test_disconnect_openvpn_client_falls_back_when_kill_success_false():
         "success": False,
         "message": "Клиент bob не найден среди подключённых",
     }
-    assert vpn_state_sync._disconnect_openvpn_client(adapter, "bob") is None
+    assert vpn_state_sync.disconnect_openvpn_client(adapter, "bob") is None
 
     adapter.disconnect_openvpn_client.return_value = {"success": False, "message": "boom"}
-    failure = vpn_state_sync._disconnect_openvpn_client(adapter, "bob")
+    failure = vpn_state_sync.disconnect_openvpn_client(adapter, "bob")
     assert failure is not None
     assert "Сокет недоступен" in failure and "boom" in failure
 

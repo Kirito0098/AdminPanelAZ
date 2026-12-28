@@ -117,6 +117,20 @@ export async function downloadUserConfigFile(userId: number, configId: number, p
   )
 }
 
+/** GET /users/{id}/config-access — чужие клиенты, открытые абоненту. */
+export async function getUserConfigGrants(userId: number): Promise<string[]> {
+  const data = await apiFetch<{ config_groups: string[] }>(`/users/${userId}/config-access`)
+  return data.config_groups
+}
+
+/** PUT /users/{id}/config-access — заменяет весь список. */
+export async function setUserConfigGrants(userId: number, grants: string[]) {
+  return apiFetch<{ message: string }>(`/users/${userId}/config-access`, {
+    method: 'PUT',
+    body: JSON.stringify({ config_groups: grants }),
+  })
+}
+
 interface ConfigAccessOp {
   op: 'block_temp' | 'block_perm' | 'unblock'
   days?: number

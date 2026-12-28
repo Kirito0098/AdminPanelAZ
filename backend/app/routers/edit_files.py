@@ -9,7 +9,13 @@ from app.schemas import MessageResponse
 from app.services.action_log import log_action
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.edit_files_transfer import run_edit_files_transfer
-from app.services.file_editor import EDITABLE_FILES, FileEditorService, is_kresd_custom_key
+from app.services.file_editor import (
+    EDITABLE_FILES,
+    FileEditorService,
+    excluded_inside_routes,
+    is_kresd_custom_key,
+    normalize_edit_file,
+)
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 
@@ -39,6 +45,26 @@ def _filename_for_key(file_key: str) -> str:
     if not fname:
         raise ValueError("Неизвестный файл")
     return fname
+
+
+def _exclusion_warnings(adapter, files: dict[str, str]) -> list[str]:
+    if not {"include_ips", "exclude_ips"} & files.keys():
+        return []
+    try:
+        texts = {
+            key: files[key] if key in files else adapter.read_config_file(EDITABLE_FILES[key])
+            for key in ("include_ips", "exclude_ips")
+        }
+    except Exception:  # noqa: BLE001 - the file is saved, only the hint is lost
+        return []
+    inside = excluded_inside_routes(texts["include_ips"], texts["exclude_ips"])
+    if not inside:
+        return []
+    more = f" и ещё {len(inside) - 5}" if len(inside) > 5 else ""
+    return [
+        f"Исключение не сработает для {', '.join(inside[:5])}{more}: адреса лежат внутри более крупной сети "
+        "из «Включить IP/CIDR». Разбейте эту сеть на части без них"
+    ]
 
 
 @router.get("")
@@ -92,9 +118,10 @@ def save_edit_file(
             message="Файл сохранён, DNS-резолвер перезапущен; HA в фоне",
             task_id=task.id,
         )
+    content = normalize_edit_file(file_key, payload.content)
     try:
         adapter = get_active_adapter(db)
-        adapter.write_config_file(filename, payload.content)
+        adapter.write_config_file(filename, content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
@@ -105,7 +132,7 @@ def save_edit_file(
     task = enqueue_doall_and_replicate(
         node_id=node.id,
         file_keys=[file_key],
-        content_overrides={file_key: payload.content},
+        content_overrides={file_key: content},
         created_by_username=current_user.username,
         run_doall=True,
         run_replicate=True,
@@ -121,6 +148,7 @@ def save_edit_file(
     return MessageResponse(
         message="Файл сохранён, применение (doall) запущено в фоне",
         task_id=task.id,
+        warnings=_exclusion_warnings(adapter, {file_key: content}) or None,
     )
 
 
@@ -135,15 +163,16 @@ def save_batch(
         filenames = {key: _filename_for_key(key) for key in payload.files}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    files = {key: normalize_edit_file(key, content) for key, content in payload.files.items()}
     adapter = get_active_adapter(db)
-    for key, content in payload.files.items():
+    for key, content in files.items():
         adapter.write_config_file(filenames[key], content)
     run_doall = payload.run_doall and any(not is_kresd_custom_key(key) for key in payload.files)
     node = get_active_node(db)
     task = enqueue_doall_and_replicate(
         node_id=node.id,
         file_keys=list(payload.files.keys()),
-        content_overrides=dict(payload.files),
+        content_overrides=files,
         created_by_username=current_user.username,
         run_doall=run_doall,
         run_replicate=True,
@@ -166,6 +195,7 @@ def save_batch(
     return MessageResponse(
         message="Файлы сохранены" + (", применение в фоне" if run_doall else ""),
         task_id=task.id,
+        warnings=_exclusion_warnings(adapter, files) or None,
     )
 
 

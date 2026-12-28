@@ -58,6 +58,15 @@ describe('parseHttpErrorBody', () => {
     expect(message).toContain('409')
   })
 
+  it.each([
+    ['Value error, Пароль слишком короткий', true],
+    ['String should have at least 8 characters', false],
+  ])('shows a validation message only when it is Russian: %s', (msg, shown) => {
+    const message = parseHttpErrorBody(JSON.stringify({ detail: [{ loc: ['body', 'password'], msg }] }), 422)
+
+    expect(message.includes(msg.replace('Value error, ', ''))).toBe(shown)
+  })
+
   it('maps an HTML 502 body to the status message', () => {
     const message = parseHttpErrorBody('<html><head><title>502 Bad Gateway</title></head></html>', 502)
 

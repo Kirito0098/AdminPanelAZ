@@ -163,7 +163,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Ресурсы хоста",
         description="Чип «Хост» в «Наблюдении»: CPU/RAM, WebSocket и vnstat.",
         icon="🖥️",
-        disable_hint="Страница «Мониторинг сервера» будет недоступна.",
+        disable_hint="Страница «Нагрузка сервера» будет недоступна.",
         resource_impact_level="medium",
         default=True,
         group="app_module",
@@ -218,7 +218,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         key="awg2",
         env_key="FEATURE_AWG2_ENABLED",
         label=protocol_module_label("amneziawg2"),
-        description="Параллельный слой AWG 2.0 (az-awg2): статусы и установка. Клиенты — в следующем срезе.",
+        description="Слой AmneziaWG 2.0 рядом с обычным VPN: установка, клиенты и резервные копии.",
         icon="🧬",
         disable_hint="Раздел AWG 2.0 и связанные API станут недоступны.",
         resource_impact_level="minimal",
@@ -287,15 +287,12 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         env_key="FEATURE_PROXY_NODES_ENABLED",
         label="Прокси-узлы",
         description=(
-            "Управление прокси-узлами (proxy_agent): создание узлов kind=proxy, "
-            "статус/destination/mappings. Включайте только если уже используете proxy.sh. "
-            "Важно: префикс /api/nodes в ALWAYS_ALLOWED — создание proxy и будущие "
-            "маршруты /api/nodes/{id}/proxy/* проверяются только в обработчиках "
-            "(is_enabled / is_proxy_nodes_enabled), не middleware."
+            "Подключение серверов с proxy.sh: статус и адрес назначения. "
+            "Включайте, если уже используете прокси AntiZapret."
         ),
         icon="🔗",
         disable_hint=(
-            "Создание прокси-узлов и proxy-API будут недоступны. "
+            "Добавить и настроить прокси-узел будет нельзя. "
             "Существующие VPN-узлы не затрагиваются."
         ),
         resource_impact_level="minimal",
@@ -328,7 +325,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Обслуживание",
         description="Вкладка «Обслуживание»: doall, пересоздание профилей и перезапуск VPN-служб.",
         icon="🔧",
-        disable_hint="Вкладка «Обслуживание» и связанные операции будут недоступны.",
+        disable_hint="Вкладка «Обслуживание VPN» и связанные операции будут недоступны.",
         resource_impact_level="minimal",
         default=True,
         group="app_module",
@@ -398,7 +395,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Абоненты",
         description="Раздел «Абоненты», набор конфигов и provisioning API.",
         icon="👥",
-        disable_hint="Раздел «Пользователи (абоненты)» и API предоставления конфигов будут недоступны.",
+        disable_hint="Раздел «Абоненты» скроется: срок, лимиты и права абонентов будет негде менять.",
         resource_impact_level="minimal",
         default=False,
         group="app_module",
@@ -439,7 +436,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Обновления системы",
         description="Вкладка «Обновления»: проверка git-репозитория и обновление панели.",
         icon="⬆️",
-        disable_hint="Вкладка «Обновления» и API обновления из панели станут недоступны.",
+        disable_hint="Обновить панель из браузера будет нельзя, останется команда на сервере.",
         resource_impact_level="medium",
         default=True,
         group="app_module",
@@ -462,10 +459,10 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
     FeatureToggleDefinition(
         key="unlock_codes",
         env_key="FEATURE_UNLOCK_CODES_ENABLED",
-        label="Unlock-коды доступа",
-        description="Unlock-коды для выдачи доступа с заданным сроком и поддерживаемыми протоколами.",
+        label="Ключи продления",
+        description="Ключи, которыми абонент сам продлевает доступ на заданный срок.",
         icon="🎟️",
-        disable_hint="Unlock-коды доступа и связанные операции будут недоступны.",
+        disable_hint="Создать, отозвать и активировать ключ продления будет нельзя.",
         resource_impact_level="low",
         default=True,
         group="app_module",
@@ -499,9 +496,9 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         key="active_web_sessions",
         env_key="ACTIVE_WEB_SESSION_TRACKING_ENABLED",
         label="Учёт активных web-сессий",
-        description="Heartbeat и last_seen для определения активных вкладок панели (нужен для ночного рестарта).",
+        description="Отмечает, кто сейчас работает в панели, чтобы ночной перезапуск не мешал.",
         icon="👁️",
-        disable_hint="Heartbeat не будет обновлять БД; ночной рестарт не увидит активных пользователей.",
+        disable_hint="Панель не будет знать, кто в ней работает, и может перезапуститься ночью у вас на глазах.",
         resource_impact_level="low",
         resource_savings="Периодические записи в SQLite при heartbeat и API-запросах.",
         default=True,
@@ -512,7 +509,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         key="nightly_idle_restart",
         env_key="NIGHTLY_IDLE_RESTART_ENABLED",
         label="Ночной рестарт при простое",
-        description="Перезапуск systemd-сервиса панели, если нет активных web-сессий (по расписанию cron).",
+        description="Перезапуск systemd-сервиса панели, если нет активных web-сессий (04:00 по часам сервера; другое время — NIGHTLY_IDLE_RESTART_CRON в backend/.env).",
         icon="🌙",
         disable_hint="Автоматический ночной перезапуск панели при отсутствии активных сессий будет отключён.",
         resource_impact_level="low",
@@ -547,10 +544,10 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
     FeatureToggleDefinition(
         key="node_ssh_transport",
         env_key="FEATURE_NODE_SSH_TRANSPORT_ENABLED",
-        label="SSH transport узлов",
-        description="Способ связи SSH (local forward) на странице «Узлы». Требует модуль «Узлы».",
+        label="Связь с узлами по SSH",
+        description="Ещё один способ связи на странице «Узлы»: через SSH-туннель. Нужен раздел «Узлы».",
         icon="🔐",
-        disable_hint="SSH в picker станет недоступен; http/mtls без изменений.",
+        disable_hint="Подключить узел по SSH будет нельзя, HTTP и mTLS продолжат работать.",
         resource_impact_level="low",
         default=False,
         group="app_module",
@@ -561,7 +558,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Операции панели",
         description="Вкладка «Операции панели»: пересборка фронтенда и связанные действия.",
         icon="🔄",
-        disable_hint="Вкладка «Операции панели» и пересборка из неё станут недоступны. Перезапуск панели из баннера модулей останется доступен.",
+        disable_hint="Вкладка «Перезапуск и пересборка» и пересборка из неё станут недоступны. Перезапуск панели из баннера модулей останется доступен.",
         resource_impact_level="minimal",
         default=True,
         group="app_module",
@@ -705,9 +702,9 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         key="access_expiry",
         env_key="FEATURE_ACCESS_EXPIRY_ENABLED",
         label="Автоистечение access-until",
-        description="Фоновое применение блокировок по сроку access-until / unlock.",
+        description="Фоновое применение блокировок по сроку доступа.",
         icon="⏳",
-        disable_hint="Истёкший access-until не будет применяться автоматически.",
+        disable_hint="Доступ с истёкшим сроком перестанет закрываться сам.",
         resource_impact_level="low",
         default=True,
         group="background",
@@ -811,7 +808,6 @@ SCENARIO_PRESETS: dict[str, dict] = {
             "antizapret_config": False,
             "diagnostics_tests": False,
             "runtime_backup_cleanup": True,
-            "nightly_idle_restart": True,
             "active_web_sessions": True,
             "node_health": False,
             "cert_sync": False,
@@ -825,6 +821,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "panel_only",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "false",
             "WG_POLICY_SYNC_ENABLED": "false",
             "MONITOR_ENABLED": "false",
@@ -883,7 +880,6 @@ SCENARIO_PRESETS: dict[str, dict] = {
             "antizapret_config": True,
             "diagnostics_tests": True,
             "runtime_backup_cleanup": True,
-            "nightly_idle_restart": True,
             "active_web_sessions": True,
             "node_health": True,
             "cert_sync": True,
@@ -897,6 +893,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "home",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "false",
             "WG_POLICY_SYNC_ENABLED": "true",
             "MONITOR_ENABLED": "true",
@@ -919,7 +916,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
     },
     "commercial": {
         "label": "💼 Коммерческое",
-        "description": "Все разделы для распространения доступа: provisioning, портал, unlock, отчёты.",
+        "description": "Все разделы для распространения доступа: абоненты, портал, ключи продления, отчёты.",
         "recommended_ram_gb": 1,
         "panel_mb_delta": 0,
         "impact": {
@@ -965,6 +962,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "env": {
             "SCENARIO_PRESET": "commercial",
             "UVICORN_WORKERS": "1",
+            "NIGHTLY_IDLE_RESTART_ENABLED": "false",
             "TRAFFIC_SYNC_ENABLED": "true",
             "WG_POLICY_SYNC_ENABLED": "true",
             "MONITOR_ENABLED": "true",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +28,9 @@ def factory():
         engine.dispose()
 
 
-def _session(node_id: int, profile: str, name: str, *, active: bool = True) -> TrafficSessionState:
+def _session(
+    node_id: int, profile: str, name: str, *, active: bool = True, seen_ago: timedelta = timedelta()
+) -> TrafficSessionState:
     return TrafficSessionState(
         node_id=node_id,
         session_key=f"{profile}:{name}",
@@ -36,6 +39,7 @@ def _session(node_id: int, profile: str, name: str, *, active: bool = True) -> T
         real_address="203.0.113.7:1194",
         virtual_address="10.8.0.5",
         is_active=active,
+        last_seen_at=datetime.utcnow() - seen_ago,
     )
 
 
@@ -54,6 +58,7 @@ def test_fallback_uses_only_active_openvpn_sessions_of_the_node(factory):
                 _session(1, "antizapret-wg", "bob"),
                 _session(1, "wireguard", "carol"),
                 _session(1, "antizapret-tcp", "gone", active=False),
+                _session(1, "antizapret-tcp", "stale", seen_ago=timedelta(minutes=10)),
                 _session(2, "antizapret-udp", "other-node"),
             ]
         )

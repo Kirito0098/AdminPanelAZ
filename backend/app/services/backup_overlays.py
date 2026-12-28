@@ -8,7 +8,8 @@ from typing import Literal
 from app.config import get_settings
 from app.services.awg2 import Awg2NotInstalledError, Awg2Service
 from app.services.backup_manager import BackupManager
-from app.services.node_manager import get_active_adapter
+from app.services.backup_nodes import save_node_layers
+from app.services.node_manager import get_adapter_for_node
 
 logger = logging.getLogger(__name__)
 
@@ -49,15 +50,17 @@ def apply_backup_overlays(
     *,
     mode: Literal["adapter", "local"],
     db=None,
+    node=None,
+    backup_root: Path | None = None,
     config_root: Path | None = None,
 ) -> list[str]:
     """Apply backup overlays and return user-visible warnings for failed steps."""
     if mode == "local":
         return _apply_local(payload, config_root=config_root)
     if mode == "adapter":
-        if db is None:
-            raise ValueError("adapter mode requires db")
-        return _apply_adapter(payload, db=db)
+        if db is None or node is None or backup_root is None:
+            raise ValueError("adapter mode requires db, node and backup_root")
+        return _apply_adapter(payload, db=db, node=node, backup_root=backup_root)
     raise ValueError(f"unknown overlay mode: {mode}")
 
 
@@ -104,31 +107,42 @@ def _apply_local(payload: dict, *, config_root: Path | None) -> list[str]:
     return warnings
 
 
-def _apply_adapter(payload: dict, *, db) -> list[str]:
+def _apply_adapter(payload: dict, *, db, node, backup_root: Path) -> list[str]:
     warnings: list[str] = []
     configs = payload.get("configs") or {}
-    if configs:
-        try:
-            adapter = get_active_adapter(db)
-            try:
-                db.commit()
-            except Exception:  # noqa: BLE001 - closing read tx before node calls is best-effort
-                db.rollback()
-            for filename, content in configs.items():
-                adapter.write_config_file(filename, content)
-        except Exception as exc:
-            logger.warning("Could not restore AntiZapret routing lists: %s", exc)
-            warnings.append(_with_detail("Списки AntiZapret не восстановлены на VPN-узле", exc))
-
     data = (payload.get("_files") or {}).get("awg2")
-    if not data:
+    if not configs and not data:
         return warnings
+    node_id, node_name = node.id, node.name
     try:
-        adapter = get_active_adapter(db)
+        adapter = get_adapter_for_node(node)
         try:
             db.commit()
         except Exception:  # noqa: BLE001 - closing read tx before node calls is best-effort
             db.rollback()
+        payload["node_copy"] = str(
+            save_node_layers(adapter, node_id, backup_root, configs=list(configs), awg2=bool(data))
+        )
+    except Exception as exc:
+        logger.warning("Could not save the current state of node %s before a restore: %s", node_id, exc)
+        return [
+            _with_detail(
+                f"Списки AntiZapret и слой AWG 2.0 на узле «{node_name}» не изменены: "
+                "не удалось сохранить их текущее состояние",
+                getattr(exc, "detail", None) or exc,
+            )
+        ]
+    try:
+        for filename, content in configs.items():
+            adapter.write_config_file(filename, content)
+    except Exception as exc:
+        logger.warning("Could not restore AntiZapret routing lists: %s", exc)
+        warnings.append(_with_detail(f"Списки AntiZapret не восстановлены на узле «{node_name}»", exc))
+
+    if not data:
+        return warnings
+    try:
+        # HA replicas are left to a manual sync: a task queued here would be cut by the panel restart.
         runtime = adapter.restore_awg2_backup(data)
         if runtime.get("success") is False:
             logger.warning(
@@ -137,23 +151,11 @@ def _apply_adapter(payload: dict, *, db) -> list[str]:
             )
             warnings.append(
                 _with_detail(
-                    "Слой AWG 2.0 не применён после восстановления",
+                    f"Слой AWG 2.0 не применён на узле «{node_name}» после восстановления",
                     runtime.get("errors") or runtime.get("error"),
                 )
             )
-            return warnings
-        from app.routers.awg2 import _enqueue_ha_awg2_from_active
-
-        # Queue HA push so panel restore HTTP does not wait on replica AWG2 copy.
-        ha = _enqueue_ha_awg2_from_active(db)
-        if ha.get("errors"):
-            logger.warning("AZ-AWG2 HA sync after panel restore: %s", ha["errors"])
-            warnings.append(
-                _with_detail("Не удалось запустить HA-синхронизацию слоя AWG 2.0", ha.get("errors"))
-            )
-        elif ha.get("queued"):
-            logger.info("AZ-AWG2 HA sync queued after panel restore: %s", ha.get("task_id"))
     except Exception as exc:
         logger.warning("Could not restore AZ-AWG2 overlay from panel backup: %s", exc)
-        warnings.append(_with_detail("Слой AWG 2.0 не восстановлен", exc))
+        warnings.append(_with_detail(f"Слой AWG 2.0 не восстановлен на узле «{node_name}»", exc))
     return warnings
