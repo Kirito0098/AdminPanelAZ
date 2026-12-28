@@ -1370,6 +1370,9 @@ _ADMIN_ONLY_FIELD_RULES: tuple[tuple[str, bool, str], ...] = (
 
 def _resolve_access_until_input(payload: Any, actor: User) -> None:
     """Bare `YYYY-MM-DD` from old clients → end of that day in the actor's panel timezone."""
+    # Присваивание помечает поле присланным: без проверки PATCH другого поля снимал бы срок.
+    if "access_until" not in payload.model_fields_set:
+        return
     payload.access_until = resolve_access_until_input(
         payload.access_until, effective_user_timezone(actor)
     )

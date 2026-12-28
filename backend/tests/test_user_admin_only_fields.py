@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -84,3 +86,24 @@ def test_non_admin_can_unlink_own_telegram(client) -> None:
     response = api.patch(f"/api/users/{user.id}", json={"telegram_id": ""})
     assert response.status_code == 200, response.text
     assert response.json()["telegram_id"] is None
+
+
+@pytest.mark.parametrize(
+    "role,payload",
+    [
+        (UserRole.admin, {"note": "x"}),
+        (UserRole.admin, {"config_quota": 5}),
+        (UserRole.user, {"telegram_id": ""}),
+        (UserRole.user, {"theme": "dark"}),
+    ],
+)
+def test_update_without_access_until_keeps_deadline(client, db, role, payload) -> None:
+    api, user = client
+    deadline = datetime(2030, 1, 20)
+    user.access_until = deadline
+    user.role = role
+    db.commit()
+    response = api.patch(f"/api/users/{user.id}", json=payload)
+    assert response.status_code == 200, response.text
+    db.refresh(user)
+    assert user.access_until == deadline
