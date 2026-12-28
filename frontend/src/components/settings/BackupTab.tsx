@@ -101,7 +101,7 @@ const RESTORE_SUCCESS_MESSAGE =
   'Восстановление выполнено. Панель будет перезапущена через несколько секунд.'
 
 const ADMIN_PANEL_ALWAYS_INCLUDED = [
-  'База данных — пользователи, роли, настройки, узлы, журналы, токены портала и unlock-коды',
+  'База данных — пользователи, роли, настройки, узлы, журналы, токены портала и ключи продления',
   'Файл .env — пароли, ключи и параметры панели. Порт, домен и способ публикации при восстановлении остаются от текущего сервера',
   'Сертификаты связи с узлами и настройки DDNS — возвращаются, если на сервере своих нет',
 ] as const
@@ -717,9 +717,9 @@ export default function BackupTab() {
                   <p className="text-xs font-medium text-foreground">Всегда входит в копию:</p>
                   <IncludedItemsList items={ADMIN_PANEL_ALWAYS_INCLUDED} />
                   <p className="text-xs text-muted-foreground">
-                    Nginx/TLS портала в архив не входят. После restore откройте{' '}
+                    Nginx/TLS портала в архив не входят. После восстановления откройте{' '}
                     <Link to="/users?tab=portal" className="font-medium text-foreground underline-offset-2 hover:underline">
-                      Подписка
+                      Абоненты → Портал и коды
                     </Link>{' '}
                     → «Настроить под текущую публикацию».
                   </p>
@@ -929,7 +929,12 @@ export default function BackupTab() {
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="truncate font-mono text-sm font-medium">{b.file_name}</p>
+                        <p className="min-w-0 break-all font-mono text-sm font-medium">{b.file_name}</p>
+                        {b.encrypted && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Под паролем
+                          </Badge>
+                        )}
                         <Badge variant="outline" className="text-[10px]">
                           {formatSize(b.size_bytes)}
                         </Badge>
@@ -1117,6 +1122,7 @@ export default function BackupTab() {
                     <button
                       key={d}
                       type="button"
+                      aria-pressed={settingsDraft.auto_backup_days === d}
                       onClick={() => patchDraft({ auto_backup_days: d })}
                       className={cn(
                         'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
@@ -1150,6 +1156,7 @@ export default function BackupTab() {
                     <button
                       key={n}
                       type="button"
+                      aria-pressed={settingsDraft.retention_count === n}
                       onClick={() => patchDraft({ retention_count: n })}
                       className={cn(
                         'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',

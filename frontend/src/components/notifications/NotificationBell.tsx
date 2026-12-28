@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Bell } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useAuth } from '@/context/AuthContext'
 import { useNotificationCenter } from '@/context/NotificationCenterContext'
 import NotificationPopover from './NotificationPopover'
@@ -48,7 +48,7 @@ export default function NotificationBell() {
     <>
       {/* Desktop: dropdown next to NodeSelector / LiveClock. */}
       <div className="hidden items-center gap-2 sm:flex">
-        <DropdownMenu
+        <Popover
           open={desktopOpen}
           onOpenChange={(open) => {
             // Каждое открытие — свежее превью и актуальный счётчик в шапке.
@@ -56,7 +56,7 @@ export default function NotificationBell() {
             if (open) void refetchBell()
           }}
         >
-          <DropdownMenuTrigger asChild>
+          <PopoverTrigger asChild>
             <Button
               type="button"
               variant="ghost"
@@ -67,13 +67,11 @@ export default function NotificationBell() {
               <Bell size={18} />
               {bellBadge(unreadCount)}
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
+          </PopoverTrigger>
+          <PopoverContent
             align="end"
-            sideOffset={6}
             className="w-96 max-w-[min(24rem,calc(100vw-1.5rem))] p-0"
             aria-label="Уведомления"
-            onCloseAutoFocus={(event) => event.preventDefault()}
           >
             <NotificationPopover
               open={desktopOpen}
@@ -88,8 +86,8 @@ export default function NotificationBell() {
               onMarkAllRead={() => void markAllRead(true)}
               onMarkRead={markRead}
             />
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PopoverContent>
+        </Popover>
       </div>
 
       {/* Mobile: drawer/sheet next to compact NodeSelector. */}

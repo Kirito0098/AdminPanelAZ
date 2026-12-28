@@ -13,6 +13,7 @@ import {
   SettingsCardTitle as CardTitle,
 } from '@/components/settings/SettingsCard'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -91,6 +92,7 @@ export default function PersonalTab({
   const { isEnabled } = useFeatureModules()
   const { user } = useAuth()
   const [extrasOpen, setExtrasOpen] = useState(false)
+  const [showNewPwd, setShowNewPwd] = useState(false)
 
   const showTelegramCard = isEnabled('telegram') && Boolean(user)
   const showNocCard = user?.role === 'admin'
@@ -234,12 +236,16 @@ export default function PersonalTab({
               <Label htmlFor="newPwd">Новый пароль</Label>
               <Input
                 id="newPwd"
-                type="password"
+                type={showNewPwd ? 'text' : 'password'}
                 value={newPwd}
                 onChange={(e) => onNewPwdChange(e.target.value)}
                 autoComplete="new-password"
                 className="w-full"
               />
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Checkbox checked={showNewPwd} onCheckedChange={(value) => setShowNewPwd(value === true)} />
+                Показать новый пароль
+              </label>
             </div>
           </div>
           <div className="flex flex-col-reverse gap-3 border-t border-border/70 pt-4 sm:flex-row sm:items-center sm:justify-between">

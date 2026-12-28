@@ -10,15 +10,17 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 187 85% 30%;
+    --primary: 187 85% 27%;
     --primary-foreground: 0 0% 100%;
     --secondary: 210 16% 93%;
     --secondary-foreground: 222 47% 11%;
     --muted: 210 16% 93%;
-    --muted-foreground: 215 16% 45%;
+    --muted-foreground: 215 16% 41%;
     --accent: 187 60% 94%;
-    --accent-foreground: 187 85% 28%;
+    --accent-foreground: 187 85% 25%;
     --destructive: 0 84% 48%;
+    /* Красный текст отдельно от заливки кнопок: читается и на подложке 10 %. */
+    --destructive-text: 0 78% 40%;
     --destructive-foreground: 0 0% 100%;
     /* Успех: текст на 12–15 % подложке того же цвета остаётся >= 4.5:1. */
     --success: 161 94% 22%;
@@ -52,6 +54,7 @@
     --accent: 217 33% 17%;
     --accent-foreground: 187 72% 55%;
     --destructive: 0 62% 50%;
+    --destructive-text: 0 90% 71%;
     --destructive-foreground: 210 20% 96%;
     --success: 158 64% 52%;
     --border: 217 33% 18%;
@@ -95,6 +98,21 @@
   body {
     @apply bg-background text-foreground antialiased;
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-in,
+  .animate-out,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .animate-spin {
+    animation-duration: 3s !important;
   }
 }
 
@@ -164,8 +182,7 @@
     height: 1rem;
   }
 
-  .orientation-compact-sidebar-brand-sub,
-  .orientation-compact-sidebar-status {
+  .orientation-compact-sidebar-brand-sub {
     display: none;
   }
 

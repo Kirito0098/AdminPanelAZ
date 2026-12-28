@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -286,6 +286,7 @@ describe('EditFilesPage черновик при смене узла', () => {
     const { container } = await openStaleDraft()
 
     fireEvent.click(screen.getByRole('button', { name: 'Отменить правки' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Отменить правки' }))
 
     await waitFor(() => expect(editor(container).value).toBe('node-b\n'))
     expect(screen.queryByText(/Правки относятся к файлу другого узла/)).toBeNull()

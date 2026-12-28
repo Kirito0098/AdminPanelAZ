@@ -42,8 +42,6 @@ import { useNotifications } from '@/context/NotificationContext'
 import { findNodeHaMembership } from '@/lib/nodeHa'
 import type { Node, NodeSyncGroup } from '@/types'
 
-const ANTIZAPRET_REMOTES_HASH = encodeURIComponent('section-Адреса подключения')
-
 const QUICK_LINKS = [
   {
     to: '/nodes',
@@ -52,20 +50,20 @@ const QUICK_LINKS = [
     icon: Server,
   },
   {
-    to: `/protocols/antizapret#${ANTIZAPRET_REMOTES_HASH}`,
-    label: 'Конфиг AntiZapret',
-    description: 'Адреса подключения и параметры setup',
+    to: '/protocols/openvpn',
+    label: 'Протоколы → OpenVPN',
+    description: 'Адреса подключения, порты и профили',
     icon: Settings2,
   },
   {
     to: '/monitoring',
-    label: 'NOC → Подключения',
+    label: 'Наблюдение → Подключения',
     description: 'Домашний IP и пометка «через прокси»',
     icon: Activity,
   },
   {
     to: '/settings/modules',
-    label: 'Настройки → Модули',
+    label: 'Настройки → Разделы панели',
     description: 'Включить или выключить Прокси-узлы',
     icon: Puzzle,
   },
@@ -282,14 +280,14 @@ export default function ProxyHubView() {
         <div className="space-y-1">
           <h3 className="text-sm font-semibold tracking-tight">Адреса подключения (VPN)</h3>
           <p className="text-xs text-muted-foreground">
-            Список remote OpenVPN хранится отдельно на каждом VPN-узле. Полный блок setup — в{' '}
+            Список адресов OpenVPN хранится отдельно на каждом VPN-узле. Он же есть на странице{' '}
             <Link
-              to={`/antizapret#${ANTIZAPRET_REMOTES_HASH}`}
+              to="/protocols/openvpn"
               className="font-medium text-primary underline-offset-4 hover:underline"
             >
-              Конфиг AntiZapret
-            </Link>{' '}
-            (там тоже для активного узла).
+              Протоколы → OpenVPN
+            </Link>
+            .
           </p>
         </div>
 

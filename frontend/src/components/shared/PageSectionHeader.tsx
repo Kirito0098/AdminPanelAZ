@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import DocsLink from '@/components/shared/DocsLink'
 import { cn } from '@/lib/utils'
 
@@ -34,6 +34,15 @@ export default function PageSectionHeader({
   card = true,
   iconClassName,
 }: PageSectionHeaderProps) {
+  useEffect(() => {
+    if (typeof title !== 'string') return
+    const previous = document.title
+    document.title = `${title} · AntiZapret`
+    return () => {
+      document.title = previous
+    }
+  }, [title])
+
   const docsControl = docsHref ? (
     <DocsLink href={docsHref} label={docsLabel} variant="button" />
   ) : null
@@ -60,10 +69,9 @@ export default function PageSectionHeader({
         </div>
       </div>
       {actions || docsControl ? (
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="flex w-full flex-wrap items-center gap-2 max-sm:[&>button]:w-auto max-sm:[&>button]:flex-1 sm:w-auto">
           {actions}
-          {/* Рабочие контролы выше справки; в колонке ссылка не растягивается на всю ширину. */}
-          {docsControl ? <div className="self-start sm:self-auto">{docsControl}</div> : null}
+          {docsControl}
         </div>
       ) : null}
     </div>

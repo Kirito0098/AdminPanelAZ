@@ -178,7 +178,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
           />
         </div>
         <Select value={levelFilter} onValueChange={(v) => setLevelFilter(v as LogLevel)}>
-          <SelectTrigger className="w-full sm:w-[10rem]">
+          <SelectTrigger aria-label="Уровень записей" className="w-full sm:w-[10rem]">
             <Filter size={14} className="mr-1 shrink-0 text-muted-foreground" />
             <SelectValue placeholder="Уровень" />
           </SelectTrigger>
@@ -850,7 +850,7 @@ export default function LogsPage() {
                 <>
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                     <Select value={selectedProfile} onValueChange={setSelectedProfile}>
-                      <SelectTrigger className="w-full sm:w-[16rem]">
+                      <SelectTrigger aria-label="Профиль" className="w-full sm:w-[16rem]">
                         <SelectValue placeholder="Профиль" />
                       </SelectTrigger>
                       <SelectContent>

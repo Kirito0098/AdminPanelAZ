@@ -1,5 +1,6 @@
+import { pluralRu } from '@/lib/plural'
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   CheckCircle2,
   Download,
@@ -292,20 +293,20 @@ export default function UpdatesTab() {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <SettingsStatCard
             label="Установлено"
-            value={<span className="font-mono text-base">{shortHash(info.local_hash)}</span>}
-            hint="текущий коммит"
+            value={changelog?.installed_version ? `v${changelog.installed_version}` : shortHash(info.local_hash)}
+            hint={`сборка ${shortHash(info.local_hash)}`}
             icon={GitCommit}
           />
           <SettingsStatCard
-            label="На сервере"
-            value={<span className="font-mono text-base">{shortHash(info.remote_hash)}</span>}
-            hint="origin/main"
+            label="Доступно"
+            value={latestRelease ? formatVersionLabel(latestRelease.version) : shortHash(info.remote_hash)}
+            hint={`сборка ${shortHash(info.remote_hash)}`}
             icon={Server}
           />
           <SettingsStatCard
             label="Отставание"
             value={commitsBehind}
-            hint="коммитов до обновления"
+            hint="изменений кода до обновления"
             icon={Download}
           />
           <SettingsStatCard
@@ -358,7 +359,7 @@ export default function UpdatesTab() {
           open={changelogOpen}
           onOpenChange={setChangelogOpen}
           title={`${hasUpdate ? 'Что нового в доступной версии' : 'Состав последнего обновления'} — ${formatVersionLabel(latestRelease.version)}`}
-          description={`${changelogItemCount(latestRelease)} пункт(ов) · данные загружены ${changelogSourceLabel}`}
+          description={`${changelogItemCount(latestRelease)} ${pluralRu(changelogItemCount(latestRelease), ['пункт', 'пункта', 'пунктов'])} · данные загружены ${changelogSourceLabel}`}
           icon={<Sparkles size={16} />}
         >
           <ChangelogSections block={latestRelease} />
@@ -416,7 +417,11 @@ export default function UpdatesTab() {
               {UPDATE_POLL_BUSY_ALERT_BODY}
             </SettingsAlert>
             <SettingsAlert variant="warning" title="Перед обновлением">
-              Панель сама сделает резервную копию базы и настроек, а при нехватке места или ошибке pip
+              Панель сама сделает{' '}
+              <Link to="/settings/backup" className="font-medium text-primary underline-offset-4 hover:underline">
+                резервную копию
+              </Link>{' '}
+              базы и настроек, а при нехватке места или ошибке pip
               обновление не начнётся. Панель ненадолго перезапустится — дождитесь завершения процесса.
             </SettingsAlert>
             <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">

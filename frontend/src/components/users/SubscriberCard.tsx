@@ -25,6 +25,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { useNode } from '@/context/NodeContext'
+import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { formatRelative, parseTimestamp } from '@/lib/datetime'
 import { nodeLabelMap, userNodeLabels } from '@/lib/nodeLabels'
 import { accessParts, resolveCardState, type MetaTone } from '@/lib/userState'
@@ -110,6 +112,7 @@ export default function SubscriberCard({
   onResetTraffic,
   onCreateKey,
 }: SubscriberCardProps) {
+  const { success, error: notifyError } = useNotifications()
   const status = resolveCardState(user)
   const StatusIcon = status.icon
   const access = accessParts(user)
@@ -179,9 +182,10 @@ export default function SubscriberCard({
   const copyName = async (e: MouseEvent) => {
     e.stopPropagation()
     try {
-      await navigator.clipboard.writeText(user.username)
+      if (!(await copyText(user.username))) throw new Error('copy')
+      success(`Имя «${user.username}» скопировано`)
     } catch {
-      /* ignore */
+      notifyError('Не удалось скопировать имя')
     }
   }
 

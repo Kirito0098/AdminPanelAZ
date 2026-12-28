@@ -11,12 +11,10 @@ const icons = {
 }
 
 const styles = {
-  success:
-    'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 shadow-emerald-500/10 dark:text-emerald-300',
-  error: 'border-destructive/40 bg-destructive/10 text-destructive shadow-destructive/10',
-  warning:
-    'border-amber-500/40 bg-amber-500/10 text-amber-800 shadow-amber-500/10 dark:text-amber-300',
-  info: 'border-primary/40 bg-primary/10 text-primary shadow-primary/10',
+  success: 'border-emerald-500/60',
+  error: 'border-destructive/70',
+  warning: 'border-amber-500/60',
+  info: 'border-primary/60',
 }
 
 const iconStyles = {
@@ -37,18 +35,18 @@ export default function Toast({ toast, onDismiss }: ToastProps) {
   return (
     <div
       className={cn(
-        'pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border p-4 shadow-lg backdrop-blur-sm',
+        'pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border bg-popover p-4 text-popover-foreground shadow-lg',
         'animate-in slide-in-from-right-full fade-in duration-300',
         styles[toast.type],
       )}
       role="alert"
     >
       <Icon className={cn('mt-0.5 h-5 w-5 shrink-0', iconStyles[toast.type])} />
-      <p className="flex-1 text-sm font-medium leading-snug">{toast.message}</p>
+      <p className="min-w-0 flex-1 break-words text-sm font-medium leading-snug">{toast.message}</p>
       <Button
         variant="ghost"
         size="icon"
-        className="h-6 w-6 shrink-0 opacity-70 hover:opacity-100"
+        className="-m-2 h-9 w-9 shrink-0 opacity-70 max-md:h-11 max-md:w-11 hover:opacity-100"
         onClick={() => onDismiss(toast.id)}
         aria-label="Закрыть"
       >

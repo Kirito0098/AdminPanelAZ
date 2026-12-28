@@ -58,13 +58,13 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
         </SettingsAlert>
       )}
 
-      {tg.notifyOnBackup && !tg.hasBackupRecipients && (
+      {tg.savedNotifyOnBackup && !tg.hasBackupRecipients && (
         <SettingsAlert variant="info" title="Укажите получателей бэкапов">
           Отправка архивов включена — выберите администраторов на вкладке <strong>Уведомления</strong>.
         </SettingsAlert>
       )}
 
-      {tg.notifyEnabled &&
+      {tg.savedNotifyEnabled &&
         !tg.hasNotifyRecipients &&
         !tg.linkedUsersError &&
         tg.notifyRecipientIds.length > 0 &&
@@ -80,7 +80,7 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
           </SettingsAlert>
         )}
 
-      {tg.notifyEnabled &&
+      {tg.savedNotifyEnabled &&
         !tg.hasNotifyRecipients &&
         !tg.linkedUsersError &&
         !(tg.notifyRecipientIds.length > 0 && tg.linkedAdmins.length > 0) &&
@@ -99,7 +99,7 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
           </SettingsAlert>
         ))}
 
-      {!tg.notifyEnabled && tg.notifyEventsEnabled > 0 && (
+      {!tg.savedNotifyEnabled && tg.notifyEventsEnabled > 0 && (
         <SettingsAlert variant="info" title="Уведомления сохранены, но выключены">
           Вы выбрали типы событий, но общий переключатель выключен. Включите его на вкладке{' '}
           <strong>Уведомления</strong>.

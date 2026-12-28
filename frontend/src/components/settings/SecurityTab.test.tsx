@@ -111,7 +111,7 @@ describe('SecurityTab IP allowlist', () => {
 
     const input = await screen.findByLabelText('Разрешённые адреса')
     fireEvent.change(input, { target: { value: '10.0.0.0/8, мусор' } })
-    fireEvent.click(screen.getByLabelText('Автоматически блокировать подозрительные подключения'))
+    fireEvent.click(screen.getByLabelText('Блокировать адреса, которые продолжают обращаться к закрытой панели'))
 
     expect(api.updateSecuritySettings).not.toHaveBeenCalled()
     expect(notif.error).toHaveBeenCalled()
@@ -202,19 +202,19 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
     api.updateSecuritySettings.mockResolvedValue({ ...enabled, block_ip_blocked_dwell: true })
     render(<SecurityTab />)
 
-    fireEvent.change(await screen.findByLabelText('Неудачных попыток'), { target: { value: '9' } })
+    fireEvent.change(await screen.findByLabelText('Отклонённых обращений'), { target: { value: '9' } })
     fireEvent.click(screen.getByLabelText('Блокировать «зависших» на странице отказа'))
 
     await screen.findByLabelText('Макс. время на странице блокировки, сек')
     await waitFor(() => expect(notif.success).toHaveBeenCalled())
-    expect((screen.getByLabelText('Неудачных попыток') as HTMLInputElement).value).toBe('9')
+    expect((screen.getByLabelText('Отклонённых обращений') as HTMLInputElement).value).toBe('9')
   })
 
   it('rolls an optimistic toggle back when the server rejects the patch', async () => {
     api.updateSecuritySettings.mockRejectedValue(new api.ApiError('403 Forbidden'))
     render(<SecurityTab />)
 
-    const toggle = await screen.findByLabelText('Автоматически блокировать подозрительные подключения')
+    const toggle = await screen.findByLabelText('Блокировать адреса, которые продолжают обращаться к закрытой панели')
     fireEvent.click(toggle)
 
     await waitFor(() => expect(notif.error).toHaveBeenCalled())

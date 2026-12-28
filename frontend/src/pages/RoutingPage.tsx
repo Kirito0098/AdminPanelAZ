@@ -1,6 +1,7 @@
 import {
   CloudDownload,
   FlaskConical,
+  GitBranch,
   LayoutDashboard,
   Route,
   Settings2,
@@ -25,6 +26,7 @@ import { ROUTING_TAB_UPDATE, WORKFLOW_CHAIN } from '@/components/routing/routing
 import { getRoutingWorkflowState, type RoutingTab } from '@/components/routing/routingWorkflow'
 import { useRoutingPage } from '@/components/routing/useRoutingPage'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import { Button } from '@/components/ui/button'
 import { useNode } from '@/context/NodeContext'
@@ -195,6 +197,11 @@ function RoutingPageContent() {
     [lastTaskFinishedAt, cidrDb],
   )
 
+  const deployNodeNames = nodes
+    .filter((node) => node.status === 'online' && (node.node_kind || 'vpn') !== 'proxy')
+    .filter((node) => deployAllOnline || deployTargetNodeIds.includes(node.id))
+    .map((node) => node.name)
+
   const activeTabMeta = ROUTING_TABS.find((item) => item.id === tab)
 
   if (loading && !data) {
@@ -203,6 +210,8 @@ function RoutingPageContent() {
 
   if (!data || !workflow) {
     return (
+      <div className="space-y-4">
+      <PageSectionHeader icon={GitBranch} title="Маршрутизация / CIDR" />
       <EmptyState
         icon={Route}
         title="Не удалось загрузить данные маршрутизации"
@@ -213,6 +222,7 @@ function RoutingPageContent() {
           </Button>
         }
       />
+      </div>
     )
   }
 
@@ -332,6 +342,8 @@ function RoutingPageContent() {
         onConfirm={executeConfirm}
         loading={actionLoading}
         deployPreview={deployPreview}
+        activeNodeName={activeNode?.name}
+        deployNodeNames={deployNodeNames}
         rollbackStamp={rollbackStamp}
         rollbackMtime={
           rollbackStamp

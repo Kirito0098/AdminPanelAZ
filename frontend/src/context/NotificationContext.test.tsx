@@ -113,11 +113,10 @@ describe('NotificationContext: стек и таймеры тостов', () => {
     expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(1)
   })
 
-  it('чистит таймеры при размонтировании и не содержит aria-live на контейнере', () => {
+  it('чистит таймеры при размонтировании', () => {
     const view = renderProvider()
 
     act(() => api.success('cleanup'))
-    expect(document.querySelector('[aria-live="polite"]')).toBeNull()
     expect(vi.getTimerCount()).toBe(1)
 
     view.unmount()

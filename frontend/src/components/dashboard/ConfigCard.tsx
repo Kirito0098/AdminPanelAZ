@@ -610,6 +610,11 @@ export default function ConfigCard({
                   <Copy size={13} />
                 </button>
               </CardTitle>
+              {!isAdmin && config.node_label && (
+                <Badge variant="outline" className="max-w-[45%] shrink-0 truncate text-[10px] font-normal">
+                  {config.node_label}
+                </Badge>
+              )}
               <Badge variant={statusBadgeVariant} className="shrink-0 gap-1 px-2 py-0.5 text-[11px]">
                 <StatusIcon size={11} />
                 {status.label}

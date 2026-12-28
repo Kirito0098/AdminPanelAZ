@@ -560,7 +560,7 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
                     onValueChange={(value) => setFormField('patchAlgorithm', value)}
                     disabled={controlsDisabled}
                   >
-                    <SelectTrigger className="w-full sm:w-72">
+                    <SelectTrigger aria-label="Патч антицензуры OpenVPN" className="w-full sm:w-72">
                       <SelectValue placeholder="Вариант патча" />
                     </SelectTrigger>
                     <SelectContent>

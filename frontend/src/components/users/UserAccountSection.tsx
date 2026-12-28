@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { useState } from 'react'
 import { Copy, Link2Off, LogIn, Phone, StickyNote, Trash2 } from 'lucide-react'
 import { createUserTelegramLinkCode } from '@/api/users'
@@ -63,7 +64,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   const handleCopyLinkCode = async () => {
     if (!linkCode) return
     try {
-      await navigator.clipboard.writeText(`/link ${linkCode}`)
+      if (!(await copyText(`/link ${linkCode}`))) throw new Error('copy')
       success('Команда /link скопирована')
     } catch {
       notifyError('Не удалось скопировать код')

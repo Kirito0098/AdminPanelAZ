@@ -55,7 +55,7 @@ export default function AccessCooldownDialog({
       setHours((current) => (current === savedBefore ? String(next.hours) : current))
     } catch (err) {
       if (!isCurrent()) return
-      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить настройки кулдауна'
+      const message = err instanceof ApiError ? err.message : 'Не удалось загрузить настройки паузы'
       setLoadError(message)
       notifyError(message)
     }
@@ -91,7 +91,7 @@ export default function AccessCooldownDialog({
   const save = async () => {
     const value = Number.parseInt(hours, 10)
     if (!Number.isFinite(value) || value < 0 || value > 720) {
-      notifyError('Кулдаун: целое число от 0 до 720 часов')
+      notifyError('Пауза: целое число от 0 до 720 часов')
       return
     }
     setSaving(true)
@@ -100,10 +100,10 @@ export default function AccessCooldownDialog({
       // Ответ мутации не учитывает текущие q/offset — список перечитываем, а не подменяем.
       savedHoursRef.current = String(next.hours)
       setHours(savedHoursRef.current)
-      success('Настройка кулдауна сохранена')
+      success('Пауза сохранена')
       await load()
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить кулдаун')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить паузу')
     } finally {
       setSaving(false)
     }
@@ -115,7 +115,7 @@ export default function AccessCooldownDialog({
       success(result.message)
       await load()
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось снять кулдаун')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось снять паузу')
     }
   }
 
@@ -123,7 +123,7 @@ export default function AccessCooldownDialog({
     <AppDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Кулдаун отказов"
+      title="Пауза после отказа"
       description="Сколько часов после отказа нельзя подать заявку повторно и кто сейчас в кулдауне"
       size="lg"
     >
@@ -131,7 +131,7 @@ export default function AccessCooldownDialog({
         <Spinner label="Загрузка…" />
       ) : !data ? (
         <LoadError
-          title="Не удалось загрузить кулдаун"
+          title="Не удалось загрузить паузу"
           message={loadError ?? ''}
           onRetry={() => void load()}
         />
@@ -139,7 +139,7 @@ export default function AccessCooldownDialog({
         <div className="space-y-4">
           <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="min-w-0">
-              <p className="text-sm font-medium">Кулдаун после отказа</p>
+              <p className="text-sm font-medium">Пауза после отказа</p>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Сколько часов повторная заявка отклоняется. 0 — выключен.
               </p>
@@ -152,7 +152,7 @@ export default function AccessCooldownDialog({
                 className="h-9 w-20"
                 value={hours}
                 onChange={(event) => setHours(event.target.value)}
-                aria-label="Часы кулдауна"
+                aria-label="Часы паузы"
               />
               <Button size="sm" onClick={() => void save()} disabled={saving}>
                 {saving ? '…' : 'Сохранить'}
@@ -166,9 +166,9 @@ export default function AccessCooldownDialog({
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Поиск по TG ID или нику"
               className="h-9"
-              aria-label="Поиск в кулдауне"
+              aria-label="Поиск среди ожидающих"
             />
-            <p className="text-sm font-medium">Сейчас в кулдауне</p>
+            <p className="text-sm font-medium">Сейчас ждут</p>
             {loadError ? (
               <LoadError title="Не удалось загрузить список" message={loadError} onRetry={() => void load()} />
             ) : blocked.length > 0 ? (

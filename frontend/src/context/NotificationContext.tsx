@@ -141,7 +141,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   return (
     <NotificationContext.Provider value={value}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[100] flex max-h-[min(80vh,32rem)] flex-col-reverse gap-2 overflow-hidden pointer-events-none sm:max-w-sm">
+      {/* aria-live: открытый диалог прячет от диктора всё, кроме таких областей. */}
+      <div aria-live="polite" className="fixed bottom-4 right-4 z-[100] flex max-h-[min(80vh,32rem)] flex-col-reverse gap-2 overflow-hidden pointer-events-none sm:max-w-sm">
         {toasts.map((toast) => (
           <div
             key={toast.id}

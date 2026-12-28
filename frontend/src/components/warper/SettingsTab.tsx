@@ -38,6 +38,7 @@ import {
   setWarperMtu,
   setWarperSubnet,
 } from '@/api/client'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
@@ -231,6 +232,7 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
   const logLevelDirty = Boolean(logLevel) && logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
+  useUnsavedGuard(mtuDirty || logLevelDirty || subnetDirty)
 
   const resetServerFields = useCallback(() => {
     serverRef.current = serverFields({})
@@ -1025,7 +1027,7 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
               <Label>Уровень логов</Label>
               <div className="flex gap-2">
                 <Select value={logLevel || undefined} onValueChange={setLogLevel} disabled={controlsDisabled}>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Уровень логов">
                     <SelectValue placeholder="Неизвестно" />
                   </SelectTrigger>
                   <SelectContent>

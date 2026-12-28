@@ -71,6 +71,13 @@ function formatErrorList(items: unknown): string | null {
 }
 
 function formatValidationIssues(items: unknown[]): string {
+  // Свои проверки сервер объясняет по-русски; английские тексты Pydantic человеку не помогут.
+  const explained = items
+    .map((item) => (item as { msg?: unknown })?.msg)
+    .filter((msg): msg is string => typeof msg === 'string' && /[а-яё]/i.test(msg))
+    .map((msg) => msg.replace(/^Value error, /, ''))
+  if (explained.length) return [...new Set(explained)].join('; ')
+
   const fields = items
     .map((item) => {
       const loc = (item as { loc?: unknown })?.loc

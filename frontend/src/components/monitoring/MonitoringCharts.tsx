@@ -132,7 +132,7 @@ export default function MonitoringCharts({
               value={historyPeriod}
               onValueChange={(v) => onHistoryPeriodChange(v as '1h' | '6h' | '24h')}
             >
-              <SelectTrigger className="h-7 w-[88px] text-xs">
+              <SelectTrigger aria-label="Период графика" className="h-7 w-[88px] text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

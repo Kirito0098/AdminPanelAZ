@@ -1646,7 +1646,7 @@ export default function MonitoringPage() {
                               value={protocolFilter}
                               onValueChange={(v) => setProtocolFilter(v as ProtocolFilter)}
                             >
-                              <SelectTrigger className="h-9 w-full text-xs sm:w-40">
+                              <SelectTrigger aria-label="Протокол" className="h-9 w-full text-xs sm:w-40">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>

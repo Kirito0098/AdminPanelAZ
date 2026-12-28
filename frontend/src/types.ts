@@ -409,6 +409,9 @@ export interface VpnConfig {
   ha_sync_task_id?: string | null
   /** Set when a renewed certificate could not revoke the superseded ones. */
   cert_renew_warning?: string | null
+  /** Сервер конфига и можно ли им управлять: абонент видит конфиги всех серверов. */
+  node_label?: string | null
+  on_active_node?: boolean
   /** Issued VPN tunnel IP (WireGuard AllowedIPs / OpenVPN virtual address). */
   local_ip?: string | null
   profile_files: Array<{
@@ -844,6 +847,8 @@ export interface ChangelogBlock {
 }
 
 export interface LatestChangelog {
+  /** Последняя версия в CHANGELOG установленного кода. */
+  installed_version?: string
   success: boolean
   version?: string
   date?: string
@@ -2755,6 +2760,8 @@ export interface ProvisioningConfigNode {
   node_label: string
   vpn_type: VpnType
   config_id: number | null
+  blocked?: boolean
+  blocked_until?: string | null
 }
 
 interface ProvisioningConfig {
@@ -2795,6 +2802,7 @@ export interface UserProvisionedCreate {
   protocols: string[]
   config_count: number
   config_quota?: number | null
+  traffic_limit_bytes?: number | null
   access_until?: string | null
   panel_login_enabled: boolean
   password?: string | null

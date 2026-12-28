@@ -1,3 +1,4 @@
+import { useUnsavedGuard } from "@/hooks/useUnsavedGuard";
 import {
   ApiError,
   applyRouting,
@@ -238,6 +239,8 @@ export default function AntizapretConfigTab() {
     void load();
   }, [confirm, dirty, load, resetNodeState]);
 
+  useUnsavedGuard(dirty);
+
   const handleLoadActiveNode = useCallback(() => {
     if (dirty) {
       confirm({
@@ -455,6 +458,7 @@ export default function AntizapretConfigTab() {
 
       {loadError ? (
         <div className="space-y-4">
+          <PageSectionHeader icon={Globe} title="AntiZapret" />
           <SettingsAlert variant="danger" title="Ошибка загрузки">
             {loadError}
           </SettingsAlert>
@@ -464,11 +468,19 @@ export default function AntizapretConfigTab() {
           </Button>
         </div>
       ) : schema.length === 0 ? (
-        <EmptyState
-          icon={Settings2}
-          title="Нет параметров конфигурации"
-          description="Не удалось получить список параметров. Обновите страницу или проверьте активный узел."
-        />
+        <div className="space-y-4">
+          <PageSectionHeader icon={Globe} title="AntiZapret" />
+          <EmptyState
+            icon={Settings2}
+            title="Нет параметров конфигурации"
+            description="Не удалось получить список параметров. Проверьте активный узел."
+            action={
+              <Button type="button" variant="secondary" onClick={() => void load()}>
+                Повторить
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <>
           <div className="relative overflow-hidden rounded-2xl border border-border/80 bg-gradient-to-br from-primary/5 via-card to-card p-5 shadow-sm">

@@ -325,7 +325,7 @@ describe('NodesPage обновление списка', () => {
     const groupsBefore = api.getNodeSyncGroups.mock.calls.length
     const activeBefore = api.getActiveNode.mock.calls.length
 
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Обновить' })[0])
 
     await act(async () => {
       await Promise.resolve()

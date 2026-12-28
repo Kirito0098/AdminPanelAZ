@@ -132,7 +132,7 @@ describe('ConfigCardsSection теги', () => {
     expect(screen.queryByText(/Выбрано: 1/)).toBeNull()
   })
 
-  it('кнопка «Сброс» очищает и фильтр тегов', async () => {
+  it('кнопка сброса очищает и фильтр тегов', async () => {
     api.getConfigTags.mockResolvedValue([VIP, OFFICE])
     render(
       <ConfigCardsSection
@@ -146,7 +146,7 @@ describe('ConfigCardsSection теги', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'vip' }))
     expect(screen.queryByTestId('card-2')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Сброс' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры' }))
 
     expect(await screen.findByTestId('card-2')).toBeTruthy()
   })

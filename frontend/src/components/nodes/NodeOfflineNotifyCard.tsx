@@ -67,7 +67,7 @@ export default function NodeOfflineNotifyCard() {
                   <Bell size={16} />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold tracking-tight">Telegram · offline</p>
+                  <p className="text-sm font-semibold tracking-tight">Telegram: узел недоступен</p>
                   <p className="text-xs text-muted-foreground">
                     Алерт после порога {graceMinutes} мин · настраивается на вкладке Telegram → Уведомления
                   </p>

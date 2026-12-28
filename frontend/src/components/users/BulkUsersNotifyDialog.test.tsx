@@ -42,7 +42,6 @@ const users = [
 
 function renderDialog(
   dialogUsers: User[] = users,
-  selectedIds: number[] = [],
   onStarted = vi.fn(),
 ) {
   render(
@@ -51,7 +50,6 @@ function renderDialog(
         open
         onOpenChange={() => {}}
         users={dialogUsers}
-        selectedIds={selectedIds}
         onStarted={onStarted}
       />
     </MemoryRouter>,
@@ -67,35 +65,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
-})
-
-describe('BulkUsersNotifyDialog: область рассылки названа явно', () => {
-  it('без выбора подставляет весь фильтр и показывает получателей с Telegram', () => {
-    renderDialog()
-
-    const filterScope = screen.getByRole('radio', { name: 'Всем в фильтре (3)' }) as HTMLInputElement
-    expect(filterScope.checked).toBe(true)
-    expect((screen.getByRole('radio', { name: 'Выбранные (0)' }) as HTMLInputElement).disabled).toBe(
-      true,
-    )
-    expect(screen.getByText(/alpha, beta/)).toBeTruthy()
-    expect(screen.queryByText(/gamma/)).toBeNull()
-  })
-
-  it('с выбором начинает с выбранных и переключается на фильтр', () => {
-    renderDialog(users, [2])
-
-    const selectedScope = screen.getByRole('radio', {
-      name: 'Выбранные (1)',
-    }) as HTMLInputElement
-    expect(selectedScope.checked).toBe(true)
-    expect(screen.getByText(/beta/)).toBeTruthy()
-    expect(screen.queryByText(/alpha/)).toBeNull()
-
-    fireEvent.click(screen.getByRole('radio', { name: 'Всем в фильтре (3)' }))
-
-    expect(screen.getByText(/alpha, beta/)).toBeTruthy()
-  })
 })
 
 describe('BulkUsersNotifyDialog: получатели и лимит 200', () => {

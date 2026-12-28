@@ -214,7 +214,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
               }}
               disabled={disabled || busy || saving || loading || routeMode == null}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger aria-label="Режим маршрутов" className="w-full">
                 <SelectValue placeholder={loading ? 'Загрузка…' : 'Неизвестно'} />
               </SelectTrigger>
               <SelectContent>

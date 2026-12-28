@@ -133,52 +133,55 @@ function RemoteHostsListBody({
         </p>
       )}
 
-      <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-muted-foreground">
-        <li>Порядок сверху вниз — порядок попыток OpenVPN.</li>
-        <li>
-          <span className="font-medium text-foreground">Первый адрес — слот входа.</span> Если есть
-          российский прокси (proxy.sh) — ставьте его первым: OpenVPN идёт сюда первым, при
-          сохранении адрес пишется в OPENVPN_HOST, кнопка allow-ips берёт только его. Остальные
-          строки — запасные remote только для OpenVPN.
-        </li>
-        <li>Адресов сколько нужно (до {MAX_REMOTE_HOSTS}); схема у каждого админа своя.</li>
-        <li>
-          Российский прокси ставится отдельно скриптом AntiZapret (
-          <a
-            href={AZ_PROXY_SH_DOCS_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-medium text-primary underline-offset-4 hover:underline"
-          >
-            инструкция
-          </a>
-          ); панель его не устанавливает и не запускает.
-        </li>
-        <li>Один proxy.sh направляет на один зарубежный сервер.</li>
-        <li>Список хранится в панели и не пропадает при обновлении AntiZapret.</li>
-        <li>
-          IP прокси должен быть в allow-ips.txt на VPN-сервере (кнопка ниже — только первый адрес;
-          панель не ставит proxy.sh).
-        </li>
-        <li>
-          {protocolLabel('wireguard')} по умолчанию берут хост из WIREGUARD_HOST (как client.sh). Первый
-          адрес (слот прокси) попадает в их Endpoint только если включить галочку ниже — и только
-          если на прокси форвардятся UDP 52443/52080 (как в proxy.sh).
-        </li>
-        <li>
-          Трафик считается на зарубежном VPN, куда подключились; прокси в статистике панели
-          отдельно не учитывается.
-        </li>
-      </ul>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer py-1 font-medium text-foreground">Как устроен список</summary>
+        <ul className="list-disc mt-2 space-y-1.5 pl-5 text-xs leading-relaxed text-muted-foreground">
+          <li>Порядок сверху вниз — порядок попыток OpenVPN.</li>
+          <li>
+            <span className="font-medium text-foreground">Первый адрес — слот входа.</span> Если есть
+            российский прокси (proxy.sh) — ставьте его первым: OpenVPN идёт сюда первым, при
+            сохранении адрес пишется в OPENVPN_HOST, кнопка allow-ips берёт только его. Остальные
+            строки — запасные remote только для OpenVPN.
+          </li>
+          <li>Адресов сколько нужно (до {MAX_REMOTE_HOSTS}); схема у каждого админа своя.</li>
+          <li>
+            Российский прокси ставится отдельно скриптом AntiZapret (
+            <a
+              href={AZ_PROXY_SH_DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              инструкция
+            </a>
+            ); панель его не устанавливает и не запускает.
+          </li>
+          <li>Один proxy.sh направляет на один зарубежный сервер.</li>
+          <li>Список хранится в панели и не пропадает при обновлении AntiZapret.</li>
+          <li>
+            IP прокси должен быть в allow-ips.txt на VPN-сервере (кнопка ниже — только первый адрес;
+            панель не ставит proxy.sh).
+          </li>
+          <li>
+            {protocolLabel('wireguard')} по умолчанию берут хост из WIREGUARD_HOST (как client.sh). Первый
+            адрес (слот прокси) попадает в их Endpoint только если включить галочку ниже — и только
+            если на прокси форвардятся UDP 52443/52080 (как в proxy.sh).
+          </li>
+          <li>
+            Трафик считается на зарубежном VPN, куда подключились; прокси в статистике панели
+            отдельно не учитывается.
+          </li>
+        </ul>
+      </details>
 
       <div className="space-y-2">
-        {remoteHosts.length === 0 && (
+        {!remoteHostsLoading && remoteHosts.length === 0 && (
           <p className="text-xs text-muted-foreground">
             Список пуст — в .ovpn останутся remote из файла AntiZapret без патча.
           </p>
         )}
         {remoteHosts.map((host, index) => (
-          <div key={`remote-host-${index}`} className="flex items-center gap-2">
+          <div key={`remote-host-${index}`} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
             <span className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 text-center font-mono text-[10px] text-muted-foreground">
               {index + 1}
               {index === 0 && (
@@ -186,6 +189,7 @@ function RemoteHostsListBody({
               )}
             </span>
             <Input
+              className="min-w-0 flex-1"
               value={host}
               disabled={listDisabled}
               placeholder={index === 0 ? 'IP или домен прокси (вход)' : 'Запасной remote OpenVPN'}
@@ -200,7 +204,7 @@ function RemoteHostsListBody({
                 onRemoteHostsChange(updated)
               }}
             />
-            <div className="flex shrink-0 gap-1">
+            <div className="flex shrink-0 gap-1 max-sm:w-full max-sm:justify-end">
               <Button
                 type="button"
                 variant="outline"

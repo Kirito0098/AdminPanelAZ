@@ -871,7 +871,7 @@ export default function ServerMonitorPage() {
               </div>
               <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
                 <Select value={iface} onValueChange={setIface}>
-                  <SelectTrigger className="h-9 w-full text-xs sm:min-w-[220px] sm:max-w-[320px]">
+                  <SelectTrigger aria-label="Сетевой интерфейс" className="h-9 w-full text-xs sm:min-w-[220px] sm:max-w-[320px]">
                     <SelectValue placeholder="Интерфейс" />
                   </SelectTrigger>
                   <SelectContent>

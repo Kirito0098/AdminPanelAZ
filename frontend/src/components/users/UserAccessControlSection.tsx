@@ -41,7 +41,7 @@ interface UserAccessControlSectionProps {
 }
 
 
-/** Продление доступа и приостановка (модуль «Пользователи (абоненты)»). */
+/** Продление доступа и приостановка (модуль «Абоненты»). */
 function AccessLifecycleCard({
   user,
   busy,
@@ -354,7 +354,7 @@ function ClientPortalCard({
             </Button>
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Отозвать ссылку или выпустить новую для всех абонентов можно в разделе «Подписка».
+            Отозвать ссылку или выпустить новую для всех абонентов можно на вкладке «Портал и коды».
           </p>
         </div>
       </UserSection>
@@ -370,11 +370,11 @@ export default function UserAccessControlSection({
   const { user } = card
   const { isEnabled } = useFeatureModules()
   const { success, warning, error: notifyError } = useNotifications()
-  // Приостановка/продление — только при включённом модуле «Пользователи (абоненты)».
+  // Приостановка/продление — только при включённом модуле «Абоненты».
   const provisioningOn = isEnabled('user_provisioning')
   // Ссылка портала — только при включённом «Клиентском портале».
   const clientPortalEnabled = isEnabled('client_portal')
-  // Ключ продления — при включённых unlock-кодах и хотя бы одном VPN-протоколе.
+  // Ключ продления — при включённом модуле ключей и хотя бы одном VPN-протоколе.
   const unlockEnabled = isEnabled('unlock_codes')
   const unlockProtocols = (
     [
@@ -425,7 +425,7 @@ export default function UserAccessControlSection({
   const handleSetAccessUntil = (value: string | null) => {
     const iso = value ? accessDateToIso(value) : null
     if (value && !iso) return
-    void run(
+    const apply = () => run(
       async () => {
         const updated = await updateUser(user.id, { access_until: iso })
         return updated?.access_cascade_warning ?? null
@@ -434,6 +434,16 @@ export default function UserAccessControlSection({
         ? `Доступ установлен до ${formatDate(iso)}`
         : 'Срок доступа снят — доступ бессрочный',
     )
+    if (iso) {
+      void apply()
+      return
+    }
+    confirm({
+      title: `Сделать доступ «${user.username}» бессрочным?`,
+      description: `Сейчас доступ до ${formatDate(user.access_until)}. После снятия срока он сам не закончится.`,
+      confirmLabel: 'Снять срок',
+      onConfirm: apply,
+    })
   }
 
   const handleSuspend = (data: {
@@ -470,7 +480,7 @@ export default function UserAccessControlSection({
           <UserSection
             icon={KeyRound}
             title="Ключ продления"
-            description="Создать unlock-ключ для абонента и отправить в Telegram, если он привязан."
+            description="Создать ключ продления для абонента и отправить в Telegram, если он привязан."
           >
             <Button
               type="button"

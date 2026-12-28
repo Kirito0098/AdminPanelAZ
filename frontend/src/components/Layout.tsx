@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { LogOut, Menu, Moon, Radio, Shield, Star, Sun, User } from 'lucide-react'
+import { LogOut, Menu, Moon, Shield, Star, Sun, User } from 'lucide-react'
 import NodeSelector from '@/components/NodeSelector'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import ActiveNodeChangedBanner from '@/components/ActiveNodeChangedBanner'
@@ -192,11 +192,24 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     <Button
       variant="ghost"
       size="icon"
-      className="h-8 w-8 shrink-0"
+      className="h-8 w-8 shrink-0 max-lg:h-11 max-lg:w-11"
       onClick={() => toggleTheme()}
       aria-label={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
     >
       {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+    </Button>
+  )
+
+  const logoutButton = (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-8 w-8 shrink-0 max-lg:h-11 max-lg:w-11 text-destructive hover:bg-destructive/10 hover:text-destructive"
+      onClick={() => void handleLogout()}
+      aria-label="Выйти"
+      title="Выйти"
+    >
+      <LogOut size={16} />
     </Button>
   )
 
@@ -210,17 +223,9 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           <div className="min-w-0">
             <span className="block text-sm font-semibold leading-tight">AntiZapret</span>
             <p className="orientation-compact-sidebar-brand-sub text-xs leading-relaxed text-muted-foreground">
-              NOC · VPN OPS
+              Управление VPN
             </p>
           </div>
-        </div>
-
-        <div className="orientation-compact-sidebar-status mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2">
-          <span className="relative flex h-2 w-2 shrink-0">
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-          </span>
-          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Система активна</span>
-          <Radio size={13} className="ml-auto shrink-0 text-emerald-600/70 dark:text-emerald-400/70" />
         </div>
       </div>
 
@@ -259,65 +264,45 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             </div>
           )
         })}
+      </nav>
 
-        <div className="mt-auto border-t border-border/40 pt-1">
-          <SidebarNavLink item={footerItem} onNavigate={onNavigate} />
-        </div>
+      <nav className="shrink-0 border-t border-border/60 px-2 py-1" aria-label="Настройки">
+        <SidebarNavLink item={footerItem} onNavigate={onNavigate} />
       </nav>
 
       <div className="orientation-compact-sidebar-footer shrink-0 border-t border-border/60 bg-card p-3 pb-safe">
         <div className="orientation-compact-sidebar-footer-stack space-y-2">
-          <div className="flex items-center justify-between rounded-lg bg-muted/30 px-2 py-1.5">
-            <LiveClock />
-            {themeToggle}
-          </div>
-
-          <div className="flex items-center gap-3 rounded-xl border border-border/80 bg-muted/20 p-2.5">
+          <div className="flex items-center gap-2">
             <Avatar className="h-9 w-9 shrink-0">
               <AvatarFallback className="bg-primary/15 text-xs font-semibold text-foreground">{initials}</AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium leading-tight">{user?.username}</p>
+              <p className="truncate text-sm font-medium leading-tight" title={user?.username}>{user?.username}</p>
               <p className="text-xs text-muted-foreground">
                 {user?.role ? ROLE_LABELS[user.role] : '—'}
               </p>
             </div>
+            {themeToggle}
+            {logoutButton}
           </div>
-
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
-            onClick={() => void handleLogout()}
-          >
-            <LogOut size={16} />
-            Выйти
-          </Button>
-          <a
-            href={DOCS.index}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block px-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-          >
-            Руководства
-          </a>
-          <a
-            href={FEEDBACK_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block px-1 text-center text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-          >
-            Обратная связь
-          </a>
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Понравился проект? Поставьте звезду на GitHub"
-            className="flex items-center justify-center gap-1 px-1 pb-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-          >
-            <Star size={12} />
-            Поддержать звездой на GitHub
-          </a>
+          <div className="flex flex-wrap justify-center gap-x-3 text-[11px] text-muted-foreground [&>a:hover]:text-foreground [&>a:hover]:underline [&>a]:py-1 [&>a]:underline-offset-2">
+            <a href={DOCS.index} target="_blank" rel="noopener noreferrer">
+              Руководства
+            </a>
+            <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
+              Обратная связь
+            </a>
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Понравился проект? Поставьте звезду на GitHub"
+              className="flex items-center gap-1"
+            >
+              <Star size={12} aria-hidden />
+              GitHub
+            </a>
+          </div>
         </div>
 
         <div className="orientation-compact-sidebar-footer-inline hidden items-center gap-2">
@@ -326,15 +311,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           </Avatar>
           <p className="min-w-0 flex-1 truncate text-sm font-medium">{user?.username}</p>
           {themeToggle}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-400"
-            onClick={() => void handleLogout()}
-            aria-label="Выйти"
-          >
-            <LogOut size={16} />
-          </Button>
+          {logoutButton}
         </div>
       </div>
     </div>
@@ -343,9 +320,18 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
 export default function Layout() {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const mainRef = useRef<HTMLElement>(null)
 
   return (
     <div className="flex min-h-dscreen bg-background">
+      {/* Кнопка, а не ссылка с якорем: панель может жить под подпутём с <base>. */}
+      <button
+        type="button"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:text-primary-foreground"
+        onClick={() => mainRef.current?.focus()}
+      >
+        К содержимому
+      </button>
       <HaScopeEnforcer />
       <aside className="hidden h-dscreen w-72 shrink-0 overflow-hidden border-r border-border/80 bg-card lg:sticky lg:top-0 lg:block">
         <SidebarContent />
@@ -377,7 +363,7 @@ export default function Layout() {
           </Button>
           <div className="min-w-0 flex-1">
             <p className="orientation-compact-header-subtitle hidden text-xs text-muted-foreground sm:block">
-              Network Operations Center
+              Панель управления VPN
             </p>
             {/* Бренд — не заголовок: единственный H1 страницы приходит из PageSectionHeader. */}
             <span className="block truncate text-[13px] font-semibold leading-tight tracking-tight sm:text-sm">
@@ -399,7 +385,7 @@ export default function Layout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6">
+        <main ref={mainRef} tabIndex={-1} className="flex-1 p-4 outline-none lg:p-6">
           <ActiveNodeChangedBanner />
           <Outlet />
         </main>

@@ -92,9 +92,11 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
     }
   }, [enabled, notifyError])
 
-  // Смена фильтра сбрасывает выбор и страницу — иначе в область попадут скрытые пользователи.
+  // Поиск выбор не трогает: людей набирают из нескольких поисков. Смена фильтра сбрасывает.
   useEffect(() => {
     setSelectedIds([])
+  }, [filter, stale])
+  useEffect(() => {
     setPage(0)
   }, [filter, search, stale])
 
@@ -187,9 +189,6 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
   const safePage = Math.min(page, totalPages - 1)
   const pagedUsers = filteredUsers.slice(safePage * pageSize, (safePage + 1) * pageSize)
 
-  // Массовые действия: выбранные галочками, иначе — весь отфильтрованный список.
-  const bulkTargetIds = selectedIds.length > 0 ? selectedIds : filteredUsers.map((u) => u.id)
-
   // «Выбрать всех на странице»: состояние чекбокса по текущей странице пагинации.
   const pagedUserIds = pagedUsers.map((u) => u.id)
   const selectedOnPage = pagedUserIds.filter((id) => selectedIds.includes(id)).length
@@ -244,7 +243,6 @@ export function useUsersList({ enabled = true }: { enabled?: boolean } = {}) {
     totalPages,
     safePage,
     pagedUsers,
-    bulkTargetIds,
     pagedUserIds,
     allPageSelected,
     somePageSelected,

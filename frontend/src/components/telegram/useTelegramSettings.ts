@@ -16,6 +16,7 @@ import {
   updateUser,
 } from '@/api/client'
 import { useNotifications } from '@/context/NotificationContext'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { copyText } from '@/lib/clipboard'
 import { notifyRecipientsSummary } from './notifyRecipients'
 import type { AdminNotifySettings, TelegramLinkedUser, TelegramSettings } from '@/types'
@@ -246,6 +247,10 @@ export function useTelegramSettings() {
     notifyOnBackup,
     chatIds,
   ])
+  // Карточки и предупреждения показывают то, что уже действует, а не выбранное в форме.
+  const savedNotifyEnabled = Boolean(settings?.notify_enabled)
+  const savedNotifyOnBackup = Boolean(settings?.notify_on_backup)
+  useUnsavedGuard(hasUnsavedChanges)
   const notifyTestBlocked = useCallback(() => {
     if (!notifySettingsDirty) return false
     notifyError('Сначала сохраните настройки уведомлений — тест отправится сохранённым получателям')
@@ -562,6 +567,8 @@ export function useTelegramSettings() {
     load,
     loadUsers,
     hasUnsavedChanges,
+    savedNotifyEnabled,
+    savedNotifyOnBackup,
     loginConfigured,
     oidcLoginReady,
     legacyLoginReady,

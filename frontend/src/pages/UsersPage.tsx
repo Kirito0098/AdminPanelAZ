@@ -165,7 +165,6 @@ export default function UsersPage() {
     totalPages,
     safePage,
     pagedUsers,
-    bulkTargetIds,
     pagedUserIds,
     allPageSelected,
     somePageSelected,
@@ -181,6 +180,10 @@ export default function UsersPage() {
   const [focusRequestId, setFocusRequestId] = useState<number | null>(null)
   /** Уже обработанный deep-link (?requests=1 / ?request=<id>), чтобы не открывать диалог циклично. */
   const consumedRequestsParamRef = useRef<string | null>(null)
+  const selectedUsers = useMemo(() => {
+    const ids = new Set(selectedIds)
+    return users.filter((u) => ids.has(u.id))
+  }, [users, selectedIds])
   const [bulkDialog, setBulkDialog] = useState<{
     open: boolean
     action: BulkNodesAction
@@ -203,7 +206,7 @@ export default function UsersPage() {
   const provisioningOn = isEnabled('user_provisioning')
 
   // «Портал и коды» — прежняя /subscription внутри «Абонентов». Вкладка видна,
-  // если включён портал или unlock-коды; при единственной вкладке панель не рисуем.
+  // если включён портал или ключи продления; при единственной вкладке панель не рисуем.
   const portalTabAvailable = isEnabled('client_portal') || isEnabled('unlock_codes')
   const availableTabs = useMemo<UsersTab[]>(
     () => (portalTabAvailable ? ['users', 'portal'] : ['users']),
@@ -378,6 +381,7 @@ export default function UsersPage() {
         protocols: data.protocols!,
         config_count: data.config_count!,
         config_quota: data.config_quota ?? null,
+        traffic_limit_bytes: data.traffic_limit_bytes ?? null,
         access_until: data.access_until ?? null,
         panel_login_enabled: data.panel_login_enabled,
         password: data.password ?? null,
@@ -698,15 +702,8 @@ export default function UsersPage() {
         card
         icon={Users}
         title="Абоненты"
-        docsHref={DOCS.users}
-        description={
-          <>
-            Абоненты VPN: сроки доступа, лимиты трафика и конфиги, привязанные к узлам.
-            {provisioningOn
-              ? ' Предоставление конфигов включено.'
-              : ' Модуль выключен в Настройках → Разделы.'}
-          </>
-        }
+        docsHref={DOCS.subscribers}
+        description="Абоненты VPN: сроки доступа, лимиты трафика и конфиги, привязанные к узлам."
         actions={
           tab === 'users' ? (
             <>
@@ -735,8 +732,8 @@ export default function UsersPage() {
                   variant="outline"
                   className="bg-card/80"
                   icon={<CalendarClock size={16} />}
-                  label="Кулдаун"
-                  shortLabel="Кулдаун"
+                  label="Пауза заявок"
+                  shortLabel="Пауза заявок"
                   onClick={() => setCooldownOpen(true)}
                 />
               )}
@@ -752,7 +749,7 @@ export default function UsersPage() {
                 size="lg"
                 variant="default"
                 icon={<UserPlus size={18} />}
-                label="Создать пользователя"
+                label="Создать абонента"
                 shortLabel="Создать"
                 onClick={() => setCreateOpen(true)}
                 disabled={!provisioningOn}
@@ -782,7 +779,7 @@ export default function UsersPage() {
               <MetricCard
                 label="Всего"
                 value={String(listMetrics.total)}
-                sub={`${filteredUsers.length} на экране`}
+                sub={`${filteredUsers.length} по фильтру`}
                 icon={Users}
                 accent="cyan"
               />
@@ -846,7 +843,7 @@ export default function UsersPage() {
                     </CardTitle>
                     <CardDescription className="mt-1">
                       {filteredUsers.length > 0
-                        ? `${users.length} ${pluralRu(users.length, ['пользователь', 'пользователя', 'пользователей'])} · ${filteredUsers.length} на экране`
+                        ? `${users.length} ${pluralRu(users.length, ['абонент', 'абонента', 'абонентов'])} · ${filteredUsers.length} по фильтру`
                         : 'Абоненты не найдены'}
                     </CardDescription>
                   </div>
@@ -980,6 +977,11 @@ export default function UsersPage() {
                   <UsersBulkBar
                     selectedCount={selectedIds.length}
                     filteredCount={filteredUsers.length}
+                    hiddenCount={selectedIds.filter((id) => !filteredUsers.some((u) => u.id === id)).length}
+                    onSelectFiltered={() =>
+                      setSelectedIds((prev) => [...new Set([...prev, ...filteredUsers.map((u) => u.id)])])
+                    }
+                    onClearSelection={() => setSelectedIds([])}
                     busy={
                       backgroundTask?.task_type === 'bulk_user_nodes' &&
                       ['queued', 'running'].includes(backgroundTask.status)
@@ -1020,7 +1022,7 @@ export default function UsersPage() {
                           aria-label="Создать первого пользователя"
                         >
                           <UserPlus size={15} />
-                          Создать пользователя
+                          Создать абонента
                         </Button>
                       ) : null
                     }
@@ -1053,7 +1055,7 @@ export default function UsersPage() {
                         showSelect={provisioningOn}
                         viewPrefs={viewPrefs}
                         actionBusy={cardBusyId === u.id}
-                        onSuspend={() => setSuspendTarget(u)}
+                        onSuspend={u.role === 'admin' ? undefined : () => setSuspendTarget(u)}
                         onResume={() => void handleResume(u)}
                         onDelete={() => void handleDeleteUser(u)}
                         onSelectChange={(checked) =>
@@ -1203,8 +1205,7 @@ export default function UsersPage() {
         <BulkUsersActionDialog
           open={bulkActionOpen}
           onOpenChange={setBulkActionOpen}
-          userIds={bulkTargetIds}
-          explicitSelection={selectedIds.length > 0}
+          targets={selectedUsers}
           onDone={() => {
             void reloadUsers()
             setSelectedIds([])
@@ -1216,8 +1217,7 @@ export default function UsersPage() {
         <BulkUsersNotifyDialog
           open={notifyOpen}
           onOpenChange={setNotifyOpen}
-          users={filteredUsers}
-          selectedIds={selectedIds}
+          users={selectedUsers}
           onStarted={handleNotifyStarted}
         />
       )}

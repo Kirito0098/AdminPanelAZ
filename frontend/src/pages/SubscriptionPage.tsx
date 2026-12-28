@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
-import { Globe, KeyRound, Loader2, Settings2, Ticket, Trash2, Users } from 'lucide-react'
+import { Copy, Globe, KeyRound, Loader2, Settings2, Ticket, Trash2, Users } from 'lucide-react'
 import {
   ApiError,
   getPortalPublishStatus,
@@ -22,6 +22,7 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { copyText } from '@/lib/clipboard'
 import { formatDateTime } from '@/lib/datetime'
 import {
   isUnlockCodeExhausted,
@@ -39,6 +40,17 @@ type SubscriptionPageProps = {
   embedded?: boolean
 }
 
+function LoadError({ title, text, onRetry }: { title: string; text: string; onRetry: () => void }) {
+  return (
+    <SettingsAlert variant="danger" title={title}>
+      <p>{text}</p>
+      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onRetry}>
+        Повторить
+      </Button>
+    </SettingsAlert>
+  )
+}
+
 export default function SubscriptionPage({ embedded = false }: SubscriptionPageProps) {
   const { success, error: notifyError } = useNotifications()
   const { user } = useAuth()
@@ -53,6 +65,9 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
 
   const [portalStatus, setPortalStatus] = useState<PortalPublishStatus | null>(null)
   const [loading, setLoading] = useState(clientPortalEnabled)
+  const [portalError, setPortalError] = useState<string | null>(null)
+  const [codesError, setCodesError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [unlockCodes, setUnlockCodes] = useState<UnlockCodeRecord[]>([])
   const [unlockCodesLoading, setUnlockCodesLoading] = useState(false)
   const [unlockCodesBusyId, setUnlockCodesBusyId] = useState<number | null>(null)
@@ -70,6 +85,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     }
     let cancelled = false
     setLoading(true)
+    setPortalError(null)
     void getPortalPublishStatus()
       .then((status) => {
         if (!cancelled) setPortalStatus(status)
@@ -77,7 +93,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
       .catch((err) => {
         if (cancelled) return
         setPortalStatus(null)
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
+        setPortalError(err instanceof ApiError ? err.message : 'Сервер не ответил')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -85,7 +101,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [clientPortalEnabled, isAdmin, notifyError])
+  }, [clientPortalEnabled, isAdmin, reloadKey])
 
   useEffect(() => {
     if (!isAdmin || !clientPortalEnabled) {
@@ -111,7 +127,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [clientPortalEnabled, isAdmin, notifyError])
+  }, [clientPortalEnabled, isAdmin, notifyError, reloadKey])
 
   useEffect(() => {
     if (!isAdmin || !unlockCodesEnabled) {
@@ -121,13 +137,14 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     }
     let cancelled = false
     setUnlockCodesLoading(true)
+    setCodesError(null)
     void getUnlockCodes()
       .then((codes) => {
         if (!cancelled) setUnlockCodes(codes)
       })
       .catch((err) => {
         if (cancelled) return
-        notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей')
+        setCodesError(err instanceof ApiError ? err.message : 'Сервер не ответил')
       })
       .finally(() => {
         if (!cancelled) setUnlockCodesLoading(false)
@@ -135,12 +152,17 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [isAdmin, notifyError, unlockCodesEnabled])
+  }, [isAdmin, reloadKey, unlockCodesEnabled])
 
   const availableUnlockProtocols: UnlockCodeProtocol[] = []
   if (openvpnEnabled) availableUnlockProtocols.push('openvpn')
   if (wireguardEnabled) availableUnlockProtocols.push('wireguard')
   if (awg2Enabled) availableUnlockProtocols.push('amneziawg2')
+
+  const copyCode = async (code: string) => {
+    if (await copyText(code)) success('Ключ скопирован')
+    else notifyError('Не удалось скопировать ключ')
+  }
 
   const refreshUnlockCodes = async () => {
     if (!unlockCodesEnabled) return
@@ -148,7 +170,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     try {
       setUnlockCodes(await getUnlockCodes())
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей')
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки ключей продления')
     } finally {
       setUnlockCodesLoading(false)
     }
@@ -189,6 +211,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     }
   }
 
+  const retry = () => setReloadKey((key) => key + 1)
   const portalModeBlocked = portalStatus?.portal_mode_supported === false
   const portalAccessUrl = portalStatus?.portal_access_url ?? ''
   if (!isAdmin && !embedded) return <Navigate to="/" replace />
@@ -202,7 +225,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
         <PageSectionHeader
           icon={Ticket}
           title="Подписка"
-          description="Клиентский портал и unlock-ключи продления доступа"
+          description="Клиентский портал и ключи продления"
           docsHref={DOCS.subscription}
         />
       )}
@@ -231,6 +254,9 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
             ) : null}
           </CardHeader>
           <CardContent className="space-y-4">
+            {portalError ? (
+              <LoadError title="Не удалось загрузить состояние портала" text={portalError} onRetry={retry} />
+            ) : null}
             {portalModeBlocked ? (
               <SettingsAlert variant="warning" title="Портал недоступен в текущем режиме">
                 <p>
@@ -346,7 +372,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <KeyRound size={18} />
-                Unlock-ключи
+                Ключи продления
               </CardTitle>
               <CardDescription className="mt-1.5">
                 Создание и отзыв ключей продления для клиентов. Код общий; повторная активация
@@ -377,9 +403,11 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                 <Loader2 size={16} className="mr-2 animate-spin" />
                 Загрузка ключей...
               </div>
+            ) : codesError ? (
+              <LoadError title="Не удалось загрузить ключи" text={codesError} onRetry={retry} />
             ) : unlockCodes.length === 0 ? (
               <div className="rounded-xl border border-dashed bg-muted/10 px-4 py-8 text-center text-sm text-muted-foreground">
-                Пока нет unlock-ключей. Создайте первый ключ продления.
+                Ключей продления пока нет.
               </div>
             ) : (
               <div className="space-y-2">
@@ -396,14 +424,14 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                       className={cn(
                         'flex flex-col gap-3 rounded-xl border bg-card/60 p-3 sm:flex-row sm:items-start sm:justify-between',
                         exhausted && !isRevoked && 'border-amber-500/30 bg-amber-500/5',
-                        isRevoked && 'opacity-70',
+                        isRevoked && 'bg-muted/40',
                       )}
                     >
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="break-all font-mono text-sm font-semibold">{code.code}</p>
                           <Badge variant={code.mode === 'multi' ? 'default' : 'secondary'}>
-                            {code.mode === 'multi' ? 'multi' : 'single'}
+                            {code.mode === 'multi' ? 'многоразовый' : 'одноразовый'}
                           </Badge>
                           {statusLabel === 'Отозван' && <Badge variant="destructive">Отозван</Badge>}
                           {statusLabel === 'Активирован' && <Badge variant="success">Активирован</Badge>}
@@ -447,6 +475,18 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
                         )}
                       </div>
                       <div className="flex shrink-0 gap-2">
+                        {!isRevoked && !exhausted && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5"
+                            onClick={() => void copyCode(code.code)}
+                          >
+                            <Copy size={14} />
+                            Копировать
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="outline"
@@ -477,11 +517,11 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
               <KeyRound size={18} />
-              Unlock-ключи
+              Ключи продления
             </CardTitle>
             <CardDescription>
               Включите хотя бы один VPN-протокол ({protocolLabel('openvpn')}, {protocolLabel('wireguard')} или{' '}
-              {protocolLabel('amneziawg2')}), чтобы создавать unlock-ключи.
+              {protocolLabel('amneziawg2')}), чтобы создавать ключи.
             </CardDescription>
           </CardHeader>
         </Card>
@@ -492,7 +532,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
           <CardHeader>
             <CardTitle className="text-base">Модули отключены</CardTitle>
             <CardDescription>
-              Включите «Клиентский портал» и/или «Unlock-ключи» в Настройки → Разделы панели.
+              Включите «Клиентский портал» и/или «Ключи продления» в Настройки → Разделы панели.
             </CardDescription>
           </CardHeader>
         </Card>

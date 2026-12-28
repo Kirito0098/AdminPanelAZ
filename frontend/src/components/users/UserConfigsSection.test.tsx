@@ -94,7 +94,8 @@ describe('UserConfigsSection после мутаций', () => {
     render(<UserConfigsSection userId={1} card={card()} onRefresh={onRefresh} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Доступ к конфигу' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Заблокировать навсегда' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Заблокировать без срока' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать' }))
 
     await waitFor(() =>
       expect(api.setUserConfigAccessOp).toHaveBeenCalledWith(1, 7, {

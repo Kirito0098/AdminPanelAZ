@@ -46,10 +46,11 @@ import {
   type ClientPresenceFilter,
   type ProtocolTab,
 } from '@/lib/configCardUtils'
-import { protocolModuleLabel } from '@/lib/vpnTypes'
+import { copyText } from '@/lib/clipboard'
+import { protocolLabel, protocolModuleLabel } from '@/lib/vpnTypes'
 import { pluralRu } from '@/lib/plural'
 import { configOwnerCandidates } from '@/lib/configOwners'
-import { parseBulkActionDays, resolveBulkTargets } from '@/lib/bulkConfigOps'
+import { parseBulkActionDays } from '@/lib/bulkConfigOps'
 import { describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
 import {
   copyConfigPortalLink,
@@ -122,6 +123,20 @@ function useVisibleTabs(visibilityPolicy: VisibleVpnProfilesPolicy | null, userR
     if (tab === 'amneziawg') return isEnabled('amneziawg')
     return isEnabled('wireguard')
   })
+}
+
+const CARDS_STEP = 30
+
+const BULK_VERB: Record<Exclude<BulkAction, null>, string> = {
+  block_temp: 'Заблокировать',
+  unblock: 'Разблокировать',
+  renew_cert: 'Продлить',
+  change_owner: 'Сменить владельца',
+  delete: 'Удалить',
+}
+
+function searchText(config: VpnConfig): string {
+  return [config.client_name, config.description, config.owner_username, config.local_ip].join('\n').toLowerCase()
 }
 
 export default function ConfigCardsSection({
@@ -247,7 +262,7 @@ export default function ConfigCardsSection({
         acc[tab] = configs
           .filter((c) => configMatchesTab(c, tab))
           .filter((c) => matchesTagFilter(c))
-          .filter((c) => !q || c.client_name.toLowerCase().includes(q))
+          .filter((c) => !q || searchText(c).includes(q))
           .filter((c) => matchesFilter(c, filter, getPolicyForConfig(c, policies)))
           .filter((c) =>
             matchesPresenceFilter(
@@ -266,23 +281,25 @@ export default function ConfigCardsSection({
     )
   }, [configs, search, filter, presenceFilter, policies, tagFilterIds, connectionMap, openvpnGroup])
 
-  const tabCounts = useMemo(
-    () =>
-      TAB_ORDER.reduce(
-        (acc, tab) => {
-          acc[tab] = configs.filter((c) => configMatchesTab(c, tab)).length
-          return acc
-        },
-        {} as Record<ProtocolTab, number>,
-      ),
-    [configs],
-  )
+  const filtersActive =
+    search.trim() !== '' || filter !== 'all' || presenceFilter !== 'all' || tagFilterIds.length > 0
+  const resetFilters = () => {
+    setSearch('')
+    setFilter('all')
+    setPresenceFilter('all')
+    setTagFilterIds([])
+  }
+
+  const [visibleCount, setVisibleCount] = useState(CARDS_STEP)
+  useEffect(() => {
+    setVisibleCount(CARDS_STEP)
+  }, [activeTab, search, filter, presenceFilter, tagFilterIds, activeNodeId])
 
   const activeCount = filteredByTab[activeTab]?.length ?? 0
 
   const copyName = async (name: string) => {
     try {
-      await navigator.clipboard.writeText(name)
+      if (!(await copyText(name))) throw new Error('copy')
       onNotifySuccess(`Имя «${name}» скопировано`)
     } catch {
       onNotifyError('Не удалось скопировать имя')
@@ -343,7 +360,7 @@ export default function ConfigCardsSection({
 
       if (confirmAction === 'delete') {
         await deleteConfig(confirmTarget.id)
-        onNotifySuccess(`Клиент «${name}» удалён`)
+        onNotifySuccess(`${targetProtocol} клиента «${name}» удалён`)
         if (selectedConfigId === confirmTarget.id) setSelectedConfigId(null)
         closeConfirm()
         await onRefresh()
@@ -352,7 +369,7 @@ export default function ConfigCardsSection({
 
       if (confirmAction === 'unblock') {
         await unblockConfig(confirmTarget)
-        onNotifySuccess('Блокировка снята')
+        onNotifySuccess(`${targetProtocol} клиента «${name}»: блокировка снята`)
         closeConfirm()
         await onRefresh()
         return
@@ -366,10 +383,10 @@ export default function ConfigCardsSection({
         }
         if (days >= 3650) {
           await permanentBlockConfig(confirmTarget)
-          onNotifySuccess('Клиент заблокирован до ручной разблокировки')
+          onNotifySuccess(`${targetProtocol} клиента «${name}» заблокирован, пока вы не снимете блокировку`)
         } else {
           await tempBlockConfig(confirmTarget, days)
-          onNotifySuccess(`Клиент заблокирован на ${days} дн.`)
+          onNotifySuccess(`${targetProtocol} клиента «${name}» заблокирован на ${days} дн.`)
         }
         closeConfirm()
         await onRefresh()
@@ -463,11 +480,6 @@ export default function ConfigCardsSection({
 
   const clearSelection = () => setSelectedIds(new Set())
 
-  const clearFilters = () => {
-    setSelectedIds(new Set())
-    setTagFilterIds([])
-  }
-
   const openBulkAction = (action: Exclude<BulkAction, null>) => {
     setBulkAction(action)
     if (action === 'change_owner' && bulkOwnerId == null) {
@@ -476,16 +488,15 @@ export default function ConfigCardsSection({
     }
   }
 
-  const bulkTargets = useMemo(
-    () => resolveBulkTargets(configs, selectedIds, tagFilterIds),
-    [configs, selectedIds, tagFilterIds],
-  )
+  // Выбранные клиенты, которых синхронизация уже убрала из списка, в действие не попадают.
+  const bulkTargets = useMemo(() => configs.filter((c) => selectedIds.has(c.id)), [configs, selectedIds])
+  const visibleIds = new Set((filteredByTab[activeTab] ?? []).map((c) => c.id))
+  const hiddenTargets = bulkTargets.filter((c) => !visibleIds.has(c.id)).length
 
   const runBulkAction = async () => {
     if (!bulkAction) return
-    const { configIds, tagIds } = resolveBulkTargets(configs, selectedIds, tagFilterIds)
-    if (!configIds.length && !tagIds.length) {
-      onNotifyError('Выберите клиентов или фильтр по тегу')
+    if (!bulkTargets.length) {
+      onNotifyError('Отметьте клиентов галочками')
       return
     }
     if (bulkAction === 'change_owner' && !bulkOwnerId) {
@@ -505,8 +516,8 @@ export default function ConfigCardsSection({
     try {
       const resp = await bulkConfigOp({
         operation: bulkAction,
-        config_ids: configIds,
-        tag_ids: tagIds,
+        config_ids: bulkTargets.map((c) => c.id),
+        tag_ids: [],
         block_days: bulkAction === 'block_temp' ? days ?? undefined : undefined,
         renew_cert_days: bulkAction === 'renew_cert' ? days ?? undefined : undefined,
         owner_id: bulkAction === 'change_owner' ? bulkOwnerId ?? undefined : undefined,
@@ -534,7 +545,32 @@ export default function ConfigCardsSection({
     }
   }
 
-  const selectedCount = selectedIds.size
+  const selectedCount = bulkTargets.length
+
+  const foundElsewhere = (tab: ProtocolTab) => {
+    const other = visibleTabs.filter((t) => t !== tab && filteredByTab[t].length > 0)
+    return other.length
+      ? `Найдено на других вкладках: ${other.map((t) => `${tabLabel(t)} (${filteredByTab[t].length})`).join(', ')}`
+      : ''
+  }
+
+  const targetProtocol = confirmTarget ? protocolLabel(confirmTarget.vpn_type) : ''
+  const otherProtocols = confirmTarget
+    ? [
+        ...new Set(
+          configs
+            .filter(
+              (c) =>
+                c.vpn_type !== confirmTarget.vpn_type &&
+                c.client_name.toLowerCase() === confirmTarget.client_name.toLowerCase(),
+            )
+            .map((c) => protocolLabel(c.vpn_type)),
+        ),
+      ]
+    : []
+  const otherProtocolsNote = otherProtocols.length
+    ? ` Остальное у этого клиента не изменится: ${otherProtocols.join(', ')}.`
+    : ''
 
   return (
     <>
@@ -545,11 +581,11 @@ export default function ConfigCardsSection({
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Shield size={18} />
-                Список клиентов
+                {isAdmin ? 'Список клиентов' : 'Список конфигов'}
               </CardTitle>
               <CardDescription className="mt-1">
                 {activeCount > 0
-                  ? `${configs.length} ${pluralRu(configs.length, ['конфигурация', 'конфигурации', 'конфигураций'])} · ${activeCount} в текущей вкладке`
+                  ? `${configs.length} ${pluralRu(configs.length, ['конфиг', 'конфига', 'конфигов'])} · ${activeCount} в текущей вкладке`
                   : 'Клиенты не найдены'}
               </CardDescription>
             </div>
@@ -581,8 +617,8 @@ export default function ConfigCardsSection({
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск по имени..."
-                  aria-label="Поиск по имени клиента"
+                  placeholder="Имя, описание, владелец, IP"
+                  aria-label="Поиск клиентов"
                   className="h-10 bg-background pl-9 pr-9"
                 />
                 {search && (
@@ -613,7 +649,7 @@ export default function ConfigCardsSection({
                   >
                     {tabLabel(tab)}
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                      {tabCounts[tab]}
+                      {filteredByTab[tab].length}
                     </Badge>
                   </TabsTrigger>
                 ))}
@@ -658,6 +694,7 @@ export default function ConfigCardsSection({
                       type="button"
                       size="sm"
                       variant={filter === key ? 'default' : 'outline'}
+                      aria-pressed={filter === key}
                       onClick={() => setFilter(key)}
                       className="h-7 text-xs"
                     >
@@ -683,6 +720,7 @@ export default function ConfigCardsSection({
                       type="button"
                       size="sm"
                       variant={presenceFilter === key ? 'default' : 'outline'}
+                      aria-pressed={presenceFilter === key}
                       onClick={() => setPresenceFilter(key)}
                       className="h-7 text-xs"
                     >
@@ -710,6 +748,7 @@ export default function ConfigCardsSection({
                         <button
                           type="button"
                           className={cn('px-2 transition-colors max-md:min-w-[44px]', !active && 'hover:bg-muted')}
+                          aria-pressed={active}
                           onClick={() => toggleTagFilter(tag.id)}
                         >
                           {tag.name}
@@ -748,25 +787,30 @@ export default function ConfigCardsSection({
                     </Button>
                   </div>
                 </div>
-                {(selectedCount > 0 || tagFilterIds.length > 0) && (
+                {(selectedCount > 0 || filtersActive) && (
                   <div className="grid grid-cols-2 gap-2 rounded-xl border bg-background/80 p-2.5 md:flex md:flex-wrap md:items-center">
                     <span className="col-span-2 text-xs text-muted-foreground md:col-span-1 md:shrink-0">
                       Выбрано: {selectedCount}
-                      {tagFilterIds.length > 0 ? ` · теги: ${tagFilterIds.length}` : ''}
+                      {hiddenTargets > 0 ? ` · сейчас не видно: ${hiddenTargets}` : ''}
                     </span>
                     <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={selectAllVisible}>
-                      Все на вкладке
+                      Выбрать всех по фильтру ({activeCount})
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={clearFilters}>
-                      Сброс
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={selectedCount === 0} onClick={clearSelection}>
+                      Снять выбор
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly} onClick={() => openBulkAction('block_temp')}>
+                    {filtersActive && activeCount > 0 && (
+                      <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" onClick={resetFilters}>
+                        Сбросить фильтры
+                      </Button>
+                    )}
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly || selectedCount === 0} onClick={() => openBulkAction('block_temp')}>
                       Заблокировать
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly} onClick={() => openBulkAction('unblock')}>
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly || selectedCount === 0} onClick={() => openBulkAction('unblock')}>
                       Разблокировать
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly} onClick={() => openBulkAction('renew_cert')}>
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs md:w-auto" disabled={haReplicaReadonly || selectedCount === 0} onClick={() => openBulkAction('renew_cert')}>
                       Продлить сертификат
                     </Button>
                     {ownerCandidates.length > 0 && (
@@ -775,13 +819,13 @@ export default function ConfigCardsSection({
                         size="sm"
                         variant="outline"
                         className="h-7 w-full text-xs md:w-auto"
-                        disabled={haReplicaReadonly}
+                        disabled={haReplicaReadonly || selectedCount === 0}
                         onClick={() => openBulkAction('change_owner')}
                       >
                         Сменить владельца
                       </Button>
                     )}
-                    <Button type="button" size="sm" variant="destructive" className="col-span-2 h-7 w-full text-xs md:col-span-1 md:w-auto" disabled={haReplicaReadonly} onClick={() => openBulkAction('delete')}>
+                    <Button type="button" size="sm" variant="destructive" className="col-span-2 h-7 w-full text-xs md:col-span-1 md:w-auto" disabled={haReplicaReadonly || selectedCount === 0} onClick={() => openBulkAction('delete')}>
                       Удалить
                     </Button>
                   </div>
@@ -794,22 +838,29 @@ export default function ConfigCardsSection({
                 {filteredByTab[tab].length === 0 ? (
                   <EmptyState
                     icon={FileKey}
-                    title="Нет клиентов"
+                    title={filtersActive ? 'Ничего не найдено' : 'Нет клиентов'}
                     description={
-                      search || filter !== 'all' || presenceFilter !== 'all' || tagFilterIds.length > 0
-                        ? `Нет результатов для «${tabLabel(tab)}» с текущими фильтрами`
-                        : `В категории ${tabLabel(tab)} пока нет конфигураций`
+                      filtersActive
+                        ? foundElsewhere(tab) || `Для «${tabLabel(tab)}» с такими фильтрами никого нет`
+                        : `Для ${tabLabel(tab)} клиентов пока нет`
+                    }
+                    action={
+                      filtersActive ? (
+                        <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                          Сбросить фильтры
+                        </Button>
+                      ) : undefined
                     }
                     className="py-10"
                   />
                 ) : (
                   <div className={cn('grid items-stretch gap-3', gridColsClass(viewPrefs.gridCols))}>
-                    {filteredByTab[tab].map((config) => (
+                    {filteredByTab[tab].slice(0, visibleCount).map((config) => (
                       <ConfigCard
                         key={`${tab}-${config.id}`}
                         config={config}
                         tab={tab}
-                        policy={getPolicyForConfig(config, policies)}
+                        policy={config.on_active_node === false ? undefined : getPolicyForConfig(config, policies)}
                         policyUnavailable={Boolean(policiesError)}
                         openvpnGroup={tab === 'openvpn' ? openvpnGroup : null}
                         userRole={userRole}
@@ -825,6 +876,7 @@ export default function ConfigCardsSection({
                         onCopyName={() => void copyName(config.client_name)}
                         onCopyPortalLink={
                           clientPortalEnabled &&
+                          config.on_active_node !== false &&
                           (isAdmin || (currentUserId != null && config.owner_id === currentUserId))
                             ? () => void copyPortalLink(config)
                             : undefined
@@ -834,6 +886,7 @@ export default function ConfigCardsSection({
                         onUnblock={isAdmin && !haReplicaReadonly ? () => openConfirm('unblock', config) : undefined}
                         onDelete={
                           !haReplicaReadonly &&
+                          config.on_active_node !== false &&
                           (isAdmin ||
                             (userRole === 'user' &&
                               currentUserId != null &&
@@ -855,6 +908,13 @@ export default function ConfigCardsSection({
                     ))}
                   </div>
                 )}
+                {filteredByTab[tab].length > visibleCount && (
+                  <div className="mt-4 flex justify-center">
+                    <Button type="button" variant="outline" onClick={() => setVisibleCount((n) => n + CARDS_STEP)}>
+                      Показать ещё ({filteredByTab[tab].length - visibleCount})
+                    </Button>
+                  </div>
+                )}
               </TabsContent>
             ))}
           </Tabs>
@@ -864,8 +924,14 @@ export default function ConfigCardsSection({
       <ClientActionsDialog
         config={selectedConfig}
         tab={selectedTab}
-        policy={selectedConfig ? getPolicyForConfig(selectedConfig, policies) : undefined}
-        allConfigs={configs}
+        policy={
+          selectedConfig && selectedConfig.on_active_node !== false
+            ? getPolicyForConfig(selectedConfig, policies)
+            : undefined
+        }
+        allConfigs={
+          selectedConfig ? configs.filter((config) => config.node_label === selectedConfig.node_label) : configs
+        }
         userRole={userRole}
         currentUserId={currentUserId}
         canManageConfigs={canManageConfigs}
@@ -884,14 +950,16 @@ export default function ConfigCardsSection({
         onOpenChange={(open) => {
           if (!open && !actionBusy) closeConfirm()
         }}
-        title="Удалить клиента?"
+        title={`Удалить ${targetProtocol} у «${confirmTarget?.client_name ?? ''}»?`}
         description={
-          <>Профиль «{confirmTarget?.client_name}» будет удалён без возможности восстановления.</>
+          <>
+            Подключение по {targetProtocol} перестанет работать.{otherProtocolsNote}
+          </>
         }
         alert={{
           variant: 'danger',
           title: 'Необратимое действие',
-          children: 'Все файлы конфигурации и ключи клиента будут удалены с активного узла.',
+          children: `Файлы и ключи ${targetProtocol} этого клиента будут удалены с узла.`,
         }}
         confirmLabel="Удалить"
         destructive
@@ -904,10 +972,9 @@ export default function ConfigCardsSection({
         onOpenChange={(open) => {
           if (!open && !actionBusy) closeConfirm()
         }}
-        title="Снять блокировку?"
-        description={
-          <>Разблокировать клиента «{confirmTarget?.client_name}» и восстановить доступ?</>
-        }
+        title={`Снять блокировку ${targetProtocol} у «${confirmTarget?.client_name ?? ''}»?`}
+        description="Клиент снова сможет подключаться."
+
         confirmLabel="Разблокировать"
         loading={actionBusy}
         onConfirm={runConfirm}
@@ -918,11 +985,10 @@ export default function ConfigCardsSection({
         onOpenChange={(open) => {
           if (!open && !actionBusy) closeConfirm()
         }}
-        title="Заблокировать клиента"
+        title={`Заблокировать ${targetProtocol} у «${confirmTarget?.client_name ?? ''}»`}
         description={
           <>
-            Укажите срок блокировки для «{confirmTarget?.client_name}». 3650 дней — до ручной
-            разблокировки.
+            Укажите срок. 3650 дней — пока вы сами не снимете блокировку.{otherProtocolsNote}
           </>
         }
         confirmLabel="Заблокировать"
@@ -982,25 +1048,35 @@ export default function ConfigCardsSection({
         }
         description={
           <>
-            {bulkTargets.bySelection ? (
-              <>
-                Будет обработано выбранных: {bulkTargets.configIds.length}.
-                {tagFilterIds.length > 0 ? ' Активный фильтр тегов не расширяет выбор.' : ''}
-              </>
-            ) : (
-              <>Будет обработано клиентов с выбранными тегами: {bulkTargets.tagTargetCount}.</>
-            )}{' '}
+            Клиентов: {bulkTargets.length}
+            {hiddenTargets > 0 ? `, из них сейчас не видно на экране: ${hiddenTargets}` : ''}.{' '}
             Операция выполняется в фоне.
             {bulkAction === 'change_owner' && bulkOwnerId
               ? ` Новый владелец: ${ownerCandidates.find((user) => user.id === bulkOwnerId)?.username ?? '—'}.`
               : ''}
           </>
         }
-        confirmLabel="Запустить"
+        alert={
+          bulkAction === 'delete'
+            ? {
+                variant: 'danger',
+                title: 'Необратимое действие',
+                children: 'Файлы и ключи этих подключений будут удалены с узла.',
+              }
+            : undefined
+        }
+        confirmLabel={`${bulkAction ? BULK_VERB[bulkAction] : ''}: ${bulkTargets.length}`}
         destructive={bulkAction === 'delete'}
         loading={bulkBusy}
         onConfirm={() => void runBulkAction()}
       >
+        <ul className="max-h-40 space-y-0.5 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
+          {bulkTargets.map((c) => (
+            <li key={c.id}>
+              <span className="font-mono">{c.client_name}</span> · {protocolLabel(c.vpn_type)}
+            </li>
+          ))}
+        </ul>
         {(bulkAction === 'block_temp' || bulkAction === 'renew_cert') && (
           <div className="space-y-2">
             <Label htmlFor="bulkDays">

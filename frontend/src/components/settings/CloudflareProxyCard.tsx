@@ -108,7 +108,7 @@ export default function CloudflareProxyCard() {
       confirmLabel: checked ? 'Включить' : 'Выключить',
       onConfirm: async () => {
         setSettings({ ...settings, enabled: checked, origin_lock_enabled: checked ? settings.origin_lock_enabled : false })
-        await patchSettings({ enabled: checked }, { silent: true })
+        await patchSettings({ enabled: checked })
       },
     })
   }

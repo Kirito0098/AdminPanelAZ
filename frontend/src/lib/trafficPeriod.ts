@@ -1,5 +1,6 @@
 /** Client-side traffic custom-period bounds and validation (panel timezone calendar days). */
 
+import { pluralRu } from '@/lib/plural'
 import { getActiveTimeZone } from '@/lib/datetime'
 
 /** YYYY-MM-DD for `instant` in `timeZone` (falls back to browser local on bad zone). */
@@ -43,7 +44,7 @@ const MSG_ORDER = 'Дата «от» не может быть позже дат�
 const MSG_FUTURE = 'Нельзя выбрать дату в будущем.'
 
 function retentionMessage(retentionDays: number): string {
-  return `Нельзя: данные трафика хранятся ${retentionDays} дней (Настройки → Обслуживание).`
+  return `Нельзя: данные трафика хранятся ${retentionDays} ${pluralRu(retentionDays, ['день', 'дня', 'дней'])} (Настройки → Обслуживание VPN).`
 }
 
 /** Russian error when range is invalid; null when OK. */

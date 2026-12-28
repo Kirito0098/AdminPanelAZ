@@ -61,6 +61,7 @@ import {
 } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { formatDateTime } from '@/lib/datetime'
 import { LABEL_LAST_SEEN } from '@/lib/uiLabels'
 import { cn } from '@/lib/utils'
@@ -197,6 +198,16 @@ function formatRemainingSeconds(seconds: number): string {
 
 const TEMP_HOURS = [1, 12, 24] as const
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+function UnsavedNote() {
+  return (
+    <p className="text-xs text-amber-700 dark:text-amber-400">
+      Есть несохранённые изменения. Они начнут действовать после «Сохранить».
+    </p>
+  )
+}
+
 export default function SecurityTab() {
   const { success, error: notifyError } = useNotifications()
   const { confirm, close, dialogProps } = useConfirmDialog()
@@ -222,6 +233,8 @@ export default function SecurityTab() {
   const [revokingSession, setRevokingSession] = useState<string | null>(null)
   const [webhookSettings, setWebhookSettings] = useState<EventWebhookSettings | null>(null)
   const [webhookError, setWebhookError] = useState<string | null>(null)
+  const [savedWebhook, setSavedWebhook] = useState<EventWebhookSettings | null>(null)
+  const [savedAudit, setSavedAudit] = useState<AuditStreamSettings | null>(null)
   const [webhookUrl, setWebhookUrl] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
   const [savingWebhooks, setSavingWebhooks] = useState(false)
@@ -283,6 +296,7 @@ export default function SecurityTab() {
         if (hookSettings) {
           setWebhookSettings(hookSettings)
           setWebhookUrl(hookSettings.url)
+          setSavedWebhook(hookSettings)
         }
         setWebhookError(null)
       } else {
@@ -294,6 +308,7 @@ export default function SecurityTab() {
           setAuditStream(auditSettings)
           setAuditHttpUrl(auditSettings.http_url)
           setAuditSyslogHost(auditSettings.syslog_host)
+          setSavedAudit(auditSettings)
         }
         setAuditStreamError(null)
       } else {
@@ -345,6 +360,7 @@ export default function SecurityTab() {
       if (hooks) {
         setWebhookSettings(hooks)
         setWebhookUrl(hooks.url)
+        setSavedWebhook(hooks)
       }
       setWebhookError(null)
     } catch (err) {
@@ -361,6 +377,7 @@ export default function SecurityTab() {
         setAuditStream(audit)
         setAuditHttpUrl(audit.http_url)
         setAuditSyslogHost(audit.syslog_host)
+        setSavedAudit(audit)
       }
       setAuditStreamError(null)
     } catch (err) {
@@ -522,6 +539,17 @@ export default function SecurityTab() {
     }
   }
 
+  const webhookDirty =
+    savedWebhook != null &&
+    (webhookUrl !== savedWebhook.url || Boolean(webhookSecret) || !sameJson(webhookSettings, savedWebhook))
+  const auditDirty =
+    savedAudit != null &&
+    (auditHttpUrl !== savedAudit.http_url ||
+      auditSyslogHost !== savedAudit.syslog_host ||
+      Boolean(auditSecret) ||
+      !sameJson(auditStream, savedAudit))
+  useUnsavedGuard(webhookDirty || auditDirty)
+
   const saveAuditStream = async (): Promise<boolean> => {
     if (!auditStream) return false
     setSavingAuditStream(true)
@@ -539,11 +567,12 @@ export default function SecurityTab() {
       setAuditStream(updated)
       setAuditHttpUrl(updated.http_url)
       setAuditSyslogHost(updated.syslog_host)
+      setSavedAudit(updated)
       setAuditSecret('')
-      success('Настройки audit stream сохранены')
+      success('Настройки пересылки журнала сохранены')
       return true
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения audit stream')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить пересылку журнала')
       return false
     } finally {
       setSavingAuditStream(false)
@@ -854,14 +883,18 @@ export default function SecurityTab() {
         <CardHead
           icon={ShieldAlert}
           title="Защита от перебора и сканирования"
-          description="Автоматически блокируйте подозрительные подключения и злоумышленников, застрявших на странице отказа"
+          description="Временный запрет для адресов, которые продолжают обращаться к закрытой для них панели"
         />
         <CardContent className="space-y-3">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ToggleRow
               id="block-scanners"
-              label="Автоматически блокировать подозрительные подключения"
-              description="Сканеры портов и множественные неудачные попытки входа"
+              label="Блокировать адреса, которые продолжают обращаться к закрытой панели"
+              description={
+                settings.ip_restriction_enabled
+                  ? 'Считаются обращения с адресов не из белого списка. Неверные пароли сюда не входят: для них есть лимит попыток и капча.'
+                  : 'Сейчас не действует: сначала включите ограничение по IP. Подбор пароля и без него сдерживают лимит попыток и капча.'
+              }
               checked={settings.block_scanners}
               onCheckedChange={(checked) => saveWithSettingsPatch({ block_scanners: checked })}
             />
@@ -881,7 +914,7 @@ export default function SecurityTab() {
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 sm:grid-cols-2 md:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="scanner-max" className="text-xs">
-                  Неудачных попыток
+                  Отклонённых обращений
                 </Label>
                 <Input
                   id="scanner-max"
@@ -1196,10 +1229,11 @@ export default function SecurityTab() {
                   )}
                 </SettingsAlert>
               )}
+              {webhookDirty && <UnsavedNote />}
               <Button
                 className="mt-auto w-full"
                 variant={webhookSettings?.enabled ? 'default' : 'outline'}
-                disabled={savingWebhooks}
+                disabled={savingWebhooks || !webhookDirty}
                 onClick={async () => {
                   setSavingWebhooks(true)
                   try {
@@ -1211,10 +1245,11 @@ export default function SecurityTab() {
                     })
                     setWebhookSettings(updated)
                     setWebhookUrl(updated.url)
+                    setSavedWebhook(updated)
                     setWebhookSecret('')
-                    success('Настройки webhooks сохранены')
+                    success('Настройки уведомлений сохранены')
                   } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения webhooks')
+                    notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки уведомлений')
                   } finally {
                     setSavingWebhooks(false)
                   }
@@ -1290,7 +1325,7 @@ export default function SecurityTab() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="json">JSON (ECS-friendly)</SelectItem>
+                          <SelectItem value="json">JSON</SelectItem>
                           <SelectItem value="cef">CEF</SelectItem>
                         </SelectContent>
                       </Select>
@@ -1308,7 +1343,7 @@ export default function SecurityTab() {
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="audit-http-secret">HMAC secret</Label>
+                        <Label htmlFor="audit-http-secret">Ключ подписи (HMAC)</Label>
                         <Input
                           id="audit-http-secret"
                           type="password"
@@ -1355,10 +1390,11 @@ export default function SecurityTab() {
                   </Button>
                 </div>
               )}
+              {auditDirty && <UnsavedNote />}
               <Button
                 className="mt-auto w-full"
                 variant={auditStream?.enabled ? 'default' : 'outline'}
-                disabled={savingAuditStream || testingAuditStream}
+                disabled={savingAuditStream || testingAuditStream || !auditDirty}
                 onClick={() => void saveAuditStream()}
               >
                     <Save size={16} />

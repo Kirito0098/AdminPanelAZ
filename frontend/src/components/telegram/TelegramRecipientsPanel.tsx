@@ -248,7 +248,7 @@ export default function TelegramRecipientsPanel({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {admins.map((admin) => {
-          const notifyChecked = notifyRecipientIds.includes(admin.id)
+          const notifyChecked = recipientsAll || notifyRecipientIds.includes(admin.id)
           const backupChecked = chatIds.includes(admin.telegram_id!)
           return (
             <div
@@ -275,6 +275,7 @@ export default function TelegramRecipientsPanel({
                   <Checkbox
                     id={`notify-${admin.id}`}
                     checked={notifyChecked}
+                    disabled={recipientsAll}
                     onCheckedChange={(value) => toggleNotify(admin, value === true)}
                     className="h-3.5 w-3.5 rounded-[3px]"
                   />

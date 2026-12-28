@@ -30,7 +30,7 @@ function OverviewCardBody({ card, loading }: { card: OverviewCard; loading: bool
     <Card className={cn('h-full border-l-4 transition-colors group-hover:bg-muted/40', card.accent)}>
       <CardContent className="flex h-full flex-col p-4">
         <div className="flex items-start justify-between gap-2">
-          <span className="min-h-[2.5rem] text-sm font-semibold leading-tight">{card.title}</span>
+          <span className="min-h-[2.5rem] min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">{card.title}</span>
           <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-1.5 text-muted-foreground group-hover:text-primary">
             <Icon size={14} />
             <ChevronRight size={12} aria-hidden />
@@ -116,20 +116,20 @@ export default function TelegramOverviewCards({ tg, loading = false, onNavigate 
       tab: 'notify',
       title: 'Уведомления',
       icon: Bell,
-      value: !tg.notifyEnabled ? 'Выключено' : tg.hasNotifyRecipients ? 'Включено' : 'Нет получателей',
-      sub: !tg.notifyEnabled
+      value: !tg.savedNotifyEnabled ? 'Выключено' : tg.hasNotifyRecipients ? 'Включено' : 'Нет получателей',
+      sub: !tg.savedNotifyEnabled
         ? `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
         : tg.notifyAllAdmins
           ? `Все привязанные админы · событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`
           : `Событий: ${tg.notifyEventsEnabled} из ${tg.adminNotify?.events.length ?? 0}`,
       accent:
-        tg.notifyEnabled && tg.hasNotifyRecipients
+        tg.savedNotifyEnabled && tg.hasNotifyRecipients
           ? 'border-l-emerald-500'
-          : tg.notifyEnabled
+          : tg.savedNotifyEnabled
             ? 'border-l-amber-500'
             : 'border-l-muted-foreground/30',
       tone:
-        tg.notifyEnabled && tg.hasNotifyRecipients
+        tg.savedNotifyEnabled && tg.hasNotifyRecipients
           ? 'text-emerald-600 dark:text-emerald-400'
           : undefined,
     },

@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { createLatestRequest } from '@/lib/latestRequest'
 import { publicApiUrl } from '@/lib/panelBase'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
@@ -193,7 +194,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
     const url = buildPublicRouteUrl(key)
     if (!url) return
     try {
-      await navigator.clipboard.writeText(url)
+      if (!(await copyText(url))) throw new Error('copy')
       success('Ссылка скопирована — отправьте клиенту')
     } catch {
       notifyError('Не удалось скопировать ссылку')

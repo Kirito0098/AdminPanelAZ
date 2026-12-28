@@ -14,10 +14,11 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { REQUEST_PROTOCOLS } from '@/lib/accessRequests'
-import { accessDateToIso } from '@/lib/accessUntil'
+import { accessDateToIso, isoToDateInput } from '@/lib/accessUntil'
 import { formatDate } from '@/lib/datetime'
 import { newPasswordError } from '@/lib/passwordPolicy'
 import { pluralRu } from '@/lib/plural'
+import { parseTrafficLimitGb } from '@/lib/trafficLimit'
 import { cn } from '@/lib/utils'
 import { protocolLabel } from '@/lib/vpnTypes'
 
@@ -58,7 +59,15 @@ export type CreateUserPayload = {
   panel_login_enabled: boolean
   password?: string | null
   telegram_id?: string | null
-  preset_id?: number | null
+  traffic_limit_bytes?: number | null
+}
+
+/** Те же правила, что на сервере: имя становится именем файла на узле. */
+function baseNameProblem(value: string): string | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return 'Только латинские буквы, цифры, «_» и «-»'
+  if (value.length > 28) return 'Не длиннее 28 символов'
+  if (/-\d+$/.test(value)) return 'Не заканчивайте на «-число» (например ivan-2): так панель нумерует конфиги'
+  return null
 }
 
 interface CreateUserDialogProps {
@@ -97,7 +106,10 @@ export default function CreateUserDialog({
   const [selectedPresetId, setSelectedPresetId] = useState<number | null>(null)
 
   const [username, setUsername] = useState('')
-  const [clientBaseName, setClientBaseName] = useState('')
+  // null — ещё не правили руками: повторяет логин.
+  const [customBaseName, setClientBaseName] = useState<string | null>(null)
+  const clientBaseName = customBaseName ?? username
+  const [trafficLimitGb, setTrafficLimitGb] = useState('')
   const [telegramId, setTelegramId] = useState('')
   const [panelLogin, setPanelLogin] = useState(false)
   const [password, setPassword] = useState('')
@@ -122,7 +134,8 @@ export default function CreateUserDialog({
       setStep('who')
       setMode('provision')
       setUsername('')
-      setClientBaseName('')
+      setClientBaseName(null)
+      setTrafficLimitGb('')
       setTelegramId('')
       setPanelLogin(false)
       setPassword('')
@@ -157,7 +170,6 @@ export default function CreateUserDialog({
     setStep('who')
     setMode('provision')
     setUsername(suggested)
-    setClientBaseName(suggested)
     setTelegramId(approveRequest.telegramId)
   }, [open, approveRequest])
 
@@ -330,6 +342,25 @@ export default function CreateUserDialog({
     }
   }
 
+  /** Шаблон только заполняет форму: дальше уходят поля, которые видит администратор. */
+  const applyPreset = (preset: PresetResponse) => {
+    const assignable = new Set(assignableNodes.map((node) => node.id))
+    const nodeIds = nodes.length ? preset.node_ids.filter((id) => assignable.has(id)) : preset.node_ids
+    setSelectedProtocols(preset.protocols.filter((id) => availableProtocols.some((p) => p.id === id)))
+    changeSelectedNodes(nodeIds)
+    setConfigCount(preset.config_count)
+    setConfigQuota(preset.config_quota == null ? '' : String(preset.config_quota))
+    setTrafficLimitGb(preset.traffic_limit_bytes ? String(+(preset.traffic_limit_bytes / 1024 ** 3).toFixed(3)) : '')
+    setAccessUntil(
+      preset.access_days
+        ? isoToDateInput(new Date(Date.now() + preset.access_days * 86_400_000).toISOString())
+        : '',
+    )
+  }
+
+  const trafficLimit = parseTrafficLimitGb(trafficLimitGb)
+  const baseNameError = mode === 'provision' && clientBaseName.trim() ? baseNameProblem(clientBaseName.trim()) : null
+
   const planNames = useMemo(() => {
     const names: string[] = []
     for (let i = 1; i <= configCount; i++) {
@@ -351,7 +382,7 @@ export default function CreateUserDialog({
 
   const canProceed = () => {
     if (step === 'who') {
-      if (!username.trim()) return false
+      if (!username.trim() || baseNameError) return false
       if (mode === 'from_existing') {
         if (panelLogin && newPasswordError(password)) return false
         return true
@@ -360,7 +391,7 @@ export default function CreateUserDialog({
     }
     if (step === 'access') {
       if (mode === 'from_existing') return configIds.length > 0
-      return selectedNodeIds.length > 0 && selectedProtocols.length > 0
+      return selectedNodeIds.length > 0 && selectedProtocols.length > 0 && trafficLimit.kind !== 'invalid'
     }
     if (mode === 'from_existing') return configIds.length > 0
     return true
@@ -403,7 +434,7 @@ export default function CreateUserDialog({
               panel_login_enabled: panelLogin,
               password: panelLogin ? password : undefined,
               telegram_id: telegramId.trim() === '' ? undefined : telegramId.trim(),
-              preset_id: selectedPresetId,
+              traffic_limit_bytes: trafficLimit.kind === 'bytes' ? trafficLimit.bytes : undefined,
             }
       if (approveRequest && onApproveRequest) {
         await onApproveRequest(approveRequest.id, payload)
@@ -541,9 +572,14 @@ export default function CreateUserDialog({
                   placeholder="ivan"
                   className="h-9 font-mono"
                   required
+                  aria-invalid={baseNameError != null}
+                  aria-describedby="createBaseNameHint"
                 />
-                <p className="text-xs text-muted-foreground">
-                  Не заканчивайте на «-число» (например ivan-2) — такие имена зарезервированы под нумерацию
+                <p
+                  id="createBaseNameHint"
+                  className={cn('text-xs', baseNameError ? 'text-destructive' : 'text-muted-foreground')}
+                >
+                  {baseNameError ?? 'Повторяет логин. Второй и следующие конфиги получат номер: ivan-2, ivan-3'}
                 </p>
               </div>
             )}
@@ -559,7 +595,7 @@ export default function CreateUserDialog({
                 className="h-9 font-mono"
               />
               <p className="text-xs text-muted-foreground">
-                Оставьте пустым — привяжут позже через код в разделе Пользователи
+                Оставьте пустым — привяжут позже кодом в карточке абонента
               </p>
             </div>
             <div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 p-3">
@@ -573,13 +609,15 @@ export default function CreateUserDialog({
             </div>
             {mode === 'provision' && presets.length > 0 && (
               <div className="space-y-1.5">
-                <Label htmlFor="createPreset">Шаблон предоставления (необязательно)</Label>
+                <Label htmlFor="createPreset">Шаблон (необязательно)</Label>
                 <select
                   id="createPreset"
                   value={String(selectedPresetId ?? '')}
                   onChange={(e) => {
                     const v = Number.parseInt(e.target.value, 10)
-                    setSelectedPresetId(Number.isFinite(v) ? v : null)
+                    const preset = presets.find((p) => p.id === v)
+                    setSelectedPresetId(preset?.id ?? null)
+                    if (preset) applyPreset(preset)
                   }}
                   className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
                 >
@@ -591,7 +629,7 @@ export default function CreateUserDialog({
                   ))}
                 </select>
                 <p className="text-xs text-muted-foreground">
-                  Шаблон задаёт узлы, протоколы, число конфигов и срок доступа при одобрении заявки.
+                  Заполнит узлы, протоколы, число конфигов, срок и лимиты. На следующем шаге их можно изменить.
                 </p>
               </div>
             )}
@@ -640,7 +678,7 @@ export default function CreateUserDialog({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="createConfigQuotaExisting">Квота имён на пользователя (необязательно)</Label>
+              <Label htmlFor="createConfigQuotaExisting">Квота имён на абонента (необязательно)</Label>
               <Input
                 id="createConfigQuotaExisting"
                 type="number"
@@ -661,7 +699,7 @@ export default function CreateUserDialog({
                 <Label>Конфиги</Label>
                 <div className="flex items-center gap-2">
                   <Label htmlFor="createShowAllOwners" className="text-xs font-normal text-muted-foreground">
-                    Показать все владельцы
+                    Показать конфиги всех владельцев
                   </Label>
                   <Switch
                     id="createShowAllOwners"
@@ -695,8 +733,8 @@ export default function CreateUserDialog({
                 </div>
               ) : visibleConfigs.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Нет подходящих конфигов. Создайте конфиг на узле или включите «Показать все
-                  владельцы».
+                  Нет подходящих конфигов. Создайте конфиг на узле или включите «Показать конфиги
+                  всех владельцев».
                 </p>
               ) : (
                 <div className="max-h-56 space-y-0.5 overflow-y-auto rounded-lg border p-1">
@@ -808,7 +846,7 @@ export default function CreateUserDialog({
                         <div className="min-w-0">
                           <span className="text-sm font-medium">{node.name}</span>
                           <span className="text-[10px] text-muted-foreground">
-                            {node.status === 'online' ? 'онлайн' : 'офлайн — создадим при следующем запуске'}
+                            {node.status === 'online' ? 'на связи' : 'недоступен: конфиги появятся, когда узел вернётся'}
                           </span>
                         </div>
                       </label>
@@ -928,7 +966,23 @@ export default function CreateUserDialog({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="createConfigQuota">Квота имён на пользователя (необязательно)</Label>
+              <Label htmlFor="createTrafficLimit">Лимит трафика, ГБ (необязательно)</Label>
+              <Input
+                id="createTrafficLimit"
+                inputMode="decimal"
+                value={trafficLimitGb}
+                onChange={(e) => setTrafficLimitGb(e.target.value)}
+                placeholder="без лимита"
+                className="h-9"
+                aria-invalid={trafficLimit.kind === 'invalid'}
+              />
+              {trafficLimit.kind === 'invalid' && (
+                <p className="text-xs text-destructive">Укажите положительное число, например 100.</p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="createConfigQuota">Квота имён на абонента (необязательно)</Label>
               <Input
                 id="createConfigQuota"
                 type="number"

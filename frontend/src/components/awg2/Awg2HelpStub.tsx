@@ -52,7 +52,7 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
             </p>
             <p>
               <span className="font-medium text-foreground">Статистика:</span> live-пиры AWG 2.0 — в{' '}
-              <strong className="text-foreground">NOC Мониторинг</strong>; накопленный RX/TX и лимиты — в{' '}
+              <strong className="text-foreground">Наблюдение</strong>; накопленный RX/TX и лимиты — в{' '}
               <strong className="text-foreground">Мониторинг трафика</strong> (протокол AWG 2.0).
             </p>
             <p>
@@ -62,7 +62,7 @@ export default function Awg2HelpStub({ health }: Awg2HelpStubProps) {
             </p>
             <p>
               <span className="font-medium text-foreground">Backup:</span> вкладка «Бэкап» скачивает узкий
-              экспорт только слоя AZ-AWG2. Restore выполняется через Настройки → Бэкапы, если архив панели
+              экспорт только слоя AZ-AWG2. Восстановление через Настройки → Резервные копии, если архив панели
               содержит компонент AWG2. Это не замена полному <code className="text-xs">awg-backup</code>,
               backup AntiZapret или backup панели.
             </p>

@@ -140,6 +140,7 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
         }}
       >
         <SelectTrigger
+          aria-label="Активный узел"
           className={cn(
             'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
             haTriggerWidth,
@@ -193,6 +194,7 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
       }}
     >
       <SelectTrigger
+          aria-label="Активный узел"
         className={cn(
           'h-8 w-auto min-w-0 text-xs [&>span]:min-w-0 max-md:min-h-[44px]',
           triggerWidth,

@@ -93,10 +93,9 @@ function renderPanel(activeTab: 'notify' | 'miniapp' = 'notify', overrides: Reco
 afterEach(cleanup)
 
 describe('TelegramSettingsPanel: уведомления', () => {
-  it('предупреждает о несохранённых получателях и блокирует проверку', () => {
+  it('с несохранёнными получателями проверка заблокирована', () => {
     renderPanel('notify', { notifySettingsDirty: true })
 
-    expect(screen.getByText(/сохраните настройки, чтобы отправить проверочное сообщение/i)).toBeTruthy()
     const button = screen.getByRole('button', { name: 'Проверить — отправить тест' }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
   })

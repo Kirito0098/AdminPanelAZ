@@ -304,7 +304,7 @@ export default function AlertRulesCard() {
             >
               <FormField label="Что отслеживать">
                 <Select value={metric} onValueChange={handleMetricChange}>
-                  <SelectTrigger className="h-10">
+                  <SelectTrigger className="h-10" aria-label="Что отслеживать">
                     <SelectValue placeholder="Выберите метрику" />
                   </SelectTrigger>
                   <SelectContent>
@@ -318,9 +318,9 @@ export default function AlertRulesCard() {
               </FormField>
 
               {selectedMetric?.requires_node && (
-                <FormField label="Сервер VPN">
+                <FormField label="Узел">
                   <Select value={nodeId || undefined} onValueChange={setNodeId}>
-                    <SelectTrigger className="h-10">
+                    <SelectTrigger className="h-10" aria-label="Узел">
                       <SelectValue placeholder="Выберите узел" />
                     </SelectTrigger>
                     <SelectContent>
@@ -440,6 +440,7 @@ export default function AlertRulesCard() {
                           variant="outline"
                           size="sm"
                           className="border-destructive/30 text-destructive hover:bg-destructive/10"
+                          aria-label="Удалить правило"
                           onClick={() => handleDelete(rule)}
                         >
                           <Trash2 size={14} />

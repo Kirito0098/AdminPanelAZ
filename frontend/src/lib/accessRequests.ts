@@ -1,4 +1,4 @@
-/** Протоколы, которые можно включить в план абонента и unlock-ключ. */
+/** Протоколы, которые можно включить в план абонента и ключ продления. */
 export const REQUEST_PROTOCOLS: { id: string; featureKeys: string[] }[] = [
   { id: 'wireguard', featureKeys: ['wireguard', 'amneziawg'] },
   { id: 'openvpn', featureKeys: ['openvpn'] },

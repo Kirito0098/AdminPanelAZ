@@ -59,8 +59,8 @@ export default function BackupTab() {
 
       <SettingsAlert variant="warning" title="Не замена полному backup">
         Это узкий backup слоя AWG 2.0. Он не заменяет штатный `awg-backup`, общий backup AntiZapret или
-        backup самой панели. Полная HA-синхронизация (Push full) копирует overlay AWG2, если слой
-        установлен на primary. Restore overlay выполняйте через Настройки → Бэкапы, если архив панели
+        backup самой панели. Полная HA-синхронизация копирует overlay AWG2, если слой
+        установлен на основном узле. Восстановить его можно через Настройки → Резервные копии, если архив панели
         содержит компонент AWG2. OpenVPN, системные env и прочие данные вне AWG2 сюда не входят.
       </SettingsAlert>
 

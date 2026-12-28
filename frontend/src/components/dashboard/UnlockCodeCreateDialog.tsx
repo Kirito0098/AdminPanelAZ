@@ -18,6 +18,7 @@ import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useNotifications } from '@/context/NotificationContext'
+import { copyText } from '@/lib/clipboard'
 import { endOfDayIso, formatDate } from '@/lib/datetime'
 import { protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
@@ -268,11 +269,11 @@ export default function UnlockCodeCreateDialog({
       } else if (deliveryRequested) {
         warning('Ключ создан, но не доставлен в Telegram')
       } else {
-        success('Unlock-ключ создан')
+        success('Ключ продления создан')
       }
       await onCreated?.(created)
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Не удалось создать unlock-ключ')
+      notifyError(err instanceof Error ? err.message : 'Не удалось создать ключ продления')
     } finally {
       setSaving(false)
     }
@@ -281,7 +282,7 @@ export default function UnlockCodeCreateDialog({
   const copyCode = async () => {
     if (!createdCode) return
     try {
-      await navigator.clipboard.writeText(createdCode.code)
+      if (!(await copyText(createdCode.code))) throw new Error('copy')
       success('Код скопирован')
     } catch {
       notifyError('Не удалось скопировать код')
@@ -301,7 +302,7 @@ export default function UnlockCodeCreateDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound size={18} />
-            Создание unlock-ключа
+            Создание ключа продления
           </DialogTitle>
           <DialogDescription>
             {boundUser
@@ -326,7 +327,7 @@ export default function UnlockCodeCreateDialog({
                 </Button>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Badge variant="secondary">{createdCode.mode === 'multi' ? 'multi' : 'single'}</Badge>
+                <Badge variant="secondary">{createdCode.mode === 'multi' ? 'многоразовый' : 'одноразовый'}</Badge>
                 <Badge variant="outline">{createdCode.grant_days} дн.</Badge>
                 <Badge variant="outline">Активаций: {createdCode.max_redemptions}</Badge>
                 {createdCode.target_user_id ? (
@@ -359,6 +360,8 @@ export default function UnlockCodeCreateDialog({
             </div>
           )}
 
+          {!createdCode && (
+            <>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="unlock-grant-days">Срок продления, дни</Label>
@@ -369,7 +372,7 @@ export default function UnlockCodeCreateDialog({
                 max={3650}
                 value={grantDays}
                 onChange={(event) => setGrantDays(event.target.value)}
-                autoFocus={!createdCode}
+                autoFocus
               />
             </div>
 
@@ -543,15 +546,23 @@ export default function UnlockCodeCreateDialog({
               Отправить ключ в Telegram абоненту
             </label>
           ) : null}
+            </>
+          )}
 
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
               Закрыть
             </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? <Loader2 size={14} className="animate-spin" /> : null}
-              Создать
-            </Button>
+            {createdCode ? (
+              <Button type="button" variant="outline" onClick={() => setCreatedCode(null)}>
+                Создать ещё один
+              </Button>
+            ) : (
+              <Button type="submit" disabled={saving}>
+                {saving ? <Loader2 size={14} className="animate-spin" /> : null}
+                Создать
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

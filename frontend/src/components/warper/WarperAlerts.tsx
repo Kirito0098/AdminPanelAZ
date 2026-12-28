@@ -97,7 +97,7 @@ export default function WarperAlerts({ health, activeNode, loadError, onToggled 
       {health?.update_pending && (
         <SettingsAlert variant="warning" title="Обновление AZ-WARP не завершено">
           Обновление запускала старая версия AZ-WARP, поэтому sing-box, модули и таймеры ещё не
-          доустановлены. Откройте <strong>Настройки → Обновления</strong> и запустите обновление ещё раз.
+          доустановлены. Откройте <strong>Настройки → Обновление панели</strong> и запустите обновление ещё раз.
         </SettingsAlert>
       )}
 

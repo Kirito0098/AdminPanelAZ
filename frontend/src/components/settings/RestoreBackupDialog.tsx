@@ -1,3 +1,4 @@
+import { formatDateTime } from '@/lib/datetime'
 import { useState } from 'react'
 import AppDialog from '@/components/shared/AppDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -66,8 +67,8 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
     >
       <form id="restore-backup-form" className="space-y-4" onSubmit={submit}>
         <SettingsAlert variant="danger" title="Внимание">
-          Текущие данные панели будут перезаписаны, затем она перезапустится и несколько секунд будет недоступна. Порт,
-          домен и способ публикации останутся от этого сервера. HTTPS портала нужно заново применить в «Подписка».
+          Копия от {formatDateTime(entry.created_at)}. Текущие данные панели будут перезаписаны, затем она перезапустится и несколько секунд будет недоступна. Порт,
+          домен и способ публикации останутся от этого сервера. HTTPS портала нужно заново применить в «Абоненты → Портал и коды».
         </SettingsAlert>
         {hasNodeLayers && (
           <div className="space-y-2">

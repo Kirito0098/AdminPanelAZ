@@ -20,6 +20,8 @@ import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import ToggleRow from '@/components/settings/ToggleRow'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { applyGroupToggle, enabledCount, isIndeterminate, notifyGroupTitle } from './notifyGroups'
@@ -308,6 +310,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
 }
 
 export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: TelegramSettingsPanelProps) {
+  const { confirm, dialogProps } = useConfirmDialog()
   if (tg.loading) {
     return <Spinner label="Загрузка настроек..." className="py-12" />
   }
@@ -334,6 +337,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
 
   return (
     <div className="space-y-4">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       {activeTab === 'bot' && (
         <Card>
           <CardHeader>
@@ -624,7 +628,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 Сохраните токен и имя на вкладке <strong>Бот и авторизация</strong>. Убедитесь, что модуль Telegram
                 включён в{' '}
                 <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
-                  Настройки → Модули
+                  Настройки → Разделы панели
                 </Link>
                 .
               </SettingsAlert>
@@ -745,7 +749,15 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   type="button"
                   variant="secondary"
                   disabled={tg.deletingWebhook || !tg.webhookReady}
-                  onClick={() => void tg.handleDeleteWebhook()}
+                  onClick={() =>
+                    confirm({
+                      title: 'Отключить бота от панели?',
+                      description: 'Бот перестанет отвечать на команды и кнопки. Уведомления продолжат приходить.',
+                      confirmLabel: 'Отключить',
+                      destructive: true,
+                      onConfirm: () => tg.handleDeleteWebhook(),
+                    })
+                  }
                 >
                   {tg.deletingWebhook ? 'Отключение...' : 'Отключить'}
                 </Button>
@@ -779,7 +791,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
               disabled={tg.savingAccessRequests || !tg.settings?.bot_token_set}
               onCheckedChange={(checked) => void tg.handleSaveAcceptRequests(checked)}
             />
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Label htmlFor="pendingRequestCap">Лимит ожидающих заявок</Label>
               <Input
                 id="pendingRequestCap"
@@ -795,7 +807,7 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 className="w-24"
                 disabled={tg.savingAccessRequests || !tg.acceptAccessRequests}
               />
-              <p className="text-xs text-muted-foreground">Максимум pending-заявок новых пользователей (0 = без лимита).</p>
+              <p className="basis-full text-xs text-muted-foreground">Сколько заявок может ждать ответа (0 — без лимита).</p>
             </div>
 
             <TelegramLinkedAccountsPanel
@@ -1004,13 +1016,12 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                 </p>
               </div>
 
-              {tg.notifySettingsDirty && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  Есть несохранённые изменения получателей или событий — сохраните настройки, чтобы отправить
-                  проверочное сообщение.
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2 border-t pt-4">
+              <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-2 border-t bg-card px-1 py-3">
+                {tg.hasUnsavedChanges && (
+                  <p className="basis-full text-xs text-amber-700 dark:text-amber-400">
+                    Сохраните изменения: до этого они не действуют, а проверочное сообщение недоступно.
+                  </p>
+                )}
                 <Button type="submit" disabled={tg.savingNotify}>
                   {tg.savingNotify ? 'Сохранение...' : 'Сохранить настройки'}
                 </Button>

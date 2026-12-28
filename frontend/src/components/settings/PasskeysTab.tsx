@@ -163,7 +163,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
         <InlineProgressBar active={loading} label="Обработка..." />
 
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3 sm:p-4">
-          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          <div className="grid gap-3">
             <div className="space-y-2">
               <Label htmlFor="passkey-nickname">Название (необязательно)</Label>
               <Input

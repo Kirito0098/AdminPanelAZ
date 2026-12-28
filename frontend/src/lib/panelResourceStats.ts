@@ -108,17 +108,17 @@ function formatNodePart(summary: PanelResourceSummary): string {
   const agent = summary.nodeAgentMbNow ?? 0
   const vpn = summary.managedVpnMbNow ?? 0
   if (agent > 0 && vpn > 0) {
-    return `нода ${agent} MB + VPN ${vpn} MB`
+    return `узел ${agent} МБ + VPN ${vpn} МБ`
   }
   if (summary.nodeMbNow != null && summary.nodeMbNow > 0) {
-    return `нода ${summary.nodeMbNow} MB`
+    return `узел ${summary.nodeMbNow} МБ`
   }
   return 'нода —'
 }
 
 export function formatMeasuredSubtitle(summary: PanelResourceSummary): string | null {
   if (!summary.hasData || summary.stackMbNow == null || summary.panelMbNow == null) return null
-  return `AdminPanelAZ ${summary.panelMbNow} MB + ${formatNodePart(summary)} ≈ ${summary.stackMbNow} MB`
+  return `AdminPanelAZ ${summary.panelMbNow} МБ + ${formatNodePart(summary)} ≈ ${summary.stackMbNow} МБ`
 }
 
 export function formatComparedProfileHint(
@@ -142,10 +142,10 @@ export function formatComparedProfileHint(
     : 'текущий'
 
   if (delta < 0) {
-    return `сейчас ${currentLabel}: ~${summary.stackMbNow} MB · здесь обычно ~${projectedStack} MB`
+    return `сейчас ${currentLabel}: ~${summary.stackMbNow} МБ · здесь обычно ~${projectedStack} МБ`
   }
   if (preset.key === 'commercial') {
-    return `сейчас ${currentLabel}: ~${summary.stackMbNow} MB · Коммерческое — все collectors`
+    return `сейчас ${currentLabel}: ~${summary.stackMbNow} МБ · Коммерческое — все сборщики`
   }
   return null
 }
@@ -161,8 +161,8 @@ export function buildProfileLiveCopy(
   const description = `${descBase}. ${stackLine}.`
 
   const avgPart =
-    summary.stackMbAvg7d != null ? ` · ср. стек за 7 дн. ~${summary.stackMbAvg7d} MB` : ''
-  const ram = `AdminPanelAZ ${summary.panelMbNow ?? '—'} MB + ${formatNodePart(summary)} ≈ ${summary.stackMbNow ?? '—'} MB${avgPart}`
+    summary.stackMbAvg7d != null ? ` · ср. стек за 7 дн. ~${summary.stackMbAvg7d} МБ` : ''
+  const ram = `AdminPanelAZ ${summary.panelMbNow ?? '—'} МБ + ${formatNodePart(summary)} ≈ ${summary.stackMbNow ?? '—'} МБ${avgPart}`
 
   const cpu = summary.hostCpuNow != null ? `${Math.round(summary.hostCpuNow)}%` : '—'
   const disk = summary.hostDiskNow != null ? `${Math.round(summary.hostDiskNow)}%` : '—'

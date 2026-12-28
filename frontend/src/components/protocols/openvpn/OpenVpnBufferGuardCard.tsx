@@ -455,7 +455,7 @@ export default function OpenVpnBufferGuardCard({
                   onValueChange={(value) => patchDraft({ mode: value as OpenVpnBufferGuardMode })}
                   disabled={controlsDisabled}
                 >
-                  <SelectTrigger className="h-9 w-full md:w-60">
+                  <SelectTrigger aria-label="Режим действий" className="h-9 w-full md:w-60">
                     <SelectValue placeholder="Выберите режим" />
                   </SelectTrigger>
                   <SelectContent>

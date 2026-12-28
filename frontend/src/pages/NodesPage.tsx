@@ -1,3 +1,4 @@
+import { pluralRu } from '@/lib/plural'
 import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -932,7 +933,7 @@ export default function NodesPage() {
       await reloadNodes()
 
       if (offline === 0) {
-        success(`Проверка здоровья: ${online} узл(ов) в сети`)
+        success(`Проверка здоровья: на связи ${online} ${pluralRu(online, ['узел', 'узла', 'узлов'])}`)
       } else if (online === 0) {
         notifyError(
           errors.length > 0
@@ -962,7 +963,7 @@ export default function NodesPage() {
       }
       if (blocked.length > 0) {
         warning(
-          `${blocked.length} из ${remoteSelected.length} узл(ов) в HA-группе — будут пропущены. Сначала расформируйте группу синхронизации.`,
+          `В HA-группе ${blocked.length} из ${remoteSelected.length}: эти узлы будут пропущены. Сначала расформируйте группу синхронизации.`,
         )
       }
     }
@@ -1076,7 +1077,7 @@ export default function NodesPage() {
           }
         } else {
           warning(
-            `mTLS включён на ${enabled} из ${mtlsCandidates.length} узл(ов). ${issues.join('; ')}`,
+            `mTLS включён на узлах: ${enabled} из ${mtlsCandidates.length}. ${issues.join('; ')}`,
           )
         }
       }
@@ -1135,7 +1136,7 @@ export default function NodesPage() {
             accent="green"
             sub={
               nodes.length > 0
-                ? `${Math.round((onlineCount / nodes.length) * 100)}% флота`
+                ? `${Math.round((onlineCount / nodes.length) * 100)}% узлов`
                 : undefined
             }
           />
@@ -1325,7 +1326,7 @@ export default function NodesPage() {
               />
 
               <ResponsiveDataView
-                breakpoint="xl"
+                breakpoint="wide"
                 mobile={filteredNodes.map((node) => (
                   <NodeCard
                     key={node.id}
@@ -1492,7 +1493,7 @@ export default function NodesPage() {
                                       title={meta.lastError}
                                     >
                                       {isWrongVersionSslError(meta.lastError)
-                                        ? 'Несовпадение протокола HTTP/HTTPS — см. подсказку при раскрытии карточки'
+                                        ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
                                         : meta.lastError}
                                     </div>
                                   )}
@@ -2259,7 +2260,7 @@ export default function NodesPage() {
         }}
         title={
           bulkConfirmAction === 'delete'
-            ? `Удалить ${bulkDeleteTargets.length} узл(ов)?`
+            ? `Удалить ${bulkDeleteTargets.length} ${pluralRu(bulkDeleteTargets.length, ['узел', 'узла', 'узлов'])}?`
             : bulkConfirmAction === 'enable-mtls'
               ? `Включить mTLS на ${mtlsSwitchCandidates(getSelectedNodes(filteredNodes, visibleSelectedIds)).length} узл(ах)?`
               : bulkConfirmAction === 'update-agents'

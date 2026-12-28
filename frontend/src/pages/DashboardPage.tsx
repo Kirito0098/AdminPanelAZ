@@ -504,14 +504,21 @@ export default function DashboardPage() {
       <PageSectionHeader
         card
         icon={Shield}
-        title="Клиенты"
-        titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
+        title={isAdmin ? 'Клиенты' : 'Мои конфиги'}
+        titleAddon={isAdmin ? <NodeBadge name={activeNode?.name} status={activeNode?.status} /> : undefined}
         description={
           <>
-            VPN-клиенты на узле{' '}
-            <strong className="font-medium text-foreground">{activeNode?.name ?? summary?.node_name ?? 'не выбран'}</strong>
-            {activeNode?.is_local ? ' (локальный controller)' : activeNode ? ' (удалённый node agent)' : ''}.
-            OpenVPN и WG/AWG 1.5.
+            {isAdmin ? (
+              <>
+                Файлы для подключения и доступ клиентов на узле{' '}
+                <strong className="font-medium text-foreground">
+                  {activeNode?.name ?? summary?.node_name ?? 'не выбран'}
+                </strong>
+                .
+              </>
+            ) : (
+              'Файлы для подключения к VPN на всех ваших серверах.'
+            )}
             {!isAdmin && user?.access_until ? ` Доступ до ${formatDate(user.access_until)}.` : ''}
           </>
         }
@@ -571,7 +578,7 @@ export default function DashboardPage() {
                 size="lg"
                 variant="default"
                 icon={<Plus size={18} />}
-                label="Новый клиент"
+                label={isAdmin ? 'Новый клиент' : 'Новый конфиг'}
                 shortLabel="Новый"
                 onClick={() => setShowForm(true)}
                 disabled={quotaReached || haReplicaReadonly}
@@ -656,7 +663,7 @@ export default function DashboardPage() {
       {summary && (
         <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'xl:grid-cols-4' : 'xl:grid-cols-2')}>
           <MetricCard
-            label={isAdmin ? 'Всего клиентов' : 'Мои конфигурации'}
+            label={isAdmin ? 'Всего клиентов' : 'Всего'}
             value={String(summary.total_configs)}
             sub={`${protocolLabel('openvpn')} ${summary.openvpn_configs} · ${protocolLabel('wireguard')} ${summary.wireguard_configs}${summary.amneziawg2_configs ? ` · ${protocolLabel('amneziawg2')} ${summary.amneziawg2_configs}` : ''}`}
             icon={Users}
@@ -786,8 +793,14 @@ export default function DashboardPage() {
           <div className="p-6">
             <EmptyState
               icon={Shield}
-              title="Нет конфигураций"
-              description="Создайте первого VPN-клиента или синхронизируйте существующие с AntiZapret."
+              title={isAdmin ? 'Клиентов пока нет' : 'Конфигов пока нет'}
+              description={
+                isAdmin
+                  ? 'Создайте первого клиента или загрузите тех, кто уже есть на сервере.'
+                  : canCreateClient
+                    ? 'Создайте конфиг или попросите администратора.'
+                    : 'Обратитесь к администратору: он выдаст файл для подключения.'
+              }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {user?.role === 'admin' && (
@@ -802,7 +815,7 @@ export default function DashboardPage() {
                       disabled={quotaReached || haReplicaReadonly}
                     >
                       <Plus size={16} />
-                      Создать клиента
+                      {isAdmin ? 'Создать клиента' : 'Создать конфиг'}
                     </Button>
                   )}
                 </div>

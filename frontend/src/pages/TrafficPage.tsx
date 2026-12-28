@@ -1119,7 +1119,7 @@ export default function TrafficPage() {
     confirm({
       title: 'Сбросить статистику трафика?',
       description:
-        'Будет удалена накопленная статистика за всё время. Счётчики обнулятся только в выбранной области.',
+        `Будет удалена вся накопленная статистика узла «${activeNode?.name ?? 'не выбран'}» по протоколу, который выбран ниже. Если узел в группе HA, статистика сотрётся на всех её узлах.`,
       alert: {
         variant: 'danger',
         children: 'Отменить нельзя — восстановить старые цифры невозможно.',
@@ -1411,7 +1411,7 @@ export default function TrafficPage() {
                 </div>
                 {viewMode === 'configs' && (
                   <Select value={sortKey} onValueChange={(v) => setSortKey(v as SortKey)}>
-                    <SelectTrigger className="h-9 w-full text-xs sm:w-44">
+                    <SelectTrigger aria-label="Сортировка" className="h-9 w-full text-xs sm:w-44">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

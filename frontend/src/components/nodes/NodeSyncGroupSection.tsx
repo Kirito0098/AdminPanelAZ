@@ -33,6 +33,7 @@ import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import DocsLink from '@/components/shared/DocsLink'
+import { copyText } from '@/lib/clipboard'
 import { formatDateTime } from '@/lib/datetime'
 import { DOCS } from '@/lib/docsUrls'
 import {
@@ -975,7 +976,7 @@ export default function NodeSyncGroupSection({
       } catch {
         // Не удалось перечитать группы — покажем исходную ошибку.
       }
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка verify')
+      notifyError(err instanceof ApiError ? err.message : 'Сверка не выполнена')
     } finally {
       setActionLoading(null)
     }
@@ -1002,13 +1003,13 @@ export default function NodeSyncGroupSection({
 
   const copyHost = useCallback(async (host: string) => {
     try {
-      await navigator.clipboard.writeText(host)
+      if (!(await copyText(host))) throw new Error('copy')
       setCopiedHost(host)
       window.setTimeout(() => setCopiedHost((cur) => (cur === host ? null : cur)), 1500)
     } catch {
-      // Clipboard may be blocked (no HTTPS / permissions); ignore silently.
+      notifyError(`Не удалось скопировать. Адрес: ${host}`)
     }
-  }, [])
+  }, [notifyError])
 
   const handleDelete = async () => {
     if (!deleteTarget) return
@@ -1246,8 +1247,8 @@ export default function NodeSyncGroupSection({
                 <div className="grid gap-1.5">
                   <Label>{HA_PRIMARY}</Label>
                   <Select value={primaryId} onValueChange={handlePrimaryChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Главный узел" />
+                    <SelectTrigger aria-label="Основной узел">
+                      <SelectValue placeholder="Основной узел" />
                     </SelectTrigger>
                     <SelectContent>
                       {primaryOptions.map((node) => (
@@ -1289,7 +1290,7 @@ export default function NodeSyncGroupSection({
                     value={syncMode}
                     onValueChange={(value) => setSyncMode(value as HaSyncMode)}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label="Режим синхронизации">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1398,7 +1399,7 @@ export default function NodeSyncGroupSection({
               Настройка DNS для {dnsTarget ? formatHaSharedDomains(dnsTarget) : ''}
             </DialogTitle>
             <DialogDescription>
-              Создайте у DNS-провайдера записи для домена(ов) на IP всех узлов группы и включите
+              Создайте у DNS-провайдера записи для этих доменов на IP всех узлов группы и включите
               health-check для переключения, чтобы при падении одного узла трафик уходил на другой.
             </DialogDescription>
           </DialogHeader>

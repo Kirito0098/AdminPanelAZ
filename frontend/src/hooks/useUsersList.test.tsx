@@ -111,3 +111,22 @@ describe('useUsersList: срок доступа — naive UTC', () => {
     expect(result.current.filteredUsers).toHaveLength(0)
   })
 })
+
+describe('useUsersList: выбор для массовых действий', () => {
+  it('поиск выбор не сбрасывает, смена фильтра сбрасывает', async () => {
+    api.getUsers.mockResolvedValueOnce([
+      { id: 1, username: 'andrew' },
+      { id: 2, username: 'boris' },
+    ])
+    const { result } = renderHook(() => useUsersList())
+    await waitFor(() => expect(result.current.users).toHaveLength(2))
+
+    act(() => result.current.setSelectedIds([1]))
+    act(() => result.current.setSearch('boris'))
+    act(() => result.current.setSearch(''))
+    expect(result.current.selectedIds).toEqual([1])
+
+    act(() => result.current.setFilter('expired'))
+    expect(result.current.selectedIds).toEqual([])
+  })
+})

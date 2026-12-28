@@ -47,7 +47,7 @@ export default function TelegramBotAuthGuide({
           <GuideStep step={2} title="Включите модуль Telegram">
             В{' '}
             <Link to="/settings/modules" className="font-medium text-primary underline-offset-4 hover:underline">
-              Настройки → Модули
+              Настройки → Разделы панели
             </Link>{' '}
             должен быть активен модуль <strong>Telegram</strong> — иначе вход и бот не работают.
           </GuideStep>

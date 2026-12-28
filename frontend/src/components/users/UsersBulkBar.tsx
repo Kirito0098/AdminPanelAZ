@@ -11,8 +11,12 @@ import type { BackgroundTask, BulkNodesAction } from '@/types'
 type UsersBulkBarProps = {
   /** Сколько пользователей выбрано в списке. */
   selectedCount: number
-  /** Сколько пользователей в текущем фильтре — область действий без выбора. */
+  /** Сколько абонентов в текущем фильтре — для «Выбрать всех по фильтру». */
   filteredCount: number
+  /** Выбраны, но поиск их сейчас скрывает. */
+  hiddenCount: number
+  onSelectFiltered: () => void
+  onClearSelection: () => void
   /** Идёт ли сейчас массовая операция (одна за раз). */
   busy: boolean
   /** Текущая задача массовой операции — прогресс и отчёт. */
@@ -36,6 +40,9 @@ const MENU_ITEMS: { id: BulkNodesAction; label: string }[] = [
 export default function UsersBulkBar({
   selectedCount,
   filteredCount,
+  hiddenCount,
+  onSelectFiltered,
+  onClearSelection,
   busy,
   task,
   onAction,
@@ -47,26 +54,38 @@ export default function UsersBulkBar({
 }: UsersBulkBarProps) {
   const running = task?.status === 'queued' || task?.status === 'running'
   const finished = task?.status === 'completed' || task?.status === 'failed'
-  const hasTargets = selectedCount > 0 || filteredCount > 0
-  const disabled = busy || !hasTargets
-  const scopeLabel =
-    selectedCount > 0 ? `Выбрано: ${selectedCount}` : `Всем в фильтре: ${filteredCount}`
+  const disabled = busy || selectedCount === 0
 
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2">
-      <span
-        className="text-xs text-muted-foreground"
-        title={
-          selectedCount > 0
-            ? 'Действия применятся к выбранным абонентам'
-            : 'Никто не выбран — действия применятся ко всем абонентам в текущем фильтре'
-        }
-      >
-        {scopeLabel}
+      <span className="text-xs text-muted-foreground" role="status">
+        Выбрано: {selectedCount}
+        {hiddenCount > 0 ? ` · сейчас не видно: ${hiddenCount}` : ''}
       </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-7 text-xs max-md:min-h-[44px]"
+        disabled={filteredCount === 0}
+        onClick={onSelectFiltered}
+      >
+        Выбрать всех по фильтру ({filteredCount})
+      </Button>
+      {selectedCount > 0 && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-7 text-xs max-md:min-h-[44px]"
+          onClick={onClearSelection}
+        >
+          Снять выбор
+        </Button>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="outline" className="h-7 text-xs max-md:min-h-[44px]" disabled={disabled}>
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs max-md:min-h-[44px]" disabled={busy}>
             <Server size={12} />
             Серверы
             <ChevronDown size={12} />
@@ -74,7 +93,7 @@ export default function UsersBulkBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-56">
           {MENU_ITEMS.map((item) => (
-            <DropdownMenuItem key={item.id} disabled={disabled} onClick={() => onAction(item.id)}>
+            <DropdownMenuItem key={item.id} disabled={busy} onClick={() => onAction(item.id)}>
               <Server size={14} />
               {item.label}
             </DropdownMenuItem>

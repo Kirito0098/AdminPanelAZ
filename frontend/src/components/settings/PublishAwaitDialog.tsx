@@ -15,6 +15,8 @@ export type PublishAwaitDialogState = {
   accessUrl: string
   status: 'running' | 'completed' | 'failed'
   message?: string
+  /** Сервер отказал до начала работ: адрес панели не менялся. */
+  notStarted?: boolean
   restartCommand?: string
   allowDismissWhileRunning?: boolean
 }
@@ -62,7 +64,8 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
             </span>
             {state.status === 'running' && 'Публикация запущена'}
             {state.status === 'completed' && 'Публикация завершена'}
-            {state.status === 'failed' && 'Не удалось запустить публикацию'}
+            {state.status === 'failed' &&
+              (state.notStarted ? 'Публикация не началась' : 'Публикация остановилась с ошибкой')}
           </DialogTitle>
           <DialogDescription className="sr-only">
             {state.status === 'running'
@@ -107,7 +110,14 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
           )}
 
           {state.status === 'failed' && (
-            <p className="text-destructive">{state.message || 'Попробуйте ещё раз через минуту.'}</p>
+            <>
+              <p className="text-destructive">{state.message || 'Попробуйте ещё раз через минуту.'}</p>
+              <p className="text-muted-foreground">
+                {state.notStarted
+                  ? 'Настройки не изменились, панель работает по прежнему адресу.'
+                  : `Панель отвечает по адресу ${window.location.origin}. Если он перестанет открываться, на сервере выполните sudo adminpanelaz и выберите проверку панели.`}
+              </p>
+            </>
           )}
         </div>
 

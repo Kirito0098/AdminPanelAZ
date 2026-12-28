@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useNotifications } from '@/context/NotificationContext'
 import { parseTrafficLimitGb } from '@/lib/trafficLimit'
-import type { BulkUsersAction, BulkUsersRequest, BulkUsersResult } from '@/types'
+import { pluralRu } from '@/lib/plural'
+import type { BulkUsersAction, BulkUsersRequest, BulkUsersResult, User } from '@/types'
 
 const ACTIONS: { id: BulkUsersAction; label: string; hint: string }[] = [
   { id: 'extend', label: 'Продлить доступ', hint: 'срок + N дней' },
@@ -24,17 +25,15 @@ const DELETE_PHRASE = 'УДАЛИТЬ'
 interface BulkUsersActionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  userIds: number[]
-  /** Абоненты отмечены галочками; false — это весь текущий фильтр, удалять его нельзя. */
-  explicitSelection: boolean
+  /** Абоненты, отмеченные галочками. */
+  targets: Pick<User, 'id' | 'username'>[]
   onDone: () => void
 }
 
 export default function BulkUsersActionDialog({
   open,
   onOpenChange,
-  userIds,
-  explicitSelection,
+  targets,
   onDone,
 }: BulkUsersActionDialogProps) {
   const { error: notifyError, success } = useNotifications()
@@ -44,8 +43,8 @@ export default function BulkUsersActionDialog({
   const [showReason, setShowReason] = useState(true)
   const [notifyTelegram, setNotifyTelegram] = useState(true)
   const [limitGb, setLimitGb] = useState('')
-  const [targetIds, setTargetIds] = useState<number[]>(userIds)
-  const [canDelete, setCanDelete] = useState(explicitSelection)
+  const [chosen, setChosen] = useState(targets)
+  const targetIds = chosen.map((u) => u.id)
   const [deletePhrase, setDeletePhrase] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<BulkUsersResult | null>(null)
@@ -53,20 +52,19 @@ export default function BulkUsersActionDialog({
   const wasOpen = useRef(false)
   useEffect(() => {
     if (open && !wasOpen.current) {
-      setTargetIds(userIds)
-      setCanDelete(explicitSelection)
+      setChosen(targets)
       setAction('extend')
       setDeletePhrase('')
       setResult(null)
       setSubmitting(false)
     }
     wasOpen.current = open
-  }, [open, userIds, explicitSelection])
+  }, [open, targets])
 
   const limitParse = parseTrafficLimitGb(limitGb)
   const limitInvalid = action === 'set_traffic_limit' && limitParse.kind === 'invalid'
   const deleteBlocked =
-    action === 'delete' && (!canDelete || result !== null || deletePhrase.trim() !== DELETE_PHRASE)
+    action === 'delete' && (result !== null || deletePhrase.trim() !== DELETE_PHRASE)
 
   const buildRequest = (): BulkUsersRequest => {
     const base: BulkUsersRequest = { action, user_ids: targetIds }
@@ -114,6 +112,9 @@ export default function BulkUsersActionDialog({
       size="lg"
     >
       <div className="space-y-4">
+        <p className="max-h-24 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs [overflow-wrap:anywhere]">
+          {chosen.map((u) => u.username).join(', ')}
+        </p>
         <div className="space-y-1.5">
           <Label htmlFor="bulkAction">Действие</Label>
           <select
@@ -192,15 +193,11 @@ export default function BulkUsersActionDialog({
           </div>
         )}
 
-        {action === 'delete' && !canDelete && (
-          <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-            Удалить весь фильтр нельзя. Закройте окно и отметьте нужных абонентов галочками.
-          </p>
-        )}
-        {action === 'delete' && canDelete && (
+        {action === 'delete' && (
           <div className="space-y-2">
             <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-              Удаление необратимо: {targetIds.length} абонент(ов) и их VPN-конфиги будут удалены.
+              Удаление необратимо: {targetIds.length} {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}.
+              Конфиги по плану будут удалены, конфиги вне плана перейдут вам заблокированными.
             </p>
             <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
             <Input
@@ -252,12 +249,12 @@ export default function BulkUsersActionDialog({
             onClick={() => void handleSubmit()}
             disabled={submitting || targetIds.length === 0 || limitInvalid || deleteBlocked}
           >
-            {submitting ? 'Выполнение…' : action === 'delete' ? `Удалить: ${targetIds.length}` : 'Применить'}
+            {submitting ? 'Выполнение…' : `${ACTIONS.find((a) => a.id === action)?.label}: ${targetIds.length}`}
           </Button>
         </div>
         {targetIds.length === 0 && (
           <p className="text-xs text-muted-foreground">
-            Выберите абонентов или примените фильтр.
+            Отметьте абонентов галочками.
           </p>
         )}
       </div>
