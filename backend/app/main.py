@@ -49,7 +49,6 @@ from app.routers import (
     cidr_db,
     client_access,
     client_portal,
-    client_templates,
     config_tags,
     configs,
     configs_bulk,
@@ -464,7 +463,6 @@ app.include_router(me.router, prefix=_API_PREFIX)
 app.include_router(configs.router, prefix=_API_PREFIX)
 app.include_router(configs_bulk.router, prefix=_API_PREFIX)
 app.include_router(config_tags.router, prefix=_API_PREFIX)
-app.include_router(client_templates.router, prefix=_API_PREFIX)
 app.include_router(monitoring.router, prefix=_API_PREFIX)
 app.include_router(notifications.router, prefix=_API_PREFIX)
 app.include_router(messages.router, prefix=_API_PREFIX)

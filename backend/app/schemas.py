@@ -791,55 +791,6 @@ class ConfigTagsAssignRequest(BaseModel):
     tag_ids: list[int] = Field(default_factory=list)
 
 
-class ClientTemplateCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
-    vpn_type: VpnType
-    cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
-    traffic_limit_value: float | None = Field(default=None, gt=0)
-    traffic_limit_unit: str | None = Field(default=None, max_length=8)
-    traffic_limit_period_days: int | None = Field(default=None, ge=1, le=3650)
-    description_template: str | None = Field(default=None, max_length=255)
-    sort_order: int = 0
-
-    @model_validator(mode="after")
-    def _limit_value_and_unit_together(self):
-        has_value = self.traffic_limit_value is not None
-        has_unit = bool((self.traffic_limit_unit or "").strip())
-        if has_value != has_unit:
-            raise ValueError("Лимит трафика: укажите значение и единицу вместе или не указывайте оба")
-        return self
-
-
-class ClientTemplateUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=64)
-    cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
-    traffic_limit_value: float | None = Field(default=None, gt=0)
-    traffic_limit_unit: str | None = Field(default=None, max_length=8)
-    traffic_limit_period_days: int | None = Field(default=None, ge=1, le=3650)
-    description_template: str | None = Field(default=None, max_length=255)
-    sort_order: int | None = None
-
-
-class ClientTemplateResponse(BaseModel):
-    id: int
-    name: str
-    vpn_type: VpnType
-    cert_expire_days: int | None
-    traffic_limit_value: float | None
-    traffic_limit_unit: str | None
-    traffic_limit_period_days: int | None
-    description_template: str | None
-    sort_order: int
-    is_builtin: bool
-
-    model_config = {"from_attributes": True}
-
-
-class ClientTemplateApplyRequest(BaseModel):
-    client_name: str = Field(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
-    owner_id: int | None = None
-
-
 class BulkConfigOpRequest(BaseModel):
     operation: Literal["block_temp", "block_perm", "unblock", "delete", "renew_cert", "change_owner"]
     config_ids: list[int] = Field(default_factory=list)

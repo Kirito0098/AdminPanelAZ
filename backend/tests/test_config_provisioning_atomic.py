@@ -29,6 +29,9 @@ class FakeNode:
         self.clients: set[str] = set()
         self.missing_delete_message = "Клиент не найден"
 
+    def list_wireguard_clients(self) -> list[str]:
+        return sorted(self.clients)
+
     def add_wireguard_client(self, client_name: str) -> str:
         if client_name in self.clients:
             raise HTTPException(status_code=400, detail="Конфигурация уже существует")
@@ -127,6 +130,51 @@ def test_failed_commit_removes_the_just_created_client(db, setup):
     assert config.client_name == "ivanov"
     assert adapter.clients == {"ivanov"}
     assert db.query(VpnConfig).count() == 1
+
+
+@pytest.mark.parametrize("actor_role", [UserRole.admin, UserRole.user])
+def test_client_that_only_the_node_knows_is_not_taken_over(db, setup, actor_role):
+    node, owner, admin, adapter = setup
+    adapter.clients.add("Ivanov")
+    actor = admin if actor_role == UserRole.admin else owner
+
+    with pytest.raises(ValueError):
+        _provision(db, node, owner, actor)
+
+    assert adapter.clients == {"Ivanov"}
+    assert db.query(VpnConfig).count() == 0
+
+
+def test_client_saved_by_a_parallel_request_survives_the_rollback(db, setup):
+    node, owner, admin, adapter = setup
+
+    def _add_while_another_request_saves(client_name):
+        adapter.clients.add(client_name)
+        db.add(VpnConfig(node_id=node.id, client_name=client_name, vpn_type=VpnType.wireguard, owner_id=admin.id))
+        db.commit()
+
+    adapter.add_wireguard_client = _add_while_another_request_saves
+
+    with pytest.raises(ValueError):
+        _provision(db, node, owner, admin)
+
+    assert adapter.clients == {"ivanov"}
+    assert db.query(VpnConfig).one().owner_id == admin.id
+
+
+def test_client_left_by_a_timed_out_creation_is_removed(db, setup):
+    node, owner, admin, adapter = setup
+
+    def _created_but_timed_out(client_name):
+        adapter.clients.add(client_name)
+        raise HTTPException(status_code=504, detail="timeout")
+
+    adapter.add_wireguard_client = _created_but_timed_out
+
+    with pytest.raises(HTTPException):
+        _provision(db, node, owner, admin)
+
+    assert adapter.clients == set()
 
 
 def test_deprovision_treats_missing_node_client_as_deleted(db, setup):

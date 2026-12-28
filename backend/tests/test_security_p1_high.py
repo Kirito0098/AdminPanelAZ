@@ -28,9 +28,7 @@ from app.models import (
     VpnType,
 )
 from app.routers import auth as auth_router
-from app.routers import client_templates as templates_router
-from app.schemas import ClientTemplateApplyRequest
-from app.services import client_portal, client_templates, config_csv_ops
+from app.services import client_portal
 from app.services.client_names import validate_new_client_name
 from app.services.telegram_widgets import portal as portal_widget
 
@@ -219,35 +217,6 @@ def test_orphaned_link_revoked_when_only_foreign_same_name_remains(db):
     assert db.query(ClientPortalToken).one().revoked_at is not None
 
 
-def test_template_and_csv_pass_owner_to_name_validation(db, monkeypatch):
-    seen = []
-
-    def spy(_db, *, node_id, client_name, owner_id=None):
-        seen.append(owner_id)
-        raise ValueError("stop")
-
-    monkeypatch.setattr(client_templates, "validate_new_client_name", spy)
-    monkeypatch.setattr(config_csv_ops, "validate_new_client_name", spy)
-    monkeypatch.setattr(client_templates, "get_active_node", lambda _db: SimpleNamespace(id=1))
-    monkeypatch.setattr(client_templates, "require_vpn_type", lambda *a, **k: None)
-    template = SimpleNamespace(vpn_type=VpnType.wireguard, node_id=1)
-    with pytest.raises(ValueError):
-        client_templates.apply_template(
-            db, template, client_name="x", owner_id=42, actor=SimpleNamespace(role=UserRole.admin, id=1),
-            feature_service=None,
-        )
-    result = config_csv_ops._import_single_row(
-        db,
-        row={"client_name": "x", "vpn_type": "wireguard", "owner_username": "u7", "_line": "2"},
-        node_id=1,
-        default_owner_id=5,
-        owner_by_username={"u7": 7},
-        actor_username="admin",
-    )
-    assert not result["ok"]
-    assert seen == [42, 7]
-
-
 def test_ambiguous_portal_links_revoked_once_with_bell(engine, db):
     _node(db)
     a = _user(db, "a")
@@ -273,26 +242,3 @@ def test_ambiguous_portal_links_revoked_once_with_bell(engine, db):
     assert active == {"c_bob"}
     assert db.query(AdminPanelNotification).count() == 1
     assert db.query(AppSetting).filter(AppSetting.key == database._PORTAL_AMBIGUOUS_NAMES_MARKER).count() == 1
-
-
-# --- SEC-authz-F6 ----------------------------------------------------------------------------
-
-
-def test_plan_user_cannot_create_config_through_template(db, monkeypatch):
-    planned = _user(db, "planned", client_base_name="planned", can_create_configs=True)
-    template = SimpleNamespace(vpn_type=VpnType.wireguard, node_id=1)
-    monkeypatch.setattr(templates_router, "get_template", lambda *_a: template)
-    monkeypatch.setattr(templates_router, "_active_node_id", lambda _db: 1)
-    monkeypatch.setattr(
-        templates_router, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _n: True)
-    )
-    called = []
-    monkeypatch.setattr(templates_router, "apply_template", lambda *a, **k: called.append(1))
-
-    with pytest.raises(HTTPException) as exc:
-        templates_router.apply_client_template(
-            1, ClientTemplateApplyRequest(client_name="free"), _request(), db=db, current_user=planned
-        )
-
-    assert exc.value.status_code == 403
-    assert not called

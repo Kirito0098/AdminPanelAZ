@@ -172,6 +172,9 @@ class _RuntimeNode:
     block_wireguard_client_runtime = block_awg2_client_runtime = _block
     unblock_wireguard_client_runtime = unblock_awg2_client_runtime = _unblock
 
+    def list_wireguard_clients(self):
+        return []
+
     def add_wireguard_client(self, name: str) -> str:
         self.config.add(name)
         self.live = set(self.config)  # client.sh ends with wg syncconf

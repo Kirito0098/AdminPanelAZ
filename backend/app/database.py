@@ -1209,66 +1209,6 @@ def _migrate_user_reminder_logs_table() -> None:
     logger.info("DB migration: created user_reminder_logs table")
 
 
-def _seed_client_templates_for_nodes() -> None:
-    from app.models import ClientTemplate, Node, VpnType
-
-    inspector = inspect(engine)
-    if "client_templates" not in inspector.get_table_names() or "nodes" not in inspector.get_table_names():
-        return
-
-    builtins = [
-        {
-            "name": "OVPN 3650d",
-            "vpn_type": VpnType.openvpn,
-            "cert_expire_days": 3650,
-            "sort_order": 10,
-        },
-        {
-            "name": "OVPN 3650d + 100 GB",
-            "vpn_type": VpnType.openvpn,
-            "cert_expire_days": 3650,
-            "traffic_limit_value": 100.0,
-            "traffic_limit_unit": "GB",
-            "sort_order": 20,
-        },
-        {
-            "name": "WireGuard базовый",
-            "vpn_type": VpnType.wireguard,
-            "sort_order": 30,
-        },
-        {
-            "name": "WG + 50 GB / мес",
-            "vpn_type": VpnType.wireguard,
-            "traffic_limit_value": 50.0,
-            "traffic_limit_unit": "GB",
-            "traffic_limit_period_days": 30,
-            "sort_order": 40,
-        },
-    ]
-
-    Session = sessionmaker(bind=engine)
-    db = Session()
-    try:
-        for node in db.query(Node).filter(Node.client_templates_seeded.is_(False)).all():
-            has_templates = (
-                db.query(ClientTemplate.id).filter(ClientTemplate.node_id == node.id).first() is not None
-            )
-            if not has_templates:
-                for item in builtins:
-                    db.add(
-                        ClientTemplate(
-                            node_id=node.id,
-                            is_builtin=True,
-                            description_template=None,
-                            **item,
-                        )
-                    )
-            node.client_templates_seeded = True
-        db.commit()
-    finally:
-        db.close()
-
-
 def _migrate_node_sync_groups_table() -> None:
     inspector = inspect(engine)
     if "node_sync_groups" in inspector.get_table_names():
@@ -2058,7 +1998,6 @@ def _run_db_migrations() -> None:
     _migrate_telegram_widgets()
     _migrate_user_portal_banner()
     _migrate_revoke_unmanaged_client_portal_links()
-    _seed_client_templates_for_nodes()
 
 
 def _migrate_users_provisioning() -> None:

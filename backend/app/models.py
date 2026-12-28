@@ -291,6 +291,8 @@ class VpnConfigTagLink(Base):
 
 
 class ClientTemplate(Base):
+    """Feature removed; rows of old databases stay until their node is deleted."""
+
     __tablename__ = "client_templates"
     __table_args__ = (UniqueConstraint("node_id", "name", name="uq_client_template_node_name"),)
 

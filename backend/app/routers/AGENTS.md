@@ -12,7 +12,7 @@ HTTP boundary only: 45+ modules, 250+ routes, all mounted in `main.py` under run
 - Response models always declared from `app.schemas`; missing response_model fields silently drop payloads (past NotificationItem bug).
 - Two prefix styles: prefix-based routers vs `APIRouter(tags=["maintenance"])` with fully-written paths (`settings_telegram`, `settings_vpn_network`, `maintenance`, `settings_reboot`, `settings_cloudflare`, `session`). `ip_blocked` is mounted unprefixed and builds its own absolute paths.
 - Some request models live locally in the router (`client_access.py`, `routing.py`), not `schemas.py`.
-- Import cycles broken by function-local imports (`auth.py`, `client_templates.py`, `maintenance.py`).
+- Import cycles broken by function-local imports (`auth.py`, `maintenance.py`).
 - User-facing `detail` strings Russian; deliberate 404-not-403 for other users' resources.
 
 ## ANTI-PATTERNS (THIS PROJECT)
