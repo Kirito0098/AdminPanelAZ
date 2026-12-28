@@ -711,8 +711,8 @@ def test_provider_deploy_keeps_partial_stage_errors(db, monkeypatch):
     monkeypatch.setattr(provider_sync, "_filenames_to_deploy", lambda _adapter: ["a.txt", "b.txt"])
     monkeypatch.setattr(
         provider_sync,
-        "_stage_primary_list_files",
-        lambda _adapter, _filenames: (["a.txt"], ["b.txt"]),
+        "_read_primary_lists",
+        lambda _adapter, _filenames: ({"a.txt": "10.0.0.0/8"}, ["b.txt"]),
     )
     monkeypatch.setattr(
         provider_sync,

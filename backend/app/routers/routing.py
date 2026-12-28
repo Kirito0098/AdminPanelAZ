@@ -40,6 +40,7 @@ from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
 from app.services.env_file import EnvFileService
 from app.services.ip_restriction import ip_restriction_service
 from app.services.kresd_subnets import refuse_client_subnet_switch
+from app.services.file_editor import normalize_ip_list
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.antizapret_sync import enqueue_ha_routing_apply_replicas, replicate_antizapret_settings
 from app.services.node_sync.groups import find_sync_group_for_primary, is_auto_sync_enabled, require_ha_primary_for_config_ops
@@ -225,13 +226,14 @@ def save_provider(
     request: Request = None,
 ):
     require_ha_primary_for_config_ops(db)
+    content = normalize_ip_list(payload.content, filename)
     adapter = get_active_adapter(db)
     previous = str(adapter.get_provider_content(filename).get("content") or "") if filename == CUSTOM_PROVIDER_KEY else ""
-    result = adapter.save_provider_content(filename, payload.content)
+    result = adapter.save_provider_content(filename, content)
     active_node = get_active_node(db)
     group = find_sync_group_for_primary(db, active_node.id)
     if group and is_auto_sync_enabled(group):
-        replicate = replicate_provider_content(db, group, filename, payload.content)
+        replicate = replicate_provider_content(db, group, filename, content)
         if replicate.errors:
             result = {
                 **result,
@@ -242,7 +244,7 @@ def save_provider(
             }
     # The manual list is a DB provider: without the import the next compile drops the edit.
     if filename == CUSTOM_PROVIDER_KEY:
-        warning = _import_custom_provider_to_db(db, cidr_db, previous, payload.content)
+        warning = _import_custom_provider_to_db(db, cidr_db, previous, content)
         if warning:
             result = {**result, "warnings": [*result.get("warnings", []), warning]}
     log_action(

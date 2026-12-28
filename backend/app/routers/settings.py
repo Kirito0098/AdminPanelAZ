@@ -25,7 +25,7 @@ from app.schemas import (
 )
 from app.services.admin_notify import admin_notify_service
 from app.services.env_file import EnvFileService
-from app.services.file_editor import EDITABLE_FILES
+from app.services.file_editor import EDITABLE_FILES, normalize_edit_file
 from app.services.node_manager import get_active_adapter, get_active_node, get_node_antizapret_path
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
@@ -191,10 +191,16 @@ def update_settings(
         changed_file_keys: list[str] = []
         content_overrides: dict[str, str] = {}
         payload_fields = payload.model_dump(exclude_unset=True)
+        # All lists are checked before the first one is written.
+        file_texts = {
+            field_name: normalize_edit_file(file_key, payload_fields[field_name])
+            for field_name, file_key in _SETTINGS_FIELD_TO_FILE_KEY.items()
+            if payload_fields.get(field_name) is not None
+        }
         for field_name, file_key in _SETTINGS_FIELD_TO_FILE_KEY.items():
-            if field_name not in payload_fields:
+            if field_name not in file_texts:
                 continue
-            content = payload_fields[field_name]
+            content = file_texts[field_name]
             adapter.write_config_file(EDITABLE_FILES[file_key], content)
             changed_file_keys.append(file_key)
             content_overrides[file_key] = content

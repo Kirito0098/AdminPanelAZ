@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.models import VpnType
 from app.schemas import MonitoringService, OpenVpnClient, WireGuardPeer
 from app.services.antizapret_backup import AntizapretBackupService
+from app.services.cidr.list_files import write_list_text
 from app.services.client_names import CLIENT_NAME_RE
 from app.services.file_editor import EDITABLE_FILES, KRESD_CUSTOM_UNITS
 from app.services.openvpn_management import openvpn_management_service
@@ -829,7 +830,8 @@ class AntiZapretService:
         if filename in KRESD_CUSTOM_UNITS:
             self._write_kresd_custom(path, content)
             return
-        path.write_text(content, encoding="utf-8")
+        # Resolved: replacing a symlink would leave its target stale.
+        write_list_text(path.resolve(), content)
 
     def _write_kresd_custom(self, path: Path, content: str) -> None:
         """Write custom.lua / custom2.lua / custom3.lua and restart its kresd; restore the old file if kresd fails."""

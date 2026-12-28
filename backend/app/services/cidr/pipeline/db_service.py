@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from copy import deepcopy
@@ -70,6 +71,7 @@ def _commit_db_with_retry(db) -> None:
 
 _UNSET = object()
 
+from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.cidr.pipeline.download import _download_text as _download_cidr_text
 
 # Парсинг CIDR/ASN вынесен в db_extract.py; имена реэкспортируются для совместимости
@@ -172,6 +174,9 @@ from app.services.cidr.pipeline.dbip_geo import (  # noqa: E402
     dbip_marker_version as _extract_dbip_version,
     is_dbip_version as _is_valid_dbip_version,
 )
+
+
+_ANTIFILTER_SHRUNK_KEY = "cidr_antifilter_shrunk_to"
 
 
 def _strip_dbip_marker(source):
@@ -504,7 +509,9 @@ class CidrDbUpdaterService:
             max_asns=ASN_DISCOVERY_MAX_PER_PROVIDER,
         )
 
-        priority_asns = set(source_hint_asns)
+        manual_asns = self._manual_asns.get(file_name) or set()
+        manual_asn_failed = False
+        priority_asns = set(source_hint_asns) | manual_asns
         discovered_asn_values = [
             int(asn)
             for asn in discovered_asns
@@ -575,6 +582,8 @@ class CidrDbUpdaterService:
             )
             fetched_items = fetched_items or []
             if fetched_error:
+                if asn_value in manual_asns and not fetched_items:
+                    manual_asn_failed = True
                 if asn_value in priority_asns:
                     asn_fetch_errors.append(f"AS{asn_value}: {fetched_error}")
                 else:
@@ -729,6 +738,7 @@ class CidrDbUpdaterService:
             "asn_fetch_errors": asn_fetch_errors,
             "fallback_applied": fallback_applied,
             "merged_items": merged_items,
+            "keep_previous_rows": manual_asn_failed,
             "discovered_asns": discovered_asn_values,
             "asn_fetch_meta": asn_fetch_meta,
             "dry_run_changes": {
@@ -768,6 +778,11 @@ class CidrDbUpdaterService:
 
         if write_items:
             try:
+                merged_items = result.get("merged_items") or []
+                if result.get("keep_previous_rows"):
+                    # An ASN added by the user did not answer. Pool rows do not remember their ASN,
+                    # so all previous rows stay until it does.
+                    merged_items = chain(merged_items, self._pool_items(file_name))
                 # "running" keeps the compile path away from a pool that is being
                 # replaced: a killed import must never look like a usable pool.
                 self._update_provider_meta(
@@ -787,12 +802,12 @@ class CidrDbUpdaterService:
                     asn_rows = self._upsert_provider_asns(
                         file_name, result.get("discovered_asns") or [], commit=True
                     )
-                    self._apply_provider_asn_runtime_meta(
-                        file_name, result.get("asn_fetch_meta") or {}, commit=True
-                    )
+                self._apply_provider_asn_runtime_meta(
+                    file_name, result.get("asn_fetch_meta") or {}, commit=True
+                )
                 count = self._upsert_provider_cidrs(
                     file_name,
-                    result.get("merged_items") or [],
+                    merged_items,
                     commit=True,
                     progress_callback=_provider_write_progress,
                     progress_label=file_name,
@@ -906,7 +921,7 @@ class CidrDbUpdaterService:
         return {"ok": True, "count": count, "error": None}
 
     def _refresh_custom_provider(self, *, previous_cidr_count, dry_run=False):
-        """Build the custom provider pool from the user's own entries (no network).
+        """Build the custom provider pool from the user's own entries and the prefixes of their ASNs.
 
         Edits of LIST_DIR/custom-ips.txt are taken over first; the file itself is not the
         source, a build overwrites it with a list cut to the route limit.
@@ -929,6 +944,8 @@ class CidrDbUpdaterService:
             .filter_by(provider_key=CUSTOM_PROVIDER_KEY, active=True)
             .count() or 0
         )
+
+        asn_items, asn_fetch_meta, asn_errors = self._download_manual_asns(CUSTOM_PROVIDER_KEY)
 
         def _result(*, count, items, status, error, anomaly_level, anomaly_reason):
             return {
@@ -954,13 +971,14 @@ class CidrDbUpdaterService:
                 "expected_asn_min": 0,
                 "anomaly_level": anomaly_level,
                 "anomaly_reason": anomaly_reason,
-                "asn_errors": [],
+                "asn_errors": asn_errors,
                 "asn_optional_errors": [],
-                "asn_fetch_errors": [],
+                "asn_fetch_errors": asn_errors,
                 "fallback_applied": False,
                 "merged_items": items,
+                "keep_previous_rows": bool(asn_errors),
                 "discovered_asns": [],
-                "asn_fetch_meta": {},
+                "asn_fetch_meta": asn_fetch_meta,
                 "error": error,
                 "dry_run_changes": {
                     "previous_cidr_count": previous,
@@ -987,6 +1005,7 @@ class CidrDbUpdaterService:
             problems.append(
                 f"строки с «!» ({negated_count}) не поддерживаются в БД и выпадут при сборке"
             )
+        problems.extend(asn_errors)
         error = "; ".join(problems) or None
 
         if not items and (invalid_lines or negated_count):
@@ -998,6 +1017,7 @@ class CidrDbUpdaterService:
             {"cidr": cidr, "region": None, "countries": None}
             for cidr in read_entries(self.db, self.cidr_db, text)
         ]
+        merged_items = self._merge_cidr_items(merged_items + asn_items) if asn_items else merged_items
         count = len(merged_items)
 
         return _result(
@@ -1273,7 +1293,8 @@ class CidrDbUpdaterService:
                             file_name,
                             cidr_count=None,
                             source_used=None,
-                            status="error",
+                            # The previous pool is intact: builds keep using it.
+                            status="partial" if self._has_source_data(file_name) else "error",
                             error=err_msg,
                             anomaly_level="critical",
                             anomaly_reason=err_msg,
@@ -1577,7 +1598,9 @@ class CidrDbUpdaterService:
 
         deleted = {
             "provider_cidr": self.cidr_db.query(m.ProviderCidr).filter(m.ProviderCidr.provider_key.in_(targets)).delete(synchronize_session=False),
-            "provider_asn": self.db.query(m.ProviderAsn).filter(m.ProviderAsn.provider_key.in_(targets)).delete(synchronize_session=False),
+            "provider_asn": self.db.query(m.ProviderAsn)
+            .filter(m.ProviderAsn.provider_key.in_(targets), m.ProviderAsn.source != "manual")
+            .delete(synchronize_session=False),
             "provider_asn_snapshot": self.db.query(m.ProviderAsnSnapshot).filter(m.ProviderAsnSnapshot.provider_key.in_(targets)).delete(synchronize_session=False),
             "provider_meta": self.db.query(m.ProviderMeta).filter(m.ProviderMeta.provider_key.in_(targets)).delete(synchronize_session=False),
         }
@@ -2677,7 +2700,6 @@ class CidrDbUpdaterService:
     ) -> dict:
         """Add manual ASN/CIDR entries to CIDR DB for an existing provider key."""
         from app.services.cidr.constants import IP_FILES
-        from app.services.cidr.pipeline.constants import CIDR_V4_SCAN_PATTERN
         from app.services.cidr.pipeline.db_extract import _normalize_asn
         from app.services.cidr.pipeline.manual_entries import (
             list_manual_cidrs,
@@ -2698,23 +2720,24 @@ class CidrDbUpdaterService:
             }
 
         parsed_cidrs: list[str] = []
-        for raw in cidrs or []:
-            value = str(raw or "").strip()
-            if value and CIDR_V4_SCAN_PATTERN.search(value):
-                match = CIDR_V4_SCAN_PATTERN.search(value)
-                if match:
-                    parsed_cidrs.append(match.group(0))
-
-        if cidrs_text:
-            for line in str(cidrs_text).splitlines():
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#"):
+        rejected: list[str] = []
+        for line in [*(str(raw or "") for raw in cidrs or []), *str(cidrs_text or "").splitlines()]:
+            for token in re.split(r"[\s,;]+", line.split("#", 1)[0].strip()):
+                if not token:
                     continue
-                match = CIDR_V4_SCAN_PATTERN.search(stripped)
-                if match:
-                    parsed_cidrs.append(match.group(0))
+                normalized = _normalize_cidrs([token])
+                if normalized:
+                    parsed_cidrs.extend(normalized)
+                else:
+                    rejected.append(token[:40])
 
-        deduped_cidrs = list(dict.fromkeys(_normalize_cidrs(parsed_cidrs)))
+        deduped_cidrs = list(dict.fromkeys(parsed_cidrs))
+        rejected_text = (
+            f". Не распознано (нужен IPv4-адрес или подсеть): {', '.join(rejected[:10])}"
+            + (f" и ещё {len(rejected) - 10}" if len(rejected) > 10 else "")
+            if rejected
+            else ""
+        )
 
         parsed_asns: list[int] = []
         for raw in asns or []:
@@ -2726,7 +2749,7 @@ class CidrDbUpdaterService:
         if not deduped_cidrs and not deduped_asns:
             return {
                 "success": False,
-                "message": "Укажите хотя бы один CIDR или ASN",
+                "message": f"Укажите хотя бы один CIDR или ASN{rejected_text}",
                 "provider_key": key,
                 "cidrs_added": 0,
                 "asns_added": 0,
@@ -2765,20 +2788,38 @@ class CidrDbUpdaterService:
         active_asn_count = int(
             self.db.query(m.ProviderAsn).filter_by(provider_key=key, active=True).count() or 0
         )
-        self._update_provider_meta(
-            key,
-            cidr_count=total_cidrs,
-            source_used="manual",
-            status="ok",
-            error=None,
-            asn_count=active_asn_count,
-            active_asn_count=active_asn_count,
-            commit=True,
-        )
+        meta = self.db.query(m.ProviderMeta).filter_by(provider_key=key).first()
+        if meta is None or key == CUSTOM_PROVIDER_KEY:
+            # A few own entries are not the provider's list: a build must not replace its file with them.
+            has_list = key == CUSTOM_PROVIDER_KEY
+            self._update_provider_meta(
+                key,
+                cidr_count=total_cidrs,
+                source_used="manual",
+                status="ok" if has_list else "never",
+                error=None if has_list else "Список провайдера ещё не загружен: обновите БД",
+                asn_count=active_asn_count,
+                active_asn_count=active_asn_count,
+                commit=False,
+            )
+            if not has_list:
+                # Nothing was refreshed: a snapshot must not look older than this pool.
+                self.db.flush()
+                self.db.query(m.ProviderMeta).filter_by(provider_key=key).update({"last_refreshed_at": None})
+            self.db.commit()
+        else:
+            meta.cidr_count = total_cidrs
+            meta.active_asn_count = active_asn_count
+            self.db.commit()
 
         return {
             "success": True,
-            "message": f"Добавлено CIDR: {cidrs_added}, ASN: {asns_added}",
+            "message": (
+                f"Добавлено CIDR: {cidrs_added}, ASN: {asns_added}"
+                + (". Подсети ASN загрузятся при обновлении БД" if asns_added else "")
+                + rejected_text
+            ),
+            "rejected": rejected,
             "provider_key": key,
             "cidrs_added": cidrs_added,
             "asns_added": asns_added,
@@ -2787,21 +2828,42 @@ class CidrDbUpdaterService:
             "triggered_by": triggered_by,
         }
 
+    def _pool_items(self, provider_key) -> list[dict]:
+        m = _get_models()
+        return [
+            {
+                "cidr": row.cidr,
+                "region": row.region_scope,
+                "countries": [c.strip() for c in (row.country_codes or "").split(",") if c.strip()] or None,
+            }
+            for row in self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=provider_key).all()
+        ]
+
+    def _download_manual_asns(self, provider_key) -> tuple[list[dict], dict, list[str]]:
+        """Prefixes of the ASNs the user added: ``(items, per-ASN meta, errors)``."""
+        m = _get_models()
+        rows = self.db.query(m.ProviderAsn.asn).filter_by(provider_key=provider_key, source="manual", active=True)
+        items, meta, errors = [], {}, []
+        for asn in [int(row.asn) for row in rows.order_by(m.ProviderAsn.asn).all()]:
+            fetched, _source, error = self._download_asn_cidrs_with_meta(asn)
+            meta[asn] = {"status": "error" if error else "ok", "prefix_count": len(fetched or []), "error": error}
+            items.extend(fetched or [])
+            if not fetched:
+                errors.append(f"AS{asn}: {error or 'подсетей не найдено'}")
+        return items, meta, errors
+
+    def _has_source_data(self, provider_key) -> bool:
+        """The pool holds something besides the user's own entries."""
+        from app.services.cidr.pipeline.manual_entries import list_manual_cidrs
+
+        own = set(list_manual_cidrs(self.db, provider_key))
+        return any(item["cidr"] not in own for item in self._pool_items(provider_key))
+
     def _rewrite_pool_with_manual_entries(self, provider_key, *, without=frozenset()):
         """Rebuild the stored pool so that it matches the user's entries right away."""
-        m = _get_models()
-        rows = self.cidr_db.query(m.ProviderCidr).filter_by(provider_key=provider_key).all()
         self._upsert_provider_cidrs(
             provider_key,
-            [
-                {
-                    "cidr": row.cidr,
-                    "region": row.region_scope,
-                    "countries": [c.strip() for c in (row.country_codes or "").split(",") if c.strip()] or None,
-                }
-                for row in rows
-                if row.cidr not in without
-            ],
+            [item for item in self._pool_items(provider_key) if item["cidr"] not in without],
             commit=True,
             progress_label=f"{provider_key}: custom",
         )
@@ -2922,7 +2984,20 @@ class CidrDbUpdaterService:
             except ValueError:
                 pass
 
+        # A repeated line would break the unique index and the whole refresh.
+        cidrs = list(dict.fromkeys(cidrs))
         total = len(cidrs)
+        previous_total = int(self.db.query(m.AntifilterCidr).count() or 0)
+        if 0 < total * 2 <= previous_total and _get_setting(self.db, _ANTIFILTER_SHRUNK_KEY, "") != str(total):
+            # Probably a truncated answer. The same count twice in a row is a real change of the source.
+            _set_setting(self.db, _ANTIFILTER_SHRUNK_KEY, str(total))
+            message = (
+                f"Источник вернул {total} подсетей вместо {previous_total}: похоже на обрыв. "
+                "Прежние подсети сохранены. Если повторное обновление даст столько же, список будет принят"
+            )
+            _mark_error(message)
+            emit(100, "Ошибка: список антифильтра резко уменьшился")
+            return {"success": False, "message": message, "cidr_count": previous_total}
         if total == 0:
             # An upstream placeholder page parses into nothing: keep the last
             # good pool and the cached index instead of serving an empty table.

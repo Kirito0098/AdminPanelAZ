@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -28,6 +29,22 @@ CONFIG_APPLY_TASK = "config_apply"
 RECREATE_PROFILES_TASK = "recreate_profiles"
 HA_AWG2_SYNC_TASK = "ha_awg2_sync"
 
+# A saved file must be applied: the task waits for the running apply of the node instead of skipping doall.
+APPLY_WAIT_SECONDS = 30 * 60
+APPLY_POLL_SECONDS = 3.0
+
+
+def _wait_for_task(task_id: str) -> bool:
+    """Wait until the task ends. Tasks wait only for older ones, so they cannot block each other."""
+    deadline = time.monotonic() + APPLY_WAIT_SECONDS
+    while True:
+        task = background_task_service.get_task(task_id)
+        if task is None or task.status not in ("queued", "running"):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(APPLY_POLL_SECONDS)
+
 
 def enqueue_doall_and_replicate(
     *,
@@ -46,34 +63,29 @@ def enqueue_doall_and_replicate(
     captured_replicate = bool(run_replicate)
     captured_node_id = int(node_id)
 
-    # Files are already on disk, so a second doall is not queued behind a running
-    # heavy apply (it would only fail on the apply slot); HA replication still runs.
-    skipped_doall: str | None = None
+    wait_for: str | None = None
     if captured_doall:
         check_db = SessionLocal()
         try:
             active = find_active_heavy_apply_task(check_db, node_id=captured_node_id)
+            wait_for = active.id if active is not None else None
         finally:
             check_db.close()
-        if active is not None:
-            skipped_doall = active.task_type
-            captured_doall = False
-            logger.warning(
-                "config_apply: %s is running, doall skipped for node %s",
-                skipped_doall,
-                captured_node_id,
-            )
 
     def _callable(progress_updater=None) -> dict[str, Any]:
+        if wait_for is not None:
+            if progress_updater:
+                progress_updater(5, "Ждём, пока закончится другое применение на узле…")
+            if not _wait_for_task(wait_for):
+                message = "Файлы сохранены, но не применены: узел слишком долго занят другим применением"
+                return {"success": False, "message": message, "error": message, "node_id": captured_node_id}
         db = SessionLocal()
         try:
             node = db.get(Node, captured_node_id)
             if node is None:
                 raise RuntimeError(f"Узел {captured_node_id} не найден")
             adapter = get_adapter_for_node(node)
-            output = (
-                f"doall пропущен: уже выполняется {skipped_doall}" if skipped_doall else ""
-            )
+            output = ""
             if captured_doall:
                 if progress_updater:
                     progress_updater(15, f"{node.name}: doall.sh…")

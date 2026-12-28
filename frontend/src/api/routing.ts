@@ -256,6 +256,7 @@ export async function addCustomCidrProviderEntries(
     asns_added: number
     total_cidrs?: number
     active_asn_count?: number
+    rejected?: string[]
   }>(`/routing/cidr-db/providers/${encodeURIComponent(providerKey)}/custom`, {
     method: 'POST',
     body: JSON.stringify(payload),

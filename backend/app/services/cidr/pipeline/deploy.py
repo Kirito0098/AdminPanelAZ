@@ -86,8 +86,12 @@ def list_compile_artifacts() -> dict[str, dict[str, int | bool]]:
 def push_cidr_artifacts(
     adapter: NodeAdapter,
     filenames: list[str] | list[dict] | None = None,
+    *,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Read compiled CIDR files from LIST_DIR and push them via the node adapter."""
+    """Push CIDR files via the node adapter: ``contents`` by name, or the compiled ones from LIST_DIR."""
+    if contents is not None:
+        filenames = list(contents)
     requested = _requested_filenames(filenames)
     targets = _normalize_filenames(filenames)
     if not targets and not requested:
@@ -99,13 +103,15 @@ def push_cidr_artifacts(
     failed: list[dict[str, str]] = []
 
     for filename in targets:
+        content = contents[filename] if contents is not None else None
         file_path = _artifact_path(filename)
-        if file_path is None or not os.path.isfile(file_path):
+        if content is None and (file_path is None or not os.path.isfile(file_path)):
             skipped.append(filename)
             continue
         try:
-            with open(file_path, "r", encoding="utf-8") as handle:
-                content = handle.read()
+            if content is None:
+                with open(file_path, "r", encoding="utf-8") as handle:
+                    content = handle.read()
             adapter.save_provider_content(filename, content)
             pushed.append(filename)
         except Exception as exc:

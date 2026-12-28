@@ -175,3 +175,12 @@ def test_successful_refresh_replaces_pool_and_resets_cache(service, monkeypatch)
     assert meta.cidr_count == len(new_cidrs)
     assert pipeline_constants._ANTIFILTER_INDEX_CACHE["index"] is None
     assert pipeline_constants._ANTIFILTER_INDEX_CACHE["expires_at"] == 0.0
+
+
+def test_truncated_answer_is_accepted_only_when_it_repeats(service, monkeypatch):
+    svc, main_engine = service
+    monkeypatch.setattr(db_service, "_download_text", lambda *_a, **_k: "5.0.0.0/24\n5.0.0.0/24\n5.0.1")
+    assert svc.refresh_antifilter()["success"] is False
+    assert _pool(main_engine) == sorted(OLD_CIDRS)
+    assert svc.refresh_antifilter()["success"] is True
+    assert _pool(main_engine) == ["5.0.0.0/24"]

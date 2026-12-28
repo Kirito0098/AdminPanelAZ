@@ -344,3 +344,36 @@ def test_summarize_last_deploy_exposes_total_ha_failure(monkeypatch):
     assert warnings[0]["node_id"] == 1
     assert warnings[0]["node_name"]
     assert warnings[0]["error"] == "SSH-туннель к replica-1 не поднялся"
+
+
+def test_offline_node_keeps_its_share_of_the_route_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import Base
+    from app.models import Node, NodeStatus
+    from app.services.cidr.pipeline import enabled_providers
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'panel.db'}")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    node = Node(
+        name="vpn", host="192.0.2.1", port=9100, api_key_hash="", api_key_encrypted="",
+        status=NodeStatus.online, is_local=False, node_metadata="{}",
+    )
+    db.add(node)
+    db.commit()
+    overview = {"providers": [
+        {"filename": "google-ips.txt", "enabled": True},
+        {"filename": "ovh-ips.txt", "enabled": False},
+    ]}
+    monkeypatch.setattr(
+        enabled_providers, "get_adapter_for_node", lambda _n: SimpleNamespace(get_routing_overview=lambda: overview)
+    )
+    assert enabled_providers.enabled_provider_files(db) == ({"google-ips.txt"}, [])
+    node.status = NodeStatus.offline
+    db.commit()
+    assert enabled_providers.enabled_provider_files(db) == ({"google-ips.txt"}, [])
+    db.close()

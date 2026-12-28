@@ -273,3 +273,58 @@ def test_entries_added_to_a_known_provider_survive_its_refresh(env):
     svc.remove_manual_entries(key, cidrs=[MANUAL_A, "192.0.2.128/25"], asns=[64500, 64501])
     assert pool() == {"192.0.2.128/25"}
     assert svc.get_manual_entries(key) == {"provider_key": key, "cidrs": [], "asns": []}
+
+
+def test_removing_the_last_entry_empties_the_built_file(env, monkeypatch):
+    svc, list_dir, *_rest = env
+    monkeypatch.setattr(pipeline_constants, "RUNTIME_BACKUP_ROOT", str(list_dir.parent / "backups"))
+    svc.add_custom_provider_entries(CUSTOM_PROVIDER_KEY, cidrs=[MANUAL_A])
+    _build(svc, 30)
+    svc.remove_manual_entries(CUSTOM_PROVIDER_KEY, cidrs=[MANUAL_A], asns=[])
+
+    assert _build(svc, 30)["updated"][0]["cidr_count"] == 0
+    assert MANUAL_A not in (list_dir / CUSTOM_PROVIDER_KEY).read_text(encoding="utf-8")
+
+
+def test_own_asn_is_loaded_and_survives_a_failure_and_a_clear(env, monkeypatch):
+    svc, _list_dir, _main_engine, cidr_engine, _downloads = env
+    answer = {"value": ([{"cidr": "192.0.2.0/24", "region": None, "countries": None}], "ripe", None)}
+    monkeypatch.setattr(svc, "_download_asn_cidrs_with_meta", lambda _asn, **_kwargs: answer["value"])
+    svc.add_custom_provider_entries(CUSTOM_PROVIDER_KEY, cidrs=[MANUAL_A], asns=["AS64500"])
+
+    svc.refresh_all_providers(selected_files=[CUSTOM_PROVIDER_KEY], triggered_by="test")
+    assert _pool(cidr_engine) == {MANUAL_A, "192.0.2.0/24"}
+
+    answer["value"] = ([], None, "timeout")
+    result = svc.refresh_all_providers(selected_files=[CUSTOM_PROVIDER_KEY], triggered_by="test")
+    assert result["per_provider"][CUSTOM_PROVIDER_KEY]["status"] == "partial"
+    assert _pool(cidr_engine) == {MANUAL_A, "192.0.2.0/24"}
+
+    svc.clear_provider_data(selected_files=[CUSTOM_PROVIDER_KEY])
+    assert svc.get_manual_entries(CUSTOM_PROVIDER_KEY)["asns"] == [64500]
+
+
+def test_own_entry_does_not_pass_for_the_provider_list(env, monkeypatch):
+    from app import models as m
+
+    svc, *_rest = env
+    key = "akamai-ips.txt"
+
+    def status():
+        return svc.db.query(m.ProviderMeta).filter_by(provider_key=key).one().refresh_status
+
+    result = svc.add_custom_provider_entries(key, cidrs_text=f"{MANUAL_A}, 192.0.2.7\n2001:db8::/32")
+    assert result["cidrs_added"] == 2
+    assert result["rejected"] == ["2001:db8::/32"]
+    assert status() == "never"
+
+    def refuse(**_kwargs):
+        raise RuntimeError("source is down")
+
+    monkeypatch.setattr(svc, "_process_provider_refresh_context", refuse)
+    svc.refresh_all_providers(selected_files=[key], triggered_by="test")
+    assert status() == "error"
+    # With a real list in the pool a failed download must not drop the provider from builds.
+    svc._upsert_provider_cidrs(key, [{"cidr": "198.51.100.0/24"}])
+    svc.refresh_all_providers(selected_files=[key], triggered_by="test")
+    assert status() == "partial"

@@ -280,7 +280,8 @@ export function useCidrPipelineActions({
           cidrs_text: payload.cidrs_text,
           asns: asns.length ? asns : undefined,
         })
-        success(result.message || 'Записи добавлены в CIDR БД')
+        const notify = result.rejected?.length ? notifyWarning : success
+        notify(result.message || 'Записи добавлены в CIDR БД')
         setCustomWizardOpen(false)
         await load()
       } catch (err) {
@@ -289,7 +290,7 @@ export function useCidrPipelineActions({
         setCustomWizardLoading(false)
       }
     },
-    [guardMutation, success, load, notifyError],
+    [guardMutation, success, load, notifyError, notifyWarning],
   )
 
   const removeManualEntry = useCallback(

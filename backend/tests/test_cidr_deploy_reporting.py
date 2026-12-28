@@ -37,7 +37,7 @@ class LocalStub:
     def __init__(self, sync_result: dict):
         self.sync_result = sync_result
 
-    def sync_cidr_providers(self) -> dict:
+    def sync_cidr_providers(self, **_kwargs) -> dict:
         return self.sync_result
 
 
@@ -148,7 +148,7 @@ def test_remote_deploy_still_reports_pushed_artifacts(monkeypatch):
     monkeypatch.setattr(
         orchestrator,
         "push_cidr_artifacts",
-        lambda _adapter, filenames=None: {
+        lambda _adapter, filenames=None, contents=None: {
             "pushed": [PROVIDER_A, PROVIDER_B],
             "failed": [],
             "skipped": [],

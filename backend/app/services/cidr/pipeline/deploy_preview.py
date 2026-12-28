@@ -194,6 +194,12 @@ def _preview_node(
                 filename, controller_count, providers, include_counts
             )
 
+        if is_local and include_entry["include_status"] in (INCLUDE_IN_SYNC, INCLUDE_STALE):
+            # The list file of the local node is the build itself: compare with what the node uses.
+            node_content = (local_config_dir / include_entry["include_file"]).read_text(
+                encoding="utf-8", errors="replace"
+            )
+            node_count = include_entry["include_cidr_count"]
         diff = _diff_stats(controller_content, node_content)
         controller_path = _artifact_path(filename)
         file_entry = {

@@ -31,6 +31,7 @@ import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -1150,6 +1151,15 @@ def _import_provider(
 
         try:
             result = _provider_result(entry, count, _iter_pool_items(normalized_path))
+            # The snapshot knows nothing about the ASNs the user added.
+            asn_items, asn_meta, asn_errors = svc._download_manual_asns(key)
+            if asn_meta:
+                result["merged_items"] = chain(result["merged_items"], asn_items)
+                result["asn_fetch_meta"] = {**(result.get("asn_fetch_meta") or {}), **asn_meta}
+                result["keep_previous_rows"] = bool(asn_errors)
+                if asn_errors:
+                    result["status"] = "partial"
+                    result["asn_errors"] = [*(result.get("asn_errors") or []), *asn_errors]
             persisted = svc._persist_provider_refresh_context(
                 file_name=key,
                 result=result,

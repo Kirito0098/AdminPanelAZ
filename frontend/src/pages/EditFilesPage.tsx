@@ -113,14 +113,14 @@ const FILE_META: Record<string, FileMeta> = {
   },
   include_ips: {
     description: 'IP-адреса, которые направлять через VPN',
-    hint: 'Можно указать диапазон: 10.0.0.0/24',
-    placeholder: '10.0.0.0/24\n203.0.113.5\n\nОдин адрес или диапазон — одна строка',
+    hint: 'Например: 198.51.100.0/24. К одиночному адресу панель сама добавит /32',
+    placeholder: '198.51.100.0/24\n203.0.113.5/32\n\nОдин адрес или диапазон — одна строка',
     icon: Network,
     group: 'ips',
   },
   exclude_ips: {
     description: 'IP-адреса вне маршрутизации VPN',
-    hint: 'Локальная сеть и служебные адреса',
+    hint: 'Убирает только точно такую же запись; адрес внутри большей сети не исключит',
     placeholder: '192.168.0.0/24\n\nОдин адрес или диапазон — одна строка',
     icon: Network,
     group: 'ips',
@@ -128,21 +128,21 @@ const FILE_META: Record<string, FileMeta> = {
   allow_ips: {
     description: 'Кому разрешён доступ к серверу',
     hint: 'Белый список доверенных адресов',
-    placeholder: '203.0.113.10\n\nОдин IP — одна строка',
+    placeholder: '203.0.113.10/32\n\nОдин адрес или диапазон — одна строка',
     icon: ShieldCheck,
     group: 'ips',
   },
   drop_ips: {
     description: 'Запретить форвардинг на эти адреса через AntiZapret и полный VPN',
     hint: 'Трафик к этим IP не пойдёт через VPN — например, подсети Max, VK, Telegram',
-    placeholder: '0.0.0.0/0\n\nОдин адрес или диапазон — одна строка',
+    placeholder: '149.154.160.0/20\n\nОдин адрес или диапазон — одна строка',
     icon: ShieldBan,
     group: 'ips',
   },
   forward_ips: {
     description: 'Перенаправить трафик на эти адреса через VPN',
     hint: 'Для отдельных IP вне списков доменов',
-    placeholder: '8.8.8.8\n1.1.1.1\n\nОдин IP — одна строка',
+    placeholder: '8.8.8.8/32\n1.1.1.1/32\n\nОдин адрес или диапазон — одна строка',
     icon: Zap,
     group: 'ips',
   },
@@ -267,7 +267,7 @@ function getFileMeta(key: string): FileMeta {
 export default function EditFilesPage() {
   const { user } = useAuth()
   const { activeNode, activeNodeHa, nodes, loading: nodeLoading } = useNode()
-  const { success, error: notifyError } = useNotifications()
+  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline, trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const haReplicaReadonly = useHaReplicaReadonly()
@@ -502,6 +502,7 @@ export default function EditFilesPage() {
         setSavedContent(saveContent)
         resetDiffBaseline()
       }
+      if (resp.warnings?.length) notifyWarning(resp.warnings.join('; '))
       if (resp.task_id) {
         trackBackgroundTask(resp.task_id, {
           onComplete: () => success('Список сохранён, фоновое применение завершено'),
@@ -555,6 +556,7 @@ export default function EditFilesPage() {
           onError: (task, message) => notifyError(task?.error || task?.message || message),
         })
       }
+      if (resp.warnings?.length) notifyWarning(resp.warnings.join('; '))
       success(
         stillCurrent
           ? savedIsKresd

@@ -13,7 +13,7 @@ from app.services.cidr.cidr_notify import (
     maybe_notify_ingest_partial,
     maybe_notify_rollback_failed,
 )
-from app.services.cidr.pipeline.deploy import compute_artifact_stamp, push_cidr_artifacts
+from app.services.cidr.pipeline.deploy import _normalize_filenames, compute_artifact_stamp, push_cidr_artifacts
 from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.file_pipeline import rollback_from_runtime_backup
@@ -67,6 +67,7 @@ def run_deploy(
     db: Session | None = None,
     node: Node | None = None,
     deployed_node_ids: set[int] | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Deploy compiled artifacts to a node.
 
@@ -75,9 +76,11 @@ def run_deploy(
 
     ``db`` + ``node`` enable the HA step: a deploy to the primary is replicated to the
     replicas of its sync group, so a failover does not serve stale lists.
+
+    ``contents`` replaces the compiled artifacts: LIST_DIR is neither read nor written.
     """
     if isinstance(adapter, RemoteNodeAdapter):
-        push_result = push_cidr_artifacts(adapter, filenames=files)
+        push_result = push_cidr_artifacts(adapter, filenames=files, contents=contents)
         sync_result = adapter.sync_cidr_providers()
         result: dict[str, Any] = {
             "mode": "remote",
@@ -87,7 +90,9 @@ def run_deploy(
             "sync": sync_result,
         }
     else:
-        sync_result = adapter.sync_cidr_providers()
+        sync_result = adapter.sync_cidr_providers(
+            only=_normalize_filenames(files) if files else None, contents=contents
+        )
         inner = sync_result.get("sync") or {}
         result = {
             "mode": "local",
@@ -250,6 +255,7 @@ def _deploy_single_node(
     apply_after: bool,
     db: Session | None = None,
     deployed_node_ids: set[int] | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Push artifacts to one node, then optional sync/apply."""
     entry: dict[str, Any] = {
@@ -265,6 +271,7 @@ def _deploy_single_node(
             db=db,
             node=node,
             deployed_node_ids=deployed_node_ids,
+            contents=contents,
         )
     except Exception as exc:
         entry["status"] = "failed"
@@ -304,7 +311,7 @@ def _deploy_single_node(
             ensure_openvpn_multihome=bool(node.openvpn_multihome),
         )
         entry.update(apply_result)
-    elif sync_after:
+    elif sync_after and deploy_result.get("mode") != "local":
         apply_result = run_apply(adapter, sync_after=not bool(pushed), apply_after=False)
         entry.update(apply_result)
 
@@ -391,6 +398,7 @@ def run_multi_deploy(
     sync_after: bool = True,
     apply_after: bool = False,
     triggered_by: str | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Deploy CIDR artifacts to one or more nodes; offline nodes are skipped and logged."""
     nodes, skipped = resolve_deploy_targets(
@@ -429,6 +437,7 @@ def run_multi_deploy(
             apply_after=apply_after,
             db=db,
             deployed_node_ids=deployed_node_ids,
+            contents=contents,
         )
         per_node.append(entry)
         all_pushed.extend(entry.get("pushed_files") or [])

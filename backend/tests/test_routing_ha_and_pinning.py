@@ -293,14 +293,13 @@ def provider_db():
     session.close()
 
 
-def test_provider_deploy_read_failure_is_not_success(provider_db, monkeypatch, tmp_path):
+def test_provider_deploy_read_failure_is_not_success(provider_db):
     group = _provider_cluster(provider_db)
     adapter = MagicMock()
     adapter.get_routing_overview.return_value = {
         "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
     }
     adapter.get_provider_content.side_effect = RuntimeError("агент занят")
-    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
 
     result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
 
@@ -312,13 +311,12 @@ def test_provider_deploy_read_failure_is_not_success(provider_db, monkeypatch, t
     assert "google-ips.txt" in group.last_sync_error
 
 
-def test_provider_deploy_without_sources_stays_success(provider_db, monkeypatch, tmp_path):
+def test_provider_deploy_without_sources_stays_success(provider_db):
     group = _provider_cluster(provider_db)
     adapter = MagicMock()
     adapter.get_routing_overview.return_value = {
         "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": False}]
     }
-    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
 
     result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
 
@@ -328,26 +326,27 @@ def test_provider_deploy_without_sources_stays_success(provider_db, monkeypatch,
     adapter.get_provider_content.assert_not_called()
 
 
-def test_provider_deploy_stages_lists_atomically(provider_db, monkeypatch, tmp_path):
-    """LIST_DIR is read by route_budget/deploy: a half-written list must never appear (nodes-02-F13)."""
+def test_provider_deploy_to_replicas_keeps_the_newer_build(provider_db, monkeypatch, tmp_path):
+    """The primary may run an older list than the build on the controller: copying it must not replace the build."""
+    from app.services.cidr.pipeline import deploy, orchestrator
+
     group = _provider_cluster(provider_db)
-    adapter = MagicMock()
-    adapter.get_routing_overview.return_value = {
+    primary = MagicMock()
+    primary.get_routing_overview.return_value = {
         "providers": [{"filename": "google-ips.txt", "enabled": True, "has_source": True}]
     }
-    adapter.get_provider_content.return_value = {"content": "142.250.0.0/15\n"}
-    monkeypatch.setattr(provider_sync, "LIST_DIR", str(tmp_path))
-    monkeypatch.setattr(provider_sync, "run_multi_deploy", MagicMock(return_value={"success": True, "per_node": []}))
+    primary.get_provider_content.return_value = {"content": "142.250.0.0/15\n"}
+    (tmp_path / "google-ips.txt").write_text("8.8.8.0/24\n", encoding="utf-8")
+    monkeypatch.setattr(deploy, "LIST_DIR", str(tmp_path))
+    replica = MagicMock(spec=orchestrator.RemoteNodeAdapter)
+    replica.sync_cidr_providers.return_value = {}
+    monkeypatch.setattr(orchestrator, "get_adapter_for_node", lambda _node: replica)
 
-    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, adapter)
+    result = provider_sync.deploy_compiled_providers_to_replicas(provider_db, group, primary)
 
     assert result["success"] is True
-    assert result["filenames"] == ["google-ips.txt"]
-    staged_path = os.path.join(str(tmp_path), "google-ips.txt")
-    with open(staged_path, encoding="utf-8") as handle:
-        assert handle.read() == "142.250.0.0/15\n"
-    assert stat.S_IMODE(os.stat(staged_path).st_mode) == 0o600
-    assert not [name for name in os.listdir(tmp_path) if name.startswith(".tmp_")]
+    replica.save_provider_content.assert_called_once_with("google-ips.txt", "142.250.0.0/15\n")
+    assert (tmp_path / "google-ips.txt").read_text(encoding="utf-8") == "8.8.8.0/24\n"
 
 
 # --- routing apply node pinning --------------------------------------------

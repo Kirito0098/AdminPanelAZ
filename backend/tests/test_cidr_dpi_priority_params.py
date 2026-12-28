@@ -159,6 +159,7 @@ def test_route_limit_receives_dpi_fields(tmp_path, monkeypatch):
         dpi_priority_min_budget=5,
     )
 
+    seen.pop("enabled_files")
     assert seen == {
         "dpi_priority_files": [AKAMAI],
         "dpi_mandatory_files": [AKAMAI],

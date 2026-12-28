@@ -258,6 +258,8 @@ class NodeSshFields(BaseModel):
 
 class NodeTransportUpdate(NodeSshFields):
     transport: str
+    # mTLS does not answer: the admin agrees to send the node API key over plain HTTP.
+    confirm_plain_http: bool = False
 
 
 class NodeSshHostKeyProbe(BaseModel):
@@ -279,6 +281,7 @@ class NodeTransportPreflightResponse(BaseModel):
     probe_error: str | None = None
     ssh_host_key_fingerprint: str | None = None
     requires_host_key_confirmation: bool = False
+    requires_http_confirmation: bool = False
 
 
 class NodeRemoteHostsBody(BaseModel):
@@ -1952,6 +1955,7 @@ class MessageResponse(BaseModel):
     message: str
     detail: Any | None = None
     task_id: str | None = None
+    warnings: list[str] | None = None
 
 
 class BackgroundTaskResponse(BaseModel):
@@ -2183,6 +2187,8 @@ class NodeResponse(NodeBase):
     last_seen_at: datetime | None = None
     metadata: dict[str, Any] = {}
     awg2_installed: bool | None = None
+    # The agent is older than the one shipped with this panel: some fixes do not work on the node yet.
+    agent_outdated: bool = False
     duplicate_proxy_endpoint: bool = False
     # Filled in the node list only: the deletion dialog shows what disappears.
     client_count: int = 0
