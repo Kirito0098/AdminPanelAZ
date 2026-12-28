@@ -775,17 +775,19 @@ class BackgroundTaskService:
         *,
         allow_local_build: bool = False,
     ) -> dict[str, str]:
+        from app.services.node_update import update_lock
         from app.services.system_update import apply_controller_update
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_update(
-            repo_root=PROJECT_ROOT,
-            progress=_progress,
-            allow_local_build=allow_local_build,
-        )
+        with update_lock(PROJECT_ROOT):
+            result = apply_controller_update(
+                repo_root=PROJECT_ROOT,
+                progress=_progress,
+                allow_local_build=allow_local_build,
+            )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Обновление не выполнено"
             raise RuntimeError(error_text)
@@ -800,17 +802,19 @@ class BackgroundTaskService:
         *,
         allow_local_build: bool = False,
     ) -> dict[str, str]:
+        from app.services.node_update import update_lock
         from app.services.system_update import apply_controller_rebuild
 
         def _progress(percent: int, stage: str) -> None:
             if progress_updater:
                 progress_updater(percent, stage)
 
-        result = apply_controller_rebuild(
-            repo_root=PROJECT_ROOT,
-            progress=_progress,
-            allow_local_build=allow_local_build,
-        )
+        with update_lock(PROJECT_ROOT):
+            result = apply_controller_rebuild(
+                repo_root=PROJECT_ROOT,
+                progress=_progress,
+                allow_local_build=allow_local_build,
+            )
         if not result.get("success"):
             error_text = "; ".join(result.get("errors") or []) or "Пересборка не выполнена"
             raise RuntimeError(error_text)

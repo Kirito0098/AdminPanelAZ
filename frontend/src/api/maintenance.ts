@@ -396,6 +396,7 @@ export async function checkSystemUpdates(force = false) {
   return apiFetch<{
     updates_available: boolean
     update_incomplete?: boolean
+    return_command?: string | null
     commits_behind?: number
     local_hash?: string
     remote_hash?: string

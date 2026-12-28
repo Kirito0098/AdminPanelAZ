@@ -36,7 +36,7 @@ def node_env(tmp_path: Path, monkeypatch):
 @pytest.fixture
 def update_steps(monkeypatch):
     steps: list[str] = []
-    monkeypatch.setattr(node_update, "git_pull", lambda _root: steps.append("pull") or {"success": True})
+    monkeypatch.setattr(node_update, "git_pull", lambda *_args: steps.append("pull") or {"success": True})
     monkeypatch.setattr(node_update, "_pip_install", lambda _root: steps.append("pip") or {"skipped": True})
     monkeypatch.setattr(systemd_refresh, "refresh_installed_systemd_units", lambda *_a, **_k: {"success": True})
     monkeypatch.setattr(node_update, "schedule_agent_restart", lambda _root: steps.append("restart"))

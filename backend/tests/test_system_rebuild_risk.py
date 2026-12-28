@@ -53,6 +53,7 @@ def _memory(monkeypatch, memory: dict) -> None:
 def _no_restart(monkeypatch) -> list[bool]:
     restarted: list[bool] = []
     monkeypatch.setattr(system_update, "schedule_controller_restart", lambda *_args: restarted.append(True))
+    monkeypatch.setattr(system_update, "_restart_local_agents", lambda _root: [])
     return restarted
 
 
@@ -137,7 +138,7 @@ def test_web_update_builds_on_low_memory_with_consent(tmp_path: Path, monkeypatc
         "update_frontend_preflight",
         lambda *_args, **_kwargs: {"blocked": False, "reason": "зеркало без канала"},
     )
-    monkeypatch.setattr(system_update, "git_pull", lambda _repo: {"success": True, "output": "pull", "error": None})
+    monkeypatch.setattr(system_update, "git_pull", lambda *_args: {"success": True, "output": "pull", "error": None})
     _artifact_missing(monkeypatch)
     monkeypatch.setattr(
         system_update, "refresh_installed_systemd_units", lambda *_args, **_kwargs: {"success": True, "output": ""}

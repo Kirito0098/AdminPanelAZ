@@ -28,7 +28,7 @@ def test_apply_controller_update_reports_npm_ci_failure(tmp_path: Path, monkeypa
     (tmp_path / "backend" / "data").mkdir(parents=True)
     (tmp_path / "frontend").mkdir(parents=True)
     (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(system_update, "git_pull", lambda _root: {"success": True, "output": "ok", "error": None})
+    monkeypatch.setattr(system_update, "git_pull", lambda *_args: {"success": True, "output": "ok", "error": None})
     monkeypatch.setattr(
         system_update,
         "install_backend_requirements",
@@ -45,6 +45,7 @@ def test_apply_controller_update_reports_npm_ci_failure(tmp_path: Path, monkeypa
     monkeypatch.setattr(system_update, "build_frontend", build)
     restart = MagicMock()
     monkeypatch.setattr(system_update, "schedule_controller_restart", restart)
+    monkeypatch.setattr(system_update, "_restart_local_agents", lambda _root: [])
     stages: list[str] = []
 
     result = system_update.apply_controller_update(

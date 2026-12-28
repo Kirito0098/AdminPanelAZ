@@ -56,12 +56,14 @@ def _repo_root() -> Path:
 
 
 def _git_update_status(repo_root: Path) -> dict:
-    from app.services.node_update import check_git_updates
+    from app.services.node_update import check_git_updates, return_command
     from app.services.system_update import update_frontend_preflight, update_incomplete
 
     payload = check_git_updates(repo_root)
     payload.pop("path", None)
     payload["update_incomplete"] = update_incomplete(repo_root)
+    if payload["update_incomplete"]:
+        payload["return_command"] = return_command(repo_root)
     if payload["updates_available"] or (payload["update_incomplete"] and not payload.get("error")):
         # Предпроверка до нажатия «Применить»: есть ли готовый интерфейс и хватит ли RAM на сборку.
         try:

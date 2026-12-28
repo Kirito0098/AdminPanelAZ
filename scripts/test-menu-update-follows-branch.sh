@@ -34,6 +34,7 @@ setup_repos() {
     printf '#!/usr/bin/env bash\ntrue\n' >"$TMP/dev/scripts/$f"
   done
   echo base >"$TMP/dev/version"
+  echo .runtime/ >"$TMP/dev/.gitignore"
   git_q -C "$TMP/dev" add -A
   git_q -C "$TMP/dev" commit -m base
   git_q -C "$TMP/dev" push origin HEAD:main
@@ -67,7 +68,7 @@ checkout_release() {
 # run_update [аргумент меню] — panel_update, с аргументом — main "$@" (как `adminpanel-menu.sh --update`).
 # GIT_STATUS_FAILS=1 — `git status` завершается ошибкой.
 run_update() {
-  AFTER_LOG="$AFTER_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" \
+  AFTER_LOG="$AFTER_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="${TEST_VENV:-$TMP/no-venv}" SYSTEMD_UNIT_DIR="$TMP/units" \
     GIT_STATUS_FAILS="${GIT_STATUS_FAILS:-}" \
     ADMINPANELAZ_REQUIRE_SIGNED_COMMITS="${ADMINPANELAZ_REQUIRE_SIGNED_COMMITS:-}" bash -c '
     set -euo pipefail
@@ -299,7 +300,7 @@ echo "[test] интерактивное меню: отказ обновлени�
 setup_repos
 git_q -C "$TMP/install" checkout --detach
 set +e
-AFTER_LOG="$AFTER_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" bash -c '
+AFTER_LOG="$AFTER_LOG" INSTALL_DIR="$TMP/install" VENV_PATH="$TMP/no-venv" SYSTEMD_UNIT_DIR="$TMP/units" bash -c '
   set -euo pipefail
   source "$1/scripts/adminpanel-menu.sh"
   require_root() { :; }
@@ -366,6 +367,74 @@ ADMINPANELAZ_REQUIRE_SIGNED_COMMITS=1 run_update_rc
 grep -q "подпис" "$TMP/out" || fail "нет объяснения про подпись: $(cat "$TMP/out")"
 [[ "$(rev "$TMP/install" HEAD)" == "$before" ]] || fail "HEAD изменился"
 [[ ! -s "$AFTER_LOG" ]] || fail "шаги после обновления запущены"
+echo "  OK"
+
+echo "[test] обновление оборвалось после смены кода: повтор доделывает его, а не отвечает «актуален»"
+setup_repos
+before="$(rev "$TMP/install" HEAD)"
+upstream_commit main
+run_update_rc
+[[ -f "$TMP/install/.runtime/update-pending" ]] || fail "нет метки незаконченного обновления"
+: >"$AFTER_LOG"
+run_update_rc
+[[ "$rc" == 0 && "$(cat "$AFTER_LOG")" == "after --after-pull" ]] || fail "незаконченное обновление не продолжено ($rc)"
+[[ "$(cat "$TMP/install/.git/adminpanelaz-previous")" == "$before" ]] || fail "прежний коммит не запомнен"
+echo "  OK"
+
+# upstream_changes_files — в main файл version изменён, console-command.sh удалён, added добавлен
+upstream_changes_files() {
+  upstream_commit main
+  git_q -C "$TMP/dev" rm scripts/console-command.sh
+  echo new >"$TMP/dev/added"
+  git_q -C "$TMP/dev" add -A
+  git_q -C "$TMP/dev" commit -m more
+  git_q -C "$TMP/dev" push origin HEAD:main
+}
+# break_switch — процесс убит посреди git merge: HEAD прежний, часть файлов уже новая
+break_switch() {
+  git_q -C "$TMP/install" fetch origin
+  rev "$TMP/install" origin/main >"$TMP/install/.git/adminpanelaz-switching"
+  echo half >"$TMP/install/version"
+  echo ne >"$TMP/install/added"
+  rm -f "$TMP/install/scripts/console-command.sh"
+}
+
+echo "[test] смена кода оборвалась на середине: файлы обновления возвращаются, правка человека остаётся"
+setup_repos
+upstream_changes_files
+break_switch
+run_update_rc
+[[ "$rc" == 0 && "$(rev "$TMP/install" HEAD)" == "$(rev "$TMP/origin.git" main)" ]] || fail "обновление не продолжилось ($rc)"
+[[ -z "$(git -C "$TMP/install" status --porcelain)" ]] || fail "остались файлы двух версий"
+[[ ! -e "$TMP/install/.git/adminpanelaz-switching" ]] || fail "метка смены кода не снята"
+setup_repos
+upstream_changes_files
+break_switch
+echo mine >>"$TMP/install/scripts/lib-agent-key.sh"
+run_update_rc
+grep -q mine "$TMP/install/scripts/lib-agent-key.sh" || fail "правка человека потеряна"
+echo "  OK"
+
+echo "[test] pip новой версии не прошёл: код прежний; второе обновление одновременно не запускается"
+setup_repos
+mkdir -p "$TMP/dev/backend" "$TMP/venv/bin"
+echo "newpkg==1" >"$TMP/dev/backend/requirements.txt"
+git_q -C "$TMP/dev" add -A
+git_q -C "$TMP/dev" commit -m deps
+git_q -C "$TMP/dev" push origin HEAD:main
+printf '#!/usr/bin/env bash\necho 3.12.3\n' >"$TMP/venv/bin/python"
+printf '#!/usr/bin/env bash\ncat "${@: -1}"; exit 1\n' >"$TMP/venv/bin/pip"
+chmod +x "$TMP/venv/bin/python" "$TMP/venv/bin/pip"
+before="$(rev "$TMP/install" HEAD)"
+TEST_VENV="$TMP/venv" run_update_rc
+[[ "$rc" != 0 && "$(rev "$TMP/install" HEAD)" == "$before" ]] || fail "код сменился при ошибке pip ($rc)"
+grep -q "newpkg==1" "$TMP/out" || fail "ставились не зависимости новой версии"
+[[ ! -e "$TMP/install/.runtime/update-pending" ]] || fail "обновление отмечено начатым"
+exec 7>"$TMP/install/.git/adminpanelaz-update.lock"
+flock 7
+run_update_rc
+exec 7>&-
+[[ "$rc" != 0 && "$(rev "$TMP/install" HEAD)" == "$before" ]] || fail "второе обновление не остановлено"
 echo "  OK"
 
 echo "All menu branch update checks passed."

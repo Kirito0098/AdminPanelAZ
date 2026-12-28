@@ -6,6 +6,7 @@ import asyncio
 import logging
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,8 @@ from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.active_web_session import active_web_session_service
 from app.services.background_gate import run_background_step
 from app.services.cron_schedule import cron_matches_now
+from app.services.node_update import resolve_repo_root
+from app.services.system_update import update_incomplete
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,10 @@ def run_nightly_idle_restart_once() -> dict:
     try:
         if _already_ran_this_minute(db, now):
             return {"status": "skipped", "reason": "already_ran"}
+
+        if update_incomplete(resolve_repo_root() or Path()):
+            logger.warning("Nightly idle restart skipped: the last panel update is not finished")
+            return {"status": "skipped", "reason": "update_incomplete"}
 
         active_web_session_service.cleanup_stale_for_nightly(db)
         active_count = active_web_session_service.count_active_sessions(db)

@@ -258,6 +258,7 @@ fu_step_pip() {
 
 fu_step_frontend() {
   if ! panel_uses_systemd; then
+    panel_update_mark_finished
     fu_row frontend пропущен "нет панели"
     return 0
   fi
@@ -545,15 +546,21 @@ fu_step_ddns() {
 }
 
 fu_step_restart() {
-  local unit detail failed=false
+  local unit detail failed=false rc=0
   local -a parts=()
   if panel_uses_systemd; then
-    if panel_restart_and_wait; then
-      parts+=("панель отвечает")
-    else
-      parts+=("панель не ответила за 30 с")
-      failed=true
-    fi
+    panel_restart_and_wait || rc=$?
+    case "$rc" in
+      0) parts+=("панель отвечает") ;;
+      2)
+        parts+=("панель ещё запускается")
+        failed=true
+        ;;
+      *)
+        parts+=("панель не ответила за 30 с")
+        failed=true
+        ;;
+    esac
   fi
   while IFS= read -r unit; do
     if agent_restart "$unit"; then
@@ -637,6 +644,11 @@ fu_preflight_frontend() {
 full_update_run() {
   local before
   before="$(fu_head)"
+  if ! panel_update_lock; then
+    fu_row code ошибка "уже идёт другое обновление"
+    FU_STOPPED=true
+    return 0
+  fi
   if ! fu_preflight_frontend; then
     fu_row frontend ошибка "проверка сборки не пройдена — обновление не начиналось"
     ui_warn "Обновление отменено, ничего не изменено"

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.services import node_update
 from app.services.node_update import check_git_updates, git_pull
 
 
@@ -212,3 +213,86 @@ def test_panel_update_status_reports_unreachable_origin(repos, tmp_path):
 
     assert status["error"]
     assert status["updates_available"] is False
+
+
+def _publish(upstream: Path, name: str) -> str:
+    tip = _commit(upstream, name)
+    _git(upstream, "push", "-q", "origin", "release/9.9.9")
+    return tip
+
+
+def test_failed_preparation_leaves_the_old_code(repos):
+    upstream, panel = repos
+    before = _git(panel, "rev-parse", "HEAD")
+    tip = _publish(upstream, "next")
+    asked: list[str] = []
+
+    result = git_pull(panel, lambda target: asked.append(target) or "pip не прошёл")
+
+    assert result["success"] is False
+    assert result["error"] == "pip не прошёл"
+    assert asked == [tip]
+    assert _git(panel, "rev-parse", "HEAD") == before
+    assert node_update.return_command(panel) is None
+
+
+def test_switch_cut_short_is_undone_and_the_update_goes_on(repos):
+    upstream, panel = repos
+    before = _git(panel, "rev-parse", "HEAD")
+    (upstream / "base").write_text("changed", encoding="utf-8")
+    _git(upstream, "add", "-A")
+    tip = _publish(upstream, "added")
+    _git(panel, "fetch", "-q", "origin")
+    # The state a killed git leaves behind.
+    (panel / ".git" / "adminpanelaz-switching").write_text(tip, encoding="utf-8")
+    (panel / ".git" / "index.lock").touch()
+    (panel / "base").write_text("ha", encoding="utf-8")
+    (panel / "added").write_text("a", encoding="utf-8")
+
+    result = git_pull(panel)
+
+    assert result["success"] is True, result
+    assert _git(panel, "rev-parse", "HEAD") == tip
+    assert _git(panel, "status", "--porcelain") == ""
+    assert before in (node_update.return_command(panel) or "")
+
+
+def test_edits_of_the_administrator_are_kept_and_named(repos):
+    upstream, panel = repos
+    (upstream / "base").write_text("changed", encoding="utf-8")
+    _git(upstream, "add", "-A")
+    _publish(upstream, "added")
+    (panel / "base").write_text("mine", encoding="utf-8")
+
+    result = git_pull(panel)
+
+    assert result["success"] is False
+    assert "base" in result["error"] and "stash" in result["error"]
+    assert (panel / "base").read_text(encoding="utf-8") == "mine"
+
+
+def test_agent_on_older_code_than_the_disk_is_updated_again(repos, monkeypatch):
+    upstream, panel = repos
+    node_update.remember_running_commit(panel)
+    monkeypatch.setattr(node_update, "missing_mtls_files_for_restart", lambda: [])
+    monkeypatch.setattr(
+        "app.services.systemd_refresh.refresh_installed_systemd_units", lambda *_a, **_k: {"success": True}
+    )
+    restarts: list[Path] = []
+    monkeypatch.setattr(node_update, "schedule_agent_restart", restarts.append)
+    try:
+        assert node_update.apply_node_update(repo_root=panel)["restarting"] is False
+        _publish(upstream, "next")
+        assert git_pull(panel)["success"] is True  # the panel next to the agent moved the shared code
+        assert node_update.check_agent_updates(repo_root=panel)["agent"]["updates_available"] is True
+        assert node_update.apply_node_update(repo_root=panel)["restarting"] is True
+        assert restarts == [panel]
+    finally:
+        node_update.remember_running_commit(None)
+
+
+def test_second_update_is_refused_while_the_first_runs(repos):
+    _upstream, panel = repos
+    with node_update.update_lock(panel), pytest.raises(RuntimeError):
+        with node_update.update_lock(panel):
+            pass

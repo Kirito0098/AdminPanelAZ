@@ -111,6 +111,7 @@ export default function UpdatesTab() {
   const [info, setInfo] = useState<{
     updates_available?: boolean
     update_incomplete?: boolean
+    return_command?: string | null
     commits_behind?: number
     local_hash?: string
     remote_hash?: string
@@ -393,6 +394,12 @@ export default function UpdatesTab() {
           </CardHeader>
           <CardContent className="space-y-4">
             <UpdatePipeline />
+            {incomplete && info?.return_command ? (
+              <SettingsAlert variant="info" title="Если завершить не получается">
+                Прежнюю версию вернёт команда на сервере:
+                <code className="mt-2 block break-all font-mono text-xs">{info.return_command}</code>
+              </SettingsAlert>
+            ) : null}
             {info?.frontend_artifact_ready === false ? (
               <SettingsAlert variant="danger" title="Готовой сборки интерфейса нет">
                 {info.frontend_artifact_reason || 'Сборки для нового коммита ещё нет на GitHub.'}{' '}
@@ -409,8 +416,8 @@ export default function UpdatesTab() {
               {UPDATE_POLL_BUSY_ALERT_BODY}
             </SettingsAlert>
             <SettingsAlert variant="warning" title="Перед обновлением">
-              Рекомендуется создать резервную копию в разделе «Резервные копии». Панель ненадолго
-              перезапустится — дождитесь завершения процесса.
+              Панель сама сделает резервную копию базы и настроек, а при нехватке места или ошибке pip
+              обновление не начнётся. Панель ненадолго перезапустится — дождитесь завершения процесса.
             </SettingsAlert>
             <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-xs text-muted-foreground">

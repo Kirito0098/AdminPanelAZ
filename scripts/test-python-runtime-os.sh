@@ -100,6 +100,14 @@ else
   bad "осталось окружение без pip: $(cat "$TMP/venv.out")"
 fi
 
+mkdir -p "$TMP/venv/bin"
+cp "$TMP/bin/python3.12" "$TMP/venv/bin/python"
+if ensure_venv && ! grep -q "venv OK" "$TMP/venv.out"; then
+  ok "окружение без pip создаётся заново"
+else
+  bad "окружение без pip принято за готовое: $(cat "$TMP/venv.out")"
+fi
+
 echo "[test] ap_apt_get update ждёт занятый apt, другую ошибку отдаёт сразу"
 apt_update() {
   : >"$TMP/apt.log"

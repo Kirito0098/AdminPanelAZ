@@ -38,7 +38,8 @@ run_flow() {
       setup_node_agent_systemd setup_proxy_agent_systemd verify_controller_running setup_console_command print_post_install; do
       eval "${fn}() { :; }"
     done
-    GENERATED_NODE_KEY=key
+    GENERATED_NODE_KEY=key REINSTALL_PREPARED=false
+    reinstall_pending_file() { echo /nonexistent/roles; }
     eval "$1"
     run_install_flow
   ' bash "$FNS" 2>"$TMP/err"

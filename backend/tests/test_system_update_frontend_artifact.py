@@ -81,7 +81,7 @@ def test_update_falls_back_to_npm_when_no_artifact(tmp_path: Path, monkeypatch):
     repo = _repo_with_script(tmp_path)
     (repo / "frontend" / "package.json").write_text("{}", encoding="utf-8")
     (repo / "backend" / "data").mkdir(parents=True)
-    monkeypatch.setattr(system_update, "git_pull", lambda _root: {"success": True, "output": "ok", "error": None})
+    monkeypatch.setattr(system_update, "git_pull", lambda *_args: {"success": True, "output": "ok", "error": None})
     monkeypatch.setattr(
         system_update,
         "install_backend_requirements",
@@ -97,6 +97,7 @@ def test_update_falls_back_to_npm_when_no_artifact(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(system_update, "_run_command", fake_run)
     monkeypatch.setattr(system_update, "schedule_controller_restart", lambda _root: None)
+    monkeypatch.setattr(system_update, "_restart_local_agents", lambda _root: [])
     monkeypatch.setattr(system_update, "refresh_installed_systemd_units", lambda *a, **k: {"success": True})
 
     result = system_update.apply_controller_update(repo_root=repo, allow_local_build=True)
@@ -109,7 +110,7 @@ def test_update_falls_back_to_npm_when_no_artifact(tmp_path: Path, monkeypatch):
 def test_update_skips_npm_when_artifact_installed(tmp_path: Path, monkeypatch):
     repo = _repo_with_script(tmp_path)
     (repo / "backend" / "data").mkdir(parents=True)
-    monkeypatch.setattr(system_update, "git_pull", lambda _root: {"success": True, "output": "ok", "error": None})
+    monkeypatch.setattr(system_update, "git_pull", lambda *_args: {"success": True, "output": "ok", "error": None})
     monkeypatch.setattr(
         system_update,
         "install_backend_requirements",
@@ -121,6 +122,7 @@ def test_update_skips_npm_when_artifact_installed(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr(system_update, "build_frontend", lambda _root, force=False: (_ for _ in ()).throw(AssertionError("npm")))
     monkeypatch.setattr(system_update, "schedule_controller_restart", lambda _root: None)
+    monkeypatch.setattr(system_update, "_restart_local_agents", lambda _root: [])
     monkeypatch.setattr(system_update, "refresh_installed_systemd_units", lambda *a, **k: {"success": True})
 
     result = system_update.apply_controller_update(repo_root=repo)

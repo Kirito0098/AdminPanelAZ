@@ -414,6 +414,15 @@ def create_backup(
     return _backup_entry(result)
 
 
+def create_update_backup() -> str:
+    """Database and .env before a panel update: its migrations cannot be undone."""
+    from app.database import SessionLocal
+
+    with closing(SessionLocal()) as db:
+        retention = int(_get_setting(db, "backup_retention", "5") or "5")
+    return _get_backup_manager().create_backup(retention=retention)["file_name"]
+
+
 def delete_backup(file_name: str, actor: AdminActor, db: Session | None = None) -> MessageResponse:
     _get_backup_manager().delete_backup(file_name)
     if db is not None:

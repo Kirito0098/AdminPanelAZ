@@ -184,6 +184,10 @@ ROOT_DIR="$FAKE_ROOT" bash -c '
   run_install_flow() { :; }
   detect_installed_panel() { :; }
   run_wizard_if_needed() { :; }
+  for fn in reinstall_roles apply_reinstall_roles check_os install_system_deps setup_backend setup_frontend; do
+    eval "$fn() { :; }"
+  done
+  reinstall_pending_file() { echo /dev/null; }
   NON_INTERACTIVE=true
   ACCEPT_DEFAULTS=false
   FORCE=false PANEL_WAS_INSTALLED=false KEEP_PANEL_SETTINGS=false ENV_BACKUP_DIR=x
