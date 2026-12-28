@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { apiFetchAtBase, apiFetchResponse, refreshAccessToken } from './http'
+import { apiFetch, apiFetchAtBase, apiFetchResponse, refreshAccessToken } from './http'
 import * as accessToken from '@/lib/accessToken'
+import { createActiveNodeTracker, setExpectedNodeId } from '@/lib/expectedNode'
 import { onSessionLost } from '@/lib/sessionLost'
 import * as webSession from '@/lib/webSession'
 
@@ -399,4 +400,39 @@ describe('apiFetchResponse', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
+})
+
+describe('чтение, когда активный узел сменили в другом месте', () => {
+  afterEach(() => {
+    setExpectedNodeId(null)
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('ждёт выбора узла и повторяется один раз, запись отклоняется сразу', async () => {
+    const changed = () =>
+      new Response(JSON.stringify({ detail: { code: 'active_node_changed', message: 'сменился' } }), { status: 409 })
+    const fetchMock = vi.fn(async () => changed())
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(webSession, 'getWebSessionId').mockReturnValue('')
+    const tracker = createActiveNodeTracker()
+    tracker.show(1)
+
+    await expect(apiFetch('/edit-files/a', { method: 'PUT' })).rejects.toMatchObject({ status: 409 })
+    const settled = vi.fn()
+    const first = apiFetch('/edit-files/a')
+    const second = apiFetch('/edit-files/a')
+    void first.finally(settled)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(settled).not.toHaveBeenCalled()
+
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ content: 'node 1' })))
+    tracker.show(1)
+
+    await expect(Promise.all([first, second])).resolves.toEqual([{ content: 'node 1' }, { content: 'node 1' }])
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    const sent = new Headers((fetchMock.mock.calls as unknown as [string, RequestInit][])[3][1].headers)
+    expect(sent.get('X-Expected-Node-Id')).toBe('1')
+  })
 })

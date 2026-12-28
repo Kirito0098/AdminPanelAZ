@@ -223,7 +223,7 @@ def clear_active_node_id(db: Session) -> None:
 def get_active_node(db: Session) -> Node:
     """Return the active VPN node. Never returns ``node_kind=proxy``.
 
-    A write request that names the node shown in its UI (``X-Expected-Node-Id``) gets ``409``
+    A request that names the node shown in its UI (``X-Expected-Node-Id``) gets ``409``
     when the active node was switched elsewhere in the meantime. Once the check passed, later
     lookups in the same request return that node.
     """

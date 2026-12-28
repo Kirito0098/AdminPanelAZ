@@ -41,7 +41,7 @@ from app.services.node_health_score import compute_node_health_score
 from app.services.node_manager import (
     NODE_KIND_PROXY,
     is_vpn_node,
-    get_active_node,
+    _resolve_active_node,
     get_adapter_for_node,
     get_proxy_adapter,
     node_metadata_dict,
@@ -1022,7 +1022,7 @@ def build_federated_monitoring_overview(
     nodes = [payload["node"] for payload in node_payloads]
     active_node = None
     try:
-        active_node = get_active_node(db)
+        active_node = _resolve_active_node(db)  # covers all nodes: the node a tab shows does not matter
     except HTTPException:
         active_node = nodes[0] if nodes else None
 

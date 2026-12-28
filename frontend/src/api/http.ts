@@ -6,6 +6,7 @@ import {
   applyExpectedNodeHeader,
   isActiveNodeChangedPayload,
   notifyActiveNodeChanged,
+  whenNodeShown,
 } from '@/lib/expectedNode'
 import { notifySessionLost } from '@/lib/sessionLost'
 import { getWebSessionId, storeWebSessionId } from '@/lib/webSession'
@@ -166,14 +167,14 @@ interface ApiTransport {
 
 const panelTransport: ApiTransport = {
   token: getAccessToken,
-  prepareHeaders(headers, { base, options }) {
+  prepareHeaders(headers, { base }) {
     const sessionId = getWebSessionId()
     if (sessionId) headers.set('X-Web-Session-Id', sessionId)
     if (!headers.has('X-Client-Timezone')) {
       const tz = getActiveTimeZone()
       if (tz) headers.set('X-Client-Timezone', tz)
     }
-    if (base === API_BASE) applyExpectedNodeHeader(headers, options.method)
+    if (base === API_BASE) applyExpectedNodeHeader(headers)
   },
   async onUnauthorized({ base, path, body, payload }) {
     if (base !== API_BASE || !refreshesSessionOn401(path)) return false
@@ -278,13 +279,41 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, retry
   return apiFetchAtBase<T>(API_BASE, path, options, retry)
 }
 
+const heldReads = new Map<string, Promise<unknown>>()
+
+/**
+ * The active node was switched elsewhere: the banner asks which node to show, and the page keeps
+ * loading until then instead of failing. Polls of one address share a single repeated request.
+ */
+function readAfterNodeShown<T>(base: string, path: string, options: RequestInit): Promise<T> {
+  const key = `${base}${path}`
+  let held = heldReads.get(key)
+  if (!held) {
+    held = whenNodeShown().then(() => {
+      heldReads.delete(key)
+      return apiFetchAtBase<T>(base, path, { ...options, signal: undefined })
+    })
+    heldReads.set(key, held)
+  }
+  return held as Promise<T>
+}
+
 export async function apiFetchAtBase<T>(
   base: string,
   path: string,
   options: RequestInit = {},
   retry = true,
 ): Promise<T> {
-  const response = await requestAtBase(base, path, options, retry)
+  let response: Response
+  try {
+    response = await requestAtBase(base, path, options, retry)
+  } catch (error) {
+    const read = (options.method ?? 'GET').toUpperCase() === 'GET'
+    if (!read || !(error instanceof ApiError) || !isActiveNodeChangedPayload(error.payload)) throw error
+    const data = await readAfterNodeShown<T>(base, path, options)
+    options.signal?.throwIfAborted()
+    return data
+  }
   if (response.status === 204) return undefined as T
   return response.json()
 }

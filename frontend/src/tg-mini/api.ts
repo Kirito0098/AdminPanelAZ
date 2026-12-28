@@ -83,8 +83,8 @@ setApiTransport({
   token: () => tgToken,
   prepareHeaders(headers, { base, options }) {
     // Обе базы — API этой панели; записи называют узел, который Mini App показывает (как панель).
-    if (base === PANEL_API_BASE || base === TG_API_BASE) {
-      applyExpectedNodeHeader(headers, options.method)
+    if ((options.method ?? 'GET') !== 'GET' && (base === PANEL_API_BASE || base === TG_API_BASE)) {
+      applyExpectedNodeHeader(headers)
     }
   },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),

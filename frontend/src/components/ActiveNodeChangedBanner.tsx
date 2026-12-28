@@ -27,7 +27,7 @@ export default function ActiveNodeChangedBanner() {
       <p>
         Сейчас активен <strong>«{activeNodeChangedElsewhere.name}»</strong>: его выбрали в другой вкладке, в
         Telegram-боте или это сделал другой администратор. Эта вкладка показывает{' '}
-        <strong>«{activeNode.name}»</strong>, и изменения из неё не применяются, пока вы не выберете узел.
+        <strong>«{activeNode.name}»</strong>, и пока вы не выберете узел, новые данные в неё не загружаются, а изменения не применяются.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" onClick={adoptActiveNodeChangedElsewhere} disabled={busy}>

@@ -11,7 +11,7 @@ from app.models import AlertRule, AlertRuleMetric, CidrDbRefreshLog, Node, NodeS
 from app.schemas import MonitoringNodeSummary, NocIncidentItem, NocIncidentsResponse
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
-from app.services.node_manager import is_vpn_node, get_active_node
+from app.services.node_manager import _resolve_active_node, is_vpn_node
 from app.services.node_remote_cache import (
     FEDERATED_OVERVIEW_CACHE_KEY,
     get_cached_monitoring_overview,
@@ -141,7 +141,7 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
                 )
 
     try:
-        active = get_active_node(db)
+        active = _resolve_active_node(db)  # covers all nodes: the node a tab shows does not matter
         active_payload = next((p for p in payloads if p["node"].id == active.id), None)
         if active_payload is not None:
             for service in active_payload["services"]:
