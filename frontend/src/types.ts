@@ -23,6 +23,7 @@ export interface NodeTransportSshFields {
 
 export interface NodeTransportPatchBody extends NodeTransportSshFields {
   transport: NodeTransportId
+  confirm_plain_http?: boolean
 }
 
 export interface NodeTransportPreflightResult {
@@ -35,10 +36,12 @@ export interface NodeTransportPreflightResult {
   probe_error?: string | null
   ssh_host_key_fingerprint?: string | null
   requires_host_key_confirmation?: boolean
+  requires_http_confirmation?: boolean
 }
 
 export interface Node {
   id: number
+  agent_outdated?: boolean
   name: string
   portal_label?: string | null
   host: string

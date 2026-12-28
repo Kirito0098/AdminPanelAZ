@@ -439,3 +439,21 @@ def test_mutation_is_refused_when_the_node_stays_busy(agent_main, monkeypatch, t
 
         pool.submit(agent_main._run_mutation, calls.append, "later").result(timeout=5)
     assert calls == ["later"]
+
+
+def test_agent_restart_waits_for_the_running_operation(agent_main, monkeypatch, tmp_path):
+    """systemd kills the scripts of the agent together with it: a restart must not cut doall or a restore."""
+    import threading
+    import time as _time
+
+    from app.services import node_update
+
+    order: list[str] = []
+    done = threading.Event()
+    monkeypatch.setattr(node_update, "systemd_restart", lambda *_a: (order.append("restart"), done.set()))
+    with agent_main._agent_mutation_lock():
+        node_update.schedule_agent_restart(tmp_path, delay_seconds=0)
+        _time.sleep(0.2)
+        order.append("operation finished")
+    assert done.wait(5)
+    assert order == ["operation finished", "restart"]

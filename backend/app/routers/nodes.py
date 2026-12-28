@@ -41,7 +41,7 @@ from app.schemas import (
 )
 from app.services.resource_metrics import VALID_PERIODS, query_history
 from app.services.node_key_rotation import rotate_node_api_key
-from app.services.node_mtls_certs import get_panel_mtls_status
+from app.services.node_mtls_certs import get_panel_mtls_status, remove_agent_cert_for_node
 from app.services.node_mtls_provision import disable_mtls, enable_mtls
 from app.services.node_transport import (
     TRANSPORT_HTTP,
@@ -50,6 +50,7 @@ from app.services.node_transport import (
     list_transports,
     resolve_transport_id,
 )
+from app.services.node_health import is_agent_outdated
 from app.services.node_manager import (
     _node_kind,
     check_node_health,
@@ -60,6 +61,7 @@ from app.services.node_manager import (
     get_active_node_id,
     get_adapter_for_node,
     get_proxy_adapter,
+    is_ha_replica_node,
     node_metadata_dict,
     purge_node_related,
     set_active_node_id,
@@ -97,6 +99,7 @@ from app.services.ssh_tunnel_pool import (
     ssh_host_key_fingerprint as compute_ssh_host_key_fingerprint,
     stored_ssh_host_key_text,
 )
+from app.services.telegram_transport import forget_relay_node
 from app.services.node_transport_preflight import preflight_transport_switch, resolve_ssh_connection_fields
 from app.services.config_apply_queue import enqueue_doall_and_replicate
 from app.services.expected_node import forget_expected_node
@@ -254,6 +257,9 @@ def _to_response(node: Node, *, duplicate_endpoint: bool = False) -> NodeRespons
         last_seen_at=node.last_seen_at,
         metadata=meta,
         awg2_installed=awg2_installed if _node_kind(node) != NODE_KIND_PROXY else None,
+        agent_outdated=not node.is_local
+        and _node_kind(node) != NODE_KIND_PROXY
+        and is_agent_outdated(meta.get("agent_version")),
         duplicate_proxy_endpoint=duplicate_endpoint,
         created_at=node.created_at,
         updated_at=node.updated_at,
@@ -280,6 +286,7 @@ def _abort_failed_node_create(db: Session, node: Node, *, made_active: bool) -> 
     if row is not None:
         db.delete(row)
         db.commit()
+    remove_agent_cert_for_node(node_id)
     if made_active and get_active_node_id(db) == node_id:
         clear_active_node_id(db)
         db.commit()
@@ -577,7 +584,9 @@ def create_node(
                     detail=str(exc),
                 ) from exc
             except HTTPException:
-                raise
+                # The certificates are on the node: without the card it could not be reached again.
+                if not node.mtls_enabled:
+                    raise
             except Exception as exc:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -801,6 +810,7 @@ def delete_node(
 
     active_id = get_active_node_id(db)
     node_name = node.name
+    had_mtls = _node_transport_value(node) == TRANSPORT_MTLS and _node_kind(node) != NODE_KIND_PROXY
     try:
         purge_node_related(db, node.id)
         db.delete(node)
@@ -816,10 +826,12 @@ def delete_node(
             ),
         ) from exc
     get_ssh_tunnel_pool().drop(node_id)
+    remove_agent_cert_for_node(node_id)
+    forget_relay_node(db, node_id)
 
     if active_id == node_id:
         fallback = sync_local_node(db)
-        if fallback:
+        if fallback and not is_ha_replica_node(db, fallback):
             set_active_node_id(db, fallback.id)
         else:
             other = first_active_remote_node(db)
@@ -838,7 +850,13 @@ def delete_node(
             remote_addr=ip_restriction_service.get_client_ip(request),
             details=f"name={node_name}, id={node_id}",
         )
-    return MessageResponse(message=f"Узел '{node_name}' удалён")
+    message = f"Узел «{node_name}» удалён"
+    if had_mtls:
+        message += (
+            ". Агент на сервере остался на mTLS: чтобы добавить узел снова, поставьте там "
+            "NODE_AGENT_MTLS_ENABLED=false в backend/node_agent.env и перезапустите adminpanelaz-node"
+        )
+    return MessageResponse(message=message)
 
 
 @router.post("/{node_id}/health", response_model=NodeHealthResponse)
@@ -1057,9 +1075,9 @@ def patch_node_transport(
 
     try:
         if wanted == TRANSPORT_MTLS:
-            node = enable_mtls(db, node, admin)
+            node = enable_mtls(db, node, admin, agent_already_switched=preflight.agent_already_switched)
         else:
-            node = disable_mtls(db, node, admin)
+            node = disable_mtls(db, node, admin, agent_already_switched=preflight.agent_already_switched)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except HTTPException:
@@ -1106,6 +1124,7 @@ def preflight_node_transport(
         probe_error=result.probe_error,
         ssh_host_key_fingerprint=result.ssh_host_key_fingerprint,
         requires_host_key_confirmation=result.requires_host_key_confirmation,
+        requires_http_confirmation=result.requires_http_confirmation,
     )
 
 

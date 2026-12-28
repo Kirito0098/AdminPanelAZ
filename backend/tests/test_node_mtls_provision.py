@@ -60,7 +60,8 @@ def http_agent(monkeypatch):
     monkeypatch.setattr(provision, "RemoteNodeAdapter", MagicMock(return_value=adapter))
     monkeypatch.setattr(provision, "get_api_key_plain", lambda _node: "agent-key")
     monkeypatch.setattr(provision, "ensure_panel_mtls_materials", lambda: None)
-    monkeypatch.setattr(provision, "generate_agent_cert_for_node", lambda *_args: None)
+    monkeypatch.setattr(provision, "panel_ca_ready", lambda: True)
+    monkeypatch.setattr(provision, "generate_agent_cert_for_node", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(provision, "read_agent_bundle_for_node", lambda _node_id: MagicMock())
     monkeypatch.setattr(provision, "get_settings", lambda: SimpleNamespace(audit_log_enabled=False))
     monkeypatch.setattr(provision, "_wait_for_mtls_health", lambda _node: OFFLINE)
@@ -79,6 +80,8 @@ def test_agent_still_on_http_is_recorded_as_http(db, node, http_agent, monkeypat
     db.refresh(node)
     assert node.transport == "http"
     assert node.mtls_enabled is False
+    # Otherwise the next reboot of the server brings the agent up with mTLS only.
+    http_agent.disable_mtls.assert_called_once_with(restart=False)
 
 
 def test_agent_answering_https_late_keeps_mtls(db, node, http_agent, monkeypatch):
@@ -109,3 +112,16 @@ def test_silent_agent_keeps_mtls_and_is_reported_offline(db, node, http_agent, m
     assert node.transport == "mtls"
     assert node.mtls_enabled is True
     assert updates == [OFFLINE]
+
+
+def test_lost_ca_is_not_replaced_while_other_nodes_use_it(db, node, http_agent, monkeypatch):
+    db.add(Node(
+        name="other", host="192.0.2.9", port=9100, api_key_hash="", api_key_encrypted="",
+        transport="mtls", mtls_enabled=True, node_metadata="{}",
+    ))
+    db.commit()
+    monkeypatch.setattr(provision, "panel_ca_ready", lambda: False)
+    monkeypatch.setattr(provision, "check_node_health", lambda *_a, **_k: ONLINE)
+    with pytest.raises(ValueError, match="other"):
+        provision.enable_mtls(db, node, ADMIN)
+    http_agent.provision_mtls.assert_not_called()

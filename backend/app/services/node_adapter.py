@@ -82,6 +82,9 @@ _settings = get_settings()
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 120.0
+# The agent may wait 20 s for its lock and then run the client script for 120 s. Dropping the request
+# earlier reports a failure for a client that does get created.
+CLIENT_SCRIPT_TIMEOUT = 150.0
 # A switched-off node must fail fast even when the operation itself may run for minutes.
 NODE_CONNECT_TIMEOUT_SECONDS = 10.0
 # Status screens (monitoring, bot): a hung node must not hold the caller and the node slot.
@@ -1247,8 +1250,11 @@ class LocalNodeAdapter(NodeAdapter):
     def set_provider_enabled(self, filename: str, enabled: bool) -> dict:
         return self._cidr.set_provider_enabled(filename, enabled)
 
-    def sync_cidr_providers(self) -> dict:
-        return self._cidr.sync_providers()
+    def sync_cidr_providers(
+        self, *, only: list[str] | None = None, contents: dict[str, str] | None = None
+    ) -> dict:
+        """``only`` limits the files; ``contents`` replaces the lists of LIST_DIR (local node only)."""
+        return self._cidr.sync_providers(only=only, contents=contents)
 
     def get_route_result_files(self) -> dict:
         return self._cidr.get_result_files()
@@ -1698,11 +1704,12 @@ class RemoteNodeAdapter(NodeAdapter):
             "POST",
             "/clients/openvpn",
             json={"client_name": client_name, "cert_expire_days": cert_expire_days},
+            timeout=CLIENT_SCRIPT_TIMEOUT,
         )
         return data.get("message", "ok")
 
     def delete_openvpn_client(self, client_name: str) -> str:
-        data = self._request("DELETE", f"/clients/openvpn/{client_name}")
+        data = self._request("DELETE", f"/clients/openvpn/{client_name}", timeout=CLIENT_SCRIPT_TIMEOUT)
         return data.get("message", "ok")
 
     def revoke_superseded_openvpn_certs(self, client_name: str) -> int | None:
@@ -1720,11 +1727,13 @@ class RemoteNodeAdapter(NodeAdapter):
         return data.get("clients", [])
 
     def add_wireguard_client(self, client_name: str) -> str:
-        data = self._request("POST", "/clients/wireguard", json={"client_name": client_name})
+        data = self._request(
+            "POST", "/clients/wireguard", json={"client_name": client_name}, timeout=CLIENT_SCRIPT_TIMEOUT
+        )
         return data.get("message", "ok")
 
     def delete_wireguard_client(self, client_name: str) -> str:
-        data = self._request("DELETE", f"/clients/wireguard/{client_name}")
+        data = self._request("DELETE", f"/clients/wireguard/{client_name}", timeout=CLIENT_SCRIPT_TIMEOUT)
         return data.get("message", "ok")
 
     def list_wireguard_clients(self) -> list[str]:
@@ -2829,11 +2838,11 @@ class RemoteNodeAdapter(NodeAdapter):
     def restart_agent_after_mtls(self) -> dict[str, Any]:
         return self._request("POST", "/system/restart-agent", json={}, timeout=30.0)
 
-    def disable_mtls(self) -> dict[str, Any]:
+    def disable_mtls(self, *, restart: bool = True) -> dict[str, Any]:
         return self._request(
             "POST",
             "/system/provision-mtls",
-            json={"enabled": False, "restart": True},
+            json={"enabled": False, "restart": restart},
             timeout=120.0,
         )
 

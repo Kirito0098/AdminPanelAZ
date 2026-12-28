@@ -30,7 +30,7 @@ interface NodeContextValue {
   applySyncGroups: (groups: NodeSyncGroup[]) => void
   activate: (id: number) => Promise<void>
   /** Deleting the node this tab shows moves the tab to the node the server made active. */
-  deleteNode: (id: number) => Promise<void>
+  deleteNode: (id: number) => Promise<{ message: string }>
 }
 
 /** Возврат на вкладку не перечитывает список узлов, если он только что загружен. */
@@ -188,6 +188,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       } else {
         setChangedElsewhere((prev) => (prev?.node?.id === id ? null : prev))
       }
+      return outcome.result
     },
     [showActiveNode],
   )

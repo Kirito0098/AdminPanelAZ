@@ -147,6 +147,9 @@ export default function NodeCard({
           <div>
             <p className="text-xs text-muted-foreground">Agent</p>
             <p className="font-mono text-xs">{meta.agentVersion ?? '—'}</p>
+            {node.agent_outdated && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">устарел, обновите узел</p>
+            )}
           </div>
         </div>
         <div className="rounded-md border border-border/60 bg-muted/20 p-3 space-y-2">

@@ -30,6 +30,14 @@ HEALTH_METADATA_KEYS = (
 # Keep in sync with node agent HTTP API; shared by local adapter and node_agent/main.py.
 NODE_AGENT_VERSION = "1.18.3"
 
+
+def is_agent_outdated(version: object) -> bool:
+    """True when the agent is older than the one of this panel; an unknown version is not a complaint."""
+    try:
+        return tuple(map(int, str(version).split("."))) < tuple(map(int, NODE_AGENT_VERSION.split(".")))
+    except ValueError:
+        return False
+
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
 
 

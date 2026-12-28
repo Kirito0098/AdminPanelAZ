@@ -205,6 +205,8 @@ export default function NodesPage() {
   const [healthLoading, setHealthLoading] = useState<number | null>(null)
   const [activateLoading, setActivateLoading] = useState<number | null>(null)
   const [updateNodeTarget, setUpdateNodeTarget] = useState<Node | null>(null)
+  /** mTLS молчит: сервер ждёт отдельного согласия отправить ключ узла по HTTP. */
+  const [plainHttpNotice, setPlainHttpNotice] = useState<string | null>(null)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
   const [confirmTarget, setConfirmTarget] = useState<Node | null>(null)
   const [confirmLoading, setConfirmLoading] = useState(false)
@@ -509,6 +511,7 @@ export default function NodesPage() {
   const closeConfirm = () => {
     setConfirmAction(null)
     setConfirmTarget(null)
+    setPlainHttpNotice(null)
   }
 
   const closeSshDialog = () => {
@@ -703,9 +706,9 @@ export default function NodesPage() {
     setConfirmLoading(true)
     try {
       if (action === 'delete') {
-        await deleteNode(target.id)
+        const { message } = await deleteNode(target.id)
         closeConfirm()
-        success('Узел удалён')
+        success(message)
       } else if (action === 'rotate-key') {
         await rotateNodeApiKey(target.id)
         closeConfirm()
@@ -751,7 +754,12 @@ export default function NodesPage() {
         }
       } else if (action === 'switch-http') {
         const wasMtls = nodeTransportId(target) === 'mtls'
-        const preflight = await preflightNodeTransport(target.id, 'http')
+        const body: NodeTransportPatchBody = { transport: 'http', confirm_plain_http: plainHttpNotice !== null }
+        const preflight = await preflightNodeTransport(target.id, body)
+        if (!preflight.ok && preflight.requires_http_confirmation) {
+          setPlainHttpNotice([preflight.message, preflight.hint].filter(Boolean).join('. '))
+          return
+        }
         if (!preflight.ok) {
           const detail = [preflight.message, preflight.hint, preflight.probe_error]
             .filter(Boolean)
@@ -759,13 +767,11 @@ export default function NodesPage() {
           notifyError(detail || 'Переключение на HTTP сейчас невозможно')
           return
         }
-        await patchNodeTransport(target.id, 'http')
+        await patchNodeTransport(target.id, body)
         closeConfirm()
         success(`Способ связи «${target.name}»: HTTP`)
-        if (wasMtls) {
-          warning(
-            'Агент по-прежнему может работать с mTLS. Для полного отключения настройте узел вручную.',
-          )
+        if (wasMtls && isProxyNode(target)) {
+          warning('proxy_agent по-прежнему может работать с mTLS: его настройки меняются на самом сервере.')
         }
         await reloadNodes()
       } else if (action === 'restart-agent') {
@@ -2132,7 +2138,7 @@ export default function NodesPage() {
                 : confirmAction === 'switch-http'
                   ? confirmTarget && nodeTransportId(confirmTarget) === 'ssh'
                     ? 'Переключить на HTTP?'
-                    : 'Сбросить mTLS в панели?'
+                    : 'Вернуть узел на HTTP?'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
                     : ''
@@ -2198,14 +2204,21 @@ export default function NodesPage() {
                         children:
                           'Панель начнёт ходить к агенту напрямую по host:port узла. Агент должен слушать публичный адрес.',
                       }
-                    : {
-                        variant: 'warning',
-                        title: 'Только флаг в панели',
-                        children:
-                          confirmTarget && isProxyNode(confirmTarget)
-                            ? 'Сбрасывается флаг mTLS в базе панели. proxy_agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.'
-                            : 'Сбрасывается флаг mTLS в базе панели. Node agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.',
-                      }
+                    : plainHttpNotice
+                      ? { variant: 'danger', title: 'Ключ узла уйдёт без шифрования', children: plainHttpNotice }
+                      : confirmTarget && isProxyNode(confirmTarget)
+                        ? {
+                            variant: 'warning',
+                            title: 'Только флаг в панели',
+                            children:
+                              'Сбрасывается флаг mTLS в базе панели. proxy_agent может продолжать работать с mTLS — для полного отключения настройте узел вручную.',
+                          }
+                        : {
+                            variant: 'warning',
+                            title: 'Связь станет незашифрованной',
+                            children:
+                              'Панель выключит mTLS на узле, агент перезапустится (5–30 секунд). Чтобы выдать сертификаты заново, после этого снова включите HTTPS + mTLS.',
+                          }
                   : confirmAction === 'restart-agent'
                     ? {
                         variant: 'warning',
@@ -2227,7 +2240,9 @@ export default function NodesPage() {
                 : confirmAction === 'switch-http'
                   ? confirmTarget && nodeTransportId(confirmTarget) === 'ssh'
                     ? 'Переключить на HTTP'
-                    : 'Сбросить mTLS'
+                    : plainHttpNotice
+                      ? 'Всё равно вернуть HTTP'
+                      : 'Вернуть HTTP'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
                     : 'Подтвердить'

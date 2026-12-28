@@ -127,7 +127,7 @@ export async function putProxyDestination(nodeId: number, destinationIp: string)
 }
 
 export async function deleteNode(id: number) {
-  return apiFetch(`/nodes/${id}`, { method: 'DELETE' })
+  return apiFetch<{ message: string }>(`/nodes/${id}`, { method: 'DELETE' })
 }
 
 export async function checkNodeHealth(id: number) {

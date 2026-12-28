@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -231,6 +232,15 @@ def panel_mtls_ready(root: Path | None = None) -> bool:
     return all(p.is_file() for p in (paths.ca_cert, paths.ca_key, paths.panel_cert, paths.panel_key))
 
 
+def panel_ca_ready() -> bool:
+    """True when the CA pair can still sign: a lost panel client pair is reissued from it."""
+    try:
+        _load_ca_material(_mtls_root())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def panel_mtls_dir_writable() -> bool:
     """True when the panel process can create or update files under ``node_agent_mtls_dir``."""
     root = _mtls_root()
@@ -302,16 +312,8 @@ def ensure_panel_mtls_materials(*, force: bool = False) -> PanelMtlsPaths:
     return _create_ca(root)
 
 
-def _agent_common_name(node_id: int, node_name: str) -> str:
-    name = (node_name or "").strip()
-    if name:
-        return name
-    return f"adminpanelaz-node-{node_id}"
-
-
 def generate_agent_cert_for_node(
     node_id: int,
-    node_name: str,
     *,
     force: bool = False,
 ) -> AgentCertPaths:
@@ -330,7 +332,8 @@ def generate_agent_cert_for_node(
 
     agent_key = _generate_client_key()
     agent_cert = _sign_certificate(
-        subject_cn=_agent_common_name(node_id, node_name),
+        # Not the node name: a certificate holds at most 64 bytes, 32 Russian letters.
+        subject_cn=f"adminpanelaz-node-{node_id}",
         issuer_name=ca_name,
         public_key=agent_key.public_key(),
         issuer_key=ca_key,
@@ -343,6 +346,11 @@ def generate_agent_cert_for_node(
 
 def agent_cert_path_for_node(node_id: int, root: Path | None = None) -> Path:
     return _agent_paths(node_id, root).agent_cert
+
+
+def remove_agent_cert_for_node(node_id: int) -> None:
+    """SQLite may give the id of a deleted node to a new one; it must not inherit the private key."""
+    shutil.rmtree(_agent_dir(node_id), ignore_errors=True)
 
 
 def read_agent_bundle_for_node(node_id: int) -> MtlsProvisionBundle:
