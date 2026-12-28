@@ -349,7 +349,7 @@
 - `run_cidr_db_scheduler_loop` — обновление CIDR
 - `run_wg_policy_sync_loop` — синхронизация WG-политик
 - `run_node_sync_reconcile_loop` — сверка HA-групп
-- `run_nightly_idle_restart_loop` — ночной рестарт
+- `run_nightly_idle_restart_loop` — ночной рестарт (по часам сервера; на новых установках выключен)
 - `run_node_key_rotation_loop` — ротация ключей узлов
 - `run_cert_sync_loop` — синхронизация сертификатов
 - `run_retention_loop` — очистка старых данных

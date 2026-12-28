@@ -136,7 +136,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/az-awg2/main/
 Отдельной вкладки на `/awg2` нет — используйте уже существующие экраны:
 
 1. **NOC Мониторинг** — live-пиры AWG 2.0 (online ≈ handshake младше **180 с**), фильтр протокола
-2. **Мониторинг трафика** — накопленный RX/TX, графики и лимиты с `protocol_type=amneziawg2`
+2. **Мониторинг трафика** — накопленный трафик, графики и лимиты с `protocol_type=amneziawg2`
 3. На карточке клиента в **Конфигурациях** ссылка **Статистика** ведёт в трафик
 
 API `GET /api/awg2/monitoring` остаётся для NOC / Telegram Mini App (источник: `awg_stats.py overview` или live `awg show dump`).
