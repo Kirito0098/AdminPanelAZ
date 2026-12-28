@@ -36,7 +36,7 @@ usage() {
   --remove-env          Удалить backend/.env, node_agent.env и proxy_agent.env
   --remove-backups      Удалить архивы панели из BACKUP_ROOT (backend/.env); каталог — если опустел
   --remove-system-config  Удалить /etc/adminpanelaz (ddns.env, mtls, node_agent.env)
-  --keep-agent-pki        С --remove-system-config: оставить /etc/adminpanelaz/mtls (переустановка)
+  --keep-agent-pki        С --remove-system-config: оставить /etc/adminpanelaz/mtls (ключи связи с узлами)
   -y, --yes             Без интерактивных подтверждений
   --skip-confirm        Не спрашивать подтверждение (вызывается из install.sh после своего диалога)
   --help                Показать справку
@@ -119,7 +119,11 @@ confirm_destructive() {
     warn "Будут удалены backend/.env, node_agent.env и proxy_agent.env."
   fi
   if [[ "$REMOVE_SYSTEM_CONFIG" == true ]]; then
-    warn "Будет удалён /etc/adminpanelaz (ddns.env, mtls, node_agent.env)."
+    if [[ "$KEEP_AGENT_PKI" == true ]]; then
+      warn "Будут удалены ddns.env и node_agent.env из /etc/adminpanelaz; ключи связи с узлами (mtls) останутся."
+    else
+      warn "Будет удалён /etc/adminpanelaz (ddns.env, mtls, node_agent.env)."
+    fi
   fi
   if [[ "$REMOVE_BACKUPS" == true ]]; then
     warn "Будут удалены архивы бэкапов панели (каталог — только если в нём больше ничего нет)."

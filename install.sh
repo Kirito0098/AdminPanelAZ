@@ -454,6 +454,12 @@ show_main_menu() {
   done
 }
 
+# База помнит узлы: без /etc/adminpanelaz/mtls поставленная заново панель не свяжется с ними по mTLS.
+keep_node_mtls_with_database() {
+  local -n _keep_args=$1
+  [[ " ${_keep_args[*]} " == *" --purge "* || " ${_keep_args[*]} " == *" --remove-env "* ]] || _keep_args+=(--keep-agent-pki)
+}
+
 collect_uninstall_options() {
   local -n _out_args=$1
   _out_args=(--remove-system-config)
@@ -463,6 +469,7 @@ collect_uninstall_options() {
     if [[ "$PURGE_REPO" == true ]]; then
       _out_args+=(--purge)
     fi
+    keep_node_mtls_with_database _out_args
     return 0
   fi
 
@@ -471,6 +478,7 @@ collect_uninstall_options() {
     if [[ "$PURGE_REPO" == true ]]; then
       _out_args+=(--purge)
     fi
+    keep_node_mtls_with_database _out_args
     return 0
   fi
 
@@ -497,6 +505,7 @@ collect_uninstall_options() {
     _out_args+=(--purge)
     PURGE_REPO=true
   fi
+  keep_node_mtls_with_database _out_args
 }
 
 run_uninstall_action() {

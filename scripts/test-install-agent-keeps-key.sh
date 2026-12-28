@@ -216,4 +216,19 @@ ADMINPANELAZ_CONFIG_DIR="$CONFIG" bash -c '
 [[ ! -e "$CONFIG/mtls" ]] || fail "полное удаление должно убирать PKI"
 echo "  OK"
 
+echo "[test] обычное удаление оставляет ключи узлов вместе с базой, --purge убирает"
+uninstall_options() {
+  bash -c '
+    set -euo pipefail
+    NON_INTERACTIVE=true ACCEPT_DEFAULTS=false PURGE_REPO="$1"
+    eval "$2"
+    collect_uninstall_options args
+    echo "${args[*]}"
+  ' bash "$1" "$(extract "$ROOT_DIR/install.sh" keep_node_mtls_with_database)
+$(extract "$ROOT_DIR/install.sh" collect_uninstall_options)"
+}
+[[ "$(uninstall_options false)" == *--keep-agent-pki* ]] || fail "ключи узлов удаляются, хотя база остаётся"
+[[ "$(uninstall_options true)" != *--keep-agent-pki* ]] || fail "--purge должен убирать ключи узлов"
+echo "  OK"
+
 echo "All agent reinstall checks passed."
