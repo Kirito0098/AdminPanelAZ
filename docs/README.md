@@ -65,6 +65,7 @@
 
 | Тема | Файл |
 |------|------|
+| Подключение роутера Keenetic / Netcraze | [keenetic.md](keenetic.md) |
 | Локальная геолокация (GeoIP) | [GeoIP.md](GeoIP.md) |
 | Все возможности панели, эксплуатация, команды, версии node agent | [vozmozhnosti.md](vozmozhnosti.md) |
 | Telegram (бот, Mini App, уведомления) | [Telegram.md](Telegram.md) |

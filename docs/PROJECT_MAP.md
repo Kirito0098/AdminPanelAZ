@@ -82,6 +82,7 @@
 ├── docs/
 │   ├── README.md                # оглавление пользовательских руководств
 │   ├── konfiguracii.md          # UI: Конфигурации
+│   ├── keenetic.md              # подключение роутера Keenetic (без страницы в UI)
 │   ├── monitoring.md
 │   ├── traffic-monitoring.md
 │   ├── routing-cidr.md
