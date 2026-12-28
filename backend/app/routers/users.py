@@ -1569,6 +1569,14 @@ def update_user(
     if "note" in payload.model_fields_set:
         user.note = (payload.note or "").strip() or None
 
+    if payload.telegram_id is not None:
+        active_web_session_service.end_sessions_after_telegram_change(
+            db,
+            user,
+            old_telegram_id=old_telegram_id,
+            keep_session_id=bearer_session_id(request) if current_user.id == user.id else None,
+        )
+
     cascade_warning: str | None = None
     if access_until_updated:
         # Cascade only on a real change — otherwise every unrelated save
@@ -1593,12 +1601,6 @@ def update_user(
         )
         db.refresh(user)
     if payload.telegram_id is not None:
-        active_web_session_service.end_sessions_after_telegram_change(
-            db,
-            user,
-            old_telegram_id=old_telegram_id,
-            keep_session_id=bearer_session_id(request) if current_user.id == user.id else None,
-        )
         notify_telegram_unlinked(
             db,
             old_telegram_id=old_telegram_id,

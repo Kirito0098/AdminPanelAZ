@@ -436,6 +436,9 @@ def update_admin_notify_settings(
             admin.telegram_id = tg_id
         else:
             admin.telegram_id = None
+        active_web_session_service.end_sessions_after_telegram_change(
+            db, admin, old_telegram_id=old_telegram_id, keep_session_id=keep_session_id
+        )
     if payload.events is not None:
         merged = admin.merged_tg_notify_events()
         for key in DEFAULT_TG_NOTIFY_EVENTS:
@@ -449,9 +452,6 @@ def update_admin_notify_settings(
     db.commit()
     db.refresh(admin)
     if payload.telegram_id is not None:
-        active_web_session_service.end_sessions_after_telegram_change(
-            db, admin, old_telegram_id=old_telegram_id, keep_session_id=keep_session_id
-        )
         notify_telegram_unlinked(
             db,
             old_telegram_id=old_telegram_id,
