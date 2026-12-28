@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.services.plural import CLIENTS, plural_ru
@@ -164,10 +165,18 @@ def _get_config_for_active_node(db: Session, config_id: int) -> VpnConfig | None
 
 
 def _get_config_for_viewer(db: Session, current_user: User, config_id: int) -> VpnConfig | None:
-    if current_user.role == UserRole.admin:
-        return _get_config_for_active_node(db, config_id)
-    config = db.get(VpnConfig, config_id)
-    return config if config is not None and config.ha_primary_config_id is None else None
+    config = _get_config_for_active_node(db, config_id)
+    if config is not None or current_user.role == UserRole.admin:
+        return config
+    return (
+        db.query(VpnConfig)
+        .filter(
+            VpnConfig.id == config_id,
+            VpnConfig.owner_id == current_user.id,
+            VpnConfig.ha_primary_config_id.is_(None),
+        )
+        .first()
+    )
 
 
 def _ha_info_for_config(
@@ -269,11 +278,18 @@ def _to_response(
 
 
 def _list_accessible_configs(db: Session, current_user: User) -> list[VpnConfig]:
-    """Админ работает с активным узлом; абонент узел не переключает и видит свои конфиги на всех."""
+    """Админ работает с активным узлом; абонент узел не переключает и видит свои конфиги на всех.
+
+    Доп. доступ выдан по имени без узла, поэтому действует только на активном: на другом
+    узле то же имя может быть у чужого клиента.
+    """
     if current_user.role == UserRole.admin:
         query = _scoped_config_query(db)
     else:
-        query = db.query(VpnConfig).filter(VpnConfig.ha_primary_config_id.is_(None))
+        query = db.query(VpnConfig).filter(
+            VpnConfig.ha_primary_config_id.is_(None),
+            or_(VpnConfig.owner_id == current_user.id, VpnConfig.node_id == _scoped_config_node_id(db)),
+        )
     return list_accessible_configs(db, current_user, query)
 
 
