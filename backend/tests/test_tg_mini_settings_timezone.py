@@ -33,3 +33,13 @@ def _user(**kwargs) -> User:
 def test_settings_returns_expected_timezone(user_kwargs, expected_timezone):
     result = tg_settings.mini_settings(db=None, current_user=_user(**user_kwargs))
     assert result["timezone"] == expected_timezone
+
+
+def test_settings_open_when_the_active_node_is_unreachable(monkeypatch):
+    def unreachable(_db):
+        raise RuntimeError("node offline")
+
+    monkeypatch.setattr(tg_settings, "get_active_adapter", unreachable)
+    admin = User(username="root", password_hash="x", role=UserRole.admin, is_active=True)
+
+    assert tg_settings.mini_settings(db=None, current_user=admin)["server_ip"] == ""

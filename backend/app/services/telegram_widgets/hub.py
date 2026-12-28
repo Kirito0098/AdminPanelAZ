@@ -464,7 +464,7 @@ def _configs_view(db: Session, user: User) -> dict | None:
                 "p": protocol_badge(str(config.vpn_type.value)),
                 "nd": str(labels.get(config.node_id, config.node_id))[:14],
                 "d": expiry.strftime("%d.%m.%y") if isinstance(expiry, datetime) else "",
-                "t": human_bytes(traffic.get((config.client_name or "").lower(), 0)) or "0 B",
+                "t": human_bytes(traffic.get((config.node_id, (config.client_name or "").lower()), 0)) or "0 B",
             }
         )
     return {"n": len(configs), "c": items}

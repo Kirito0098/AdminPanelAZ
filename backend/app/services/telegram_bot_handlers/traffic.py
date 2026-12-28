@@ -7,18 +7,21 @@ from html import escape
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Node, User
+from app.models import Node, NodeStatus, User
+from app.schemas import TrafficClientRow
+from app.services import telegram_bot_i18n as i18n
+from app.services.config_access import accessible_client_names
 from app.services.node_adapter import node_quick_read
 from app.services.node_manager import get_active_node
-from app.services.config_access import accessible_client_names
 from app.services.telegram_api import send_message
+from app.services.telegram_bot_data import list_user_configs
 from app.services.telegram_bot_handlers.base import BotContext, is_admin, unlinked_message
 from app.services.telegram_bot_handlers.ui import nav_footer_keyboard, send_or_edit
-from app.services.traffic.active_clients import live_active_names_for_node
+from app.services.traffic.active_clients import db_active_names_by_protocol, live_active_names_by_protocol_for_node
 from app.services.traffic.collector import TrafficCollectorService
+from app.services.traffic.ha_aggregate import resolve_traffic_scope
 from app.services.traffic.period import resolve_traffic_period
 from app.services.traffic_limit import human_bytes
-from app.services import telegram_bot_i18n as i18n
 
 settings = get_settings()
 _TOP_LIMIT = 5
@@ -26,16 +29,18 @@ _MEDALS = ("🥇", "🥈", "🥉", "4.", "5.")
 
 
 def _aggregate_clients(rows) -> list[dict]:
-    by_key: dict[str, dict] = {}
-    for row in rows:
+    """``rows`` are (node_id, row): the same name on two nodes is two clients."""
+    by_key: dict[tuple[int, str], dict] = {}
+    for node_id, row in rows:
         name = (row.common_name or "").strip()
         if not name:
             continue
-        key = name.lower()
+        key = (node_id, name.lower())
         bucket = by_key.get(key)
         if bucket is None:
             bucket = {
                 "name": name,
+                "node_id": node_id,
                 "traffic_1d": 0,
                 "total_bytes": 0,
                 "is_active": False,
@@ -67,13 +72,19 @@ def _format_top_lines(top: list[dict], *, limit: int = _TOP_LIMIT) -> str:
     return "\n".join(lines) if lines else i18n.TRAFFIC_TOP_EMPTY
 
 
-@node_quick_read()
-def collect_traffic(db: Session, user: User) -> tuple[list[dict], Node, str]:
-    """Агрегированные клиенты + узел. ``reason``: ``none`` | ``nostats`` | ``""``."""
+def _subscriber_nodes(db: Session, user: User) -> list[Node]:
+    """Every node where the user has configs; the panel's active node means nothing to a subscriber."""
+    node_ids = {config.node_id for config in list_user_configs(db, user)}
+    if not node_ids:
+        return []
+    return db.query(Node).filter(Node.id.in_(node_ids)).order_by(Node.name).all()
 
-    node = get_active_node(db)
-    collector = TrafficCollectorService(db, node.id)
-    active_names = live_active_names_for_node(db, node)
+
+@node_quick_read()
+def collect_traffic(db: Session, user: User) -> tuple[list[dict], list[Node], str]:
+    """Агрегированные клиенты + узлы. ``reason``: ``none`` | ``nostats`` | ``""``."""
+
+    nodes = [get_active_node(db)] if is_admin(user) else _subscriber_nodes(db, user)
     window = resolve_traffic_period(
         period="1d",
         from_s=None,
@@ -81,27 +92,38 @@ def collect_traffic(db: Session, user: User) -> tuple[list[dict], Node, str]:
         retention_days=settings.traffic_sample_retention_days,
         tz_name="UTC",
     )
-    rows, _summary = collector.get_summary(
-        active_names, settings.traffic_db_stale_seconds, period_window=window
-    )
+    found: list[tuple[int, TrafficClientRow]] = []
+    for node in nodes:
+        scope = resolve_traffic_scope(db, node.id)
+        active = {
+            member.id: (
+                db_active_names_by_protocol(db, member.id)
+                if member.status == NodeStatus.offline
+                else live_active_names_by_protocol_for_node(db, member)
+            )
+            for member in db.query(Node).filter(Node.id.in_(scope.node_ids))
+        }
+        rows, _summary = TrafficCollectorService(db, node.id).get_summary(
+            set(),
+            settings.traffic_db_stale_seconds,
+            node_ids=scope.node_ids,
+            active_by_node_protocol=active,
+            period_window=window,
+        )
+        allowed = accessible_client_names(db, user, node_id=node.id)
+        folded = None if allowed is None else {name.lower() for name in allowed}
+        found += [(node.id, row) for row in rows if folded is None or (row.common_name or "").lower() in folded]
 
+    clients = _aggregate_clients(found)
     if is_admin(user):
-        return _aggregate_clients(rows), node, ""
-
-    allowed = accessible_client_names(db, user, node_id=node.id) or set()
-    owned_lower = {name.lower() for name in allowed}
-    if not owned_lower:
-        return [], node, "none"
-    clients = _aggregate_clients(
-        [row for row in rows if (row.common_name or "").lower() in owned_lower],
-    )
-    return clients, node, ("" if clients else "nostats")
+        return clients, nodes, ""
+    return clients, nodes, "none" if not nodes else ("" if clients else "nostats")
 
 
-def traffic_by_client(db: Session, user: User) -> dict[str, int]:
-    """Трафик за сутки по имени клиента (нижний регистр), для карточки конфигов."""
-    clients, _node, _reason = collect_traffic(db, user)
-    return {str(item["name"]).lower(): int(item["traffic_1d"]) for item in clients}
+def traffic_by_client(db: Session, user: User) -> dict[tuple[int, str], int]:
+    """Трафик за сутки по узлу и имени клиента (нижний регистр), для карточки конфигов."""
+    clients, _nodes, _reason = collect_traffic(db, user)
+    return {(item["node_id"], str(item["name"]).lower()): int(item["traffic_1d"]) for item in clients}
 
 
 def traffic_snapshot(
@@ -112,7 +134,7 @@ def traffic_snapshot(
 ) -> tuple[dict | None, str]:
     """Сводка трафика для экрана и виджета. ``reason``: ``none`` | ``nostats``."""
 
-    clients, node, reason = collect_traffic(db, user)
+    clients, nodes, reason = collect_traffic(db, user)
     if reason == "none":
         return None, "none"
     if not clients:
@@ -139,7 +161,7 @@ def traffic_snapshot(
         {
             "title": title,
             "scope_hint": scope_hint,
-            "node": str(node.name or ""),
+            "node": ", ".join(str(node.name or "") for node in nodes),
             "count": len(clients),
             "active": sum(1 for item in clients if item["is_active"]),
             "traffic_1d": human_bytes(sum(item["traffic_1d"] for item in clients)) or "0 B",

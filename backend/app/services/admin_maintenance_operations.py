@@ -81,15 +81,19 @@ def run_doall(db: Session, actor: AdminActor):
             },
         )
     assert_heavy_apply_idle(db)
+    # The node is fixed now: a switch while the task waits in the queue must not redirect it.
+    active_node = get_active_node(db)
+    node_id, node_name = active_node.id, active_node.name
 
     def _callable(progress_updater=None):
         from app.database import SessionLocal
 
         worker_db = SessionLocal()
         try:
-            adapter = get_active_adapter(worker_db)
-            node = get_active_node(worker_db)
-            node_id, node_name = node.id, node.name
+            node = worker_db.get(Node, node_id)
+            if node is None:
+                raise ValueError(f"Узел «{node_name}» удалён из панели")
+            adapter = get_adapter_for_node(node)
             hosts = load_node_remote_hosts(worker_db, node_id)
             ensure_openvpn_multihome = bool(node.openvpn_multihome)
             try:

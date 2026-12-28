@@ -270,7 +270,7 @@ def test_configs_view_lists_config_with_traffic(monkeypatch):
     )
     monkeypatch.setattr(
         "app.services.telegram_bot_handlers.traffic.traffic_by_client",
-        lambda db, user: {"ivan-phone": 1024},
+        lambda db, user: {(1, "ivan-phone"): 1024},
     )
 
     state = asyncio.run(hub.build_state(db, telegram_id="42", view="configs"))
@@ -280,7 +280,7 @@ def test_configs_view_lists_config_with_traffic(monkeypatch):
     assert item["p"] == "WG/AWG 1.5"
     assert item["nd"] == "nl-1"
     assert item["d"] == "31.12.26"
-    assert item["t"]
+    assert item["t"] == "1.0 KB"
 
 
 def test_awg2_module_label_is_unified(monkeypatch):
