@@ -11,6 +11,7 @@ import pytest
 
 from app.models import UserRole
 from app.services.telegram_bot_handlers import settings_backups as sb
+from app.services.telegram_bot_handlers.ui import confirm_button
 
 MOD = "app.services.telegram_bot_handlers.settings_backups"
 
@@ -76,6 +77,13 @@ def test_restore_targets_confirmed_archive_after_list_shifts():
     assert result.restore.call_args.args[1].file_name == OLD.file_name
 
 
+def test_restore_button_works_only_once():
+    do_rst = _confirm_callback("rst", OLD, [OLD, OLDER])
+
+    assert _run(do_rst, [OLD, OLDER]).restore.call_count == 1
+    assert _run(do_rst, [OLD, OLDER]).restore.call_count == 0
+
+
 def test_restore_reports_overlay_warnings():
     do_rst = _confirm_callback("rst", OLD, [OLD, OLDER])
 
@@ -112,6 +120,7 @@ def test_restore_of_vanished_archive_is_refused():
 
 @pytest.mark.parametrize("data", ["st:bk:do:rst:0", "st:bk:do:del:1", "st:bk:do:rst:", "st:bk:do:rst:zz"])
 def test_legacy_index_callbacks_do_nothing(data):
+    confirm_button(_ctx(), "", data)
     result = _run(data, [OLD, OLDER])
 
     result.restore.assert_not_called()

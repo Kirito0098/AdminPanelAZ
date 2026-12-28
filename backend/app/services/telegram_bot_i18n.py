@@ -534,6 +534,9 @@ BK_ARCHIVE_COUNT_LINE = "Архивов на сервере: <b>{count}</b>"
 BK_LAST_TITLE = "Последние:"
 BK_ENTRY_LINE = "• <code>{file_name}</code> ({size})"
 BK_ENTRY_INDEXED_LINE = "{index}. <code>{file_name}</code>\n   {size} · {created_at}"
+CONFIRM_BUTTON_EXPIRED = (
+    "⌛ Кнопка уже использована или устарела, ничего не выполнено. Откройте раздел заново: /settings"
+)
 BK_NOT_FOUND = "❌ Архив не найден."
 BK_CREATE_PROMPT = "Создать бэкап сейчас?\nСостав: панель, конфиги VPN и включённые AZ/AWG 2.0."
 BK_DELETE_PROMPT = "⚠️ Удалить архив?\n<code>{file_name}</code>"

@@ -22,6 +22,7 @@ from app.services.telegram_bot_handlers.settings import (
     _require_admin_ctx,
     _send_or_edit,
 )
+from app.services.telegram_bot_handlers.ui import confirm_button, take_confirmation
 
 _REBOOT_STATUS_ICON = {
     NodeStatus.online: "🟢",
@@ -144,7 +145,7 @@ async def _show_reboot_execute_confirm(
     markup = inline_keyboard(
         [
             [
-                inline_button(i18n.BTN_MNT_REBOOT_EXECUTE, callback_data=f"st:mnt:reboot:do:{node_id}"),
+                confirm_button(ctx, i18n.BTN_MNT_REBOOT_EXECUTE, callback_data=f"st:mnt:reboot:do:{node_id}"),
                 inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
             ]
         ]
@@ -202,6 +203,9 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
 
     rest = data[len("st:mnt") :].lstrip(":")
 
+    if rest.startswith(("do:", "reboot:do:")) and not await take_confirmation(ctx, data):
+        return
+
     try:
         if rest == "":
             await handle_settings_maintenance(ctx, message_id=message_id)
@@ -220,7 +224,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_START, callback_data="st:mnt:do:doall"),
+                        confirm_button(ctx, i18n.MNT_BTN_START, callback_data="st:mnt:do:doall"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
@@ -252,7 +256,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_RECREATE_CONFIRM, callback_data="st:mnt:do:recreate"),
+                        confirm_button(ctx, i18n.MNT_BTN_RECREATE_CONFIRM, callback_data="st:mnt:do:recreate"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt"),
                     ]
                 ]
@@ -284,7 +288,7 @@ async def handle_maintenance_callback(ctx: BotContext, data: str, *, message_id:
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.MNT_BTN_RESTART, callback_data=f"st:mnt:do:rst:{idx}"),
+                        confirm_button(ctx, i18n.MNT_BTN_RESTART, callback_data=f"st:mnt:do:rst:{idx}"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:mnt:svc"),
                     ]
                 ]

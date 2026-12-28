@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from app.services.shared_state import pop_state, put_state
 from app.services.telegram_api import edit_message_text, send_message
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
 from app.services import telegram_bot_i18n as i18n
@@ -11,6 +12,27 @@ from app.services import telegram_bot_i18n as i18n
 # Telegram requires non-empty text; invisible separator for keyboard-only messages.
 
 ROLE_LABELS: dict[str, str] = i18n.ROLE_LABELS
+
+
+_CONFIRM_NAMESPACE = "telegram_bot_confirm"
+_CONFIRM_TTL = timedelta(minutes=15)
+
+
+def confirm_button(ctx: BotContext, label: str, callback_data: str) -> dict:
+    """Button that runs a dangerous action: works once and only for 15 minutes.
+
+    The message with it stays in the chat, so a press months later must not repeat the action.
+    """
+    put_state(_CONFIRM_NAMESPACE, f"{ctx.telegram_user_id}:{callback_data}", {}, ttl=_CONFIRM_TTL)
+    return inline_button(label, callback_data=callback_data)
+
+
+async def take_confirmation(ctx: BotContext, callback_data: str) -> bool:
+    """Use up the confirmation; tells the admin when the button is old or already pressed."""
+    if pop_state(_CONFIRM_NAMESPACE, f"{ctx.telegram_user_id}:{callback_data}") is not None:
+        return True
+    await send_message(ctx.bot_token, ctx.chat_id, i18n.CONFIRM_BUTTON_EXPIRED)
+    return False
 
 
 def role_label(role: str | None) -> str:

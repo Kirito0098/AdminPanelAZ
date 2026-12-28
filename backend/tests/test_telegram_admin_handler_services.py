@@ -24,6 +24,7 @@ from app.services.telegram_bot_handlers import settings_fsm
 from app.services.telegram_bot_handlers import settings_monitor as sm
 from app.services.telegram_bot_handlers import settings_security as sec
 from app.services.telegram_bot_handlers.base import BotContext, TelegramBotSettingsSnapshot
+from app.services.telegram_bot_handlers.ui import confirm_button
 
 
 @pytest.fixture()
@@ -223,6 +224,7 @@ def test_manual_backup_from_bot_honors_configured_toggles(
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("router must not be called")),
     )
 
+    confirm_button(_ctx(db, admin), "", "st:bk:do:create")
     asyncio.run(sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5))
 
     payload = captured["payload"]
@@ -269,6 +271,7 @@ def test_backup_create_handler_does_not_block_event_loop(db: Session, admin: Use
     _set_setting(db, "backup_awg2_enabled", "false")
     db.commit()
 
+    confirm_button(_ctx(db, admin), "", "st:bk:do:create")
     asyncio.run(sb.handle_backups_callback(_ctx(db, admin), "st:bk:do:create", message_id=5))
 
     assert on_loop_thread == [False]
@@ -307,6 +310,7 @@ def test_reboot_from_bot_does_not_call_router_and_runs_in_service(db: Session, a
     monkeypatch.setattr(smnt, "send_message", AsyncMock())
     monkeypatch.setattr(smnt, "_require_admin_ctx", AsyncMock(return_value=True))
 
+    confirm_button(_ctx(db, admin), "", "st:mnt:reboot:do:7")
     asyncio.run(smnt.handle_maintenance_callback(_ctx(db, admin), "st:mnt:reboot:do:7", message_id=5))
 
     assert called["payload"].node_id == 7

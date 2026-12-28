@@ -22,6 +22,7 @@ from app.services.telegram_bot_handlers.settings import (
     _require_admin_ctx,
     _send_or_edit,
 )
+from app.services.telegram_bot_handlers.ui import confirm_button, take_confirmation
 
 _LIST_PAGE_SIZE = 5
 _BACKUP_TOKEN_LEN = 16
@@ -260,6 +261,9 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
 
     rest = data[len("st:bk") :].lstrip(":")
 
+    if rest.startswith("do:") and not await take_confirmation(ctx, data):
+        return
+
     try:
         if rest == "":
             await handle_settings_backups(ctx, message_id=message_id)
@@ -358,7 +362,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
+                        confirm_button(ctx, i18n.BK_BTN_CREATE_CONFIRM, callback_data="st:bk:do:create"),
                         inline_button(i18n.BTN_CANCEL, callback_data="st:bk"),
                     ]
                 ]
@@ -414,7 +418,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
+                        confirm_button(ctx, i18n.BK_BTN_DELETE_CONFIRM, callback_data=f"st:bk:do:del:{token}"),
                         inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
@@ -451,7 +455,7 @@ async def handle_backups_callback(ctx: BotContext, data: str, *, message_id: int
             markup = inline_keyboard(
                 [
                     [
-                        inline_button(i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}"),
+                        confirm_button(ctx, i18n.BK_BTN_RESTORE_CONFIRM, callback_data=f"st:bk:do:rst:{token}"),
                         inline_button(i18n.BTN_CANCEL, callback_data=f"st:bk:p:{idx // _LIST_PAGE_SIZE}"),
                     ]
                 ]
