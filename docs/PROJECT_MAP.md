@@ -209,7 +209,7 @@
 | Роутер | Домен |
 |--------|-------|
 | `auth`, `session`, `users` | Аутентификация, 2FA, пользователи, роли |
-| `configs`, `configs_bulk`, `config_tags`, `client_templates`, `client_access` | VPN-клиенты, массовые операции, теги, шаблоны, блокировки, лимиты, сроки (`access_until`) |
+| `configs`, `configs_bulk`, `config_tags`, `client_access` | VPN-клиенты, массовые операции, теги, блокировки, лимиты, сроки (`access_until`) |
 | `client_portal`, `public_portal`, `unlock_codes` | Подписка: admin API ссылок портала (`/portal`, `c_…` / `u_…`), публичный портал без входа (`/public/portal/{token}`, redeem), unlock-ключи |
 | `nodes` | Управление узлами, health, обновления; **admin** `GET/PUT /nodes/{id}/remote-hosts` → `{ hosts, warnings }` (список OpenVPN remote в БД; непустой PUT best-effort пишет `hosts[0]` в `OPENVPN_HOST`); **admin** `POST /nodes/{id}/remote-hosts/allow-first` → `{ added, host, detail?, warnings }` (идемпотентно дописать `hosts[0]` в `allow-ips.txt` + apply); **admin** `POST /nodes/ssh-host-key/discover` (отпечаток SSH host key для подтверждения) и поле `ssh_host_key_fingerprint` в `NodeResponse`; при `proxy_nodes`: CRUD `node_kind=proxy` (default port 9101); **admin** `GET/PUT /nodes/{id}/proxy/status`, `PUT /nodes/{id}/proxy/destination`, `GET /nodes/{id}/proxy/mappings` (handler-level toggle, `/api/nodes` в ALWAYS_ALLOWED) |
 | `node_sync` | HA / sync groups (`/nodes/sync-groups`) |
