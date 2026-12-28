@@ -1765,6 +1765,43 @@ def _migrate_revoke_unmanaged_client_portal_links() -> None:
         logger.info("DB migration: revoked client portal links without manage rights rows=%s", revoked)
 
 
+_USER_PORTAL_EXPIRED_LINKS_MARKER = "migration_user_portal_expired_links_revoked_done"
+
+
+def _migrate_revoke_expired_user_portal_links() -> None:
+    """One-shot: subscriber links lost their term, so the ones already past it must not open again."""
+    if not {"user_portal_tokens", "app_settings"} <= set(inspect(engine).get_table_names()):
+        return
+    from app.services.portal_link_settings import get_portal_link_ttl_days
+
+    with Session(bind=engine) as session:
+        ttl_days = get_portal_link_ttl_days(session)
+    with _migration_transaction() as conn:
+        if conn.execute(
+            text("SELECT value FROM app_settings WHERE key = :key"),
+            {"key": _USER_PORTAL_EXPIRED_LINKS_MARKER},
+        ).scalar():
+            return
+        revoked = 0
+        if ttl_days > 0:
+            revoked = conn.execute(
+                text(
+                    """
+                    UPDATE user_portal_tokens
+                    SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE revoked_at IS NULL AND created_at <= datetime('now', :term)
+                    """
+                ),
+                {"term": f"-{ttl_days} days"},
+            ).rowcount
+        conn.execute(
+            text("INSERT INTO app_settings (key, value) VALUES (:key, '1')"),
+            {"key": _USER_PORTAL_EXPIRED_LINKS_MARKER},
+        )
+    if revoked:
+        logger.info("DB migration: revoked expired user portal links rows=%s", revoked)
+
+
 def _migrate_user_portal_tokens_table() -> None:
     """Create user_portal_tokens and enforce one active token per user."""
     inspector = inspect(engine)
@@ -2010,6 +2047,7 @@ def _run_db_migrations() -> None:
     _migrate_telegram_widgets()
     _migrate_user_portal_banner()
     _migrate_revoke_unmanaged_client_portal_links()
+    _migrate_revoke_expired_user_portal_links()
 
 
 def _migrate_users_provisioning() -> None:
