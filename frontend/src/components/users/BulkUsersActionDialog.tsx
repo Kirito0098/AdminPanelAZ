@@ -141,6 +141,7 @@ export default function BulkUsersActionDialog({
               onChange={(e) => setDays(e.target.value)}
               className="h-9 w-32"
             />
+            <p className="text-xs text-muted-foreground">Бессрочные абоненты останутся бессрочными.</p>
           </div>
         )}
 

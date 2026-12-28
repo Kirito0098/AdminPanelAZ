@@ -327,6 +327,7 @@ function ClientActionsDialog({
   const [limitGb, setLimitGb] = useState('')
   const [limitError, setLimitError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'suspend' | 'delete' | null>(null)
+  const [termDays, setTermDays] = useState<number | null>(null)
   const [history, setHistory] = useState<UserHistoryEntry[]>([])
   const [stats, setStats] = useState<UserStatsResponse | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -343,6 +344,7 @@ function ClientActionsDialog({
     setTab('actions')
     setReason('Заблокирован администратором')
     setConfirm(null)
+    setTermDays(null)
     setLimitGb(
       user?.traffic_limit_bytes ? String(Math.round(user.traffic_limit_bytes / 1024 ** 3)) : '',
     )
@@ -357,6 +359,11 @@ function ClientActionsDialog({
     setQuota(user?.config_quota != null ? String(user.config_quota) : '')
     setVisibility(user?.visible_vpn_profiles?.protocols ?? [])
   }, [user])
+
+  const extend = (days: number) => {
+    if (user?.access_until) onExtend(days)
+    else setTermDays(days)
+  }
 
   const loadHistory = (userId: number) => {
     setDetailLoading(true)
@@ -476,7 +483,7 @@ function ClientActionsDialog({
                   variant="outline"
                   className="flex-1 gap-1.5"
                   disabled={busy}
-                  onClick={() => onExtend(30)}
+                  onClick={() => extend(30)}
                 >
                   <CalendarPlus size={15} /> +30 дн.
                 </Button>
@@ -485,7 +492,7 @@ function ClientActionsDialog({
                   variant="outline"
                   className="flex-1 gap-1.5"
                   disabled={busy}
-                  onClick={() => onExtend(60)}
+                  onClick={() => extend(60)}
                 >
                   <CalendarPlus size={15} /> +60 дн.
                 </Button>
@@ -705,6 +712,18 @@ function ClientActionsDialog({
             if (await onSuspend(reason.trim() || null)) setConfirm(null)
           }}
           onCancel={() => setConfirm(null)}
+        />
+        <MiniConfirmDialog
+          open={termDays !== null}
+          title="Поставить срок?"
+          description={`Сейчас доступ бессрочный. После продления он закончится через ${termDays} дн.`}
+          confirmLabel="Поставить срок"
+          busy={busy}
+          onConfirm={() => {
+            if (termDays !== null) onExtend(termDays)
+            setTermDays(null)
+          }}
+          onCancel={() => setTermDays(null)}
         />
         <MiniConfirmDialog
           open={confirm === 'delete'}

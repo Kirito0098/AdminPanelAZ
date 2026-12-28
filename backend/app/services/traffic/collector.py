@@ -7,7 +7,7 @@ from threading import Lock
 from sqlalchemy import func, true
 from sqlalchemy.orm import Session
 
-from app.models import Node, TrafficSessionState, UserTrafficSample, UserTrafficStatProtocol
+from app.models import Node, TrafficSessionState, User, UserTrafficSample, UserTrafficStatProtocol, VpnConfig
 from app.schemas import (
     OpenVpnClient,
     TrafficClientRow,
@@ -211,6 +211,7 @@ class TrafficCollectorService:
 
         seen_keys: set[str] = set()
         samples_added = 0
+        used_by_client: dict[tuple[str, str], int] = {}
 
         for status_row in status_rows:
             profile = status_row.get("profile", "unknown")
@@ -302,6 +303,10 @@ class TrafficCollectorService:
                         created_at=now,
                     ))
                     samples_added += 1
+                    client_key = (common_name.lower(), protocol_from_profile(profile))
+                    used_by_client[client_key] = (
+                        used_by_client.get(client_key, 0) + max(delta_rx, 0) + max(delta_tx, 0)
+                    )
 
                 if is_antizapret:
                     user_stat.total_received_antizapret = int(user_stat.total_received_antizapret or 0) + max(delta_rx, 0)
@@ -324,8 +329,25 @@ class TrafficCollectorService:
                 session_state.is_active = False
                 session_state.ended_at = now
 
+        self._add_to_owner_counters(used_by_client)
         self.db.commit()
         return {"samples_added": samples_added, "active_sessions": len(seen_keys)}
+
+    def _add_to_owner_counters(self, used_by_client: dict[tuple[str, str], int]) -> None:
+        """Count traffic to the owner of the client on this very node; HA replica rows carry the same owner."""
+        if not used_by_client:
+            return
+        used_by_owner: dict[int, int] = {}
+        for client_name, vpn_type, owner_id in self.db.query(
+            VpnConfig.client_name, VpnConfig.vpn_type, VpnConfig.owner_id
+        ).filter(VpnConfig.node_id == self.node_id, VpnConfig.owner_id.isnot(None)):
+            used = used_by_client.get((client_name.strip().lower(), vpn_type.value), 0)
+            if used:
+                used_by_owner[owner_id] = used_by_owner.get(owner_id, 0) + used
+        for owner_id, used in used_by_owner.items():
+            self.db.query(User).filter(User.id == owner_id).update(
+                {User.traffic_used_bytes: User.traffic_used_bytes + used}, synchronize_session=False
+            )
 
     def get_summary(
         self,

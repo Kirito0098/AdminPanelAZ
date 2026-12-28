@@ -470,7 +470,7 @@ def _user_list_traffic(
     """Потреблённый трафик и последняя активность для списка (только при traffic_sync)."""
     from sqlalchemy import func
 
-    from app.services.user_traffic_limit import users_consumed_bytes
+    from app.services.user_traffic_limit import user_consumed_bytes
 
     consumed: dict[int, int] = {}
     last_seen: dict[int, datetime | None] = {}
@@ -498,7 +498,7 @@ def _user_list_traffic(
             .all()
         )
         name_seen = {r[0]: r[1] for r in rows}
-    consumed = users_consumed_bytes(db, users, names_by_user)
+    consumed = {u.id: user_consumed_bytes(u) for u in users if u.traffic_limit_bytes and u.traffic_counter_reset_at}
     for u in users:
         names = names_by_user.get(u.id, set())
         if not names:
@@ -1840,7 +1840,7 @@ def get_provisioning(
     from app.services.user_traffic_limit import user_consumed_bytes
 
     grace_hold = grace_hold_view(user, get_grace_months(db))
-    consumed = user_consumed_bytes(db, user)
+    consumed = user_consumed_bytes(user)
     online = bool(_user_list_online(db, [user]).get(user.id, False))
 
     return UserProvisioningCard(
@@ -2551,12 +2551,16 @@ def bulk_users(
     warnings: list[str] = []
     notify_ids: list[int] = []
     succeeded = 0
+    unlimited = 0
     for uid in payload.user_ids:
         user = db.get(User, uid)
         if user is None:
             failed.append(BulkUsersFailure(user_id=uid, username="", error="Пользователь не найден"))
             continue
         username = user.username
+        if payload.action == "extend" and user.access_until is None:
+            unlimited += 1
+            continue
         try:
             warning = _apply_bulk_action(db, user, payload, current_user, request)
             succeeded += 1
@@ -2577,6 +2581,8 @@ def bulk_users(
             db.rollback()
             logger.exception("bulk users action=%s user=%s failed", payload.action, uid)
             failed.append(BulkUsersFailure(user_id=uid, username=username, error=str(exc)))
+    if unlimited:
+        warnings.append(f"Бессрочных абонентов пропущено: {unlimited}. Срок им можно задать в карточке")
     # Одна фоновая рассылка на всю операцию: раньше на каждого абонента создавался
     # отдельный демон-поток send_tg_message, а токен читался из БД в цикле.
     notified = 0

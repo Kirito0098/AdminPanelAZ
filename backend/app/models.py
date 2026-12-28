@@ -17,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database import Base
 from app.cidr_models import ProviderCidr  # noqa: F401 — re-export for backward-compatible imports
@@ -123,6 +123,8 @@ class User(Base):
     )
     traffic_limit_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     traffic_counter_reset_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Usage since the reset, added by the traffic collector: statistics are pruned and configs are deleted.
+    traffic_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     # Chat abonent ↔ admin: время входа в режим переписки (None — режим выключен).
     chat_mode_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     traffic_limit_blocked: Mapped[bool] = mapped_column(
@@ -136,6 +138,11 @@ class User(Base):
     vpn_configs: Mapped[list["VpnConfig"]] = relationship(back_populates="owner")
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(back_populates="user")
     webauthn_credentials: Mapped[list["WebAuthnCredential"]] = relationship(back_populates="user")
+
+    @validates("traffic_counter_reset_at")
+    def _restart_traffic_counter(self, _key: str, value: datetime | None) -> datetime | None:
+        self.traffic_used_bytes = 0
+        return value
 
     def get_tg_notify_events(self) -> dict[str, bool]:
         try:

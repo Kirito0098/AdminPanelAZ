@@ -1,5 +1,6 @@
 """Bulk user operations: guards + report."""
 
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -89,21 +90,24 @@ def test_bulk_requires_admin(db):
     assert r.status_code in (401, 403)
 
 
-def test_bulk_extend_adds_days(client, db):
+def test_bulk_extend_adds_days_and_keeps_unlimited(client, db):
     a = _user(db, "alice")
     b = _user(db, "bob")
+    a.access_until = datetime(2020, 1, 1)
+    db.commit()
     r = client.post(
         "/api/users/bulk", json={"action": "extend", "user_ids": [a.id, b.id], "days": 30}
     )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["total"] == 2
-    assert body["succeeded"] == 2
+    assert body["succeeded"] == 1
     assert body["failed"] == []
+    assert body["warnings"]
     db.refresh(a)
     db.refresh(b)
-    assert a.access_until is not None
-    assert b.access_until is not None
+    assert a.access_until > datetime(2020, 1, 2)
+    assert b.access_until is None
 
 
 def test_bulk_suspend_reports_admin_failure(client, db, admin):

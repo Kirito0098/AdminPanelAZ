@@ -1,4 +1,4 @@
-"""Per-user traffic accounting: `since=` window and `user_consumed_bytes` (Stage 3, Task 5).
+"""Per-user traffic accounting: the counter on the user row and its enforcement (Stage 3, Task 5).
 
 Also covers the admin traffic-limit API (PATCH /users/{id} + traffic-counter reset) —
 Stage 3, Task 11.
@@ -8,12 +8,14 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import text
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import database
 from app.auth import get_current_user, require_admin
 from app.database import Base, get_db
 from app.models import (
@@ -30,10 +32,10 @@ from app.models import (
 )
 from app.routers import users as users_router
 from app.routers.users import require_admin
+from app.services.traffic.collector import TrafficCollectorService
 from app.services.user_traffic_limit import (
     reset_user_traffic_counter,
     reconcile_user_traffic_limits,
-    user_consumed_bytes,
 )
 
 
@@ -78,88 +80,6 @@ def _make_config(db, node, user, client_name, vpn_type=VpnType.openvpn):
     return c
 
 
-def _sample(db, node_id, common_name, delta_received, delta_sent, created_at):
-    db.add(
-        UserTrafficSample(
-            node_id=node_id,
-            common_name=common_name,
-            protocol_type="openvpn",
-            delta_received=delta_received,
-            delta_sent=delta_sent,
-            created_at=created_at,
-        )
-    )
-    db.commit()
-
-
-def _stat_row(db, node_id, common_name):
-    db.add(
-        UserTrafficStatProtocol(
-            node_id=node_id,
-            common_name=common_name,
-            protocol_type="openvpn",
-            total_received=0,
-            total_sent=0,
-        )
-    )
-    db.commit()
-
-
-def test_user_consumed_bytes_sums_all_nodes_for_name(db):
-    # Пользователь с одинаковым именем конфига на двух узлах (первичный + HA-тень):
-    # имя берётся один раз, сумма по обоим узлам, без двойного счёта.
-    n1 = Node(
-        name="node-a",
-        host="127.0.0.1",
-        port=9101,
-        api_key_hash="",
-        api_key_encrypted="",
-        status=NodeStatus.online,
-        is_local=True,
-        node_metadata="{}",
-    )
-    n2 = Node(
-        name="node-b",
-        host="127.0.0.1",
-        port=9102,
-        api_key_hash="",
-        api_key_encrypted="",
-        status=NodeStatus.online,
-        is_local=True,
-        node_metadata="{}",
-    )
-    db.add_all([n1, n2])
-    db.commit()
-    u = User(
-        username="bob",
-        password_hash="x",
-        role="user",
-        is_active=True,
-        can_create_configs=True,
-        panel_login_enabled=True,
-        provision_state="unmanaged",
-        traffic_limit_bytes=1000,
-        traffic_counter_reset_at=datetime.now(timezone.utc) - timedelta(days=1),
-    )
-    db.add(u)
-    db.commit()
-    db.add_all(
-        [
-            VpnConfig(node_id=n1.id, client_name="alice", vpn_type=VpnType.openvpn, owner_id=u.id),
-            VpnConfig(node_id=n2.id, client_name="alice", vpn_type=VpnType.openvpn, owner_id=u.id),
-        ]
-    )
-    reset = u.traffic_counter_reset_at
-    _stat_row(db, n1.id, "alice")
-    _stat_row(db, n2.id, "alice")
-    _sample(db, n1.id, "alice", 300, 0, reset + timedelta(hours=1))  # counted
-    _sample(db, n2.id, "alice", 200, 0, reset + timedelta(hours=2))  # counted (реплика того же имени)
-    _sample(db, n1.id, "alice", 999, 0, reset - timedelta(hours=1))  # до сброса — не считается
-    _sample(db, n1.id, "other", 50, 0, reset + timedelta(hours=3))  # чужое имя — не считается
-
-    assert user_consumed_bytes(db, u) == 500, user_consumed_bytes(db, u)
-
-
 class _FeatureService:
     def __init__(self, traffic_sync: bool = True):
         self.traffic_sync = traffic_sync
@@ -201,9 +121,8 @@ def test_enforce_blocks_when_consumed_ge_limit(db, node, monkeypatch):
     db.commit()
     cfg = _make_config(db, node, u, "dave")
     _make_policy_row(db, node, "dave")
-    reset = u.traffic_counter_reset_at
-    _stat_row(db, node.id, "dave")
-    _sample(db, node.id, "dave", 1000, 0, reset + timedelta(hours=1))
+    u.traffic_used_bytes = 1000
+    db.commit()
 
     result = reconcile_user_traffic_limits(db)
     db.refresh(u)
@@ -420,7 +339,7 @@ def test_reminder_is_sent_outside_transaction_and_persisted(db, node, monkeypatc
     db.commit()
     monkeypatch.setattr("app.services.user_traffic_limit.get_feature_service", lambda: _Features())
     consumed = {"value": 90}
-    monkeypatch.setattr("app.services.user_traffic_limit.user_consumed_bytes", lambda db, user: consumed["value"])
+    monkeypatch.setattr("app.services.user_traffic_limit.user_consumed_bytes", lambda user: consumed["value"])
     in_transaction: list[bool] = []
     monkeypatch.setattr(
         "app.services.user_traffic_limit._notify_owner",
@@ -484,3 +403,66 @@ def test_reconcile_treats_legacy_zero_limit_as_no_limit(db, node, monkeypatch):
     assert user.traffic_limit_blocked is False
     row = db.query(OpenVpnAccessPolicy).filter_by(node_id=node.id, client_name="zero-limit").one()
     assert row.block_reason != "user_traffic_limit"
+
+
+def _user_with_limit(db, name: str) -> User:
+    user = User(
+        username=name,
+        password_hash="x",
+        role="user",
+        traffic_limit_bytes=10_000,
+        traffic_counter_reset_at=datetime(2026, 1, 10),
+    )
+    db.add(user)
+    db.commit()
+    return user
+
+
+def _collect(db, node: Node, received: int) -> None:
+    client = {"common_name": "Ivan", "bytes_received": received, "bytes_sent": 0, "connected_since_ts": 1}
+    TrafficCollectorService(db, node.id).persist_snapshot([{"profile": "vpn-udp", "traffic_clients": [client]}])
+
+
+def test_collector_counts_traffic_to_the_owner_on_that_node_and_keeps_it(db, node):
+    other_node = Node(name="node-2", host="127.0.0.2", port=9100, api_key_hash="", api_key_encrypted="")
+    db.add(other_node)
+    db.commit()
+    alice, bob = _user_with_limit(db, "alice"), _user_with_limit(db, "bob")
+    config = _make_config(db, node, alice, "ivan")
+    _make_config(db, node, bob, "ivan", vpn_type=VpnType.wireguard)
+    _make_config(db, other_node, bob, "ivan")
+
+    _collect(db, node, 300)
+    _collect(db, node, 500)
+    db.delete(config)
+    db.query(UserTrafficSample).delete()
+    db.commit()
+
+    assert (alice.traffic_used_bytes, bob.traffic_used_bytes) == (500, 0)
+    alice.traffic_counter_reset_at = datetime(2026, 1, 20)
+    db.commit()
+    assert alice.traffic_used_bytes == 0
+
+
+def test_migration_fills_the_counter_from_statistics_once(db, node, monkeypatch):
+    user = _user_with_limit(db, "alice")
+    for vpn_type in (VpnType.openvpn, VpnType.wireguard):
+        _make_config(db, node, user, "ivan", vpn_type=vpn_type)
+    for protocol in ("openvpn-udp", "wireguard"):
+        db.add(UserTrafficStatProtocol(node_id=node.id, common_name="Ivan", protocol_type=protocol))
+    for day, name in ((11, "Ivan"), (9, "Ivan"), (11, "petr")):
+        db.add(
+            UserTrafficSample(
+                node_id=node.id, common_name=name, delta_received=300, delta_sent=40, created_at=datetime(2026, 1, day)
+            )
+        )
+    db.commit()
+    db.execute(text("ALTER TABLE users DROP COLUMN traffic_used_bytes"))
+    db.commit()
+    monkeypatch.setattr(database, "engine", db.get_bind())
+
+    database._migrate_users_traffic_used_bytes()
+    database._migrate_users_traffic_used_bytes()
+
+    db.expire_all()
+    assert user.traffic_used_bytes == 340

@@ -2045,6 +2045,7 @@ def _run_db_migrations() -> None:
     _migrate_admin_panel_notification_event_mappings()
     _migrate_users_stage3()
     _migrate_users_commercial()
+    _migrate_users_traffic_used_bytes()
     _migrate_user_action_logs_user_id_index()
     _migrate_user_traffic_sample_name_norm_index()
     _migrate_user_traffic_sample_drop_node_id_index()
@@ -2738,6 +2739,51 @@ def _migrate_users_stage3() -> None:
             if "input" not in cols:
                 conn.execute(text("ALTER TABLE background_task ADD COLUMN input TEXT"))
                 logger.info("DB migration: added background_task.input")
+
+
+def _migrate_users_traffic_used_bytes() -> None:
+    """users.traffic_used_bytes; subscribers with a limit start from what the statistics still remember."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "users" not in tables:
+        return
+    with _migration_transaction() as conn:
+        if "traffic_used_bytes" in _table_columns(conn, "users"):
+            return
+        conn.execute(text("ALTER TABLE users ADD COLUMN traffic_used_bytes BIGINT NOT NULL DEFAULT 0"))
+        logger.info("DB migration: added users.traffic_used_bytes")
+        if not {"vpn_configs", "user_traffic_sample", "user_traffic_stat_protocol"} <= tables:
+            return
+        limited = conn.execute(
+            text(
+                "SELECT id, traffic_counter_reset_at FROM users "
+                "WHERE traffic_limit_bytes IS NOT NULL AND traffic_counter_reset_at IS NOT NULL"
+            )
+        ).all()
+        for user_id, since in limited:
+            conn.execute(
+                text(
+                    """
+                    UPDATE users SET traffic_used_bytes = COALESCE((
+                        SELECT SUM(COALESCE(s.delta_received, 0) + COALESCE(s.delta_sent, 0))
+                        FROM (
+                            SELECT DISTINCT p.node_id, p.common_name
+                            FROM vpn_configs c
+                            JOIN user_traffic_stat_protocol p
+                              ON p.node_id = c.node_id
+                             AND LOWER(TRIM(p.common_name)) = LOWER(TRIM(c.client_name))
+                            WHERE c.owner_id = :user_id
+                        ) n
+                        JOIN user_traffic_sample s
+                          ON s.node_id = n.node_id AND s.common_name = n.common_name
+                        WHERE s.created_at >= :since
+                    ), 0)
+                    WHERE id = :user_id
+                    """
+                ),
+                {"user_id": user_id, "since": since},
+            )
+        logger.info("DB migration: filled users.traffic_used_bytes rows=%s", len(limited))
 
 
 def _migrate_users_commercial() -> None:

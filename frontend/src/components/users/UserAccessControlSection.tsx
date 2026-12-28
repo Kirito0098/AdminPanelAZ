@@ -392,6 +392,7 @@ export default function UserAccessControlSection({
 
   const [busy, setBusy] = useState(false)
   const [unlockOpen, setUnlockOpen] = useState(false)
+  const { confirm, dialogProps } = useConfirmDialog()
 
   const run = async (action: () => Promise<string | null | void>, message: string) => {
     setBusy(true)
@@ -408,10 +409,21 @@ export default function UserAccessControlSection({
   }
 
   const handleExtend = (days: number) => {
-    void run(async () => {
-      const updated = await extendUserAccess(user.id, days)
-      return updated?.access_cascade_warning ?? null
-    }, `Доступ продлён на ${days} дн.`)
+    const extend = () =>
+      run(async () => {
+        const updated = await extendUserAccess(user.id, days)
+        return updated?.access_cascade_warning ?? null
+      }, `Доступ продлён на ${days} дн.`)
+    if (user.access_until != null) {
+      void extend()
+      return
+    }
+    confirm({
+      title: `Поставить срок «${user.username}»?`,
+      description: `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`,
+      confirmLabel: 'Поставить срок',
+      onConfirm: extend,
+    })
   }
 
   const handleSetAccessUntil = (value: string | null) => {
@@ -488,6 +500,7 @@ export default function UserAccessControlSection({
           onCreated={() => onRefresh()}
         />
       ) : null}
+      <ConfirmDialogHost dialogProps={dialogProps} />
     </>
   )
 }

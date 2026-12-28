@@ -78,7 +78,7 @@ def _user_status(db: Session, user: User) -> dict:
     if until is not None:
         days_left = max(0, math.ceil((until - now).total_seconds() / 86400))
     limit = user.traffic_limit_bytes
-    consumed = user_consumed_bytes(db, user) if limit else None
+    consumed = user_consumed_bytes(user) if limit else None
     left = max(int(limit) - int(consumed), 0) if (limit is not None and consumed is not None) else None
     return {
         "access_until": until.isoformat() if until else None,
