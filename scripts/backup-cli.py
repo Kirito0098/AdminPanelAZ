@@ -21,7 +21,9 @@ from fastapi import HTTPException  # noqa: E402
 from app.services.backup_manager import BackupManager  # noqa: E402
 from app.services.backup_overlays import apply_backup_overlays  # noqa: E402
 from app.services.backup_telegram_privacy import (  # noqa: E402
+    ENCRYPTED_SUFFIX,
     archive_is_encrypted,
+    decrypt_backup_bytes,
     decrypted_backup_archive,
 )
 
@@ -230,6 +232,28 @@ def cmd_restore(args: argparse.Namespace) -> int:
         _service_control("start", install_dir=install_dir, allow_failure=True)
 
 
+def cmd_decrypt(args: argparse.Namespace) -> int:
+    source = Path(args.archive)
+    target = source.with_suffix("") if source.suffix == ENCRYPTED_SUFFIX else source.with_name(f"{source.name}.decrypted")
+    try:
+        if not source.is_file():
+            raise ValueError(f"Файл не найден: {source}")
+        if target.exists():
+            raise ValueError(f"Файл уже существует, перезаписывать не буду: {target}")
+        password = _archive_password(source)
+        if password is None and archive_is_encrypted(source):
+            raise ValueError("Пароль бэкапа не введён")
+        plain = decrypt_backup_bytes(source.read_bytes(), password or "")
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(plain)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(target)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Резервное копирование AdminPanelAZ")
     parser.add_argument(
@@ -271,6 +295,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Имя файла или абсолютный путь к архиву .tar.gz или .tar.gz.enc",
     )
     restore_parser.set_defaults(func=cmd_restore)
+
+    decrypt_parser = subparsers.add_parser(
+        "decrypt", help="Расшифровать архив .enc из Telegram: файл появится рядом, без .enc"
+    )
+    decrypt_parser.add_argument("archive", help="Путь к зашифрованному архиву")
+    decrypt_parser.set_defaults(func=cmd_decrypt)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
