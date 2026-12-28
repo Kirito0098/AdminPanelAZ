@@ -18,7 +18,8 @@ import {
   sendTgMeMessage,
   sendTgMessageThread,
 } from '@/tg-mini/api'
-import { formatRelative, formatTime } from '@/lib/datetime'
+import { formatDateTime, formatRelative } from '@/lib/datetime'
+import { useTelegramBack } from '@/tg-mini/lib/telegramBack'
 import { feedMaxLength, type MessageLimits } from '@/tg-mini/lib/messageLimits'
 import { threadsSubtitle } from '@/tg-mini/lib/subtitles'
 import { cn } from '@/lib/utils'
@@ -112,7 +113,7 @@ function ChatFeed({
               <div key={message.id} className={cn('tg-mini-chat-row', own && 'is-own')}>
                 <div className={cn('tg-mini-chat-bubble', own && 'is-own')}>
                   <p className="tg-mini-chat-text">{message.text}</p>
-                  <p className="tg-mini-chat-time">{formatTime(message.created_at)}</p>
+                  <p className="tg-mini-chat-time">{formatDateTime(message.created_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
                 </div>
               </div>
             )
@@ -121,7 +122,7 @@ function ChatFeed({
         <div ref={bottomRef} />
       </div>
 
-      {warning && <p className="text-xs text-amber-600 dark:text-amber-400">{warning}</p>}
+      {warning && <p className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
       {error && <p className="text-xs text-destructive">{error}</p>}
 
       <form
@@ -391,6 +392,12 @@ function AdminChat() {
     }
   }
 
+  const closeThread = useCallback(() => {
+    setSelected(null)
+    refreshThreads()
+  }, [refreshThreads])
+  useTelegramBack(selected != null, closeThread)
+
   if (selected) {
     return (
       <div className="tg-mini-dashboard space-y-3">
@@ -400,10 +407,7 @@ function AdminChat() {
             variant="ghost"
             size="sm"
             className="gap-1 px-2"
-            onClick={() => {
-              setSelected(null)
-              refreshThreads()
-            }}
+            onClick={closeThread}
             aria-label="Назад к списку диалогов"
           >
             <ChevronLeft size={16} aria-hidden />

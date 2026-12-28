@@ -126,6 +126,9 @@ async function publicFetch(path: string, init: RequestInit): Promise<Response> {
   }
 }
 
+/** Сервер ответил, что ссылки нет или она отозвана: повторять бесполезно, нужна новая. */
+export class PortalLinkError extends Error {}
+
 async function publicFetchJson<T>(path: string, init: RequestInit, fallback: string): Promise<T> {
   const res = await publicFetch(path, init)
   if (!res.ok) {
@@ -136,7 +139,7 @@ async function publicFetchJson<T>(path: string, init: RequestInit, fallback: str
     } catch {
       /* ignore */
     }
-    throw new Error(detail)
+    throw [403, 404, 410].includes(res.status) ? new PortalLinkError(detail) : new Error(detail)
   }
   return (await res.json()) as T
 }

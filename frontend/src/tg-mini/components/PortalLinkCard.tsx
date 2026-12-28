@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, ExternalLink, Link2, Loader2, RefreshCw } from 'lucide-react'
 import { ApiError } from '@/api/client'
@@ -10,15 +11,6 @@ import type { TgPortalLink } from '@/types'
 
 function errorText(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Не удалось получить ссылку портала'
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** Ссылка клиентского портала для самого абонента: получить, скопировать, перевыпустить. */

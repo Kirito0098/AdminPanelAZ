@@ -10,6 +10,7 @@ import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { createUnlockCode, getUnlockCodes, revokeUnlockCode, type UnlockCodeProtocol } from '@/api/unlockCodes'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
+import { copyText } from '@/lib/clipboard'
 import { endOfDayIso, formatDateTime } from '@/lib/datetime'
 import {
   isUnlockCodeExhausted,
@@ -41,7 +42,7 @@ type Feedback = { tone: 'success' | 'error' | 'info'; text: string }
 
 function UnlockCodesSkeleton() {
   return (
-    <div className="tg-mini-dashboard space-y-4" role="status" aria-busy="true" aria-label="Загрузка unlock-ключей">
+    <div className="tg-mini-dashboard space-y-4" role="status" aria-busy="true" aria-label="Загрузка ключей продления">
       <div className="tg-mini-skeleton" style={{ height: '2.5rem' }} />
       <div className="tg-mini-skeleton tg-mini-skeleton-section" />
       <div className="tg-mini-skeleton tg-mini-skeleton-section" />
@@ -111,7 +112,7 @@ export default function UnlockCodes() {
         setCodes(rows)
         setHasMore(rows.length >= visibleLimit)
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Ошибка загрузки unlock-ключей')
+        setError(err instanceof ApiError ? err.message : 'Ошибка загрузки ключей продления')
       } finally {
         setLoading(false)
         setRefreshing(false)
@@ -169,7 +170,7 @@ export default function UnlockCodes() {
       setCreatedCode(created)
       setAllowedClientsRaw('')
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
-      setFeedback({ tone: 'success', text: 'Unlock-ключ создан' })
+      setFeedback({ tone: 'success', text: 'Ключ продления создан' })
       await load({ silent: true })
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof ApiError ? err.message : 'Не удалось создать ключ' })
@@ -181,7 +182,7 @@ export default function UnlockCodes() {
   const copyCreatedCode = async () => {
     if (!createdCode) return
     try {
-      await navigator.clipboard.writeText(createdCode.code)
+      if (!(await copyText(createdCode.code))) throw new Error('copy')
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       setFeedback({ tone: 'success', text: 'Ключ скопирован' })
     } catch {
@@ -213,7 +214,7 @@ export default function UnlockCodes() {
   return (
     <div className="tg-mini-dashboard space-y-4">
       <MiniPageHeader
-        title="Unlock-ключи"
+        title="Ключи продления"
         subtitle={unlockCodesSubtitle(codes.length)}
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
@@ -227,7 +228,7 @@ export default function UnlockCodes() {
         <CardContent className="space-y-4 p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-sm font-semibold">Новый unlock-ключ</p>
+              <p className="text-sm font-semibold">Новый ключ продления</p>
               <p className="text-xs text-muted-foreground">
                 Выберите срок, протоколы и режим выдачи для клиента.
               </p>
@@ -389,7 +390,7 @@ export default function UnlockCodes() {
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-sm font-semibold">Недавние ключи</p>
-              <p className="text-xs text-muted-foreground">Показаны последние созданные unlock-ключи</p>
+              <p className="text-xs text-muted-foreground">Показаны последние созданные ключи продления</p>
             </div>
             <Badge variant="outline" className="shrink-0 gap-1.5">
               <Users size={12} aria-hidden />
@@ -400,7 +401,7 @@ export default function UnlockCodes() {
           {!error && codes.length === 0 ? (
             <div className="tg-mini-filter-empty">
               <KeyRound size={22} className="text-muted-foreground" aria-hidden />
-              <p className="text-sm font-medium">Пока нет unlock-ключей</p>
+              <p className="text-sm font-medium">Пока нет ключей продления</p>
               <p className="text-xs text-muted-foreground">Создайте первый ключ в форме выше</p>
             </div>
           ) : (

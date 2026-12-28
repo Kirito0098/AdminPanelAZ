@@ -1,5 +1,4 @@
 import { Check, FileKey } from 'lucide-react'
-import { protocolLabel } from '@/lib/vpnTypes'
 import { cn } from '@/lib/utils'
 import {
   profileFormatHint,
@@ -36,8 +35,7 @@ function fileOptionMeta(
 function defaultRoute(files: TgMiniConfigFile[], selectedPath: string): ProfileRoute {
   const selected = files.find((file) => file.path === selectedPath)
   if (selected) return profileRouteForFile(selected)
-  const { antizapret, vpn } = splitProfileFilesByRoute(files)
-  if (vpn.length > 0) return 'vpn'
+  const { antizapret } = splitProfileFilesByRoute(files)
   if (antizapret.length > 0) return 'antizapret'
   return 'vpn'
 }
@@ -79,7 +77,7 @@ export default function MiniProfileFilePicker({
     return (
       <div className="tg-mini-empty-inline">
         <FileKey size={20} className="text-muted-foreground" aria-hidden />
-        <p>Файлы профиля не найдены на узле</p>
+        <p>Файлов пока нет</p>
       </div>
     )
   }
@@ -104,8 +102,8 @@ export default function MiniProfileFilePicker({
                 className={cn('tg-mini-segment tg-mini-segment--stacked', active && 'is-active')}
                 onClick={() => handleRouteChange(option)}
               >
-                <span className="tg-mini-segment-title">{profileRouteLabel(option)}</span>
-                <span className="tg-mini-segment-sub">{profileRouteHint(option)}</span>
+                <span className="tg-mini-segment-title">{profileRouteHint(option)}</span>
+                <span className="tg-mini-segment-sub">{profileRouteLabel(option)}</span>
                 <span className="tg-mini-segment-count">{count}</span>
               </button>
             )
@@ -118,11 +116,10 @@ export default function MiniProfileFilePicker({
       {showFormatLegend && (
         <p className="tg-mini-format-legend">
           <span>
-            <strong>.conf</strong> — {protocolLabel('wireguard')} / {protocolLabel('amneziawg2')},
-            awg-quick / wg-quick
+            <strong>.conf</strong> — приложение WireGuard или AmneziaWG
           </span>
           <span>
-            <strong>.vpn</strong> — AmneziaVPN (vpn://…)
+            <strong>.vpn</strong> — приложение AmneziaVPN
           </span>
         </p>
       )}

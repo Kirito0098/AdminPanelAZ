@@ -48,8 +48,8 @@ export function profileRouteLabel(route: ProfileRoute): string {
 
 export function profileRouteHint(route: ProfileRoute): string {
   return route === 'antizapret'
-    ? 'Только заблокированные сайты и сервисы'
-    : 'Весь трафик через VPN-сервер'
+    ? 'Только заблокированные сайты'
+    : 'Весь трафик'
 }
 
 /** Short “who is this file for” hint under .conf / .vpn (and similar). */
@@ -58,18 +58,18 @@ export function profileFormatHint(file: TgMiniConfigFile): string | null {
   const protocol = protocolKey(file.protocol || '')
 
   if (name.endsWith('.vpn') || name.includes('vpnuri') || name.endsWith('-vpnuri.txt')) {
-    return 'Формат AmneziaVPN (часто vpn://…) — импорт в приложение AmneziaVPN'
+    return 'Приложение AmneziaVPN'
   }
 
   if (name.endsWith('.conf')) {
     if (protocol === 'amneziawg2' || /awg2|amneziawg-?2/.test(name)) {
-      return `${protocolLabel('amneziawg2')} — приложение AmneziaWG 2.0, awg-quick и т.п.`
+      return `${protocolLabel('amneziawg2')} — приложение AmneziaWG`
     }
     if (protocol === 'amneziawg' || (protocol === '' && /awg|amnezia/.test(name))) {
-      return `${protocolLabel('amneziawg')} — приложение AmneziaWG, awg-quick и т.п.`
+      return `${protocolLabel('amneziawg')} — приложение AmneziaWG`
     }
     if (protocol === 'wireguard' || (protocol === '' && name.startsWith('wg-'))) {
-      return `${protocolLabel('wireguard')} — приложение WireGuard, wg-quick`
+      return `${protocolLabel('wireguard')} — приложение WireGuard`
     }
   }
 

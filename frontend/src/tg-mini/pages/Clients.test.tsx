@@ -126,7 +126,7 @@ describe('Clients destructive actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Отмена' }))
 
     expect(api.suspendUser).not.toHaveBeenCalled()
-    expect(screen.queryByText('Заблокировать все конфиги?')).toBeNull()
+    expect(screen.queryByText(/^Заблокировать все конфиги .*?\?$/)).toBeNull()
   })
 
   it('deletes the client only after an in-app confirmation', async () => {
@@ -169,14 +169,14 @@ describe('Clients destructive actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать' }))
 
-    expect(screen.getByText('Заблокировать все конфиги?')).toBeTruthy()
+    expect(screen.getByText(/^Заблокировать все конфиги .*?\?$/)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Заблокировать' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
 
     await act(async () => release())
 
-    await waitFor(() => expect(screen.queryByText('Заблокировать все конфиги?')).toBeNull())
+    await waitFor(() => expect(screen.queryByText(/^Заблокировать все конфиги .*?\?$/)).toBeNull())
   })
 
   it('keeps the block-all confirmation open when the request fails', async () => {
@@ -188,7 +188,7 @@ describe('Clients destructive actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать' }))
 
     await waitFor(() => expect(api.suspendUser).toHaveBeenCalled())
-    expect(screen.getByText('Заблокировать все конфиги?')).toBeTruthy()
+    expect(screen.getByText(/^Заблокировать все конфиги .*?\?$/)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Заблокировать' }) as HTMLButtonElement).disabled).toBe(
       false,
     )

@@ -85,7 +85,7 @@ export default function MiniNodeSelector({ onChanged }: MiniNodeSelectorProps) {
             onChange={(e) => void change(e.target.value)}
             disabled={busy}
             aria-label="Активный сервер"
-            className="ml-auto min-w-0 max-w-[65%] rounded-md border border-input bg-background px-2 py-1 text-sm"
+            className="ml-auto min-w-0 max-w-[65%] rounded-md border border-input bg-background px-2 text-base min-h-[44px]"
           >
             {activeId == null && <option value="">—</option>}
             {nodes.map((node) => (

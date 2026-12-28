@@ -15,6 +15,7 @@ import {
 import {
   dismissPublicPortalBanner,
   fetchPublicPortalMeta,
+  PortalLinkError,
   redeemPublicPortalCode,
   type PortalBanner,
   type PortalClientEntry,
@@ -49,7 +50,7 @@ import {
   type PortalOsId,
 } from '@/lib/portalAppDownloads'
 import { cn } from '@/lib/utils'
-import { protocolLabel } from '@/lib/vpnTypes'
+import { protocolModuleLabel } from '@/lib/vpnTypes'
 import type { ClosedAccessView } from '@/types'
 
 type OsId = PortalOsId
@@ -69,23 +70,74 @@ function connectHint(protocol: string, os: OsId): string {
     if (os === 'linux') {
       return 'Подключитесь через NetworkManager или командой sudo openvpn --config <файл>.ovpn.'
     }
-    return 'В OpenVPN Connect выберите импортированный профиль и нажмите Connect.'
+    return 'В OpenVPN Connect включите переключатель рядом с добавленным профилем.'
   }
   if (protocol === 'wireguard') {
     if (os === 'linux') return 'Подключение: sudo wg-quick up <имя>.conf'
-    return 'В WireGuard нажмите Activate напротив импортированного туннеля.'
+    if (os === 'windows' || os === 'mac') return 'В WireGuard выберите добавленный туннель и нажмите «Подключить» (Activate).'
+    return 'В WireGuard включите переключатель рядом с добавленным туннелем.'
   }
-  return 'В AmneziaWG выберите импортированный профиль и подключитесь. Обычный WireGuard не подойдёт.'
+  return 'В приложении Amnezia выберите добавленный профиль и подключитесь. Обычный WireGuard не подойдёт.'
 }
 
-function profileHint(protocol: string): string {
-  if (protocol === 'openvpn') {
-    return 'Импортируйте профиль одним нажатием (OpenVPN Connect 3.3.6+) или скачайте .ovpn и откройте в приложении.'
+/** Как передать скачанный файл приложению: на каждой системе по-своему. */
+function profileHint(protocol: string, os: OsId, canImport: boolean): string {
+  const app = protocol === 'openvpn' ? 'OpenVPN Connect' : protocol === 'wireguard' ? 'WireGuard' : 'AmneziaWG'
+  const lead = canImport ? 'Нажмите «Импорт в OpenVPN». Если не сработает, скачайте файл. ' : 'Скачайте файл. '
+  if (os === 'ios') {
+    return `${lead}Затем откройте «Файлы» → «Загрузки», нажмите на файл, «Поделиться» и выберите ${app}.`
   }
-  if (protocol === 'wireguard') {
-    return 'Скачайте .conf и импортируйте в WireGuard (Import tunnel from file / из файла).'
+  if (os === 'android') {
+    return `${lead}Затем в ${app} нажмите «+», выберите импорт из файла и укажите файл из папки «Загрузки».`
   }
-  return 'Скачайте конфиг и импортируйте в AmneziaWG (.conf) или AmneziaVPN (.vpn).'
+  if (os === 'linux') return `${lead}Команда для подключения в шаге 3.`
+  return `${lead}Затем в ${app} выберите импорт из файла и укажите скачанный файл.`
+}
+
+type FileRoute = 'antizapret' | 'vpn'
+
+function fileRoute(filename: string): FileRoute | null {
+  const match = /(?:^|-)(AZ|VPN)-/i.exec(filename)
+  if (!match) return null
+  return match[1].toUpperCase() === 'AZ' ? 'antizapret' : 'vpn'
+}
+
+const ROUTE_TITLE: Record<FileRoute, string> = {
+  antizapret: 'Только заблокированные сайты',
+  vpn: 'Весь трафик через VPN',
+}
+
+const ROUTE_HINT: Record<FileRoute, string> = {
+  antizapret: 'Подойдёт большинству: остальные сайты открываются напрямую.',
+  vpn: 'Через сервер идёт всё, что делает устройство.',
+}
+
+function isAmneziaVpnFile(filename: string): boolean {
+  return filename.toLowerCase().endsWith('.vpn')
+}
+
+/** Сначала «Только заблокированные сайты», внутри — обычный файл раньше файла AmneziaVPN. */
+function fileRank(file: PortalFileMeta): number {
+  const route = fileRoute(file.filename)
+  return (route === 'antizapret' ? 0 : route === 'vpn' ? 2 : 4) + (isAmneziaVpnFile(file.filename) ? 1 : 0)
+}
+
+/** Первый вариант — главный, остальные свёрнуты: человеку нужен один файл. */
+function FileVariants({ children }: { children: ReactNode[] }) {
+  const [main, ...rest] = children
+  return (
+    <>
+      {main}
+      {rest.length > 0 && (
+        <details className="rounded-xl border border-white/10 px-3.5 py-1">
+          <summary className="flex min-h-[44px] cursor-pointer items-center text-sm font-medium text-slate-200">
+            Другие варианты ({rest.length})
+          </summary>
+          <div className="space-y-2.5 pb-2.5">{rest}</div>
+        </details>
+      )}
+    </>
+  )
 }
 
 /** Prefer OpenVPN → AWG2 → AWG → WG when choosing the initial protocol tab. */
@@ -142,7 +194,7 @@ function StatCard({
           {icon}
         </span>
       </div>
-      <p className="truncate text-base font-semibold text-slate-50 sm:text-lg">{value}</p>
+      <p className="break-words text-base font-semibold text-slate-50 sm:text-lg">{value}</p>
     </div>
   )
 }
@@ -169,6 +221,7 @@ function KitPanel({
     >
       <button
         type="button"
+        aria-expanded={open}
         onClick={onToggle}
         className="flex w-full items-center gap-3 px-4 py-3.5 text-left"
       >
@@ -191,11 +244,17 @@ function KitPanel({
   )
 }
 
+const PRIMARY_BUTTON = 'gap-1.5 bg-cyan-400 text-slate-950 hover:bg-cyan-300'
+const SECONDARY_BUTTON = 'gap-1.5 border border-white/15 bg-transparent text-slate-100 hover:bg-white/10'
+
 function FileActions({
   file,
+  primary = false,
   onCopied,
 }: {
   file: PortalFileMeta
+  /** Главная кнопка на экране одна: у остальных вариантов обводка. */
+  primary?: boolean
   onCopied: (ok: boolean) => void
 }) {
   const isOpenVpn =
@@ -203,7 +262,7 @@ function FileActions({
   return (
     <div className="flex flex-wrap gap-2">
       {isOpenVpn && file.openvpn_import_url && (
-        <Button asChild className="gap-1.5 bg-cyan-400 text-slate-950 hover:bg-cyan-300">
+        <Button asChild className={primary ? PRIMARY_BUTTON : SECONDARY_BUTTON}>
           <a href={file.openvpn_import_url}>
             <ExternalLink size={16} />
             Импорт в OpenVPN
@@ -212,11 +271,7 @@ function FileActions({
       )}
       <Button
         asChild
-        variant="outline"
-        className={cn(
-          'gap-1.5 border-white/15 bg-transparent text-slate-100 hover:bg-white/10',
-          !isOpenVpn && 'bg-cyan-400 text-slate-950 hover:bg-cyan-300 border-transparent',
-        )}
+        className={primary && !(isOpenVpn && file.openvpn_import_url) ? PRIMARY_BUTTON : SECONDARY_BUTTON}
       >
         <a href={file.download_url} download={file.filename}>
           <Download size={16} />
@@ -229,6 +284,7 @@ function FileActions({
         size="icon"
         className="border-white/15 bg-transparent text-slate-100 hover:bg-white/10"
         title="Скопировать ссылку на файл"
+        aria-label="Скопировать ссылку на файл"
         onClick={async () => {
           let ok = false
           try {
@@ -247,9 +303,11 @@ function FileActions({
 
 function OpenVpnFamilyCard({
   group,
+  primary,
   onCopied,
 }: {
   group: OpenVpnFamilyGroup
+  primary: boolean
   onCopied: (ok: boolean) => void
 }) {
   const available = OPENVPN_TRANSPORT_ORDER.filter((t) => group.byTransport[t])
@@ -264,13 +322,15 @@ function OpenVpnFamilyCard({
   }, [group, transport])
 
   if (!selected) return null
+  const route = fileRoute(selected.filename)
 
   return (
     <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3.5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-slate-100">{group.title}</p>
-          <p className="truncate text-xs text-slate-400">{selected.filename}</p>
+          <p className="text-sm font-medium text-slate-100">{route ? ROUTE_TITLE[route] : group.title}</p>
+          {route && <p className="text-xs text-slate-300">{ROUTE_HINT[route]}</p>}
+          <p className="break-all text-xs text-slate-400">{selected.filename}</p>
         </div>
         {available.length > 1 && (
           <div className="flex flex-wrap gap-1.5">
@@ -278,9 +338,10 @@ function OpenVpnFamilyCard({
               <button
                 key={t}
                 type="button"
+                aria-pressed={transport === t}
                 onClick={() => setTransport(t)}
                 className={cn(
-                  'rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors',
+                  'min-h-[44px] rounded-lg border px-3 text-xs font-semibold transition-colors',
                   transport === t
                     ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
                     : 'border-white/10 text-slate-400 hover:bg-white/5 hover:text-slate-200',
@@ -292,7 +353,10 @@ function OpenVpnFamilyCard({
           </div>
         )}
       </div>
-      <FileActions file={selected} onCopied={onCopied} />
+      {available.length > 1 && (
+        <p className="text-xs text-slate-400">UDP быстрее. TCP берите, если UDP не подключается.</p>
+      )}
+      <FileActions file={selected} primary={primary} onCopied={onCopied} />
     </div>
   )
 }
@@ -313,26 +377,46 @@ function ProfileFileList({
   if (protocol === 'openvpn') {
     const groups = groupOpenVpnFiles(files)
     return (
-      <>
-        {groups.map((group) => (
-          <OpenVpnFamilyCard key={group.key} group={group} onCopied={onCopied} />
+      <FileVariants>
+        {groups.map((group, index) => (
+          <OpenVpnFamilyCard key={group.key} group={group} primary={index === 0} onCopied={onCopied} />
         ))}
-      </>
+      </FileVariants>
     )
   }
 
   return (
-    <>
-      {files.map((file) => (
-        <div key={file.file_id} className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3.5">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-slate-100">{file.label}</p>
-            <p className="truncate text-xs text-slate-400">{file.filename}</p>
-          </div>
-          <FileActions file={file} onCopied={onCopied} />
-        </div>
-      ))}
-    </>
+    <FileVariants>
+      {[...files]
+        .sort((a, b) => fileRank(a) - fileRank(b))
+        .map((file, index) => {
+          const route = fileRoute(file.filename)
+          return (
+            <div key={file.file_id} className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3.5">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-100">{route ? ROUTE_TITLE[route] : file.label}</p>
+                {route && <p className="text-xs text-slate-300">{ROUTE_HINT[route]}</p>}
+                {isAmneziaVpnFile(file.filename) && (
+                  <p className="text-xs text-slate-300">
+                    Этот файл открывает только приложение{' '}
+                    <a
+                      href="https://amnezia.org/en/downloads"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cyan-300 underline underline-offset-2"
+                    >
+                      AmneziaVPN
+                    </a>
+                    .
+                  </p>
+                )}
+                <p className="break-all text-xs text-slate-400">{file.filename}</p>
+              </div>
+              <FileActions file={file} primary={index === 0} onCopied={onCopied} />
+            </div>
+          )
+        })}
+    </FileVariants>
   )
 }
 
@@ -375,19 +459,19 @@ function ClosedAccessBanner({
       </div>
       <div className="flex flex-wrap gap-2">
         {copy.canRedeem && redeemAvailable && (
-          <Button type="button" size="sm" onClick={onRedeem}>
+          <Button type="button" size="sm" className={PRIMARY_BUTTON} onClick={onRedeem}>
             {copy.redeemLabel}
           </Button>
         )}
         {copy.canRequest && view.contact_url && (
-          <Button type="button" size="sm" variant="outline" asChild>
+          <Button type="button" size="sm" className={SECONDARY_BUTTON} asChild>
             <a href={`${view.contact_url}?start=pay`} target="_blank" rel="noreferrer">
               Запросить продление
             </a>
           </Button>
         )}
         {copy.canContact && view.contact_url && (
-          <Button type="button" size="sm" variant="outline" asChild>
+          <Button type="button" size="sm" className={SECONDARY_BUTTON} asChild>
             <a href={`${view.contact_url}?start=chat`} target="_blank" rel="noreferrer">
               Написать администратору
             </a>
@@ -424,7 +508,8 @@ function PortalBannerCard({ banner, onDismiss }: { banner: PortalBanner; onDismi
 export default function PortalPage() {
   const { token = '' } = useParams()
   const [data, setData] = useState<PortalMetaResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; deadLink: boolean } | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [os, setOs] = useState<OsId>(() => detectOs())
   const [selectedClientKey, setSelectedClientKey] = useState<string>('')
@@ -435,6 +520,7 @@ export default function PortalPage() {
   const [redeemCode, setRedeemCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
   const [redeemError, setRedeemError] = useState<string | null>(null)
+  const [redeemResult, setRedeemResult] = useState<string | null>(null)
   const [metaRefreshError, setMetaRefreshError] = useState<string | null>(null)
   const [bannerDismissed, setBannerDismissed] = useState(false)
   const redeemSectionRef = useRef<HTMLElement | null>(null)
@@ -449,11 +535,12 @@ export default function PortalPage() {
     setMetaRefreshError(null)
     setBannerDismissed(false)
     setRedeemError(null)
+    setRedeemResult(null)
     setToast(null)
     setRedeemCode('')
     setRedeeming(false)
     if (!token) {
-      setError('Ссылка недействительна')
+      setError({ message: 'Ссылка недействительна', deadLink: true })
       setLoading(false)
       return
     }
@@ -469,7 +556,11 @@ export default function PortalPage() {
         setProtocol(preferredClientProtocol(first.client))
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Ошибка загрузки')
+        if (cancelled) return
+        setError({
+          message: err instanceof Error ? err.message : 'Ошибка загрузки',
+          deadLink: err instanceof PortalLinkError,
+        })
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -477,7 +568,7 @@ export default function PortalPage() {
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [token, reloadKey])
 
   useEffect(() => {
     if (!toast) return
@@ -516,6 +607,7 @@ export default function PortalPage() {
     const stillOnToken = () => requestToken === tokenRef.current
     setRedeeming(true)
     setRedeemError(null)
+    setRedeemResult(null)
     let result: Awaited<ReturnType<typeof redeemPublicPortalCode>>
     try {
       result = await redeemPublicPortalCode(requestToken, code)
@@ -535,17 +627,17 @@ export default function PortalPage() {
       .filter((value): value is string => Boolean(value))
       .sort()
     const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
-    const protocolNames = applied.map((protocol) => protocolLabel(protocol)).join(', ')
+    const protocolNames = applied.map((protocol) => protocolModuleLabel(protocol)).join(', ')
     if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
-      setToast(
+      setRedeemResult(
         `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
       )
     } else if (appliedLatest || result.access_until) {
-      setToast(
+      setRedeemResult(
         `Ключ принят${protocolNames ? ` (${protocolNames})` : ''}. Доступ до ${formatPortalDate(appliedLatest || result.access_until!)}`,
       )
     } else {
-      setToast('Ключ принят')
+      setRedeemResult('Ключ принят')
     }
     const isMetaCurrent = requests.begin(requestToken)
     try {
@@ -612,8 +704,27 @@ export default function PortalPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#070b14] p-6 text-slate-100">
         <div className="max-w-md rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center">
-          <h1 className="text-lg font-semibold">Ссылка недоступна</h1>
-          <p className="mt-2 text-sm text-slate-400">{error || 'Не удалось открыть портал'}</p>
+          <h1 className="text-lg font-semibold">
+            {error?.deadLink ? 'Ссылка недоступна' : 'Не удалось загрузить страницу'}
+          </h1>
+          {/* Сбой сети браузер описывает по-английски («Failed to fetch»): такой текст не показываем. */}
+          {!error?.deadLink && /[а-яё]/i.test(error?.message ?? '') && (
+            <p className="mt-2 text-sm text-slate-300">{error?.message}</p>
+          )}
+          <p className="mt-2 text-sm text-slate-300">
+            {error?.deadLink
+              ? 'Ссылка устарела или отозвана. Попросите у администратора новую.'
+              : 'Ссылка, скорее всего, работает: подождите минуту и повторите.'}
+          </p>
+          {!error?.deadLink && (
+            <Button
+              type="button"
+              className={cn('mt-4', PRIMARY_BUTTON)}
+              onClick={() => setReloadKey((key) => key + 1)}
+            >
+              Повторить
+            </Button>
+          )}
         </div>
       </div>
     )
@@ -736,7 +847,7 @@ export default function PortalPage() {
                       setOpenStep('profile')
                     }}
                     className={cn(
-                      'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors',
+                      'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
                       selected
                         ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
                         : 'border-white/10 text-slate-300 hover:bg-white/5',
@@ -754,10 +865,10 @@ export default function PortalPage() {
           <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
             <div>
               <h2 id="portal-profile-picker-title" className="text-base font-semibold">
-                Профили пользователя
+                Ваши профили
               </h2>
               <p className="text-xs text-slate-400">
-                Доступно профилей: {nodeClients.length}. Выберите нужный профиль для скачивания конфигурации.
+                Доступно профилей: {nodeClients.length}. Выберите нужный.
               </p>
             </div>
             <div role="group" aria-labelledby="portal-profile-picker-title" className="flex flex-wrap gap-1.5">
@@ -775,7 +886,7 @@ export default function PortalPage() {
                       setOpenStep('profile')
                     }}
                     className={cn(
-                      'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors',
+                      'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
                       selected
                         ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
                         : 'border-white/10 text-slate-300 hover:bg-white/5',
@@ -789,14 +900,14 @@ export default function PortalPage() {
           </section>
         )}
 
-        {data.unlock_codes_enabled && (
+        {data.unlock_codes_enabled && closedAccess?.state !== 'suspended' && (
           <section
             ref={redeemSectionRef}
             className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5"
           >
             <div>
               <h2 className="text-base font-semibold">Активировать ключ</h2>
-              <p className="text-xs text-slate-400">Введите unlock-код, чтобы продлить доступ к порталу и подключению.</p>
+              <p className="text-xs text-slate-400">Введите ключ продления, который дал администратор.</p>
             </div>
             <form className="flex flex-col gap-3 sm:flex-row" onSubmit={handleRedeem}>
               <Input
@@ -806,16 +917,27 @@ export default function PortalPage() {
                   setRedeemCode(event.target.value)
                   if (redeemError) setRedeemError(null)
                 }}
-                placeholder="Введите код"
+                placeholder="Введите ключ"
+                aria-label="Ключ продления"
+                aria-invalid={Boolean(redeemError)}
                 autoComplete="off"
                 spellCheck={false}
                 className="border-white/10 bg-black/20 text-slate-100 placeholder:text-slate-500"
               />
-              <Button type="submit" disabled={redeeming || redeemCode.trim().length === 0} className="shrink-0">
+              <Button type="submit" disabled={redeeming || redeemCode.trim().length === 0} className={cn('shrink-0', PRIMARY_BUTTON)}>
                 {redeeming ? 'Проверка…' : 'Активировать ключ'}
               </Button>
             </form>
-            {redeemError && <p className="text-sm text-amber-300">{redeemError}</p>}
+            {redeemError && (
+              <p role="alert" className="text-sm text-amber-300">
+                {redeemError}
+              </p>
+            )}
+            {redeemResult && (
+              <p role="status" className="text-sm text-emerald-300">
+                {redeemResult}
+              </p>
+            )}
             {metaRefreshError && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                 <span>Не удалось обновить данные портала: {metaRefreshError}</span>
@@ -852,7 +974,7 @@ export default function PortalPage() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-base font-semibold">Подключение</h2>
-                <p className="text-xs text-slate-400">Три шага: приложение → профиль → соединение</p>
+                <p className="text-xs text-slate-400">Три шага: приложение, файл, подключение</p>
               </div>
               {activeClient.protocols.length > 1 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -865,18 +987,19 @@ export default function PortalPage() {
                     <button
                       key={p}
                       type="button"
+                      aria-pressed={protocol === p}
                       onClick={() => {
                         setProtocol(p)
                         setOpenStep('install')
                       }}
                       className={cn(
-                        'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors',
+                        'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
                         protocol === p
                           ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
                           : 'border-white/10 text-slate-300 hover:bg-white/5',
                       )}
                     >
-                      {protocolLabel(p)}
+                      {protocolModuleLabel(p)}
                     </button>
                   ))}
                 </div>
@@ -888,9 +1011,10 @@ export default function PortalPage() {
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={os === opt.id}
                   onClick={() => setOs(opt.id)}
                   className={cn(
-                    'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                    'min-h-[44px] rounded-lg border px-3 text-xs font-medium transition-colors',
                     os === opt.id
                       ? 'border-white/25 bg-white/10 text-white'
                       : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200',
@@ -910,10 +1034,10 @@ export default function PortalPage() {
               >
                 <p className="text-sm text-slate-300">
                   Установите официальный клиент для {OS_OPTIONS.find((o) => o.id === os)?.label} и{' '}
-                  {protocolLabel(protocol || preferredClientProtocol(activeClient) || 'openvpn')}.
+                  {protocolModuleLabel(protocol || preferredClientProtocol(activeClient) || 'openvpn')}.
                 </p>
                 {appLink ? (
-                  <Button asChild className="gap-1.5 bg-cyan-400 text-slate-950 hover:bg-cyan-300">
+                  <Button asChild className={cn('h-auto min-h-[44px] max-w-full whitespace-normal', PRIMARY_BUTTON)}>
                     <a href={appLink.url} target="_blank" rel="noreferrer">
                       <ExternalLink size={16} />
                       Скачать {appLink.label}
@@ -928,9 +1052,9 @@ export default function PortalPage() {
                 open={openStep === 'profile'}
                 onToggle={() => setOpenStep('profile')}
                 step={2}
-                title="Получить профиль"
+                title="Получить файл"
               >
-                <p className="text-sm text-slate-300">{profileHint(protocol || 'openvpn')}</p>
+                <p className="text-sm text-slate-300">{profileHint(protocol || 'openvpn', os, filesForProtocol.some((file) => file.openvpn_import_url))}</p>
                 <ProfileFileList
                   files={filesForProtocol}
                   protocol={protocol || 'openvpn'}
@@ -945,7 +1069,7 @@ export default function PortalPage() {
                 title="Подключиться"
               >
                 <p className="text-sm text-slate-300">{connectHint(protocol || 'openvpn', os)}</p>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-300">
                   Если соединение не поднимается — проверьте, что выбран правильный протокол и приложение
                   установлено из официального источника.
                 </p>
@@ -960,7 +1084,9 @@ export default function PortalPage() {
       </div>
 
       {toast && (
-        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-slate-900/95 px-4 py-2 text-xs font-medium text-slate-100 shadow-lg">
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-slate-900/95 px-4 py-2 text-xs font-medium text-slate-100 shadow-lg">
           {toast}
         </div>
       )}

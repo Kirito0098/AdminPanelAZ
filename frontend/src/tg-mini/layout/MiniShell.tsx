@@ -4,11 +4,13 @@ import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getTgMiniPublicConfig } from '@/tg-mini/api'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
 import { Button } from '@/components/ui/button'
+import { useTelegramDialogBack } from '@/tg-mini/lib/telegramBack'
 import Spinner from '@/components/ui/Spinner'
 import MiniBottomNav from '@/tg-mini/components/MiniBottomNav'
 
 export default function MiniShell() {
-  const { status, error, settings, features, isAdmin, retryAuth } = useTgAuth()
+  useTelegramDialogBack()
+  const { status, error, notLinked, settings, features, isAdmin, retryAuth } = useTgAuth()
   const [botUsername, setBotUsername] = useState<string | null>(null)
 
   useEffect(() => {
@@ -45,11 +47,14 @@ export default function MiniShell() {
           </p>
         ) : (
           <>
-            <p className="tg-mini-muted">
+            {!notLinked && (
+              <p className="tg-mini-muted">Не удалось войти. Подождите минуту и нажмите «Повторить».</p>
+            )}
+            {notLinked && <p className="tg-mini-muted">
               Возможно, аккаунт Telegram не привязан к панели. Откройте бота и отправьте{' '}
               <code className="font-mono">/link &lt;код&gt;</code> — код выдаёт администратор в панели,
               раздел «Мой профиль».
-            </p>
+            </p>}
             {error && <p className="tg-mini-muted text-xs">{error}</p>}
           </>
         )}

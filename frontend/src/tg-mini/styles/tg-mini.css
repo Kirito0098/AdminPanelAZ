@@ -1098,7 +1098,7 @@ body.tg-mini-app {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: #ef4444;
+  background: #dc2626;
   color: #fff;
   font-size: 10px;
   line-height: 16px;
@@ -1226,4 +1226,19 @@ body.tg-mini-app {
 
 .tg-mini-chat-thread:active {
   background: hsl(var(--muted) / 0.5);
+}
+
+/* Клавиатура открыта: закреплённое меню иначе ложится поверх поля ввода. */
+@media (pointer: coarse) {
+  body:has(.tg-mini-main :is(textarea, input:not([type='checkbox'], [type='radio'])):focus) .tg-mini-tabs {
+    display: none;
+  }
+}
+
+/* Safari на iPhone увеличивает страницу при нажатии на поле мельче 16 px. */
+@media (max-width: 767px) {
+  .tg-mini-shell :is(input, textarea, select),
+  .tg-mini-dialog-sheet :is(input, textarea, select) {
+    font-size: 16px;
+  }
 }

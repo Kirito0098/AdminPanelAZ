@@ -204,6 +204,9 @@ export default function ConfigActionDialog({
                 Проверьте чат с ботом — там файл профиля и пошаговая установка
               </p>
               {feedback && <FeedbackBanner feedback={feedback} />}
+              <Button type="button" variant="outline" className="w-full" onClick={() => window.Telegram?.WebApp.close()}>
+                Вернуться в чат с ботом
+              </Button>
             </div>
           ) : activeTab === 'delivery' ? (
             <div className="tg-mini-config-steps">
@@ -276,7 +279,7 @@ export default function ConfigActionDialog({
         {activeTab === 'manage' && !loading && !sentSuccess && (
           <footer className="tg-mini-config-sheet-footer tg-mini-config-sheet-footer--hint">
             <p className="text-center text-xs text-muted-foreground">
-              Изменения применяются сразу на активном узле
+              Изменения применяются сразу на сервере этого конфига
             </p>
           </footer>
         )}

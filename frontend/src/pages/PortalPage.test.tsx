@@ -8,6 +8,7 @@ const portalApi = vi.hoisted(() => ({
   fetchPublicPortalMeta: vi.fn(),
   redeemPublicPortalCode: vi.fn(),
   dismissPublicPortalBanner: vi.fn(),
+  PortalLinkError: class extends Error {},
 }))
 
 vi.mock('@/api/portal', () => portalApi)
@@ -111,7 +112,7 @@ describe('PortalPage: успешная активация и сбой обнов
     portalApi.redeemPublicPortalCode.mockResolvedValue(redeemOk)
 
     renderPage()
-    const input = (await screen.findByPlaceholderText('Введите код')) as HTMLInputElement
+    const input = (await screen.findByPlaceholderText('Введите ключ')) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'ABCD-EFGH' } })
     fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
 
@@ -132,7 +133,7 @@ describe('PortalPage: успешная активация и сбой обнов
     portalApi.redeemPublicPortalCode.mockResolvedValue(redeemOk)
 
     renderPage()
-    const input = (await screen.findByPlaceholderText('Введите код')) as HTMLInputElement
+    const input = (await screen.findByPlaceholderText('Введите ключ')) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'ABCD-EFGH' } })
     fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
 
@@ -150,7 +151,7 @@ describe('PortalPage: статус по выбранному протоколу'
     expect(await screen.findByText('Заблокирована')).toBeTruthy()
     expect(screen.getByText('2 KiB / ∞')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'WG/AWG 1.5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'WireGuard' }))
 
     expect(screen.getByText('Активна')).toBeTruthy()
     expect(screen.getByText('4 KiB / 5.00 GiB')).toBeTruthy()
@@ -231,7 +232,7 @@ describe('PortalPage: срок действия, баннер и смена то
 
       renderTokenSwitch()
       await screen.findByText('Токен A')
-      fireEvent.change(screen.getByPlaceholderText('Введите код'), { target: { value: 'ABCD-EFGH' } })
+      fireEvent.change(screen.getByPlaceholderText('Введите ключ'), { target: { value: 'ABCD-EFGH' } })
       fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
       await waitFor(() => expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(3))
@@ -261,7 +262,7 @@ describe('PortalPage: срок действия, баннер и смена то
 
     renderTokenSwitch()
     await screen.findByText('Токен A')
-    fireEvent.change(screen.getByPlaceholderText('Введите код'), { target: { value: 'ABCD-EFGH' } })
+    fireEvent.change(screen.getByPlaceholderText('Введите ключ'), { target: { value: 'ABCD-EFGH' } })
     fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
     await waitFor(() => expect(portalApi.redeemPublicPortalCode).toHaveBeenCalledTimes(1))
 
@@ -393,7 +394,7 @@ describe('PortalPage copy via HTTP direct', () => {
     { name: 'profile file link', openFile: true, title: 'Скопировать ссылку на файл' },
   ])('copies the $name with the execCommand fallback outside a secure context', async ({ openFile, title }) => {
     renderPage()
-    if (openFile) fireEvent.click(await screen.findByText('Получить профиль'))
+    if (openFile) fireEvent.click(await screen.findByText('Получить файл'))
     fireEvent.click(await screen.findByTitle(title))
 
     await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith('copy'))

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Ban,
   CalendarPlus,
@@ -53,6 +53,7 @@ import { selectablePlanNodes } from '@/tg-mini/lib/planNodes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { protocolLabel } from '@/lib/vpnTypes'
+import { PANEL_USER_DELETE_CONFIG_WARNING } from '@/lib/panelUserDelete'
 import { cn } from '@/lib/utils'
 import type {
   PresetResponse,
@@ -164,7 +165,7 @@ export default function Clients() {
 
       <Button type="button" className="w-full gap-2" onClick={() => setCreateOpen(true)}>
         <Plus size={18} aria-hidden />
-        Создать клиента
+        Создать абонента
       </Button>
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
@@ -180,7 +181,13 @@ export default function Clients() {
         />
       </div>
 
-      <div className="tg-mini-segmented" role="tablist" aria-label="Фильтр статуса">
+      <div
+        className="tg-mini-segmented"
+        role="tablist"
+        aria-label="Фильтр статуса"
+        data-cols={STATUS_FILTERS.length}
+        style={{ '--tg-mini-segment-cols': STATUS_FILTERS.length } as CSSProperties}
+      >
         {STATUS_FILTERS.map((filter) => (
           <button
             key={filter.value}
@@ -327,7 +334,7 @@ function ClientActionsDialog({
   const [reason, setReason] = useState('Заблокирован администратором')
   const [limitGb, setLimitGb] = useState('')
   const [limitError, setLimitError] = useState<string | null>(null)
-  const [confirm, setConfirm] = useState<'suspend' | 'delete' | null>(null)
+  const [confirm, setConfirm] = useState<'suspend' | 'delete' | 'reset-traffic' | null>(null)
   const [termDays, setTermDays] = useState<number | null>(null)
   const [history, setHistory] = useState<UserHistoryEntry[]>([])
   const [stats, setStats] = useState<UserStatsResponse | null>(null)
@@ -430,7 +437,13 @@ function ClientActionsDialog({
           {user ? `${user.client_base_name ?? '—'} · ${accessLabel(user)}` : ''}
         </DialogDescription>
 
-        <div className="tg-mini-segmented pt-2" role="tablist" aria-label="Разделы клиента">
+        <div
+          className="tg-mini-segmented pt-2"
+          role="tablist"
+          aria-label="Разделы клиента"
+          data-cols={CLIENT_TABS.length}
+          style={{ '--tg-mini-segment-cols': CLIENT_TABS.length } as CSSProperties}
+        >
           {CLIENT_TABS.map((item) => (
             <button
               key={item.id}
@@ -452,32 +465,6 @@ function ClientActionsDialog({
 
           {tab === 'actions' && (
             <>
-              {suspended ? (
-                <Button type="button" className="w-full gap-2" disabled={busy} onClick={onResume}>
-                  {busy ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}
-                  Разблокировать
-                </Button>
-              ) : (
-                <div className="space-y-1.5">
-                  <Label htmlFor="suspend-reason">Причина блокировки</Label>
-                  <Input
-                    id="suspend-reason"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    className="w-full gap-2"
-                    disabled={busy}
-                    onClick={() => setConfirm('suspend')}
-                  >
-                    {busy ? <Loader2 size={16} className="animate-spin" /> : <Ban size={16} />}
-                    Заблокировать все конфиги
-                  </Button>
-                </div>
-              )}
-
               <div className="flex gap-2">
                 <Button
                   type="button"
@@ -532,11 +519,37 @@ function ClientActionsDialog({
                   variant="ghost"
                   size="sm"
                   disabled={busy}
-                  onClick={onResetTraffic}
+                  onClick={() => setConfirm('reset-traffic')}
                 >
                   Сбросить счётчик трафика
                 </Button>
               </div>
+
+              {suspended ? (
+                <Button type="button" className="w-full gap-2" disabled={busy} onClick={onResume}>
+                  {busy ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}
+                  Разблокировать
+                </Button>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label htmlFor="suspend-reason">Причина блокировки</Label>
+                  <Input
+                    id="suspend-reason"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    className="w-full gap-2"
+                    disabled={busy}
+                    onClick={() => setConfirm('suspend')}
+                  >
+                    {busy ? <Loader2 size={16} className="animate-spin" /> : <Ban size={16} />}
+                    Заблокировать все конфиги
+                  </Button>
+                </div>
+              )}
 
               <Button
                 type="button"
@@ -663,8 +676,9 @@ function ClientActionsDialog({
                       <button
                         key={protocol}
                         type="button"
+                        aria-pressed={visibility.includes(protocol)}
                         className={cn(
-                          'rounded-md border px-2 py-1 text-xs',
+                          'min-h-[44px] rounded-md border px-3 text-xs',
                           visibility.includes(protocol)
                             ? 'border-primary bg-primary/10'
                             : 'border-border',
@@ -705,7 +719,7 @@ function ClientActionsDialog({
 
         <MiniConfirmDialog
           open={confirm === 'suspend'}
-          title="Заблокировать все конфиги?"
+          title={`Заблокировать все конфиги абонента «${user?.username ?? ''}»?`}
           description="Абонент потеряет доступ на всех конфигах сразу. Восстановить его можно только вручную."
           confirmLabel="Заблокировать"
           busy={busy}
@@ -727,9 +741,21 @@ function ClientActionsDialog({
           onCancel={() => setTermDays(null)}
         />
         <MiniConfirmDialog
+          open={confirm === 'reset-traffic'}
+          title="Сбросить счётчик трафика?"
+          description="Учёт по лимиту начнётся с нуля. Если доступ закрыт из-за лимита, он откроется."
+          confirmLabel="Сбросить"
+          busy={busy}
+          onConfirm={() => {
+            onResetTraffic()
+            setConfirm(null)
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+        <MiniConfirmDialog
           open={confirm === 'delete'}
-          title="Удалить клиента?"
-          description="Аккаунт и все его конфиги будут удалены без возможности восстановления."
+          title={`Удалить абонента «${user?.username ?? ''}»?`}
+          description={PANEL_USER_DELETE_CONFIG_WARNING}
           confirmLabel="Удалить"
           busy={busy}
           onConfirm={async () => {
@@ -837,7 +863,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
-        <DialogTitle>Создать клиента</DialogTitle>
+        <DialogTitle>Создать абонента</DialogTitle>
         <DialogDescription>Логин и план конфигов</DialogDescription>
 
         <div className="space-y-3 pt-2">
