@@ -300,6 +300,22 @@ function formatVerifyMismatch(mismatch: NodeSyncMismatch): HaVerifyMismatchView 
     }
   }
 
+  if (mismatch.kind === 'group_domain') {
+    return {
+      title: 'Домен группы не применён',
+      details: mismatch.detail ? mismatch.detail.split('; ') : [],
+      hint: 'Нажмите «Домен»: панель запишет домен группы на все узлы и пересоздаст профили.',
+    }
+  }
+
+  if (mismatch.kind === 'client_policies') {
+    return {
+      title: 'Разные блокировки или сроки клиентов',
+      details: mismatch.detail ? [mismatch.detail] : [],
+      hint: 'Панель перенесёт их с основного узла при следующей сверке. Чтобы не ждать, нажмите «Синхронизировать».',
+    }
+  }
+
   if (mismatch.kind === 'replica_change') {
     return {
       title: 'Изменение не дошло до реплики',
@@ -428,6 +444,11 @@ export function parseHaVerifyResult(
       : 'Устраните отличия на primary (авто-синхронизация) или нажмите «Синхронизировать».'
   }
 
+  const policyNotes = (result.policy_differences ?? []).map(
+    (item) =>
+      `На «${item.node_name || item.node_id}» другие блокировки или сроки у клиентов: ${item.clients.join(', ')}.`,
+  )
+
   const groupLabel = groupName ? `«${groupName}»` : `домен ${result.shared_domain}`
 
   const description = result.ready
@@ -436,7 +457,7 @@ export function parseHaVerifyResult(
 
   return {
     title: result.ready ? 'Готово к DNS-переключению' : 'Есть расхождения',
-    description: certWarning ? `${description} ${certWarning}.` : description,
+    description: [description, certWarning && `${certWarning}.`, ...policyNotes].filter(Boolean).join(' '),
     variant: result.ready ? 'success' : 'warning',
     groupName,
     domain: result.shared_domain,

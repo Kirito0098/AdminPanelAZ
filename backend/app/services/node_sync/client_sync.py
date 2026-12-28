@@ -24,6 +24,7 @@ from app.services.access_policy import delete_policy_for_deleted_client, forget_
 from app.services.background_tasks import background_task_service
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.groups import (
+    awaits_first_sync,
     find_sync_group_for_primary,
     get_replica_nodes,
     is_auto_sync_enabled,
@@ -307,6 +308,9 @@ def _run_ha_client_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 group_id,
             )
             return {"ok": True, "op": op, "skipped_pending": True}
+        if awaits_first_sync(group):
+            logger.info("HA client sync пропущен: группа %s ещё не синхронизирована", group_id)
+            return {"ok": True, "op": op, "skipped_first_sync": True}
 
         if op == "create":
             config = db.get(VpnConfig, int(payload["primary_config_id"]))
@@ -471,6 +475,17 @@ def _sync_delete_to_replicas_disk(
     return legacy
 
 
+def _group_to_sync(db: Session, node_id: int):
+    """HA group of this primary whose replicas take client changes.
+
+    While the first full sync runs the change waits for its end: the archive may already be taken.
+    """
+    group = find_sync_group_for_primary(db, node_id)
+    if group and awaits_first_sync(group) and not group_is_pending(db, group):
+        return None
+    return group
+
+
 def enqueue_maybe_replicate_create(
     db: Session,
     *,
@@ -479,7 +494,7 @@ def enqueue_maybe_replicate_create(
     created_by_username: str | None = None,
 ) -> dict[str, Any] | None:
     """Queue HA create sync; returns ``{task_id}`` or None when node is not an HA primary."""
-    group = find_sync_group_for_primary(db, node_id)
+    group = _group_to_sync(db, node_id)
     if not group:
         return None
     if not is_auto_sync_enabled(group):
@@ -509,7 +524,7 @@ def enqueue_maybe_replicate_delete(
     created_by_username: str | None = None,
 ) -> dict[str, Any] | None:
     """Queue HA delete disk sync. Caller still purges shadow rows and deletes primary."""
-    group = find_sync_group_for_primary(db, node_id)
+    group = _group_to_sync(db, node_id)
     if not group:
         return None
     task = _enqueue_ha_client_sync(
@@ -536,7 +551,7 @@ def enqueue_maybe_replicate_cert_renew(
     cert_expire_days: int,
     created_by_username: str | None = None,
 ) -> dict[str, Any] | None:
-    group = find_sync_group_for_primary(db, node_id)
+    group = _group_to_sync(db, node_id)
     if not group:
         return None
     task = _enqueue_ha_client_sync(

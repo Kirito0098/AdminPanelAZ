@@ -139,6 +139,9 @@ def replicate_config_files(
         content_overrides=filtered_overrides,
         skip_unsupported=skip_unsupported,
     )
+    from app.services.node_sync.replica_apply import record_file_transfer
+
+    record_file_transfer(db, group, transfer, replicable_keys, run_doall=run_doall)
     result = _transfer_result_to_replicate_result(transfer)
     finalize_replicate_outcome(
         db,

@@ -1107,6 +1107,10 @@ class BackupEntry(BaseModel):
     components: list[str] = []
     summary: str = ""
     encrypted: bool = False
+    # Node the lists and the AWG 2.0 layer were taken from, and the node of this panel it corresponds to.
+    node_name: str | None = None
+    restore_node_id: int | None = None
+    skipped_nodes: list[str] = []
     warnings: list[str] = []
     restore_message: str | None = None
     restore_detail: dict[str, Any] | None = None
@@ -1135,6 +1139,9 @@ class BackupTestTelegramRequest(BaseModel):
 class BackupRestoreRequest(BaseModel):
     file_name: str
     password: str | None = None
+    # Where the lists and the AWG 2.0 layer go; omitted = the node they were taken from.
+    node_id: int | None = None
+    skip_node_layers: bool = False
 
 
 class BackupSettingsResponse(BaseModel):
@@ -1145,6 +1152,8 @@ class BackupSettingsResponse(BaseModel):
     backup_awg2_enabled: bool = True
     retention_count: int = 5
     backup_password_set: bool = False
+    last_auto_backup_at: str | None = None
+    last_auto_backup_error: str | None = None
 
 
 class BackupSettingsUpdate(BaseModel):
@@ -2175,6 +2184,8 @@ class NodeResponse(NodeBase):
     metadata: dict[str, Any] = {}
     awg2_installed: bool | None = None
     duplicate_proxy_endpoint: bool = False
+    # Filled in the node list only: the deletion dialog shows what disappears.
+    client_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -2302,6 +2313,12 @@ class NodeSyncFileDetailNote(BaseModel):
     detail: str
 
 
+class NodeSyncPolicyDifference(BaseModel):
+    node_id: int
+    node_name: str | None = None
+    clients: list[str] = []
+
+
 class NodeSyncVerifyResponse(BaseModel):
     ready: bool
     shared_domain: str
@@ -2311,6 +2328,8 @@ class NodeSyncVerifyResponse(BaseModel):
     summary: str = ""
     openvpn_profile_certs: OpenVpnProfileCertsVerify | None = None
     file_detail_unavailable: list[NodeSyncFileDetailNote] = []
+    # manual_full: blocks, terms and limits are not copied by themselves, so this is a warning.
+    policy_differences: list[NodeSyncPolicyDifference] = []
     auto_heal_failures: int | None = None
 
 
@@ -2338,6 +2357,7 @@ class NodeSyncGroupResponse(BaseModel):
     warnings: list[str] = []
     sync_mode: str
     sync_status: SyncStatus
+    awaiting_first_sync: bool = False
     last_sync_at: datetime | None = None
     last_verify_at: datetime | None = None
     last_sync_task_id: str | None = None

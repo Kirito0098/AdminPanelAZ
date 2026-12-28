@@ -206,8 +206,20 @@ def apply_group_fields(
         group.sync_mode = sync_mode
 
 
+AWAITING_FIRST_SYNC_TEXT = (
+    "Первая синхронизация ещё не выполнена: изменения на реплики не отправляются. "
+    "Сначала нажмите «Синхронизировать»"
+)
+
+
+def awaits_first_sync(group: NodeSyncGroup) -> bool:
+    """The replicas still hold their own keys and clients: nothing may be sent to them."""
+    return getattr(group, "awaiting_first_sync", False) is True
+
+
 def is_auto_sync_enabled(group: NodeSyncGroup) -> bool:
-    return group.sync_mode.strip().lower() == "auto"
+    """Changes go to the replicas by themselves; never before the first full sync."""
+    return group.sync_mode.strip().lower() == "auto" and not awaits_first_sync(group)
 
 
 def find_sync_group_for_primary(db: Session, node_id: int) -> NodeSyncGroup | None:
@@ -339,6 +351,8 @@ def group_member_warnings(group: NodeSyncGroup, nodes_by_id: dict[int, Node]) ->
 def build_group_warnings(group: NodeSyncGroup, verify_result: dict[str, Any] | None) -> list[str]:
     """Surface partial replication / shadow / auto-heal issues for the UI."""
     warnings: list[str] = []
+    if awaits_first_sync(group):
+        warnings.append(AWAITING_FIRST_SYNC_TEXT)
     if isinstance(verify_result, dict):
         failures = verify_result.get("auto_heal_failures")
         try:
@@ -353,6 +367,13 @@ def build_group_warnings(group: NodeSyncGroup, verify_result: dict[str, Any] | N
                     warnings.append(f"Auto-heal: {int(failures)} неудачных попыток")
         except (TypeError, ValueError):
             pass
+        for item in verify_result.get("policy_differences") or []:
+            clients = item.get("clients") or []
+            more = f" и ещё {len(clients) - 10}" if len(clients) > 10 else ""
+            warnings.append(
+                f"На «{item.get('node_name') or item.get('node_id')}» отличаются блокировка, срок или лимит "
+                f"клиентов: {', '.join(clients[:10])}{more}. «Синхронизировать» перенесёт их с основного узла"
+            )
         if group.sync_status == SyncStatus.failed and verify_result.get("ready"):
             err = (group.last_sync_error or "").strip()
             if err:
@@ -462,6 +483,7 @@ def group_to_dict(group: NodeSyncGroup, db: Session) -> dict[str, Any]:
         "replica_node_names": [nodes_by_id[nid].name for nid in replicas if nid in nodes_by_id],
         "sync_mode": group.sync_mode,
         "sync_status": group.sync_status.value if hasattr(group.sync_status, "value") else str(group.sync_status),
+        "awaiting_first_sync": awaits_first_sync(group),
         "last_sync_at": group.last_sync_at,
         "last_verify_at": group.last_verify_at,
         "last_sync_task_id": group.last_sync_task_id,

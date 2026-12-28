@@ -338,6 +338,8 @@ class NodeSyncGroup(Base):
     replica_node_ids: Mapped[str] = mapped_column(Text, default="[]")
     sync_mode: Mapped[str] = mapped_column(String(32), default="manual_full")
     sync_status: Mapped[SyncStatus] = mapped_column(Enum(SyncStatus), default=SyncStatus.unknown)
+    # New or changed membership: nothing is sent to the replicas until a full sync succeeds.
+    awaiting_first_sync: Mapped[bool] = mapped_column(Boolean, default=False)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_verify_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_sync_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)

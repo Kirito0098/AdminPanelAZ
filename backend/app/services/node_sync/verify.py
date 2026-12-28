@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, VpnConfig
+from app.config import get_settings
+from app.models import (
+    AmneziaWg2AccessPolicy,
+    Node,
+    NodeStatus,
+    NodeSyncGroup,
+    OpenVpnAccessPolicy,
+    SyncStatus,
+    VpnConfig,
+    WgAccessPolicy,
+)
+from app.services.access_policy import is_node_default_policy_client
 from app.services.antizapret_params import ANTIZAPRET_PARAMS
 from app.services.antizapret_settings import normalize_choice_settings
 from app.services.node_adapter import NodeAdapter
@@ -18,6 +30,8 @@ from app.services.node_manager import check_node_health, get_adapter_for_node, u
 from app.services.node_sync.fingerprints import CONFIG_FP_PREFIX
 from app.services.node_sync.group_status import group_is_pending
 from app.services.node_sync.groups import (
+    effective_openvpn_domain,
+    effective_wireguard_domain,
     is_auto_sync_enabled,
     optional_wireguard_domain,
     parse_replica_node_ids,
@@ -130,11 +144,13 @@ _HOST_SETTING_KEYS = ("openvpn_host", "wireguard_host")
 
 
 def _settings_view(adapter: NodeAdapter) -> dict[str, str] | None:
+    """``None`` only when an old agent has no such endpoint; any other failure fails the check."""
     try:
         settings = adapter.get_antizapret_settings()
-    except Exception:  # noqa: BLE001 - optional parity check, older agents may not expose settings
-        logger.debug("Verify: AntiZapret settings unavailable", exc_info=True)
-        return None
+    except HTTPException as exc:
+        if exc.status_code in (404, 405):
+            return None
+        raise
     if not isinstance(settings, dict):
         return None
     return {
@@ -188,6 +204,71 @@ def _replica_change_mismatches(db: Session, group: NodeSyncGroup) -> dict[int, l
             }
         )
     return found
+
+
+def _group_domain_mismatch(group: NodeSyncGroup, primary_name: str, hosts: dict[str, str] | None) -> dict | None:
+    """The nodes may agree with each other on an old domain while the group already has a new one."""
+    if hosts is None:
+        return None
+    expected = {
+        "openvpn_host": effective_openvpn_domain(group),
+        "wireguard_host": effective_wireguard_domain(group),
+    }
+    different = [key for key in _HOST_SETTING_KEYS if hosts[key].lower() != expected[key].lower()]
+    if not different:
+        return None
+    pairs = "; ".join(f"{key.upper()}: в группе «{expected[key]}», на узле «{hosts[key] or '—'}»" for key in different)
+    return {
+        "kind": "group_domain",
+        "path": ",".join(different),
+        "detail": f"Домен группы не применён на «{primary_name}»: {pairs}. Нажмите «Домен»",
+    }
+
+
+_POLICY_MODELS = (OpenVpnAccessPolicy, WgAccessPolicy, AmneziaWg2AccessPolicy)
+
+
+def _same_term(first: datetime | None, second: datetime | None) -> bool:
+    """A term in days is counted on each node from its own moment, so seconds may differ."""
+    if first is None or second is None:
+        return first is second
+    return abs(first - second) < timedelta(hours=1)
+
+
+def _policy_diff_clients(db: Session, primary_id: int, replica_id: int) -> list[str]:
+    """Clients whose permanent/manual block, term or limit differs between the two nodes."""
+    different: set[str] = set()
+    now = datetime.utcnow()
+    primary_names = {
+        name.lower() for (name,) in db.query(VpnConfig.client_name).filter(VpnConfig.node_id == primary_id)
+    }
+    for model in _POLICY_MODELS:
+        until = "expires_at" if model is WgAccessPolicy else "access_until"
+        by_node: dict[int, dict[str, tuple]] = {primary_id: {}, replica_id: {}}
+        for row in db.query(model).filter(model.node_id.in_([primary_id, replica_id])):
+            if is_node_default_policy_client(row.client_name):
+                continue
+            # A finished temporary block is no block; automatic ones (limit, quota) each node sets itself.
+            temporary = bool(row.is_temp_blocked and row.block_until and row.block_until > now)
+            name = row.client_name if model is OpenVpnAccessPolicy else row.client_name.lower()
+            by_node[row.node_id][name] = (
+                getattr(row, until),
+                (
+                    bool(row.is_permanent_blocked),
+                    temporary,
+                    row.traffic_limit_bytes or None,
+                    (row.traffic_limit_period_days or None) if row.traffic_limit_bytes else None,
+                ),
+            )
+        empty = (None, (False, False, None, None))
+        for name in by_node[primary_id].keys() | by_node[replica_id].keys():
+            if name.lower() not in primary_names:
+                continue
+            primary_term, primary_rest = by_node[primary_id].get(name, empty)
+            replica_term, replica_rest = by_node[replica_id].get(name, empty)
+            if primary_rest != replica_rest or not _same_term(primary_term, replica_term):
+                different.add(name)
+    return sorted(different)
 
 
 def _shadow_config_mismatch(db: Session, group: NodeSyncGroup, replica_id: int) -> dict[str, Any] | None:
@@ -368,6 +449,10 @@ def _fingerprint_mismatches(primary_fp: dict[str, str], replica_fp: dict[str, st
     return mismatches
 
 
+def _group_revision(db: Session, group_id: int) -> datetime | None:
+    return db.query(NodeSyncGroup.updated_at).filter(NodeSyncGroup.id == group_id).scalar()
+
+
 def verify_sync_group(
     db: Session,
     group: NodeSyncGroup,
@@ -378,11 +463,15 @@ def verify_sync_group(
         if progress_callback:
             progress_callback(percent, stage, message)
 
+    # An operation that fails while the nodes are being compared must keep its failure.
+    started_revision = _group_revision(db, group.id)
+
     def persist(result: dict[str, Any], *, sync_status_allowed: bool = False) -> dict[str, Any]:
         _carry_auto_heal_failures(group, result)
+        unchanged = _group_revision(db, group.id) == started_revision
         group.last_verify_at = datetime.utcnow()
         group.last_verify_result = json.dumps(result, ensure_ascii=False)
-        if sync_status_allowed and not group_is_pending(db, group):
+        if sync_status_allowed and unchanged and not group_is_pending(db, group):
             group.sync_status = SyncStatus.synced
             group.last_sync_error = None
         db.commit()
@@ -417,6 +506,7 @@ def verify_sync_group(
         primary_awg2_status, primary_awg2, primary_awg2_error = _probe_awg2_clients(primary_adapter)
         primary_settings = _settings_view(primary_adapter)
         primary_hosts = _host_settings_view(primary_settings)
+        domain_mismatch = _group_domain_mismatch(group, primary_node.name, primary_hosts)
         primary_fp = _enrich_config_fingerprints(
             primary_adapter.get_antizapret_fingerprints(),
             primary_adapter,
@@ -445,6 +535,8 @@ def verify_sync_group(
 
     replica_profile_issues: dict[int, list[dict[str, str | None]]] = {}
     file_detail_notes: list[dict[str, Any]] = []
+    policy_differences: list[dict[str, Any]] = []
+    policies_replicated = is_auto_sync_enabled(group) and get_settings().node_sync_auto_replicate_policies
 
     for index, replica_id in enumerate(replica_ids):
         percent = 10 + int((index / max(len(replica_ids), 1)) * 80)
@@ -544,6 +636,24 @@ def verify_sync_group(
                 }
             )
 
+        if domain_mismatch:
+            ready = False
+            mismatches.append(domain_mismatch)
+
+        policy_clients = _policy_diff_clients(db, group.primary_node_id, replica_id)
+        if policy_clients and policies_replicated:
+            ready = False
+            mismatches.append(
+                {
+                    "kind": "client_policies",
+                    "detail": f"Блокировка, срок или лимит отличаются: {', '.join(policy_clients)}",
+                }
+            )
+        elif policy_clients:
+            policy_differences.append(
+                {"node_id": replica_id, "node_name": node_name, "clients": policy_clients}
+            )
+
         settings_mismatch = _setup_settings_mismatch(group, primary_settings, replica_settings)
         if settings_mismatch:
             ready = False
@@ -620,6 +730,8 @@ def verify_sync_group(
             },
         },
     }
+    if policy_differences:
+        result["policy_differences"] = policy_differences
     if file_detail_notes:
         result["file_detail_unavailable"] = file_detail_notes
 

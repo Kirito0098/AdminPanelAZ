@@ -21,6 +21,7 @@ from app.services.node_sync.groups import (
     AUTO_HEAL_SUSPENDED_PREFIX,
     auto_heal_max_failures,
     auto_heal_suspended_text,
+    awaits_first_sync,
     is_auto_sync_enabled,
 )
 from app.services.node_sync.policy_sync import heal_policy_drift
@@ -72,7 +73,11 @@ def classify_heal_actions(verify_result: dict[str, Any]) -> tuple[set[str], bool
                 actions.add("antizapret")
                 has_healable = True
                 continue
-            if kind == "shadow_configs":
+            if kind == "group_domain":
+                # Applying the domain restarts OpenVPN on every node: only by the «Домен» button.
+                has_unhealable = True
+                continue
+            if kind in {"shadow_configs", "client_policies"}:
                 actions.add("policy")
                 has_healable = True
                 continue
@@ -313,7 +318,7 @@ def reconcile_sync_groups_once() -> dict:
                 logger.info("Node sync reconcile stopped: backup restore in progress")
                 break
             group_id = group.id
-            if group.sync_status == SyncStatus.pending:
+            if group.sync_status == SyncStatus.pending or awaits_first_sync(group):
                 continue
             checked += 1
             try:

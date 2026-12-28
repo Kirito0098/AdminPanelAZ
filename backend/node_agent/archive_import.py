@@ -15,8 +15,8 @@ from app.services import antizapret as antizapret_lib
 from app.services import awg2 as awg2_lib
 
 _EMPTY_AWG2_STATE_MESSAGE = (
-    "На primary нет состояния AZ-AWG2 (пустые конфиги сервера или клиентов). "
-    "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
+    "На primary нет состояния AZ-AWG2 (пустые конфиги сервера). "
+    "Дождитесь завершения установки на primary и повторите синхронизацию."
 )
 
 

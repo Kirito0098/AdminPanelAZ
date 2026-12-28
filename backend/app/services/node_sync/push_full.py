@@ -12,7 +12,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import Node, NodeSyncGroup, SyncStatus, User, UserRole
+from app.models import Node, NodeSyncGroup, ReplicaPendingChange, SyncStatus, User, UserRole
 from app.services.config_import import import_clients_from_disk
 from app.services.node_adapter import LocalNodeAdapter
 from app.services.node_manager import get_adapter_for_node
@@ -408,6 +408,12 @@ def _run_push_full_impl(
                             replica_name,
                             exc,
                         )
+                # The restore brought these files and ran doall.sh, AWG 2.0 is copied above.
+                db.query(ReplicaPendingChange).filter(
+                    ReplicaPendingChange.group_id == group.id,
+                    ReplicaPendingChange.node_id == replica_id,
+                    ReplicaPendingChange.operation.in_(["awg2_state", "kresd_files", "routing_apply"]),
+                ).delete(synchronize_session=False)
                 restored.append({"node_id": replica_id, "node_name": replica_name, "result": result})
             except Exception as exc:
                 failed.append(
@@ -451,6 +457,7 @@ def _run_push_full_impl(
     restored_ids = {int(item["node_id"]) for item in restored if item.get("node_id") is not None}
 
     if all_restored:
+        group.awaiting_first_sync = False
         if is_auto_sync_enabled(group):
             shadow_link_result = link_shadow_configs_for_group(db, group)
         else:

@@ -59,6 +59,8 @@ export interface Node {
   linked_vpn_node_id?: number | null
   last_seen_at?: string | null
   awg2_installed?: boolean | null
+  /** Только в списке узлов. */
+  client_count?: number
   metadata: Record<string, unknown>
   created_at: string
   updated_at: string
@@ -146,6 +148,8 @@ export interface NodeSyncVerifyResult {
   summary: string
   openvpn_profile_certs?: OpenVpnProfileCertsVerify
   file_detail_unavailable?: NodeSyncFileDetailNote[]
+  /** Ручной режим: на реплике другие блокировки или сроки у этих клиентов. */
+  policy_differences?: { node_id: number; node_name?: string | null; clients: string[] }[]
 }
 
 interface NodeSyncGroupMember {
@@ -173,6 +177,8 @@ export interface NodeSyncGroup {
   ready?: boolean | null
   sync_mode: HaSyncMode
   sync_status: SyncStatus
+  /** Полной синхронизации ещё не было: на реплику ничего не отправляется. */
+  awaiting_first_sync?: boolean
   last_sync_at?: string | null
   last_verify_at?: string | null
   last_sync_task_id?: string | null
@@ -652,6 +658,12 @@ export interface BackupEntry {
   summary: string
   /** Архив под паролем (.tar.gz.enc): панель спросит пароль при восстановлении. */
   encrypted?: boolean
+  /** Узел, с которого сняты списки AntiZapret и слой AWG 2.0. */
+  node_name?: string | null
+  /** Тот же узел в этой панели; null — выбирает администратор. */
+  restore_node_id?: number | null
+  /** VPN-узлы, чьи списки и слой AWG 2.0 в копию не вошли. */
+  skipped_nodes?: string[]
   /** Что не вошло в только что созданную копию. */
   warnings?: string[]
   restore_message?: string | null
@@ -673,6 +685,8 @@ export interface BackupSettings {
   backup_awg2_enabled: boolean
   retention_count: number
   backup_password_set: boolean
+  last_auto_backup_at?: string | null
+  last_auto_backup_error?: string | null
 }
 
 export interface MonitorSettings {

@@ -231,7 +231,11 @@ def test_awg2_installed_with_zero_clients_is_not_empty_state_error():
 
     vpn_state_sync.sync_amneziawg2_state_from_primary(primary, replica)
 
-    replica.import_awg2_state_archive.assert_called_once_with(archive)
+    sent = replica.import_awg2_state_archive.call_args.args[0]
+    with tarfile.open(fileobj=io.BytesIO(sent), mode="r:gz") as tar:
+        assert tar.extractfile("amneziawg/awg0.conf").read() == b"x"
+        # agents up to 1.18.3 refuse an archive without files in clients/
+        assert any(name.startswith("clients/") for name in tar.getnames())
 
 
 def test_awg2_missing_server_state_still_raises_empty_state_error():

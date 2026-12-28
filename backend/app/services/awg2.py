@@ -677,10 +677,11 @@ def _replace_awg2_snapshot(
     source_clients: Path,
     source_expiry: Path,
 ) -> None:
-    if not _tree_has_files(source_amnezia) or not _tree_has_files(source_clients):
+    # No clients is a normal state: the last one may have just been deleted.
+    if not _tree_has_files(source_amnezia):
         raise ValueError(
-            "На primary нет состояния AZ-AWG2 (пустые конфиги сервера или клиентов). "
-            "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
+            "В архиве нет конфигов сервера AZ-AWG2. "
+            "Дождитесь завершения установки на основном узле и повторите синхронизацию."
         )
 
     # Сбой копирования (например, кончилось место) возвращает прежние конфиги и ключи.
@@ -1406,8 +1407,8 @@ class Awg2Service:
     def import_state_archive(self, data: bytes) -> None:
         if not data:
             raise ValueError(
-                "На primary нет состояния AZ-AWG2 (пустые конфиги сервера или клиентов). "
-                "Создайте клиентов или дождитесь завершения установки на primary и повторите синхронизацию."
+                "На primary нет состояния AZ-AWG2 (пустые конфиги сервера). "
+                "Дождитесь завершения установки на primary и повторите синхронизацию."
             )
         _ensure_replica_installed()
 

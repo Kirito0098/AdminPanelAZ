@@ -1285,6 +1285,17 @@ def _migrate_node_sync_groups_sync_mode() -> None:
             )
 
 
+def _migrate_node_sync_groups_awaiting_first_sync() -> None:
+    """Groups that never had a full sync must not get the primary's keys by a side operation."""
+    with _migration_transaction() as conn:
+        columns = _table_columns(conn, "node_sync_groups")
+        if not columns or "awaiting_first_sync" in columns:
+            return
+        conn.execute(text("ALTER TABLE node_sync_groups ADD COLUMN awaiting_first_sync BOOLEAN NOT NULL DEFAULT 0"))
+        conn.execute(text("UPDATE node_sync_groups SET awaiting_first_sync = 1 WHERE last_sync_at IS NULL"))
+        logger.info("DB migration: added node_sync_groups.awaiting_first_sync")
+
+
 def _migrate_vpn_configs_ha_links() -> None:
     inspector = inspect(engine)
     if "vpn_configs" not in inspector.get_table_names():
@@ -1864,6 +1875,7 @@ def _run_db_migrations() -> None:
     _migrate_node_sync_groups_table()
     _migrate_node_sync_groups_wireguard_domain()
     _migrate_node_sync_groups_sync_mode()
+    _migrate_node_sync_groups_awaiting_first_sync()
     _migrate_vpn_configs_ha_links()
     _migrate_vpn_configs_node_scope()
     _migrate_access_policy_node_scope()

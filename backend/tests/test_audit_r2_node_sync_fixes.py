@@ -8,7 +8,8 @@ import json
 import threading
 import time
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,8 @@ import app.database as database_module
 from app.database import Base
 from app.models import (
     BackgroundTask,
+    ClientPortalToken,
+    ConfigTag,
     Node,
     NodeStatus,
     NodeSyncGroup,
@@ -30,13 +33,15 @@ from app.models import (
     User,
     UserRole,
     VpnConfig,
+    VpnConfigTagLink,
     VpnType,
     WgAccessPolicy,
 )
 from app.routers import node_sync as node_sync_router
 from app.schemas import NodeSyncGroupCreate, NodeSyncGroupUpdate
-from app.services import node_manager
+from app.services import config_apply_queue, node_manager
 from app.services.background_tasks import background_task_service
+from app.services.file_editor import EDITABLE_FILES, is_kresd_custom_key
 from app.services.node_sync import (
     client_sync,
     group_status,
@@ -46,6 +51,7 @@ from app.services.node_sync import (
     push_full,
     reconcile_worker,
     replica_apply,
+    replica_copy,
     replicate,
     setup,
     shared_domain,
@@ -1220,3 +1226,239 @@ def test_shadow_link_updates_primary_metadata(db):
     assert shadow.cert_expire_days == 90
     assert shadow.cert_expires_at == expires
     assert shadow.expires_at == expires
+
+
+# --- before the first full sync nothing reaches a replica ----------------------------------------
+
+
+@pytest.mark.parametrize("sync_mode", ["auto", "manual_full"])
+def test_client_change_is_not_sent_before_the_first_sync(db, monkeypatch, sync_mode):
+    primary, replica = _node(db, "primary"), _node(db, "replica")
+    group = _group(db, primary, [replica], sync_mode=sync_mode, status=SyncStatus.unknown)
+    group.awaiting_first_sync = True
+    config = VpnConfig(node_id=primary.id, client_name="ivan", vpn_type=VpnType.openvpn, owner_id=_owner(db).id)
+    db.add(config)
+    db.commit()
+    enqueue = MagicMock(return_value=SimpleNamespace(id="t"))
+    monkeypatch.setattr(client_sync, "_enqueue_ha_client_sync", enqueue)
+
+    def _send_all():
+        return [
+            client_sync.enqueue_maybe_replicate_create(db, node_id=primary.id, primary_config=config),
+            client_sync.enqueue_maybe_replicate_delete(db, node_id=primary.id, primary_config=config),
+            client_sync.enqueue_maybe_replicate_cert_renew(
+                db, node_id=primary.id, primary_config=config, cert_expire_days=30
+            ),
+        ]
+
+    assert _send_all() == [None, None, None]
+    enqueue.assert_not_called()
+    assert config_apply_queue.run_ha_awg2_sync(db, primary_node_id=primary.id)["attempted"] is False
+
+    # The first sync is running: its archive may already be taken, so the change waits for its end.
+    group.sync_status = SyncStatus.pending
+    db.commit()
+    assert all(_send_all())
+
+
+def test_replica_is_copied_before_the_first_sync_changes_it(db, tmp_path, monkeypatch):
+    primary, replica = _node(db, "primary"), _node(db, "replica")
+    group = _group(db, primary, [replica], status=SyncStatus.pending)
+    group.awaiting_first_sync = True
+    db.commit()
+    archive = tmp_path / "backup.tar.gz"
+    archive.write_bytes(b"old replica keys")
+    adapter = MagicMock()
+    adapter.antizapret_backup_file.return_value.__enter__.return_value = archive
+    adapter.get_awg2_health.side_effect = HTTPException(status_code=404)
+    monkeypatch.setattr(replica_copy, "get_adapter_for_node", lambda _node: adapter)
+    monkeypatch.setattr(replica_copy, "get_settings", lambda: SimpleNamespace(backup_root=str(tmp_path / "b")))
+    monkeypatch.setattr(database_module, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    changed = MagicMock(return_value={"success": True})
+    monkeypatch.setattr(setup, "apply_shared_domain_to_members", changed)
+    monkeypatch.setattr(setup, "run_push_full", changed)
+
+    adapter.create_antizapret_backup.side_effect = RuntimeError("disk full")
+    with pytest.raises(RuntimeError, match="disk full"):
+        setup.make_group_setup_callable(group.id)()
+    changed.assert_not_called()
+
+    adapter.create_antizapret_backup.side_effect = None
+    result = setup.make_group_setup_callable(group.id)()
+    [saved] = json.loads(result["output"])["replica_copies"]
+    assert (Path(saved) / "antizapret.tar.gz").read_bytes() == b"old replica keys"
+    assert changed.call_count == 2
+
+
+def test_awg2_failure_marks_the_group_until_the_replica_takes_it(db, monkeypatch):
+    primary, replica = _node(db, "primary"), _node(db, "replica")
+    group = _group(db, primary, [replica])
+    monkeypatch.setattr(config_apply_queue, "get_adapter_for_node", lambda _node: MagicMock())
+    copy = MagicMock(side_effect=HTTPException(status_code=502, detail="нет связи"))
+    monkeypatch.setattr(config_apply_queue, "sync_amneziawg2_state_from_primary", copy)
+
+    result = config_apply_queue.run_ha_awg2_sync(db, primary_node_id=primary.id)
+
+    assert result["success"] is False
+    assert "нет связи" in result["message"]
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.failed
+    assert [row.operation for row in replica_apply.pending_changes(db, group)] == ["awg2_state"]
+
+    copy.side_effect = None
+    assert config_apply_queue.run_ha_awg2_sync(db, primary_node_id=primary.id).get("success") is not False
+    assert replica_apply.pending_changes(db, group) == []
+
+
+def test_unsent_knot_resolver_file_and_failed_apply_are_remembered(db):
+    primary, replica = _node(db, "primary"), _node(db, "replica")
+    group = _group(db, primary, [replica])
+    lua = next(key for key in EDITABLE_FILES if is_kresd_custom_key(key))
+    plain = next(key for key in EDITABLE_FILES if not is_kresd_custom_key(key))
+
+    def _transfer(status, sent):
+        entry = {"node_id": replica.id, "status": status, "transferred_files": sent, "error": "нет связи"}
+        replica_apply.record_file_transfer(db, group, {"per_node": [entry]}, [lua, plain], run_doall=True)
+        return sorted(row.operation for row in replica_apply.pending_changes(db, group))
+
+    assert _transfer("failed", [EDITABLE_FILES[plain]]) == ["kresd_files", "routing_apply"]
+    assert _transfer("success", [EDITABLE_FILES[plain], EDITABLE_FILES[lua]]) == []
+
+
+def test_verify_reports_group_domain_not_applied(db, monkeypatch):
+    old = {"openvpn_host": "old.example.com", "wireguard_host": "vpn.example.com"}
+    group, _primary, _replica = _verify_fixture(
+        db, monkeypatch, _VerifyAdapter(hosts=old), _VerifyAdapter(hosts=dict(old))
+    )
+
+    result = verify.verify_sync_group(db, group)
+
+    assert result["ready"] is False
+    [mismatch] = result["replicas"][0]["mismatches"]
+    assert (mismatch["kind"], mismatch["path"]) == ("group_domain", "openvpn_host")
+    assert reconcile_worker.classify_heal_actions(result) == (set(), True)
+
+
+@pytest.mark.parametrize("sync_mode", ["auto", "manual_full"])
+def test_verify_compares_blocks_and_terms(db, monkeypatch, sync_mode):
+    group, primary, replica = _verify_fixture(db, monkeypatch, _VerifyAdapter(), _VerifyAdapter())
+    group.sync_mode = sync_mode
+    owner = _owner(db)
+    config = VpnConfig(node_id=primary.id, client_name="ivan", vpn_type=VpnType.openvpn, owner_id=owner.id)
+    db.add(config)
+    db.flush()
+    shadow = VpnConfig(
+        node_id=replica.id,
+        client_name="ivan",
+        vpn_type=VpnType.openvpn,
+        owner_id=owner.id,
+        ha_primary_config_id=config.id,
+    )
+    term = datetime(2027, 1, 1)
+    # A few seconds between the nodes are normal: each counts the days from its own moment.
+    policy = OpenVpnAccessPolicy(node_id=replica.id, client_name="ivan", access_until=term + timedelta(seconds=5))
+    db.add_all([shadow, OpenVpnAccessPolicy(node_id=primary.id, client_name="ivan", access_until=term), policy])
+    db.commit()
+    assert verify.verify_sync_group(db, group)["ready"] is True
+
+    policy.is_permanent_blocked = True
+    db.commit()
+    result = verify.verify_sync_group(db, group)
+
+    if sync_mode == "auto":
+        assert result["ready"] is False
+        assert reconcile_worker.classify_heal_actions(result) == ({"policy"}, False)
+    else:
+        assert result["ready"] is True
+        assert result["policy_differences"][0]["clients"] == ["ivan"]
+
+
+@pytest.mark.parametrize(("status_code", "ready"), [(404, True), (502, False)])
+def test_verify_unreadable_settings_are_not_parity(db, monkeypatch, status_code, ready):
+    replica_adapter = _VerifyAdapter()
+    replica_adapter.get_antizapret_settings = MagicMock(side_effect=HTTPException(status_code=status_code))
+    group, _primary, _replica = _verify_fixture(db, monkeypatch, _VerifyAdapter(), replica_adapter)
+
+    assert verify.verify_sync_group(db, group)["ready"] is ready
+
+
+def test_verify_keeps_a_failure_recorded_while_it_ran(db, monkeypatch):
+    group, _primary, _replica = _verify_fixture(db, monkeypatch, _VerifyAdapter(), _VerifyAdapter())
+    validate = verify.validate_all_openvpn_profiles
+
+    def _fail_meanwhile(adapter, client_names=None):
+        db.query(NodeSyncGroup).update({"sync_status": SyncStatus.failed, "updated_at": datetime(2030, 1, 1)})
+        db.commit()
+        return validate(adapter, client_names)
+
+    monkeypatch.setattr(verify, "validate_all_openvpn_profiles", _fail_meanwhile)
+
+    verify.verify_sync_group(db, group)
+
+    db.refresh(group)
+    assert group.sync_status == SyncStatus.failed
+
+
+def test_shared_domain_success_does_not_hide_a_mismatch(db, tmp_path, monkeypatch):
+    group = _group(db, _node(db, "primary"), [], status=SyncStatus.pending)
+    monkeypatch.setattr(database_module, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(client_sync, "HA_GROUP_LOCK_DIR", tmp_path)
+    monkeypatch.setattr(shared_domain, "apply_shared_domain_to_members", lambda *_a, **_k: {"success": True})
+    monkeypatch.setattr(shared_domain, "verify_sync_group", lambda *_a: {"ready": False, "summary": "расхождение"})
+
+    shared_domain.make_shared_domain_callable(group.id)()
+
+    db.refresh(group)
+    assert (group.sync_status, group.last_sync_error) == (SyncStatus.failed, "расхождение")
+
+
+def test_interrupted_change_marks_the_group_failed(db):
+    primary, replica = _node(db, "primary"), _node(db, "replica")
+    group = _group(db, primary, [replica])
+    task = BackgroundTask(id="t1", task_type="ha_awg2_sync", status="failed", subject_key=f"ha-group:{group.id}")
+
+    group_status.mark_interrupted_ha_syncs(db, [task, task])
+    db.commit()
+
+    assert group.sync_status == SyncStatus.failed
+    assert [row.operation for row in replica_apply.pending_changes(db, group)] == ["awg2_state"]
+
+
+def test_new_primary_keeps_owners_terms_tags_and_portal_links(db):
+    old, new = _node(db, "old"), _node(db, "new")
+    admin = User(username="root", password_hash="x", role=UserRole.admin)
+    db.add(admin)
+    db.commit()
+    owner, manual_owner = _owner(db, "owner"), _owner(db, "manual")
+    group = _group(db, old, [new], sync_mode="manual_full")
+    configs = {
+        (node.id, name): VpnConfig(node_id=node.id, client_name=name, vpn_type=VpnType.openvpn, owner_id=owner_id)
+        for node, name, owner_id in (
+            (old, "ivan", owner.id),
+            (new, "ivan", admin.id),
+            (old, "petr", owner.id),
+            (new, "petr", manual_owner.id),
+        )
+    }
+    configs[(old.id, "ivan")].description = "ноутбук"
+    tag = ConfigTag(node_id=old.id, name="vip")
+    link = ClientPortalToken(token="c_1", node_id=old.id, client_name="ivan")
+    db.add_all([*configs.values(), tag, link])
+    db.add(OpenVpnAccessPolicy(node_id=old.id, client_name="ivan", is_permanent_blocked=True))
+    db.flush()
+    db.add(VpnConfigTagLink(vpn_config_id=configs[(old.id, "ivan")].id, tag_id=tag.id))
+    db.commit()
+
+    node_sync_router.update_sync_group(
+        group.id, NodeSyncGroupUpdate(primary_node_id=new.id, replica_node_ids=[old.id]), None, db=db
+    )
+
+    db.expire_all()
+    ivan = configs[(new.id, "ivan")]
+    assert (ivan.owner_id, ivan.description) == (owner.id, "ноутбук")
+    assert configs[(new.id, "petr")].owner_id == manual_owner.id
+    assert [(item.tag.node_id, item.tag.name) for item in ivan.tag_links] == [(new.id, "vip")]
+    assert link.node_id == new.id
+    assert db.query(OpenVpnAccessPolicy).filter_by(node_id=new.id, client_name="ivan").one().is_permanent_blocked
+    assert group.awaiting_first_sync is True

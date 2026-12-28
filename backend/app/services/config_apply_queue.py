@@ -13,8 +13,12 @@ from app.services.background_tasks import background_task_service, find_active_h
 from app.services.cidr.apply_pipeline import apply_key_for_adapter, apply_slot
 from app.services.node_manager import get_adapter_for_node
 from app.services.node_sync.config_sync import maybe_replicate_config_files
-from app.services.node_sync.groups import find_sync_group_for_primary, get_replica_nodes
-from app.services.node_sync.vpn_state_sync import sync_amneziawg2_state_from_primary
+from app.services.node_sync.groups import awaits_first_sync, find_sync_group_for_primary, get_replica_nodes
+from app.services.node_sync.vpn_state_sync import (
+    Awg2NotInstalledError,
+    ReplicaRuntimeError,
+    sync_amneziawg2_state_from_primary,
+)
 from app.services.openvpn_profile_repair import recreate_openvpn_profiles
 from app.services.profile_delivery import load_node_remote_hosts
 
@@ -174,20 +178,27 @@ def enqueue_recreate_profiles(
 
 
 def run_ha_awg2_sync(db: Session, *, primary_node_id: int) -> dict[str, Any]:
-    """Sync AWG2 overlay primary → replicas. Best-effort errors list (never raises)."""
-    errors: list[dict[str, str | None]] = []
+    """Sync AWG2 overlay primary → replicas; a failure marks the group and the task (never raises)."""
+    from app.services.node_sync.replica_apply import AWG2_STATE, record_replica_outcome
+    from app.services.node_sync.replicate import (
+        ReplicateOperation,
+        ReplicateResult,
+        finalize_replicate_outcome,
+    )
+
     try:
         group = find_sync_group_for_primary(db, primary_node_id)
-        if not group:
+        if not group or awaits_first_sync(group):
             return {"attempted": False, "errors": []}
         primary = db.get(Node, primary_node_id)
         if primary is None:
-            return {"attempted": True, "errors": [{"node_name": None, "error": "primary not found"}]}
+            raise RuntimeError("Основной узел не найден")
         primary_adapter = get_adapter_for_node(primary)
-        replicas = get_replica_nodes(db, group)
-        if not replicas:
-            return {"attempted": True, "errors": []}
-        for replica in replicas:
+        result = ReplicateResult(operation=ReplicateOperation.AWG2_STATE_SYNC)
+        for replica in get_replica_nodes(db, group):
+            entry = {"node_id": replica.id, "node_name": replica.name}
+            params = {"primary_node_id": primary_node_id, "replica_node_id": replica.id}
+            error: str | None = None
             try:
                 sync_amneziawg2_state_from_primary(
                     primary_adapter,
@@ -195,12 +206,33 @@ def run_ha_awg2_sync(db: Session, *, primary_node_id: int) -> dict[str, Any]:
                     db=db,
                     replica_node=replica,
                 )
-            except Exception as exc:  # noqa: BLE001
-                errors.append({"node_name": replica.name, "error": str(exc)})
-        return {"attempted": True, "errors": errors}
+                result.successes.append(entry)
+            except Exception as exc:  # noqa: BLE001 - one replica must not stop the rest
+                db.rollback()
+                logger.warning("HA AWG2 sync failed on replica %s: %s", entry["node_name"], exc)
+                error = str(getattr(exc, "detail", None) or exc) or type(exc).__name__
+                target = result.drifts if isinstance(exc, ReplicaRuntimeError) else result.errors
+                target.append({**entry, "error": error})
+                if isinstance(exc, Awg2NotInstalledError):
+                    # Verify reports the missing layer itself, a retry cannot help.
+                    continue
+            record_replica_outcome(db, group.id, entry["node_id"], AWG2_STATE, params, error)
+        finalize_replicate_outcome(db, group, result, set_synced_on_success=False)
+        errors = [*result.errors, *result.drifts]
+        if not errors:
+            return {"attempted": True, "errors": []}
+        return _ha_awg2_failure([{"node_name": item["node_name"], "error": item["error"]} for item in errors])
     except Exception as exc:  # noqa: BLE001
         logger.warning("HA AWG2 sync failed to start: %s", exc)
-        return {"attempted": True, "errors": [{"node_name": None, "error": str(exc)}]}
+        return _ha_awg2_failure([{"node_name": None, "error": str(exc)}])
+
+
+def _ha_awg2_failure(errors: list[dict[str, str | None]]) -> dict[str, Any]:
+    details = "; ".join(
+        f"«{item['node_name']}»: {item['error']}" if item["node_name"] else str(item["error"]) for item in errors
+    )
+    message = f"AWG 2.0 не обновлён на репликах. {details}"
+    return {"success": False, "attempted": True, "errors": errors, "message": message, "error": message}
 
 
 def enqueue_ha_awg2_sync(
@@ -212,7 +244,7 @@ def enqueue_ha_awg2_sync(
     db = SessionLocal()
     try:
         group = find_sync_group_for_primary(db, primary_node_id)
-        if not group:
+        if not group or awaits_first_sync(group):
             return None
         group_id = group.id
     finally:
