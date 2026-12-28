@@ -84,8 +84,19 @@ def _poll_all_nodes():
             except Exception as exc:  # noqa: BLE001 - one node must not stop the rest of the tick
                 db.rollback()
                 logger.warning("Node health poll failed for %s: %s", node.name, exc)
+        _resume_user_deletions(db)
     finally:
         db.close()
+
+
+def _resume_user_deletions(db) -> None:
+    from app.services.user_provisioning import resume_user_deletions
+
+    try:
+        resume_user_deletions(db)
+    except Exception as exc:  # noqa: BLE001 - health polling must survive; the next tick retries
+        db.rollback()
+        logger.warning("Unfinished user deletions were not resumed: %s", exc)
 
 
 def _replay_user_blocks(db, node: Node) -> None:

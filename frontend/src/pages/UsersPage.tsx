@@ -36,7 +36,7 @@ import {
 } from '@/api/users'
 import { useAuth } from '@/context/AuthContext'
 import AppDialog from '@/components/shared/AppDialog'
-import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import ToolbarButton from '@/components/shared/ToolbarButton'
 import MetricCard from '@/components/noc/MetricCard'
@@ -125,14 +125,6 @@ type DeletableUser = {
   username: string
 }
 
-function isUserDeleteNodesOffline(payload: unknown): boolean {
-  return (
-    Boolean(payload) &&
-    typeof payload === 'object' &&
-    (payload as { code?: unknown }).code === 'user_delete_nodes_offline'
-  )
-}
-
 export default function UsersPage() {
   const { userId } = useParams<{ userId: string }>()
   const navigate = useNavigate()
@@ -207,9 +199,6 @@ export default function UsersPage() {
   // Быстрая приостановка из карточки списка: причина и уведомление спрашиваем в диалоге.
   const [suspendTarget, setSuspendTarget] = useState<User | null>(null)
   // Отказ удалить конфиги из-за offline-серверов: предлагаем передать их администратору.
-  const [transferOffer, setTransferOffer] = useState<{ user: DeletableUser; message: string } | null>(
-    null,
-  )
 
   const provisioningOn = isEnabled('user_provisioning')
 
@@ -455,18 +444,16 @@ export default function UsersPage() {
     try {
       const result = await deleteProvisionedUser(user.id, deleteConfigs)
       success(
-        deleteConfigs
-          ? `Пользователь «${user.username}» удалён`
-          : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
+        result.task_id
+          ? `Удаление «${user.username}» запущено`
+          : deleteConfigs
+            ? `Пользователь «${user.username}» удалён`
+            : `Пользователь «${user.username}» удалён, конфиги переданы вам`,
       )
       setUsers((prev) => prev.filter((u) => u.id !== user.id))
       if (detailId === user.id) closeDetail()
       if (result.task_id) trackDeleteTask(result.task_id)
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && isUserDeleteNodesOffline(err.payload)) {
-        setTransferOffer({ user, message: err.message })
-        return
-      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
     }
   }
@@ -485,7 +472,8 @@ export default function UsersPage() {
       description: (
         <>
           Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
-          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам.
+          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам
+          заблокированными.
         </>
       ),
       confirmLabel: 'Удалить',
@@ -553,8 +541,10 @@ export default function UsersPage() {
   const handleExtend = (user: User, days: number) => {
     confirm({
       title: `Продлить доступ «${user.username}» на ${days} дн.?`,
-      description: `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
-      confirmLabel: 'Продлить',
+      description: user.access_until == null
+        ? `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`
+        : `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
+      confirmLabel: user.access_until == null ? 'Поставить срок' : 'Продлить',
       onConfirm: () => performExtend(user, days),
     })
   }
@@ -1179,21 +1169,6 @@ export default function UsersPage() {
       </AppDialog>
 
       <ConfirmDialogHost dialogProps={confirmProps} />
-
-      <ConfirmDialog
-        open={transferOffer !== null}
-        onOpenChange={(open) => {
-          if (!open) setTransferOffer(null)
-        }}
-        title="Серверы недоступны"
-        description={transferOffer?.message}
-        confirmLabel="Передать конфиги мне"
-        onConfirm={() => {
-          const target = transferOffer?.user
-          setTransferOffer(null)
-          if (target) void handleDeleteUser(target, { skipConfirm: true, deleteConfigs: false })
-        }}
-      />
 
       {createOpen || approveReq !== null ? (
         <CreateUserDialog

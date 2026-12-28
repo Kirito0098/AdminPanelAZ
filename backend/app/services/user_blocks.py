@@ -35,7 +35,7 @@ from app.models import (
 )
 from app.services.access_policy import USER_LEVEL_BLOCK_REASONS, AccessPolicyService, policy_service_for_node
 from app.services.node_manager import get_adapter_for_node, is_vpn_node
-from app.services.node_sync.policy_sync import maybe_replicate_policy_op
+from app.services.node_sync.policy_sync import _apply_policy_op, maybe_replicate_policy_op
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +281,22 @@ def apply_owner_block_to_config(db: Session, config: VpnConfig, *, actor: str) -
     except Exception as exc:  # noqa: BLE001 - the owner is already changed; the node check retries
         db.rollback()
         logger.warning("owner block was not applied config=%s: %s", config_id, exc)
+
+
+def keep_client_blocked(db: Session, config: VpnConfig, *, actor: str) -> None:
+    """Turn the owner's block into a manual permanent one: the owner is going away, the client stays closed."""
+    node = db.get(Node, config.node_id)
+    if node is None or not is_vpn_node(node):
+        return
+    _apply_policy_op(_policy_service(db, node), config, "block_permanent", actor=actor)
+    maybe_replicate_policy_op(
+        db,
+        node_id=node.id,
+        client_name=config.client_name,
+        vpn_type=config.vpn_type,
+        op="block_permanent",
+        actor=actor,
+    )
 
 
 def _policy_key(protocol: str, client_name: str) -> str:

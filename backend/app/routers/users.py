@@ -87,7 +87,7 @@ from app.services.bulk_user_nodes import (
     build_bulk_nodes_preview,
     enqueue_bulk_user_nodes,
 )
-from app.services.user_provisioning import USER_DELETE_CLEANUP_TASK_TYPE
+from app.services.user_provisioning import USER_DELETE_CLEANUP_TASK_TYPE, is_node_offline
 from app.services.client_names import (
     assert_client_base_name_valid,
     assert_name_not_reserved_by_other_user,
@@ -119,7 +119,12 @@ from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
 from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
-from app.services.user_blocks import apply_user_block, format_user_block_warning, lift_user_block
+from app.services.user_blocks import (
+    apply_user_block,
+    format_user_block_warning,
+    keep_client_blocked,
+    lift_user_block,
+)
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
 from app.services.profile_delivery import load_node_remote_hosts, read_profile_files_for_delivery
 from app.services.profile_download_name import build_profile_download_filename, enrich_profile_files
@@ -2288,66 +2293,41 @@ def put_user_config_access_endpoint(
     return MessageResponse(message="Доступ к клиентам обновлён")
 
 
-def _delete_config_targets(db: Session, user: User) -> list[tuple[VpnConfig, Node]]:
-    """Owned primary-конфиги абонента и их узлы; отказ до изменений, если узел не готов."""
+def _delete_config_targets(db: Session, user: User) -> tuple[list[VpnConfig], bool]:
+    """Owned primary-конфиги абонента и признак «часть узлов недоступна»; HA-реплика → отказ."""
     configs = (
         db.query(VpnConfig)
         .filter(VpnConfig.owner_id == user.id, VpnConfig.ha_primary_config_id.is_(None))
         .order_by(VpnConfig.id)
         .all()
     )
-    targets: list[tuple[VpnConfig, Node]] = []
-    offline: list[str] = []
-    seen: set[int] = set()
+    offline = False
     for config in configs:
         node = db.get(Node, config.node_id)
-        if node is None:
-            if config.node_id not in seen:
-                seen.add(config.node_id)
-                offline.append(f"#{config.node_id}")
-            continue
         require_ha_primary_for_client_ops(db, node=node)
-        # Локальный узел — это сам хост панели: сетевой доступности у него нет.
-        if not node.is_local and node.status != NodeStatus.online:
-            if node.id not in seen:
-                seen.add(node.id)
-                offline.append(node.name)
-            continue
-        targets.append((config, node))
+        offline = offline or is_node_offline(node)
+    return configs, offline
+
+
+def _keep_transferred_configs_blocked(db: Session, user: User, *, actor: str) -> None:
+    """Закрытый доступ не должен открыться оттого, что владельцем стал администратор."""
+    if user.suspended_at is None and not user.traffic_limit_blocked:
+        return
+    configs, offline = _delete_config_targets(db, user)
     if offline:
-        names = "», «".join(offline)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "user_delete_nodes_offline",
-                "message": (
-                    f"Не удалось удалить конфиги: серверы недоступны — «{names}». "
-                    "Удаление отменено, ничего не изменено. Повторите, когда серверы будут "
-                    "доступны, или передайте конфиги администратору."
-                ),
-                "nodes": offline,
-            },
+            detail=(
+                "Доступ абонента закрыт, а сервер с его конфигами недоступен: передать их закрытыми нельзя. "
+                "Удалите абонента вместе с конфигами или повторите, когда сервер ответит."
+            ),
         )
-    return targets
-
-
-def _deprovision_configs_before_delete(
-    db: Session, user: User, current_user: User, request: Request
-) -> int:
-    """Удалить клиентов абонента без плана на их узлах (как config_delete).
-
-    Сначала проверяются все узлы: офлайн или replica → отказ до любых изменений.
-    Возвращает число удалённых конфигов.
-    """
-    targets = _delete_config_targets(db, user)
-    for config, node in targets:
-        require_ha_primary_for_client_ops(db, node=node)
-        deprovision_config(db, config=config, actor_username=current_user.username, notify=False, request=request)
-    return len(targets)
+    for config in configs:
+        keep_client_blocked(db, config, actor=actor)
 
 
 def _delete_user_core(db, user, current_user, request, *, delete_configs: bool = True) -> tuple[str, bool, int]:
-    """Удалить абонента (без плана) или запустить фоновую очистку (с планом).
+    """Удалить абонента (без плана) или запустить фоновую очистку (с планом либо при недоступном узле).
 
     ``delete_configs`` действует только для абонента без плана: True — удалить
     owned primary-конфиги на их узлах, False — передать их удаляющему админу.
@@ -2387,18 +2367,26 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
                 "message": "У пользователя выполняется задача предоставления конфигов",
             },
         )
-    has_plan = user_has_plan(user)
+    in_background = user_has_plan(user)
     removed_configs = 0
-    # Сетевые вызовы до любых записей: отказ по offline/replica оставляет всё как было.
-    if not has_plan and delete_configs:
-        removed_configs = _deprovision_configs_before_delete(db, user, current_user, request)
+    # Сетевые вызовы до любых записей: отказ реплики оставляет всё как было.
+    if not in_background and delete_configs:
+        configs, in_background = _delete_config_targets(db, user)
+        if not in_background:
+            removed_configs = len(configs)
+            for config in configs:
+                deprovision_config(
+                    db, config=config, actor_username=current_user.username, notify=False, request=request
+                )
+    elif not in_background:
+        _keep_transferred_configs_blocked(db, user, actor=current_user.username)
     delete_user_write_archive(db, user)
     revoke_user_bound_unlock_codes(db, user.id)
     if user.role != UserRole.admin:
         revoke_creator_portal_links(db, user.id, keep_accessible=False)
         db.flush()
     remote_addr = _client_ip(request)
-    if not has_plan:
+    if not in_background:
         purge_user_before_delete(db, user, current_user)
         db.delete(user)
         db.commit()
@@ -2575,7 +2563,8 @@ def bulk_users(
         except HTTPException as exc:
             # Otherwise the next user's commit would save this one's half-done changes.
             db.rollback()
-            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            detail = exc.detail.get("message") if isinstance(exc.detail, dict) else None
+            detail = str(detail or exc.detail)
             failed.append(BulkUsersFailure(user_id=uid, username=username, error=detail))
         except Exception as exc:  # noqa: BLE001 — не прерывать остальных
             db.rollback()

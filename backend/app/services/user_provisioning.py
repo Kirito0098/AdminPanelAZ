@@ -66,6 +66,7 @@ from app.services.ssh_tunnel_pool import SshTunnelError
 
 TASK_TYPE = "user_provision"
 USER_DELETE_CLEANUP_TASK_TYPE = "user_delete_cleanup"
+USER_DELETE_RETRY_INTERVAL = timedelta(minutes=15)
 
 # После первой ошибки «узел недоступен» на узле остальные его элементы пропускаются.
 
@@ -997,16 +998,54 @@ def enqueue_user_delete_cleanup(*, user_id: int, actor_username: str) -> Backgro
     return task
 
 
-def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | None = None) -> dict[str, Any]:
-    """Очистка пользователя с планом: deprovision in-plan конфигов, реassign
-    off-plan конфигов администратору, удаление присваиваний и строки User.
+def _primary_configs_with_nodes(db: Session, user_id: int) -> list[tuple[VpnConfig, Node]]:
+    return [
+        (config, node)
+        for config, node in db.query(VpnConfig, Node)
+        .join(Node, Node.id == VpnConfig.node_id)
+        .filter(VpnConfig.owner_id == user_id, VpnConfig.ha_primary_config_id.is_(None))
+        .order_by(VpnConfig.id)
+    ]
 
-    Любая ошибка deprovision оставляет пользователя в ``pending_deletion`` —
-    удаление можно повторить.
+
+def is_node_offline(node: Node) -> bool:
+    # Локальный узел — это сам хост панели: сетевой доступности у него нет.
+    return not node.is_local and node.status != NodeStatus.online
+
+
+def resume_user_deletions(db: Session) -> None:
+    """Finish deletions left by an unreachable node or a panel restart, once every node is reachable."""
+    retry_after = datetime.now(timezone.utc).replace(tzinfo=None) - USER_DELETE_RETRY_INTERVAL
+    for (user_id,) in db.query(User.id).filter(User.provision_state == "pending_deletion").all():
+        last = (
+            db.query(BackgroundTask)
+            .filter(
+                BackgroundTask.task_type == USER_DELETE_CLEANUP_TASK_TYPE,
+                BackgroundTask.subject_key == f"user:{user_id}",
+            )
+            .order_by(BackgroundTask.created_at.desc())
+            .first()
+        )
+        if last is not None and last.created_at > retry_after:
+            continue
+        if any(is_node_offline(node) for _config, node in _primary_configs_with_nodes(db, user_id)):
+            continue
+        actor_username = (last.created_by_username if last is not None else None) or ""
+        db.commit()
+        enqueue_user_delete_cleanup(user_id=user_id, actor_username=actor_username)
+
+
+def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | None = None) -> dict[str, Any]:
+    """Очистка пользователя: deprovision in-plan конфигов, reassign off-plan
+    конфигов администратору (заблокированными), удаление присваиваний и строки User.
+
+    Без плана удаляются все конфиги. Любая ошибка оставляет пользователя в
+    ``pending_deletion`` с закрытым доступом, удаление повторяет ``resume_user_deletions``.
     """
     from app.services.active_web_session import active_web_session_service
     from app.services.client_portal import revoke_creator_portal_links
     from app.services.refresh_token import invalidate_user_sessions
+    from app.services.user_blocks import apply_user_block, keep_client_blocked
 
     db = SessionLocal()
     try:
@@ -1022,6 +1061,8 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
 
         user.panel_login_enabled = False
         user.is_active = False
+        # The node check repeats this block, so a client on an unreachable node is closed when the node returns.
+        user.suspended_at = user.suspended_at or datetime.now(timezone.utc).replace(tzinfo=None)
         user.token_version = (user.token_version or 0) + 1
         delete_user_write_archive(db, user)
         user.telegram_id = None
@@ -1030,29 +1071,43 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
         active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
         db.commit()
 
-        configs = db.query(VpnConfig).filter(VpnConfig.owner_id == user.id).all()
+        configs = _primary_configs_with_nodes(db, user.id)
+        has_plan = user_has_plan(user)
         in_plan: list[VpnConfig] = []
         off_plan: list[VpnConfig] = []
-        for config in configs:
-            (in_plan if is_in_plan_config(db, user, config) else off_plan).append(config)
-
         errors: list[str] = []
-        for config in in_plan:
+        offline: list[str] = []
+        for config, node in configs:
+            delete = not has_plan or is_in_plan_config(db, user, config)
             label = f"{config.client_name} (node {config.node_id})"
+            if is_node_offline(node):
+                errors.append(f"{label}: сервер недоступен")
+                if node.name not in offline:
+                    offline.append(node.name)
+                continue
+            (in_plan if delete else off_plan).append(config)
             try:
-                deprovision_config(db, config=config, actor_username=actor.username, notify=False)
+                if delete:
+                    deprovision_config(db, config=config, actor_username=actor.username, notify=False)
+                else:
+                    keep_client_blocked(db, config, actor=actor.username)
             except Exception as exc:  # не гасим всё удаление из-за одного конфига
                 db.rollback()
                 errors.append(f"{label}: {exc}")
 
         if errors:
             db.commit()
+            apply_user_block(db, user, "user_suspended", actor=actor.username)
+            waiting = f" Недоступны: {', '.join(offline)}." if offline else ""
             background_task_service.update_background_task(
                 task_id,
                 status="failed",
                 progress_percent=100,
                 progress_stage="Ошибка очистки",
-                message=f"Очистка не завершена: ошибок {len(errors)}",
+                message=(
+                    f"Удаление не закончено, доступ закрыт.{waiting} "
+                    "Панель повторит попытку сама, когда серверы ответят"
+                )[:255],
                 output=json.dumps({"success": False, "errors": errors}, ensure_ascii=False),
             )
             return {"success": False, "errors": errors}
