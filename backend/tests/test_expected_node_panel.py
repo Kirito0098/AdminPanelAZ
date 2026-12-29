@@ -7,10 +7,13 @@ Mini App-поверхность пинит ``test_tg_mini_expected_node.py``; з
 
 from __future__ import annotations
 
+import asyncio
 import json
+import queue
 
 import pytest
 from fastapi import Depends, FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -25,13 +28,15 @@ from app.auth import (
 )
 from app.database import Base, get_db
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserRole
-from app.routers import client_access, edit_files
+from app.routers import client_access, edit_files, session
 from app.routers import nodes as nodes_router_module
 from app.services.app_setting_store import _set_setting
+from app.services.background_tasks import _submit_in_current_context
 from app.services.file_editor import EDITABLE_FILES
 from app.services import node_manager
 from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node, get_active_node_id
 from app.services.expected_node import ExpectedNodeMiddleware
+from app.services.stream_ticket import redeem_stream_ticket
 
 
 @pytest.fixture()
@@ -275,3 +280,67 @@ def test_unusable_work_node_is_refused(auth_client, db, admin, nodes, second_nod
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "work_node_unavailable"
     assert get_active_node_id(db) == nodes[0].id
+
+
+@pytest.fixture()
+def stream_node(auth_client, db):
+    """Opens a stream the way the panel does and returns the node it reads."""
+    auth_client.app.include_router(session.router, prefix="/api")
+
+    @auth_client.app.get("/stream")
+    def stream(ticket: str):
+        assert redeem_stream_ticket(db, ticket, "monitoring") is not None
+
+        async def events():
+            yield str(await asyncio.to_thread(lambda: get_active_node(db).id))
+
+        return StreamingResponse(events())
+
+    return lambda ticket, **headers: int(auth_client.get("/stream", params={"ticket": ticket}, headers=headers).text)
+
+
+@pytest.mark.parametrize("chosen", [True, False])
+def test_stream_follows_the_node_its_ticket_was_issued_for(
+    auth_client, stream_node, admin, nodes, second_node, chosen
+):
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+    if chosen:
+        headers["X-Work-Node-Id"] = str(second_node.id)
+    issued = auth_client.post("/api/stream-ticket", json={"stream": "monitoring"}, headers=headers)
+    assert issued.status_code == 200, issued.text
+
+    # Only the ticket names the node: the open stream request itself carries no identity.
+    seen = stream_node(issued.json()["ticket"], **{"X-Work-Node-Id": str(second_node.id)})
+
+    assert seen == (second_node.id if chosen else nodes[0].id)
+
+
+def test_stream_ticket_of_a_demoted_admin_does_not_choose_the_node(
+    auth_client, stream_node, db, admin, nodes, second_node
+):
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}", "X-Work-Node-Id": str(second_node.id)}
+    ticket = auth_client.post("/api/stream-ticket", json={"stream": "monitoring"}, headers=headers).json()["ticket"]
+    admin.role = UserRole.user
+    db.commit()
+
+    assert stream_node(ticket) == nodes[0].id
+
+
+def test_background_task_stays_on_the_node_it_was_started_from(auth_client, db, admin, nodes, second_node):
+    seen: queue.Queue = queue.Queue()
+    release = queue.Queue()
+
+    def task():
+        release.get(timeout=5)
+        seen.put(get_active_node(db).id)
+
+    @auth_client.app.post("/task")
+    def start(_: User = Depends(require_admin)):
+        _submit_in_current_context(task)
+
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}", "X-Work-Node-Id": str(nodes[0].id)}
+    assert auth_client.post("/task", headers=headers).status_code == 200
+    _set_setting(db, ACTIVE_NODE_KEY, str(second_node.id), commit=True)
+    release.put(None)
+
+    assert seen.get(timeout=5) == nodes[0].id

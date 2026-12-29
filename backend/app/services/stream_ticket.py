@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import web_session_revoked
 from app.models import User, UserRole
+from app.services.expected_node import bind_work_node, work_node_id
 from app.services.shared_state import pop_state, put_state
 
 StreamName = Literal[
@@ -30,6 +31,9 @@ def issue_stream_ticket(user: User, stream: StreamName, *, session_id: str | Non
     data: dict = {"user_id": user.id, "stream": stream, "tv": user.token_version or 0}
     if session_id:
         data["sid"] = session_id
+    node_id = work_node_id()
+    if node_id is not None:
+        data["node"] = node_id
     put_state(_NAMESPACE, _key(ticket), data, ttl=STREAM_TICKET_TTL)
     return ticket
 
@@ -58,6 +62,8 @@ def redeem_stream_ticket_context(db: Session, ticket: str, stream: StreamName) -
         return None
     context = {"user_id": user_id, "tv": token_version, "sid": sid if isinstance(sid, str) and sid else None}
     setattr(user, "_stream_ticket_context", context)
+    if user.role == UserRole.admin:
+        bind_work_node(data.get("node"))
     return user, context
 
 

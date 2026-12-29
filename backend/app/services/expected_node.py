@@ -77,6 +77,14 @@ def work_node_id() -> int | None:
     return work.node_id if work is not None and work.allowed else None
 
 
+def bind_work_node(node_id: int | None) -> None:
+    """Take the node from a redeemed admin stream ticket: such requests cannot send headers."""
+    work = _work_node.get()
+    if work is not None:
+        work.node_id = node_id
+        work.allowed = True
+
+
 def confirm_work_node(node: Node) -> None:
     _confirmed_node_id.set(node.id)
 
