@@ -1,5 +1,11 @@
 const providers=['Основной список','Медиа','Рабочая сеть'].map((name,i)=>({name,filename:'relay-'+i+'.txt',description:'Демонстрационные маршруты',category:'custom',enabled:i<2,has_source:true,cidr_count:1,content:['192.0.2.0/24','198.51.100.0/24','203.0.113.0/24'][i]}))
 const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/nodes/sync-groups':[],'/unlock-codes':[]}
+resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
+ id:800+i,code:'DEMO-'+tag,created_at:date(-5-i),grant_days:[30,90,7,14][i],
+ protocols:i===1?['openvpn','amneziawg2']:['openvpn'],mode:i===1?'multi':'single',max_redemptions:i===1?5:1,
+ code_expires_at:date(15+i),target_user_id:i===0?2:null,target_user_name:i===0?'alex':null,allowed_client_names:i===2?['anna-macbook']:[],
+ revoked_at:i===3?date(-1):null,redemptions:i===1||i===2?[{id:1,node_name:'Амстердам',client_name:i===1?'alex-router':'anna-macbook',redeemed_at:date(-2)}]:[]
+})))
 const toggles=Object.entries({routing:'Маршрутизация',openvpn:'OpenVPN',warper:'AZ-WARP',awg2:'AWG 2.0',telegram:'Telegram',proxy_nodes:'Прокси',edit_files:'Редактор файлов',client_portal:'Портал',unlock_codes:'Коды доступа'}).map(([key,label])=>({key,label,env_key:key.toUpperCase(),group:'panel',icon:'',description:label,default:true,enabled:true,resource_impact_level:'low',resource_impact_label:'Низкая',resource_savings:''}))
 const dns=['1.1.1.1','8.8.8.8','9.9.9.9'].map(value=>({value,label:value}))
 const seed={
@@ -14,7 +20,7 @@ const seed={
  '/warper/domains':{domains:[{domain:'example.org'}],user_text:'example.org',lists:{gemini:false}},
  '/warper/settings/mode':{mode:{mode:'warp',fullvpn:false}},
  '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
- '/security':{allowed_ips:['192.0.2.1'],whitelist_firewall_applicable:true},
+ '/security':{portal_link_ttl_days:30,allowed_ips:['192.0.2.1'],whitelist_firewall_applicable:true},
  '/settings/monitor':{enabled:true,interval_seconds:60},
  '/auth/2fa/status':{enabled:false}
 }
@@ -36,6 +42,7 @@ function infrastructure(p,m,b,q,s,c){
   if(!settings.has(k))settings.set(k,structuredClone({...schema('GET',path),...seed[path]}))
   return settings.get(k)
  }
+ if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
  const other=extra(p,m,b,q,s,c,value,local)
  if(other!==undefined)return other
  for(const [path,items] of Object.entries(resources)){
@@ -43,13 +50,13 @@ function infrastructure(p,m,b,q,s,c){
   if(p===path){
    if(m==='GET')return items
    const item={...s,...b,created_at:clock(),id:++counter}
-   if(area==='unlock-codes')Object.assign(item,{code:'DEMO-'+counter,revoked:false,redemptions:[]})
-   items.push(item);return item
+   if(area==='unlock-codes')Object.assign(item,{code:'DEMO-'+counter,revoked:false,revoked_at:null,redemption_count:0,exhausted:false,max_redemptions:b.max_redemptions||1,target_user_name:users.find(u=>u.id===b.target_user_id)?.username,redemptions:[]})
+   if(area==='unlock-codes')items.unshift(item);else items.push(item);return item
   }
   const i=items.findIndex(x=>x.id===Number(p.slice(path.length+1).split('/')[0]))
   if(i<0)break
   if(m==='DELETE'){items.splice(i,1);return ok}
-  if(p.endsWith('/revoke'))items[i].revoked=true
+  if(p.endsWith('/revoke'))Object.assign(items[i],{revoked:true,revoked_at:clock()})
   if(m==='POST'&&area==='nodes')return task(sub)
   return Object.assign(items[i],b)
  }
@@ -157,6 +164,7 @@ function infrastructure(p,m,b,q,s,c){
  }
  if(m==='POST'&&s&&Object.hasOwn(s,'task_id')&&!p.startsWith('/users/')){notice('Сценарий демо · на сервере ничего не изменено');return task(p)}
 }
+
 
 
 

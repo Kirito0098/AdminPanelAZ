@@ -9,6 +9,59 @@ module.exports=(name,s)=>{
   s=s.slice(0,a)+replacement+s.slice(b)
  }
  const lib=name==='UsersPage'?'../../demo/relay/people':'../../../demo/relay/people'
+ if(name==='SubscriptionPage'){
+  swap("className={embedded ? 'space-y-4' : 'space-y-6'}",'className="rl-portal"')
+  swap('const [linkTtlDays,','const [savedDays,remember]=useState(30)\n  const [linkTtlDays,')
+  swap('setLinkTtlDays(settings.portal_link_ttl_days)','remember(settings.portal_link_ttl_days);setLinkTtlDays(settings.portal_link_ttl_days)')
+  swap('setLinkTtlDays(updated.portal_link_ttl_days)','remember(updated.portal_link_ttl_days);setLinkTtlDays(updated.portal_link_ttl_days)')
+  range('<Card className="shadow-sm">','{portalError ?',`<section className="rl-site">
+          <div className="rl-heading"><h2><Globe/>Клиентский портал</h2>
+          {portalStatus&&<span className="rl-status" data-on={portalStatus.portal_ready}>{portalStatus.portal_ready?'Готов':'Нужна настройка'}</span>}</div>
+          `)
+  range('<div className="grid gap-3 sm:grid-cols-2">','{linkTtlError ?',`<div className="rl-pair">
+             <div><h3>Адрес портала</h3><strong>{portalStatus.portal_domain||'Домен не задан'}</strong>
+             <p>{portalAccessUrl||'Адрес не настроен'}{portalStatus.active_publish_mode?' · '+portalStatus.active_publish_mode:''}</p>
+             <div className="rl-buttons"><Link to="/settings/vpn_network"><Settings2/>Настроить домен</Link><Link to="/users"><Users/>К абонентам</Link></div></div>
+             <div><Label htmlFor="portal-link-ttl">Срок действия ссылки на профиль</Label>
+             <p>0 дней — без ограничения. Личная ссылка абонента постоянная.</p>
+             <div className="rl-buttons"><Input id="portal-link-ttl" type="number" min={0} max={3650} value={linkTtlDays} disabled={!linkTtlLoaded||linkTtlSaving}
+             onChange={e=>setLinkTtlDays(e.target.value===''?'':Number(e.target.value))}/><span>дней</span>
+             <Button disabled={!linkTtlLoaded||linkTtlSaving||savedDays===linkTtlDays||!Number.isInteger(linkTtlDays)||linkTtlDays<0||linkTtlDays>3650} onClick={()=>void saveLinkTtl()}>{linkTtlSaving?'Сохранение…':'Сохранить'}</Button></div>
+             {(linkTtlDays===''||!Number.isInteger(linkTtlDays)||linkTtlDays<0||linkTtlDays>3650)&&<p role="alert">Введите целое число от 0 до 3650.</p>}</div>
+            </div>
+            `)
+  range('<div className="flex flex-wrap gap-2">\n                  <Button asChild','{unlockCodesLoading ?',`{portalStatus.dns_hint&&<p>{portalStatus.dns_hint}</p>}
+              </>) : null}
+        </section>)}
+      {unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
+        <section className="rl-keys">
+          <div className="rl-heading"><h2><KeyRound/>Ключи продления <small>{unlockCodes.length}</small></h2>
+          <Button onClick={()=>setUnlockCreateOpen(true)}>Создать ключ</Button></div>
+          <p>Один клиент может активировать ключ на каждом узле только один раз.</p>
+          `)
+  range('<div className="space-y-2">\n                {unlockCodes.map', '              </div>\n            )}\n          </CardContent>\n        </Card>', `<div className="rl-list">
+             {unlockCodes.map(c=>{
+               const count=unlockCodeRedeemedCount(c), exhausted=isUnlockCodeExhausted(c), status=unlockCodeStatusLabel(c)||'Активен'
+               const owner=c.target_user_id?(c.target_user_name||'ID '+c.target_user_id):c.allowed_client_names?.join(', ')||'Любой клиент'
+               return <div key={c.id} className="rl-row">
+                <details><summary>
+                 <span><b>{c.code}</b><small>{owner}</small></span>
+                 <span>{c.grant_days} дн.<small>{c.mode==='multi'?'Многоразовый':'Одноразовый'}</small></span>
+                 <span>{count} / {c.max_redemptions}<small>Активации</small></span>
+                 <span className="rl-status" data-on={!exhausted&&!c.revoked_at}>{status}</span>
+                </summary>
+                <div className="rl-more"><p>{c.protocols.map(protocolLabel).join(' · ')||'Все протоколы'}</p><p>Создан {formatDateTime(c.created_at)} · {c.code_expires_at?'Истекает '+formatDateTime(c.code_expires_at):'Без срока действия'}</p>
+                {c.revoked_at&&<p>Отозван {formatDateTime(c.revoked_at)}</p>}
+                {c.redemptions?.map(r=><p key={r.id}>{[r.client_name,r.node_name,r.redeemed_at&&formatDateTime(r.redeemed_at)].filter(Boolean).join(' · ')}</p>)}</div></details>
+                <div className="rl-actions">
+                 {!c.revoked_at&&!exhausted&&<button title="Копировать" aria-label={'Копировать '+c.code} onClick={()=>void copyCode(c.code)}><Copy/></button>}
+                 <button title="Отозвать" aria-label={'Отозвать '+c.code} disabled={!!c.revoked_at||unlockCodesBusyId===c.id} onClick={()=>confirmRevokeUnlockCode(c)}><Trash2/></button>
+                </div></div>
+             })}
+`)
+  swap('              </div>\n            )}\n          </CardContent>\n        </Card>','              </div>\n            )}\n        </section>')
+ }
+
  if(name==='UserStatsSection'){
   swap('const [reloadKey,', 'const [period,setPeriod]=useState(30)\n  const [picked,pick]=useState(null)\n  const [reloadKey,')
   swap('const rows = stats.rows','const rows = stats.rows.map(r=>({...r,period_bytes:period===30?r.period_bytes:(r.daily??[]).slice(-period).reduce((a,p)=>a+p.bytes,0)}))')
@@ -229,6 +282,8 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
+
 
 
 

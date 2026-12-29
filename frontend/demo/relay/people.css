@@ -360,3 +360,75 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
 
 .rp-modal .ru-profile .sticky:has([role=tablist]){padding-right:44px}
 @media(max-width:760px){.rp-modal .ru-profile .sticky:has([role=tablist]){padding-right:0}}
+
+.rl-portal{display:grid;gap:16px;min-width:0;font-size:13px;--edge:var(--rx-edge);--dim:var(--rx-dim);--hot:var(--rx-accent)}
+.rl-portal>section{min-width:0;padding:20px;background:hsl(var(--card));border:1px solid var(--edge);border-radius:16px}
+.rl-heading,.rl-heading h2,.rl-buttons,.rl-actions,.rl-buttons a,.rl-row,.rl-status{display:flex;align-items:center;gap:10px}
+.rl-heading{justify-content:space-between}
+.rl-heading h2{font-size:17px;font-weight:600;letter-spacing:-.03em}
+.rl-heading h2 svg{color:var(--hot);width:19px}
+.rl-heading h2 small{color:var(--dim);font-size:13px;font-weight:450}
+.rl-status{font-size:12px;color:var(--dim);gap:7px}
+.rl-status:before{content:'';height:6px;width:6px;border-radius:50%;background:currentColor}
+.rl-status[data-on=true]:before{background:hsl(var(--success))}
+.rl-pair{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--edge);margin-top:16px;padding-top:18px}
+.rl-pair>div{display:flex;flex-direction:column;gap:5px;min-width:0;padding-right:24px}
+.rl-pair>div+div{border-left:1px solid var(--edge);padding:0 0 0 24px}
+.rl-pair h3,.rl-pair label{font-size:14px;font-weight:550}
+.rl-portal p,.rl-buttons span,.rl-row small{color:var(--dim);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.rl-pair strong{font-weight:500;overflow-wrap:anywhere}
+.rl-buttons{margin-top:auto;padding-top:10px;flex-wrap:wrap}
+.rl-buttons a,.rl-buttons button,.rl-buttons input,.rl-heading button{border-radius:9px;height:38px;font-size:13px}
+.rl-buttons a{border:1px solid var(--edge);padding:0 12px;gap:6px}
+.rl-buttons input{width:85px}
+.rl-buttons button:disabled{background:hsl(var(--secondary));color:var(--dim);opacity:1}
+.rl-portal :is(.rl-buttons,.rl-actions) svg{width:15px;height:15px}
+.rl-keys>p{margin:4px 0 15px}
+.rl-list{margin-bottom:-10px}
+.rl-row{border-top:1px solid var(--edge);padding:13px 0}
+.rl-row details{flex:1;min-width:0}
+.rl-row summary{display:grid;grid-template-columns:14px 1.4fr 1fr 1fr 1fr;align-items:center;gap:12px;cursor:pointer;list-style:none}
+.rl-row summary:before{content:'';height:7px;width:7px;border:solid var(--dim);border-width:1px 1px 0 0;transform:rotate(45deg);margin-left:2px}
+.rl-row details[open] summary:before{transform:rotate(135deg)}
+.rl-row summary b{font:600 14px monospace;overflow-wrap:anywhere}
+.rl-row small{display:block;margin-top:3px}
+.rl-actions{width:82px;justify-content:end;align-self:start;gap:5px}
+.rl-actions button{width:38px;height:38px;display:grid;place-items:center;border-radius:9px;color:var(--dim)}
+.rl-actions button:hover,.rl-buttons a:hover,.rl-row summary:hover b{color:var(--hot)}
+.rl-actions button:last-child:hover{color:hsl(var(--destructive))}
+.rl-actions button:disabled{opacity:.35}
+.rl-more{padding:10px 0 0 26px}
+@media(max-width:950px){
+ .rl-pair{grid-template-columns:1fr;gap:16px}
+ .rl-pair>div{padding:0}
+ .rl-pair>div+div{padding:16px 0 0;border:none;border-top:1px solid var(--edge)}
+ .rl-row summary{grid-template-columns:12px 1fr 1fr;gap:7px}
+ .rl-row summary>span:nth-child(3){grid-column:2}
+ .rl-row summary>span{font-size:12px}
+ .rl-row small{font-size:11px}
+}
+@media(max-width:600px){
+ .rl-portal>section{padding:14px}
+ .rl-heading{gap:6px;flex-wrap:wrap}
+ .rl-heading h2{font-size:15px;gap:6px}
+ .rl-buttons a,.rl-heading button{padding:0 8px;font-size:12px}
+ .rl-row{position:relative}
+ .rl-row summary{grid-template-columns:12px 1fr 1fr;row-gap:12px}
+ .rl-row summary>span:first-child{grid-column:2/-1;padding-right:85px}
+ .rl-row summary>span:nth-child(2){grid-column:2}
+ .rl-row summary>span:nth-child(3){grid-column:3}
+ .rl-row summary>span:last-child{grid-column:2/-1}
+ .rl-actions{position:absolute;top:10px;right:0}
+ .rl-more{padding-left:19px}
+ .rl-keys>p{margin-top:10px}
+}
+
+.rl-row summary b{font-family:ui-monospace,Consolas,monospace;font-size:13px;letter-spacing:.03em}
+.rl-pair h3,.rl-pair label{line-height:20px}
+.rl-status[data-on=true]{color:hsl(var(--success))}
+@media(max-width:760px){
+ .ru-index:has(.rl-portal)>.ru-top{flex-direction:row;align-items:center;justify-content:space-between}
+ body:has(.rl-portal):has(.rx-key) [data-relay-toast="success"]{display:none!important}
+ .rl-actions button{width:39px;height:44px}
+}
+
