@@ -325,3 +325,20 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
 .rp-traffic>section:has(>header):has(>div:empty)>div:empty{display:none}
 @media(min-width:950px){.rp-layout.rp-access>section:first-child>header,.rp-layout.rp-account>section:nth-child(n+3)>header,.rp-layout.rp-rights>section:nth-child(n+3)>header{min-height:68px!important}}
 
+
+/* Pair the two independent account editors without styling Telegram or deletion. */
+.ru-profile .rp-account>section:has(.rp-edit){display:flex;flex-direction:column}
+.ru-profile .rp-account>section:has(.rp-edit)>header{min-height:70px!important}
+.ru-profile .rp-account>section:has(.rp-edit)>header+div{display:flex;flex:1}
+.rp-edit{width:100%;display:flex;flex-direction:column;gap:12px}
+.rp-allow{display:flex;align-items:center;justify-content:space-between;min-height:32px}
+.rp-password{display:grid;gap:8px}
+.rp-password label,.rp-allow label{font-size:13px;font-weight:500}
+.rp-password input,.rp-edit textarea{border-radius:9px;background:hsl(var(--background));font-size:13px}
+.rp-edit textarea{flex:1 1 98px;min-height:98px;resize:none;line-height:20px}
+.rp-edit textarea+p{text-align:right;margin-top:-8px;font-variant-numeric:tabular-nums}
+.rp-edit>button{margin-top:auto;align-self:flex-start;height:38px;min-width:120px}
+.rp-edit>button:disabled{opacity:1;background:hsl(var(--secondary));color:var(--rx-dim);box-shadow:none}
+.rp-off{min-height:84px}
+@media(max-width:600px){.rp-edit>button{width:100%;height:44px}.rp-off{min-height:0}}
+

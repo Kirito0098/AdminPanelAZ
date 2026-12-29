@@ -44,7 +44,27 @@ module.exports=(name,s)=>{
   swap('description="Общий лимит на все конфиги. По умолчанию без ограничений."', 'description={limitBytes==null?"Без ограничений":consumedBytes>limitBytes?"Лимит превышен":"Осталось "+formatBytes(limitBytes-consumedBytes)+" из "+formatBytes(limitBytes)}')
   range('<div className="flex flex-wrap items-end justify-between gap-3">','{user.traffic_limit_blocked && (','{user.traffic_counter_reset_at&&<p className="text-xs text-muted-foreground">Счётчик с {formatDate(user.traffic_counter_reset_at)}</p>}')
  }
- if(name==='UserAccountSection')swap('<div className="space-y-3">','<div className="rp-layout rp-account">')
+ if(name==='UserAccountSection'){
+  swap('<div className="space-y-3">','<div className="rp-layout rp-account">')
+  swap('Доступ абонента к админ-панели — не влияет на конфиги и Telegram.','Доступ к VPN и Telegram не изменится.')
+  swap('Внутренняя заметка администратора — видна только в панели.','Видна только администраторам панели.')
+  swap('<div className="space-y-3">','<div className="rp-edit">')
+  range('<div className="flex items-center justify-between gap-3 rounded-lg border','<Switch',`<div className="rp-allow">
+            <Label htmlFor="accountPanelLogin">Разрешить вход</Label>
+            `)
+  swap('space-y-1.5 rounded-lg border bg-muted/20 px-3 py-2.5','rp-password')
+  swap('Сброс пароля','Новый пароль')
+  swap('Новый пароль (минимум 4 символа)','Минимум 4 символа')
+  swap('Оставьте пустым, чтобы не менять пароль','Оставьте пустым, чтобы сохранить текущий пароль.')
+  swap('rounded-lg border border-dashed bg-muted/10 px-3 py-2.5 text-xs text-muted-foreground','rp-off text-xs text-muted-foreground')
+  swap('Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.','Чтобы изменить пароль, разрешите вход в панель.')
+  swap('<div className="space-y-2">\n          <textarea','<div className="rp-edit">\n          <textarea aria-label="Заметка администратора"')
+  swap('Например: оплатил до 1 декабря, VIP…','Добавьте заметку об абоненте…')
+  swap('До 2000 символов','{note.length} / 2000')
+  swap('onClick={handleSaveNote}', 'disabled={note.trim()===(user.note??"").trim()} onClick={handleSaveNote}')
+  swap('Сохранить заметку','Сохранить')
+ }
+
  if(name==='UserRightsSection')swap('<div className="space-y-4">','<div className="rp-layout rp-rights">')
  if(name==='UserAccessControlSection')swap('<div className="space-y-4">','<div className="rp-layout rp-access">')
 
@@ -185,6 +205,7 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
 
 
 
