@@ -92,6 +92,26 @@ function traffic(x,days){
 }
 const samples=[['router','OpenWrt'],['laptop','macOS'],['phone','iOS'],['phone','Android'],['desktop','Linux'],['laptop','Windows'],['tablet','iPadOS']]
 all().forEach((x,i)=>{[x.device,x.os]=samples[(x.id%100-1)%7];describe(x);x.blocked=i%17===8;x.used=(1+i*31%94)*GiB;x.limit=i%5===3?null:100*GiB;x.period=30;x.offline=i%3===2;x.tags=i%4?[]:[tags[i%8?0:1]]})
+// Three complete plans, each with a single logical device. Preserve existing
+// transfer totals and the first configuration ID for the client directory.
+for(const [login,servers,vpns] of [
+ ['alex',[1,3],['openvpn','amneziawg2']],
+ ['anna',[1],['openvpn','wireguard']],
+ ['denis',[1,3],['openvpn']]
+]){
+ const u=users.find(v=>v.username===login),before=owned(u),base=before[0]
+ const bytes=sum(before,c=>c.used),rest=bytes-base.used
+ for(const x of before.slice(1)){
+  const list=lists[x.node_id-1]
+  list.splice(list.indexOf(x),1)
+ }
+ const pairs=servers.flatMap(id=>vpns.map(vpn=>[id,vpn]))
+ pairs.slice(1).forEach(([node_id,vpn_type],i)=>{
+  const id=before[i+1]?.id??++counter
+  const used=Math.floor(rest*(i+1)/ (pairs.length-1))-Math.floor(rest*i/(pairs.length-1))
+  lists[node_id-1].push(describe({...base,id,node_id,vpn_type,used,local_ip:'10.'+node_id+'.1.'+(u.id*5+i),offline:true,tags:[...base.tags]}))
+ })
+}
 users.slice(1,7).forEach((u,i)=>u.telegram_id=String(70000+i))
 record('create','Тестовая конфигурация',2)
 function operate(p,m,b,q,s,c){
@@ -152,7 +172,7 @@ function operate(p,m,b,q,s,c){
   }
   return a.length?{...ok,access_until:b.access_until}:fault('Клиент не найден',404)
  }
- if(p==='/users'&&m==='GET')return users.map(u=>({...u,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:owned(u).length,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
+ if(p==='/users'&&m==='GET')return users.map(u=>({...u,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:new Set(owned(u).map(x=>x.client_name)).size,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
  if(area==='users'&&m==='POST'&&[undefined,'provisioned','from-existing'].includes(key)){
   if(users.some(u=>u.username===b.username))return fault('Это имя уже занято',409)
   const a={role:'user',theme:'dark',is_active:true,created_at:clock(),panel_login_enabled:true,...b,id:++counter}
@@ -276,6 +296,7 @@ function operate(p,m,b,q,s,c){
  if(p==='/logs/actions')return logs
  return infrastructure(p,m,b,q,s,c)
 }
+
 
 
 

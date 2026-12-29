@@ -13,6 +13,16 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ for(const [id,nodes,protocols] of [[2,2,2],[3,1,2],[4,2,1]]){
+  const example=await api('/users/'+id+'/provisioning')
+  assert.equal(example.desired.node_ids.length,nodes)
+  assert.equal(example.desired.desired_protocols.length,protocols)
+  assert.equal(example.configs.length,1)
+  const entries=example.configs[0].nodes
+  assert.equal(entries.length,nodes*protocols)
+  for(const node of example.desired.node_ids)for(const proto of example.desired.desired_protocols)
+   assert.ok(entries.some(c=>c.node_id===node&&c.vpn_type===proto))
+ }
  const data={client_name:'test',vpn_type:'openvpn',owner_id:2}
  const x=await api('/configs',data)
  await api('/configs',data,'POST',409)
@@ -72,3 +82,4 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.equal((await api('/traffic/overview')).summary.total_sent,0)
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
+

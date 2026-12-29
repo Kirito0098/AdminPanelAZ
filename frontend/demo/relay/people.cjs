@@ -38,6 +38,22 @@ module.exports=(name,s)=>{
   swap('Трафик 30 дн.', 'За {period} дн.')
   swap('>Сессий</TableHead>', '>Сессии · 30 дн.</TableHead>')
  }
+ if(name==='UserAccessSection'){
+  swap('const { user, configs, suggested } = card','const { user, configs, suggested } = card\n  const nameLimit = user.config_quota>0 ? Math.min(20,user.config_quota) : 20')
+  swap('{draftIndexes.length} / 20','{draftIndexes.length} / {nameLimit}')
+  swap('draftIndexes.length >= 20','draftIndexes.length >= nameLimit')
+  swap('До 20 имён. Имя действует на всех узлах абонента.','Каждое имя действует на всех выбранных узлах и протоколах.')
+  swap('grid gap-1 sm:grid-cols-2','grid gap-1 sm:grid-cols-3')
+ }
+ if(name==='UserCard'){
+  swap('конфигов: {configCount}', 'протоколов: {user.desired_protocols?.length??0}</span><span aria-hidden>·</span><span>выдано: {card.configs.reduce((n,g)=>n+g.nodes.length,0)}')
+  swap('label="Конфиги"', 'label="Имена конфигов"')
+ }
+ if(name==='UserConfigsSection'){
+  swap('card.configs.reduce((total, group) => total + group.nodes.length, 0)', 'new Set(card.configs.flatMap(g=>g.nodes.map(n=>n.node_id))).size')
+  swap('узлов: {group.nodes.length}', 'выдано: {group.nodes.length}')
+  swap("['узел', 'узла', 'узлов'])}", "['узел', 'узла', 'узлов'])} · {new Set(card.configs.flatMap(g=>g.nodes.map(n=>n.vpn_type))).size} прот.")
+ }
  if(name==='UserConfigsSection')swap('flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2','rp-node flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2')
  if(name==='UserTrafficSection'){
   swap('<div className="space-y-4">','<div className="rp-traffic">')
@@ -157,7 +173,7 @@ function ProfileFrame({modal,close,children}){
   swap('className="max-h-[70dvh] overflow-auto rounded-xl border"','className="ru-table"')
   swap('key={user.id}', 'key={user.id} data-selected={selected} data-state-tone={state.tone}')
   range('<div className="flex items-center gap-2">\n                    <span className="font-medium">{user.username}', '</td>',`<button type="button" className="ru-identity" disabled={busy} onClick={()=>onOpen(user)}>
-                   <Avatar user={user}/><span><strong>{user.username}</strong><small>{user.role==='admin'?'Администратор':user.telegram_id?'TG '+user.telegram_id:'ID '+user.id}</small></span>
+                   <Avatar user={user}/><span><strong>{user.username}</strong><small>{user.role==='admin'?'Администратор':user.plan_protocols?.length>1?user.plan_protocols.map(p=>({openvpn:'OpenVPN',wireguard:'WG',amneziawg2:'AWG 2.0'}[p]||p)).join(' · '):user.telegram_id?'TG '+user.telegram_id:'ID '+user.id}</small></span>
                   </button>
                 `)
   swap('<Badge variant={state.variant}>{state.label}</Badge>','<span className="ru-state">{state.label}</span>')
@@ -213,6 +229,8 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
+
 
 
 

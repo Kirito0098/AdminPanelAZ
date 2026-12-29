@@ -358,3 +358,5 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
  .rp-access .rp-link button{padding-inline:9px;font-size:12px}
 }
 
+.rp-modal .ru-profile .sticky:has([role=tablist]){padding-right:44px}
+@media(max-width:760px){.rp-modal .ru-profile .sticky:has([role=tablist]){padding-right:0}}
