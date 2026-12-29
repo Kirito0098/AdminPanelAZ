@@ -432,3 +432,5 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
  .rl-actions button{width:39px;height:44px}
 }
 
+.ru-tools .ru-docs{height:40px;border-radius:10px;font-size:13px;gap:7px;padding:0 12px}
+@media(max-width:760px){.ru-tools .ru-docs{height:44px}}

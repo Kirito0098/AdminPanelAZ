@@ -4,6 +4,7 @@ import {Button} from '@/components/ui/button'
 import {useEffect,useRef} from 'react'
 
 export function DirectoryHead({metrics,tab,count,enabled,onRequests,onPresets,onPause,onExport,onCreate,found,docs}){
+ const guideUrl=docs.replace(/\/blob\/[^/]+\/docs\//,'/blob/design/relay-demo/docs/')
  const stats=[
   [Activity,metrics.active24h,'заходили за сутки','green'],
   [CheckCircle2,metrics.withPlan,'с планом',''],
@@ -14,15 +15,15 @@ export function DirectoryHead({metrics,tab,count,enabled,onRequests,onPresets,on
  <div className="ru-heading"><h1>Абоненты</h1><span>{metrics.total}</span></div>
  <div className="ru-tools">
  {tab==='users'&&enabled&&<Button variant="outline" onClick={onRequests}><Ticket size={16}/>Заявки{count>0&&<b>{count}</b>}</Button>}
- <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" aria-label="Меню абонентов"><MoreHorizontal size={18}/></Button></DropdownMenuTrigger>
+ {tab!=='users' ? <Button asChild variant="outline" className="ru-docs"><a href={guideUrl} target="_blank" rel="noopener"><BookOpen size={16}/>Инструкция</a></Button> : <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" aria-label="Меню абонентов"><MoreHorizontal size={18}/></Button></DropdownMenuTrigger>
  <DropdownMenuContent align="end">
- {tab==='users'&&<>
+
  {enabled&&<DropdownMenuItem onSelect={onPresets}><Layers/>Шаблоны</DropdownMenuItem>}
  {enabled&&<DropdownMenuItem onSelect={onPause}><CalendarClock/>Пауза заявок</DropdownMenuItem>}
  <DropdownMenuItem onSelect={onExport}><Download/>Экспорт CSV ({found})</DropdownMenuItem>
- <DropdownMenuSeparator/></>}
- <DropdownMenuItem asChild><a href={docs} target="_blank" rel="noopener"><BookOpen/>Инструкция</a></DropdownMenuItem>
- </DropdownMenuContent></DropdownMenu>
+ <DropdownMenuSeparator/>
+ <DropdownMenuItem asChild><a href={guideUrl} target="_blank" rel="noopener"><BookOpen/>Инструкция</a></DropdownMenuItem>
+ </DropdownMenuContent></DropdownMenu>}
  {tab==='users'&&<Button onClick={onCreate} disabled={!enabled} aria-label="Создать абонента"><Plus size={17}/>Создать<span> абонента</span></Button>}
  </div>
  {tab==='users'&&<div className="ru-stats">{stats.map(([Icon,value,label,tone])=>
@@ -66,3 +67,5 @@ export function useDirectoryPosition(detailId){
   return ()=>main.removeEventListener('click',save,true)
  },[detailId])
 }
+
+
