@@ -344,3 +344,66 @@ def test_background_task_stays_on_the_node_it_was_started_from(auth_client, db, 
     release.put(None)
 
     assert seen.get(timeout=5) == nodes[0].id
+
+
+@pytest.fixture()
+def nodes_api(auth_client, admin, monkeypatch):
+    """Calls /api/nodes as ``admin``, optionally working with a chosen node."""
+    monkeypatch.setattr(nodes_router_module, "_require_nodes_module", lambda _db: None)
+    monkeypatch.setattr(nodes_router_module, "check_node_health", lambda *_a, **_k: {"ok": True})
+    monkeypatch.setattr(nodes_router_module, "update_node_from_health", lambda *_a, **_k: None)
+    monkeypatch.setattr(nodes_router_module, "sync_local_node", lambda _db: None)
+    monkeypatch.setattr(nodes_router_module, "remove_agent_cert_for_node", lambda _id: None)
+    monkeypatch.setattr(nodes_router_module, "log_action", lambda *_a, **_k: None)
+    auth_client.app.include_router(nodes_router_module.router, prefix="/api")
+
+    def call(method, path, work_node_id=None):
+        headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+        if work_node_id is not None:
+            headers["X-Work-Node-Id"] = str(work_node_id)
+        return auth_client.request(method, f"/api/nodes{path}", headers=headers)
+
+    return call
+
+
+def test_active_answer_names_the_shown_and_the_main_node(nodes_api, db, nodes, second_node):
+    primary, _ = nodes
+
+    chosen = nodes_api("GET", "/active", second_node.id).json()
+    assert (chosen["node"]["id"], chosen["default_node_id"]) == (second_node.id, primary.id)
+
+    activated = nodes_api("POST", f"/{second_node.id}/activate", primary.id).json()
+    assert (activated["node"]["id"], activated["default_node_id"]) == (second_node.id, second_node.id)
+
+    # Making another node the main one does not move the admin's own tab.
+    after = nodes_api("GET", "/active", primary.id).json()
+    assert (after["node"]["id"], after["default_node_id"]) == (primary.id, second_node.id)
+
+
+def test_main_node_is_named_even_when_it_was_never_stored(nodes_api, db, nodes, second_node):
+    _set_setting(db, ACTIVE_NODE_KEY, "", commit=True)
+
+    answer = nodes_api("GET", "/active", second_node.id).json()
+
+    assert answer["default_node_id"] == nodes[0].id
+
+
+def test_main_node_is_not_told_to_a_regular_user(nodes_api, db, admin, nodes):
+    admin.role = UserRole.user
+    db.commit()
+
+    answer = nodes_api("GET", "/active")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["default_node_id"] is None
+
+
+def test_deleting_the_chosen_node_keeps_the_main_one(nodes_api, db, nodes, second_node):
+    deleted_id = second_node.id
+
+    assert nodes_api("DELETE", f"/{deleted_id}", deleted_id).status_code == 200
+
+    assert get_active_node_id(db) == nodes[0].id
+    stale = nodes_api("GET", "/active", deleted_id)
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "work_node_unavailable"

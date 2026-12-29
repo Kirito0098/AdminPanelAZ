@@ -2266,6 +2266,8 @@ class ActiveNodeResponse(BaseModel):
     node: NodeResponse
     active: bool = True
     ha: "NodeHaContext | None" = None
+    # Node regular users work with; an admin may look at another one. None for non-admins.
+    default_node_id: int | None = None
 
 
 class NodeHaContext(BaseModel):
