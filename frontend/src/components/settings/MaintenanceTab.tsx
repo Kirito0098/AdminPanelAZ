@@ -543,7 +543,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
         <CardContent className="space-y-2">
           {haReplicaReadonly && (
             <p className="text-sm text-muted-foreground">
-              Активный узел — реплика. Эти действия запускают на основном узле, реплика получит изменения сама.
+              Активный узел — реплика. Эти действия запускают на основном узле HA-группы, реплика получит изменения сама.
             </p>
           )}
           <ActionRow

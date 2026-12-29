@@ -27,9 +27,10 @@ from app.auth import (
     tg_mini_token_allowed,
 )
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserRole
+from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserActionLog, UserRole
 from app.routers import client_access, edit_files, session
 from app.routers import nodes as nodes_router_module
+from app.services.action_log import log_action
 from app.services.app_setting_store import _set_setting
 from app.services.background_tasks import _submit_in_current_context
 from app.services.file_editor import EDITABLE_FILES
@@ -245,6 +246,31 @@ def test_admin_works_with_the_node_named_in_the_request(auth_client, db, admin, 
     both = _ask_node(auth_client, token, second_node.id, **{"X-Expected-Node-Id": str(primary.id)})
     assert both.json() == {"id": second_node.id}
     assert get_active_node_id(db) == primary.id
+
+
+@pytest.mark.parametrize(
+    ("touches_node", "header", "expected"),
+    [
+        (True, True, "file=a; Узел: Второй"),
+        (True, False, "file=a"),
+        # Panel-wide actions do not depend on the node open in the tab.
+        (False, True, "file=a"),
+    ],
+)
+def test_action_log_names_the_node_the_admin_worked_with(
+    auth_client, db, admin, nodes, second_node, touches_node, header, expected
+):
+    @auth_client.app.post("/act")
+    def act(user: User = Depends(require_admin), session: Session = Depends(get_db)):
+        if touches_node:
+            get_active_node(session)
+        log_action(session, action="edit_file_save", username=user.username, details="file=a")
+
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+    if header:
+        headers["X-Work-Node-Id"] = str(second_node.id)
+    assert auth_client.post("/act", headers=headers).status_code == 200
+    assert db.query(UserActionLog).one().details == expected
 
 
 def test_work_node_of_a_regular_user_is_ignored(auth_client, db, admin, nodes, second_node):

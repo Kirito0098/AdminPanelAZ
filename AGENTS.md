@@ -52,7 +52,7 @@ AdminPanelAZ: VPN panel (OpenVPN/WireGuard/AmneziaWG) with HA node replication, 
 - Free project with many user installs: this host is one atypical install, "works here" is not done. Fix in the repo and ship via install + CLI update + web update, never by hand on this host; check other OS/install types/scenarios/publish modes/old DBs/older node agents (az-all-installs skill).
 - Thin routers; all logic in backend/app/services/. Frontend calls API only via frontend/src/api/client.ts.
 - Routers mount with runtime _API_PREFIX; /api/nodes is ALWAYS_ALLOWED - self-checks feature toggles at handler level.
-- Respect feature toggles + active node (FeatureModulesContext, NodeContext); UI read-only on HA replicas; writes carry X-Expected-Node-Id (409 active_node_changed).
+- Respect feature toggles + active node (FeatureModulesContext, NodeContext); UI read-only on HA replicas; panel admins work with their own node per tab (X-Work-Node-Id, 409 work_node_unavailable), everyone else with the panel-wide one (X-Expected-Node-Id, 409 active_node_changed).
 - User-facing strings Russian, identifiers English; UI copy inline Russian, no i18n; server fields snake_case.
 - Naive UTC datetimes; protocol literal openvpn|wireguard|amneziawg2.
 - Node access ONLY via node_manager adapters; never hold a SQLite transaction across a node network call.
