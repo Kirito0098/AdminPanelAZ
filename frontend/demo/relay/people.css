@@ -180,3 +180,38 @@
  .ru-profile>div>div:first-child>.grid>div:last-child p{margin:0}
 }
 
+
+.ru-person .rp-head{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:0 10px;padding:16px}
+.rp-head>*{margin:0!important}
+.rp-alert{grid-column:1/-1}
+.rp-title>div,.rp-actions,.rp-actions button{display:flex;align-items:center;gap:7px}
+.rp-title>div:last-child{flex-wrap:wrap;gap:5px 9px;margin-top:3px;color:var(--dim)}
+.rp-title>div:last-child>*{background:none;border:none;padding:0;font-size:12px;line-height:18px;height:auto;font-weight:400}
+.rp-title>div:last-child>*:not(:first-child){color:var(--dim)}
+.rp-title button:first-child{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:22px}
+.rp-title button:last-child{color:var(--dim);padding:4px}
+.rp-title button:hover,.rp-actions button:hover,.rp-extra summary:hover{color:var(--hot)}
+.rp-data{display:grid;gap:8px}
+.rp-data>div{justify-content:space-between;font-size:13px}
+.rp-data svg{display:none}
+.rp-data span:last-child{text-align:right;font-weight:450}
+.rp-extra summary{font-size:12px;cursor:pointer;color:var(--dim)}
+.rp-extra[open] summary{margin-bottom:10px}
+.rp-meter{height:5px;margin-top:auto}
+.rp-meter>*{height:4px}
+.rp-actions{border-top:1px solid var(--edge);margin:2px -16px -16px;padding:5px 12px;gap:4px}
+.rp-actions button{min-height:36px;padding:0 8px;font-size:13px;color:var(--dim)}
+.rp-actions button:first-child{margin-right:auto;color:var(--hot);font-weight:550}
+.rp-actions button:hover{background:var(--rx-hover)}
+@media(max-width:760px){.rp-actions button{min-height:44px}}
+
+.rp-title>div:last-child{flex-wrap:nowrap;gap:6px}
+.rp-proto{display:flex;align-items:center;gap:3px;min-width:0}
+.rp-proto>*{color:inherit!important;background:none!important;border:none!important;font-size:11px!important;padding:0!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-proto>*:first-child{display:block;flex-shrink:1}
+.rp-proto small{flex:none}
+.rp-title{min-width:0}
+.ru-person .rp-head{position:relative;grid-template-columns:36px minmax(0,1fr)}
+.rp-head>[role=checkbox]{position:absolute;right:16px;top:20px}
+.rp-title>div:first-child{padding-right:24px}
+.rp-title>div:last-child{overflow:hidden}

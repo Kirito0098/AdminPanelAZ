@@ -78,7 +78,44 @@ module.exports=(name,s)=>{
  }
  if(name==='SubscriberCard'){
   swap('relative flex h-full flex-col','ru-person relative flex h-full flex-col')
-  swap('<CardTitle className=', '<Avatar user={user}/><CardTitle className=')
+  s="import {MoreHorizontal} from 'lucide-react'\nimport {DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem} from '@/components/ui/dropdown-menu'\n"+s
+  range('<CardHeader className=', '{user.traffic_limit_blocked ?', `<CardHeader className="rp-head">
+         <Avatar user={user}/>
+         <div className="rp-title">
+           <div><button title={user.username} onClick={onOpen}>{user.username}</button>
+           <button title="Копировать логин" aria-label={'Копировать '+user.username} onClick={copyName}><Copy size={13}/></button></div>
+           <div data-state-tone={status.tone}><span className="ru-state">{status.label}</span>
+           {user.role==='admin'&&<small>Админ</small>}
+           {protocols.length>0&&<span className="rp-proto"><ProtocolBadge protocol={protocols[0]}/>{protocols.length>1&&<small>+{protocols.length-1}</small>}</span>}</div>
+         </div>
+         {showSelect&&<Checkbox checked={selected} onCheckedChange={v=>onSelectChange?.(v===true)} aria-label={'Выбрать '+user.username}/>}
+         <div className="rp-alert">
+         `)
+  range('<div className="grid grid-cols-1 gap-x-4','{fields.note',`<div className="rp-data">
+          {metaRows.filter(r=>!['base','tg','names'].includes(r.key)).map(r=><MetaLine key={r.key} row={r}/>)}
+        </div>
+        {(protocols.length>1||metaRows.some(r=>['base','tg','names'].includes(r.key)))&&<details className="rp-extra">
+          <summary>Подробности</summary>{protocols.length>1&&<div className="flex flex-wrap gap-1 mb-2">{protocols.map(p=><ProtocolBadge key={p} protocol={p}/>)}</div>}
+          <div className="rp-data">{metaRows.filter(r=>['base','tg','names'].includes(r.key)).map(r=><MetaLine key={r.key} row={r}/>)}</div>
+        </details>}
+        `)
+  swap('{user.traffic_limit_bytes && user.traffic_limit_bytes > 0 ?', '<div className="rp-meter">{user.traffic_limit_bytes && user.traffic_limit_bytes > 0 ?')
+  range('<div className="mt-auto flex flex-wrap gap-2 pt-1">','</CardContent>',`</div>
+        <div className="rp-actions">
+          <button onClick={onOpen} aria-label={'Открыть карточку '+user.username}>Открыть <ExternalLink size={14}/></button>
+          {onCreateKey&&<button disabled={actionBusy} onClick={onCreateKey} aria-label={'Создать ключ для '+user.username}><KeyRound size={15}/>Ключ</button>}
+          {(onRetryDelete||onResetTraffic||onDelete||(user.suspended_at?onResume:onSuspend))&&
+          <DropdownMenu><DropdownMenuTrigger asChild><button disabled={actionBusy} aria-label={'Действия '+user.username}><MoreHorizontal size={18}/></button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {onRetryDelete?<DropdownMenuItem onSelect={()=>onRetryDelete()}>Повторить удаление</DropdownMenuItem>:<>
+              {user.suspended_at?onResume&&<DropdownMenuItem onSelect={()=>onResume()}><Play/>Возобновить доступ</DropdownMenuItem>:onSuspend&&<DropdownMenuItem onSelect={()=>onSuspend()}><PauseCircle/>Приостановить доступ</DropdownMenuItem>}
+              {onResetTraffic&&<DropdownMenuItem onSelect={()=>onResetTraffic()}><RotateCcw/>Сбросить трафик</DropdownMenuItem>}
+              {onDelete&&<DropdownMenuItem className="text-destructive" onSelect={()=>onDelete()}><Trash2/>Удалить</DropdownMenuItem>}
+            </>}
+          </DropdownMenuContent></DropdownMenu>}
+        </div>
+      `)
+
  }
  if(name==='UsersBulkBar')swap('flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2','ru-bulk flex flex-wrap items-center gap-2')
  if(name==='AppDialog')swap("'flex flex-col gap-0 overflow-hidden p-0'", "'ru-dialog flex flex-col gap-0 overflow-hidden p-0'")
@@ -86,6 +123,7 @@ module.exports=(name,s)=>{
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
 
 
 
