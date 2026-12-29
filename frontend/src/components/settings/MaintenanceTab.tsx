@@ -1022,7 +1022,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
                     <NodeStatusBadge status={node.status} />
                     {activeNode?.id === node.id && (
                       <Badge variant="outline" className="text-[10px]">
-                        активный
+                        открыт у вас
                       </Badge>
                     )}
                   </span>

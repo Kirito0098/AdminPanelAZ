@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Star,
   Wifi,
   WifiOff,
 } from 'lucide-react'
@@ -128,7 +129,7 @@ import { DOCS } from '@/lib/docsUrls'
 /** User guide for SSH node transport (GitHub). */
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
-type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | null
+type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | 'make-default' | null
 function NodeDeletionNotes() {
   return (
     <ul className="list-disc space-y-0.5 pl-5">
@@ -167,6 +168,7 @@ export default function NodesPage() {
   const navigate = useNavigate()
   const {
     activeNode,
+    defaultNodeId,
     nodes,
     syncGroups,
     syncGroupsLoaded,
@@ -176,6 +178,7 @@ export default function NodesPage() {
     refreshSyncGroups,
     applySyncGroups,
     activate,
+    makeDefault,
     deleteNode,
   } = useNode()
   const { features, isEnabled } = useFeatureModules()
@@ -716,6 +719,10 @@ export default function NodesPage() {
         closeConfirm()
         success(`API-ключ узла «${target.name}» обновлён`)
         await reloadNodes()
+      } else if (action === 'make-default') {
+        await makeDefault(target.id)
+        closeConfirm()
+        success(`Основной узел: ${target.name}`)
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
@@ -818,14 +825,15 @@ export default function NodesPage() {
     setActivateLoading(node.id)
     try {
       await activate(node.id)
-      success(`Активный узел: ${node.name}`)
+      success(`Открыт узел: ${node.name}`)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка активации')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел')
     } finally {
       setActivateLoading(null)
     }
   }
 
+  const defaultNode = nodes.find((node) => node.id === defaultNodeId)
   const onlineCount = nodes.filter((n) => n.status === 'online').length
   const offlineCount = nodes.filter((n) => n.status === 'offline').length
   const unknownCount = nodes.filter((n) => n.status === 'unknown').length
@@ -1103,8 +1111,8 @@ export default function NodesPage() {
         titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
         description={
           proxyNodesEnabled
-            ? 'VPN-узлы (node agent) и прокси-узлы (proxy_agent). Операции панели идут на активном узле.'
-            : 'VPN-серверы с node agent. Операции панели идут на активном узле.'
+            ? 'VPN-узлы (node agent) и прокси-узлы (proxy_agent). Открытый узел виден только вам, с основным работают пользователи.'
+            : 'VPN-серверы с node agent. Открытый узел виден только вам, с основным работают пользователи.'
         }
         docsHref={DOCS.nodes}
         actions={
@@ -1149,11 +1157,11 @@ export default function NodesPage() {
             sub={unknownCount > 0 ? `+${unknownCount} неизвестно` : 'по health check'}
           />
           <MetricCard
-            label="Активный"
-            value={activeNode?.name ?? '—'}
+            label="Основной"
+            value={defaultNode?.name ?? '—'}
             icon={Activity}
             accent="amber"
-            sub={activeNode ? statusLabels[activeNode.status] : 'не выбран'}
+            sub={defaultNode ? statusLabels[defaultNode.status] : 'не выбран'}
           />
         </div>
       )}
@@ -1333,6 +1341,7 @@ export default function NodesPage() {
                     key={node.id}
                     node={node}
                     isActive={activeNode?.id === node.id}
+                    isDefault={defaultNodeId === node.id}
                     showProxyUi={proxyNodesEnabled}
                     nodes={nodes}
                     syncGroups={syncGroups}
@@ -1341,6 +1350,7 @@ export default function NodesPage() {
                     selected={selectedNodeIds.includes(node.id)}
                     onToggleSelect={() => toggleNodeSelection(node.id)}
                     onActivate={() => handleActivate(node)}
+                    onMakeDefault={() => openConfirm('make-default', node)}
                     onHealth={() => handleHealth(node)}
                     onUpdate={() => setUpdateNodeTarget(node)}
                     onRestart={() => handleRestartAgent(node)}
@@ -1463,7 +1473,13 @@ export default function NodesPage() {
                                   {isActive && (
                                     <Badge variant="default" className="text-[10px]">
                                       <Check size={10} />
-                                      активный
+                                      открыт у вас
+                                    </Badge>
+                                  )}
+                                  {defaultNodeId === node.id && (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      <Star size={10} />
+                                      основной
                                     </Badge>
                                   )}
                                 </div>
@@ -1516,11 +1532,13 @@ export default function NodesPage() {
                                 <NodeActions
                                   node={node}
                                   isActive={isActive}
+                                  isDefault={defaultNodeId === node.id}
                                   isReplica={isNodeHaReplica(node.id, syncGroups)}
                                   isProxy={isProxy}
                                   healthLoading={healthLoading === node.id}
                                   activateLoading={activateLoading === node.id}
                                   onActivate={() => handleActivate(node)}
+                                  onMakeDefault={() => openConfirm('make-default', node)}
                                   onHealth={() => handleHealth(node)}
                                   onUpdate={() => setUpdateNodeTarget(node)}
                                   onRestart={() => handleRestartAgent(node)}
@@ -2130,7 +2148,9 @@ export default function NodesPage() {
                     : 'Вернуть узел на HTTP?'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
-                    : ''
+                    : confirmAction === 'make-default'
+                      ? 'Сделать узел основным?'
+                      : ''
         }
         description={
           confirmTarget ? (
@@ -2215,7 +2235,14 @@ export default function NodesPage() {
                         children:
                           'Node agent перезапустится через несколько секунд (~5–30 сек). VPN-службы на узле не затрагиваются.',
                       }
-                    : undefined
+                    : confirmAction === 'make-default'
+                      ? {
+                          variant: 'warning',
+                          title: confirmTarget?.status === 'offline' ? 'Узел сейчас не в сети' : 'Изменится у всех',
+                          children:
+                            'Пользователи будут создавать новые конфиги на этом узле. На него же перейдут Telegram-бот, Mini App и публичные ссылки на маршруты. Уже выданные конфиги останутся на своих узлах, у администраторов открытый узел не изменится.',
+                        }
+                      : undefined
         }
         confirmLabel={
           confirmAction === 'delete'
@@ -2234,7 +2261,9 @@ export default function NodesPage() {
                       : 'Вернуть HTTP'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
-                    : 'Подтвердить'
+                    : confirmAction === 'make-default'
+                      ? 'Сделать основным'
+                      : 'Подтвердить'
         }
         destructive={confirmAction === 'delete'}
         loading={confirmLoading}
