@@ -66,7 +66,15 @@ module.exports=(name,s)=>{
  }
 
  if(name==='UserRightsSection')swap('<div className="space-y-4">','<div className="rp-layout rp-rights">')
- if(name==='UserAccessControlSection')swap('<div className="space-y-4">','<div className="rp-layout rp-access">')
+ if(name==='UserAccessControlSection'){
+  swap('<div className="space-y-4">','<div className="rp-layout rp-access">')
+  swap('Создать ключ продления для абонента и отправить в Telegram, если он привязан.','Ключ можно отправить в привязанный Telegram.')
+  swap('Постоянная ссылка со всеми профилями абонента: открывается на устройстве без входа в панель, оттуда можно скачать нужный файл.','Ссылка для скачивания профилей без входа в панель.')
+  swap('<div className="space-y-3">\n          {url ?', '<div className="rp-link">\n          {url ?')
+  range(') : (\n            <p className="text-xs text-muted-foreground">\n              Ссылка создаётся','<div className="flex flex-wrap gap-2">',') : null}')
+  swap('Отозвать ссылку или выпустить новую для всех абонентов можно на вкладке «Портал и коды».','Управление ссылками всех абонентов — в «Портал и коды».')
+ }
+
 
  if(name==='UsersPage'){
   swap('const [requestsCount, setRequestsCount] = useState(0)', `const [requestsCount, setRequestsCount] = useState(0)
@@ -205,6 +213,7 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
 
 
 

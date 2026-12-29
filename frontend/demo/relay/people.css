@@ -342,3 +342,19 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
 .rp-off{min-height:84px}
 @media(max-width:600px){.rp-edit>button{width:100%;height:44px}.rp-off{min-height:0}}
 
+
+.rp-layout.rp-access{grid-template-columns:minmax(0,1fr)}
+.rp-access .rp-link{display:flex;flex-direction:column;gap:8px;min-width:0}
+.rp-access .rp-link>.flex{order:-1}
+.ru-profile .rp-access>section:not(:first-child)>header{min-height:68px!important}
+.ru-profile .rp-access>section:not(:first-child) button{height:38px}
+.ru-profile .rp-rights div.rounded-lg.border:has(>[role=switch]){border:0;background:none;padding:4px 0;border-radius:0}
+.ru-profile .rp-rights div:has(>[role=switch])+div:has(>[role=switch]){border-top:1px solid var(--rx-edge);padding-top:12px}
+@media(min-width:950px){
+ .ru-profile .rp-access>section:not(:first-child){display:grid;grid-template-columns:1fr 46%;align-items:center}
+ .ru-profile .rp-access>section:not(:first-child)>header{border:0}
+ .ru-profile .rp-access>section:not(:first-child)>header+div{padding-left:0;min-width:0}
+ .rp-access .rp-link>.flex{gap:6px}
+ .rp-access .rp-link button{padding-inline:9px;font-size:12px}
+}
+
