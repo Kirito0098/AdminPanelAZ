@@ -1,0 +1,15 @@
+:root.dark,html.dark body{--background:240 6% 7%;--foreground:240 6% 95%;--card:240 6% 10%;--card-foreground:240 5% 94%;--popover:240 5% 13%;--popover-foreground:0 0% 95%;--primary:22 100% 62%;--primary-foreground:21 55% 9%;--secondary:240 5% 16%;--secondary-foreground:0 0% 95%;--muted:240 5% 14%;--muted-foreground:240 6% 68%;--accent:24 25% 16%;--accent-foreground:25 100% 72%;--border:240 4% 19%;--input:240 4% 22%;--ring:23 96% 60%;--success:151 55% 63%}
+body{font-family:Inter,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.dark aside{background:#141416}.dark header{background:#121214f7;backdrop-filter:blur(14px)}
+.dark aside [aria-current=page]{background:#ff80341a!important;color:#ff995b!important;box-shadow:none}
+.dark main .shadow-sm{box-shadow:0 3px 12px #0000000c}
+.dark main .bg-card{background-color:#19191c}
+.dark main .bg-gradient-to-r,.dark main .bg-gradient-to-br{background-image:none}
+main h1{letter-spacing:-.04em}button{transition:background-color .2s,box-shadow .24s,scale .2s}button:active{scale:.97}
+@media(min-width:1024px){aside.w-72{width:232px}}
+@media(prefers-reduced-motion:no-preference){main>div{animation:appear .38s cubic-bezier(.16,1,.3,1)}@keyframes appear{from{opacity:0;transform:translateY(8px)}}}
+#demoNotice{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:#29292e;color:white;z-index:9999;border-radius:10px;padding:12px 20px;box-shadow:0 8px 20px #0004}
+header::before{content:'ДЕМО';font:600 10px/20px "Segoe UI",sans-serif;letter-spacing:.08em;background:#fa87341a;color:#ee883e;padding:0 7px;border-radius:6px;margin-right:8px}
+.dark main .bg-card{border-color:#303034}
+.dark main button:hover{filter:brightness(1.09)}
+@media(max-width:640px){header::before{position:absolute;top:100%;right:0;background:#35241b;pointer-events:none}}

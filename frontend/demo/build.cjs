@@ -1,0 +1,11 @@
+const fs=require('fs'),es=require('esbuild'),path=require('path')
+const read=x=>fs.readFileSync(x,'utf8')
+;(async()=>{
+let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){b.onLoad({filter:/App\.tsx$/},args=>({loader:'tsx',contents:read(args.path).replaceAll('BrowserRouter','HashRouter')}))}}]})
+let css=(await require('postcss')([require('tailwindcss')('./tailwind.config.js'),require('autoprefixer')]).process(read('src/styles/index.css'),{from:'src/styles/index.css'})).css
+let script='(()=>{const defaults='+require('./generate.cjs')+';'+read('demo/data.js')+'})();'+out.outputFiles[0].text
+fs.writeFileSync(process.argv[2]||'preview.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/style.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>`)
+})()
+
+
+
