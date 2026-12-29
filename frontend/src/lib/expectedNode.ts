@@ -3,12 +3,20 @@
  * can switch it. Requests name the node this tab shows, and the server refuses them (409) when the
  * active node is a different one. Reads count too: a list read from another node would later be
  * saved over the shown one.
+ *
+ * A web-panel admin picks the node per tab instead: requests name it as the node to work with, and
+ * the panel-wide one (used by regular users, the bot and the Mini App) stays as it is.
  */
+
+import { createStorage } from '@/lib/safeStorage'
 
 const EXPECTED_NODE_HEADER = 'X-Expected-Node-Id'
 const ACTIVE_NODE_CHANGED_CODE = 'active_node_changed'
+export const WORK_NODE_HEADER = 'X-Work-Node-Id'
+const WORK_NODE_UNAVAILABLE_CODE = 'work_node_unavailable'
 
 let expectedNodeId: number | null = null
+let choosesOwnNode = false
 const listeners = new Set<() => void>()
 let shownWaiters: (() => void)[] = []
 
@@ -16,9 +24,33 @@ export function setExpectedNodeId(id: number | null): void {
   expectedNodeId = id
 }
 
+export function setChoosesOwnNode(value: boolean): void {
+  choosesOwnNode = value
+}
+
 export function applyExpectedNodeHeader(headers: Headers): void {
   if (expectedNodeId === null) return
-  if (!headers.has(EXPECTED_NODE_HEADER)) headers.set(EXPECTED_NODE_HEADER, String(expectedNodeId))
+  const name = choosesOwnNode ? WORK_NODE_HEADER : EXPECTED_NODE_HEADER
+  if (!headers.has(name)) headers.set(name, String(expectedNodeId))
+}
+
+const lastChoice = createStorage('az-node')
+// A reload must not move the tab to the node picked in a neighbouring one.
+const tabChoice = createStorage('az-node', 'sessionStorage')
+
+/** Node this tab worked with before a reload, or the last one the admin chose for a new tab. */
+export function readNodeChoice(userId: number): number | null {
+  const id = Number(tabChoice.read(String(userId)) || lastChoice.read(String(userId)))
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+export function rememberTabNode(userId: number, id: number): void {
+  tabChoice.write(String(userId), String(id))
+}
+
+/** ``null`` — new tabs open the main node again. */
+export function rememberLastNode(userId: number, id: number | null): void {
+  lastChoice.write(String(userId), id === null ? '' : String(id))
 }
 
 /** Resolves once this tab knows its node again: the admin chose one, or the server is back on the shown one. */
@@ -29,14 +61,24 @@ export function whenNodeShown(): Promise<void> {
 }
 
 /** ``payload`` is the error body or its unwrapped ``detail``. */
-export function isActiveNodeChangedPayload(payload: unknown): boolean {
+function hasErrorCode(payload: unknown, code: string): boolean {
   if (!payload || typeof payload !== 'object') return false
   const detail = 'detail' in payload ? payload.detail : payload
-  return (
-    typeof detail === 'object' &&
-    detail !== null &&
-    (detail as { code?: unknown }).code === ACTIVE_NODE_CHANGED_CODE
-  )
+  return typeof detail === 'object' && detail !== null && (detail as { code?: unknown }).code === code
+}
+
+export function isActiveNodeChangedPayload(payload: unknown): boolean {
+  return hasErrorCode(payload, ACTIVE_NODE_CHANGED_CODE)
+}
+
+/** The node of this tab was deleted, turned off or became a replica. */
+function isWorkNodeUnavailablePayload(payload: unknown): boolean {
+  return hasErrorCode(payload, WORK_NODE_UNAVAILABLE_CODE)
+}
+
+/** The request was refused because of its node, not because of what it asked for. */
+export function isNodeConflictPayload(payload: unknown): boolean {
+  return isActiveNodeChangedPayload(payload) || isWorkNodeUnavailablePayload(payload)
 }
 
 export function onActiveNodeChanged(listener: () => void): () => void {
@@ -80,6 +122,7 @@ export function createActiveNodeTracker() {
 
   return {
     show,
+    shownId: (): number | null => shownNodeId,
     beginRefresh: (): number => activationSeq,
     classifyRefresh: (token: number, serverNodeId: number | null): ActiveNodeRefreshOutcome =>
       token !== activationSeq ? 'stale' : decideActiveNodeRefresh(shownNodeId, serverNodeId),
@@ -103,7 +146,7 @@ type ActiveNodeTracker = ReturnType<typeof createActiveNodeTracker>
 
 type ActiveNodeRefresh<T> =
   | { outcome: 'show' | 'changed-elsewhere'; active: T }
-  | { outcome: 'stale' | 'failed' }
+  | { outcome: 'stale' | 'failed' | 'unavailable' }
 
 /** A failed poll changes nothing: forgetting the shown node would let the next poll switch the tab silently. */
 export async function refreshActiveNode<T extends { node: { id: number } | null }>(
@@ -114,8 +157,9 @@ export async function refreshActiveNode<T extends { node: { id: number } | null 
   let active: T
   try {
     active = await getActiveNode()
-  } catch {
-    return { outcome: 'failed' }
+  } catch (error) {
+    if (token !== tracker.beginRefresh()) return { outcome: 'stale' }
+    return { outcome: isWorkNodeUnavailablePayload((error as { payload?: unknown }).payload) ? 'unavailable' : 'failed' }
   }
   const outcome = tracker.classifyRefresh(token, active.node?.id ?? null)
   return outcome === 'stale' ? { outcome } : { outcome, active }
@@ -144,8 +188,4 @@ export async function deleteNodeInTab<T extends { node: { id: number } | null },
   }
   tracker.finishActivation(active?.node?.id ?? null)
   return { result, moved: true, active }
-}
-
-export function canReturnToShownNode(shownNodeId: number | null, nodes: { id: number }[]): boolean {
-  return shownNodeId !== null && nodes.some((node) => node.id === shownNodeId)
 }

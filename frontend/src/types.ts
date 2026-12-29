@@ -82,6 +82,8 @@ export interface ActiveNode {
   node: Node
   active: boolean
   ha?: NodeHaContext | null
+  /** Узел обычных пользователей, бота и Mini App; только для администратора. */
+  default_node_id?: number | null
 }
 
 export interface HaGroupBase {

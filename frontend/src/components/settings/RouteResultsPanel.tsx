@@ -5,11 +5,13 @@ import {
   getRoutingResultContent,
   getRoutingResults,
 } from '@/api/client'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import AppDialog from '@/components/shared/AppDialog'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
 import { createLatestRequest } from '@/lib/latestRequest'
@@ -115,6 +117,10 @@ function RouterFileRow({
 
 export default function RouteResultsPanel({ showPublicLinks = false }: RouteResultsPanelProps) {
   const { error: notifyError, success } = useNotifications()
+  const { activeNode, defaultNodeId, nodes } = useNode()
+  const activeNodeId = activeNode?.id ?? null
+  // Public links carry no login, so the server always answers them from the main node.
+  const linksFromAnotherNode = showPublicLinks && defaultNodeId !== null && defaultNodeId !== activeNodeId
   const [files, setFiles] = useState<RouteResultFileEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -162,7 +168,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, activeNodeId])
 
   const openPreview = async (key: string) => {
     latestPreview.reset(key)
@@ -237,6 +243,15 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
           Обновить
         </Button>
       </div>
+
+      {linksFromAnotherNode && (
+        <div role="note">
+          <SettingsAlert variant="warning">
+            Публичные ссылки отдают файлы основного узла «{nodes.find((node) => node.id === defaultNodeId)?.name ?? defaultNodeId}»,
+            а здесь показаны файлы «{activeNode?.name}».
+          </SettingsAlert>
+        </div>
+      )}
 
       {routerFiles.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-card/30 px-4 py-8 text-center">

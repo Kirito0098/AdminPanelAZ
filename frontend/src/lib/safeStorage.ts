@@ -1,14 +1,14 @@
 /**
- * localStorage с префиксом раздела: недоступен в SSR и молча переживает
+ * Хранилище браузера (по умолчанию localStorage) с префиксом раздела: недоступен в SSR и молча переживает
  * приватный режим и переполнение квоты.
  */
-export function createStorage(prefix: string) {
+export function createStorage(prefix: string, area: 'localStorage' | 'sessionStorage' = 'localStorage') {
   const keyOf = (name: string) => `${prefix}:${name}`
 
   function read(name: string): string | null {
     if (typeof window === 'undefined') return null
     try {
-      return window.localStorage.getItem(keyOf(name))
+      return window[area].getItem(keyOf(name))
     } catch {
       return null
     }
@@ -17,7 +17,7 @@ export function createStorage(prefix: string) {
   function write(name: string, value: string): void {
     if (typeof window === 'undefined') return
     try {
-      window.localStorage.setItem(keyOf(name), value)
+      window[area].setItem(keyOf(name), value)
     } catch {
       /* ignore quota / private mode */
     }

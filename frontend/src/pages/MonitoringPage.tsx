@@ -986,8 +986,8 @@ export default function MonitoringPage() {
       const target = nodes.find((n) => n.id === nodeId)
       if (target && target.id !== activeNode?.id) {
         void activate(nodeId)
-          .then(() => success(`Активный узел: ${nodeName}`))
-          .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка активации узла'))
+          .then(() => success(`Открыт узел: ${nodeName}`))
+          .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел'))
       }
       setScope('node')
     },

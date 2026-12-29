@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiFetch, apiFetchAtBase, apiFetchResponse, refreshAccessToken } from './http'
 import * as accessToken from '@/lib/accessToken'
-import { createActiveNodeTracker, setExpectedNodeId } from '@/lib/expectedNode'
+import { getActiveNode } from './nodes'
+import { createActiveNodeTracker, onActiveNodeChanged, setExpectedNodeId } from '@/lib/expectedNode'
 import { onSessionLost } from '@/lib/sessionLost'
 import * as webSession from '@/lib/webSession'
 
@@ -434,5 +435,28 @@ describe('чтение, когда активный узел сменили в �
     expect(fetchMock).toHaveBeenCalledTimes(4)
     const sent = new Headers((fetchMock.mock.calls as unknown as [string, RequestInit][])[3][1].headers)
     expect(sent.get('X-Expected-Node-Id')).toBe('1')
+  })
+
+  it('пропавший узел вкладки: чтение ждёт новый узел, а сам запрос об узле не ждёт', async () => {
+    const lost = () =>
+      new Response(JSON.stringify({ detail: { code: 'work_node_unavailable', message: 'нет узла' } }), { status: 409 })
+    const fetchMock = vi.fn(async () => lost())
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(webSession, 'getWebSessionId').mockReturnValue('')
+    const conflict = vi.fn()
+    const off = onActiveNodeChanged(conflict)
+    const tracker = createActiveNodeTracker()
+    tracker.show(2)
+
+    await expect(getActiveNode()).rejects.toMatchObject({ status: 409 })
+    expect(conflict).not.toHaveBeenCalled()
+
+    const read = apiFetch('/edit-files/a')
+    await vi.waitFor(() => expect(conflict).toHaveBeenCalledTimes(1))
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ content: 'main' })))
+    tracker.show(1)
+
+    await expect(read).resolves.toEqual({ content: 'main' })
+    off()
   })
 })
