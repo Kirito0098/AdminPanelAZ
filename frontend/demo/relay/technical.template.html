@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay · Технические доработки</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101012;color:#f3f3f5;font:14px/1.5 Inter,"Segoe UI",sans-serif;color-scheme:dark;--edge:#303036;--dim:#b3b3bd;--orange:#ff873f}
+main,header>div{max-width:1220px;margin:auto;padding:20px 28px}header{background:#161619;border-bottom:1px solid var(--edge)}header b{font-size:20px;letter-spacing:-.7px}b i,a{color:var(--orange)}a{text-decoration:none}a:hover{text-decoration:underline}
+.row,nav,.links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.end{margin-left:auto}
+input,select,textarea,button{font:inherit;min-width:0;max-width:100%;border:1px solid #39393f;background:#17171b;border-radius:9px;padding:9px 12px;color:inherit}
+button,select,summary{cursor:pointer}button:hover,select:hover{border-color:var(--orange)}:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+h1{font-size:28px;letter-spacing:-1px;margin:6px 0}p,small,dt,label,#count{color:var(--dim)}p{margin:4px 0 16px}nav{margin:22px 0 12px}nav button{background:none;border-color:transparent;padding:7px 10px;color:var(--dim)}nav button[aria-pressed=true]{color:var(--orange);background:#ff84351a}
+#filters input{flex:1;min-width:180px}#count{margin:18px 0 9px}#list{border:1px solid var(--edge);border-radius:14px;background:#19191c;overflow:hidden}details+details{border-top:1px solid var(--edge)}
+summary{display:grid;grid-template-columns:74px 44px 1fr 155px 145px 140px 14px;align-items:center;gap:10px;padding:16px 18px;list-style:none}summary:hover,details[open] summary{background:#212125}summary:after{content:'⌄';color:var(--dim)}details[open] summary:after{transform:rotate(180deg)}small,dt{font-size:12px}summary small{font-variant-numeric:tabular-nums}summary strong{font-weight:600}summary span{font-size:13px;color:#ceced5}summary [data-level=P0]{color:#ffac76}summary [data-level=Проверено]{color:#61d9af}
+section{padding:18px 22px;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:1fr 1fr;gap:18px 32px;margin:18px 0}dd{margin:3px 0 0}dt{font-weight:600}dl div:nth-child(7){grid-column:1/-1;border-left:2px solid var(--orange);padding-left:12px}
+.links{font-size:13px}.links a{overflow-wrap:anywhere}.source a{color:#abd2ff}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:160px}label select,textarea{color:white;width:100%}textarea{resize:vertical;min-height:74px}.edit{margin:18px 0 10px;border-top:1px solid var(--edge);padding-top:16px}
+#save{color:var(--orange)}footer{margin-top:20px;color:var(--dim);font-size:13px}
+@media(max-width:980px){summary{grid-template-columns:70px 38px 1fr 20px;gap:6px}summary strong{grid-row:2;grid-column:1/-1}summary:after{grid-column:4;grid-row:1}summary span:nth-last-child(2){grid-column:1/3}summary span:last-child{grid-column:3/5}main,header>div{padding:14px}nav{gap:3px}nav button{padding:6px}#filters>*{flex:1 1 140px}#filters input{flex-basis:100%}dl{grid-template-columns:1fr}section{padding:14px}.end{margin-left:0}h1{font-size:24px}}
+</style>
+<header><div class="row"><b><i>///</i> Relay</b><a id="design" href="Relay-map.html">← Карта дизайна</a><small class="end" id="save" role="status"></small><button id="export">Экспорт изменений</button><button id="import">Импорт</button><input id="file" type="file" accept=".json" hidden></div></header>
+<main><h1>Технические доработки</h1>
+<p>Перенос из демо в рабочую панель · P0 — до выпуска, P1 — основной перенос, P2 — улучшения</p>
+<nav id="sections" aria-label="Разделы"></nav>
+<div class="row" id="filters"><input type="search" placeholder="Поиск по задаче, API, файлу…" aria-label="Поиск"><button id="reset">Сбросить</button></div>
+<div id="count" aria-live="polite"></div><div id="list"></div>
+<footer>Статусы относятся к рабочей панели. Проверки демо учитываются отдельно. Изменения хранятся в этом браузере. Для переноса в Git экспортируйте изменения и следуйте <a href="relay/TECHNICAL.md">инструкции</a>. Не добавляйте секреты в заметки.</footer></main>
+<script>
+const {tasks,options}=/*DATA*/
+const $=s=>document.querySelector(s),el=(tag,text='')=>{let e=document.createElement(tag);e.textContent=text;return e}
+const labels={note:'Заметка',priority:'Приоритет',implementation:'Реализация',verification:'Проверка'}
+const all={priority:'Все приоритеты',implementation:'Все статусы',verification:'Все проверки'}
+const storage='relay-tech-v1',filters={},fields=[...Object.keys(options),'note']
+const baseline=structuredClone(tasks)
+const subset=t=>Object.fromEntries(fields.map(k=>[k,t[k]]))
+const changes=()=>({version:1,changes:tasks.flatMap((t,i)=>fields.some(k=>t[k]!==baseline[i][k])?[{id:t.id,before:subset(baseline[i]),after:subset(t)}]:[])})
+function apply(data){
+ if(data.version!==1||!Array.isArray(data.changes))throw Error('Неверный файл')
+ const copy=structuredClone(tasks)
+ for(const c of data.changes){
+  const t=copy.find(t=>t.id===c.id)
+  if(!t)throw Error('Не найдена задача '+c.id)
+  for(const k of fields){
+   if(typeof c.after[k]!=='string'||(options[k]&&!options[k].includes(c.after[k])))throw Error('Ошибка поля '+k)
+   if(c.before[k]===c.after[k])continue
+   if(t[k]!==c.before[k]&&t[k]!==c.after[k])throw Error('Конфликт '+c.id+' · '+labels[k])
+   t[k]=c.after[k]
+  }
+ }
+ if(copy.some(t=>t.verification==='Проверено'&&(t.implementation!=='Реализовано'||!t.note.trim())))throw Error('Для завершения нужна реализация и подтверждение проверки')
+ copy.forEach((v,i)=>Object.assign(tasks[i],v))
+}
+let blocked=false
+try{apply(JSON.parse(localStorage.getItem(storage)||'{"version":1,"changes":[]}'))}catch(e){blocked=true;$('#save').textContent=e.message+' · локальные данные сохранены без изменений'}
+function persist(){
+ if(blocked)return
+ try{localStorage.setItem(storage,JSON.stringify(changes()));$('#save').textContent='Сохранено в браузере'}catch{$('#save').textContent='Только в памяти · экспортируйте изменения'}
+}
+function selector(k,value,handler,filter=false){
+ const e=el('select');e.setAttribute('aria-label',labels[k])
+ if(filter)e.add(new Option(all[k],''))
+ options[k].forEach(x=>e.add(new Option(x,x)));e.value=value;e.onchange=()=>handler(e.value);return e
+}
+function link(title,url){const a=el('a',title);a.href=url;return a}
+const sections=['Все',...new Set(tasks.map(t=>t.section))],query=$('#filters input')
+let section='Все'
+function clear(){query.value='';Object.values(filters).forEach(f=>f.value='')}
+function go(){
+ clear()
+ const hash=location.hash.slice(1),task=tasks.find(t=>t.id===hash||t.route===hash&&t.section!=='Общее')
+ section=task?.section||({'/p/demo':'Абоненты',monitoring:'Наблюдение',nodes:'Инфраструктура'}[hash.slice(1).split('?')[0]])||'Все'
+ $('#design').href='Relay-map.html#'+(task?.route||(hash.startsWith('/')?hash:'/'))
+ render()
+ const d=document.getElementById(task?.id)
+ if(d){d.open=true;d.scrollIntoView({block:'start'})}
+}
+for(const k in options){filters[k]=selector(k,'',render,true);$('#reset').before(filters[k])}
+query.oninput=render
+$('#reset').onclick=()=>{clear();section='Все';render()}
+function render(){
+ const nav=$('#sections'),list=$('#list');nav.replaceChildren();list.replaceChildren()
+ for(const name of sections){
+  const b=el('button',name);b.setAttribute('aria-pressed',section===name);b.onclick=()=>{section=name;render()};nav.append(b)
+ }
+ const q=query.value.trim().toLowerCase()
+ const rows=tasks.filter(t=>(section==='Все'||section===t.section)&&Object.entries(filters).every(([k,f])=>!f.value||t[k]===f.value)&&Object.values(t).join(' ').toLowerCase().includes(q))
+ const count=()=>$('#count').textContent='Показано '+rows.length+' из '+tasks.length+'   ·   P0 в выборке — '+rows.filter(t=>t.priority==='P0').length+'   ·   Проверено в панели — '+rows.filter(t=>t.verification==='Проверено').length
+ count()
+ if(section==='Все'&&location.hash.startsWith('#/')&&!tasks.some(t=>t.route===location.hash.slice(1))&&location.hash!=='#/')list.append(el('section','Для этого экрана отдельной задачи пока нет. Ниже — общий список.'))
+ if(!rows.length)list.append(el('section','Нет совпадений. Сбросьте фильтры или измените запрос.'))
+ for(const t of rows){
+  const d=el('details'),head=el('summary'),body=el('section'),dl=el('dl')
+  d.id=t.id
+  function update(){
+   head.replaceChildren(...['id','priority','title','section','implementation','verification'].map(k=>{const s=el(k==='id'?'small':k==='title'?'strong':'span',t[k]);s.dataset.level=t[k];return s}))
+   count()
+  }
+  update()
+  const links=el('div');links.className='links';links.append(link('Карта дизайна ↗','Relay-map.html#'+t.route),link('Открыть демо ↗','Relay.html#'+t.route))
+  body.append(links)
+  for(const [k,name] of Object.entries({existing:'В рабочем коде',demo:'В демо',frontend:'Интерфейс',api:'Backend и API',storage:'Данные и миграции',risk:'Риск',acceptance:'Критерий приёмки'})){
+   const row=el('div');row.append(el('dt',name),el('dd',t[k]));dl.append(row)
+  }
+  body.append(dl)
+  const deps=el('div','Зависимости ');deps.className='links'
+  if(t.depends==='—')deps.append('нет')
+  else t.depends.split(' ').forEach(id=>deps.append(link(id,'#'+id)))
+  const src=el('div');src.className='links source'
+  t.sources.split(' ').forEach(path=>src.append(link(path,'../../'+path)))
+  body.append(deps,src)
+  const edit=el('div');edit.className='row edit'
+  for(const k in options){
+   const label=el('label',labels[k])
+   label.append(selector(k,t[k],v=>{
+    if((k==='verification'&&v==='Проверено'&&(t.implementation!=='Реализовано'||!t.note.trim()))){
+     alert('Сначала отметьте реализацию и укажите подтверждение проверки в заметке.');label.querySelector('select').value=t[k];return
+    }
+    t[k]=v
+    if(k==='implementation'&&v!=='Реализовано'&&t.verification==='Проверено'){t.verification='Не проверено';edit.lastChild.querySelector('select').value=t.verification}
+    persist();update()
+    if(Object.entries(filters).some(([field,f])=>f.value&&t[field]!==f.value))render()
+   }))
+   edit.append(label)
+  }
+  const note=el('label','Решение и подтверждение проверки'),input=el('textarea')
+  input.value=t.note;input.placeholder='Коммит, сценарий, результат или открытый вопрос'
+  input.oninput=()=>{t.note=input.value;if(!t.note.trim()&&t.verification==='Проверено'){t.verification='Не проверено';edit.lastChild.querySelector('select').value=t.verification;update()}persist()}
+  note.append(input);body.append(edit,note);d.append(head,body);list.append(d)
+ }
+}
+$('#export').onclick=()=>{
+ const a=link('','');a.href=URL.createObjectURL(new Blob([JSON.stringify(changes(),null,2)],{type:'application/json'}));a.download='relay-tech-changes.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+}
+$('#import').onclick=()=>$('#file').click()
+$('#file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{apply(JSON.parse(await file.text()));persist();go()}catch(err){alert(err.message)}e.target.value=''}
+window.onhashchange=go;go()
+</script></html>

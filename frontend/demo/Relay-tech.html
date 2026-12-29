@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay · Технические доработки</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101012;color:#f3f3f5;font:14px/1.5 Inter,"Segoe UI",sans-serif;color-scheme:dark;--edge:#303036;--dim:#b3b3bd;--orange:#ff873f}
+main,header>div{max-width:1220px;margin:auto;padding:20px 28px}header{background:#161619;border-bottom:1px solid var(--edge)}header b{font-size:20px;letter-spacing:-.7px}b i,a{color:var(--orange)}a{text-decoration:none}a:hover{text-decoration:underline}
+.row,nav,.links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.end{margin-left:auto}
+input,select,textarea,button{font:inherit;min-width:0;max-width:100%;border:1px solid #39393f;background:#17171b;border-radius:9px;padding:9px 12px;color:inherit}
+button,select,summary{cursor:pointer}button:hover,select:hover{border-color:var(--orange)}:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+h1{font-size:28px;letter-spacing:-1px;margin:6px 0}p,small,dt,label,#count{color:var(--dim)}p{margin:4px 0 16px}nav{margin:22px 0 12px}nav button{background:none;border-color:transparent;padding:7px 10px;color:var(--dim)}nav button[aria-pressed=true]{color:var(--orange);background:#ff84351a}
+#filters input{flex:1;min-width:180px}#count{margin:18px 0 9px}#list{border:1px solid var(--edge);border-radius:14px;background:#19191c;overflow:hidden}details+details{border-top:1px solid var(--edge)}
+summary{display:grid;grid-template-columns:74px 44px 1fr 155px 145px 140px 14px;align-items:center;gap:10px;padding:16px 18px;list-style:none}summary:hover,details[open] summary{background:#212125}summary:after{content:'⌄';color:var(--dim)}details[open] summary:after{transform:rotate(180deg)}small,dt{font-size:12px}summary small{font-variant-numeric:tabular-nums}summary strong{font-weight:600}summary span{font-size:13px;color:#ceced5}summary [data-level=P0]{color:#ffac76}summary [data-level=Проверено]{color:#61d9af}
+section{padding:18px 22px;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:1fr 1fr;gap:18px 32px;margin:18px 0}dd{margin:3px 0 0}dt{font-weight:600}dl div:nth-child(7){grid-column:1/-1;border-left:2px solid var(--orange);padding-left:12px}
+.links{font-size:13px}.links a{overflow-wrap:anywhere}.source a{color:#abd2ff}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:160px}label select,textarea{color:white;width:100%}textarea{resize:vertical;min-height:74px}.edit{margin:18px 0 10px;border-top:1px solid var(--edge);padding-top:16px}
+#save{color:var(--orange)}footer{margin-top:20px;color:var(--dim);font-size:13px}
+@media(max-width:980px){summary{grid-template-columns:70px 38px 1fr 20px;gap:6px}summary strong{grid-row:2;grid-column:1/-1}summary:after{grid-column:4;grid-row:1}summary span:nth-last-child(2){grid-column:1/3}summary span:last-child{grid-column:3/5}main,header>div{padding:14px}nav{gap:3px}nav button{padding:6px}#filters>*{flex:1 1 140px}#filters input{flex-basis:100%}dl{grid-template-columns:1fr}section{padding:14px}.end{margin-left:0}h1{font-size:24px}}
+</style>
+<header><div class="row"><b><i>///</i> Relay</b><a id="design" href="Relay-map.html">← Карта дизайна</a><small class="end" id="save" role="status"></small><button id="export">Экспорт изменений</button><button id="import">Импорт</button><input id="file" type="file" accept=".json" hidden></div></header>
+<main><h1>Технические доработки</h1>
+<p>Перенос из демо в рабочую панель · P0 — до выпуска, P1 — основной перенос, P2 — улучшения</p>
+<nav id="sections" aria-label="Разделы"></nav>
+<div class="row" id="filters"><input type="search" placeholder="Поиск по задаче, API, файлу…" aria-label="Поиск"><button id="reset">Сбросить</button></div>
+<div id="count" aria-live="polite"></div><div id="list"></div>
+<footer>Статусы относятся к рабочей панели. Проверки демо учитываются отдельно. Изменения хранятся в этом браузере. Для переноса в Git экспортируйте изменения и следуйте <a href="relay/TECHNICAL.md">инструкции</a>. Не добавляйте секреты в заметки.</footer></main>
+<script>
+const {tasks,options}={
+  "tasks": [
+    {
+      "id": "SYS-01",
+      "section": "Общее",
+      "route": "/",
+      "priority": "P0",
+      "title": "Контекст узла и права на запись",
+      "existing": "В панели есть выбор активного узла, роли, модули и ограничения HA.",
+      "demo": "Relay переключает узел при переходе к диагностике и возвращает прежний контекст.",
+      "frontend": "Сохранять источник, фильтры и узел. При конфликте обновлять контекст без повтора записи.",
+      "api": "Сверить X-Expected-Node-Id, ответ 409 и защиту реплики для изменяющих команд.",
+      "storage": "Изменений не ожидается.",
+      "depends": "—",
+      "risk": "Команда на другом сервере.",
+      "acceptance": "При смене узла во второй вкладке запись отклонена. Возврат восстанавливает список. Реплика доступна для чтения.",
+      "sources": "frontend/src/context/NodeContext.tsx backend/app/routers/nodes.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "SYS-02",
+      "section": "Общее",
+      "route": "/",
+      "priority": "P1",
+      "title": "Общие таблицы, формы и окна",
+      "existing": "Есть компоненты UI и страницы на React.",
+      "demo": "Часть оформления и поведения реализована подстановками во время сборки демо.",
+      "frontend": "Выделить общие компоненты из повторяющихся сценариев. Перенести стили в дизайн-систему.",
+      "api": "Новых методов не требуется.",
+      "storage": "Не меняется.",
+      "depends": "—",
+      "risk": "Разное поведение одинаковых команд.",
+      "acceptance": "На ширине 390 и 1440 px доступны клавиатура, закрытие, возврат фокуса и длинные заголовки.",
+      "sources": "frontend/src/components/ui frontend/demo/relay/build.cjs",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "CLI-01",
+      "section": "Клиенты",
+      "route": "/",
+      "priority": "P0",
+      "title": "Групповые операции с конфигурациями",
+      "existing": "Есть API массовых операций и очередь задач.",
+      "demo": "Предпросмотр выбранных профилей и результат выполняются на тестовых данных.",
+      "frontend": "Явно показывать выбранные конфигурации, протокол и узел. Зафиксировать выбор перед подтверждением.",
+      "api": "Сверить результат фоновой задачи по каждой конфигурации и обработку частичного отказа.",
+      "storage": "Проверить срок хранения результатов задач.",
+      "depends": "SYS-01",
+      "risk": "Изменение лишних профилей.",
+      "acceptance": "После фильтрации и отмены ничего не изменено. Повтор затрагивает только неудачные позиции.",
+      "sources": "backend/app/routers/configs_bulk.py frontend/src/pages/DashboardPage.tsx",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "CLI-02",
+      "section": "Клиенты",
+      "route": "/",
+      "priority": "P1",
+      "title": "Устройства и выдача профилей",
+      "existing": "Есть операции над конфигурациями и тегами.",
+      "demo": "Relay показывает ОС, устройство, владельца и несколько протоколов в одной карточке.",
+      "frontend": "Сопоставить поля формы и карточки с ответом API. Сохранить доступ к файлам каждого протокола.",
+      "api": "Проверить создание нескольких профилей и выдачу при частичной ошибке.",
+      "storage": "Сверить хранение ОС и устройства у старых профилей до решения о миграции.",
+      "depends": "SYS-01 SYS-02",
+      "risk": "Потеря метаданных или повторная выдача.",
+      "acceptance": "После перезагрузки видны прежний владелец, ОС и корректные файлы по каждому протоколу.",
+      "sources": "backend/app/routers/configs.py frontend/demo/relay/device.cjs",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "USR-01",
+      "section": "Абоненты",
+      "route": "/users/2",
+      "priority": "P0",
+      "title": "Квоты, выдача и перенос узлов",
+      "existing": "Есть provisioning, предварительный расчёт массового переноса и отчёт задачи.",
+      "demo": "План и выдача показаны на примерах alex, anna и denis.",
+      "frontend": "Отделить число имён от числа сочетаний узлов и протоколов. Показать расхождения.",
+      "api": "Сверить ответы preview, provisioning и отчёт с фактической выдачей.",
+      "storage": "Проверить существующие привязки и старые записи.",
+      "depends": "SYS-01",
+      "risk": "Неверный расход квоты.",
+      "acceptance": "Одно имя на двух узлах с двумя протоколами даёт четыре сочетания. Отказ узла не маскируется успехом.",
+      "sources": "backend/app/routers/users.py frontend/demo/relay/USERS-REVIEW.md",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "USR-02",
+      "section": "Абоненты",
+      "route": "/users",
+      "priority": "P0",
+      "title": "Портал и коды продления",
+      "existing": "Есть отдельные маршруты портала и кодов.",
+      "demo": "В демо срок, отзыв и активации меняются локально.",
+      "frontend": "Разделить сохранение форм и обновлять историю после действия.",
+      "api": "Проверить срок, отзыв и одновременное применение последней активации.",
+      "storage": "Сверить атомарность счётчика и историю погашений.",
+      "depends": "SYS-01",
+      "risk": "Повторное продление или доступ по отозванной ссылке.",
+      "acceptance": "Последнюю активацию получает один запрос. Просроченный и отозванный код отклоняются.",
+      "sources": "backend/app/routers/unlock_codes.py backend/app/routers/client_portal.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "MSG-01",
+      "section": "Обращения",
+      "route": "/messages",
+      "priority": "P1",
+      "title": "Статусы и внутренние заметки",
+      "existing": "В messages.py есть диалоги, счётчики, прочтение и отправка. Отдельных операций заметок и статуса здесь нет.",
+      "demo": "Статусы и заметки живут в памяти вкладки.",
+      "frontend": "Разделить статус обработки, прочтение и внутреннюю запись.",
+      "api": "Проверить смежные сервисы. Определить права, операции изменения статуса и доступ администраторов к заметкам.",
+      "storage": "Проверить существующие модели. Если полей нет, спроектировать хранение автора, времени и изменений.",
+      "depends": "SYS-01",
+      "risk": "Внутренняя заметка попадёт абоненту.",
+      "acceptance": "Статус сохраняется после входа другого администратора. Заметки отсутствуют в клиентских ответах и Telegram.",
+      "sources": "backend/app/routers/messages.py backend/app/models.py frontend/demo/relay/desk.js",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "MSG-02",
+      "section": "Обращения",
+      "route": "/messages",
+      "priority": "P1",
+      "title": "Повтор ответа и вложения",
+      "existing": "Есть отправка и получение вложений.",
+      "demo": "Ошибка доставки и повтор моделируются в Relay.",
+      "frontend": "Сохранять черновик до подтверждения. Различать отказ и неизвестный результат.",
+      "api": "Проверить поддержку исходящих файлов, цитирования и защиты от дублей при повторе.",
+      "storage": "Уточнить необходимость идентификатора операции и срок хранения файлов.",
+      "depends": "SYS-02",
+      "risk": "Дублирование ответа при тайм-ауте.",
+      "acceptance": "После обрыва и повтора абонент видит один ответ. Чужое вложение недоступно.",
+      "sources": "backend/app/routers/messages.py frontend/demo/relay/MESSAGES-REVIEW.md",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "MON-01",
+      "section": "Наблюдение",
+      "route": "/monitoring",
+      "priority": "P0",
+      "title": "Подключения и потеря телеметрии",
+      "existing": "Есть обзор, поток событий и история подключений.",
+      "demo": "Упрощённое объединение даёт 98 подключений из 103 записей тестового набора.",
+      "frontend": "Отображать сырые и объединённые числа, источник и давность.",
+      "api": "Согласовать идентификатор сессии, поведение при обрыве потока и совместимость агентов.",
+      "storage": "Проверить доступные поля истории до расширения.",
+      "depends": "SYS-01",
+      "risk": "Скрытая потеря сессий или ложный ноль.",
+      "acceptance": "Дубликаты объяснимы. Недоступный узел помечен отдельно. После восстановления поток не удваивает строки.",
+      "sources": "backend/app/routers/monitoring.py frontend/demo/relay/observe.js",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "MON-02",
+      "section": "Наблюдение",
+      "route": "/monitoring?tab=services",
+      "priority": "P1",
+      "title": "Аномалии и переходы к причине",
+      "existing": "Есть список инцидентов и журналы.",
+      "demo": "Сигналы рассчитываются по синтетическим событиям.",
+      "frontend": "Связать проблему со службой, журналом и исходным фильтром.",
+      "api": "Сравнить правила сигналов с инцидентами. Проверить доступность истории для каждого порога.",
+      "storage": "Оценить период хранения и нагрузку до добавления индексов.",
+      "depends": "MON-01",
+      "risk": "Ложные тревоги на неполных данных.",
+      "acceptance": "Обычный выход не создаёт инцидент. В частичном отказе журнал открывается на нужном узле и службе.",
+      "sources": "backend/app/routers/monitoring.py backend/app/routers/logs.py frontend/demo/relay/signals.js",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "MON-03",
+      "section": "Наблюдение",
+      "route": "/monitoring?tab=traffic",
+      "priority": "P1",
+      "title": "Трафик по периодам и ресурсам",
+      "existing": "Есть API трафика и истории ресурсов.",
+      "demo": "Данные периодов и нагрузки имитируются.",
+      "frontend": "Сохранить период, протокол и область при переходе к деталям.",
+      "api": "Сверить границы суток, удалённые конфигурации и различие метрик панели и узла.",
+      "storage": "Проверить полноту агрегатов и стоимость выборки за 30 дней.",
+      "depends": "MON-01",
+      "risk": "Разные итоги таблицы и графика.",
+      "acceptance": "На одном наборе фильтров сходятся график, таблица и выгрузка. Пропуски не заменяются нулями.",
+      "sources": "backend/app/routers/traffic.py backend/app/routers/server_monitor.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-01",
+      "section": "Инфраструктура",
+      "route": "/nodes?tab=map",
+      "priority": "P1",
+      "title": "Схема и размещение панели",
+      "existing": "Узлы, назначение прокси и группы HA доступны в API.",
+      "demo": "Переключатель размещения панели меняет только схему. Цель ищется по IP.",
+      "frontend": "Отделить управление от трафика. Не рисовать неподтверждённые связи.",
+      "api": "Проверить определение локального узла, внешнего назначения и отдельного сервера.",
+      "storage": "Не сохранять ручной выбор из демо как факт.",
+      "depends": "SYS-01",
+      "risk": "Неверная схема при DNS или NAT.",
+      "acceptance": "Отдельная панель видна вне маршрута. Прокси расположен перед VPN. Неизвестный адрес отмечен отдельно.",
+      "sources": "backend/app/routers/nodes.py frontend/demo/relay/Topology.tsx",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-02",
+      "section": "Инфраструктура",
+      "route": "/nodes?tab=proxy",
+      "priority": "P0",
+      "title": "Назначение прокси и адреса профилей",
+      "existing": "Есть отдельные операции назначения и remote-hosts. Поддерживаются разные прокси.",
+      "demo": "Демо хранит списки по VPN в памяти.",
+      "frontend": "Разделить привязку наблюдения, назначение и порядок адресов. Показывать влияние на WG/AWG.",
+      "api": "Переиспользовать API. Сверить валидацию и результат применения на узле.",
+      "storage": "Проверить обратное чтение существующих списков.",
+      "depends": "SYS-01",
+      "risk": "Клиенты получают недоступный адрес.",
+      "acceptance": "Изменение привязки не меняет трафик. В списке до восьми уникальных адресов. Запись на резерв отклонена.",
+      "sources": "docs/proxy-nodes.md backend/app/routers/nodes.py frontend/demo/relay/ProxyRemotes.tsx",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-03",
+      "section": "Инфраструктура",
+      "route": "/nodes?action=diagnose",
+      "priority": "P1",
+      "title": "Проверка маршрута",
+      "existing": "Есть здоровье агентов, статус прокси и сведения HA.",
+      "demo": "Отчёт собран из статусов. Сквозная доступность клиента не измерена.",
+      "frontend": "Показывать источник каждого вывода и неопределённые участки.",
+      "api": "Сверить доступные проверки и тайм-ауты. Реальные сетевые пробы требуют отдельного решения.",
+      "storage": "Согласовать состав сохраняемого отчёта с INF-05.",
+      "depends": "INF-01 MON-01",
+      "risk": "Статус агента принят за доступность VPN.",
+      "acceptance": "При работающем прокси и остановленном WireGuard виден конкретный сбой. Внешний адрес без данных не получает зелёный статус.",
+      "sources": "frontend/demo/relay/FleetOps.tsx backend/app/routers/nodes.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-04",
+      "section": "Инфраструктура",
+      "route": "/nodes?tab=ha",
+      "priority": "P0",
+      "title": "Ошибки синхронизации и повтор",
+      "existing": "Есть verify, retry-settings и полная синхронизация.",
+      "demo": "Сценарий HA моделирует тайм-аут и успешный повтор.",
+      "frontend": "Различать недоступность, расхождение настроек и отсутствие данных. Показывать последствия полной копии.",
+      "api": "Сверить типы расхождений и разрешённые действия. Получать итог фоновой задачи до показа успеха.",
+      "storage": "Проверить доступность предыдущих результатов помимо последнего состояния группы.",
+      "depends": "SYS-01",
+      "risk": "Перезапись резерва при ненужной полной синхронизации.",
+      "acceptance": "Потеря связи и расхождение настроек приводят к разным действиям. Повтор настроек не запускает полную копию.",
+      "sources": "backend/app/routers/node_sync.py backend/app/services/node_sync frontend/demo/relay/ha.js",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-05",
+      "section": "Инфраструктура",
+      "route": "/nodes?tab=history",
+      "priority": "P1",
+      "title": "История и отчёты на момент проверки",
+      "existing": "Есть журналы действий и модель NodeSyncGroup.",
+      "demo": "События хранятся до перезагрузки. В истории есть снимок причины.",
+      "frontend": "Перенести фильтры, раскрытие и время проверки.",
+      "api": "Сопоставить события с журналом. Проверить идентификаторы операций, автора и детализацию ошибок.",
+      "storage": "Оценить хранение снимков без секретов, срок очистки и миграцию.",
+      "depends": "INF-03 INF-04",
+      "risk": "Текущее состояние подменит причину старой ошибки.",
+      "acceptance": "После повтора и перезагрузки первый отчёт содержит исходную ошибку, второй подтверждает результат.",
+      "sources": "backend/app/routers/logs.py backend/app/models.py frontend/demo/relay/fleet.js",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "INF-06",
+      "section": "Инфраструктура",
+      "route": "/nodes?tab=nodes",
+      "priority": "P0",
+      "title": "Транспорт и обслуживание",
+      "existing": "Есть предварительная проверка транспорта, SSH, mTLS и обновление агентов.",
+      "demo": "Отпечаток тестовый. Обслуживание ставит только отметку.",
+      "frontend": "Отделить отметку от реальной остановки. Сохранить подтверждения смены транспорта.",
+      "api": "Сверить совместимость версий агентов, ошибки связи и поведение уведомлений при обслуживании.",
+      "storage": "Решить, нужна ли общая отметка с автором и сроком.",
+      "depends": "SYS-01",
+      "risk": "Потеря управления узлом или ложное ожидание переноса клиентов.",
+      "acceptance": "При несовпадении отпечатка требуется подтверждение. Ключи и парольные фразы отсутствуют в журнале. Отметка не меняет маршрут.",
+      "sources": "backend/app/routers/nodes.py docs/node-ssh-transport.md frontend/demo/relay/NODES-REVIEW.md",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    },
+    {
+      "id": "RT-01",
+      "section": "Маршрутизация",
+      "route": "/routing",
+      "priority": "P1",
+      "title": "Сверка источников и применения правил",
+      "existing": "Есть обзор, редактирование провайдеров, синхронизация и применение.",
+      "demo": "Следующий предложенный раздел. Сценарии редизайна пока не согласованы.",
+      "frontend": "Описать текущие формы, область изменений и ошибки CIDR до макета.",
+      "api": "Инвентаризировать фоновые задачи и обратную связь при частичном отказе.",
+      "storage": "Проверить связь основной БД с CIDR. Изменения пока не планировать.",
+      "depends": "SYS-01",
+      "risk": "Применение не к тому узлу.",
+      "acceptance": "Зафиксированы доступные операции, права, ошибки и способ проверки результата для каждого источника.",
+      "sources": "frontend/src/pages/RoutingPage.tsx backend/app/routers/routing.py backend/app/routers/cidr_db.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
+    }
+  ],
+  "options": {
+    "priority": [
+      "P0",
+      "P1",
+      "P2"
+    ],
+    "implementation": [
+      "Запланировано",
+      "В работе",
+      "Реализовано",
+      "Отложено"
+    ],
+    "verification": [
+      "Не проверено",
+      "На проверке",
+      "Есть замечания",
+      "Проверено"
+    ]
+  }
+}
+const $=s=>document.querySelector(s),el=(tag,text='')=>{let e=document.createElement(tag);e.textContent=text;return e}
+const labels={note:'Заметка',priority:'Приоритет',implementation:'Реализация',verification:'Проверка'}
+const all={priority:'Все приоритеты',implementation:'Все статусы',verification:'Все проверки'}
+const storage='relay-tech-v1',filters={},fields=[...Object.keys(options),'note']
+const baseline=structuredClone(tasks)
+const subset=t=>Object.fromEntries(fields.map(k=>[k,t[k]]))
+const changes=()=>({version:1,changes:tasks.flatMap((t,i)=>fields.some(k=>t[k]!==baseline[i][k])?[{id:t.id,before:subset(baseline[i]),after:subset(t)}]:[])})
+function apply(data){
+ if(data.version!==1||!Array.isArray(data.changes))throw Error('Неверный файл')
+ const copy=structuredClone(tasks)
+ for(const c of data.changes){
+  const t=copy.find(t=>t.id===c.id)
+  if(!t)throw Error('Не найдена задача '+c.id)
+  for(const k of fields){
+   if(typeof c.after[k]!=='string'||(options[k]&&!options[k].includes(c.after[k])))throw Error('Ошибка поля '+k)
+   if(c.before[k]===c.after[k])continue
+   if(t[k]!==c.before[k]&&t[k]!==c.after[k])throw Error('Конфликт '+c.id+' · '+labels[k])
+   t[k]=c.after[k]
+  }
+ }
+ if(copy.some(t=>t.verification==='Проверено'&&(t.implementation!=='Реализовано'||!t.note.trim())))throw Error('Для завершения нужна реализация и подтверждение проверки')
+ copy.forEach((v,i)=>Object.assign(tasks[i],v))
+}
+let blocked=false
+try{apply(JSON.parse(localStorage.getItem(storage)||'{"version":1,"changes":[]}'))}catch(e){blocked=true;$('#save').textContent=e.message+' · локальные данные сохранены без изменений'}
+function persist(){
+ if(blocked)return
+ try{localStorage.setItem(storage,JSON.stringify(changes()));$('#save').textContent='Сохранено в браузере'}catch{$('#save').textContent='Только в памяти · экспортируйте изменения'}
+}
+function selector(k,value,handler,filter=false){
+ const e=el('select');e.setAttribute('aria-label',labels[k])
+ if(filter)e.add(new Option(all[k],''))
+ options[k].forEach(x=>e.add(new Option(x,x)));e.value=value;e.onchange=()=>handler(e.value);return e
+}
+function link(title,url){const a=el('a',title);a.href=url;return a}
+const sections=['Все',...new Set(tasks.map(t=>t.section))],query=$('#filters input')
+let section='Все'
+function clear(){query.value='';Object.values(filters).forEach(f=>f.value='')}
+function go(){
+ clear()
+ const hash=location.hash.slice(1),task=tasks.find(t=>t.id===hash||t.route===hash&&t.section!=='Общее')
+ section=task?.section||({'/p/demo':'Абоненты',monitoring:'Наблюдение',nodes:'Инфраструктура'}[hash.slice(1).split('?')[0]])||'Все'
+ $('#design').href='Relay-map.html#'+(task?.route||(hash.startsWith('/')?hash:'/'))
+ render()
+ const d=document.getElementById(task?.id)
+ if(d){d.open=true;d.scrollIntoView({block:'start'})}
+}
+for(const k in options){filters[k]=selector(k,'',render,true);$('#reset').before(filters[k])}
+query.oninput=render
+$('#reset').onclick=()=>{clear();section='Все';render()}
+function render(){
+ const nav=$('#sections'),list=$('#list');nav.replaceChildren();list.replaceChildren()
+ for(const name of sections){
+  const b=el('button',name);b.setAttribute('aria-pressed',section===name);b.onclick=()=>{section=name;render()};nav.append(b)
+ }
+ const q=query.value.trim().toLowerCase()
+ const rows=tasks.filter(t=>(section==='Все'||section===t.section)&&Object.entries(filters).every(([k,f])=>!f.value||t[k]===f.value)&&Object.values(t).join(' ').toLowerCase().includes(q))
+ const count=()=>$('#count').textContent='Показано '+rows.length+' из '+tasks.length+'   ·   P0 в выборке — '+rows.filter(t=>t.priority==='P0').length+'   ·   Проверено в панели — '+rows.filter(t=>t.verification==='Проверено').length
+ count()
+ if(section==='Все'&&location.hash.startsWith('#/')&&!tasks.some(t=>t.route===location.hash.slice(1))&&location.hash!=='#/')list.append(el('section','Для этого экрана отдельной задачи пока нет. Ниже — общий список.'))
+ if(!rows.length)list.append(el('section','Нет совпадений. Сбросьте фильтры или измените запрос.'))
+ for(const t of rows){
+  const d=el('details'),head=el('summary'),body=el('section'),dl=el('dl')
+  d.id=t.id
+  function update(){
+   head.replaceChildren(...['id','priority','title','section','implementation','verification'].map(k=>{const s=el(k==='id'?'small':k==='title'?'strong':'span',t[k]);s.dataset.level=t[k];return s}))
+   count()
+  }
+  update()
+  const links=el('div');links.className='links';links.append(link('Карта дизайна ↗','Relay-map.html#'+t.route),link('Открыть демо ↗','Relay.html#'+t.route))
+  body.append(links)
+  for(const [k,name] of Object.entries({existing:'В рабочем коде',demo:'В демо',frontend:'Интерфейс',api:'Backend и API',storage:'Данные и миграции',risk:'Риск',acceptance:'Критерий приёмки'})){
+   const row=el('div');row.append(el('dt',name),el('dd',t[k]));dl.append(row)
+  }
+  body.append(dl)
+  const deps=el('div','Зависимости ');deps.className='links'
+  if(t.depends==='—')deps.append('нет')
+  else t.depends.split(' ').forEach(id=>deps.append(link(id,'#'+id)))
+  const src=el('div');src.className='links source'
+  t.sources.split(' ').forEach(path=>src.append(link(path,'../../'+path)))
+  body.append(deps,src)
+  const edit=el('div');edit.className='row edit'
+  for(const k in options){
+   const label=el('label',labels[k])
+   label.append(selector(k,t[k],v=>{
+    if((k==='verification'&&v==='Проверено'&&(t.implementation!=='Реализовано'||!t.note.trim()))){
+     alert('Сначала отметьте реализацию и укажите подтверждение проверки в заметке.');label.querySelector('select').value=t[k];return
+    }
+    t[k]=v
+    if(k==='implementation'&&v!=='Реализовано'&&t.verification==='Проверено'){t.verification='Не проверено';edit.lastChild.querySelector('select').value=t.verification}
+    persist();update()
+    if(Object.entries(filters).some(([field,f])=>f.value&&t[field]!==f.value))render()
+   }))
+   edit.append(label)
+  }
+  const note=el('label','Решение и подтверждение проверки'),input=el('textarea')
+  input.value=t.note;input.placeholder='Коммит, сценарий, результат или открытый вопрос'
+  input.oninput=()=>{t.note=input.value;if(!t.note.trim()&&t.verification==='Проверено'){t.verification='Не проверено';edit.lastChild.querySelector('select').value=t.verification;update()}persist()}
+  note.append(input);body.append(edit,note);d.append(head,body);list.append(d)
+ }
+}
+$('#export').onclick=()=>{
+ const a=link('','');a.href=URL.createObjectURL(new Blob([JSON.stringify(changes(),null,2)],{type:'application/json'}));a.download='relay-tech-changes.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+}
+$('#import').onclick=()=>$('#file').click()
+$('#file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{apply(JSON.parse(await file.text()));persist();go()}catch(err){alert(err.message)}e.target.value=''}
+window.onhashchange=go;go()
+</script></html>
