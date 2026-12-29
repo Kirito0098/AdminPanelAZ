@@ -43,3 +43,50 @@ body>#relay-guide{position:fixed;right:14px;bottom:14px;z-index:30;background:#2
 @media(prefers-reduced-motion:no-preference){#relay-picker[open]{animation:relayIn .18s ease-out}}
 @media(max-width:640px){header #relay-guide{font-size:9px;padding:0 4px}}
 
+/* Share header, facts, traffic and actions across each row of client cards.
+   The optional traffic section disappears for the entire grid. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 640px) {
+    .grid.items-stretch > article.group\/card:not(.xl\:flex-row) {
+      --body-rows: 2;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: subgrid;
+      grid-row: span calc(var(--body-rows) + 1);
+      row-gap: 0;
+    }
+    .grid.items-stretch > article.group\/card:not(.xl\:flex-row):has(> div:first-child > dl + div) {
+      --body-rows: 3;
+    }
+    .grid.items-stretch > article.group\/card:not(.xl\:flex-row) > div:first-child {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: subgrid;
+      grid-row: span var(--body-rows);
+    }
+    .grid.items-stretch > article.group\/card:not(.xl\:flex-row) > div:first-child > dl + div {
+      margin-top: 0;
+    }
+  }
+}
+
+/* Keep short notes and tags on one line, wrap when space runs out. */
+article.group\/card > div:first-child > div:first-child:has(> p.line-clamp-2) {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  column-gap: .625rem;
+}
+article.group\/card > div:first-child > div:first-child:has(> p.line-clamp-2) > :first-child {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+article.group\/card > div:first-child > div:first-child > p.line-clamp-2 {
+  overflow-wrap: anywhere;
+}
+article.group\/card > div:first-child > div:first-child > p.line-clamp-2 + div {
+  margin-top: .5rem;
+  max-width: 100%;
+}
+
