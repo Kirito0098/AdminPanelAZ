@@ -1,5 +1,5 @@
 
-.ru-page{--edge:var(--rx-edge);--dim:var(--rx-dim);--hot:var(--rx-accent);min-width:0}
+.ru-page,.rp-modal{--edge:var(--rx-edge);--dim:var(--rx-dim);--hot:var(--rx-accent);min-width:0}
 .ru-page [hidden]{display:none!important}
 .ru-index>.ru-top{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px 16px;padding:0;background:transparent;backdrop-filter:none;border:0}
 .ru-top:before{display:none!important}
@@ -219,7 +219,6 @@
 body[data-people] [role=dialog].rp-modal{display:block;width:min(960px,94vw);max-width:960px;height:85dvh;max-height:85dvh;padding:0;overflow:hidden;border-radius:20px;background:hsl(var(--background));box-shadow:0 24px 90px #0007}
 .rp-scroll{height:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .rp-modal .ru-profile{padding:24px;animation:none}
-.rp-modal .ru-profile>div>div:first-child>div:first-child{padding-right:44px}
 .rp-modal>button:last-child{border-radius:50%;background:hsl(var(--secondary));top:12px;right:13px;z-index:25}
 body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#07070b99}
 @media(max-width:760px){
@@ -232,7 +231,49 @@ body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#0707
 }
 
 .rp-modal .ru-profile [role=tablist] [role=tab][data-state=active]{color:var(--hot);border-bottom-color:currentColor}
-.rp-modal .ru-profile>div>div:first-child>div:first-child{padding-right:44px}
-.rp-modal .ru-profile>div>div:first-child>.grid{padding-right:0}
 .rp-modal .ru-profile [role=tabpanel]{padding-bottom:18px}
+
+
+
+/* Shared profile grid inside the dialog portal */
+.rp-modal{--inset:18px;--rhythm:14px}
+.rp-modal .ru-profile>div>.flex.flex-col>div:first-child{padding:0;background:none;border:0}
+.rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.flex{padding-right:44px}
+.rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid{
+ margin:18px 0 8px;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;
+ background:hsl(var(--card));border:1px solid var(--edge);border-radius:14px;padding:var(--rhythm) 0}
+.rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div{
+ background:none;border:0;border-radius:0;padding:0 var(--inset);min-width:0}
+.rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div+div{border-left:1px solid var(--edge)}
+.rp-modal .ru-profile .grid>div>p.uppercase{font-size:12px;letter-spacing:0;text-transform:none}
+.rp-modal .ru-profile .grid>div>p.uppercase+p{font-size:16px;line-height:21px}
+.rp-modal .ru-profile .sticky:has([role=tablist]){border-bottom:1px solid var(--edge);margin:0;padding:0;min-height:44px}
+.rp-modal .ru-profile .sticky:has([role=tablist]) [role=tablist]{border:0}
+.rp-modal .ru-profile .sticky:has([role=tablist]) + div{padding:var(--rhythm) 0 0}
+.rp-modal .ru-profile [role=tabpanel]{padding:0}
+.rp-modal .ru-profile section:has(>header){border-radius:14px;box-shadow:none}
+.rp-modal .ru-profile section>header{min-height:68px;padding:13px var(--inset);background:transparent}
+.rp-modal .ru-profile section>header h3{line-height:20px;font-size:14px}
+.rp-modal .ru-profile section>header p{line-height:17px;margin-top:3px}
+.rp-modal .ru-profile section>header+div:not(.p-0){padding:var(--rhythm) var(--inset)}
+.rp-modal .ru-profile section>header+div>.space-y-3>div.rounded-lg.border:has(button){border:0;border-top:1px solid var(--edge);padding:12px 0 0;background:none;border-radius:0}
+.rp-modal .ru-profile section :is(button,input):not([role=switch],[role=checkbox],[role=radio],[role=tab],.h-8,.h-7,.h-6,.h-5,.h-4){min-height:36px;border-radius:9px}
+@media(max-width:760px){
+ .rp-modal{--inset:12px;--rhythm:12px}
+ .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid{grid-template-columns:1fr 1fr;row-gap:12px}
+ .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child{grid-column:1/-1;border:none;display:flex;align-items:center;gap:8px}
+ .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child p{margin:0}
+ .rp-modal .ru-profile .grid>div>p.uppercase+p{font-size:14px}
+ .rp-modal .ru-profile section>header{gap:7px}
+}
+
+
+.rp-modal .ru-profile [role=tabpanel] [role=tablist][aria-label="Конфиги: выдано и план"]{background:hsl(var(--card));border:1px solid var(--edge);border-radius:10px;padding:3px;gap:3px}
+.rp-modal .ru-profile [role=tabpanel] [role=tablist][aria-label="Конфиги: выдано и план"]>button{padding:0 16px;border:0;border-radius:7px;min-height:32px}
+.rp-modal .ru-profile [role=tabpanel] [role=tablist][aria-label="Конфиги: выдано и план"]>button[aria-selected=true]{color:var(--hot);background:var(--rx-tint)}
+@media(max-width:600px){
+ .rp-modal [role=tabpanel]:has([aria-label="Конфиги: выдано и план"]) .space-y-2>.flex.flex-wrap.justify-between>.min-w-0{flex:1 1 100%}
+ .rp-modal [role=tabpanel]:has([aria-label="Конфиги: выдано и план"]) .space-y-2>.flex.flex-wrap.justify-between>.min-w-0>div{flex-wrap:wrap}
+ .rp-modal .ru-profile section>header>div+div{padding-left:44px}
+}
 
