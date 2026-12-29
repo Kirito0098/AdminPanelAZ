@@ -1,0 +1,45 @@
+
+/* Consistent interaction states for mouse, touch and keyboard. */
+html.dark{color-scheme:dark}
+main{scrollbar-gutter:stable}
+main :is(h1,h2,h3){text-wrap:balance;letter-spacing:-.03em}
+main h1{font-weight:620}
+main :is(table,.tabular-nums){font-variant-numeric:tabular-nums}
+.dark main thead{background:#ffffff03}
+.dark main tbody tr:hover{background:#ffffff04}
+.dark main [role=tab][data-state=active]{color:#ff995f}
+.dark main input::placeholder{color:#9898a2}
+.dark [role=dialog],.dark [role=menu]{box-shadow:0 20px 70px #0007,0 1px 0 #ffffff08 inset}
+:focus-visible{outline-offset:3px}
+@media (prefers-reduced-motion:no-preference){
+ main :is(button,input,textarea,select),aside a{transition:background-color .18s,border-color .2s,box-shadow .2s,scale .15s,color .18s}
+ main button:active:not(:disabled){scale:.975}
+ main button.bg-primary:hover{box-shadow:0 4px 18px #ff803424}
+ main [role=tabpanel][data-state=active],main tbody tr:nth-child(-n+8){animation:relayIn .25s ease-out backwards}
+ main tbody tr:nth-child(n+3){animation-delay:40ms}
+ main tbody tr:nth-child(n+6){animation-delay:80ms}
+ main [role=progressbar]>div{transition:transform .55s cubic-bezier(.16,1,.3,1)}
+ @keyframes relayIn{from{opacity:0;translate:0 4px}to{opacity:1;translate:0}}
+}
+@media (max-width:640px){main{scrollbar-gutter:auto}main h1{font-size:1.45rem!important}header::before{display:none}main input,main textarea{font-size:16px}}
+
+
+header::before{display:none!important}
+#relay-guide{background:#ff84351a;color:#ec843c;border:1px solid #ff843524;font:650 10px/22px Inter,sans-serif;letter-spacing:.07em;padding:0 7px;border-radius:6px;flex-shrink:0;cursor:pointer}
+#relay-guide:hover{background:#ff84352e}
+body>#relay-guide{position:fixed;right:14px;bottom:14px;z-index:30;background:#2d201a}
+#relay-picker{margin:auto;padding:20px;max-width:min(500px,92vw);width:100%;color:#eeeef0;background:#19191c;border:1px solid #39393e;border-radius:18px;box-shadow:0 32px 120px #0009}
+#relay-picker::backdrop{background:#050508a6;backdrop-filter:blur(6px)}
+#relay-picker form,#relay-picker nav a{display:flex;align-items:center;gap:12px}
+#relay-picker form{justify-content:space-between;font-size:18px;letter-spacing:-.03em}
+#relay-picker button{width:32px;font-size:24px;color:#b1b1b8}
+#relay-picker input{width:100%;margin:12px 0;padding:10px 12px;border-radius:9px;background:#101012;border:1px solid #37373b;font-size:15px}
+#relay-picker input:focus{outline:1px solid #ff883f}
+#relay-picker nav{overflow-y:auto;max-height:46dvh;font-size:14px}
+#relay-picker a{padding:10px;border-radius:8px}
+#relay-picker a:hover,#relay-picker a:focus-visible{background:#ff843517;color:#ff995f}
+#relay-picker small{color:#93939f}
+#relay-picker p{font-size:12px;line-height:1.55;color:#aaaab1;border-top:1px solid #303036;padding-top:12px;margin-top:12px}
+@media(prefers-reduced-motion:no-preference){#relay-picker[open]{animation:relayIn .18s ease-out}}
+@media(max-width:640px){header #relay-guide{font-size:9px;padding:0 4px}}
+

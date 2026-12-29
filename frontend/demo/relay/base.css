@@ -1,0 +1,4 @@
+.dark main .bg-gradient-to-r,.dark main .bg-gradient-to-br{background-image:none}
+@media(prefers-reduced-motion:no-preference){main>div{animation:appear .38s cubic-bezier(.16,1,.3,1)}@keyframes appear{from{opacity:0;transform:translateY(8px)}}}
+#demoNotice{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:#29292e;color:white;z-index:9999;border-radius:10px;padding:12px 20px;box-shadow:0 8px 20px #0004}
+header::before{content:'ДЕМО';font-size:10px;line-height:20px;font-weight:600;letter-spacing:.08em;background:hsl(var(--primary)/.12);color:hsl(var(--primary));padding:0 7px;border-radius:6px}

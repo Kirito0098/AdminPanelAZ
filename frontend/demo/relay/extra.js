@@ -1,0 +1,70 @@
+const inbox=['Узел снова в сети','Создана резервная копия','Новая заявка'].map((title,i)=>({
+ id:3-i,title,category:['nodes','tasks','requests'][i],level:'info',event_type:'demo',message:['Хельсинки','Тестовый снимок','alex · продление на 30 дней'][i],created_at:date(-i/24),details:[],state:{read:i===1,hidden:false,snoozed_until:null}
+}))
+const admin={user_id:1,username:'admin',categories:{requests:true,security:true,nodes:true,services:true,tasks:true}}
+const sessions=[true,false].map((is_current,i)=>({is_current,session_id:'demo-'+i,username:'admin',remote_addr:'192.0.2.'+(i+1),user_agent:i?'Firefox':'Edge',created_at:date(-i-1),last_seen_at:date(-i/12)}))
+nodes.forEach(n=>Object.assign(n,{last_seen_at:clock(),transport:'mtls',mtls_enabled:true}))
+users.forEach((u,i)=>u.last_seen_at=date(-(i%50)/24))
+function extra(p,m,b,q,s,c,value,local){
+ const [,area,key,sub,arg]=p.split('/')
+ if(p==='/notifications/preferences')return admin
+ if(p==='/notifications/admins')return {admins:[admin]}
+ if(area==='notifications'&&key==='admins')return Object.assign(admin,b)
+ if(p==='/notifications/read'){
+  for(const item of inbox)if(!b.category||item.category===b.category)item.state.read=true
+  return ok
+ }
+ if(area==='notifications'&&sub==='state'){
+  const item=inbox.find(x=>x.id===Number(key))
+  if(item)return {state:Object.assign(item.state,b)}
+ }
+ if(p==='/notifications'){
+  const visible=inbox.filter(x=>!x.state.hidden),unread=visible.filter(x=>!x.state.read).length
+  const by_category={}
+  for(const k in admin.categories){
+   const a=visible.filter(x=>x.category===k)
+   by_category[k]={total:a.length,unread:a.filter(x=>!x.state.read).length}
+  }
+  const items=inbox.filter(x=>x.state.hidden===q.has('hidden_only')&&(!q.has('unread_only')||!x.state.read)&&(!q.has('category')||q.get('category')===x.category)&&(!q.has('level')||q.get('level')===x.level)&&(!q.has('before_id')||x.id<Number(q.get('before_id')))&&(x.title+x.message).toLowerCase().includes((q.get('q')||'').toLowerCase()))
+  return {items,unread_count:unread,pending_requests_count:requests.filter(x=>x.status==='pending').length,counts:{by_category,unread,attention:0,snoozed:0,hidden:inbox.length-visible.length}}
+ }
+ if(p==='/security/active-sessions')return sessions
+ if(key==='active-sessions'&&m==='DELETE'){const i=sessions.findIndex(a=>a.session_id===sub&&!a.is_current);if(i>=0)sessions.splice(i,1);return ok}
+ if(p==='/nodes/transports')return {items:['mtls','ssh','http'].map(id=>({id,label:id.toUpperCase(),available:true}))}
+ if(area==='nodes'&&arg==='preflight')return {...ok,current:'mtls',wanted:b.transport}
+ if(p==='/alert-rules/metrics')return [{id:'cpu_percent',label:'Нагрузка CPU',requires_node:true},{id:'memory_percent',label:'Занято памяти',requires_node:true}]
+ if(p==='/logs/openvpn-sockets')return {timestamp:clock(),sockets:['vpn','antizapret'].map(profile=>({profile,responsive:true,socket_exists:true,socket_path:'/demo/'+profile}))}
+ if(p==='/warper/logs')return {lines:logs.slice(0,10).map(x=>x.created_at+' · '+x.action)}
+ if(p==='/health')return {status:'ok'}
+ if(p==='/telegram/bot-info')return {bot_username:'relay_demo_bot',bot_url:'https://demo.invalid/'}
+ if(p.startsWith('/settings/telegram/webhook'))return Object.assign(value('/settings/telegram'),{webhook_registered:m==='POST'})
+ if(p==='/settings/telegram/relay')return Object.assign(value('/settings/telegram'),b)
+ if(p==='/settings/telegram/test'||p.startsWith('/settings/admin-notify/test')||p==='/users/bulk/notify'){
+  notice('Локальная проверка · без отправки в Telegram')
+  return {...s,...task('notification_preview')}
+ }
+ if(p==='/routing/cidr-db/status/summary')return {...ok,total_cidrs:sum(local.providers,x=>x.cidr_count)}
+ if(p==='/configs/sync')return {...ok,message:'Демо · проверено профилей: '+c.length}
+ if(p==='/users/bulk/nodes'||p==='/users/bulk/nodes/preview'){
+  const from=nodes.find(n=>n.id===b.node_id),to=b.action==='replace'?nodes.find(n=>n.id===b.to_node_id):from
+  if(!from||!to)return fault('Узел не выбран')
+  const affected=[]
+  for(const u of users.slice(1)){
+   if(b.scope?.user_ids&&!b.scope.user_ids.includes(u.id)||b.scope?.q&&!u.username.includes(b.scope.q))continue
+   const current=owned(u)
+   if(!current.length)continue
+   const remove=b.action==='add'?[]:current.filter(x=>x.node_id===from.id)
+   const source=b.action==='add'?current:remove
+   const add=b.action==='remove'?[]:source.filter((x,i)=>!current.some(y=>y.node_id===to.id&&x.client_name===y.client_name&&x.vpn_type===y.vpn_type)&&i===source.findIndex(y=>y.client_name===x.client_name&&y.vpn_type===x.vpn_type))
+   if(!(add.length||remove.length))continue
+   affected.push({user_id:u.id,username:u.username,configs_create:add.length,configs_delete:remove.length,expired:Date.parse(u.access_until)<Date.now(),detail:null})
+   if(!arg){add.forEach(x=>addConfig(to,x));remove.forEach(drop)}
+  }
+  return arg?{...s,...b,node_label:from.name,to_node_label:to.name,affected,configs_to_create:sum(affected,x=>x.configs_create),configs_to_delete:sum(affected,x=>x.configs_delete)}:task('bulk_nodes',{affected})
+ }
+ if(p.endsWith('/access-until/sync-from-owner')){
+  const items=c.filter(x=>x.client_name===decodeURIComponent(key))
+  items.forEach(x=>x.access_until=users.find(u=>u.id===x.owner_id)?.access_until??null)
+  return {...s,client_name:key,targets:items.length,synced:items.length,protocols:items.map(x=>x.vpn_type),access_until:items[0]?.access_until}
+ }
+}

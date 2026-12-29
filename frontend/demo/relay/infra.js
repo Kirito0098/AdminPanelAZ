@@ -1,0 +1,165 @@
+const providers=['Основной список','Медиа','Рабочая сеть'].map((name,i)=>({name,filename:'relay-'+i+'.txt',description:'Демонстрационные маршруты',category:'custom',enabled:i<2,has_source:true,cidr_count:1,content:['192.0.2.0/24','198.51.100.0/24','203.0.113.0/24'][i]}))
+const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/nodes/sync-groups':[],'/unlock-codes':[]}
+const toggles=Object.entries({routing:'Маршрутизация',openvpn:'OpenVPN',warper:'AZ-WARP',awg2:'AWG 2.0',telegram:'Telegram',proxy_nodes:'Прокси',edit_files:'Редактор файлов',client_portal:'Портал',unlock_codes:'Коды доступа'}).map(([key,label])=>({key,label,env_key:key.toUpperCase(),group:'panel',icon:'',description:label,default:true,enabled:true,resource_impact_level:'low',resource_impact_label:'Низкая',resource_savings:''}))
+const dns=['1.1.1.1','8.8.8.8','9.9.9.9'].map(value=>({value,label:value}))
+const seed={
+ '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
+ '/settings/telegram':{bot_username:'relay_demo_bot',bot_token_set:true,chat_ids:['70000'],interactive_enabled:true,auth_max_age_seconds:86400},
+ '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000'},
+ '/backups/settings':{auto_backup_days:7,retention_count:5},
+ '/dns-servers':{supported:true,antizapret:'1.1.1.1',vpn:'9.9.9.9',antizapret_options:dns,vpn_options:dns},
+ '/openvpn-tuning':{logs:'on',duplicate_cn:'off',dco:'off'},
+ '/openvpn-buffer-guard/settings':{threshold_count:10,window_seconds:60,cooldown_minutes:15,temp_ban_minutes:10},
+ '/awg2/obfuscation':{preset:'default',template:'demo',mtu:1420,params:{Jc:'5',Jmin:'10',Jmax:'50'}},
+ '/warper/domains':{domains:[{domain:'example.org'}],user_text:'example.org',lists:{gemini:false}},
+ '/warper/settings/mode':{mode:{mode:'warp',fullvpn:false}},
+ '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
+ '/security':{allowed_ips:['192.0.2.1'],whitelist_firewall_applicable:true},
+ '/settings/monitor':{enabled:true,interval_seconds:60},
+ '/auth/2fa/status':{enabled:false}
+}
+const perNode=new Map(),links=new Map(),snapshots=new Map()
+function backup(){
+ const file_name='relay-demo-'+(++counter)+'.zip'
+ const a={file_name,size_bytes:154216,created_at:clock(),components:['panel'],summary:'Учётные записи и клиенты'}
+ snapshots.set(file_name,structuredClone({users,lists,nodes,tags}))
+ backups.unshift(a);return a
+}
+backup()
+function infrastructure(p,m,b,q,s,c){
+ const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
+ const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{DNS:'192.0.2.1',MTU:'1420',IPV6:'1'}}
+ perNode.set(node.id,local)
+ const prefix=/^\/(warper|awg2|dns-|openvpn-|routing|configs\/openvpn)/.test(p)?node.id+':':''
+ function value(path){
+  const k=prefix+path
+  if(!settings.has(k))settings.set(k,structuredClone({...schema('GET',path),...seed[path]}))
+  return settings.get(k)
+ }
+ const other=extra(p,m,b,q,s,c,value,local)
+ if(other!==undefined)return other
+ for(const [path,items] of Object.entries(resources)){
+  if(p!==path&&!p.startsWith(path+'/'))continue
+  if(p===path){
+   if(m==='GET')return items
+   const item={...s,...b,created_at:clock(),id:++counter}
+   if(area==='unlock-codes')Object.assign(item,{code:'DEMO-'+counter,revoked:false,redemptions:[]})
+   items.push(item);return item
+  }
+  const i=items.findIndex(x=>x.id===Number(p.slice(path.length+1).split('/')[0]))
+  if(i<0)break
+  if(m==='DELETE'){items.splice(i,1);return ok}
+  if(p.endsWith('/revoke'))items[i].revoked=true
+  if(m==='POST'&&area==='nodes')return task(sub)
+  return Object.assign(items[i],b)
+ }
+ if(p==='/nodes'&&m==='POST'){
+  const item={...s,...b,is_local:false,status:'online',id:++counter,created_at:clock(),updated_at:clock(),agent_version:'1.18.4'}
+  nodes.push(item);lists.push([]);return item
+ }
+ if(area==='nodes'&&n){
+  if(sub==='activate'){node=n;return {node,active:true}}
+  if(!sub&&m==='DELETE'){
+   if(n.is_local)return fault('Локальный узел нельзя удалить')
+   const i=nodes.indexOf(n);nodes.splice(i,1);lists.splice(i,1);if(node===n)node=nodes[0];return ok
+  }
+  if(!sub||sub==='transport'&&!arg){Object.assign(n,b);listFor(n).forEach(describe);return n}
+  if(sub==='health')return {...s,...ok,status:'online',online:true,node_id:id,agent_version:n.agent_version}
+  if(sub==='proxy'){
+   const proxy=value('/nodes/'+id+'/proxy/status')
+   if(m==='PUT')Object.assign(proxy,b,{installed:true,active:true})
+   return proxy
+  }
+ }
+ if(p==='/edit-files/batch'){Object.assign(local.files,b.files);return b.run_doall?task('doall'):ok}
+ if(p==='/edit-files/transfer'){
+  const targets=nodes.filter(n=>n!==node&&(b.all_online||b.target_node_ids?.includes(n.id)))
+  const per_node=targets.map(n=>{
+   if(!perNode.has(n.id))perNode.set(n.id,{...structuredClone(local),files:{...files}})
+   for(const k of b.file_keys)perNode.get(n.id).files[k]=b.content_overrides?.[k]??local.files[k]
+   return {node_id:n.id,node_name:n.name,status:'success',transferred_files:b.file_keys}
+  })
+  return {...s,...ok,per_node,nodes_success:targets.length,total_transferred:targets.length*b.file_keys.length}
+ }
+ if(area==='edit-files'&&Object.hasOwn(local.files,key)){
+  if(typeof b.content==='string')local.files[key]=b.content
+  return {...ok,key,content:local.files[key]}
+ }
+ if(p==='/routing/overview'){
+  const total=sum(local.providers,x=>x.enabled?x.cidr_count:0)
+  return {...s,timestamp:clock(),providers:local.providers,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:total,result_route_ips_exists:!!total}}
+ }
+ if(key==='providers'&&area==='routing'){
+  const item=local.providers.find(x=>x.filename===decodeURIComponent(sub))
+  if(!item)return fault('Список не найден',404)
+  Object.assign(item,b);item.cidr_count=item.content.split('\n').filter(Boolean).length
+  return {...ok,...item}
+ }
+ if(p==='/routing/antizapret-settings'){
+  if(m==='PUT')Object.assign(local.az,b.settings??b.values??b)
+  return {...ok,settings:local.az,schema:Object.entries({DNS:'DNS-сервер',MTU:'Размер пакета',IPV6:'Поддержка IPv6'}).map(([key,title],i)=>({key,title,html_id:key,env:key,type:['string','number','flag'][i],param_label:key,description:title}))}
+ }
+ if(p==='/backups')return backups
+ if(p==='/backups/create')return backup()
+ if(area==='backups'&&m==='DELETE'){const i=backups.findIndex(x=>x.file_name===decodeURIComponent(key));if(i>=0)backups.splice(i,1);return ok}
+ if(p==='/backups/restore'){
+  const a=snapshots.get(b.file_name??q.get('file_name'))
+  if(!a)return fault('Выберите локальный снимок демо')
+  const copy=structuredClone(a)
+  for(const [dest,src] of [[users,copy.users],[lists,copy.lists],[nodes,copy.nodes],[tags,copy.tags]])dest.splice(0,dest.length,...src)
+  node=nodes[0];return ok
+ }
+ if(p==='/feature-toggles'){
+  for(const item of toggles)item.enabled=b.toggles?.[item.key]??item.enabled
+  const enabled_count=toggles.filter(x=>x.enabled).length
+  return {items:toggles,groups:{panel:{label:'Панель',description:'Доступные разделы',badge:''}},total:toggles.length,enabled_count,disabled_count:toggles.length-enabled_count}
+ }
+ if(p==='/feature-modules')return {...s,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
+ if(p==='/warper/toggle')local.warp=b.enable??!local.warp
+ if(['/warper/toggle','/warper/status','/warper/health'].includes(p))return {...ok,active:local.warp,installed:true,version:'1.0',status:{active:local.warp,installed:true}}
+ if(area==='warper'&&key==='domains'&&sub){
+  const d=value('/warper/domains')
+  if(sub==='text'){d.user_text=b.text;d.domains=b.text.split('\n').filter(Boolean).map(domain=>({domain}))}
+  if(sub==='lists')d.lists[arg]=b.enable
+  return ok
+ }
+ if(area==='warper'&&key==='settings'&&m!=='GET'){
+  const mode=value('/warper/settings/mode').mode
+  if(arg)mode.mode=arg
+  else mode[sub]=b.enable??b[sub]
+  return ok
+ }
+ if(area==='awg2'&&key==='obfuscation'&&sub){
+  const v=value('/awg2/obfuscation')
+  if(sub==='regenerate')v.params.Jc=String(2+counter++%7)
+  return Object.assign(v,b)
+ }
+ if(area==='openvpn-tuning'&&sub&&m==='PUT')return Object.assign(value('/openvpn-tuning'),b)
+ if(area==='portal'&&['users','clients'].includes(key)){
+  const token=key+'-'+sub
+  if(arg==='revoke'){links.delete(token);return ok}
+  const link={token,client_name:sub,url:location.href.split('#')[0]+'#/p/'+token,revoked:false}
+  links.set(token,link);return link
+ }
+ if(area==='public'&&key==='portal'){
+  const x=all().find(x=>sub==='clients-'+x.client_name||sub==='users-'+x.owner_id)??c[0]
+  if(!x)return fault('Нет профилей',404)
+  const closed=blocked(x);const status={status:closed?'blocked':'active',status_label:closed?'Заблокирован':'Активен',expires_at:x.cert_expires_at,expires_label:new Date(x.cert_expires_at).toLocaleDateString('ru-RU'),traffic_used_bytes:x.used,traffic_limit_bytes:x.limit,traffic_label:human(x.used)+(x.limit?' / '+human(x.limit):'')}
+  return {kind:'client',status,brand_title:'Relay · Демо',node_id:x.node_id,client_name:x.client_name,protocols:[x.vpn_type],unlock_codes_enabled:false,files:x.profile_files.map(f=>({...f,file_id:f.filename,vpn_type:x.vpn_type,label:f.variant,download_url:'/api/configs/'+x.id+'/download'}))}
+ }
+ if(p.endsWith('link-code'))return {code:'DEMO-'+(++counter),expires_in_seconds:300}
+ if(p==='/stream-ticket')return {ticket:'demo',expires_in_seconds:60}
+ if(p==='/auth/login/json'||p==='/auth/refresh')return {access_token:'demo',token_type:'bearer'}
+ if(p==='/auth/logout')return ok
+ if(p==='/settings'&&b.theme)users[0].theme=b.theme
+ if(seed[p]||settings.has(prefix+p)||(['PATCH','PUT'].includes(m)&&schema('GET',p)&&!Array.isArray(schema('GET',p)))){
+  return Object.assign(value(p),b)
+ }
+ if(m==='POST'&&s&&Object.hasOwn(s,'task_id')&&!p.startsWith('/users/')){notice('Сценарий демо · на сервере ничего не изменено');return task(p)}
+}
+
+
+
+
+
+
