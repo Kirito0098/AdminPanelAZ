@@ -8,7 +8,8 @@ const fault=(detail,status=400)=>Response.json({detail},{status})
 const sum=(a,f)=>a.reduce((r,x)=>r+f(x),0)
 const tags=[{id:1,name:'Команда',color:'#ff8848'},{id:2,name:'Личные',color:'#58bfa2'}]
 const removed=[], backups=[], presets=[{id:1,name:'Стандарт',created_at:date(-5),node_ids:[1],protocols:['wireguard'],config_count:1,config_quota:3,access_days:30,traffic_limit_bytes:100*GiB,is_default:true}]
-const requests=users.slice(1,4).map((u,i)=>({id:i+1,user_id:u.id,request_type:'extend',status:'pending',telegram_id:String(70000+i),telegram_username:u.username,telegram_name:u.username,requested_count:1,created_at:date(-i/3),user_note:'Можно продлить доступ?'}))
+let cooldownHours=24
+const requests=users.slice(1,4).map((u,i)=>({id:i+1,user_id:u.id,request_type:'extend_access',status:'pending',telegram_id:String(70000+i),telegram_username:u.username,telegram_name:u.username,requested_count:1,created_at:date(-i/3),user_note:'Можно продлить доступ?'}))
 function record(action,details='',user_id=null){
  logs.unshift({id:++counter,actor_username:'admin',username:'admin',action,details,user_id,created_at:clock(),timestamp:clock(),success:true})
 }
@@ -54,7 +55,7 @@ function edit(x,op,b){
  return describe(x)
 }
 function blocked(x){return !!(x.blocked||users.find(u=>u.id===x.owner_id)?.suspended_at)}
-function online(x){return !x.offline&&!blocked(x)}
+function online(x){const u=users.find(u=>u.id===x.owner_id);return !x.offline&&!blocked(x)&&u?.is_active!==false&&!(Date.parse(u?.access_until)<Date.now())}
 function plan(u){
  const a=owned(u)
  return {client_base_name:u.client_base_name||a[0]?.client_name||u.username,node_ids:[...new Set(a.map(x=>x.node_id))],desired_protocols:[...new Set(a.map(x=>x.vpn_type))],plan_config_indexes:[...new Set(a.map(x=>x.slot||1))]}
@@ -169,11 +170,18 @@ function operate(p,m,b,q,s,c){
  if(p==='/users/telegram-linked')return users.filter(u=>u.telegram_id)
  if(key==='requests'&&area==='users'){
   if(!sub)return requests.filter(r=>!q.get('status')||r.status===q.get('status'))
+  if(sub==='cooldown'){
+   if(arg==='release'){const item=requests.find(x=>x.telegram_id===b.telegram_id);if(item)item.released=true;return ok}
+   if(m==='PUT')cooldownHours=Number(b.hours)
+   const blocked=requests.filter(r=>!r.released&&r.status==='rejected'&&Date.parse(r.reviewed_at)+cooldownHours*3600000>Date.now()&&r.telegram_name.includes(q.get('q')||'')).map(r=>({...r,name:r.telegram_name,rejected_at:r.reviewed_at,until:new Date(Date.parse(r.reviewed_at)+cooldownHours*3600000).toISOString()}))
+   return {blocked,total:blocked.length,hours:cooldownHours}
+  }
   if(sub==='count')return {count:requests.filter(r=>r.status==='pending').length}
   const r=requests.find(r=>r.id===Number(sub))
   if(r){
    r.status=arg==='approve'?'approved':'rejected';r.reviewed_at=clock();r.reject_reason=b.reason
-   if(arg==='approve')userAction(users.find(u=>u.id===r.user_id),'extend',{days:b.days||30})
+   if(arg==='approve'&&b.access_until){const owner=users.find(u=>u.id===r.user_id);owner.access_until=b.access_until;record('extend',owner.username,owner.id)}
+   else if(arg==='approve')userAction(users.find(u=>u.id===r.user_id),'extend',{days:b.extend_days||b.days||30})
    return r
   }
  }
@@ -192,7 +200,7 @@ function operate(p,m,b,q,s,c){
    const a=plan(u)
    if(m==='GET'){
     const configs=[...new Set(owned(u).map(x=>x.client_name))].map(name=>({name,nodes:owned(u).filter(x=>x.client_name===name).map(x=>({...x,blocked:blocked(x),config_id:x.id}))}))
-    return {...s,user:{...u,...a},has_plan:!!a.node_ids.length,desired:a,suggested:{...a,protocols:a.desired_protocols},configs,last_task:null,grace_hold:null}
+    return {...s,user:{...u,...a,traffic_consumed_bytes:sum(owned(u),x=>x.used),online:owned(u).some(online)},has_plan:u.provision_state!=='unmanaged'&&!!a.node_ids.length,desired:a,suggested:{...a,protocols:a.desired_protocols},configs,last_task:null,grace_hold:null}
    }
    const index=Math.max(0,...a.plan_config_indexes)+1
    if(m==='DELETE')owned(u).filter(x=>(x.slot||1)===Number(last)).forEach(drop)
@@ -257,6 +265,9 @@ function operate(p,m,b,q,s,c){
  if(p==='/logs/actions')return logs
  return infrastructure(p,m,b,q,s,c)
 }
+
+
+
 
 
 

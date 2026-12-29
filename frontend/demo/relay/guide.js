@@ -42,9 +42,12 @@ function mountGuide(){
 if(typeof document.createElement==='function')mountGuide()
 
 function clientView(){
- document.body.toggleAttribute('data-clients', /^#?\/?$/.test(location.hash.split('?')[0]))
+ const path=location.hash.split('?')[0]; const people=/^#\/users(?:\/|$)/.test(path)
+ document.body.toggleAttribute('data-people',people)
+ document.body.toggleAttribute('data-clients', people||/^#?\/?$/.test(path))
 }
 if(typeof document.body?.toggleAttribute==='function'){
  clientView()
  window.addEventListener('hashchange',clientView)
 }
+

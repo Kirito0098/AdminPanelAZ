@@ -4,7 +4,15 @@ const inbox=['Узел снова в сети','Создана резервна�
 const admin={user_id:1,username:'admin',categories:{requests:true,security:true,nodes:true,services:true,tasks:true}}
 const sessions=[true,false].map((is_current,i)=>({is_current,session_id:'demo-'+i,username:'admin',remote_addr:'192.0.2.'+(i+1),user_agent:i?'Firefox':'Edge',created_at:date(-i-1),last_seen_at:date(-i/12)}))
 nodes.forEach(n=>Object.assign(n,{last_seen_at:clock(),transport:'mtls',mtls_enabled:true}))
-users.forEach((u,i)=>u.last_seen_at=date(-(i%50)/24))
+users.forEach((u,i)=>{
+ u.last_seen_at=i%17===13?null:date(i%9===8?-40:-(i%50)/24)
+ if(!i)return
+ u.provision_state=i%14===10?'unmanaged':i%21===16?'partial':'ok'
+ u.client_base_name=owned(u)[0]?.client_name||u.username
+ if(i%18===6)u.suspended_at=date(-2)
+ if(i%25===15)u.is_active=false
+ if(i%4!==2)u.traffic_limit_bytes=(Math.ceil(sum(owned(u),x=>x.used)/(100*GiB))||1)*100*GiB
+})
 function extra(p,m,b,q,s,c,value,local){
  const [,area,key,sub,arg]=p.split('/')
  if(p==='/notifications/preferences')return admin
@@ -68,3 +76,4 @@ function extra(p,m,b,q,s,c,value,local){
   return {...s,client_name:key,targets:items.length,synced:items.length,protocols:items.map(x=>x.vpn_type),access_until:items[0]?.access_until}
  }
 }
+

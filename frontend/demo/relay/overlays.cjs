@@ -14,7 +14,7 @@ module.exports=(name,src)=>{
  switch(name){
  case 'ConfirmDialog':
    edit("<DialogContent className={cn('max-w-lg', className)}>",'<DialogContent data-danger={destructive||undefined} className={cn("rx-confirm max-w-lg",className)}>')
-   edit('{Icon && <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />}','{Icon?<Icon/>:location.hash.split("?")[0].length<=2?<PromptMark title={String(title)} danger={destructive}/>:null}')
+   edit('{Icon && <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />}','{Icon?<Icon/>:document.body.hasAttribute(\'data-clients\')?<PromptMark title={String(title)} danger={destructive}/>:null}')
    break
  case 'ClientActionsDialog':
    code=code.replaceAll('<DialogTitle>{promptTitle}', '<DialogTitle><PromptMark title={promptTitle}/>{promptTitle}')
@@ -60,7 +60,7 @@ module.exports=(name,src)=>{
    break
  case 'DatePickerField':
    edit('className="w-[300px] p-2"','className="rx-calendar w-[300px] p-2"')
-   edit('<Calendar\n',`{location.hash.split('?')[0].length<=2&&<div className="rx-days">{[7,30,90].map(days=>{
+   edit('<Calendar\n',`{document.body.hasAttribute('data-clients')&&<div className="rx-days">{[7,30,90].map(days=>{
      const day=new Date();day.setDate(day.getDate()+days)
      return <button key={days} type="button" disabled={!!fromDate&&day<fromDate} onClick={()=>choose(formatLocalDate(day))}>+{days} дн.</button>
    })}</div>}<Calendar\n`)
@@ -71,4 +71,5 @@ module.exports=(name,src)=>{
  }
  return "import {Days,PromptMark,BulkIcon} from '../../../demo/relay/overlays'\nimport {formatLocalDate as localDay} from '@/lib/trafficPeriod'\n"+code
 }
+
 
