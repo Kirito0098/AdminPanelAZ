@@ -1,5 +1,5 @@
 const now=new Date(),date=days=>new Date(+now+86400000*days).toISOString()
-const nodes=['Амстердам','Франкфурт','Хельсинки'].map((name,i)=>({id:i+1,name,host:'203.0.113.'+(12+i),port:9100,status:'online',is_local:!i,transport:'https',agent_version:'1.18.4',metadata:{},created_at:date(-120),updated_at:date(0)}))
+const nodes=['Амстердам','Франкфурт','Хельсинки'].map((name,i)=>({id:i+1,name,host:'203.0.113.'+(12+i),port:9100,status:'online',awg2_installed:true,is_local:!i,transport:'https',agent_version:'1.18.4',metadata:{},created_at:date(-120),updated_at:date(0)}))
 let node=nodes[0],counter=5000
 const users=Array.from({length:145},(_,i)=>({id:i+1,role:i?'user':'admin',username:i?['alex','anna','denis','ivan','max','olga','irina','sergey'][i-1]||'user_'+(1000+i):'admin',is_active:true,theme:'dark',timezone:'Europe/Moscow',panel_login_enabled:true,must_change_password:false,created_at:date(-180+i),access_until:i?date(i%14===4?-2:i%70+1):null,config_quota:10,can_create_configs:true,can_manage_configs:true}))
 const protocols=['openvpn','wireguard','amneziawg2']

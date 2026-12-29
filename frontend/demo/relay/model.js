@@ -25,8 +25,9 @@ function describe(x){
  return x
 }
 function addConfig(n,b){
- const days=b.cert_expire_days??365
- const x=describe({id:++counter,created_at:clock(),tags:[],updated_at:clock(),node_id:n.id,local_ip:'10.10.0.'+(counter%250+1),owner_id:b.owner_id??1,client_name:b.client_name,vpn_type:b.vpn_type,description:b.description,cert_expire_days:days,cert_days_left:days,cert_expires_at:date(days),used:0,limit:null,offline:true})
+ const ttlDays=({'30m':1/48,'2h':1/12,'6h':1/4,'7d':7})[b.ttl]
+ const days=b.cert_expire_days??ttlDays??365
+ const x=describe({id:++counter,created_at:clock(),tags:[],updated_at:clock(),node_id:n.id,local_ip:'10.10.0.'+(counter%250+1),owner_id:b.owner_id??1,client_name:b.client_name,vpn_type:b.vpn_type,description:b.description,ttl:b.ttl,expires_at:ttlDays?date(ttlDays):null,cert_expire_days:days,cert_days_left:days,cert_expires_at:date(days),used:0,limit:null,offline:true})
  listFor(n).unshift(x)
  return x
 }
@@ -249,6 +250,7 @@ function operate(p,m,b,q,s,c){
  if(p==='/logs/actions')return logs
  return infrastructure(p,m,b,q,s,c)
 }
+
 
 
 
