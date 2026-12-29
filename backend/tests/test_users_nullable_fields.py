@@ -199,3 +199,16 @@ def test_delete_with_plan_returns_cleanup_task_id(db, admin, target, monkeypatch
 
     assert result.status_code == 202, result.body
     assert b'"task_id":"task-del-1"' in result.body.replace(b" ", b"")
+
+
+@pytest.mark.parametrize(("role", "ended"), [("user", True), ("admin", False)])
+def test_losing_the_admin_role_ends_sessions(db, admin, monkeypatch, role, ended):
+    second = User(username="second", password_hash="x", role=UserRole.admin, is_active=True, token_version=3)
+    db.add(second)
+    db.commit()
+
+    response = _make_client(db, admin, monkeypatch=monkeypatch).patch(f"/api/users/{second.id}", json={"role": role})
+
+    assert response.status_code == 200, response.text
+    db.refresh(second)
+    assert (second.token_version != 3) is ended

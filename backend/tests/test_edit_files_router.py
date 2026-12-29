@@ -429,3 +429,18 @@ def test_ip_lists_are_brought_to_the_form_antizapret_reads():
             normalize_edit_file("include_ips", f"1.1.1.0/24\n{bad}")
         assert exc.value.status_code == 400
     assert excluded_inside_routes("1.2.0.0/16\n5.5.5.0/24", "1.2.3.4/32\n5.5.5.0/24") == ["1.2.3.4/32"]
+
+
+@pytest.mark.parametrize(("task", "warned"), [(None, True), (SimpleNamespace(id="apply-1"), False)])
+def test_put_antizapret_settings_tells_when_apply_was_not_started(monkeypatch, task, warned):
+    _patch_routing_put(monkeypatch, replication_result=SimpleNamespace(errors=[]))
+    monkeypatch.setattr(routing_router, "_enqueue_routing_apply_tasks", lambda *_a, **_k: task)
+
+    result = routing_router.put_antizapret_settings(
+        payload={"route_all": "y"},
+        apply=True,
+        admin=SimpleNamespace(id=1, username="admin"),
+        db=object(),
+    )
+
+    assert bool(result.warnings) is warned

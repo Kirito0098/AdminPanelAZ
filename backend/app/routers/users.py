@@ -1478,6 +1478,10 @@ def update_user(
                 )
         old_role = user.role
         user.role = payload.role
+        if old_role == UserRole.admin and payload.role != UserRole.admin:
+            # A tab opened as admin shows its own node, but a user's request would go to the main one.
+            invalidate_user_sessions(db, user, reason="role_changed", commit=False)
+            active_web_session_service.revoke_user_sessions(db, user.username, commit=False)
         revoke_creator_portal_links(db, user.id)
         if (
             old_role == UserRole.admin

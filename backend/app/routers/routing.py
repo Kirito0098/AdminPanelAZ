@@ -506,8 +506,12 @@ def put_antizapret_settings(
                 *(result.get("warnings") or []),
                 *_replica_error_warnings(replication.errors),
             ]
-        if apply:
-            _enqueue_routing_apply_tasks(db, created_by_username=admin.username)
+        if apply and _enqueue_routing_apply_tasks(db, created_by_username=admin.username) is None:
+            result["warnings"] = [
+                *(result.get("warnings") or []),
+                "Настройки сохранены, но не применены: уже выполняется другое применение. "
+                "Дождитесь его окончания и примените ещё раз.",
+            ]
 
     log_action(
         db,
