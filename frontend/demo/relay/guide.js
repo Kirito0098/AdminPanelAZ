@@ -40,3 +40,11 @@ function mountGuide(){
  new MutationObserver(place).observe(document.getElementById('root'),{childList:true,subtree:true})
 }
 if(typeof document.createElement==='function')mountGuide()
+
+function clientView(){
+ document.body.toggleAttribute('data-clients', /^#?\/?$/.test(location.hash.split('?')[0]))
+}
+if(typeof document.body?.toggleAttribute==='function'){
+ clientView()
+ window.addEventListener('hashchange',clientView)
+}
