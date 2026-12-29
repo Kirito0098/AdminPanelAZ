@@ -27,7 +27,7 @@ function describe(x){
 function addConfig(n,b){
  const ttlDays=({'30m':1/48,'2h':1/12,'6h':1/4,'7d':7})[b.ttl]
  const days=b.cert_expire_days??ttlDays??365
- const x=describe({id:++counter,created_at:clock(),tags:[],updated_at:clock(),node_id:n.id,local_ip:'10.10.0.'+(counter%250+1),owner_id:b.owner_id??1,client_name:b.client_name,vpn_type:b.vpn_type,description:b.description,ttl:b.ttl,expires_at:ttlDays?date(ttlDays):null,cert_expire_days:days,cert_days_left:days,cert_expires_at:date(days),used:0,limit:null,offline:true})
+ const x=describe({id:++counter,created_at:clock(),tags:[],updated_at:clock(),node_id:n.id,local_ip:'10.10.0.'+(counter%250+1),owner_id:b.owner_id??1,client_name:b.client_name,vpn_type:b.vpn_type,description:b.description,device:b.device??'',os:b.os??'',ttl:b.ttl,expires_at:ttlDays?date(ttlDays):null,cert_expire_days:days,cert_days_left:days,cert_expires_at:date(days),used:0,limit:null,offline:true})
  listFor(n).unshift(x)
  return x
 }
@@ -41,6 +41,12 @@ function edit(x,op,b){
   x.blocked=op!=='unblock';x.blockDays=op==='block_temp'?b.block_days||b.days:null
  }
  if(b.owner_id!==undefined)x.owner_id=b.owner_id
+ if(b.device!==undefined||b.os!==undefined){
+  for(const item of lists.find(l=>l.includes(x)))if(item.client_name===x.client_name){
+   item.device=b.device??item.device
+   item.os=b.os??item.os
+  }
+ }
  if(b.description!==undefined)x.description=b.description
  const days=b.renew_cert_days??b.cert_expire_days
  if(days)Object.assign(x,{cert_days_left:days,cert_expire_days:days,cert_expires_at:date(days)})
@@ -83,7 +89,8 @@ function traffic(x,days){
  }
  return row
 }
-all().forEach((x,i)=>{describe(x);x.blocked=i%17===8;x.used=(1+i*31%94)*GiB;x.limit=i%5===3?null:100*GiB;x.period=30;x.offline=i%3===2;x.tags=i%4?[]:[tags[i%8?0:1]]})
+const samples=[['router','OpenWrt'],['laptop','macOS'],['phone','iOS'],['phone','Android'],['desktop','Linux'],['laptop','Windows'],['tablet','iPadOS']]
+all().forEach((x,i)=>{[x.device,x.os]=samples[(x.id%100-1)%7];describe(x);x.blocked=i%17===8;x.used=(1+i*31%94)*GiB;x.limit=i%5===3?null:100*GiB;x.period=30;x.offline=i%3===2;x.tags=i%4?[]:[tags[i%8?0:1]]})
 users.slice(1,7).forEach((u,i)=>u.telegram_id=String(70000+i))
 record('create','Тестовая конфигурация',2)
 function operate(p,m,b,q,s,c){

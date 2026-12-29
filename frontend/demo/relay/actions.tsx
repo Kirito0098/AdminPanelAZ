@@ -1,3 +1,4 @@
+import {DeviceIcon,deviceName} from './device'
 import {Children, isValidElement, type ReactNode} from 'react'
 import {Tabs,TabsList,TabsTrigger,TabsContent} from '@/components/ui/tabs'
 import {Cable, ChevronRight, CalendarDays, Gauge, CircleMinus} from 'lucide-react'
@@ -5,13 +6,13 @@ import {DialogTitle,DialogDescription} from '@/components/ui/dialog'
 
 export function ActionHeader({config,protocol,status,node,missing}) {
   return <div className="ra-head">
-    <span className="ra-symbol"><Cable size={24} strokeWidth={1.7}/></span>
+    <span className="ra-symbol"><DeviceIcon config={config} size={24}/></span>
     <div>
       <div className="ra-title">
         <DialogTitle title={config.client_name}>{config.client_name}</DialogTitle>
         <span data-tone={status.variant}>{status.label}</span>
       </div>
-      <DialogDescription>{[protocol,node||config.node_name,config.owner_username && '@'+config.owner_username].filter(Boolean).join('  ·  ')}</DialogDescription>
+      <DialogDescription>{[deviceName(config),protocol,node||config.node_name,config.owner_username && '@'+config.owner_username].filter(Boolean).join('  ·  ')}</DialogDescription>
       {missing && <small>Политика не загружена</small>}
     </div>
   </div>
@@ -45,7 +46,7 @@ const groups=[
   ['Профиль','Основное','Теги'],
   ['Файлы','Файлы профиля','Клиентский портал']
 ]
-export function ActionPages({children,policy,until}:{children:ReactNode,policy:any,until:string}){
+export function ActionPages({children,policy,until,profileFirst}:{profileFirst?:boolean,children:ReactNode,policy:any,until:string}){
   const sections=Children.toArray(children).filter(isValidElement<{title?:string}>)
   const panels=groups.map(([name,...titles])=>({
     name,items:titles.flatMap(title=>sections.filter(s=>s.props.title===title))
@@ -53,7 +54,7 @@ export function ActionPages({children,policy,until}:{children:ReactNode,policy:a
   const other=sections.filter(s=>s.props.title&&!groups.some(g=>g.slice(1).includes(s.props.title??'')))
   if(other.length)panels.push({name:'Ещё',items:other})
   if(!panels.length)return <div className="ra-empty">{children}</div>
-  return <Tabs defaultValue={panels[0].name} className="ra-tabs">
+  return <Tabs defaultValue={profileFirst&&panels.some(p=>p.name==='Профиль')?'Профиль':panels[0].name} className="ra-tabs">
     <TabsList aria-label="Управление клиентом">{panels.map(({name})=>
       <TabsTrigger key={name} value={name}>{name}</TabsTrigger>)}</TabsList>
     {panels.map(({name,items})=><TabsContent key={name} value={name}>

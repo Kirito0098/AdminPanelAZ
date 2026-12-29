@@ -1,0 +1,14 @@
+
+.rd-tile{flex:none;width:40px;height:40px;border-width:1px;border-style:solid;display:grid;place-items:center;border-radius:10px;transition:background .18s,scale .18s}
+.rd-tile:hover{scale:1.05;background:hsl(var(--foreground)/.08)}
+.rd-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.rd-fields label,.rc-scroll .rd-fields label{display:block;font-size:13px;font-weight:540;line-height:18px;margin:0}
+.rd-fields label>span{display:block;margin-bottom:8px}
+.rd-fields label>div{position:relative}
+.rd-fields svg{color:hsl(var(--muted-foreground));position:absolute;top:50%;left:12px;transform:translateY(-50%);pointer-events:none}
+.rd-fields select,.rc-scroll .rd-fields select{width:100%;height:42px;border-radius:10px;border:1px solid hsl(var(--foreground)/.11);background:hsl(var(--background)/.8);padding:0 10px;font-size:14px;font-weight:400;cursor:pointer}
+.rd-fields div>select,.rc-scroll .rd-fields div>select{padding-left:36px}
+.rd-fields select:focus-visible{outline:2px solid hsl(var(--primary)/.65)}
+@media(max-width:450px){.rd-fields{grid-template-columns:1fr;gap:12px}.rd-fields select,.rc-scroll .rd-fields select{height:44px}}
+
+
