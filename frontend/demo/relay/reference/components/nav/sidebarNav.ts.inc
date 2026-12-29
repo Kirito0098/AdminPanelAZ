@@ -56,7 +56,7 @@ const PINNED: SidebarNavItem[] = [
   },
   {
     to: '/messages',
-    label: 'Сообщения',
+    label: 'Обращения',
     icon: MessageSquare,
     end: false,
     adminOnly: true,

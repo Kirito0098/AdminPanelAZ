@@ -14,6 +14,8 @@ module.exports=function adapt(name,source){
    return source
  }
  if(name==='ConfigCard'){
+   source="import {Diagnosis} from 'relay-care'\n"+source
+   swap('{owner ? (','<Diagnosis config={config} compact/> {owner ? (')
    const tile=source.match(/<span\s+className=\{cn\('flex h-10 w-10 shrink-0[\s\S]*?<TileIcon[^>]+\/>\s*<\/span>/)
    if(!tile)throw Error('Missing card icon')
    swap(tile[0],`<button type="button" className={cn("rd-tile",tile.className)}

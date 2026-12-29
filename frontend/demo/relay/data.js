@@ -6,7 +6,7 @@ const protocols=['openvpn','wireguard','amneziawg2']
 const lists=nodes.map((node,k)=>Array.from({length:[84,61,46][k]},(_,i)=>{
 let owner=users[1+(k*65+i)%144]
 return {id:100*k+i+1,owner_id:owner.id,owner_username:owner.username,client_name:owner.username+'-'+['router','macbook','iphone','pixel','office','laptop','ipad'][i%7],vpn_type:protocols[Math.floor(i/6)%3],cert_expire_days:365,cert_days_left:i%8===1?15:180-i,cert_expires_at:date(i%8===1?15:180-i),created_at:date(-30-i),updated_at:date(-2),tags:[],node_id:node.id,node_name:node.name,on_active_node:true,local_ip:'10.'+(k+1)+'.0.'+(i+2),description:i%9===0?'Основное устройство':null,profile_files:[]}}))
-const threads=users.slice(1,7).map((u,i)=>({user_id:u.id,username:u.username,last_text:['Подскажите, как подключить второй телефон?','Хочу продлить доступ на месяц','Спасибо, всё работает!','Можно получить файл для роутера?','Подключение восстановилось','Когда закончится подписка?'][i],last_at:date(-i/24),last_direction:'in',last_message_id:i+1,unread_count:i<2?1:0}))
+const threads=users.slice(1,65).map((u,i)=>({user_id:u.id,username:u.username,last_text:['Подскажите, как подключить второй телефон?','Хочу продлить доступ на месяц','Спасибо, всё работает!','Можно получить файл для роутера?','Подключение восстановилось','Когда закончится подписка?','Как перенести доступ на новый ноутбук?','Где найти QR-код?'][i%8],last_at:date(-i/24),last_direction:'in',last_message_id:1000-i,unread_count:i<2?1:0}))
 const chats=Object.fromEntries(threads.map(t=>[t.user_id,[{id:t.last_message_id,direction:'in',text:t.last_text,created_at:t.last_at,admin_id:null}]]))
 // Файлы подключения: у OpenVPN и AWG 2.0 по два маршрута, у WireGuard ещё и вариант AmneziaWG 1.5
 const profileFiles=x=>(x.vpn_type==='wireguard'?['wireguard','amneziawg']:[x.vpn_type]).flatMap(protocol=>['antizapret','vpn'].map(variant=>{let ext=protocol==='openvpn'?'.ovpn':protocol==='wireguard'?'-wg.conf':'-am.conf',filename=variant+'-'+x.client_name+ext;return {protocol,variant,filename,path:'/root/antizapret/client/'+protocol+'/'+variant+'/'+filename,download_filename:filename}}))
@@ -21,14 +21,27 @@ const result=operate(p,m,b,q,s,c)
 if(result!==undefined)return result
 if(p==='/auth/me')return users[0]
 if(p==='/nodes')return nodes
-if(p==='/nodes/active'||p.endsWith('/activate'))return {node,active:true}
+if(p==='/nodes/active'||p.endsWith('/activate'))return {node,active:true,ha:activeHa(node)}
 if(p==='/awg2/health')return {installed:true,active:true}
 if(p==='/awg2/status')return {installed:true,services_env:{VPN_IFACE:'vpn0',AZ_IFACE:'az0',VPN_PORT:'51820',AZ_PORT:'51821'},client_counts:{antizapret:8,vpn:16}}
 if(p==='/edit-files')return Object.keys(files).map(key=>({key,filename:key+'.txt',title:key==='domains'?'Домены':'Адреса'}))
 if(p==='/configs/visible-vpn-profiles')return {policy:{protocols:[...protocols,'amneziawg'],routes:['vpn','antizapret'],openvpn_groups:['udp','tcp']}}
-if(p==='/monitoring/overview'){
-let peers=c.filter(online).map((x,i)=>({...x,common_name:x.client_name,virtual_address:x.local_ip,real_address:'198.51.100.'+(i+1)+':4411',connected_since:date(-.02),bytes_received:3124131,bytes_sent:234256,transfer_tx:3124131,transfer_rx:456455,interface:'wg0',allowed_ips:x.local_ip+'/32',public_key:'demo'+i,online:true,is_online:true,latest_handshake:date(0)}))
-return {...s,nodes_total:nodes.length,nodes_online:nodes.length,server_ip:node.host,node_id:node.id,node_name:node.name,services:['OpenVPN','WireGuard','AmneziaWG'].map(name=>({name,service:name,active:true,status:'active',enabled:true})),openvpn_clients:peers.filter(x=>x.vpn_type==='openvpn'),wireguard_peers:peers.filter(x=>x.vpn_type==='wireguard'),amneziawg2_peers:peers.filter(x=>x.vpn_type==='amneziawg2'),timestamp:date(0)}}
+if(p==='/monitoring/overview')return {...s,...snapshot(q)}
+if(p==='/logs/openvpn-events')return vpnEvents()
 if(m!=='GET')return fault('Это действие требует сервера и отключено в демо')
 return s??{}
 }
+
+chats[2].unshift(...[
+ 'Добрый день! После обновления телефона не получается подключиться.',
+ 'Здравствуйте! Пришлите, пожалуйста, снимок экрана без ключей и личных данных.',
+ 'Вот что вижу при подключении.',
+ 'Откройте настройки профиля и включите автоматический выбор сети. Затем подключитесь заново.',
+ 'Получилось, спасибо!'
+].map((text,i)=>({id:900+i,direction:i%2?'out':'in',text,created_at:date([-1.1,-1.09,-1.08,-1.07,-1.06][i]),attachment_url:i===2?'demo:network':null})))
+// Long conversation for cursor pagination.
+const topics=['телефона','планшета','роутера','ноутбука','второго устройства']
+chats[4].unshift(...Array.from({length:104},(_,i)=>({
+ id:100+i,direction:i%2?'out':'in',created_at:date(-52+Math.floor(i/2)+i%2/1440),
+ text:i%2?'Да, обновлённый файл уже в личном кабинете.':'Можно обновить конфигурацию для '+topics[Math.floor(i/2)%topics.length]+'?'
+})))

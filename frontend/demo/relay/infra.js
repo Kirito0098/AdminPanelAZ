@@ -1,5 +1,5 @@
 const providers=['Основной список','Медиа','Рабочая сеть'].map((name,i)=>({name,filename:'relay-'+i+'.txt',description:'Демонстрационные маршруты',category:'custom',enabled:i<2,has_source:true,cidr_count:1,content:['192.0.2.0/24','198.51.100.0/24','203.0.113.0/24'][i]}))
-const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/nodes/sync-groups':[],'/unlock-codes':[]}
+const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/unlock-codes':[]}
 resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
  id:800+i,code:'DEMO-'+tag,created_at:date(-5-i),grant_days:[30,90,7,14][i],
  protocols:i===1?['openvpn','amneziawg2']:['openvpn'],mode:i===1?'multi':'single',max_redemptions:i===1?5:1,
@@ -32,6 +32,12 @@ function backup(){
  backups.unshift(a);return a
 }
 backup()
+// Client addresses are independent of proxy monitoring links and destination changes.
+const remotesByVpn=new Map([
+ [1,{hosts:['192.0.2.74'],apply_to_wireguard:false}],
+ [2,{hosts:['192.0.2.75'],apply_to_wireguard:false}]
+])
+const allowedByVpn=new Map()
 function infrastructure(p,m,b,q,s,c){
  const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
  const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{DNS:'192.0.2.1',MTU:'1420',IPV6:'1'}}
@@ -43,6 +49,7 @@ function infrastructure(p,m,b,q,s,c){
   return settings.get(k)
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
+ if(area==='nodes'&&key==='sync-groups')return demoHa(p,m,b)
  const other=extra(p,m,b,q,s,c,value,local)
  if(other!==undefined)return other
  for(const [path,items] of Object.entries(resources)){
@@ -60,27 +67,98 @@ function infrastructure(p,m,b,q,s,c){
   if(m==='POST'&&area==='nodes')return task(sub)
   return Object.assign(items[i],b)
  }
+ if(p==='/nodes/update-roll'&&m==='POST'){
+  const result={succeeded:[],failed:[],skipped:[]}
+  for(const id of new Set(b.node_ids)){
+   const target=nodes.find(x=>x.id===id)
+   if(!target||target.is_local||target.node_kind==='proxy')continue
+   const info={node_name:target.name,node_id:id}
+   if(watchOffline(target)||window.watchMode==='empty'||target.status!=='online'){
+    result.failed.push({...info,error:'Нет связи'})
+    fleetRecord(target,'Обновление не выполнено · нет связи','error','update')
+   }else{
+    result.succeeded.push(info)
+    fleetUpdate(target)
+   }
+  }
+  return task('rolling_update',result)
+ }
+ if(p==='/nodes/mtls/status')return {ready:true,writable:true}
  if(p==='/nodes'&&m==='POST'){
   const item={...s,...b,is_local:false,status:'online',id:++counter,created_at:clock(),updated_at:clock(),agent_version:'1.18.4'}
-  nodes.push(item);lists.push([]);return item
+  item.ssh_key_configured=b.transport==='ssh';item.mtls_enabled=b.transport==='mtls'
+  nodes.push(item);lists.push([]);fleetRecord(item,'Узел добавлен');return item
  }
  if(area==='nodes'&&n){
-  if(sub==='activate'){node=n;return {node,active:true}}
+  if(sub==='activate'){if(n!==node)fleetRecord(n,'Выбран активным');node=n;return {node,active:true,ha:activeHa(node)}}
   if(!sub&&m==='DELETE'){
    if(n.is_local)return fault('Локальный узел нельзя удалить')
-   const i=nodes.indexOf(n);nodes.splice(i,1);lists.splice(i,1);if(node===n)node=nodes[0];return ok
+   if(activeHa(n))return fault('Сначала исключите узел из HA-группы')
+   fleetRecord(n,"Узел удалён");const i=nodes.indexOf(n);nodes.splice(i,1);lists.splice(i,1);if(node===n)node=nodes[0];return ok
   }
-  if(!sub||sub==='transport'&&!arg){Object.assign(n,b);listFor(n).forEach(describe);return n}
-  if(sub==='health')return {...s,...ok,status:'online',online:true,node_id:id,agent_version:n.agent_version}
+  if(!sub||sub==='transport'&&!arg){
+   if(m==='GET')return n
+   Object.assign(n,b)
+   if(b.transport){
+    n.mtls_enabled=b.transport==='mtls'
+    if(b.transport==='ssh')n.ssh_key_configured=true
+   }
+   fleetRecord(n,b.transport?'Способ связи · '+b.transport.toUpperCase():'Настройки изменены')
+   listFor(n).forEach(describe);return n
+  }
+  if(sub==='updates'||sub==='update'){
+   if(watchOffline(n)||window.watchMode==='empty'||n.status!=='online'){fleetRecord(n,'Нет связи с узлом','error','update');return fault('Нет связи с узлом',503)}
+   const agent={version:'1.18.5-demo',updates_available:!n.demo_updated,local_hash:n.demo_updated?'demo-b':'demo-a',remote_hash:'demo-b',commits_behind:n.demo_updated?0:1}
+   if(sub==='updates')return {node_id:id,agent}
+   fleetUpdate(n)
+   return {...ok,node_id:id,restarting:false,before:agent,after:{updates_available:false},errors:[]}
+  }
+  if(sub==='health'){
+   const status=watchOffline(n)?'offline':window.watchMode==='empty'?'unknown':n.status
+   if(status==='online')n.last_seen_at=clock()
+   fleetRecord(n,'Проверка связи · '+({online:'в сети',offline:'нет связи',unknown:'нет данных'}[status]),status==='online'?'ok':status==='unknown'?'unknown':'error','check')
+   return {...s,...ok,status,online:status==='online',node_id:id,agent_version:n.agent_version}
+  }
+  if(m==='POST'&&['restart-agent','rotate-key'].includes(sub)){
+   if(watchOffline(n)){fleetRecord(n,'Агент недоступен','error','service');return fault('Нет связи с узлом',503)}
+   fleetRecord(n,sub==='restart-agent'?'Перезапуск агента':'Замена ключа','ok','service')
+   return {...s,...ok,node_id:id,restarting:sub==='restart-agent'}
+  }
+  if(sub==='remote-hosts'){
+   if(n.node_kind==='proxy')return fault('Выберите VPN-узел')
+   const saved=remotesByVpn.get(id)??{hosts:[],apply_to_wireguard:false}
+   if(m==='GET')return {node_id:id,...saved}
+   if(activeHa(n)?.role==='replica')return fault('Изменения доступны на основном узле',409)
+   if(arg==='allow-first'&&m==='POST'){
+    const host=saved.hosts[0]
+    if(!host)return fault('Сохраните первый адрес')
+    const allowed=allowedByVpn.get(id)??new Set()
+    const added=!allowed.has(host)
+    allowed.add(host);allowedByVpn.set(id,allowed)
+    if(added)fleetRecord(n,'Адрес добавлен в allow-ips · '+host)
+    return {added,host}
+   }
+   if(m==='PUT'){
+    const hosts=b.hosts.map(h=>h.trim()).filter(Boolean)
+    if(hosts.length>8||new Set(hosts.map(h=>h.toLowerCase())).size!==hosts.length)return fault('Допустимо до 8 разных адресов')
+    if(hosts.some(h=>h.length>253||h.split('.').some(part=>!/^(?!-)[a-z0-9-]{1,63}(?<!-)$/i.test(part))))return fault('Укажите IPv4 или домен без порта и протокола')
+    const result={hosts,apply_to_wireguard:!!b.apply_to_wireguard}
+    remotesByVpn.set(id,result);fleetRecord(n,'Сохранены адреса подключения OpenVPN')
+    return {node_id:id,...result}
+   }
+  }
   if(sub==='proxy'){
    const proxy=value('/nodes/'+id+'/proxy/status')
-   if(m==='PUT')Object.assign(proxy,b,{installed:true,active:true})
-   return proxy
+   if(m==='PUT'&&arg==='destination'){
+    n.destination_ip=b.destination_ip
+    fleetRecord(n,'Изменён адрес назначения прокси')
+   }
+   return {...proxy,installed:true,active:true,destination_ip:n.destination_ip??null,persisted:true}
   }
  }
  if(p==='/edit-files/batch'){Object.assign(local.files,b.files);return b.run_doall?task('doall'):ok}
  if(p==='/edit-files/transfer'){
-  const targets=nodes.filter(n=>n!==node&&(b.all_online||b.target_node_ids?.includes(n.id)))
+  const targets=nodes.filter(n=>n.node_kind!=='proxy'&&n!==node&&(b.all_online||b.target_node_ids?.includes(n.id)))
   const per_node=targets.map(n=>{
    if(!perNode.has(n.id))perNode.set(n.id,{...structuredClone(local),files:{...files}})
    for(const k of b.file_keys)perNode.get(n.id).files[k]=b.content_overrides?.[k]??local.files[k]

@@ -10,14 +10,25 @@ window.fetch=async(url,opt={})=>{
  }else if(opt.body){
   try{b=JSON.parse(opt.body)??{}}catch{}
  }
- for(const k in b)if(/password|secret|token|private_key|api_key/i.test(k))delete b[k]
+ for(const k in b)if(/password|passphrase|secret|token|private_key|api_key/i.test(k))delete b[k]
  window.seen.add(method+' '+path)
+ if(path==='/settings/restart-service')await new Promise(resolve=>setTimeout(resolve,650))
  const data=api(path,method,b,parsed.searchParams)
  if(data instanceof Response)return data
  if(method!=='GET'&&!/auth|ticket|policies|\/read$/.test(path))record(method,path)
  return Response.json(data)
 }
-window.WebSocket=class extends EventTarget{close(){}send(){}readyState=0}
+window.WebSocket=class extends EventTarget{
+ readyState=0
+ constructor(url){
+  super()
+  if(!url.includes('/server-monitor/ws'))return
+  const tick=()=>this.onmessage?.({data:JSON.stringify(api('/server-monitor/metrics','GET',{},new URLSearchParams()))})
+  this.start=setTimeout(()=>{this.readyState=1;this.onopen?.();tick();this.timer=setInterval(tick,5000)},100)
+ }
+ send(){}
+ close(){clearTimeout(this.start);clearInterval(this.timer);this.readyState=3}
+}
 window.open=url=>{
  if(String(url).startsWith(location.href.split('#')[0]+'#/p/'))location.hash=String(url).split('#')[1]
  else notice('Внешний переход отключён в демо')
@@ -27,6 +38,9 @@ document.addEventListener('click',e=>{
  const a=e.target.closest('a')
  if(!a?.href||a.getAttribute('href').startsWith('#')||a.download&&a.protocol==='blob:')return
  e.preventDefault()
+ if(location.hash.startsWith('#/nodes')&&/github\.com/.test(a.hostname)&&/docs\/|proxy\.sh/.test(a.href)){
+  window.dispatchEvent(new CustomEvent('fleet-help',{detail:a.href}));return
+ }
  if(/^\/api\/configs\/\d+\/download$/.test(a.getAttribute('href'))){const file=document.createElement('a');file.href=URL.createObjectURL(new Blob(['# Relay demo · без ключей']));file.download='relay-demo.txt';file.click();setTimeout(()=>URL.revokeObjectURL(file.href),1000);return}
  if(a.href.startsWith(location.href.split('#')[0]+'#/p/'))location.hash=a.hash
  else notice('Внешний переход отключён в демо')
@@ -41,7 +55,8 @@ window.EventSource=class extends EventTarget{
    this.readyState=1
    this.dispatchEvent(new Event('open'))
    if(url.includes('/monitoring/stream')){
-    const update=()=>this.onmessage?.(new MessageEvent('message',{data:JSON.stringify(api('/monitoring/overview','GET',{},new URLSearchParams()))}))
+    if(window.watchMode==='fault'){this.dispatchEvent(new Event('error'));return}
+    const update=()=>this.onmessage?.(new MessageEvent('message',{data:JSON.stringify(api('/monitoring/overview','GET',{},new URLSearchParams(url.split('?')[1])))}))
     update()
     this.timer=setInterval(update,10000)
    }

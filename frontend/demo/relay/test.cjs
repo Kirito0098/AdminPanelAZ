@@ -4,7 +4,7 @@ const fs=require('node:fs')
 const html=fs.readFileSync(process.argv[2]||'demo/Relay.html','utf8')
 const source=html.split('<script>')[1].split('})();')[0]
 const win={addEventListener(){}}
-new Function('window','document','location',source+'})();')(win,{addEventListener(){}},{href:'file:///demo/Relay.html'})
+new Function('window','document','location',source+'window.detectSignals=detectSignals;window.haScenario=setHaScenario;})();')(win,{addEventListener(){}},{href:'file:///demo/Relay.html'})
 let calls=0
 async function api(url,body,method=body?'POST':'GET',status=200){
  const response=await win.fetch('/api'+url,{method,body:body instanceof FormData?body:JSON.stringify(body)})
@@ -13,6 +13,24 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ // Normal logouts, duplicate IPs and sparse history are not evidence of anomalies.
+ const at=1800000
+ const drops=Array.from({length:4},()=>({end:at-1000,cause:'reset'}))
+ const active=['a','a','b'].map(ip=>({ip,start:at-1000}))
+ const sessions=[...drops,...active,{end:at},{end:at-900000,cause:'reset'}]
+ const hours=Array(7).fill(100*2**20)
+ for(const series of [[...hours,511*2**20],[...hours.slice(1),2**30],Array(8).fill(2**30)]){
+  assert.deepEqual(win.detectSignals({sessions,hours:series},at),[])
+ }
+ const hits=win.detectSignals({sessions:[...sessions,{cause:'reset',end:at},{ip:'c',start:at}],hours:[...hours,512*2**20]},at)
+ assert.deepEqual(hits.map(h=>h.kind),['drops','volume','ips'])
+ win.watchMode='signals'
+ const alerts=win.care.issues()
+ assert.equal(alerts.length,3)
+ for(const hit of alerts){
+  assert.equal(win.care.check(hit.x).signals[0].id,hit.id)
+ }
+ win.watchMode='normal'
  for(const [id,nodes,protocols] of [[2,2,2],[3,1,2],[4,2,1]]){
   const example=await api('/users/'+id+'/provisioning')
   assert.equal(example.desired.node_ids.length,nodes)
@@ -23,6 +41,72 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   for(const node of example.desired.node_ids)for(const proto of example.desired.desired_protocols)
    assert.ok(entries.some(c=>c.node_id===node&&c.vpn_type===proto))
  }
+ // A repeated snapshot must not restart the clock or lose the assigned owner.
+ const book=win.care.incidents
+ win.watchMode='fault'
+ book.sync()
+ const first=book.forHit(win.care.issues()[0])
+ const size=book.rows.length
+ book.sync()
+ assert.equal(book.rows.length,size)
+ assert.equal(book.forHit(win.care.issues()[0]),first)
+ win.watchMode='empty'
+ book.sync()
+ assert.equal(first.end,null)
+ win.watchMode='normal'
+ book.sync()
+ assert.ok(first.end>=first.start)
+ win.watchMode='fault'
+ book.sync()
+ const repeated=book.forHit(win.care.issues()[0])
+ assert.notEqual(repeated.id,first.id)
+ assert.ok(book.rows.includes(first))
+ win.watchMode='normal'
+ book.sync()
+ win.watchMode='fault'
+ const proxies=(await api('/nodes')).filter(n=>n.node_kind==='proxy')
+ for(const proxy of proxies){
+  const status=await api('/nodes/'+proxy.id+'/proxy/status')
+  assert.equal(status.destination_ip,proxy.destination_ip)
+ }
+ const sshExample={transport:'ssh',ssh_private_key:'demo',ssh_passphrase:'demo'}
+ const preflight=await api('/nodes/2/transport/preflight',sshExample)
+ assert.equal(preflight.requires_host_key_confirmation,true)
+ const ssh=await api('/nodes/2/transport',{...sshExample,ssh_host_key_fingerprint:preflight.ssh_host_key_fingerprint},'PATCH')
+ assert.equal(ssh.ssh_key_configured,true)
+ assert.equal('ssh_private_key' in ssh||'ssh_passphrase' in ssh,false)
+ await api('/nodes/2/transport',{transport:'mtls'},'PATCH')
+ const remote='/nodes/1/remote-hosts'
+ const otherVpn=await api('/nodes/2/remote-hosts')
+ const change={hosts:['vpn.example.test','192.0.2.74'],apply_to_wireguard:true}
+ await api(remote,change,'PUT')
+ await api(remote,{hosts:['a.test','A.test']},'PUT',400)
+ await api('/nodes/3/remote-hosts',change,'PUT',409)
+ assert.deepEqual(await api(remote),{node_id:1,...change})
+ assert.deepEqual(await api('/nodes/2/remote-hosts'),otherVpn)
+ assert.deepEqual(await api(remote+'/allow-first',{}),{added:true,host:change.hosts[0]})
+ assert.equal((await api(remote+'/allow-first',{})).added,false)
+ const [group]=await api('/nodes/sync-groups')
+ assert.deepEqual(group.members.map(m=>m.role),['primary','replica'])
+ const verify=()=>api('/nodes/sync-groups/'+group.id+'/verify',{})
+ assert.equal((await verify()).ready,false)
+ assert.equal((await api('/nodes/3/activate',{})).ha.role,'replica')
+ assert.equal((await api('/nodes/1/activate',{})).ha.role,'primary')
+ const roll=await api('/nodes/update-roll',{node_ids:[1,2,2,3]})
+ const summary=(await api('/tasks/'+roll.task_id)).result
+ assert.deepEqual(summary.succeeded.map(r=>r.node_id),[2])
+ assert.deepEqual(summary.failed.map(r=>r.node_id),[3])
+ win.watchMode='normal'
+ assert.equal((await verify()).ready,true)
+ win.haScenario('ha-error')
+ const mismatch=await verify()
+ assert.equal(mismatch.ready,false)
+ assert.equal(mismatch.replicas[0].online,true)
+ assert.equal(mismatch.replicas[0].mismatches[0].kind,'antizapret_settings')
+ const failure=win.fleet.events[0]
+ await api('/nodes/sync-groups/'+group.id+'/retry-settings',{})
+ assert.equal((await verify()).ready,true)
+ assert.equal(failure.report[1].result,'error')
  const data={client_name:'test',vpn_type:'openvpn',owner_id:2}
  const x=await api('/configs',data)
  await api('/configs',data,'POST',409)

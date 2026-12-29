@@ -17,6 +17,31 @@ function font(name){
 }
 ;(async()=>{
 let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){
+b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
+ .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
+b.onLoad({filter:/sidebarNav\.ts$/},args=>({loader:'ts',contents:read(args.path)
+ .replace("label: 'Узлы', icon: Server","label: 'Инфраструктура', icon: Network")
+ .replace(/^.*to: '\/proxy'.*$/m,'')}))
+b.onLoad({filter:/ProxyHubPage\.tsx$/},()=>({loader:'tsx',contents:'import {Navigate} from "react-router-dom"; export default function LegacyProxy(){return <Navigate replace to="/nodes?tab=proxy"/>}'}))
+b.onLoad({filter:/[\\/](NodeOfflineNotifyCard|NodeSyncGroupSection)\.tsx$/},args=>({loader:'tsx',contents:require('./fleet-settings.cjs')(read(args.path).replaceAll('\r\n','\n'))}))
+b.onLoad({filter:/HaVerifyResultDialog\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
+ .replace('<DialogContent className="flex','<DialogContent className="fo-ha-report flex')
+ .replace(/<section className="mb-4 rounded-lg border bg-muted\/20 p-3">[\s\S]*?<\/section>/,
+  '<details className="fo-report"><summary>Что входит в проверку HA</summary><p>Демо моделирует состояние группы. Файлы, ключи и DNS на серверах не проверяются.</p><ul>{result.checkedSummary.map(item=><li key={item}>{item}</li>)}</ul></details>')}))
+b.onLoad({filter:/haVerifySummary\.ts$/},args=>({loader:'ts',contents:read(args.path)
+ .replace(/const description = result.ready[\s\S]*?\n  return \{/, "const description = groupLabel+' · '+result.summary+' (демо)'\\n  return {".replace('\\n','\n'))
+ .replace("title: result.ready ? 'Готово к DNS-переключению' : 'Есть расхождения'", "title: result.ready?'Проверка HA пройдена':offlineReplicas.length?'Резервный узел недоступен':canRetrySettings?'Ошибка синхронизации HA':'Проверка не завершена'")
+  .replace("nextStep = manualMode","nextStep = canRetrySettings?'Повторите применение настроек и проверьте состояние резерва.':manualMode")
+ .replace(/nextStep = 'Настройте DNS:[^']+'/, "nextStep = 'Результат смоделирован. Проверка реальных серверов и DNS не выполнялась.'")
+}))
+b.onLoad({filter:/[\\/](NodeActions|NodeBulkActionsBar|NodeUpdateDialog|ProxyNodePanel)\.tsx$/},args=>({loader:'tsx',contents:require('./node-tools.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r\n','\n'))}))
+b.onLoad({filter:/NodesPage\.tsx$/},args=>({loader:'tsx',contents:require('./fleet.cjs')(read(args.path).replaceAll('\r\n','\n'))}))
+b.onLoad({filter:/(MonitoringPage|MonitoringCharts|MonitoringConnectionsList|PanelResourceHistoryCharts|ServiceMatrix|[\\/](TrafficPage|TrafficPeriodControls|TrafficUsersView|TrafficClientDetails|ServerMonitorPage|LogsPage))\.tsx$/},args=>({
+ loader:'tsx',contents:require('./observe.cjs')(read(args.path).replaceAll("\r\n","\n"))
+}))
+b.onLoad({filter:/(MessagesPage|ChatThread|[\\/]Layout)\.tsx$/},args=>({
+ loader:'tsx',contents:require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n"))
+}))
 b.onLoad({filter:/(SubscriptionPage|UserAccessSection|UserCard|UserConfigsSection|UserStatsSection|UserTrafficSection|UserAccountSection|UserRightsSection|UserAccessControlSection|CreateUserDialog|UsersPage|SubscriberCard|UsersTable|UsersFilters|UsersBulkBar|AppDialog|usersListPrefs)\.tsx?$/},args=>{
  const name=path.basename(args.path,path.extname(args.path))
  return {loader:"tsx",contents:require("./people.cjs")(name,read(args.path).replaceAll("\r\n","\n"))}
@@ -29,12 +54,13 @@ b.onLoad({filter:/(Toast|DatePickerField|ConfirmDialog|ConfigCardViewSettings|Un
  source=require('./overlays.cjs')(name,source)
  return {loader:'tsx',contents:['ConfigCard','ConfigCardsSection','CreateClientDialog','ClientActionsDialog'].includes(name)?require('./device.cjs')(name,source):source}
 })
+b.onResolve({filter:/^relay-care$/},()=>({path:path.resolve('demo/relay/Care.tsx')}))
 b.onResolve({filter:/^@\/components\/dashboard\/ClientsStatusStrip$/},()=>({path:path.resolve('src/components/dashboard/ClientsStatusStrip.tsx')}))
 b.onLoad({filter:/\.tsx?$/},args=>reference(args.path)?{loader:args.path.endsWith('.tsx')?'tsx':'ts',contents:read(args.path)}:undefined)
 b.onLoad({filter:/App\.tsx$/},args=>({loader:'tsx',contents:read(args.path).replaceAll('BrowserRouter','HashRouter')}))}}]})
 let css=(await require('postcss')([require('tailwindcss')('./demo/relay/reference/tailwind.cjs'),require('autoprefixer')]).process(read('src/styles/index.css'),{from:'src/styles/index.css'})).css.replace(/url\(['"]?\.\/fonts\/([\w-]+\.woff2)['"]?\)/g,(_,name)=>'url(data:font/woff2;base64,'+font(name)+')')
-let script='(()=>{const defaults='+require('../generate.cjs')+';'+['data','model','infra','extra','transport','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
-fs.writeFileSync(process.argv[2]||'demo/Relay.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/relay/base.css')+read('demo/relay/relay.css')+read('demo/relay/actions.css')+read('demo/relay/create.css')+read('demo/relay/device.css')+read('demo/relay/overlays.css')+read('demo/relay/people.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>${read("demo/Clients.html").split("</html>")[1]||""}`)
+let script='(()=>{const defaults='+require('../generate.cjs')+';'+['data','model','infra','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
+fs.writeFileSync(process.argv[2]||'demo/Relay.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/relay/base.css')+read('demo/relay/relay.css')+read('demo/relay/actions.css')+read('demo/relay/create.css')+read('demo/relay/device.css')+read('demo/relay/overlays.css')+read('demo/relay/people.css')+read('demo/relay/messages.css')+read('demo/relay/observe.css')+read('demo/relay/traffic.css')+read('demo/relay/care.css')+read('demo/relay/incidents.css')+read('demo/relay/fleet.css')+read('demo/relay/topology.css')+read('demo/relay/node-tools.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>${read("demo/Clients.html").split("</html>")[1]||""}`)
 })()
 
 

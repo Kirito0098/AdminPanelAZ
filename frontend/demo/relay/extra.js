@@ -39,7 +39,13 @@ function extra(p,m,b,q,s,c,value,local){
  if(p==='/security/active-sessions')return sessions
  if(key==='active-sessions'&&m==='DELETE'){const i=sessions.findIndex(a=>a.session_id===sub&&!a.is_current);if(i>=0)sessions.splice(i,1);return ok}
  if(p==='/nodes/transports')return {items:['mtls','ssh','http'].map(id=>({id,label:id.toUpperCase(),available:true}))}
- if(area==='nodes'&&arg==='preflight')return {...ok,current:'mtls',wanted:b.transport}
+ const demoFingerprint='SHA256:RelayDemoOnly000000000000000000000000000000'
+ if(p==='/nodes/ssh-host-key/discover')return {fingerprint:demoFingerprint}
+ if(area==='nodes'&&arg==='preflight'){
+  const target=nodes.find(x=>x.id===Number(key))
+  if(b.transport==='ssh'&&b.ssh_host_key_fingerprint!==demoFingerprint)return {ok:false,requires_host_key_confirmation:true,ssh_host_key_fingerprint:demoFingerprint}
+  return {...ok,current:target?.transport,wanted:b.transport}
+ }
  if(p==='/alert-rules/metrics')return [{id:'cpu_percent',label:'Нагрузка CPU',requires_node:true},{id:'memory_percent',label:'Занято памяти',requires_node:true}]
  if(p==='/logs/openvpn-sockets')return {timestamp:clock(),sockets:['vpn','antizapret'].map(profile=>({profile,responsive:true,socket_exists:true,socket_path:'/demo/'+profile}))}
  if(p==='/warper/logs')return {lines:logs.slice(0,10).map(x=>x.created_at+' · '+x.action)}

@@ -34,7 +34,7 @@ function addConfig(n,b){
 }
 function drop(x){
  const a=lists.find(l=>l.includes(x))
- if(a){removed.push(traffic(x,30));a.splice(a.indexOf(x),1)}
+ if(a){removed.push({...traffic(x,30),node_id:x.node_id});a.splice(a.indexOf(x),1)}
 }
 function edit(x,op,b){
  if(op==='delete')return drop(x)
@@ -55,7 +55,8 @@ function edit(x,op,b){
  return describe(x)
 }
 function blocked(x){return !!(x.blocked||users.find(u=>u.id===x.owner_id)?.suspended_at)}
-function online(x){const u=users.find(u=>u.id===x.owner_id);return !x.offline&&!blocked(x)&&u?.is_active!==false&&!(Date.parse(u?.access_until)<Date.now())}
+function online(x){return watchConnected(x)}
+function baseOnline(x){const u=users.find(u=>u.id===x.owner_id);return !x.offline&&!blocked(x)&&u?.is_active!==false&&!(Date.parse(u?.access_until)<Date.now())}
 function plan(u){
  const a=owned(u)
  return {client_base_name:u.client_base_name||a[0]?.client_name||u.username,node_ids:[...new Set(a.map(x=>x.node_id))],desired_protocols:[...new Set(a.map(x=>x.vpn_type))],plan_config_indexes:[...new Set(a.map(x=>x.slot||1))]}
@@ -84,7 +85,7 @@ function userAction(u,action,b){
 }
 function traffic(x,days){
  const total_bytes=x.used,total_received=Math.floor(x.used/4),total_sent=x.used-total_received
- const row={common_name:x.client_name,protocol_type:x.vpn_type,total_bytes,total_received,total_sent,period_bytes:Math.round(total_bytes*days/30),daily:Array.from({length:Math.min(90,days)},(_,i)=>({date:date(i-days+1).slice(0,10),bytes:Math.round(total_bytes/30)})),traffic_period:Math.round(total_bytes*days/30),period_received:Math.round(total_received*days/30),period_sent:Math.round(total_sent*days/30),total_sessions:x.used?x.id%50+1:0,first_seen_at:x.created_at,last_seen_at:online(x)?clock():date(-1)}
+ const row={owner_id:x.owner_id,owner_username:x.owner_username,is_active:online(x),common_name:x.client_name,protocol_type:x.vpn_type,total_bytes,total_received,total_sent,period_bytes:Math.round(total_bytes*days/30),daily:Array.from({length:Math.min(90,days)},(_,i)=>({date:date(i-days+1).slice(0,10),bytes:Math.round(total_bytes/30)})),traffic_period:Math.round(total_bytes*days/30),period_received:Math.round(total_received*days/30),period_sent:Math.round(total_sent*days/30),total_sessions:x.used?x.id%50+1:0,first_seen_at:x.created_at,last_seen_at:online(x)?clock():date(-1)}
  for(const k of ['total_bytes','total_received','total_sent']){
   row[k+'_vpn']=Math.floor(row[k]*.7);row[k+'_antizapret']=row[k]-row[k+'_vpn']
  }
@@ -112,11 +113,11 @@ for(const [login,servers,vpns] of [
   lists[node_id-1].push(describe({...base,id,node_id,vpn_type,used,local_ip:'10.'+node_id+'.1.'+(u.id*5+i),offline:true,tags:[...base.tags]}))
  })
 }
-users.slice(1,7).forEach((u,i)=>u.telegram_id=String(70000+i))
+users.slice(1,65).forEach((u,i)=>u.telegram_id=String(70000+i))
 record('create','Тестовая конфигурация',2)
 function operate(p,m,b,q,s,c){
  const [,area,key,sub,arg,last]=p.split('/'),id=Number(key),u=users.find(u=>u.id===id),x=c.find(x=>x.id===id)
- const days=Number.parseInt(q.get('period')||q.get('range')||q.get('period_days')||'30')||30
+ const days=(area==='traffic' && q.has('from') && q.has('to') && Math.max(1,1+Math.round((Date.parse(q.get('to'))-Date.parse(q.get('from')))/86400000))) || Number.parseInt(q.get('period')||q.get('range')||q.get('period_days')||'30')||30
  if(area==='tasks')return tasks.get(key)??fault('Задача не найдена',404)
  if(p==='/configs/assignable')return all().map(x=>({...x,owner_is_admin:x.owner_id===1}))
  if(p==='/configs/quota')return {used:c.length,limit:500,remaining:500-c.length,unlimited:false,can_create:true}
@@ -161,7 +162,8 @@ function operate(p,m,b,q,s,c){
   return out
  }
  if(area==='client-access'){
-  const a=c.filter(x=>x.client_name===(b.client_name||decodeURIComponent(sub))&&x.vpn_type===key)
+  const target=b.node_id&&sub.startsWith('disconnect')?nodes.find(n=>n.id===b.node_id):node
+  const a=(target?listFor(target):[]).filter(x=>x.client_name===(b.client_name||decodeURIComponent(sub))&&x.vpn_type===key&&(sub!=='disconnect-session'||x.id===b.client_id))
   for(const x of a){
    if(sub.endsWith('block'))edit(x,sub==='unblock'?'unblock':sub==='temp-block'?'block_temp':'block_perm',b)
    if(sub.startsWith('disconnect'))x.offline=true
@@ -245,14 +247,14 @@ function operate(p,m,b,q,s,c){
    return {user_id:id,period_days:days,rows,totals}
   }
  }
- if(p==='/messages/threads')return threads.filter(t=>(!q.get('unread')||t.unread_count)&&t.username.toLowerCase().includes((q.get('q')||'').toLowerCase())&&(!q.get('before_last_message_id')||t.last_message_id<Number(q.get('before_last_message_id'))))
+ if(p==='/messages/threads')return threads.filter(t=>(!q.get('unread')||t.unread_count)&&t.username.toLowerCase().includes((q.get('q')||'').toLowerCase())&&(!q.get('before_last_message_id')||t.last_message_id<Number(q.get('before_last_message_id')))).slice(0,Number(q.get('limit'))||50)
  if(p==='/messages/unread-count')return {count:sum(threads,t=>t.unread_count)}
  if(area==='messages'&&u){
   const messages=chats[id]??=[]
   let t=threads.find(t=>t.user_id===id)
-  if(sub==='read'){const marked=t?.unread_count||0;if(t)t.unread_count=0;messages.forEach(x=>x.read_by_admin_at=clock());return {marked}}
+  if(sub==='read'){const marked=t?.unread_count||0;if(t)t.unread_count=0;messages.forEach(x=>x.read_by_admin_at=clock());if(marked && typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('relay-read'));return {marked}}
   if(sub==='unread')return {count:t?.unread_count||0}
-  if(m==='GET')return messages.filter(x=>!q.get('before_id')||x.id<Number(q.get('before_id')))
+  if(m==='GET')return messages.filter(x=>!q.get('before_id')||x.id<Number(q.get('before_id'))).slice(-(Number(q.get('limit'))||100))
   const message={id:++counter,text:b.text,direction:'out',created_at:clock(),admin_id:1}
   messages.push(message)
   if(t)threads.splice(threads.indexOf(t),1)
@@ -260,40 +262,77 @@ function operate(p,m,b,q,s,c){
   return {message,delivered:false,warning:'Сообщение осталось в демо'}
  }
  if(area==='traffic'){
-  const rows=c.map(x=>traffic(x,days)),client=q.get('client'),a=c.find(x=>x.client_name===client)
+  const rows=window.watchMode==='empty'?[]:c.map(x=>traffic(x,days)),client=q.get('client'),a=c.find(x=>x.client_name===client && (!q.get('protocol')||q.get('protocol')==='all'||q.get('protocol')===x.vpn_type))
   if(key==='overview'){
    const summary={...s.summary,users_count:c.length,active_users_count:c.filter(online).length}
    for(const k in summary)if(/^(total|period)_/.test(k))summary[k]=sum(rows,r=>r[k]||0)
    return {rows,summary,period_mode:q.get('period')||'30d',timestamp:clock(),retention_days:90}
   }
+  if(key==='never-connected-clients'){
+   const rows=c.filter(x=>!x.used&&!online(x)&&!x.traffic_counter_reset_at).map(x=>({common_name:x.client_name,protocol_type:x.vpn_type,created_at:x.created_at,config_id:x.id,owner_username:x.owner_username}))
+   return {rows,summary:{rows_count:rows.length,users_count:new Set(rows.map(r=>r.common_name)).size},timestamp:clock()}
+  }
   if(key==='active-clients')return {active_clients:c.filter(online).map(x=>x.client_name),node_id:node.id,node_name:node.name,timestamp:clock()}
-  if(key==='reset'){c.filter(x=>b.scope==='all'||x.vpn_type===b.scope).forEach(x=>x.used=0);return ok}
-  if(key==='deleted-clients')return {rows:removed,summary:{users_count:removed.length,rows_count:removed.length,total_bytes:sum(removed,x=>x.total_bytes)}}
-  if(key==='delete-deleted-client'){const i=removed.findIndex(x=>x.common_name===b.client_name);if(i>=0)removed.splice(i,1);return ok}
+  if(key==='reset'){c.filter(x=>b.scope==='all'||x.vpn_type===b.scope).forEach(x=>{x.used=0;x.traffic_counter_reset_at=clock()});return ok}
+  if(key==='deleted-clients'){
+   const deleted=removed.filter(x=>x.node_id===node.id)
+   return {rows:deleted,summary:{users_count:deleted.length,rows_count:deleted.length,total_bytes:sum(deleted,x=>x.total_bytes)}}
+  }
+  if(key==='delete-deleted-client'){const i=removed.findIndex(x=>x.node_id===node.id&&x.common_name===b.client_name);if(i>=0)removed.splice(i,1);return ok}
   if(key==='chart'){
-   const labels=Array.from({length:24},(_,i)=>date((i-23)*days/24))
-   const total=Math.round((a?.used??sum(c,x=>x.used))*days/30)
-   const points=labels.map((_,i)=>Math.round(total*(1+.55*Math.sin(i*Math.PI/4))/24))
+   const span=q.get('range')==='1h'?1/24:days
+   const end=q.get('to')?Date.parse(q.get('to'))+86399999:+now
+   const labels=Array.from({length:24},(_,i)=>new Date(end+(i-23)*span*3600000).toISOString())
+   let total=Math.round(sum(c.filter(x=>(!client||x.client_name===client)&&(!q.get('protocol')||q.get('protocol')==='all'||x.vpn_type===q.get('protocol'))),x=>x.used)*span/30)
+   const spike=sampleClients[1]
+   const adjust=spike&&(!client||a===spike)&&c.includes(spike)&&(!q.get('protocol')||q.get('protocol')==='all'||spike.vpn_type===q.get('protocol'))&&end===+now&&clientSignals(spike).some(h=>h.kind==='volume')
+   const hourly=adjust&&sampleActivity(spike).hours
+   if(adjust&&span===1/24)total+=hourly.at(-1)-Math.round(spike.used/720)
+   const points=labels.map((_,i)=>{
+    const special=adjust&&span===1?Math.round(spike.used/30):0
+    return Math.round((total-special)*(1+.55*Math.sin(i*Math.PI/4))/24)+(special?hourly[i]:0)
+   })
    const series=f=>points.map(x=>Math.round(x*f))
    return {...s,labels:labels.map(x=>x.slice(5,16).replace('T',' ')),timestamps:labels,client,range:q.get('range'),total,total_vpn:total*.7,total_antizapret:total*.3,vpn_bytes:series(.7),antizapret_bytes:series(.3),openvpn_bytes:series(a?+(a.vpn_type==='openvpn'):.5),wireguard_bytes:series(a?+(a.vpn_type==='wireguard'):.3),amneziawg2_bytes:series(a?+(a.vpn_type==='amneziawg2'):.2)}
   }
   if(key==='client-sessions'&&a){
-   const ip='198.51.100.12',virtual='10.0.1.3'
+   if(clientSignals(a).length)return {...s,client,...activitySessions(a)}
+   const ip='198.51.100.'+(a.id%250+1),virtual=a.local_ip
    return {...s,client,total_sessions:1,unique_sources:1,sources_total:1,unique_virtual_addresses:1,by_source:[{client_ip:ip,sessions_count:1,virtual_addresses:[virtual],total_bytes:a.used,last_seen_at:clock()}],recent_sessions:[{profile:a.vpn_type,real_address:ip,virtual_address:virtual,connected_since_at:date(-.02),duration_seconds:1728,is_active:online(a),bytes_received:a.used/4,bytes_sent:a.used*.75,total_bytes:a.used}]}
   }
  }
  if(p.endsWith('-history')&&area==='monitoring'){
+  const period=q.get('period')||'24h'
+  const span=parseInt(period)*(period.endsWith('h')?1/24:1)
+  const target=key==='panel-resource-history'?nodes[0]:node
+  const load=watchLoad(target)
+  const current=snapshot(q)
   const points=Array.from({length:48},(_,i)=>{
-   const cpu_percent=Math.round(24+11*Math.sin(i*.65)+i%7),openvpn=Math.round(cpu_percent*.6),wireguard=12+i%5,amneziawg2=10+i%6
-   return {timestamp:date((i-47)/48),cpu_percent,memory_percent:45+i%6,memory_used_mb:3600+i%6*82,memory_total_mb:8192,disk_percent:32,openvpn,wireguard,amneziawg2,total:openvpn+wireguard+amneziawg2,backend_cpu_percent:cpu_percent/3,backend_memory_mb:225+i,backend_rss_mb:146,backend_workers:2,total_panel_memory_mb:300+i,host_cpu_percent:cpu_percent,host_memory_percent:46}
+   const wave=(i-47)*(.32+Math.log1p(span)*.13)
+   const cpu_percent=Math.min(100,Math.round(load.cpu_percent+9*Math.sin(wave)+5*Math.sin(2.4*wave)))
+   const count=(n,k)=>Math.round(n*(1+.19*Math.sin(wave*k)+.1*Math.sin(wave*3)))
+   const openvpn=count(current.total_connected_openvpn,1),wireguard=count(current.total_connected_wireguard,1.3),amneziawg2=count(current.total_connected_amneziawg2,1.7)
+   return {timestamp:new Date(Date.now()+86400000*span*(i-47)/47).toISOString(),cpu_percent,memory_percent:load.memory_percent+(i%6-5),memory_used_mb:Math.round((load.memory_percent+(i%6-5))*81.92),memory_total_mb:8192,disk_percent:32,openvpn,wireguard,amneziawg2,total:openvpn+wireguard+amneziawg2,backend_cpu_percent:cpu_percent/3,backend_memory_mb:218+i,nginx_memory_mb:72,watchdog_memory_mb:25,backend_rss_mb:137+i,backend_workers:2,total_panel_memory_mb:315+i,host_cpu_percent:cpu_percent,host_memory_percent:load.memory_percent+(i%6-5),host_disk_percent:32}
   })
-  return {...s,node_id:node.id,node_name:node.name,points,period:q.get('period')||'24h',scope:q.get('scope')||'node',sample_count:points.length}
+  const gaps=window.watchMode==='fault'?points.splice(21,5).map(p=>p.timestamp):[]
+  if(window.watchMode==='empty')points.length=0
+  return {...s,node_id:target.id,node_name:target.name,gaps,points,period:q.get('period')||'24h',scope:q.get('scope')||'node',sample_count:points.length}
  }
- if(p==='/monitoring/panel-resource-current')return {...s,timestamp:clock(),host_hostname:node.name,host_uptime:'12 д. 4 ч.',host_cpu_percent:23,host_memory_percent:45,host_memory_total_mb:8192,host_memory_used_mb:3686,host_disk_percent:32,backend_cpu_percent:6,backend_memory_mb:265,total_panel_memory_mb:362,backend_workers:2}
- if(p==='/server-monitor/metrics')return {...s,cpu_percent:23,memory_percent:45,memory_used:3.6*GiB,memory_total:8*GiB,disk_percent:32,uptime:'12 д. 4 ч.',timestamp:clock()}
+ if(p==='/monitoring/panel-resource-current')return {...s,timestamp:clock(),host_hostname:nodes[0].name,host_uptime:'12 д. 4 ч.',host_cpu_percent:23,host_memory_percent:45,host_memory_total_mb:8192,host_memory_used_mb:3686,host_disk_percent:32,backend_cpu_percent:6,backend_rss_mb:184,nginx_memory_mb:72,watchdog_memory_mb:25,backend_memory_mb:265,total_panel_memory_mb:362,backend_workers:2}
+ if(p==='/server-monitor/metrics')return {...s,...watchLoad(node),memory_used:watchLoad(node).memory_percent*.08*GiB,memory_total:8*GiB,disk_percent:32,hostname:node.name,load_average:{load_1m:.48,load_5m:.51,load_15m:.37},uptime:'12 д. 4 ч.',timestamp:clock()}
  if(p==='/server-monitor/interfaces')return {interfaces:['eth0','wg0','tun0']}
- if(p==='/server-monitor/bandwidth'){const labels=Array.from({length:24},(_,i)=>i+':00');return {...s,labels,iface:q.get('iface')||'eth0',rx_mbps:labels.map((_,i)=>20+10*Math.sin(i)),tx_mbps:labels.map((_,i)=>50+20*Math.cos(i))}}
- if(p==='/logs/actions')return logs
+ if(p==='/server-monitor/bandwidth'){const iface=q.get('iface')||'eth0',range=q.get('range_key')||'1h',scale=({wg0:.64,tun0:.32})[iface]||1
+  const span=(parseInt(range)||1)*(range.endsWith('m')?60000:range.endsWith('d')?86400000:3600000)
+  const timestamps=Array.from({length:48},(_,i)=>new Date(Date.now()+span*(i-47)/47).toISOString())
+  return {...s,labels:timestamps.map(t=>t.slice(11,16)),timestamps,iface,range,rx_mbps:timestamps.map((_,i)=>scale*(20+10*Math.sin(i))),tx_mbps:timestamps.map((_,i)=>scale*(50+20*Math.cos(i)))}}
+ if(p==='/settings/restart-service' && m==='POST'){
+  if(window.watchMode==='fault')return fault('Узел не подтвердил перезапуск. Восстановите штатный режим через ДЕМО.',503)
+  record('restart',node.name+' · '+b.service_name)
+  return {message:'Демо · перезапуск смоделирован, служба работает'}
+ }
+ if(p==='/logs/action-logs/export')return actionCsv()
+ if(p==='/monitoring/incidents')return {generated_at:clock(),items:window.watchMode==='fault'?[{id:'demo',kind:'service',severity:'warning',title:'Хельсинки не отвечает',detail:'В Амстердаме остановлена служба WireGuard.',at:clock()}]:[]}
+ if(p==='/logs/actions')return watchJournal()
  return infrastructure(p,m,b,q,s,c)
 }
 

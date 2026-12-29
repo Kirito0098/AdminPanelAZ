@@ -99,6 +99,8 @@ module.exports=(name,s)=>{
   swap('grid gap-1 sm:grid-cols-2','grid gap-1 sm:grid-cols-3')
  }
  if(name==='UserCard'){
+  s="import {Diagnosis} from 'relay-care'\n"+s
+  swap('{user.username}</h3>', '{user.username}</h3><Diagnosis owner={user.id}/>')
   swap('конфигов: {configCount}', 'протоколов: {user.desired_protocols?.length??0}</span><span aria-hidden>·</span><span>выдано: {card.configs.reduce((n,g)=>n+g.nodes.length,0)}')
   swap('label="Конфиги"', 'label="Имена конфигов"')
  }

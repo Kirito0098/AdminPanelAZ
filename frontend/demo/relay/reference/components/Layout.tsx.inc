@@ -39,6 +39,7 @@ function SidebarNavLink({
   requestsBadge?: number
 }) {
   const Icon = item.icon
+  const sidebarCounter = 'absolute right-2 top-1/2 z-10 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground'
   const showRequests = item.to === '/users' && requestsBadge != null && requestsBadge > 0
 
   return (
@@ -50,7 +51,7 @@ function SidebarNavLink({
         className={({ isActive }) =>
           cn(
             'orientation-compact-sidebar-link group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors max-lg:min-h-[44px]',
-            showRequests && 'pr-12',
+            (showRequests || (item.badge ?? 0) > 0) && 'pr-12',
             isActive
               ? 'bg-primary/10 text-primary'
               : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -67,7 +68,7 @@ function SidebarNavLink({
             />
             <span className="min-w-0 flex-1 truncate leading-snug">{item.label}</span>
             {item.badge != null && item.badge > 0 ? (
-              <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-primary">
+              <span className={sidebarCounter}>
                 {item.badge > 9 ? '9+' : item.badge}
               </span>
             ) : null}
@@ -79,7 +80,7 @@ function SidebarNavLink({
           to="/users?requests=1"
           onClick={onNavigate}
           title="Заявки ждут решения"
-          className="absolute right-2 top-1/2 z-10 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          className={cn(sidebarCounter, "transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background")}
         >
           {requestsBadge > 9 ? '9+' : requestsBadge}
         </Link>
@@ -123,7 +124,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         const { count } = await getMessageUnreadCount()
         if (!cancelled) setMessagesUnread(count)
       } catch {
-        // Счётчик не критичен: страница «Сообщения» работает и без него.
+        // Счётчик не критичен: страница «Обращения» работает и без него.
       }
     }
     void tick()
