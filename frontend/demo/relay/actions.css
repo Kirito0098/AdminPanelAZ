@@ -1,0 +1,94 @@
+
+.relay-actions,.relay-prompt{
+  --ra-line:hsl(var(--foreground)/.09);
+  --ra-low:hsl(var(--foreground)/.035);
+  background:hsl(var(--card));border:1px solid hsl(var(--foreground)/.13);
+  border-radius:20px;box-shadow:0 32px 100px #0008;
+  font-variant-numeric:tabular-nums;
+}
+.relay-actions{display:flex;flex-direction:column;gap:0;max-width:596px;width:calc(100vw - 24px);max-height:92dvh;padding:0;overflow:hidden}
+.relay-prompt{width:min(410px,calc(100vw - 24px));max-height:90dvh;overflow:auto}
+.relay-actions>button,.relay-prompt>button{width:32px;height:32px;display:grid;place-items:center;top:18px;right:18px;background:var(--ra-low);border-radius:50%}
+.ra-head{display:flex;gap:14px;align-items:center;padding:24px 60px 20px 24px;flex:none}
+.ra-symbol{display:grid;place-items:center;flex:none;width:48px;height:48px;border-radius:14px;background:hsl(var(--primary)/.09);border:1px solid hsl(var(--primary)/.22);color:hsl(var(--primary))}
+.ra-head>div,.ra-title h2{min-width:0}
+.ra-title{display:flex;align-items:center;gap:12px}
+.ra-title h2{font-size:21px;letter-spacing:-.04em;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ra-title span{display:flex;align-items:center;gap:5px;font-weight:500;font-size:12px;flex:none}
+.ra-title span:before{content:'';border-radius:50%;width:6px;height:6px;background:currentColor}
+.ra-title [data-tone=success]{color:hsl(var(--success))}
+.ra-title [data-tone=warning]{color:#e6ab41}
+.ra-title [data-tone=destructive]{color:hsl(var(--destructive))}
+.ra-head p{font-size:13px;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ra-tabs{display:flex;flex-direction:column;min-height:0}
+.ra-tabs>[role=tablist]{flex:none;display:flex;justify-content:flex-start;background:none;padding:0 24px;gap:26px;height:auto;border-bottom:1px solid var(--ra-line);border-radius:0}
+.ra-tabs [role=tab]{padding:0 0 12px;min-height:40px;font-size:14px;border:0;border-bottom:2px solid transparent;border-radius:0;color:hsl(var(--muted-foreground));background:none;box-shadow:none}
+.ra-tabs [role=tab]:hover{color:hsl(var(--foreground))}
+.ra-tabs [role=tab][data-state=active]{border-color:currentColor;color:hsl(var(--primary))}
+.ra-tabs [role=tabpanel]{margin:0;overflow-y:auto;overscroll-behavior:contain;padding:22px 24px 24px;min-height:0;scrollbar-width:thin}
+.ra-tabs [role=tabpanel][hidden]{display:none}
+.ra-usage{display:grid;grid-template-columns:2fr 3fr;gap:20px;align-items:start;background:var(--ra-low);border-radius:13px;padding:16px 18px}
+.ra-usage>div+div{padding-left:22px;border-left:1px solid var(--ra-line)}
+.ra-usage small{font-size:12px;color:hsl(var(--muted-foreground));display:flex;align-items:center;gap:7px}
+.ra-usage svg{width:15px;height:15px}
+.ra-usage strong{display:block;font-size:17px;font-weight:590;letter-spacing:-.025em;margin-top:5px}
+.ra-usage strong span{font-size:13px;font-weight:430;color:hsl(var(--muted-foreground))}
+.ra-meter{margin-top:7px;height:4px;border-radius:3px;background:hsl(var(--foreground)/.1);overflow:hidden}
+.ra-meter i{display:block;height:100%;border-radius:inherit;background:hsl(var(--primary));min-width:0}
+.ra-tabs [data-part]+[data-part]{margin-top:22px;padding-top:20px;border-top:1px solid var(--ra-line)}
+.ra-tabs section{background:none;border:0;padding:0}
+.ra-tabs h3{font-size:15px;font-weight:600;letter-spacing:-.02em}
+.ra-tabs section>div:first-child>div{font-size:13px}
+.ra-tabs :is(input,button[role=combobox]){background:hsl(var(--background)/.7);border-radius:9px}
+.ra-tabs button:not(.ra-command,[role=tab]){border-radius:9px}
+.ra-tabs [data-part="Теги"] button{border-radius:20px;padding:0 15px;height:34px}
+.ra-tabs [data-part="Теги"] button[aria-pressed=true]{color:hsl(var(--primary));background:hsl(var(--primary)/.09);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.35)}
+.ra-tabs :is([data-part="Управление"],[data-part="Опасная зона"]) section>div:first-child{display:none}
+.ra-tabs [data-part="Управление"] section>.grid{display:flex;flex-direction:column;gap:0;margin-top:12px}
+.ra-command{display:flex;align-items:center;width:100%;gap:13px;padding:0 10px;min-height:50px;border-radius:10px;font-size:14px;font-weight:480;text-align:left}
+.ra-command svg{height:18px;width:18px;flex:none;stroke-width:1.7;color:hsl(var(--muted-foreground))}
+.ra-command .ra-arrow{margin-left:auto;width:16px;opacity:.65}
+.ra-command:disabled{opacity:.5}
+.ra-command:hover:enabled{background:var(--ra-low)}
+.ra-command:hover:enabled svg{color:hsl(var(--primary))}
+.ra-tabs [data-part="Опасная зона"] section>.grid{display:flex;gap:10px;margin:0}
+.ra-tabs [data-part="Опасная зона"]{margin-top:10px!important;padding-top:18px!important}
+.ra-tabs [data-part="Опасная зона"] button{justify-content:center;min-height:43px;gap:8px;font-size:13px;color:#dc5656;border:1px solid #e6565638}
+.dark .ra-tabs [data-part="Опасная зона"] button{color:#f18a86}
+.ra-tabs [data-part="Опасная зона"] button svg{color:inherit;width:16px}
+.ra-tabs [data-part="Опасная зона"] button:hover{background:#e6565610}
+.ra-busy{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
+@media(prefers-reduced-motion:no-preference){
+ .ra-command,.ra-command svg{transition:background .16s,color .16s,translate .16s}
+ .ra-command:hover .ra-arrow{translate:3px}
+ .ra-tabs [role=tabpanel][data-state=active]{animation:relayIn .19s ease-out}
+}
+@media(max-width:600px){
+ .ra-head{padding:18px 48px 14px 16px;gap:10px}
+ .ra-head p{font-size:11px}
+ .ra-title{gap:7px}
+ .ra-title h2{font-size:17px}
+ .ra-title span{font-size:10px}
+ .ra-symbol{width:38px;height:38px;border-radius:11px}
+ .relay-actions>button{top:12px;right:10px}
+ .ra-tabs>[role=tablist]{padding:0 14px;gap:4px;justify-content:space-between}
+ .ra-tabs [role=tab]{font-size:12px;padding:4px 0;min-height:44px}
+ .ra-tabs [role=tabpanel]{padding:16px}
+ .ra-usage{padding:13px;gap:10px}
+ .ra-usage>div+div{padding-left:12px}
+ .ra-usage strong{font-size:14px}
+ .ra-usage strong span,.ra-usage small{font-size:11px}
+ .ra-tabs [data-part="Опасная зона"] section>.grid{flex-direction:column;gap:6px}
+ .ra-tabs [data-part="Опасная зона"] button{min-height:44px}
+ .ra-command{min-height:46px;font-size:13px}
+ .ra-tabs [data-part="Основное"] button.bg-secondary{width:100%}
+}
+
+.ra-tabs [data-part="Доступ до"] button:not([role=combobox]){min-height:44px}
+.ra-tabs [data-part="Доступ до"] #access-until{height:44px}
+.ra-tabs [data-part="Доступ до"] .bg-secondary,
+.ra-tabs [data-part="Основное"] .bg-secondary:enabled{background:hsl(var(--primary));color:hsl(var(--primary-foreground))}
+.ra-tabs [data-part="Доступ до"] .bg-secondary:hover,
+.ra-tabs [data-part="Основное"] .bg-secondary:enabled:hover{filter:brightness(1.07)}
+.ra-tabs [data-part="Файлы профиля"] button{color:hsl(var(--primary))}
+@media(max-width:360px){.ra-title{align-items:flex-start;flex-direction:column;gap:2px}.ra-title h2{max-width:100%}.ra-tabs [role=tab]{font-size:11px}}
