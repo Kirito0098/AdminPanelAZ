@@ -209,6 +209,17 @@ function operate(p,m,b,q,s,c){
   }
   if(sub==='stats'){
    const rows=owned(u).map(x=>({...x,...traffic(x,days)})),totals={...s.totals}
+   for(const r of rows){
+    const weights=r.daily.map((_,i)=>10+Math.round(25*(1+Math.sin(i*1.72+r.id)))+((i*71+r.id*13)%37))
+    const total=weights.reduce((a,b)=>a+b,0)
+    let acc=0,sent=0,received=0
+    for(const [i,p] of r.daily.entries()){
+     acc+=weights[i]
+     const a=Math.round(r.period_sent*acc/total),b=Math.round(r.period_received*acc/total)
+     p.sent=a-sent;p.bytes=p.sent+b-received;sent=a;received=b
+    }
+    r.period_bytes=sent+received
+   }
    for(const k in totals)totals[k]=sum(rows,r=>r['total_'+k]??r[k]??0)
    totals.period_bytes=totals.period_sent+totals.period_received
    return {user_id:id,period_days:days,rows,totals}
@@ -265,6 +276,7 @@ function operate(p,m,b,q,s,c){
  if(p==='/logs/actions')return logs
  return infrastructure(p,m,b,q,s,c)
 }
+
 
 
 

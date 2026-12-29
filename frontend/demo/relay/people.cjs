@@ -9,6 +9,45 @@ module.exports=(name,s)=>{
   s=s.slice(0,a)+replacement+s.slice(b)
  }
  const lib=name==='UsersPage'?'../../demo/relay/people':'../../../demo/relay/people'
+ if(name==='UserStatsSection'){
+  swap('const [reloadKey,', 'const [period,setPeriod]=useState(30)\n  const [picked,pick]=useState(null)\n  const [reloadKey,')
+  swap('const rows = stats.rows','const rows = stats.rows.map(r=>({...r,period_bytes:period===30?r.period_bytes:(r.daily??[]).slice(-period).reduce((a,p)=>a+p.bytes,0)}))')
+  range('  return (\n    <div className="space-y-3">\n      <UserSection\n        icon={BarChart3}', '      <UserSection\n        icon={Database}',`
+  const series=dailyPoints.slice(-period)
+  const total=series.reduce((s,p)=>s+p.bytes,0)
+  const max=Math.max(1,...series.map(p=>p.bytes))
+  const focus=series.find(p=>p.date===picked)??series.at(-1)
+  const day=d=>d.slice(8,10)+'.'+d.slice(5,7)
+  const down=rows.reduce((s,r)=>s+(period===30?r.period_sent:(r.daily??[]).slice(-period).reduce((a,p)=>a+p.sent,0)),0)
+  return (
+    <div className="rp-stats">
+      <section className="rp-plot">
+       <div className="rp-plot-head"><h3>Трафик по дням</h3>
+        <div role="group" aria-label="Период графика">{[7,14,30].map(n=><button key={n} aria-pressed={period===n} onClick={()=>{setPeriod(n);pick(null)}}>{n} дн.</button>)}</div>
+       </div>
+       {series.length&&total>0?<><div className="rp-numbers">
+         <strong>{formatBytes(total)}</strong><span>Скачано <b>{formatBytes(down)}</b></span><span>Отдано <b>{formatBytes(total-down)}</b></span>
+       </div>
+       <div className="rp-marker" aria-live="polite"><span>Пик · {formatBytes(max)}</span>{day(focus.date)} · {formatBytes(focus.bytes)}</div>
+       <div className="rp-bars" key={period}>{series.map(p=><button key={p.date} aria-label={day(p.date)+' · '+formatBytes(p.bytes)} aria-pressed={focus===p} onPointerEnter={()=>pick(p.date)} onFocus={()=>pick(p.date)} onClick={()=>pick(p.date)}>
+        <span style={{height:Math.max(1,p.bytes/max*100)+'%'}}/></button>)}</div>
+       <div className="rp-axis">{[...new Set([0,Math.floor(series.length/3),Math.floor(2*series.length/3),series.length-1])].map(i=><span key={i}>{day(series[i].date)}</span>)}</div></>:<p className="py-6 text-sm text-muted-foreground">За выбранный период трафика нет</p>}
+       <div className="rp-last">{lastSeen?'Последнее подключение · '+formatDateTime(lastSeen):'Ещё не подключался'}<span>Сессий за 30 дней · {totals.sessions}</span></div>
+      </section>
+`)
+  swap('Трафик 30 дн.', 'За {period} дн.')
+  swap('>Сессий</TableHead>', '>Сессии · 30 дн.</TableHead>')
+ }
+ if(name==='UserConfigsSection')swap('flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2','rp-node flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2')
+ if(name==='UserTrafficSection'){
+  swap('<div className="space-y-4">','<div className="rp-traffic">')
+  swap('description="Общий лимит на все конфиги. По умолчанию без ограничений."', 'description={limitBytes==null?"Без ограничений":consumedBytes>limitBytes?"Лимит превышен":"Осталось "+formatBytes(limitBytes-consumedBytes)+" из "+formatBytes(limitBytes)}')
+  range('<div className="flex flex-wrap items-end justify-between gap-3">','{user.traffic_limit_blocked && (','{user.traffic_counter_reset_at&&<p className="text-xs text-muted-foreground">Счётчик с {formatDate(user.traffic_counter_reset_at)}</p>}')
+ }
+ if(name==='UserAccountSection')swap('<div className="space-y-3">','<div className="rp-layout rp-account">')
+ if(name==='UserRightsSection')swap('<div className="space-y-4">','<div className="rp-layout rp-rights">')
+ if(name==='UserAccessControlSection')swap('<div className="space-y-4">','<div className="rp-layout rp-access">')
+
  if(name==='UsersPage'){
   swap('const [requestsCount, setRequestsCount] = useState(0)', `const [requestsCount, setRequestsCount] = useState(0)
   useEffect(()=>{void readPending('pending').then(setRequestsCount).catch(()=>{})},[requestsOpen])`)
@@ -146,6 +185,8 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
+
 
 
 
