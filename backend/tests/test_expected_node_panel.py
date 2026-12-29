@@ -10,20 +10,27 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth import get_current_user, require_admin
+from app.auth import (
+    create_tg_mini_token,
+    create_user_access_token,
+    get_current_user,
+    require_admin,
+    tg_mini_token_allowed,
+)
 from app.database import Base, get_db
 from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserRole
 from app.routers import client_access, edit_files
 from app.routers import nodes as nodes_router_module
 from app.services.app_setting_store import _set_setting
 from app.services.file_editor import EDITABLE_FILES
-from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node
+from app.services import node_manager
+from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node, get_active_node_id
 from app.services.expected_node import ExpectedNodeMiddleware
 
 
@@ -195,3 +202,76 @@ def test_read_for_another_node_is_refused_but_the_active_node_is_told(client, no
     active = client.get("/api/nodes/active", headers=other)
     assert active.status_code == 200, active.text
     assert active.json()["node"]["id"] == primary.id
+
+
+@pytest.fixture()
+def second_node(db, nodes):
+    return _make_node(db, "Второй", "127.0.0.4")
+
+
+@pytest.fixture()
+def auth_client(db):
+    """Real tokens, no auth overrides: the server itself decides whose node choice counts."""
+    app = FastAPI()
+    app.add_middleware(ExpectedNodeMiddleware)
+    app.dependency_overrides[get_db] = lambda: db
+
+    @app.get("/node")
+    @tg_mini_token_allowed
+    def shown_node(_: User = Depends(get_current_user), session: Session = Depends(get_db)):
+        return {"id": get_active_node(session).id}
+
+    return TestClient(app)
+
+
+def _ask_node(client, token, node_id, **headers):
+    return client.get(
+        "/node", headers={"Authorization": f"Bearer {token}", "X-Work-Node-Id": str(node_id), **headers}
+    )
+
+
+def test_admin_works_with_the_node_named_in_the_request(auth_client, db, admin, nodes, second_node):
+    token = create_user_access_token(admin)
+    primary, _ = nodes
+
+    assert _ask_node(auth_client, token, second_node.id).json() == {"id": second_node.id}
+    assert _ask_node(auth_client, token, primary.id).json() == {"id": primary.id}
+    # Another tab's stale expectation does not matter once the node is named explicitly.
+    both = _ask_node(auth_client, token, second_node.id, **{"X-Expected-Node-Id": str(primary.id)})
+    assert both.json() == {"id": second_node.id}
+    assert get_active_node_id(db) == primary.id
+
+
+def test_work_node_of_a_regular_user_is_ignored(auth_client, db, admin, nodes, second_node):
+    admin.role = UserRole.user
+    db.commit()
+
+    assert _ask_node(auth_client, create_user_access_token(admin), second_node.id).json() == {"id": nodes[0].id}
+
+
+def test_work_node_with_a_mini_app_token_is_ignored(auth_client, db, admin, nodes, second_node):
+    admin.telegram_id = "555"
+    db.commit()
+
+    assert _ask_node(auth_client, create_tg_mini_token("admin", "555"), second_node.id).json() == {"id": nodes[0].id}
+
+
+@pytest.mark.parametrize("target", ["replica", "proxy", "local_disabled", "missing"])
+def test_unusable_work_node_is_refused(auth_client, db, admin, nodes, second_node, monkeypatch, target):
+    node_id = second_node.id
+    if target == "replica":
+        node_id = nodes[1].id
+    elif target == "proxy":
+        second_node.node_kind = "proxy"
+    elif target == "local_disabled":
+        second_node.is_local = True
+        monkeypatch.setattr(node_manager.settings, "local_antizapret_enabled", False)
+    else:
+        node_id = 9999
+    db.commit()
+
+    resp = _ask_node(auth_client, create_user_access_token(admin), node_id)
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "work_node_unavailable"
+    assert get_active_node_id(db) == nodes[0].id

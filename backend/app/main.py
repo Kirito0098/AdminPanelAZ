@@ -25,7 +25,7 @@ from app.middleware.http_security import (
     is_scanner_probe_path,
 )
 from app.middleware.active_session import ActiveSessionMiddleware
-from app.services.expected_node import EXPECTED_NODE_HEADER, ExpectedNodeMiddleware
+from app.services.expected_node import EXPECTED_NODE_HEADER, WORK_NODE_HEADER, ExpectedNodeMiddleware
 from app.services.security_bootstrap import (
     restrict_backup_dir_permissions,
     restrict_sensitive_file_permissions,
@@ -458,6 +458,7 @@ app.add_middleware(
         "X-Captcha-Id",
         "X-Web-Session-Id",
         EXPECTED_NODE_HEADER,
+        WORK_NODE_HEADER,
         "Accept",
     ],
     expose_headers=["Content-Disposition"],
