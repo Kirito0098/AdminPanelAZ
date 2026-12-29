@@ -215,3 +215,24 @@
 .rp-head>[role=checkbox]{position:absolute;right:16px;top:20px}
 .rp-title>div:first-child{padding-right:24px}
 .rp-title>div:last-child{overflow:hidden}
+
+body[data-people] [role=dialog].rp-modal{display:block;width:min(960px,94vw);max-width:960px;height:85dvh;max-height:85dvh;padding:0;overflow:hidden;border-radius:20px;background:hsl(var(--background));box-shadow:0 24px 90px #0007}
+.rp-scroll{height:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.rp-modal .ru-profile{padding:24px;animation:none}
+.rp-modal .ru-profile>div>div:first-child>div:first-child{padding-right:44px}
+.rp-modal>button:last-child{border-radius:50%;background:hsl(var(--secondary));top:12px;right:13px;z-index:25}
+body[data-people] div:has(+.rp-modal){backdrop-filter:blur(5px);background:#07070b99}
+@media(max-width:760px){
+ body[data-people] [role=dialog].rp-modal{width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none}
+ .rp-modal .ru-profile{padding:16px}
+}
+@media(prefers-reduced-motion:no-preference){
+ body[data-people] .rp-modal[data-state=open]{animation:rpIn .2s ease-out}
+ @keyframes rpIn{from{opacity:0;scale:.98}to{opacity:1;scale:1}}
+}
+
+.rp-modal .ru-profile [role=tablist] [role=tab][data-state=active]{color:var(--hot);border-bottom-color:currentColor}
+.rp-modal .ru-profile>div>div:first-child>div:first-child{padding-right:44px}
+.rp-modal .ru-profile>div>div:first-child>.grid{padding-right:0}
+.rp-modal .ru-profile [role=tabpanel]{padding-bottom:18px}
+

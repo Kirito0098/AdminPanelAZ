@@ -42,7 +42,30 @@ module.exports=(name,s)=>{
       {detailId!=null&&<div className="ru-profile"><Back onBack={requestCloseDetail}/>
           `)
   swap(') : null}\n      </AppDialog>', '</div>}')
-  swap('onBack={closeDetail}','onBack={requestCloseDetail}')
+  s="import {Dialog as ProfileDialog,DialogContent as ProfileContent,DialogTitle as ProfileTitle} from '@/components/ui/dialog'\n"+s
+  swap('const closeDetail = useCallback(() => {',`const [popupId,setPopupId]=useState<number|null>(null)
+  const closeDetail = useCallback(() => {
+    cardDirtyRef.current=false
+    if(popupId!=null){setPopupId(null);return}`)
+  swap("void navigate('/users', { replace: true })\n  }, [navigate])","void navigate('/users', { replace: true })\n  }, [navigate,popupId])")
+  range('const openDetail = useCallback(', 'const detailId = useMemo', 'const openDetail = setPopupId\n  ')
+  swap('const detailId = useMemo', 'const pageId = useMemo')
+  swap('useDirectoryPosition(detailId)', 'const detailId=pageId??popupId\n  useDirectoryPosition(pageId)')
+  swap('hidden={detailId!=null}', 'hidden={pageId!=null}')
+  swap('<div className="ru-profile"><Back onBack={requestCloseDetail}/>','<ProfileFrame modal={pageId==null} close={requestCloseDetail}>')
+  swap('</div>}\n\n      <ConfirmDialogHost','</ProfileFrame>}\n\n      <ConfirmDialogHost')
+  s+=`
+function ProfileFrame({modal,close,children}){
+ if(!modal)return <div className="ru-profile"><Back onBack={close}/>{children}</div>
+ return <ProfileDialog open onOpenChange={v=>{if(!v)close()}}>
+  <ProfileContent className="rp-modal" aria-describedby={undefined}>
+   <ProfileTitle className="sr-only">Профиль абонента</ProfileTitle>
+   <div className="rp-scroll"><div className="ru-profile">{children}</div></div>
+  </ProfileContent>
+ </ProfileDialog>
+}`
+
+
  }
  if(name==='CreateUserDialog'){
   range('title={\n        approveRequest','icon={UsersIcon}',`title={approveRequest?'Одобрение заявки':'Новый абонент'}
@@ -123,6 +146,7 @@ module.exports=(name,s)=>{
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
+
 
 
 
