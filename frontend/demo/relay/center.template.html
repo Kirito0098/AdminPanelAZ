@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay · Центр разработки</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101012;color:#f2f2f4;font:14px/1.5 Inter,"Segoe UI",sans-serif;--muted:#a9a9b5;--line:#313136;--panel:#19191c;--orange:#ff873f;color-scheme:dark}
+a{color:inherit;text-decoration:none}a:hover,button:hover{color:var(--orange)}button,input,textarea,select,.btn{font:inherit;background:#141416;border:1px solid var(--line);border-radius:9px;color:inherit;padding:9px 13px;max-width:100%;min-width:0}button,select,summary{cursor:pointer}:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+header,.row,.tools,.links,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);background:#151517;padding:14px 24px}header b{font-size:21px;letter-spacing:-.8px}i,.hot,.links a{color:var(--orange)}.brand span{border-left:1px solid #444;padding-left:13px;color:#ccc}.end{margin-left:auto}header button,header .btn{font-size:13px}
+.layout{display:grid;grid-template-columns:244px minmax(0,1fr);min-height:calc(100vh - 70px)}
+aside{background:#151517;border-right:1px solid var(--line);padding:24px 12px}
+nav a{display:flex;align-items:center;gap:9px;padding:11px 12px;border-radius:10px;color:#cccdd4}nav a[aria-current=true]{color:var(--orange);background:#ff84351a}nav small{margin-left:auto;font-size:12px}
+nav svg{width:17px;height:17px;flex:none}nav a:nth-child(6),nav a:nth-child(10){margin-top:20px}
+main{width:100%;max-width:1340px;padding:30px clamp(18px,3vw,48px);margin:0 auto;min-width:0;overflow-wrap:anywhere}
+h1,h2,p{margin:0}h1{font-size:28px;letter-spacing:-.9px}h2{font-size:17px;letter-spacing:-.3px}p,small,footer,label,#status{color:var(--muted)}p{margin-top:5px}small,footer,#status{font-size:13px}
+.tools{margin:22px 0 16px}.tools input{flex:1;min-width:170px}.tools select{max-width:100%}.tools button{background:transparent}
+.panel,details,.metric{border:1px solid var(--line);border-radius:15px;background:var(--panel);margin-bottom:12px}.panel,.metric{padding:19px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.metric b{display:block;font-size:26px;margin:6px 0;font-weight:600}.track{height:5px;background:#35353a;border-radius:5px;overflow:hidden}.track div{height:100%;background:var(--orange)}
+.next{display:flex;align-items:center;justify-content:space-between;gap:14px;border-color:#694027;background:linear-gradient(110deg,#291e19,#19191c);margin:4px 0 24px}.primary{background:var(--orange);color:#171310;font-weight:600;white-space:nowrap}.primary:hover{color:black;background:#ffa566}
+summary,.entry{display:grid;grid-template-columns:85px minmax(0,1fr) 155px 132px 15px;align-items:center;gap:10px;padding:15px 18px;list-style:none}summary:after{content:'+';color:var(--muted);font-size:18px}details[open] summary:after{content:'−'}details[open] summary{border-bottom:1px solid var(--line)}summary:hover{color:var(--orange)}
+small.ok{color:#5ad8ac}.entry{grid-template-columns:minmax(0,1fr) 160px 128px auto;border-top:1px solid var(--line);padding-inline:0}.entry:last-child{padding-bottom:0}.entry:first-child{border:0}.panel h2{margin-bottom:12px}.entry a{color:var(--orange)}
+.inside{padding:18px;display:grid;gap:16px}.links{font-size:13px}.links a:hover{text-decoration:underline}.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}.cols b{font-size:13px;color:#ceced7}.cols p{color:#f0f0f3}.sample{border-radius:10px;background:#101012;padding:15px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.sample .tag{border-radius:7px;background:#ff84351d;color:var(--orange);padding:4px 9px}.sample button:disabled{opacity:.5}.sample .active{color:var(--orange);border-color:#a85c28}
+label{display:grid;gap:5px;font-size:13px}textarea,select{color:white}textarea{width:100%;resize:vertical;min-height:74px}.edits{display:grid;grid-template-columns:minmax(140px,200px) 1fr;gap:12px;align-items:start;border-top:1px solid var(--line);padding-top:14px}
+footer{padding-top:14px}footer a{color:#edaf80}#mobile{display:none}.count{margin:12px 0}
+@media(max-width:1030px){.layout{grid-template-columns:1fr}aside{display:none}#mobile{display:block;width:100%;margin-bottom:15px}main{padding-top:18px}}
+@media(max-width:740px){header{padding:12px;gap:6px}.brand{width:100%}header button,header .btn{padding:7px 9px;font-size:12px}.metrics,.cols,.edits{grid-template-columns:1fr;gap:10px}.metric{margin:0;padding:13px}.metric b{display:inline;font-size:18px;float:right;margin:0}.track{clear:both;margin-top:12px}.next{flex-wrap:wrap;margin-top:12px}.links{gap:9px}summary{grid-template-columns:1fr 1fr 16px;gap:4px;padding:12px}summary b{grid-row:2;grid-column:1/4}summary:after{grid-column:3;grid-row:1}summary small:last-child{grid-column:1/4}.entry{grid-template-columns:1fr 1fr;gap:5px}h1{font-size:23px}.tools{gap:6px}.tools input{flex-basis:100%}.tools select{flex:1;min-width:130px}main{padding:14px}.panel,.inside{padding:14px}.end{margin-left:0}}
+dialog{width:min(450px,94%);border:1px solid var(--line);border-radius:16px;background:var(--panel);padding:18px}dialog button{float:right;margin-left:12px}dialog::backdrop{background:#0009}
+</style>
+<header><a href="#overview" class="brand"><b><i>///</i> Relay</b><span>Центр разработки</span></a><span id="status" role="status" class="end"></span><a class="btn" href="Relay.html">Открыть демо ↗</a><button id="save">Экспорт</button><button id="load">Импорт</button><input id="file" type="file" accept=".json" hidden></header>
+<div class="layout"><aside><nav></nav></aside><main>
+<select id="mobile" aria-label="Раздел центра"></select>
+<h1></h1><p id="subtitle"></p>
+<div class="tools"><input type="search" aria-label="Поиск" placeholder="Поиск по названию, ID или описанию"><select id="area" aria-label="Раздел панели"></select><select id="filter" aria-label="Статус"></select><button id="reset">Сбросить</button></div>
+<div id="content"></div>
+<footer>Сводка по файлам проекта. Изменения реестров сохраняются в браузере. Экспорт центра и отметки двух карт ведутся отдельно. <a href="relay/CENTER.md">Как обновлять центр ↗</a></footer>
+</main></div>
+<script>
+const {tasks,records,design,next,routes,components,statuses,links:extraLinks}=/*DATA*/
+const titles={overview:'Обзор проекта',design:'Карта дизайна',features:'Функциональность',tech:'Технические доработки',ui:'Компоненты',tests:'Тестирование',security:'Безопасность',perf:'Производительность',adr:'Решения',migration:'План миграции',ideas:'Бэклог идей'}
+const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 5h18v14H3z M3 10h18 M9 10v9','M3 6l2 2 4-5 M12 6h9 M3 16l2 2 4-5 M12 16h9','M8 5l-6 7 6 7 M16 5l6 7-6 7 M14 3l-4 18','M12 2L2 8l10 6 10-6z M2 13l10 6 10-6 M2 17l10 6 10-6','M5 4h14v18H5z M9 12l2 2 5-6','M12 2L4 5v7q0 6 8 10 8-4 8-10V5z M8 11l3 3 5-5','M2 12h5l3-9 4 18 3-9h5','M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h3','M3 7h17l-4-4 M21 17H4l4 4','M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9z M10 21h4']
+const $=s=>document.querySelector(s),el=(tag,text='',cls='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=text;return e}
+function link(text,url,cls=''){let a=el('a',text,cls);a.href=url;return a}
+const root=$('#content'),area=$('#area'),filter=$('#filter'),search=$('input[type=search]'),lookup=id=>tasks.find(t=>t.id===id)
+const baseline=structuredClone(records),storage='relay-center-1',pair=r=>({status:r.status,note:r.note})
+function changes(){return {version:'center-1',changes:records.flatMap((r,i)=>{const before=pair(baseline[i]),after=pair(r);return before.status===after.status&&before.note===after.note?[]:[{id:r.id,before,after}]})}}
+function merge(patch){
+ if(patch.version!=='center-1'||!Array.isArray(patch.changes))throw Error('Выберите экспорт центра')
+ const copy=structuredClone(records)
+ for(const {id,before,after} of patch.changes){
+  const r=copy.find(r=>r.id===id)
+  if(!r)throw Error('Нет записи '+id)
+  for(const k of ['status','note']){
+   if(before[k]===after[k])continue
+   if(r[k]!==before[k]&&r[k]!==after[k])throw Error('Конфликт '+id+' · проверьте экспорт')
+   r[k]=after[k]
+  }
+  if(!statuses.includes(r.status)||typeof r.note!=='string'||r.status==='Проверено'&&!r.note.trim())throw Error('Неверные данные '+id)
+ }
+ copy.forEach((v,i)=>Object.assign(records[i],v))
+}
+let locked=false
+try{merge(JSON.parse(localStorage.getItem(storage)||'{"version":"center-1","changes":[]}'))}catch(e){locked=true;$('#status').textContent=e.message}
+function persist(){
+ try{localStorage.setItem(storage,JSON.stringify(changes()));$('#status').textContent='Сохранено в браузере'}catch{$('#status').textContent='Только в памяти · экспортируйте изменения'}
+}
+$('#save').onclick=()=>{const a=link('','');a.href=URL.createObjectURL(new Blob([locked?localStorage.getItem(storage):JSON.stringify(changes(),null,2)],{type:'application/json'}));a.download='relay-center-changes.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+$('#load').onclick=()=>$('#file').click()
+$('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(locked)throw Error('Сначала сохраните конфликтующий экспорт');merge(JSON.parse(await f.text()));persist();render()}catch(err){alert(err.message)}e.target.value=''}
+const sections=[...new Set(tasks.map(t=>t.section))]
+area.add(new Option('Все разделы',''));sections.forEach(s=>area.add(new Option(s,s)))
+const pages=routes.map(([title,route])=>({title,route,status:design.includes(route)?'Обновлено':route===next?'Далее':'В очереди'}))
+const related=t=>records.filter(r=>r.ids.includes(t.id))
+const pageTasks=route=>tasks.filter(t=>(t.route===route&&t.section!=='Общее')||extraLinks[route]?.includes(t.id))
+let tab,focus
+function data(k){return k==='design'?pages:['tech','features','tests'].includes(k)?tasks:records.filter(r=>r.kind===k)}
+Object.entries(titles).forEach(([k,name],i)=>{
+ const a=link('','#'+k)
+ a.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="'+paths[i]+'"/></svg>'
+ a.append(name,el('small',data(k).length||''));$('nav').append(a);$('#mobile').add(new Option(name,k))
+})
+function metric(name,n,total,url){
+ const a=link('',url,'metric'),bar=el('div','','track'),fill=el('div')
+ fill.style.width=(100*n/(total||1))+'%';bar.append(fill);a.append(el('small',name),el('b',n+' / '+total),bar);return a
+}
+function overview(){
+ const p0=tasks.filter(t=>t.priority==='P0'&&t.verification!=='Проверено')
+ const m=el('div','','metrics')
+ m.append(metric('Обновлено в демо',design.length,pages.length,'#design'),metric('Реализовано в панели',tasks.filter(t=>t.implementation==='Реализовано').length,tasks.length,'#tech'),metric('Проверено в панели',tasks.filter(t=>t.verification==='Проверено').length,tasks.length,'#tests'))
+ const n=el('div','','panel next'),info=el('div')
+ info.append(el('small','Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
+ n.append(info,link('Открыть раздел →','#design:'+next,'btn primary'))
+ const box=el('div','','panel')
+ box.append(el('h2','Перенос по разделам'))
+ for(const s of sections){
+  const list=tasks.filter(t=>t.section===s),row=el('div','','entry'),done=list.filter(t=>t.verification==='Проверено').length
+  row.append(link(s,'#features:'+list[0].id),el('small','Задач · '+list.length),el('small','Проверено · '+done),link('Открыть →','#tech:'+list[0].id));box.append(row)
+ }
+ root.append(m,n,box,el('h2','До выпуска · '+p0.length+' открытых задач P0'),el('p','Приоритет переноса не означает подтверждённую ошибку в рабочей панели.','count'))
+ p0.forEach(t=>card(t,'tech'))
+}
+function block(label,text){const div=el('div');div.append(el('b',label),el('p',text));return div}
+function preview(r){
+ const s=el('div','','sample')
+ if(r.component==='table'){const c=el('input');c.type='checkbox';c.setAttribute('aria-label','Выбрать пример');const n=el('span','Выбрано 0 из 1');c.onchange=()=>n.textContent='Выбрано '+Number(c.checked)+' из 1';s.append(c,'Амстердам',n)}
+ if(r.component==='dialog'){const b=el('button','Открыть пример'),d=el('dialog'),close=el('button','Закрыть ×');close.onclick=()=>d.close();b.onclick=()=>d.showModal();d.append(close,el('h2','Проверка маршрута · Москва → Амстердам'),el('p','Пример окна. Для выхода нажмите Esc.'));s.append(b,d)}
+ if(r.component==='badge')s.append(el('span','Проблема','tag'),el('span','Хельсинки · нет связи с резервом'))
+ if(r.component==='input'){const l=el('label','Адрес VPN'),i=el('input');i.placeholder='vpn.example.test';l.append(i);s.append(l)}
+ if(r.component==='button'){const b=el('button','Сохранить','primary'),c=el('button','Отмена'),msg=el('small');b.onclick=()=>{b.disabled=true;msg.textContent='Пример сохранения'};c.onclick=()=>{b.disabled=false;msg.textContent=''};s.append(b,c,msg)}
+ if(r.component==='tabs')for(const title of ['Обзор','Прокси','Схема']){const b=el('button',title);b.onclick=()=>{for(const t of s.children)t.classList.toggle('active',t===b)};s.append(b);if(title==='Обзор')b.click()}
+ return s
+}
+function edit(r,badge){
+ const e=el('div','','edits'),left=el('label','Статус записи'),right=el('label','Решение или результат проверки'),select=el('select'),note=el('textarea')
+ statuses.forEach(s=>select.add(new Option(s,s)));select.value=r.status;note.value=r.note
+ select.disabled=note.disabled=locked
+ select.onchange=()=>{if(select.value==='Проверено'&&!note.value.trim()){select.value=r.status;alert('Укажите результат проверки в заметке.');return}badge.textContent=r.status=select.value;persist();if(filter.value)render()}
+ note.oninput=()=>{r.note=note.value;if(!r.note.trim()&&r.status==='Проверено')badge.textContent=select.value=r.status='К проверке';persist()}
+ left.append(select);right.append(note);e.append(left,right);return e
+}
+function status(t,k){return k==='tech'?t.implementation:k==='tests'?t.verification:k==='features'?t.priority:t.status}
+function card(t,k){
+ const d=el('details'),head=el('summary'),body=el('div','','inside'),links=el('div','','links'),cols=el('div','','cols')
+ const badge=el('small',status(t,k)),id=t.id||t.route
+ head.append(el('small',t.id||'Экран','hot'),el('b',t.title),el('small',t.section||t.route||t.ids.join(' · ')),badge)
+ d.append(head,body);root.append(d)
+ if(t.route){
+  links.append(link('Дизайн ↗','Relay-map.html#'+t.route),link('Демо ↗','Relay.html#'+t.route))
+  if(t.id){
+   links.append(link('Задача '+t.id+' ↗','Relay-tech.html#'+t.id))
+   if(k==='features')cols.append(block('В рабочем коде',t.existing),block('В демо',t.demo))
+   if(k==='tech')cols.append(block('Интерфейс',t.frontend),block('Backend и API',t.api),block('Данные',t.storage),block('Зависимости',t.depends))
+   if(k==='tests')cols.append(block('Сценарий',t.acceptance),block('Риск',t.risk))
+   if(k!=='tests')body.append(block('Критерий приёмки',t.acceptance))
+   for(const r of related(t))links.append(link(titles[r.kind]+' · '+r.id,'#'+r.kind+':'+r.id))
+  }else{
+   const list=pageTasks(t.route)
+   if(!list.length)body.append(el('p','Отдельной задачи для этого адреса пока нет.'))
+   for(const task of list){
+    body.append(block(task.id+' · '+task.title,task.acceptance))
+    links.append(link('Функции '+task.id,'#features:'+task.id),link('Задача '+task.id,'#tech:'+task.id),link('Тест '+task.id,'#tests:'+task.id))
+    for(const r of related(task))if(!links.querySelector('[href="#'+r.kind+':'+r.id+'"]'))links.append(link(titles[r.kind]+' · '+r.id,'#'+r.kind+':'+r.id))
+   }
+  }
+  if(cols.children.length)body.prepend(cols)
+  body.append(links)
+ }else{
+  cols.append(block(k==='ideas'?'Предложение':'Контекст',t.body),block(k==='adr'?'Решение':'Что проверить',t.check))
+  if(t.component){body.append(preview(t));links.append(link('Исходник · '+t.component,'../../'+components[t.id]))}
+  for(const key of t.ids)links.append(link(key+' · '+lookup(key).title,'#features:'+key))
+  body.append(cols,links,edit(t,badge))
+ }
+ if(id===focus){d.open=true;requestAnimationFrame(()=>d.scrollIntoView({block:'nearest'}))}
+}
+function render(){
+ root.replaceChildren()
+ if(tab==='overview'){overview();return}
+ const q=search.value.trim().toLowerCase()
+ const items=data(tab).filter(t=>(!area.value||[t.section,...(t.ids||[]).map(id=>lookup(id).section)].includes(area.value))&&(!filter.value||status(t,tab)===filter.value)&&[...Object.values(t),...(t.ids||[]).map(id=>lookup(id).title)].join(' ').toLowerCase().includes(q))
+ const bar=el('div','','row count');bar.append(el('small','Показано '+items.length+' из '+data(tab).length))
+ if(tab==='design'||['features','tech','tests'].includes(tab))bar.append(link(tab==='design'?'Открыть карту дизайна ↗':'Открыть техническую карту ↗',tab==='design'?'Relay-map.html':'Relay-tech.html','end hot'))
+ root.append(bar)
+ if(!items.length)root.append(el('p','Нет совпадений. Сбросьте фильтры или измените запрос.'))
+ items.forEach(t=>card(t,tab))
+}
+function go(){
+ const [name,id]=location.hash.slice(1).split(':')
+ tab=Object.hasOwn(titles,name)?name:'overview';focus=id
+ $('#mobile').value=tab
+ document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.hash==='#'+tab))
+ $('h1').textContent=titles[tab]
+ $('#subtitle').textContent=({overview:'Готовность демо и перенос в рабочую панель учитываются отдельно.',design:'Все точки входа из меню демо. Раскройте экран для перехода к связанным задачам.',tech:'Статусы из technical.json. Изменения в браузере технической карты попадут сюда после обновления файлов.',features:'Сравнение рабочего кода и демо по задачам переноса.',tests:'Критерии приёмки рабочей панели. Проверки прототипа ведутся в карте дизайна.',ui:'Интерактивные образцы поведения. Реализацию сверяйте по ссылкам на компоненты.',perf:'План измерений. Фактические значения заносите после замеров на стенде.',security:'Сценарии для проверки прав и доступа на тестовых данных.',adr:'Решения прототипа и вопросы для согласования перед переносом.',migration:'План проверки обновления и восстановления на стенде.',ideas:'Предложения для обсуждения. После согласования свяжите идею с задачей переноса.'})[tab]
+ $('.tools').style.display=tab==='overview'?'none':'flex'
+ search.value=area.value='';area.hidden=tab==='design'
+ filter.replaceChildren(new Option(tab==='features'?'Все приоритеты':'Все статусы',''))
+ for(const s of new Set(data(tab).map(t=>status(t,tab))))filter.add(new Option(s,s))
+ if(id&&['features','tech','tests'].includes(tab))area.value=lookup(id)?.section||''
+ window.scrollTo(0,0);render()
+}
+search.oninput=area.onchange=filter.onchange=()=>{focus=null;render()}
+$('#reset').onclick=()=>{focus=null;area.value=filter.value=search.value='';render()}
+$('#mobile').onchange=e=>location.hash=e.target.value
+window.onhashchange=go;go()
+</script></html>

@@ -43,7 +43,7 @@ dialog{background:var(--card);border:1px solid var(--line);border-radius:18px;ma
 <header><div class="brand"><svg width="32" height="28" viewBox="0 0 34 26" fill="currentColor"><path d="M0 24 12 2h7L7 24zm11 0L23 2h7L18 24zm11 0 4-7h8l-4 7z"/></svg>Relay</div><span>Карта дизайна</span><div class="end"></div><small id="saveState"></small><button id="export" title="Скачать JSON с отметками и заметками">Экспорт</button><button id="import">Импорт</button><input type="file" id="file" hidden accept=".json"></header>
 <div class="shell"><aside><input type="search" id="search" placeholder="Найти раздел" aria-label="Найти раздел"><nav id="rail"></nav></aside>
 <main><article><label class="compact" for="jump">Карта дизайна · разделы демо</label><select id="jump"></select>
-<div class="head"><div><h1 id="page"></h1><small id="path"></small></div><div class="row"><a class="link" id="tech" href="Relay-tech.html">Техническая карта</a><a class="link" id="demo" target="_blank" rel="noopener">Открыть демо ↗</a></div></div>
+<div class="head"><div><h1 id="page"></h1><small id="path"></small></div><div class="row"><a class="link" id="center" href="Relay-center.html">Центр разработки</a><a class="link" id="tech" href="Relay-tech.html">Техническая карта</a><a class="link" id="demo" target="_blank" rel="noopener">Открыть демо ↗</a></div></div>
 <div class="tabs"><button>Проверки</button><button>Правила Relay</button><button>Примеры</button></div>
 <div id="view"></div></article></main></div>
 <div role="status" id="notice"></div><dialog><button>Закрыть ×</button><img alt=""></dialog>
@@ -206,6 +206,7 @@ function rail(){
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
 function openPage(n){
  i=n;$('#jump').value=n;$('#page').textContent=pages[i][0];$('#path').textContent='Relay.html#'+key(i)
+ $('#center').href='Relay-center.html#design:'+key(i)
  $('#tech').href='Relay-tech.html#'+key(i)
  $('#demo').href='Relay.html#'+key(i)
  rail();render();$('main').scrollTop=0;window.scrollTo(0,0)
