@@ -303,6 +303,7 @@ export interface UserUpdatePayload {
   config_quota?: number | null
   can_create_configs?: boolean
   can_manage_configs?: boolean
+  tg_reminders_enabled?: boolean
   visible_vpn_profiles?: VisibleVpnProfilesPolicy | null
   panel_login_enabled?: boolean
   /** Stage 3: лимит трафика пользователя (null — снять ограничение). */
@@ -924,6 +925,14 @@ export interface AdminNotifyGroupInfo {
   keys: string[]
 }
 
+/** Напоминания абонентам: за сколько дней, как часто повторять, порог лимита трафика. */
+export interface ReminderSettings {
+  access_days: number
+  cert_days: number
+  repeat_days: number
+  traffic_percent: number
+}
+
 export interface AdminNotifySettings {
   telegram_id: string
   recipient_user_ids: number[]
@@ -934,6 +943,7 @@ export interface AdminNotifySettings {
   events: AdminNotifyEventItem[]
   groups?: AdminNotifyGroupInfo[]
   node_offline_grace_seconds: number
+  user_reminders?: ReminderSettings | null
 }
 
 /** GET /users/telegram-linked — минимальная строка для страницы Telegram. */
@@ -2854,6 +2864,7 @@ export interface UserProvisionSummary {
   /** Права абонента на свои конфиги (панель и Telegram Mini App). */
   can_create_configs?: boolean
   can_manage_configs?: boolean
+  tg_reminders_enabled?: boolean
   /** Stage 3: админская приостановка доступа. */
   suspended_at?: string | null
   suspend_reason?: string | null

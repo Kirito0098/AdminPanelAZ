@@ -19,7 +19,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { copyText } from '@/lib/clipboard'
 import { notifyRecipientsSummary } from './notifyRecipients'
-import type { AdminNotifySettings, TelegramLinkedUser, TelegramSettings } from '@/types'
+import type { AdminNotifySettings, ReminderSettings, TelegramLinkedUser, TelegramSettings } from '@/types'
 
 export type TelegramAuthMethod = 'oidc' | 'legacy' | 'none'
 
@@ -44,6 +44,33 @@ function graceSecondsToMinutes(seconds: number | null | undefined): string {
   return String(Math.max(1, Math.round((seconds ?? 180) / 60)))
 }
 
+export const REMINDER_LIMITS: Record<keyof ReminderSettings, { min: number; max: number }> = {
+  access_days: { min: 1, max: 90 },
+  cert_days: { min: 1, max: 90 },
+  repeat_days: { min: 1, max: 30 },
+  traffic_percent: { min: 50, max: 99 },
+}
+
+const REMINDER_KEYS = Object.keys(REMINDER_LIMITS) as (keyof ReminderSettings)[]
+
+export type ReminderForm = Record<keyof ReminderSettings, string>
+
+function reminderForm(saved: ReminderSettings | null | undefined): ReminderForm | null {
+  if (!saved) return null
+  return Object.fromEntries(REMINDER_KEYS.map((key) => [key, String(saved[key])])) as ReminderForm
+}
+
+/** Пустое или нечисловое поле остаётся прежним, число вне границ — ближайшая граница. */
+function parseReminderForm(form: ReminderForm, saved: ReminderSettings): ReminderSettings {
+  const next = { ...saved }
+  for (const key of REMINDER_KEYS) {
+    const parsed = Number.parseInt(form[key], 10)
+    const { min, max } = REMINDER_LIMITS[key]
+    if (Number.isFinite(parsed)) next[key] = Math.max(min, Math.min(max, parsed))
+  }
+  return next
+}
+
 export function useTelegramSettings() {
   const { success, error: notifyError } = useNotifications()
   const [settings, setSettings] = useState<TelegramSettings | null>(null)
@@ -64,6 +91,7 @@ export function useTelegramSettings() {
   const [acceptAccessRequests, setAcceptAccessRequests] = useState(false)
   const [pendingRequestCap, setPendingRequestCap] = useState(50)
   const [nodeOfflineGraceMinutes, setNodeOfflineGraceMinutes] = useState('3')
+  const [userReminders, setUserReminders] = useState<ReminderForm | null>(null)
   const [saving, setSaving] = useState(false)
   const [savingInteractive, setSavingInteractive] = useState(false)
   const [savingAccessRequests, setSavingAccessRequests] = useState(false)
@@ -110,6 +138,7 @@ export function useTelegramSettings() {
     setNotifyRecipientIdsState(notify.recipient_user_ids ?? [])
     setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
     setNodeOfflineGraceMinutes(graceSecondsToMinutes(notify.node_offline_grace_seconds))
+    setUserReminders(reminderForm(notify.user_reminders))
   }, [])
 
   /** Только список администраторов: набранные настройки не трогаются. */
@@ -207,6 +236,12 @@ export function useTelegramSettings() {
     setNotifyRecipientIdsState([])
     setNotifyRecipientsAll(true)
   }, [])
+  const savedReminders = adminNotify?.user_reminders
+  const remindersChanged = Boolean(
+    savedReminders &&
+      userReminders &&
+      REMINDER_KEYS.some((key) => userReminders[key].trim() !== String(savedReminders[key])),
+  )
   const notifySettingsDirty = useMemo(() => {
     if (!adminNotify) return false
     const savedAll = Boolean(adminNotify.recipient_user_ids_all)
@@ -216,8 +251,16 @@ export function useTelegramSettings() {
     for (const [key, saved] of savedEvents) {
       if (Boolean(eventToggles[key]) !== saved) return true
     }
+    if (remindersChanged) return true
     return nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
-  }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes])
+  }, [
+    adminNotify,
+    notifyRecipientsAll,
+    notifyRecipientIds,
+    eventToggles,
+    nodeOfflineGraceMinutes,
+    remindersChanged,
+  ])
   const hasUnsavedChanges = useMemo(() => {
     if (notifySettingsDirty || botToken || oidcClientSecret) return true
     if (!settings) return false
@@ -330,6 +373,9 @@ export function useTelegramSettings() {
           recipient_user_ids_all: notifyRecipientsAll,
           events: eventToggles,
           ...(graceChanged ? { node_offline_grace_seconds: graceMinutes * 60 } : {}),
+          ...(remindersChanged && userReminders && savedReminders
+            ? { user_reminders: parseReminderForm(userReminders, savedReminders) }
+            : {}),
         }),
         tgChanged ? updateTelegramSettings(tgPatch) : Promise.resolve(settings),
       ])
@@ -541,6 +587,8 @@ export function useTelegramSettings() {
     eventToggles,
     setEventToggles,
     nodeOfflineGraceMinutes,
+    userReminders,
+    setUserReminders,
     setNodeOfflineGraceMinutes,
     saving,
     savingInteractive,

@@ -26,7 +26,13 @@ import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { applyGroupToggle, enabledCount, isIndeterminate, notifyGroupTitle } from './notifyGroups'
 import type { AdminNotifyEventItem } from '@/types'
-import type { TelegramAuthMethod, TelegramSection, TelegramSettingsHook } from './useTelegramSettings'
+import {
+  REMINDER_LIMITS,
+  type ReminderForm,
+  type TelegramAuthMethod,
+  type TelegramSection,
+  type TelegramSettingsHook,
+} from './useTelegramSettings'
 
 interface TelegramSettingsPanelProps {
   tg: TelegramSettingsHook
@@ -204,6 +210,46 @@ function NodeOfflineGraceBlock({ tg }: { tg: TelegramSettingsHook }) {
           </Button>
         ))}
       </div>
+    </div>
+  )
+}
+
+const REMINDER_FIELDS: { key: keyof ReminderForm; label: string }[] = [
+  { key: 'access_days', label: 'Срок доступа: за сколько дней' },
+  { key: 'cert_days', label: 'Сертификат OpenVPN: за сколько дней' },
+  { key: 'repeat_days', label: 'Повторять раз в N дней' },
+  { key: 'traffic_percent', label: 'Лимит трафика клиента, %' },
+]
+
+function UserRemindersBlock({ tg }: { tg: TelegramSettingsHook }) {
+  const form = tg.userReminders
+  if (!form) return null
+  return (
+    <div className="space-y-3 border-t pt-4">
+      <p className="text-sm font-medium">Напоминания абонентам</p>
+      <p className="text-xs text-muted-foreground">
+        Бот пишет абонентам с привязанным Telegram. Выключить всем — модуль «Напоминания
+        self-service» в разделах панели, одному — в карточке абонента, вкладка «Права».
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {REMINDER_FIELDS.map(({ key, label }) => (
+          <div key={key} className="space-y-1">
+            <Label htmlFor={`reminder-${key}`}>{label}</Label>
+            <Input
+              id={`reminder-${key}`}
+              type="number"
+              min={REMINDER_LIMITS[key].min}
+              max={REMINDER_LIMITS[key].max}
+              className="w-24"
+              value={form[key]}
+              onChange={(e) => tg.setUserReminders({ ...form, [key]: e.target.value })}
+            />
+          </div>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        О 80% и 95% общего лимита трафика абонента бот пишет один раз, эти поля на них не влияют.
+      </p>
     </div>
   )
 }
@@ -956,6 +1002,8 @@ export default function TelegramSettingsPanel({ tg, activeTab, onNavigate }: Tel
                   </>
                 )}
               </div>
+
+              <UserRemindersBlock tg={tg} />
 
               <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
                 <div className="flex items-start gap-2">

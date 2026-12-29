@@ -417,6 +417,33 @@ describe('useTelegramSettings: сохранение уведомлений', () 
     expect(api.updateAdminNotifySettings.mock.calls[0][0]).toMatchObject({ node_offline_grace_seconds: 300 })
   })
 
+  it('напоминания: число вне границ прижимается, пустое поле остаётся прежним', async () => {
+    const saved = { access_days: 7, cert_days: 7, repeat_days: 1, traffic_percent: 90 }
+    api.getAdminNotifySettings.mockResolvedValue(makeNotify({ user_reminders: saved }))
+    const { result } = renderHook(() => useTelegramSettings())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.notifySettingsDirty).toBe(false)
+
+    act(() =>
+      result.current.setUserReminders({
+        access_days: '14',
+        cert_days: '',
+        repeat_days: '99',
+        traffic_percent: '90',
+      }),
+    )
+    expect(result.current.notifySettingsDirty).toBe(true)
+    await act(async () => {
+      await result.current.handleSaveAdminNotify({
+        preventDefault: () => {},
+      } as unknown as FormEvent)
+    })
+
+    expect(api.updateAdminNotifySettings.mock.calls[0][0]).toMatchObject({
+      user_reminders: { access_days: 14, cert_days: 7, repeat_days: 30, traffic_percent: 90 },
+    })
+  })
+
   it('частичный сбой и повтор списка админов не стирают несохранённые поля бота', async () => {
     const { result } = renderHook(() => useTelegramSettings())
     await waitFor(() => expect(result.current.loading).toBe(false))

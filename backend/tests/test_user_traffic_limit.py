@@ -32,6 +32,7 @@ from app.models import (
 )
 from app.routers import users as users_router
 from app.routers.users import require_admin
+from app.services import user_traffic_limit
 from app.services.traffic.collector import TrafficCollectorService, record_traffic_poll
 from app.services.user_traffic_limit import (
     reset_user_traffic_counter,
@@ -497,3 +498,20 @@ def test_first_poll_counts_a_wireguard_client_created_after_the_previous_one(db,
 
     totals = {row.common_name: row.total_received for row in db.query(UserTrafficStatProtocol)}
     assert totals == {"old": 0, "new": 500}
+
+
+def test_admin_switch_mutes_traffic_messages_of_the_subscriber(api, db, regular_user, monkeypatch):
+    sent: list[str] = []
+    monkeypatch.setattr(user_traffic_limit, "_get_setting", lambda *_a, **_k: "token")
+    monkeypatch.setattr(user_traffic_limit, "send_tg_message", lambda _token, _chat, text: sent.append(text))
+    regular_user.telegram_id = "777"
+    db.commit()
+
+    for enabled in (False, True):
+        r = api.patch(f"/api/users/{regular_user.id}", json={"tg_reminders_enabled": enabled})
+        assert r.status_code == 200, r.text
+        db.refresh(regular_user)
+        assert regular_user.has_tg_notify_event("access_expiry_reminder") is enabled
+        user_traffic_limit._notify_owner(db, regular_user, f"enabled={enabled}")
+
+    assert sent == ["enabled=True"]

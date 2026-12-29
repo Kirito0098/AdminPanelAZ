@@ -21,6 +21,7 @@ import type {
   CloudflareProxySettingsUpdatePayload,
   GeoIpStatus,
   CloudflareProxyRefreshResponse,
+  ReminderSettings,
   TelegramSettings,
   TelegramLinkCodeResponse,
   TelegramBotInfo,
@@ -250,6 +251,7 @@ export async function updateAdminNotifySettings(data: {
   recipient_user_ids_all?: boolean
   events?: Record<string, boolean>
   node_offline_grace_seconds?: number
+  user_reminders?: ReminderSettings
 }) {
   return apiFetch<AdminNotifySettings>('/settings/admin-notify', {
     method: 'PATCH',

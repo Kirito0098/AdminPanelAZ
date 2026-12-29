@@ -76,7 +76,7 @@ from app.schemas import (
 )
 from app.services.action_log import log_action
 from app.services.access_policy import AccessPolicyService
-from app.services.admin_notify import admin_notify_service
+from app.services.admin_notify import PERSONAL_OWNER_NOTIFY_KEYS, admin_notify_service
 from app.services.app_setting_store import _get_setting
 from app.services.active_web_session import active_web_session_service
 from app.services.background_tasks import background_task_service
@@ -275,6 +275,7 @@ def _user_summary(
         config_quota=user.config_quota,
         can_create_configs=bool(user.can_create_configs),
         can_manage_configs=bool(user.can_manage_configs),
+        tg_reminders_enabled=any(user.has_tg_notify_event(key) for key in PERSONAL_OWNER_NOTIFY_KEYS),
         suspended_at=user.suspended_at,
         suspend_reason=user.suspend_reason,
         suspend_reason_visible=bool(user.suspend_reason_visible),
@@ -1332,6 +1333,7 @@ _USER_HISTORY_FIELDS = (
     "telegram_id",
     "can_create_configs",
     "can_manage_configs",
+    "tg_reminders_enabled",
     "visible_vpn_profiles",
 )
 
@@ -1374,6 +1376,7 @@ _ADMIN_ONLY_FIELD_RULES: tuple[tuple[str, bool, str], ...] = (
     ("config_quota", True, "квоту"),
     ("can_create_configs", False, "право создания конфигов"),
     ("can_manage_configs", False, "право управления конфигами"),
+    ("tg_reminders_enabled", False, "напоминания в Telegram"),
     ("visible_vpn_profiles", True, "видимость VPN-профилей"),
     ("note", True, "заметку"),
 )
@@ -1560,6 +1563,11 @@ def update_user(
         user.can_create_configs = payload.can_create_configs
     if payload.can_manage_configs is not None:
         user.can_manage_configs = payload.can_manage_configs
+    if payload.tg_reminders_enabled is not None:
+        user.tg_notify_events = json.dumps(
+            user.merged_tg_notify_events()
+            | dict.fromkeys(PERSONAL_OWNER_NOTIFY_KEYS, payload.tg_reminders_enabled)
+        )
     if "visible_vpn_profiles" in payload.model_fields_set:
         if payload.visible_vpn_profiles is None:
             user.visible_vpn_profiles = None
