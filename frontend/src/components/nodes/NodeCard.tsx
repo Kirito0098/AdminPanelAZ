@@ -1,6 +1,5 @@
 import { formatDurationShort } from '@/lib/formatTraffic'
 import { Check, Globe, Server } from 'lucide-react'
-import ProxyNodePanel from '@/components/nodes/ProxyNodePanel'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import { NodeStatusBadge } from '@/components/NodeSelector'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +10,7 @@ import type { Node, NodeSyncGroup, NodeTransportId } from '@/types'
 import NodeActions from './NodeActions'
 import NodeConnectionErrorAlert from './NodeConnectionErrorAlert'
 import NodeTransportBadge from './NodeTransportBadge'
+import ProxyDestinationLine from './ProxyDestinationLine'
 import { formatLastSeen, getNodeMeta, nodeUsesInsecureHttp } from './nodeHelpers'
 import { isProxyNode } from './nodeKind'
 
@@ -35,7 +35,6 @@ type NodeCardProps = {
   onDelete: () => void
   /** Stage 4: выдать сервер пользователям (показывается только для доступных серверов). */
   onAssignToUsers?: () => void
-  onProxyUpdated?: () => void | Promise<void>
 }
 
 export default function NodeCard({
@@ -58,7 +57,6 @@ export default function NodeCard({
   onEdit,
   onDelete,
   onAssignToUsers,
-  onProxyUpdated,
 }: NodeCardProps) {
   const meta = getNodeMeta(node)
   const lastSeen = formatLastSeen(node.last_seen_at)
@@ -226,14 +224,7 @@ export default function NodeCard({
         {node.status === 'offline' && meta.lastError && (
           <NodeConnectionErrorAlert node={node} lastError={meta.lastError} />
         )}
-        {showProxyAffordance && (
-          <ProxyNodePanel
-            node={node}
-            nodes={nodes}
-            syncGroups={syncGroups}
-            onUpdated={onProxyUpdated}
-          />
-        )}
+        {showProxyAffordance && <ProxyDestinationLine node={node} />}
         <NodeActions
           node={node}
           isActive={isActive}

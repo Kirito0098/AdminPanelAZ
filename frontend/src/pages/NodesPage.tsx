@@ -1,5 +1,5 @@
 import { pluralRu } from '@/lib/plural'
-import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -38,7 +38,8 @@ import NodeCard from '@/components/nodes/NodeCard'
 import NodeOfflineNotifyCard from '@/components/nodes/NodeOfflineNotifyCard'
 import NodeSyncGroupSection from '@/components/nodes/NodeSyncGroupSection'
 import NodeTransportBadge from '@/components/nodes/NodeTransportBadge'
-import ProxyNodePanel, { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
+import ProxyDestinationLine from '@/components/nodes/ProxyDestinationLine'
+import { AZ_PROXY_SH_DOCS_URL } from '@/lib/docsUrls'
 import {
   formatLastSeen,
   getNodeMeta,
@@ -1353,7 +1354,6 @@ export default function NodesPage() {
                         ? () => void navigate(`/users?bulkAddNode=${node.id}`)
                         : undefined
                     }
-                    onProxyUpdated={() => void reloadNodes()}
                   />
                 ))}
                 desktop={
@@ -1417,141 +1417,129 @@ export default function NodesPage() {
                           const showProxyAffordance = proxyNodesEnabled && isProxy
 
                           return (
-                            <Fragment key={node.id}>
-                              <TableRow
-                                className={cn(
-                                  'border-l-2 border-l-transparent transition-colors',
-                                  isActive && 'border-l-primary bg-primary/[0.04]',
-                                  node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
-                                )}
-                              >
-                                <TableCell>
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedNodeIds.includes(node.id)}
-                                    onChange={() => toggleNodeSelection(node.id)}
-                                    aria-label={`Выбрать ${node.name}`}
-                                    className="h-4 w-4 rounded border"
-                                  />
-                                </TableCell>
-                                <TableCell className="font-medium">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-[15px] font-semibold tracking-tight">
-                                      {node.name}
-                                    </span>
-                                    {isProxy && (
-                                      <Badge
-                                        variant="outline"
-                                        className="border-amber-500/40 text-[10px] text-amber-800 dark:text-amber-100"
-                                      >
-                                        Прокси
-                                      </Badge>
-                                    )}
-                                    {isProxy && !proxyNodesEnabled && (
-                                      <Badge variant="secondary" className="text-[10px]">
-                                        модуль выкл
-                                      </Badge>
-                                    )}
-                                    {showProxyAffordance && (
-                                      <ProxyLinkBadge
-                                        linkedVpnNodeId={node.linked_vpn_node_id}
-                                        nodes={nodes}
-                                        syncGroups={syncGroups}
-                                        showUnlinked
-                                      />
-                                    )}
-                                    {isActive && (
-                                      <Badge variant="default" className="text-[10px]">
-                                        <Check size={10} />
-                                        активный
-                                      </Badge>
-                                    )}
-                                  </div>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                                  {address}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums">
-                                  {meta.serverIp ?? '—'}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums">
-                                  {meta.agentVersion ?? '—'}
-                                </TableCell>
-                                <TableCell className="text-xs tabular-nums">
-                                  {meta.servicesLabel ?? '—'}
-                                </TableCell>
-                                <TableCell>
-                                  <NodeStatusBadge status={node.status} />
-                                  {lastSeen && (
-                                    <div className="mt-1 text-[10px] text-muted-foreground">
-                                      {lastSeen}
-                                    </div>
-                                  )}
-                                  {node.status === 'offline' && meta.lastError && (
-                                    <div
-                                      className="mt-1 max-w-xs text-[10px] text-destructive"
-                                      title={meta.lastError}
+                            <TableRow
+                              key={node.id}
+                              className={cn(
+                                'border-l-2 border-l-transparent transition-colors',
+                                isActive && 'border-l-primary bg-primary/[0.04]',
+                                node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
+                              )}
+                            >
+                              <TableCell>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedNodeIds.includes(node.id)}
+                                  onChange={() => toggleNodeSelection(node.id)}
+                                  aria-label={`Выбрать ${node.name}`}
+                                  className="h-4 w-4 rounded border"
+                                />
+                              </TableCell>
+                              <TableCell className="font-medium">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[15px] font-semibold tracking-tight">
+                                    {node.name}
+                                  </span>
+                                  {isProxy && (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-amber-500/40 text-[10px] text-amber-800 dark:text-amber-100"
                                     >
-                                      {isWrongVersionSslError(meta.lastError)
-                                        ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
-                                        : meta.lastError}
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell>
-                                  {node.is_local ? (
-                                    <Badge variant="secondary">Локальный</Badge>
-                                  ) : (
-                                    <Badge variant="outline">
-                                      <Globe size={10} />
-                                      Удалённый
+                                      Прокси
                                     </Badge>
                                   )}
-                                </TableCell>
-                                <TableCell>
-                                  <NodeTransportBadge node={node} />
-                                </TableCell>
-                                <TableCell>
-                                  <NodeActions
-                                    node={node}
-                                    isActive={isActive}
-                                    isReplica={isNodeHaReplica(node.id, syncGroups)}
-                                    isProxy={isProxy}
-                                    healthLoading={healthLoading === node.id}
-                                    activateLoading={activateLoading === node.id}
-                                    onActivate={() => handleActivate(node)}
-                                    onHealth={() => handleHealth(node)}
-                                    onUpdate={() => setUpdateNodeTarget(node)}
-                                    onRestart={() => handleRestartAgent(node)}
-                                    onRotateKey={() => handleRotateKey(node)}
-                                    onTransportChange={(transport) =>
-                                      handleTransportChange(node, transport)
-                                    }
-                                    onConfigureSsh={() => openSshDialog(node)}
-                                    onEdit={() => openEdit(node)}
-                                    onDelete={() => handleDelete(node)}
-                                    onAssignToUsers={
-                                      canAssignToUsers(node)
-                                        ? () => void navigate(`/users?bulkAddNode=${node.id}`)
-                                        : undefined
-                                    }
-                                    compact
-                                  />
-                                </TableCell>
-                              </TableRow>
-                              {showProxyAffordance && (
-                                <TableRow>
-                                  <TableCell colSpan={10} className="bg-muted/20 py-3">
-                                    <ProxyNodePanel
-                                      node={node}
+                                  {isProxy && !proxyNodesEnabled && (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      модуль выкл
+                                    </Badge>
+                                  )}
+                                  {showProxyAffordance && (
+                                    <ProxyLinkBadge
+                                      linkedVpnNodeId={node.linked_vpn_node_id}
                                       nodes={nodes}
                                       syncGroups={syncGroups}
-                                      onUpdated={() => void reloadNodes()}
+                                      showUnlinked
                                     />
-                                  </TableCell>
-                                </TableRow>
-                              )}
-                            </Fragment>
+                                  )}
+                                  {isActive && (
+                                    <Badge variant="default" className="text-[10px]">
+                                      <Check size={10} />
+                                      активный
+                                    </Badge>
+                                  )}
+                                </div>
+                                {showProxyAffordance && <ProxyDestinationLine node={node} />}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
+                                {address}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs tabular-nums">
+                                {meta.serverIp ?? '—'}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs tabular-nums">
+                                {meta.agentVersion ?? '—'}
+                              </TableCell>
+                              <TableCell className="text-xs tabular-nums">
+                                {meta.servicesLabel ?? '—'}
+                              </TableCell>
+                              <TableCell>
+                                <NodeStatusBadge status={node.status} />
+                                {lastSeen && (
+                                  <div className="mt-1 text-[10px] text-muted-foreground">
+                                    {lastSeen}
+                                  </div>
+                                )}
+                                {node.status === 'offline' && meta.lastError && (
+                                  <div
+                                    className="mt-1 max-w-xs text-[10px] text-destructive"
+                                    title={meta.lastError}
+                                  >
+                                    {isWrongVersionSslError(meta.lastError)
+                                      ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
+                                      : meta.lastError}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                {node.is_local ? (
+                                  <Badge variant="secondary">Локальный</Badge>
+                                ) : (
+                                  <Badge variant="outline">
+                                    <Globe size={10} />
+                                    Удалённый
+                                  </Badge>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <NodeTransportBadge node={node} />
+                              </TableCell>
+                              <TableCell>
+                                <NodeActions
+                                  node={node}
+                                  isActive={isActive}
+                                  isReplica={isNodeHaReplica(node.id, syncGroups)}
+                                  isProxy={isProxy}
+                                  healthLoading={healthLoading === node.id}
+                                  activateLoading={activateLoading === node.id}
+                                  onActivate={() => handleActivate(node)}
+                                  onHealth={() => handleHealth(node)}
+                                  onUpdate={() => setUpdateNodeTarget(node)}
+                                  onRestart={() => handleRestartAgent(node)}
+                                  onRotateKey={() => handleRotateKey(node)}
+                                  onTransportChange={(transport) =>
+                                    handleTransportChange(node, transport)
+                                  }
+                                  onConfigureSsh={() => openSshDialog(node)}
+                                  onEdit={() => openEdit(node)}
+                                  onDelete={() => handleDelete(node)}
+                                  onAssignToUsers={
+                                    canAssignToUsers(node)
+                                      ? () => void navigate(`/users?bulkAddNode=${node.id}`)
+                                      : undefined
+                                  }
+                                  compact
+                                />
+                              </TableCell>
+                            </TableRow>
                           )
                         })}
                       </TableBody>

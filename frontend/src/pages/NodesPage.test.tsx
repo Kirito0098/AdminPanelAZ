@@ -66,10 +66,6 @@ vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
 }))
 vi.mock('@/components/nodes/NodeSyncGroupSection', () => ({ default: () => null }))
 vi.mock('@/components/nodes/NodeOfflineNotifyCard', () => ({ default: () => null }))
-vi.mock('@/components/nodes/ProxyNodePanel', () => ({
-  default: () => null,
-  AZ_PROXY_SH_DOCS_URL: 'https://example.com/proxy.sh',
-}))
 vi.mock('@/components/NodeUpdateDialog', () => ({ default: () => null }))
 
 function makeNode(patch: Partial<Node>): Node {
