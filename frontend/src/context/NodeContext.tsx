@@ -132,7 +132,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         if (tracker.shownId() !== lostId || main.active.node.id === lostId) return
         rememberLastNode(userId, null)
         showActiveNode(toState(main.active))
-        warning(`Выбранный узел больше недоступен, открыт основной: «${main.active.node.name}»`)
+        warning(`Выбранный узел больше недоступен, открыт основной для пользователей: «${main.active.node.name}»`)
         return
       }
       if (result.outcome !== 'show' && result.outcome !== 'changed-elsewhere') return

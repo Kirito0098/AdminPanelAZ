@@ -88,11 +88,11 @@ export default function NodeActions({
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
           title="Сделать узел основным для пользователей"
-          aria-label="Сделать основным"
+          aria-label="Сделать основным для пользователей"
           onClick={onMakeDefault}
         >
           <Star size={iconSize} />
-          {!compact && 'Сделать основным'}
+          {!compact && 'Сделать основным для пользователей'}
         </Button>
       )}
       <Button

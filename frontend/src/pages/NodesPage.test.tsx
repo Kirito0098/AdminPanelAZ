@@ -431,11 +431,11 @@ describe('NodesPage: открытый и основной узел', () => {
 
   it('основной узел меняется только после подтверждения', async () => {
     renderPage()
-    fireEvent.click(await screen.findByRole('button', { name: 'Сделать основным' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Сделать основным для пользователей' }))
     const dialog = await screen.findByRole('dialog')
     expect(nodeCtx.makeDefault).not.toHaveBeenCalled()
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сделать основным' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сделать основным для пользователей' }))
 
     await waitFor(() => expect(nodeCtx.makeDefault).toHaveBeenCalledWith(2))
     expect(nodeCtx.activate).not.toHaveBeenCalled()

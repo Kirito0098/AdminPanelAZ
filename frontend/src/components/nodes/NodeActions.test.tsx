@@ -112,7 +112,7 @@ describe('NodeActions: SSH-узел', () => {
 
 describe('NodeActions: выбор узла', () => {
   const open = () => screen.queryByRole('button', { name: 'Открыть' }) !== null
-  const makeDefault = () => screen.queryByRole('button', { name: 'Сделать основным' }) !== null
+  const makeDefault = () => screen.queryByRole('button', { name: 'Сделать основным для пользователей' }) !== null
 
   it.each([
     ['обычный узел', {}, true, true],

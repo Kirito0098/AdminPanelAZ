@@ -132,7 +132,7 @@ export default function NodeCard({
               {isDefault && (
                 <Badge variant="secondary" className="text-[10px]">
                   <Star size={10} />
-                  основной
+                  основной для пользователей
                 </Badge>
               )}
             </CardTitle>

@@ -722,7 +722,7 @@ export default function NodesPage() {
       } else if (action === 'make-default') {
         await makeDefault(target.id)
         closeConfirm()
-        success(`Основной узел: ${target.name}`)
+        success(`Основной узел для пользователей: ${target.name}`)
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
@@ -1157,7 +1157,7 @@ export default function NodesPage() {
             sub={unknownCount > 0 ? `+${unknownCount} неизвестно` : 'по health check'}
           />
           <MetricCard
-            label="Основной"
+            label="Основной для пользователей"
             value={defaultNode?.name ?? '—'}
             icon={Activity}
             accent="amber"
@@ -1479,7 +1479,7 @@ export default function NodesPage() {
                                   {defaultNodeId === node.id && (
                                     <Badge variant="secondary" className="text-[10px]">
                                       <Star size={10} />
-                                      основной
+                                      основной для пользователей
                                     </Badge>
                                   )}
                                 </div>
@@ -2149,7 +2149,7 @@ export default function NodesPage() {
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
                     : confirmAction === 'make-default'
-                      ? 'Сделать узел основным?'
+                      ? 'Сделать узел основным для пользователей?'
                       : ''
         }
         description={
@@ -2262,7 +2262,7 @@ export default function NodesPage() {
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
                     : confirmAction === 'make-default'
-                      ? 'Сделать основным'
+                      ? 'Сделать основным для пользователей'
                       : 'Подтвердить'
         }
         destructive={confirmAction === 'delete'}

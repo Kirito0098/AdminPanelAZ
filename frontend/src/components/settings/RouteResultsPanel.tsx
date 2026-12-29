@@ -247,7 +247,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
       {linksFromAnotherNode && (
         <div role="note">
           <SettingsAlert variant="warning">
-            Публичные ссылки отдают файлы основного узла «{nodes.find((node) => node.id === defaultNodeId)?.name ?? defaultNodeId}»,
+            Публичные ссылки отдают файлы основного узла для пользователей «{nodes.find((node) => node.id === defaultNodeId)?.name ?? defaultNodeId}»,
             а здесь показаны файлы «{activeNode?.name}».
           </SettingsAlert>
         </div>

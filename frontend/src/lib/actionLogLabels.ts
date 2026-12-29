@@ -21,7 +21,7 @@ const ACTION_LOG_LABELS: Record<string, string> = {
   node_create: 'Создание узла',
   node_update: 'Изменение узла',
   node_delete: 'Удаление узла',
-  node_activate: 'Смена основного узла',
+  node_activate: 'Смена основного узла для пользователей',
   node_update_apply: 'Применение обновления узла',
   node_restart_agent: 'Перезапуск node agent',
   node_update_roll_queued: 'Последовательное обновление узлов в очереди',

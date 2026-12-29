@@ -195,7 +195,7 @@
 | `/settings` | `SettingsPage` | — | [nastrojki](nastrojki/README.md) | Пользователи панели, бэкапы, безопасность… |
 | `/login` | `LoginPage` | — | [profil](nastrojki/profil.md) | JWT + 2FA + passkey |
 
-**Ключевые контексты:** `AuthContext`, `NodeContext` (узел этой вкладки и основной узел), `FeatureModulesContext`, `ThemeContext`.
+**Ключевые контексты:** `AuthContext`, `NodeContext` (узел этой вкладки и основной узел для пользователей), `FeatureModulesContext`, `ThemeContext`.
 
 **Навигация:** модель меню — `frontend/src/components/nav/sidebarNav.ts` (pinned-пункты, группы, футер, фильтрация по роли и feature-флагам), аккордеон группы — `components/nav/SidebarNavGroup.tsx`, вёрстка и бейджи — `components/Layout.tsx`. Вкладки страниц живут в URL через `hooks/usePageTab.ts` (Наблюдение, Абоненты, Telegram, карточка абонента, Routing, AWG2 — `?tab=`, у вложенных — `?scope=` / `?log=`); настройки адресуются путём `/settings/<section>`.
 

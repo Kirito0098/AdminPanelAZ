@@ -29,7 +29,7 @@ Russian GFM manuals. `docs/README.md` is the user-guide index; `docs/PROJECT_MAP
 - Fixed page skeleton: title → (blockquote redirect note) → `Зачем эта страница` → `Кто может пользоваться` (role table) → `Как открыть` → scenarios → `Частые вопросы` → `Будьте осторожны` → footer `[← Все руководства](README.md)`.
 - Filenames: user docs Russian transliteration (`uzly.md`, `podpiska.md`), developer docs English (`PROJECT_MAP.md`, `NodeSync.md`).
 - Cross-doc links use GitHub's own heading anchors (`#текст-заголовка`; GitHub does not support `{#…}`) — heading text is a stable URL; `frontend/src/lib/docsUrls.ts` links some docs into the UI.
-- Domain spelling: `WG/AWG 1.5`, `AWG 2.0`/`amneziawg2`, `AZ-WARP`, `AZ-AWG2`; "активный узел" in the panel = the node opened in this tab (`X-Work-Node-Id`), "основной узел" = the panel-wide one for users, bot and Mini App (`X-Expected-Node-Id`); HA primary is "основной узел HA-группы".
+- Domain spelling: `WG/AWG 1.5`, `AWG 2.0`/`amneziawg2`, `AZ-WARP`, `AZ-AWG2`; "активный узел" in the panel = the node opened in this tab (`X-Work-Node-Id`), "основной узел для пользователей" = the panel-wide one for users, bot and Mini App (`X-Expected-Node-Id`); HA primary is "основной узел HA-группы".
 - Node-agent behavior is version-gated in prose (e.g. "agent ≥ 1.15.0") — update gates when the agent gains features.
 
 ## ANTI-PATTERNS (operator prohibitions documented here — do not regress or "simplify")
