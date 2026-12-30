@@ -50,9 +50,7 @@ function extra(p,m,b,q,s,c,value,local){
  if(p==='/logs/openvpn-sockets')return {timestamp:clock(),sockets:['vpn','antizapret'].map(profile=>({profile,responsive:true,socket_exists:true,socket_path:'/demo/'+profile}))}
  if(p==='/health')return {status:'ok'}
  if(p==='/telegram/bot-info')return {bot_username:'relay_demo_bot',bot_url:'https://demo.invalid/'}
- if(p.startsWith('/settings/telegram/webhook'))return Object.assign(value('/settings/telegram'),{webhook_registered:m==='POST'})
- if(p==='/settings/telegram/relay')return Object.assign(value('/settings/telegram'),b)
- if(p==='/settings/telegram/test'||p.startsWith('/settings/admin-notify/test')||p==='/users/bulk/notify'){
+ if(p==='/users/bulk/notify'){
   notice('Локальная проверка · без отправки в Telegram')
   return {...s,...task('notification_preview')}
  }

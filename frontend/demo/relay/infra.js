@@ -22,7 +22,6 @@ const dns=[
 ].map(([label,hint],i)=>({value:String(i+1),label,hint}))
 const seed={
  '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
- '/settings/telegram':{bot_username:'relay_demo_bot',bot_token_set:true,chat_ids:['70000'],interactive_enabled:true,auth_max_age_seconds:86400},
  '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
  '/backups/settings':{auto_backup_days:7,retention_count:5},
  '/dns-servers':{supported:true,antizapret:'1',vpn:'2',custom:{antizapret:[],vpn:[]},antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
@@ -85,6 +84,7 @@ function infrastructure(p,m,b,q,s,c){
   return settings.get(k)
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
+ if(area==='settings'&&['telegram','admin-notify'].includes(key))return telegramDesk(p,m,b)
  if(area==='awg2')return awgDesk(p,m,b,value)
  if(area==='warper')return warpDesk(p,m,b,q,value)
  const ovResult=ovDemo(p,m,b,q)

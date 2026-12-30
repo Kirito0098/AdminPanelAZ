@@ -1,0 +1,307 @@
+{
+  "events": [
+    {
+      "key": "login_success",
+      "label": "Успешный вход",
+      "enabled": true,
+      "group": "login"
+    },
+    {
+      "key": "login_failed",
+      "label": "Неверный пароль",
+      "enabled": true,
+      "group": "login"
+    },
+    {
+      "key": "tg_unlinked",
+      "label": "Вход с непривязанным TG ID",
+      "enabled": true,
+      "group": "login"
+    },
+    {
+      "key": "config_create",
+      "label": "Создание / пересоздание конфига",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "config_delete",
+      "label": "Удаление конфига",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "user_create",
+      "label": "Добавление пользователя",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "user_delete",
+      "label": "Удаление пользователя",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "client_ban",
+      "label": "Блокировка / разблокировка клиента",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "traffic_limit",
+      "label": "Лимит трафика (блок / авторазблокировка)",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "cert_expiry_reminder",
+      "label": "Напоминание: срок сертификата",
+      "enabled": true,
+      "group": "reminders"
+    },
+    {
+      "key": "access_expiry_reminder",
+      "label": "Напоминание: срок доступа",
+      "enabled": true,
+      "group": "reminders"
+    },
+    {
+      "key": "traffic_limit_reminder",
+      "label": "Напоминание: лимит трафика",
+      "enabled": true,
+      "group": "reminders"
+    },
+    {
+      "key": "temp_block_reminder",
+      "label": "Напоминание: временная блокировка",
+      "enabled": true,
+      "group": "reminders"
+    },
+    {
+      "key": "user_cert_expiry_reminder",
+      "label": "Пользователь: срок сертификата",
+      "enabled": false,
+      "group": "owner_reminders"
+    },
+    {
+      "key": "user_access_expiry_reminder",
+      "label": "Пользователь: срок доступа",
+      "enabled": false,
+      "group": "owner_reminders"
+    },
+    {
+      "key": "user_traffic_limit_reminder",
+      "label": "Пользователь: лимит трафика",
+      "enabled": false,
+      "group": "owner_reminders"
+    },
+    {
+      "key": "user_temp_block_reminder",
+      "label": "Пользователь: временная блокировка",
+      "enabled": false,
+      "group": "owner_reminders"
+    },
+    {
+      "key": "settings_change",
+      "label": "Изменение настроек",
+      "enabled": true,
+      "group": "settings"
+    },
+    {
+      "key": "high_cpu",
+      "label": "Высокая нагрузка CPU",
+      "enabled": true,
+      "group": "load"
+    },
+    {
+      "key": "high_ram",
+      "label": "Высокая нагрузка RAM",
+      "enabled": true,
+      "group": "load"
+    },
+    {
+      "key": "node_offline",
+      "label": "Узел недоступен / снова на связи",
+      "enabled": true,
+      "group": "nodes_ha"
+    },
+    {
+      "key": "node_sync_drift",
+      "label": "HA: расхождение основного узла и реплики",
+      "enabled": true,
+      "group": "nodes_ha"
+    },
+    {
+      "key": "cidr_deploy_failed",
+      "label": "Ошибка развёртывания CIDR",
+      "enabled": true,
+      "group": "cidr"
+    },
+    {
+      "key": "cidr_ingest_partial",
+      "label": "Частичное обновление CIDR БД",
+      "enabled": true,
+      "group": "cidr"
+    },
+    {
+      "key": "cidr_rollback_failed",
+      "label": "Ошибка отката CIDR",
+      "enabled": true,
+      "group": "cidr"
+    },
+    {
+      "key": "noc_report",
+      "label": "Наблюдение: ежедневная/еженедельная сводка",
+      "enabled": true,
+      "group": "reports"
+    },
+    {
+      "key": "alert_rule",
+      "label": "Правило оповещения: порог превышен",
+      "enabled": true,
+      "group": "reports"
+    },
+    {
+      "key": "openvpn_buffer_guard_triggered",
+      "label": "Защита OpenVPN от переполнения буфера",
+      "enabled": true,
+      "group": "reports"
+    },
+    {
+      "key": "bulk_user_nodes",
+      "label": "Массовая операция с серверами",
+      "enabled": true,
+      "group": "clients"
+    },
+    {
+      "key": "access_request",
+      "label": "Заявки на доступ",
+      "enabled": true,
+      "group": "requests"
+    },
+    {
+      "key": "user_message",
+      "label": "Сообщения в чат",
+      "enabled": true,
+      "group": "requests"
+    },
+    {
+      "key": "unlock_redeem",
+      "label": "Активация ключа продления",
+      "enabled": true,
+      "group": "requests"
+    },
+    {
+      "key": "user_grace_cleanup",
+      "label": "Истёк доступ: удалить конфиги?",
+      "enabled": true,
+      "group": "clients"
+    }
+  ],
+  "groups": [
+    {
+      "group": "login",
+      "title": "Входы",
+      "icon": "🔐",
+      "keys": [
+        "login_success",
+        "login_failed",
+        "tg_unlinked"
+      ]
+    },
+    {
+      "group": "requests",
+      "title": "Заявки и сообщения",
+      "icon": "📨",
+      "keys": [
+        "access_request",
+        "user_message",
+        "unlock_redeem"
+      ]
+    },
+    {
+      "group": "clients",
+      "title": "Клиенты и пользователи",
+      "icon": "👥",
+      "keys": [
+        "config_create",
+        "config_delete",
+        "user_create",
+        "user_delete",
+        "client_ban",
+        "traffic_limit",
+        "bulk_user_nodes",
+        "user_grace_cleanup"
+      ]
+    },
+    {
+      "group": "reminders",
+      "title": "Напоминания",
+      "icon": "⏰",
+      "keys": [
+        "cert_expiry_reminder",
+        "access_expiry_reminder",
+        "traffic_limit_reminder",
+        "temp_block_reminder"
+      ]
+    },
+    {
+      "group": "owner_reminders",
+      "title": "Мои напоминания",
+      "icon": "🔔",
+      "keys": [
+        "user_cert_expiry_reminder",
+        "user_access_expiry_reminder",
+        "user_traffic_limit_reminder",
+        "user_temp_block_reminder"
+      ]
+    },
+    {
+      "group": "settings",
+      "title": "Настройки",
+      "icon": "⚙️",
+      "keys": [
+        "settings_change"
+      ]
+    },
+    {
+      "group": "load",
+      "title": "Нагрузка",
+      "icon": "📊",
+      "keys": [
+        "high_cpu",
+        "high_ram"
+      ]
+    },
+    {
+      "group": "nodes_ha",
+      "title": "Узлы и HA",
+      "icon": "🖥️",
+      "keys": [
+        "node_offline",
+        "node_sync_drift"
+      ]
+    },
+    {
+      "group": "cidr",
+      "title": "CIDR",
+      "icon": "🌐",
+      "keys": [
+        "cidr_deploy_failed",
+        "cidr_ingest_partial",
+        "cidr_rollback_failed"
+      ]
+    },
+    {
+      "group": "reports",
+      "title": "Отчёты и алерты",
+      "icon": "📋",
+      "keys": [
+        "noc_report",
+        "alert_rule",
+        "openvpn_buffer_guard_triggered"
+      ]
+    }
+  ]
+}
