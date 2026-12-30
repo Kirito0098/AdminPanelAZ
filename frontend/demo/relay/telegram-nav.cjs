@@ -44,7 +44,12 @@ module.exports=(name,s)=>{
   const start=s.indexOf("      {activeTab === 'relay'")
   const end=s.indexOf("      {activeTab === 'notify'",start)
   if(start<0||end<0)throw Error('Missing relay settings')
-  return (s.slice(0,start)+s.slice(end))
+  const bot=s.indexOf("{activeTab === 'bot'")
+  const mini=s.indexOf("{activeTab === 'miniapp'",bot)
+  const submit=s.slice(bot,mini).match(/<form onSubmit=(.*) className=/)?.[1]
+  if(bot<0||mini<0||!submit)throw Error('Missing bot form')
+  return "import BotAccess from '../../../demo/relay/BotAccess';\n"+(s.slice(0,bot)+
+    `{activeTab==='bot'&&<BotAccess tg={tg} domain={panelDomain} copyDomain={copyDomain} CopyField={CopyReadonlyField} submit=${submit}/>}`+s.slice(mini,start)+s.slice(end))
    .replace('Команды бота\n','Команды и связь\n')
    .replace('Интерактивный бот в личных сообщениях: команды, меню, заявки на доступ и inline-поиск конфигов','Выберите способ получения команд, настройте лимиты и приём заявок.')
    .replace('{!tg.settings?.relay_node_ids.length && (',`<section className="tg-connection" id="tg-connection">
@@ -73,10 +78,10 @@ module.exports=(name,s)=>{
    .replace('tg.hasUnsavedChanges &&','tg.dirty.notify &&')
    .replaceAll('tg.notifySettingsDirty','tg.dirty.notify')
    .replace('Сохраните изменения: до этого они не действуют, а проверочное сообщение недоступно.', 'Сохраните изменения для предпросмотра.')
-   .replace('<Button type="submit" disabled={tg.saving}>','{tg.dirty.bot&&<small>Есть несохранённые изменения</small>}<Button type="submit" disabled={tg.saving}>')
    .replace('<TelegramRecipientsPanel',`<div className="tg-targets"><span>Уведомления · <b>{!tg.notifyEnabled?'выключены':tg.linkedAdmins.filter(u=>tg.notifyAllAdmins||tg.notifyRecipientIds.includes(u.id)).map(u=>u.username).join(', ')||'нет получателей'}</b></span><span>Архивы · <b>{!tg.notifyOnBackup?'выключены':tg.chatIds.map(id=>tg.linkedAdmins.find(u=>u.telegram_id===id)?.username||id).join(', ')||'нет получателей'}</b></span></div>
     <TelegramRecipientsPanel`)
  }
+ if(name==='TelegramBotAuthGuide')return s.replace('в форму ниже','в форму выше')
  if(name==='TelegramAlerts')return s.replaceAll('Команды бота','Команды и связь')
  return s
 }
