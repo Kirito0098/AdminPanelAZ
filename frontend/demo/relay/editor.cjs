@@ -13,6 +13,7 @@ module.exports=(name,s)=>{
  .replace('node.id !== sourceNode?.id','node.node_kind!=="proxy" && node.id !== sourceNode?.id')
  .replace('fileKeys: selectedFileKeys,','demoPartial: partial&&targetCount>1,fileKeys: selectedFileKeys,')
  .replace('className="max-w-xl"','className="fe-transfer max-w-2xl"')
+ .replace('конфигурационных файлов с узла','файлов с узла, включая скрытые')
  .replace('Перенести файлы на другие узлы','Копирование файлов')
  .replace('<SectionTitle step={3}',`{targetCount>1&&<label className="fe-sim"><input type="checkbox" checked={partial} onChange={e=>simulate(e.target.checked)}/>Демо · показать отказ последнего узла</label>}
  <SectionTitle step={3}`)
@@ -32,7 +33,7 @@ module.exports=(name,s)=>{
  {helpOpen&&<section className="fe-help"><a href={DOCS.editFiles} target="_blank" rel="noreferrer">Инструкция ↗</a>
  `)
  part('<div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px','{staleDraftNodeId != null ?',`<div className="fe-grid">
- <FileList files={files} meta={getFileMeta} labels={GROUP_LABELS} active={activeKey} dirty={hasUnsavedChanges} select={selectFile}/>
+ <FileList key={user?.id} userId={user?.id} files={files} meta={getFileMeta} labels={GROUP_LABELS} active={activeKey} dirty={hasUnsavedChanges} select={selectFile}/>
  <Card className="fe-main"><div className="fe-title">
  <div><ActiveIcon size={17}/><h2>{active?.title}</h2><code>{active?.filename}</code>
  {hasUnsavedChanges?<em>Есть правки</em>:pendingApply&&!activeIsKresd?<em>Не применено</em>:null}</div>
@@ -43,8 +44,10 @@ module.exports=(name,s)=>{
  part('<Textarea\n','\n              )}',`<TextDesk key={activeNodeId+':'+activeKey} value={content} onChange={setContent} title={active?.title} placeholder={activeMeta?.placeholder}
  readOnly={nodeReadonly||!isAdmin||saving||!editorInSync} stats={stats.lines+' '+pluralRu(stats.lines,['строка','строки','строк'])+' · '+formatBytes(stats.bytes)}
  save={()=>{if(hasUnsavedChanges){if(activeIsKresd)setConfirmApply(true);else void handleSaveOnly()}}}/>`)
- return "import {FileList,TextDesk} from '../../demo/relay/FileDesk';\n"+s
+ return "import {FileList,TextDesk,readHidden} from '../../demo/relay/FileDesk';\n"+s
  .replace('<div className="space-y-4">\n      <ConfirmDialogHost','<div className="fe-page">\n      <ConfirmDialogHost')
+ .replace('return validParam ?? list[0]?.key ?? null','const excluded=readHidden(user?.id);return validParam ?? list.find(f=>!excluded.includes(f.key))?.key ?? list[0]?.key ?? null')
+ .replace('[doneGlobal, listRequests, notifyError, searchParams, startGlobal]', '[doneGlobal, listRequests, notifyError, searchParams, startGlobal,user?.id]')
  .replace('</SettingsCollapsible>','</section>}')
  .replaceAll('На другие серверы','Копировать на узлы')
  .replace('className="space-y-2" aria-live="polite"','className="fe-compare" aria-live="polite"')

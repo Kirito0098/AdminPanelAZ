@@ -1,12 +1,73 @@
 import {useEffect,useRef,useState,useMemo} from 'react'
 import {Search,ChevronDown,ChevronUp,FolderOpen,FileText,Copy,Check} from 'lucide-react'
 
-export function FileList({files,labels,meta,active,select,dirty}){
+import {Dialog,DialogContent,DialogTitle,DialogDescription} from '@/components/ui/dialog'
+import {Button} from '@/components/ui/button'
+import {Checkbox} from '@/components/ui/checkbox'
+import {Settings2,EyeOff} from 'lucide-react'
+
+const visibilityKey=id=>'relay:editor:hidden:v1:'+id
+const sessionChoices=new Map()
+export function readHidden(id){
+ if(id==null)return []
+ if(sessionChoices.has(id))return sessionChoices.get(id)
+ try{
+  const keys=JSON.parse(window.localStorage.getItem(visibilityKey(id))||'[]')
+  return Array.isArray(keys)?keys.filter(k=>typeof k==='string'):[]
+ }catch{return []}
+}
+function Visibility({files,labels,meta,initial,close,apply}){
+ const [excluded,setExcluded]=useState(initial)
+ const count=files.filter(f=>!excluded.includes(f.key)).length
+ function toggle(rows,visible){
+  const keys=new Set(rows.map(f=>f.key))
+  setExcluded(prev=>visible?prev.filter(k=>!keys.has(k)):[...new Set([...prev,...keys])])
+ }
+ return <Dialog open onOpenChange={v=>{if(!v)close()}}>
+ <DialogContent className="fe-options">
+ <header><DialogTitle>Видимость файлов</DialogTitle>
+ <DialogDescription>Отметьте файлы для списка на всех узлах. Скрытые файлы доступны через поиск и входят в «Все файлы» при копировании.</DialogDescription></header>
+ <div className="fe-choice-bar"><span aria-live="polite">Видно {count} из {files.length}</span>
+ <button type="button" disabled={count===files.length} onClick={()=>setExcluded([])}>Показать все</button></div>
+ <div className="fe-choices">
+ {Object.entries(labels).map(([group,title])=>{
+ const rows=files.filter(f=>meta(f.key).group===group)
+ if(!rows.length)return null
+ const on=rows.filter(f=>!excluded.includes(f.key)).length
+ return <section key={group}>
+ <label><Checkbox aria-label={'Группа '+title} checked={on===0?false:on===rows.length?true:'indeterminate'} onCheckedChange={v=>toggle(rows,v===true)}/>{title}<small>{on}/{rows.length}</small></label>
+ {rows.map(f=><label key={f.key} title={f.filename}><Checkbox aria-label={f.title} checked={!excluded.includes(f.key)} onCheckedChange={v=>toggle([f],v===true)}/><span>{f.title}</span><code>{f.filename}</code></label>)}
+ </section>
+ })}
+ </div>
+ <footer>{!count&&<small role="alert">Оставьте хотя бы один файл.</small>}
+ <Button variant="outline" type="button" onClick={close}>Отмена</Button>
+ <Button type="button" disabled={!count} onClick={()=>apply(excluded)}>Применить</Button></footer>
+ </DialogContent></Dialog>
+}
+
+
+export function FileList({files,labels,meta,active,select,dirty,userId}){
+ const [excluded,change]=useState(()=>readHidden(userId))
+ const [settings,configure]=useState(false)
+ const [temporary,warn]=useState(false)
+ const visible=files.filter(f=>!excluded.includes(f.key))
+ function apply(keys){
+  change(keys);configure(false)
+  if(userId==null){warn(true);return}
+  try{
+   if(keys.length)window.localStorage.setItem(visibilityKey(userId),JSON.stringify(keys))
+   else window.localStorage.removeItem(visibilityKey(userId))
+   sessionChoices.delete(userId);warn(false)
+  }catch{sessionChoices.set(userId,keys);warn(true)}
+ }
+ const settingsButton=<button type="button" className="fe-settings" title="Видимость файлов" aria-label="Видимость файлов" onClick={()=>configure(true)}><Settings2 size={17}/></button>
+
  const [query,search]=useState(''),[mobile,expand]=useState(false)
  const [hidden,hide]=useState({adblock:true,warp:true,dns:true})
  const current=files.find(f=>f.key===active)
  const q=query.trim().toLowerCase()
- const found=files.filter(f=>[f.filename,f.title,labels[meta(f.key).group]].join(' ').toLowerCase().includes(q))
+ const found=(q?files:visible).filter(f=>[f.filename,f.title,labels[meta(f.key).group]].join(' ').toLowerCase().includes(q))
  const list=useRef(null)
  useEffect(()=>{if(!active)return
  const group=meta(active).group
@@ -17,9 +78,11 @@ export function FileList({files,labels,meta,active,select,dirty}){
  if(a.bottom>b.bottom||a.top<b.top)root.scrollTop+=a.top-b.top-40}
  },[active,q,mobile,hidden])
  return <aside className="fe-list" data-open={mobile}>
- <button className="fe-picker" aria-expanded={mobile} onClick={()=>expand(!mobile)}><FolderOpen size={16}/><span>{current?.title||'Выберите файл'}</span><ChevronDown size={16}/></button>
- <div className="fe-catalog"><div className="fe-caption"><FolderOpen size={16}/>Файлы <small>{files.length}</small></div>
+ <div className="fe-mobile"><button className="fe-picker" aria-expanded={mobile} onClick={()=>expand(!mobile)}><FolderOpen size={16}/><span>{current?.title||'Выберите файл'}</span><ChevronDown size={16}/></button>{settingsButton}</div>
+ <div className="fe-catalog"><div className="fe-caption"><FolderOpen size={16}/>Файлы <small>{visible.length===files.length?files.length:visible.length+" из "+files.length}</small>{settingsButton}</div>
  <label className="fe-search"><Search size={15}/><input aria-label="Поиск файлов" type="search" placeholder="Название или имя файла" value={query} onChange={e=>search(e.target.value)}/></label>
+ {temporary&&<small role="status">Выбор сохранён до перезагрузки</small>}
+ {excluded.includes(active)&&<button className="fe-restore" onClick={()=>apply(excluded.filter(k=>k!==active))}><EyeOff size={14}/>Вернуть открытый файл в список</button>}
  <div className="fe-scroll" ref={list}>
  {!found.length&&<p>Нет совпадений</p>}
  {Object.entries(labels).map(([key,title])=>{
@@ -29,9 +92,11 @@ export function FileList({files,labels,meta,active,select,dirty}){
  return <div key={key}><button className="fe-category" disabled={!!q} aria-expanded={open} onClick={()=>hide({...hidden,[key]:open})}><ChevronDown size={14}/>{title}<small>{rows.length}</small></button>
  {open&&rows.map(f=>{const Icon=meta(f.key).icon||FileText
  return <button className="fe-item" key={f.key} aria-current={f.key===active} title={f.filename} onClick={()=>{select(f.key);expand(false);search('')}}>
- <Icon size={15}/><span>{f.title}</span>{dirty&&f.key===active&&<i aria-label="Несохранённые изменения"/>}</button>})}</div>
+ <Icon size={15}/><span>{f.title}</span>{excluded.includes(f.key)&&<EyeOff size={14} aria-label="Скрыт из списка"/>}{dirty&&f.key===active&&<i aria-label="Несохранённые изменения"/>}</button>})}</div>
  })}
- </div></div></aside>
+ </div></div>
+ {settings&&<Visibility files={files} meta={meta} labels={labels} initial={excluded} close={()=>configure(false)} apply={apply}/>}
+ </aside>
 }
 
 export function TextDesk({value,onChange,readOnly,title,placeholder,stats,save}){
