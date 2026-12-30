@@ -35,9 +35,10 @@ module.exports=s=>{
             </div>
             <div className="az-tools">
               <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer"><AzBook size={15}/>Инструкция</a>
-              <Button variant="outline" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Обновить</Button>
+              <Button variant="outline" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Перечитать настройки</Button>
             </div>
           </div>
+          {loadedNodeId!=null&&<AzUpdates key={loadedNodeId} id={loadedNodeId} name={nodeName} disabled={controlsDisabled} blocked={dirty||needsApply}/>}
           <div className="az-bar">
            <div className="az-nav">{groups.map(([name,...titles],i)=>{
             const Icon=[AzRoute,AzShield,AzCable,AzCloud][i]
@@ -60,7 +61,7 @@ module.exports=s=>{
             {visible.map(title=><div key={title} className={title==='Cloudflare WARP'?'az-warp':title==='Адреса подключения'?'az-address':''}>{renderSection(title)}</div>)}
           </div>
 `)
- return 'import {ArrowUpRight as AzExternal, BookOpen as AzBook, Route as AzRoute, Shield as AzShield, Cable as AzCable, Cloud as AzCloud, Search as AzSearch, ToggleRight as AzToggle} from "lucide-react";'+s
+ return 'import AzUpdates from "relay-az-updates";import {ArrowUpRight as AzExternal, BookOpen as AzBook, Route as AzRoute, Shield as AzShield, Cable as AzCable, Cloud as AzCloud, Search as AzSearch, ToggleRight as AzToggle} from "lucide-react";'+s
  .replace('sticky top-14','az-save sticky top-14')
  .replace('Применить конфигурацию AntiZapret?', 'Применить настройки AntiZapret-VPN?')
  .replace('description="Панель применит конфигурацию на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."','description={<>На узле «{nodeName}» будут применены настройки AntiZapret-VPN. В демо изменения действуют до перезагрузки страницы.</>}')

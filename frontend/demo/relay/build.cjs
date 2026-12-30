@@ -26,6 +26,7 @@ b.onLoad({filter:/antizapret[\\/]ConnectionAddressesCard\.tsx$/},args=>({loader:
  .replace('Протоколы → OpenVPN →','OpenVPN →')
  .replace('Несколько адресов пока только для OpenVPN. Для прокси GubernievS включите галочку на странице OpenVPN.','Чтобы использовать первый адрес OpenVPN, включите синхронизацию в разделе OpenVPN.')
 }))
+b.onResolve({filter:/^relay-az-updates$/},()=>({path:path.resolve('demo/relay/AzUpdates.tsx')}))
 b.onLoad({filter:/AntizapretConfigTab\.tsx$/},args=>({loader:'tsx',contents:require('./az.cjs')(read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
 b.onLoad({filter:/routing[\\/]ProvidersTab\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/ProviderCatalog.tsx')}))
