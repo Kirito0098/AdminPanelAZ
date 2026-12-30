@@ -24,7 +24,7 @@ function routeDemo(p,m,b,local){
  if(p===db+'status'||p===db+'status/summary'){
   const lists=r.clear?[]:a
   return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
-   providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,refresh_status:'ok',name:x.name}])),
+   providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,refresh_status:'ok',name:x.name,tags:x.tags}])),
    compile_artifacts:Object.fromEntries(lists.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
    last_compile_at:r.clear?null:{finished_at:r.built||date(-.08),status:'completed'},last_deploy:{finished_at:r.deployed||date(-.07),status:'completed'}}
  }

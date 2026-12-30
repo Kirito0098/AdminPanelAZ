@@ -1,4 +1,8 @@
-const providers=['Основной список','Медиа','Рабочая сеть'].map((name,i)=>({name,filename:'relay-'+i+'.txt',description:'Демонстрационные маршруты',category:'custom',enabled:i<2,has_source:true,cidr_count:1,content:['192.0.2.0/24','198.51.100.0/24','203.0.113.0/24'][i]}))
+// Display production metadata with synthetic networks only.
+const providers=Object.entries(routeCatalog).map(([filename,info],i)=>({
+ ...info,filename,enabled:i<2,has_source:info.category!=='custom',cidr_count:1,
+ content:info.category==='custom'?'203.0.113.0/24':(['192.0.2.0/24','198.51.100.0/24'][i]||'198.18.'+i+'.0/24')
+}))
 const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/unlock-codes':[]}
 resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
  id:800+i,code:'DEMO-'+tag,created_at:date(-5-i),grant_days:[30,90,7,14][i],

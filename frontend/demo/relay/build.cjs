@@ -61,7 +61,12 @@ b.onResolve({filter:/^@\/components\/dashboard\/ClientsStatusStrip$/},()=>({path
 b.onLoad({filter:/\.tsx?$/},args=>reference(args.path)?{loader:args.path.endsWith('.tsx')?'tsx':'ts',contents:read(args.path)}:undefined)
 b.onLoad({filter:/App\.tsx$/},args=>({loader:'tsx',contents:read(args.path).replaceAll('BrowserRouter','HashRouter')}))}}]})
 let css=(await require('postcss')([require('tailwindcss')('./demo/relay/reference/tailwind.cjs'),require('autoprefixer')]).process(read('src/styles/index.css'),{from:'src/styles/index.css'})).css.replace(/url\(['"]?\.\/fonts\/([\w-]+\.woff2)['"]?\)/g,(_,name)=>'url(data:font/woff2;base64,'+font(name)+')')
-let script='(()=>{const defaults='+require('../generate.cjs')+';'+['data','model','infra','routes','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
+// Read only the static catalog literal. Never run backend code in the demo.
+const source=read('../backend/app/services/cidr/constants.py')
+const literal=source.match(/^IP_FILES\b[^\n]*?=\s*(\{[\s\S]*?^\})/m)
+if(!literal)throw Error('Missing IP_FILES in CIDR catalog')
+const catalog=JSON.parse(literal[1].replace(/,\s*([}\]])/g,'$1'))
+let script='(()=>{const defaults='+require('../generate.cjs')+';const routeCatalog='+JSON.stringify(catalog)+';'+['data','model','infra','routes','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
 fs.writeFileSync(process.argv[2]||'demo/Relay.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/relay/base.css')+read('demo/relay/relay.css')+read('demo/relay/actions.css')+read('demo/relay/create.css')+read('demo/relay/device.css')+read('demo/relay/overlays.css')+read('demo/relay/people.css')+read('demo/relay/messages.css')+read('demo/relay/observe.css')+read('demo/relay/traffic.css')+read('demo/relay/care.css')+read('demo/relay/incidents.css')+read('demo/relay/fleet.css')+read('demo/relay/topology.css')+read('demo/relay/node-tools.css')+read('demo/relay/routes.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>${read("demo/Clients.html").split("</html>")[1]||""}`)
 })()
 

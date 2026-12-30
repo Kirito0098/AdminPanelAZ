@@ -166,6 +166,7 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.equal((await api('/traffic/overview')).summary.total_sent,0)
  {
   const before=await api('/routing/overview')
+  assert.deepEqual(Object.fromEntries(['cdn','cloud','hosting','custom'].map(k=>[k,before.providers.filter(p=>p.category===k).length])),{cdn:4,cloud:4,hosting:4,custom:1})
   assert.equal(before.active.length,2)
   await api('/routing/providers/'+before.providers[0].filename,{content:'192.0.2.0/33'},'PUT',422)
   await api('/routing/sync',{})
