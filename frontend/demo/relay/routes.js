@@ -31,17 +31,7 @@ function routeDemo(p,m,b,local){
   const lines=[...new Set([...(r.empty.has(x.filename)?[]:routeLines(x)),...(r.manual[x.filename]?.cidrs||[])])]
   return {...x,content:lines.join('\n'),cidr_count:lines.length}
  })
- if(p===db+'analyze-dpi'){
-  const lines=(b.dpi_log_text||'').trim().split(/\r?\n/)
-  const entries=lines.map((s,i)=>{
-   const [label,state]=s.split(' | '),provider=a.find(x=>x.name===label)
-   if(!provider||!['OK','?'].includes(state))return null
-   return {node_id:'DEMO-'+(i+1),file:provider.filename,host:'sample'+i+'.example.test',severity:state==='OK'?'not_detected':'unknown',severity_score:0,status_text:state==='OK'?'Без замечаний':'Не хватает данных',checker_provider:label}
-  })
-  if(entries.some(x=>!x))return fault('В демо доступен упрощённый формат. Нажмите «Вставить пример».')
-  const recommendations=entries.map(x=>({file:x.file,level:x.severity==='unknown'?'consider':'skip',confidence:x.severity==='unknown'?'inconclusive':'high',reason:x.status_text,trigger_nodes:[],all_nodes:[x],actionable:false}))
-  return {...ok,success:true,nodes:entries,summary:{total_nodes:entries.length,matched_nodes:entries.length,weak_signals:entries.filter(x=>x.severity==='unknown').length},recommendations,unknown_nodes:[],providers:[],actionable_files:[],caveats:[]}
- }
+ if(p===db+'analyze-dpi')return readCheckerLog(b.dpi_log_text||'',a)
  if(p==='/routing/overview'){
   const total=nets().length,s=schema('GET',p)
   return {...s,active:[...r.active],applied:r.at,node_name:node.name,timestamp:clock(),providers:a,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:r.active.length,result_route_ips_exists:!!r.active.length}}

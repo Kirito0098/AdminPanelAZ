@@ -1,0 +1,56 @@
+[08:52:40.491] DPI checking(#CA.CF-01)/INFO: alived: unknown ⚠️, reqtime: 123.1 ms
+[08:52:40.548] DPI checking(#US.GH-HPRN)/INFO: alived: yes 🟢, reqtime: 182.3 ms
+[08:52:40.700] DPI checking(#DE.HE-02)/INFO: alived: yes 🟢, reqtime: 326.4 ms
+[08:52:40.707] DPI checking(#CA.CF-01)/INFO: tcp 16-20: unlikely ⚠️, reqtime: 113.0 ms
+[08:52:40.793] DPI checking(#FI.HE-01)/INFO: alived: yes 🟢, reqtime: 419.3 ms
+[08:52:40.795] DPI checking(#FR.OVH-01)/INFO: alived: yes 🟢, reqtime: 419.7 ms
+[08:52:40.797] DPI checking(#UK.DO-02)/INFO: alived: yes 🟢, reqtime: 426.0 ms
+[08:52:40.798] DPI checking(#FI.HE-03)/INFO: alived: yes 🟢, reqtime: 423.9 ms
+[08:52:40.799] DPI checking(#US.CF-01)/INFO: alived: yes 🟢, reqtime: 430.2 ms
+[08:52:40.867] DPI checking(#DE.DO-01)/INFO: alived: yes 🟢, reqtime: 497.0 ms
+[08:52:40.945] DPI checking(#US.CF-02)/INFO: alived: yes 🟢, reqtime: 575.2 ms
+[08:52:40.969] DPI checking(#NL.MS-01)/INFO: alived: yes 🟢, reqtime: 593.8 ms
+[08:52:40.988] DPI checking(#DE.HE-01)/INFO: alived: yes 🟢, reqtime: 614.8 ms
+[08:52:40.990] DPI checking(#UK.DO-01)/INFO: alived: yes 🟢, reqtime: 619.1 ms
+[08:52:41.094] DPI checking(#FR.OVH-02)/INFO: alived: yes 🟢, reqtime: 717.6 ms
+[08:52:41.116] DPI checking(#SE.AKM-01)/INFO: alived: yes 🟢, reqtime: 749.4 ms
+[08:52:41.145] DPI checking(#CA.FST-01)/INFO: alived: yes 🟢, reqtime: 773.9 ms
+[08:52:41.191] DPI checking(#US.FST-01)/INFO: alived: yes 🟢, reqtime: 819.6 ms
+[08:52:41.268] DPI checking(#US.GH-HPRN)/INFO: tcp 16-20: not detected ✅, reqtime: 667.0 ms
+[08:52:41.382] DPI checking(#FI.HE-02)/INFO: alived: yes 🟢, reqtime: 1007.6 ms
+[08:52:41.757] DPI checking(#DE.HE-02)/INFO: tcp 16-20: not detected ✅, reqtime: 870.4 ms
+[08:52:41.775] DPI checking(#US.FTBVM-01)/INFO: alived: yes 🟢, reqtime: 1403.3 ms
+[08:52:41.821] DPI checking(#FI.HE-01)/INFO: tcp 16-20: not detected ✅, reqtime: 849.8 ms
+[08:52:41.868] DPI checking(#US.CF-01)/INFO: tcp 16-20: not detected ✅, reqtime: 889.2 ms
+[08:52:41.870] DPI checking(#UK.DO-02)/INFO: tcp 16-20: not detected ✅, reqtime: 995.2 ms
+[08:52:41.880] DPI checking(#FI.HE-03)/INFO: tcp 16-20: not detected ✅, reqtime: 999.7 ms
+[08:52:42.142] DPI checking(#DE.HE-01)/INFO: tcp 16-20: not detected ✅, reqtime: 911.5 ms
+[08:52:42.425] DPI checking(#FR.OVH-02)/INFO: tcp 16-20: not detected ✅, reqtime: 1090.4 ms
+[08:52:43.286] DPI checking(#UK.DO-01)/INFO: tcp 16-20: not detected ✅, reqtime: 2066.1 ms
+[08:52:43.300] DPI checking(#DE.DO-01)/INFO: tcp 16-20: not detected ✅, reqtime: 2065.3 ms
+[08:52:43.331] DPI checking(#CA.FST-01)/INFO: tcp 16-20: not detected ✅, reqtime: 1973.9 ms
+[08:52:43.433] DPI checking(#NL.MS-01)/INFO: tcp 16-20: not detected ✅, reqtime: 2196.4 ms
+[08:52:43.640] DPI checking(#US.CF-02)/INFO: tcp 16-20: not detected ✅, reqtime: 2329.8 ms
+[08:52:44.020] DPI checking(#US.FST-01)/INFO: tcp 16-20: not detected ✅, reqtime: 2383.9 ms
+[08:52:44.251] DPI checking(#FR.OVH-01)/INFO: tcp 16-20: not detected ✅, reqtime: 3258.6 ms
+[08:52:44.959] DPI checking(#FI.HE-02)/INFO: tcp 16-20: not detected ✅, reqtime: 3309.7 ms
+[08:52:55.636] DPI checking(#PL.AKM-01)/INFO: alived: no 🔴, reqtime: 15269.4 ms
+[08:52:55.640] DPI checking(#DE.AWS-01)/INFO: alived: no 🔴, reqtime: 15273.1 ms
+[08:52:55.642] DPI checking(#US.AWS-01)/INFO: alived: no 🔴, reqtime: 15274.9 ms
+[08:52:55.643] DPI checking(#US.CDN77-01)/INFO: alived: no 🔴, reqtime: 15275.4 ms
+[08:52:55.644] DPI checking(#CA.CF-02)/INFO: alived: no 🔴, reqtime: 15275.6 ms
+[08:52:55.645] DPI checking(#FR.CNTB-01)/INFO: alived: no 🔴, reqtime: 15275.6 ms
+[08:52:55.646] DPI checking(#FR.CNTB-02)/INFO: alived: no 🔴, reqtime: 15276.3 ms
+[08:52:55.648] DPI checking(#US.FTBVM-02)/INFO: alived: no 🔴, reqtime: 15275.6 ms
+[08:52:55.649] DPI checking(#LU.GCORE-01)/INFO: alived: no 🔴, reqtime: 15276.3 ms
+[08:52:55.650] DPI checking(#US.GC-01)/INFO: alived: no 🔴, reqtime: 15277.1 ms
+[08:52:55.651] DPI checking(#US.GC-02)/INFO: alived: no 🔴, reqtime: 15277.9 ms
+[08:52:55.652] DPI checking(#US.MBCOM-01)/INFO: alived: no 🔴, reqtime: 15277.1 ms
+[08:52:55.653] DPI checking(#ES.OR-01)/INFO: alived: no 🔴, reqtime: 15277.9 ms
+[08:52:55.654] DPI checking(#SG.OR-01)/INFO: alived: no 🔴, reqtime: 15278.8 ms
+[08:52:55.655] DPI checking(#NL.SW-01)/INFO: alived: no 🔴, reqtime: 15279.0 ms
+[08:52:55.656] DPI checking(#DE.VLTR-01)/INFO: alived: no 🔴, reqtime: 15279.7 ms
+[08:52:55.657] DPI checking(#US.VLTR-01)/INFO: alived: no 🔴, reqtime: 15280.4 ms
+[08:52:56.639] DPI checking(#SE.AKM-01)/INFO: tcp 16-20: detected❗️, method: 1
+[08:52:57.640] DPI checking(#US.FTBVM-01)/INFO: tcp 16-20: detected❗️, method: 1
+[08:52:57.646] INFO: Done.

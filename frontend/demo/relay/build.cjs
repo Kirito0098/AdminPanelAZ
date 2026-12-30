@@ -19,6 +19,7 @@ function font(name){
 let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){
 // Allow an empty manual selection until the administrator chooses a destination.
 b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
+b.onResolve({filter:/^relay-dpi$/},()=>({path:path.resolve('demo/relay/DpiReport.tsx')}))
 b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/RouteDesk.tsx')}))
 b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|ProvidersTab|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
@@ -68,7 +69,10 @@ const source=read('../backend/app/services/cidr/constants.py')
 const literal=source.match(/^IP_FILES\b[^\n]*?=\s*(\{[\s\S]*?^\})/m)
 if(!literal)throw Error('Missing IP_FILES in CIDR catalog')
 const catalog=JSON.parse(literal[1].replace(/,\s*([}\]])/g,'$1'))
-let script='(()=>{const defaults='+require('../generate.cjs')+';const routeCatalog='+JSON.stringify(catalog)+';'+['data','model','infra','routes','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
+const suite=read('../backend/app/services/cidr/pipeline/dpi_checker_suite.py').match(/^DPI_CHECKER_SUITE\s*=\s*(\{[\s\S]*?^\})/m)
+if(!suite)throw Error('Missing DPI_CHECKER_SUITE')
+const checkerNames=Object.fromEntries(Object.entries(JSON.parse(suite[1].replace(/,\s*}/g,'}'))).map(([id,node])=>[id,node.provider]))
+let script='(()=>{const defaults='+require('../generate.cjs')+';const routeCatalog='+JSON.stringify(catalog)+';const checkerNames='+JSON.stringify(checkerNames)+';'+['dpi','data','model','infra','routes','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
 fs.writeFileSync(process.argv[2]||'demo/Relay.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/relay/base.css')+read('demo/relay/relay.css')+read('demo/relay/actions.css')+read('demo/relay/create.css')+read('demo/relay/device.css')+read('demo/relay/overlays.css')+read('demo/relay/people.css')+read('demo/relay/messages.css')+read('demo/relay/observe.css')+read('demo/relay/traffic.css')+read('demo/relay/care.css')+read('demo/relay/incidents.css')+read('demo/relay/fleet.css')+read('demo/relay/topology.css')+read('demo/relay/node-tools.css')+read('demo/relay/routes.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>${read("demo/Clients.html").split("</html>")[1]||""}`)
 })()
 

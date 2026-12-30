@@ -34,6 +34,9 @@ module.exports=function refine(name,s){
   change('Ранее собранные файлы с контроллера будут отправлены на узлы и синхронизированы с AntiZapret. Узлы не в сети будут пропущены. Правила маршрутизации не применяются — это делается после включения провайдеров.','Панель заменит файлы на выбранных узлах. Действующие маршруты изменятся только после применения.')
  }
  if(name==='AnalysisTab'){
+  const sample=require('fs').readFileSync(require('path').join(__dirname,'dpi-example.txt'),'utf8').replace(/^\uFEFF/,'').trim()
+  s='import {DpiReport} from "relay-dpi"\nconst sampleLog='+JSON.stringify(sample)+'\n'+s
+  change(/<StatusPanel title="Анализ лога DPI checker"[\s\S]*?<\/StatusPanel>/,'<p className="rt-hint">Строки alived показывают доступность, tcp 16-20 — результат проверки. События с одним ID объединяются. При повторе используется последнее значение каждого типа. Если в журнале несколько запусков, вставляйте их по одному.</p>')
   change('variant={confidence.variant}', 'variant={item.level==="skip"?"outline":confidence.variant}')
   change('Надёжных рекомендаций','Рекомендации')
   change('высокая/средняя уверенность, обязательно или рекомендуется','можно включить')
@@ -41,25 +44,26 @@ module.exports=function refine(name,s){
   change('слабый или неоднозначный сигнал','мало данных')
   change('label="Можно не включать"','label="Без замечаний"')
   change('не обнаружено на узлах','изменений не нужно')
-  change('setResult(response)','setResult(response); if(response.success) requestAnimationFrame(()=>document.querySelector(".rt-metrics")?.scrollIntoView({block:"start"}))')
+  change('setResult(response)','setResult(response); if(response.success) requestAnimationFrame(()=>document.querySelector(".dpi-report, .rt-metrics")?.scrollIntoView({block:"start"}))')
   change('<div className="space-y-6">\n      <details','<div className="space-y-5 rt-analysis">\n      <div className="rt-lab"><details')
   change('Формат лога и обозначения DPI checker','Как читать исходный лог')
   change('<div className="rounded-xl border bg-card p-4 space-y-3">','<div className="rt-log rounded-xl border bg-card p-4 space-y-3">')
   change('Лог проверки</div>','Результаты проверки DPI</div>')
-  change('Консоль проверки, таблица 6 колонок или 4 колонки (ID · провайдер · доступность · DPI)','В демо укажите провайдера и результат на каждой строке.')
+  change('Консоль проверки, таблица 6 колонок или 4 колонки (ID · провайдер · доступность · DPI)','Вставьте вывод консоли DPI checker целиком, включая строки alived и tcp 16-20.')
   change('Открыть checker','Открыть DPI checker')
-  change(/placeholder=\{.Пример:[\s\S]*?\}\n          className/, 'aria-label="Результаты проверки DPI" placeholder="Например, Amazon | OK" className')
+  change(/placeholder=\{.Пример:[\s\S]*?\}\n          className/, 'aria-label="Результаты проверки DPI" placeholder="[08:52:40.491] DPI checking(#CA.CF-01)/INFO: alived: unknown…" className')
   change('onChange={(event) => setLogText(event.target.value)}','onChange={(event) => {setLogText(event.target.value);setResult(null);setError(null)}}')
   change('Вставьте лог с результатами проверки tcp 16-20','Введите данные или вставьте пример.')
   change('<span className="ml-1.5">Анализировать','<span className="ml-1.5">Разобрать')
   change('{result?.success && (',`<aside className="rt-aside">
    <h3>Пример отчёта</h3>
-   <p>Посмотрите, как выглядят результаты без подключения к сети.</p>
-   <ul>{['Amazon','Google','Akamai'].map((v,i)=><li key={v}><span>{v}</span><b>{i===1?'?':'OK'}</b></li>)}</ul>
-   <Button variant="outline" type="button" disabled={loading} onClick={()=>{setResult(null);setError(null);setLogText('Amazon | OK\\nGoogle | ?\\nAkamai | OK')}}>Вставить пример</Button>
-   <p>«?» означает, что данных для вывода недостаточно.</p>
+   <p>Отчёт за 08:52:40–08:52:57. Результаты можно отфильтровать по статусу.</p>
+   <ul><li>Узлы <b>36</b></li><li>С результатом TCP <b>19</b></li><li>Без ответа <b>17</b></li></ul>
+   <Button variant="outline" type="button" disabled={loading} onClick={()=>{setResult(null);setError(null);setLogText(sampleLog)}}>Вставить пример</Button>
+   <p>Журнал разбирается в браузере. Запросов к узлам нет.</p>
   </aside></div>
-  {result?.success && (`)
+  {result?.console_report && <DpiReport result={result} providers={providers} onNavigateTab={onNavigateTab}/>}
+  {result?.success && !result.console_report && (`)
   change('grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4','rt-metrics grid grid-cols-2 gap-3 lg:grid-cols-4')
   change('Рекомендации по CIDR-спискам','Результаты по провайдерам')
   change('Полная расшифровка: ID checker → hostname → результат tcp 16-20','Узел, имя хоста и результат проверки')

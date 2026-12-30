@@ -189,8 +189,21 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  {
   const db='/routing/cidr-db/', file='custom-ips.txt', manual=db+'providers/'+file+'/custom'
-  const result=await api(db+'analyze-dpi',{dpi_log_text:'Amazon | OK\nGoogle | ?'})
-  assert.equal(result.summary.weak_signals,1)
+  const sample=fs.readFileSync(require('path').join(__dirname,'dpi-example.txt'),'utf8').trim()
+  const analyze=dpi_log_text=>api(db+'analyze-dpi',{dpi_log_text})
+  const result=await analyze(sample.split(/\r?\n/).join('\\\r\n'))
+  assert.equal(result.nodes.length,36)
+  assert.ok(result.done && !result.skipped)
+  assert.deepEqual(['detected','not_detected','unlikely','missing'].map(k=>result.nodes.filter(n=>n.severity===k).length),[2,16,1,17])
+  assert.equal(result.nodes.filter(n=>n.alive==='no').length,17)
+  assert.deepEqual(result.nodes.filter(n=>n.severity==='detected').map(n=>n.node_id),['SE.AKM-01','US.FTBVM-01'])
+  assert.equal(result.nodes.find(n=>n.node_id==='SE.AKM-01').file,'akamai-ips.txt')
+  assert.equal(result.nodes.find(n=>n.node_id==='US.FTBVM-01').file,null)
+  const part=await analyze('DPI checking(#XX.X-01)/INFO: tcp 16-20: not detected\nDPI checking(#XX.X-01)/INFO: alived: unknown\nignored')
+  assert.equal(part.nodes[0].severity,'not_detected')
+  assert.equal(part.nodes[0].alive,'unknown')
+  assert.equal(part.skipped,1)
+  assert.equal(part.done,false)
   await api(db+'analyze-dpi',{dpi_log_text:'invalid'},'POST',400)
   await api(manual,{cidrs_text:'192.0.2.0/33'},'POST',400)
   await api(manual,{cidrs_text:'192.0.2.0/26',asns:['AS64512']})
