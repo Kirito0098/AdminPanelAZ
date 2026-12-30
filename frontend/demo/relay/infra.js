@@ -12,13 +12,21 @@ resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
  revoked_at:i===3?date(-1):null,redemptions:i===1||i===2?[{id:1,node_name:'Амстердам',client_name:i===1?'alex-router':'anna-macbook',redeemed_at:date(-2)}]:[]
 })))
 const toggles=Object.entries({routing:'Маршрутизация',openvpn:'OpenVPN',warper:'AZ-WARP',awg2:'AWG 2.0',telegram:'Telegram',proxy_nodes:'Прокси',edit_files:'Редактор файлов',client_portal:'Портал',unlock_codes:'Коды доступа'}).map(([key,label])=>({key,label,env_key:key.toUpperCase(),group:'panel',icon:'',description:label,default:true,enabled:true,resource_impact_level:'low',resource_impact_label:'Низкая',resource_savings:''}))
-const dns=['1.1.1.1','8.8.8.8','9.9.9.9'].map(value=>({value,label:value}))
+const dns=[
+ ['Для России','MSK-IX, NSDI, BI.ZONE, ТТК и международные DNS'],
+ ['Международные DNS','Cloudflare, Quad9, Control D и UltraDNS'],
+ ['Яндекс','DNS с поддержкой EDNS Client Subnet'],
+ ['Google','DNS с поддержкой EDNS Client Subnet'],
+ ['AdGuard','Фильтрация рекламы, трекеров и фишинга'],
+ ['GeoHide','Дополнительное проксирование для части сайтов']
+].map(([label,hint],i)=>({value:String(i+1),label,hint}))
 const seed={
  '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
  '/settings/telegram':{bot_username:'relay_demo_bot',bot_token_set:true,chat_ids:['70000'],interactive_enabled:true,auth_max_age_seconds:86400},
  '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
  '/backups/settings':{auto_backup_days:7,retention_count:5},
- '/dns-servers':{supported:true,antizapret:'1.1.1.1',vpn:'9.9.9.9',antizapret_options:dns,vpn_options:dns},
+ '/dns-servers':{supported:true,antizapret:'1',vpn:'2',antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
+ '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
  '/openvpn-tuning':{logs:'on',duplicate_cn:'off',dco:'off'},
  '/openvpn-buffer-guard/settings':{threshold_count:10,window_seconds:60,cooldown_minutes:15,temp_ban_minutes:10},
  '/awg2/obfuscation':{preset:'default',template:'demo',mtu:1420,params:{Jc:'5',Jmin:'10',Jmax:'50'}},
@@ -61,6 +69,22 @@ function infrastructure(p,m,b,q,s,c){
   return settings.get(k)
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
+ if(p==='/dns-servers'||p==='/dns-aaaa'){
+  if(node.node_kind==='proxy')return fault('Выберите VPN-узел',409)
+  const data=value(p)
+  if(m==='GET')return data
+  if(activeHa(node)?.role==='replica')return fault('Настройка доступна на основном узле',409)
+  if(p==='/dns-servers'){
+   for(const k of ['antizapret','vpn'])if(!Number.isInteger(b[k])||!data[k+'_options'].some(x=>Number(x.value)===b[k]))return fault('Режим DNS недоступен на узле')
+   Object.assign(data,{antizapret:String(b.antizapret),vpn:String(b.vpn),applied_antizapret:String(b.antizapret),applied_vpn_dns:String(b.vpn===1&&b.antizapret!==1?b.antizapret:2),restarted:['kresd@1','kresd@2']})
+  }else{
+   if(!['antizapret','vpn'].includes(b.target)||typeof b.nodata!=='boolean'||data[b.target]==='custom')return fault('Проверьте режим AAAA')
+   data[b.target]=b.nodata?'nodata':'zero'
+  }
+  const group=demoGroups.find(x=>x.primary_node_id===node.id)
+  if(group)for(const replica of groupMembers(group))if(replica!==node.id)settings.set(replica+':'+p,structuredClone(data))
+  return data
+ }
  if(area==='nodes'&&key==='sync-groups')return demoHa(p,m,b)
  const routingResult=routeDemo(p,m,b,local)
  if(routingResult!==undefined)return routingResult

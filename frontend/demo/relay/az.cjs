@@ -34,6 +34,7 @@ module.exports=s=>{
              <div className="az-summary"><span>Управление <a href="https://github.com/GubernievS/AntiZapret-VPN" target="_blank" rel="noopener noreferrer" title="Открыть GubernievS/AntiZapret-VPN на GitHub">AntiZapret-VPN <AzExternal size={13}/></a> на узле «{nodeName}»</span><span className="az-active"><AzToggle size={15}/>Активных опций · {enabledFlags}</span></div>
             </div>
             <div className="az-tools">
+              <Link to="/dns"><Globe size={15}/>DNS</Link>
               <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer"><AzBook size={15}/>Инструкция</a>
               <Button variant="outline" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Перечитать настройки</Button>
             </div>

@@ -567,6 +567,25 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
       "implementation": "Запланировано",
       "verification": "Не проверено",
       "note": ""
+    },
+    {
+      "id": "DNS-01",
+      "section": "DNS",
+      "route": "/dns",
+      "priority": "P1",
+      "title": "Управление DNS после установки",
+      "existing": "В OpenVPN уже есть DnsServersCard и DnsAaaaCard. API привязан к модулю openvpn.",
+      "demo": "На странице «Сеть → DNS» доступны наборы DNS установленного AntiZapret-VPN и ответы на AAAA. Из OpenVPN и AntiZapret ведут прямые ссылки.",
+      "frontend": "Читать варианты узла по значению и подписи. Проверять совместимость, права и потерю черновика. Для старых версий учитывать Comss и другой номер GeoHide.",
+      "api": "GET и PUT /dns-servers и /dns-aaaa. Для рабочего переноса обработать частичную недоступность, предупреждения, фактическое состояние и ha_task_id. Согласовать независимость от флага OpenVPN.",
+      "storage": "Демо имитирует настройки в памяти. На стенде сверить kresd.conf, setup и файлы custom.lua и custom2.lua.",
+      "depends": "AZ-01",
+      "risk": "Обрыв DNS при перезапуске и несовпадение ожидаемого и фактического DNS полного VPN. Изменения AAAA применяются отдельно.",
+      "acceptance": "Сменить DNS AntiZapret и режим полного VPN, проверить итоговый набор, сброс и перезапуск. Сравнить NODATA и ::. Проверить отдельный узел, HA и запрет записи на реплике.",
+      "sources": "frontend/src/components/protocols/openvpn/DnsServersCard.tsx frontend/src/components/protocols/openvpn/DnsAaaaCard.tsx backend/app/routers/dns_servers.py backend/app/services/kresd_dns_choice.py",
+      "implementation": "Запланировано",
+      "verification": "Не проверено",
+      "note": ""
     }
   ],
   "records": [
@@ -1049,6 +1068,18 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
       "check": "Сравнить время до и после ручного запуска. Открыть журнал во время обновления, дождаться завершения. При черновике запуск недоступен. На стенде проверить смену узла, выключенный таймер, отсутствие данных, ошибку и повтор.",
       "status": "В демо",
       "note": ""
+    },
+    {
+      "id": "ADR-14",
+      "kind": "adr",
+      "ids": [
+        "DNS-01"
+      ],
+      "title": "Отдельная страница DNS",
+      "body": "На странице «Сеть → DNS» доступны наборы DNS установленного AntiZapret-VPN и ответы на AAAA. Из OpenVPN и AntiZapret ведут прямые ссылки.",
+      "check": "Сменить DNS AntiZapret и режим полного VPN, проверить итоговый набор, сброс и перезапуск. Сравнить NODATA и ::. Проверить отдельный узел, HA и запрет записи на реплике.",
+      "status": "В демо",
+      "note": ""
     }
   ],
   "design": [
@@ -1070,7 +1101,8 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
     "/nodes?tab=history",
     "/nodes?tab=settings",
     "/routing",
-    "/protocols/antizapret"
+    "/protocols/antizapret",
+    "/dns"
   ],
   "next": "/protocols/openvpn",
   "routes": [
@@ -1149,6 +1181,10 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
     [
       "Маршрутизация",
       "/routing"
+    ],
+    [
+      "DNS",
+      "/dns"
     ],
     [
       "AntiZapret",

@@ -284,6 +284,22 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api('/routing/apply',{})
   assert.equal((await api(path)).needs_apply,false)
  }
+ {
+  const d='/dns-servers',a='/dns-aaaa',before=await api(d)
+  assert.equal(before.antizapret_options.length,6)
+  await api(d,{antizapret:7,vpn:2},'PUT',400)
+  assert.deepEqual(await api(d),before)
+  assert.equal((await api(d,{antizapret:5,vpn:1},'PUT')).applied_vpn_dns,'5')
+  assert.equal((await api(d,{antizapret:1,vpn:1},'PUT')).applied_vpn_dns,'2')
+  await api(a,{target:'vpn',nodata:true},'PUT')
+  assert.equal((await api(a)).vpn,'nodata')
+  await api('/nodes/2/activate',{})
+  assert.equal((await api(a)).vpn,'zero')
+  await api('/nodes/3/activate',{})
+  assert.equal((await api(a)).vpn,'nodata')
+  await api(d,{antizapret:2,vpn:1},'PUT',409)
+  await api('/nodes/1/activate',{})
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 
