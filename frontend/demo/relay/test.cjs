@@ -270,6 +270,20 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal((await api(db+'status')).last_refresh_triggered_by,'Сервер · вручную')
   assert.equal((await api(path)).source,'github')
  }
+ {
+  const path='/routing/antizapret-settings', initial=await api(path)
+  assert.equal(initial.schema.length,37)
+  assert.deepEqual(initial.schema.map(f=>f.key).sort(),Object.keys(initial.settings).sort())
+  await api(path,{telegram_include:'n',WARP_MTU:'999'},'PUT',400)
+  await api(path,{VPN_WARP:'9'},'PUT',400)
+  await api(path,{openvpn_host:'https://demo.invalid'},'PUT',400)
+  assert.deepEqual((await api(path)).settings,initial.settings)
+  const saved=await api(path,{WARP_MTU:'1400'},'PUT')
+  assert.ok(saved.antizapret_restarted && saved.needs_apply)
+  assert.equal((await api(path)).settings.WARP_MTU,'1400')
+  await api('/routing/apply',{})
+  assert.equal((await api(path)).needs_apply,false)
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 

@@ -1,0 +1,21 @@
+.az-head,.az-tools,.az-nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.az-head{justify-content:space-between}
+.az-head h1{font-size:28px;letter-spacing:-.045em;font-weight:650}
+.az-head p,.az-tools a,.az-nav{font-size:13px;color:hsl(var(--muted-foreground))}
+.az-tools input{border:1px solid hsl(var(--border));background:hsl(var(--card));border-radius:9px;padding:8px 12px;font-size:14px;min-width:0}
+.az-nav{border-bottom:1px solid hsl(var(--border));gap:0 20px}
+.az-nav button{padding:10px 0;border-bottom:2px solid transparent;transition:color .16s}
+.az-nav button[aria-pressed=true],.az-tools a:hover{color:hsl(var(--primary));border-color:currentColor}
+.az-nav span,.az-review summary{color:hsl(var(--primary))}
+.az-review{font-size:13px;overflow-wrap:anywhere;max-height:28vh;overflow:auto}
+.az-review summary{cursor:pointer}
+.az-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.az-grid>div{min-width:0;overflow-wrap:anywhere}
+.az-grid>div:first-child:nth-last-child(3){grid-row:span 2}
+.az-grid.az-single,.az-warp{grid-column:1/-1}
+.az-grid.az-single{grid-template-columns:minmax(0,1fr)}
+.az-warp .divide-y{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.az-warp .divide-y>div{min-width:0}
+.az-warp [role=combobox] span{white-space:normal;text-align:left}
+.az-warp [role=combobox]{height:auto;min-height:36px}
+@media(max-width:980px){.az-grid,.az-warp .divide-y{grid-template-columns:minmax(0,1fr)}.az-tools input{width:100%}.az-nav{gap:0 14px}.az-head h1{font-size:24px}}

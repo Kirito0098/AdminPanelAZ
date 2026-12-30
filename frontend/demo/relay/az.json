@@ -1,0 +1,449 @@
+{
+  "schema": [
+    {
+      "key": "route_all",
+      "env": "ROUTE_ALL",
+      "type": "flag",
+      "default": "n",
+      "html_id": "route-all-toggle",
+      "title": "Все домены, кроме российских",
+      "description": "Перенаправляет весь трафик через antizapret, кроме российских доменов (.ru, .рф) и исключений из exclude-hosts.txt",
+      "param_label": "ROUTE_ALL"
+    },
+    {
+      "key": "discord_include",
+      "env": "DISCORD_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "discord-toggle",
+      "title": "Discord",
+      "description": "Список голосовых серверов устарел. Часть звонков может идти напрямую.",
+      "param_label": "DISCORD_INCLUDE"
+    },
+    {
+      "key": "cloudflare_include",
+      "env": "CLOUDFLARE_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "cloudflare-toggle",
+      "title": "Cloudflare",
+      "description": "Перенаправляет трафик Cloudflare через antizapret, включая сайты и сервисы, использующие Cloudflare для защиты от DDoS-атак",
+      "param_label": "CLOUDFLARE_INCLUDE"
+    },
+    {
+      "key": "telegram_include",
+      "env": "TELEGRAM_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "telegram-toggle",
+      "title": "Telegram",
+      "description": "Перенаправляет трафик Telegram через Antizapret, включая обмен сообщениями, каналы и группы",
+      "param_label": "TELEGRAM_INCLUDE"
+    },
+    {
+      "key": "ANTIZAPRET_ADBLOCK",
+      "env": "ANTIZAPRET_ADBLOCK",
+      "type": "flag",
+      "default": "n",
+      "html_id": "ANTIZAPRET_ADBLOCK-toggle",
+      "title": "Блокировать рекламу в AntiZapret",
+      "description": "Блокировка рекламы, трекеров, вредоносных программ и фишинговых веб-сайтов в AntiZapret VPN (antizapret-*) на основе правил AdGuard и OISD",
+      "param_label": "ANTIZAPRET_ADBLOCK"
+    },
+    {
+      "key": "VPN_ADBLOCK",
+      "env": "VPN_ADBLOCK",
+      "type": "flag",
+      "default": "n",
+      "html_id": "VPN_ADBLOCK-toggle",
+      "title": "Блокировать рекламу в полном VPN",
+      "description": "Блокировка рекламы, трекеров, вредоносных программ и фишинговых веб-сайтов в полном VPN (vpn-*) на основе правил AdGuard и OISD",
+      "param_label": "VPN_ADBLOCK"
+    },
+    {
+      "key": "whatsapp_include",
+      "env": "WHATSAPP_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "whatsapp-toggle",
+      "title": "WhatsApp",
+      "description": "Перенаправляет трафик WhatsApp через Antizapret, включая обмен сообщениями, звонки и медиафайлы.",
+      "param_label": "WHATSAPP_INCLUDE"
+    },
+    {
+      "key": "roblox_include",
+      "env": "ROBLOX_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "roblox-toggle",
+      "title": "Roblox",
+      "description": "Перенаправляет трафик Roblox через Antizapret, включая игровой контент, платежи и социальные функции.",
+      "param_label": "ROBLOX_INCLUDE"
+    },
+    {
+      "key": "amazon_include",
+      "env": "AMAZON_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "amazon-toggle",
+      "title": "Amazon",
+      "description": "Список amazon-ips.txt",
+      "param_label": "AMAZON_INCLUDE"
+    },
+    {
+      "key": "hetzner_include",
+      "env": "HETZNER_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "hetzner-toggle",
+      "title": "Hetzner",
+      "description": "Список hetzner-ips.txt",
+      "param_label": "HETZNER_INCLUDE"
+    },
+    {
+      "key": "digitalocean_include",
+      "env": "DIGITALOCEAN_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "digitalocean-toggle",
+      "title": "DigitalOcean",
+      "description": "Список digitalocean-ips.txt",
+      "param_label": "DIGITALOCEAN_INCLUDE"
+    },
+    {
+      "key": "ovh_include",
+      "env": "OVH_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "ovh-toggle",
+      "title": "OVH",
+      "description": "Список ovh-ips.txt",
+      "param_label": "OVH_INCLUDE"
+    },
+    {
+      "key": "google_include",
+      "env": "GOOGLE_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "google-toggle",
+      "title": "Google",
+      "description": "Список google-ips.txt",
+      "param_label": "GOOGLE_INCLUDE"
+    },
+    {
+      "key": "akamai_include",
+      "env": "AKAMAI_INCLUDE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "akamai-toggle",
+      "title": "Akamai",
+      "description": "Список akamai-ips.txt",
+      "param_label": "AKAMAI_INCLUDE"
+    },
+    {
+      "key": "OPENVPN_BACKUP_TCP",
+      "env": "OPENVPN_BACKUP_TCP",
+      "type": "flag",
+      "default": "n",
+      "html_id": "OPENVPN_BACKUP_TCP-toggle",
+      "title": "OpenVPN · TCP",
+      "description": "Включает резервные порты OpenVPN TCP (80,443,504,508) для обхода блокировок провайдеров, если стандартный порт заблокирован.",
+      "param_label": "OPENVPN_BACKUP_TCP"
+    },
+    {
+      "key": "OPENVPN_BACKUP_UDP",
+      "env": "OPENVPN_BACKUP_UDP",
+      "type": "flag",
+      "default": "n",
+      "html_id": "OPENVPN_BACKUP_UDP-toggle",
+      "title": "OpenVPN · UDP",
+      "description": "Включает резервные порты OpenVPN UDP (80,443,504,508) для обхода блокировок провайдеров, если стандартный порт заблокирован.",
+      "param_label": "OPENVPN_BACKUP_UDP"
+    },
+    {
+      "key": "WIREGUARD_BACKUP",
+      "env": "WIREGUARD_BACKUP",
+      "param_label": "WIREGUARD_BACKUP_TCP",
+      "type": "flag",
+      "default": "n",
+      "html_id": "WIREGUARD_540_580-toggle",
+      "title": "WG/AWG 1.5",
+      "description": "Включает резервные порты WG/AWG 1.5 (540,580) для обхода блокировок провайдеров, если стандартный порт заблокирован."
+    },
+    {
+      "key": "ANTIZAPRET_WARP",
+      "env": "ANTIZAPRET_WARP",
+      "type": "choice",
+      "default": "1",
+      "html_id": "ANTIZAPRET_WARP-select",
+      "title": "Режим WARP для AntiZapret",
+      "description": "Исходящий трафик AntiZapret VPN (antizapret-*) через встроенный Cloudflare WARP AntiZapret. Список WARP — ваш config/include-warp-hosts.txt (Редактор файлов → WARP) плюс STUN/TURN-серверы из списка AntiZapret; исключения — exclude-warp-hosts.txt",
+      "options": [
+        {
+          "value": "1",
+          "label": "None — не использовать"
+        },
+        {
+          "value": "2",
+          "label": "All — весь трафик (домены и IP)"
+        },
+        {
+          "value": "3",
+          "label": "Domain — домены AntiZapret и списка WARP"
+        },
+        {
+          "value": "4",
+          "label": "Custom — только домены списка WARP"
+        }
+      ],
+      "legacy_flag": {
+        "y": "2",
+        "n": "1"
+      },
+      "param_label": "ANTIZAPRET_WARP"
+    },
+    {
+      "key": "VPN_WARP",
+      "env": "VPN_WARP",
+      "type": "choice",
+      "default": "1",
+      "html_id": "VPN_WARP-select",
+      "title": "Режим WARP для полного VPN",
+      "description": "Исходящий трафик полного VPN (vpn-*) через встроенный Cloudflare WARP AntiZapret. Режим Custom — только домены из config/include-warp-hosts.txt (минус exclude-warp-hosts.txt); нужен AntiZapret-VPN с 26.10.2026",
+      "options": [
+        {
+          "value": "1",
+          "label": "None — не использовать"
+        },
+        {
+          "value": "2",
+          "label": "All — весь трафик (домены и IP)"
+        },
+        {
+          "value": "3",
+          "label": "Custom — только домены списка WARP"
+        }
+      ],
+      "legacy_flag": {
+        "y": "2",
+        "n": "1"
+      },
+      "param_label": "VPN_WARP"
+    },
+    {
+      "key": "WARP_PROTECTION",
+      "env": "WARP_PROTECTION",
+      "type": "flag",
+      "default": "n",
+      "html_id": "WARP_PROTECTION-toggle",
+      "title": "Защита WARP",
+      "description": "Блокировать трафик AntiZapret VPN и полного VPN, если встроенный WARP не подключился (иначе — выход напрямую)",
+      "param_label": "WARP_PROTECTION"
+    },
+    {
+      "key": "warp_endpoint",
+      "env": "WARP_ENDPOINT",
+      "type": "string",
+      "default": "",
+      "html_id": "warp_endpoint-input",
+      "title": "Адрес сервера WARP",
+      "description": "host:port, по умолчанию 162.159.192.1:500. Пусто — endpoint из API Cloudflare. Действует, пока ключи WARP не заданы вручную: AntiZapret генерирует их сам при старте. Применяется сразу — служба antizapret перезапускается",
+      "placeholder": "162.159.192.1:500",
+      "pattern_hint": "ожидается host:port, например 162.159.192.1:500",
+      "verify_write": true,
+      "param_label": "WARP_ENDPOINT"
+    },
+    {
+      "key": "WARP_MTU",
+      "env": "WARP_MTU",
+      "type": "number",
+      "default": "",
+      "placeholder": "1280",
+      "min": 1280,
+      "max": 1420,
+      "html_id": "WARP_MTU-input",
+      "title": "MTU WARP",
+      "description": "MTU интерфейсов встроенного WARP, 1280–1420. Пусто — 1280. Уменьшайте, если через WARP не открываются часть сайтов или обрываются загрузки",
+      "param_label": "WARP_MTU"
+    },
+    {
+      "key": "DNS_WARP",
+      "env": "DNS_WARP",
+      "type": "flag",
+      "default": "n",
+      "legacy_numeric_flag": {
+        "1": "n",
+        "2": "y"
+      },
+      "numeric_markers": [
+        "ANTIZAPRET_WARP",
+        "VPN_WARP"
+      ],
+      "html_id": "DNS_WARP-toggle",
+      "title": "DNS через Cloudflare WARP",
+      "description": "Весь исходящий DNS уходит через встроенный WARP — включите, если выбранные DNS-серверы заблокированы или недоступны с этого сервера. Нужен AntiZapret-VPN с 26.10.2026: на старом setup (DNS_WARP=1|2) панель значение не меняет",
+      "param_label": "DNS_WARP"
+    },
+    {
+      "key": "reconnect_warp",
+      "env": "RECONNECT_WARP",
+      "type": "flag",
+      "default": "n",
+      "html_id": "reconnect_warp-toggle",
+      "title": "Переподключать WARP",
+      "description": "При обновлении списков AntiZapret (doall.sh) и каждую ночь переподключает встроенный WARP, если сервер работает больше минуты — помогает, когда WARP «отвалился» и домены идут напрямую. Нужно «Применить (doall.sh)»",
+      "param_label": "RECONNECT_WARP"
+    },
+    {
+      "key": "ssh_protection",
+      "env": "SSH_PROTECTION",
+      "type": "flag",
+      "default": "n",
+      "html_id": "ssh_protection-toggle",
+      "title": "Защита от брутфорса SSH",
+      "description": "Включить защиту от перебора паролей SSH (не более 3 новых подключений в час с одного IP)",
+      "param_label": "SSH_PROTECTION"
+    },
+    {
+      "key": "attack_protection",
+      "env": "ATTACK_PROTECTION",
+      "type": "flag",
+      "default": "n",
+      "html_id": "attack_protection-toggle",
+      "title": "Защита от атак",
+      "description": "Блокирует подозрительную сетевую активность: превышение лимита подключений и попытки подключения по нетипичным портам.",
+      "param_label": "ATTACK_PROTECTION"
+    },
+    {
+      "key": "scan_protection",
+      "env": "SCAN_PROTECTION",
+      "type": "flag",
+      "default": "n",
+      "html_id": "scan_protection-toggle",
+      "title": "Защита от сканирования",
+      "description": "Скрывает сервер от простого сканирования: отключает ответ на ping и на запросы к закрытым портам.",
+      "param_label": "SCAN_PROTECTION"
+    },
+    {
+      "key": "flood_protection",
+      "env": "FLOOD_PROTECTION",
+      "type": "flag",
+      "default": "n",
+      "html_id": "flood_protection-toggle",
+      "title": "Защита от флуда",
+      "description": "Ограничивает с одного клиентского адреса поток новых соединений (100/сек, всплеск до 1000), общее число соединений (1000) и подключения к локальному DNS. Не жёстко, но вредонос в сети утихомирит. Применяется сразу — служба antizapret перезапускается",
+      "param_label": "FLOOD_PROTECTION"
+    },
+    {
+      "key": "torrent_guard",
+      "env": "TORRENT_GUARD",
+      "type": "flag",
+      "default": "n",
+      "html_id": "torrent_guard-toggle",
+      "title": "Torrent Guard",
+      "description": "Torrent Guard — если хостер запрещает торренты или присылает жалобы, эта опция поможет: при обнаружении торрент-трафика VPN будет блокироваться на 1 минуту",
+      "param_label": "TORRENT_GUARD"
+    },
+    {
+      "key": "restrict_forward",
+      "env": "RESTRICT_FORWARD",
+      "param_label": "restrict_forward",
+      "type": "flag",
+      "default": "n",
+      "html_id": "restrict_forward-toggle",
+      "title": "Ограничение форвардинга",
+      "description": "Трафик клиентов AntiZapret VPN только к адресам из config/forward-ips.txt и result/route-ips.txt: остальное блокируется. Сами списки AntiZapret применяет всегда — флаг включает запрет на остальные адреса"
+    },
+    {
+      "key": "client_isolation",
+      "env": "CLIENT_ISOLATION",
+      "type": "flag",
+      "default": "y",
+      "html_id": "client_isolation-toggle",
+      "title": "Изоляция клиентов и сервера",
+      "description": "Блокирует входящие соединения с клиентских адресов на сервер и к другим клиентам, кроме DNS (порт 53). С 31.10.2026 AntiZapret больше не блокирует форвардинг между клиентами",
+      "param_label": "CLIENT_ISOLATION"
+    },
+    {
+      "key": "alternative_client_ip",
+      "env": "ALTERNATIVE_CLIENT_IP",
+      "type": "flag",
+      "default": "y",
+      "html_id": "alternative_client_ip-toggle",
+      "title": "Подсети клиентов 172.x",
+      "description": "Включено — клиенты получают 172.29.8.x / 172.28.8.x, DNS 172.29.8.1 (как в текущих профилях). Выключено — 10.29.8.x / 10.28.8.x: сменить подсети из панели сейчас нельзя: адреса на серверах OpenVPN и WireGuard остались бы прежними. Вернуть значение, которое узел раздаёт на самом деле, можно",
+      "param_label": "ALTERNATIVE_CLIENT_IP"
+    },
+    {
+      "key": "alternative_fake_ip",
+      "env": "ALTERNATIVE_FAKE_IP",
+      "type": "flag",
+      "default": "y",
+      "html_id": "alternative_fake_ip-toggle",
+      "title": "Fake-IP 198.18",
+      "description": "Включено — fake-IP пул 198.18.0.0/15. Выключено — 10.30.0.0/15: панель дополнительно правит --fake-cidr в proxy.py, иначе resolver продолжит выдавать 198.18. После смены клиентам нужно переподключиться",
+      "param_label": "ALTERNATIVE_FAKE_IP"
+    },
+    {
+      "key": "clear_hosts",
+      "env": "CLEAR_HOSTS",
+      "type": "flag",
+      "default": "n",
+      "html_id": "clear-hosts-toggle",
+      "title": "Очистка хостов: казино, VPN и прокси",
+      "description": "При авто-обновлении списков удаляет домены казино и букмекеров, а также все домены со словами vpn и proxy — в том числе из вашего include-hosts.txt. Сокращает список и нагрузку.",
+      "param_label": "CLEAR_HOSTS"
+    },
+    {
+      "key": "clear_dns_cache",
+      "env": "CLEAR_DNS_CACHE",
+      "type": "flag",
+      "default": "n",
+      "html_id": "clear-dns-cache-toggle",
+      "title": "Очистка DNS-кеша",
+      "description": "После обновления списков (doall.sh) и каждую ночь очищать кеш Knot Resolver. Помогает, когда домен уже переехал на новый IP, а клиенты видят старый. Нужно «Применить (doall.sh)»; на AntiZapret-VPN до 09.11.2026 опция не читается",
+      "verify_write": true,
+      "param_label": "CLEAR_DNS_CACHE"
+    },
+    {
+      "key": "openvpn_host",
+      "env": "OPENVPN_HOST",
+      "type": "string",
+      "default": "",
+      "html_id": "openvpn-host-input",
+      "pattern_hint": "ожидается домен или IP-адрес без схемы, порта и пути",
+      "param_label": "OPENVPN_HOST",
+      "title": "OpenVPN"
+    },
+    {
+      "key": "wireguard_host",
+      "env": "WIREGUARD_HOST",
+      "type": "string",
+      "default": "",
+      "html_id": "wireguard-host-input",
+      "pattern_hint": "ожидается домен или IP-адрес без схемы, порта и пути",
+      "param_label": "WIREGUARD_HOST",
+      "title": "WireGuard и AmneziaWG"
+    }
+  ],
+  "restart": [
+    "ANTIZAPRET_WARP",
+    "DNS_WARP",
+    "OPENVPN_BACKUP_TCP",
+    "OPENVPN_BACKUP_UDP",
+    "VPN_WARP",
+    "WARP_MTU",
+    "WARP_PROTECTION",
+    "WIREGUARD_BACKUP",
+    "alternative_client_ip",
+    "alternative_fake_ip",
+    "attack_protection",
+    "client_isolation",
+    "flood_protection",
+    "restrict_forward",
+    "scan_protection",
+    "ssh_protection",
+    "torrent_guard",
+    "warp_endpoint"
+  ]
+}

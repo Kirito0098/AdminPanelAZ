@@ -16,7 +16,7 @@ const dns=['1.1.1.1','8.8.8.8','9.9.9.9'].map(value=>({value,label:value}))
 const seed={
  '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
  '/settings/telegram':{bot_username:'relay_demo_bot',bot_token_set:true,chat_ids:['70000'],interactive_enabled:true,auth_max_age_seconds:86400},
- '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000'},
+ '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
  '/backups/settings':{auto_backup_days:7,retention_count:5},
  '/dns-servers':{supported:true,antizapret:'1.1.1.1',vpn:'9.9.9.9',antizapret_options:dns,vpn_options:dns},
  '/openvpn-tuning':{logs:'on',duplicate_cn:'off',dco:'off'},
@@ -45,7 +45,14 @@ const remotesByVpn=new Map([
 const allowedByVpn=new Map()
 function infrastructure(p,m,b,q,s,c){
  const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
- const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{DNS:'192.0.2.1',MTU:'1420',IPV6:'1'}}
+ const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{
+  ...Object.fromEntries(azConfig.schema.map(f=>[f.key,f.default])),
+  telegram_include:'y',cloudflare_include:'y',amazon_include:'y',google_include:'y',hetzner_include:node.id===1?'y':'n',
+  ssh_protection:'y',attack_protection:'y',scan_protection:'y',flood_protection:'y',restrict_forward:'y',
+  ANTIZAPRET_ADBLOCK:'y',clear_dns_cache:'y',OPENVPN_BACKUP_UDP:'y',WIREGUARD_BACKUP:'y',
+  ANTIZAPRET_WARP:'3',WARP_PROTECTION:'y',warp_endpoint:'192.0.2.18:2408',WARP_MTU:'1380',reconnect_warp:'y',
+  openvpn_host:'ovpn'+node.id+'.example.test',wireguard_host:'wg'+node.id+'.example.test'
+ }}
  perNode.set(node.id,local)
  const prefix=/^\/(warper|awg2|dns-|openvpn-|routing|configs\/openvpn)/.test(p)?node.id+':':''
  function value(path){
@@ -188,8 +195,22 @@ function infrastructure(p,m,b,q,s,c){
   return {...ok,...item}
  }
  if(p==='/routing/antizapret-settings'){
-  if(m==='PUT')Object.assign(local.az,b.settings??b.values??b)
-  return {...ok,settings:local.az,schema:Object.entries({DNS:'DNS-сервер',MTU:'Размер пакета',IPV6:'Поддержка IPv6'}).map(([key,title],i)=>({key,title,html_id:key,env:key,type:['string','number','flag'][i],param_label:key,description:title}))}
+  if(m==='GET')return {...ok,node_id:node.id,node_name:node.name,settings:local.az,schema:azConfig.schema,needs_apply:!!local.azPending}
+  const edits={}
+  for(const [k,v] of Object.entries(b)){
+   const f=azConfig.schema.find(x=>x.key===k)
+   if(!f)return fault('Неизвестный параметр')
+   const val=typeof v==='boolean'?(v?'y':'n'):String(v).trim()
+   if(f.type==='flag'&&!['y','n'].includes(val)||f.type==='choice'&&!f.options.some(x=>x.value===val))return fault('Проверьте значение '+f.title)
+   if(f.type==='number'&&val&&(!/^\d+$/.test(val)||+val<f.min||+val>f.max))return fault('MTU WARP должен быть от 1280 до 1420')
+   if(k==='warp_endpoint'&&val&&(!/^[\w.-]+:\d{1,5}$/.test(val)||+val.split(':')[1]>65535||+val.split(':')[1]<1))return fault('Укажите адрес WARP и порт от 1 до 65535')
+   if(k.endsWith('_host')&&val&&!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^\[[a-f0-9:.]+\]$/i.test(val))return fault('Введите имя узла или IP без порта и протокола')
+   if(val!==local.az[k])edits[k]=val
+  }
+  const keys=Object.keys(edits)
+  Object.assign(local.az,edits)
+  if(keys.length)local.azPending=true
+  return {...ok,message:'Настройки сохранены в демо',changes:keys.length,needs_apply:!!local.azPending,antizapret_restarted:keys.some(k=>azConfig.restart.includes(k))}
  }
  if(p==='/backups')return backups
  if(p==='/backups/create')return backup()
