@@ -574,6 +574,9 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api('/users/'+plan.id,undefined,'DELETE')
   assert.equal((await accountList()).reduce((v,x)=>v+x.relay_config_count,0),total-plan.relay_config_count)
  }
+ // Guard against accidental loss of the Relay security layout.
+ assert(html.includes('.sc-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'))
+ assert(html.includes('.sc-pair{grid-template-columns:1fr'))
  // Offline security settings
  {
   const sc='/security',temp=sc+'/temp-whitelist',bans=sc+'/scanner-bans',rot=sc+'/secrets-rotation'
@@ -582,6 +585,13 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal(refused.detail.client_ip,own)
   assert.equal((await api(sc,{ip_restriction_enabled:true,allowed_ips:['192.0.2.0/24']},'PATCH')).ip_restriction_enabled,true)
   assert((await api(sc+'/check-ip')).allowed)
+  const network='192.0.2.0/24'
+  await api(sc,{relay_notes:{[network]:'Office'},public_download_enabled:true},'PATCH')
+  await api(sc,{scanner_max_attempts:4,scanner_window_seconds:120,scanner_ban_seconds:3600},'PATCH')
+  const saved=await api(sc)
+  assert.equal(saved.scanner_window_seconds,120)
+  assert.equal(saved.public_download_enabled,true)
+  assert.equal(saved.relay_notes[network],'Office')
   const ip='203.0.113.19'
   assert((await api(temp,{ip,hours:12})).temp_whitelist.some(t=>t.ip===ip))
   assert(!(await api(temp+'/'+ip,null,'DELETE')).temp_whitelist.some(t=>t.ip===ip))
@@ -599,7 +609,9 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal((await api(rot+'/preview',input)).new_value,'DEMO')
   await api(rot+'/apply',input,'POST',400)
   await api(rot+'/apply',{...input,confirm:'ROTATE'})
-  assert(!JSON.stringify(await api(rot)).includes('demo-sentinel'))
+  const catalog=await api(rot)
+  assert(!JSON.stringify(catalog).includes('demo-sentinel'))
+  assert.equal(catalog.find(x=>x.secret_id===input.secret_id).relay_date,new Date().toLocaleDateString('ru-RU'))
  }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})

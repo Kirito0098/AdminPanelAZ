@@ -111,10 +111,10 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  const tabs=[
  [['monitoring','Пороги и правила'],['panel_notify','Получатели в панели']],
  [['updates','Обновление'],['panel_ops','Перезапуск и пересборка']],
- [['security','Доступ по IP'],['protection','Защита'],['activity','Сессии и блокировки'],['integrations','Интеграции'],['secrets','Секреты'],['public','Скачивание']],
+ [['security','Доступ по IP'],['protection','Защита'],['activity','Сессии и блокировки'],['integrations','Интеграции'],['secrets','Секреты']],
  [['backup','Копии панели'],['nodeBackup','Данные узла']],
  [['maintenance','Обслуживание VPN'],['services','Службы'],['reboot','Управление сервером']]
- ].find(entries=>entries.some(([id])=>id===part))?.filter(([id])=>available(groups,id))||[]
+ ].find(entries=>entries.some(([id])=>id===(part==='public'?'security':part)))?.filter(([id])=>available(groups,id))||[]
  const desc={storage:'Сроки хранения действуют на всю панель.',services:'Перезапуск затронет подключения к выбранному узлу.',reboot:'Выберите один VPN-сервер. Перезагрузка затронет только его.',maintenance:'Операции выполняются на активном VPN-узле.',nodeBackup:'Архив панели обязателен. Выберите, какие данные узла добавить.',backup:'Архивы панели, восстановление и общее расписание.',public:'Разрешение действует на всю панель. При скачивании файл берётся с активного VPN-узла.',routes:'Источник файла зависит от активного VPN-узла.',apps:'Ссылки на приложения общие для портала.'}
  const save={storage:'Нажмите «Сохранить сроки», чтобы применить изменения.',services:'Служба перезапустится после подтверждения.',reboot:'После подтверждения перезагрузку можно отменить до запуска.',maintenance:'Операции запускаются после подтверждения.',public:'Изменение применяется сразу.',apps:'Изменения применяются по кнопке сохранения.',routes:'Скачивание не меняет настройки.',tests:'Проверка запускается сразу. Изменения сервера применяются отдельной кнопкой.'}
  return <header className="sh-title">
@@ -122,7 +122,7 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  <div className="sh-top"><h1>{section==='users'?'Пользователи панели':section==='security'?'Безопасность':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
  {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&section!=='security'&&part!=='public'&&<p>{desc[part]||meta.description}</p>}
  {section!=="personal"&&section!=="users"&&section!=="security"&&part!=="public"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
- {tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
+ {tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={(part==='public'?'security':part)===id?'page':undefined}>{label}</Link>)}</nav>}
  {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
 }

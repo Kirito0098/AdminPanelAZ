@@ -1,13 +1,13 @@
 // In-memory Relay fixtures. No network delivery or actual secret generation.
 const scIP='192.0.2.1'
 const scBans=[['198.51.100.27',4,1800],['203.0.113.64',9,7200]].map(([ip,strikes,seconds])=>({ip,strikes,ban_until:Math.floor(Date.now()/1000)+seconds,long_term:strikes>5}))
-const scHooks={url:'https://events.example.test/panel',enabled:false,secret_configured:false,pending_count:0,failed_count:0,events:[["login_success","Успешный вход"],["login_failed","Неудачный вход"],["config_create","Создание клиента"],["config_download","Скачивание конфига"],["node_create","Создание узла"],["node_update_apply","Обновление узла"],["node_offline","Узел недоступен"],["node_online","Узел online"],["backup_restore","Восстановление бэкапа"],["security_settings_update","Изменение безопасности"]].map(([key,label],i)=>({key,label,enabled:i<2}))}
+const scHooks={url:'https://events.example.test/panel',enabled:false,secret_configured:false,pending_count:0,failed_count:0,events:[["login_success","Успешный вход"],["login_failed","Неудачный вход"],["config_create","Создание клиента"],["config_download","Скачивание конфига"],["node_create","Создание узла"],["node_update_apply","Обновление узла"],["node_offline","Узел недоступен"],["node_online","Узел в сети"],["backup_restore","Восстановление бэкапа"],["security_settings_update","Изменение безопасности"]].map(([key,label],i)=>({key,label,enabled:i<2}))}
 const scAudit={enabled:false,mode:'http',format:'json',http_url:'https://audit.example.test/log',syslog_host:'logs.example.test',syslog_port:514,syslog_protocol:'udp',secret_configured:false}
 const scCatalog=[
- ['secret_key','Ключ панели','При смене потребуется повторный вход.'],
- ['node_agent_api_key','Ключ агента','Для связи панели с агентами узлов.'],
- ['telegram_bot_token','Токен Telegram','Для подключения бота к панели.']
-].map(([secret_id,label,description],i)=>({secret_id,label,description,storage:i===2?'db':'env',env_key:i===2?null:secret_id.toUpperCase(),configured:true,masked_current:'•••• · демо',auto_generate:i!==2,requires_restart:i!==2,requires_relogin:i===0}))
+ ['secret_key','Ключ панели','После перезапуска потребуется повторный вход в панель.'],
+ ['node_agent_api_key','Ключ агента','Обновите ключ на агентах, иначе панель потеряет связь с ними.'],
+ ['telegram_bot_token','Токен Telegram','Проверьте подключение бота и доставку уведомлений после замены.']
+].map(([secret_id,label,description],i)=>({secret_id,label,description,relay_date:['12.12.2026','08.11.2026',null][i],storage:i===2?'db':'env',env_key:i===2?null:secret_id.toUpperCase(),configured:true,masked_current:'•••• · демо',auto_generate:i!==2,requires_restart:i!==2,requires_relogin:i===0}))
 function scMatches(entry){
  const [addr,len='32']=entry.split('/')
  const ipNumber=ip=>ip.split('.').reduce((n,x)=>n*256+Number(x),0)
@@ -16,6 +16,7 @@ function scMatches(entry){
 }
 function securityPreview(p,m,b,value){
  const cfg=value('/security')
+ cfg.relay_notes??={'192.0.2.1':'Основной компьютер','198.51.100.0/28':'Офис'}
  cfg.temp_whitelist=cfg.temp_whitelist.filter(x=>Date.parse(x.expires_at)>Date.now())
  const allowed=()=>!cfg.ip_restriction_enabled||!cfg.allowed_ips.length||cfg.allowed_ips.some(scMatches)||cfg.temp_whitelist.some(t=>t.ip===scIP)
  if(p==='/security/check-ip')return {client_ip:scIP,allowed:allowed()}
@@ -71,7 +72,7 @@ function securityPreview(p,m,b,value){
   if(!item)return fault('Выберите запись из списка.')
   if(p.endsWith('/preview'))return {...item,masked_new_value:'•••• · пример',new_value:'DEMO',preview_token:'DEMO',confirm_phrase:'ROTATE',warnings:['Демонстрация. Службы и реальные ключи не изменятся.'],env_change:item.env_key?{path:'Демо',key:item.env_key,masked_new_value:'•••• · пример'}:null}
   if(b.confirm!=='ROTATE')return fault('Подтвердите действие.')
-  item.masked_current='•••• · обновлено в демо'
+  item.relay_date=new Date().toLocaleDateString('ru-RU');item.masked_current='•••• · обновлено в демо'
   return {message:'Демонстрация завершена',next_steps:['В демо перезапуск не требуется.']}
  }
 }

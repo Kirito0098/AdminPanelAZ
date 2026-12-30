@@ -1,7 +1,7 @@
 // Relay only. Use the existing settings handlers and dialogs; render just the selected group.
 module.exports=(name,s)=>{
  if(name==='SecretsRotationWizard'){
-  return s.replaceAll('Ротация секретов','Замена секретов')
+  return s.replace('<p className="text-xs text-muted-foreground">{item.description}</p>', '<p className="text-xs text-muted-foreground">{item.description}</p><small className="sc-date">Последняя замена · {item.relay_date||"нет данных"}</small>').replaceAll('Ротация секретов','Замена секретов')
    .replace(/Пошаговый мастер для SECRET_KEY[^]*?перезаписи .env\)/,'Демо показывает шаги замены. Используйте только вымышленные значения.')
    .replace('Оставьте поле пустым — будет сгенерировано случайное значение','Оставьте поле пустым для демонстрации автозамены')
    .replace('Введите новое значение','Введите тестовое значение')
@@ -33,7 +33,7 @@ module.exports=(name,s)=>{
   group('activity',`<div className="sc-summary"><span>Веб-сессии <b>{sessionsError?'—':sessions.length}</b></span><span>Блокировки <b>{bansError?'—':bans.length}</b></span><button type="button" onClick={()=>{void loadSessions();void loadBans()}}>Обновить</button></div>`+activity)+
   group('integrations',`<div className="sc-summary">Демо · Данные остаются в браузере. Вводите только тестовые адреса и секреты.</div>`+external)+
   group('secrets',s.slice(secrets,host))+s.slice(host)
- return s.replace('function SecurityTab()', 'function SecurityTab({part})')
+ return require('./security-controls.cjs')(s.replace('function SecurityTab()', 'function SecurityTab({part})')
   .replace('useUnsavedGuard(webhookDirty || auditDirty)',`const addressesChanged=!!settings&&allowedIps.trim()!==settings.allowed_ips.join(', ')
   const thresholdsChanged=Object.keys(limitsDraft).some(key=>limitsDraft[key]!==settings?.[key])
   useUnsavedGuard(webhookDirty||auditDirty||addressesChanged||thresholdsChanged)`)
@@ -55,5 +55,5 @@ module.exports=(name,s)=>{
   .replace('Блокировать «зависших» на странице отказа','Ограничить время на странице отказа')
   .replace('Журнал во внешнюю систему','Экспорт журнала').replace('title="Уведомления"','title="События по вебхуку"')
   .replace('Тестовое событие отправлено','Демо · событие не отправлено')
-  .replace('Тест audit stream','Проверка в демо')
+  .replace('Тест audit stream','Проверка в демо'))
 }
