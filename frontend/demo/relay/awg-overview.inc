@@ -1,12 +1,6 @@
 import {LayoutDashboard,Activity,Network,ArrowUpRight,ArrowDown,ArrowUp,Server,Clock3,History,GitBranch} from 'lucide-react'
 import {Link} from 'react-router-dom'
 
-function AwBackup({health}){
- return <section className="aw-pre"><strong>{health.node_name} · последняя копия панели с AWG</strong>
- <span>Вчера в 03:15 · конфигурация, ключи и клиентские профили. Локальная статистика хранится отдельно.</span>
- <Link to="/settings/backup">Открыть резервные копии →</Link></section>
-}
-
 function AwNetwork({i,health,status}){
  const env=status.services_env,k=i?'VPN':'AZ', count=status.client_counts[i?'vpn':'antizapret']
  const samples=i?[5,7,3,4,3,6,9,12,10,14,9,12,16,10,14,15,12,20,17,14,11,15,8,7]:[3,4,6,4,7,4,5,9,14,13,16,11,15,10,13,9,7,11,14,10,14,18,14,16]

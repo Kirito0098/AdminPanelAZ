@@ -15,31 +15,39 @@ module.exports=(name,s)=>{
  .replace('readonly={haReplicaReadonly}','readonly={haReplicaReadonly||lost||health?.unknown}')
  .replaceAll('<TabsTrigger value=', '<TabsTrigger disabled={lost} value=')
  .replace('setTab(v as Awg2Tab)',"{setTab(v);if(v==='overview')void load()}")
- .replace('<BackupTab />','<AwBackup health={health}/><BackupTab />')
+ .replace('<BackupTab />','<BackupTab health={health}/>')
  .replace('className="space-y-6"','className="aw-page space-y-4" key={activeNodeId}')
  .replace(/\{ready && \(\s*<SettingsAlert[^]*?\n      \)\}/,'')
  .replace(/<TabsList className="[^"]+"/,'<TabsList className="aw-tabs"')
  .replace('Бэкап','Резервная копия')
- .replace('<Awg2HelpStub health={health} />',`<Awg2HelpStub health={health} />
+ .replace('<Awg2HelpStub health={health} />',`<Awg2HelpStub health={health} go={setTab}>
  <details className="aw-example"><summary>Демо · как выглядит первая установка</summary>
- <Awg2InstallPrompt health={{...health,installed:false}} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={()=>void load()} /></details>`)
+ <Awg2InstallPrompt health={{...health,installed:false}} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={()=>void load()} /></details></Awg2HelpStub>`)
  if(name==='Awg2Hero')return s.replace(/<PageSectionHeader[^]*?actions=\{\s*<>/,`<header className="az-head">
  <div><div className="flex items-center gap-3"><h1>AWG 2.0</h1><Badge variant={status.variant}>{status.label}</Badge></div>
  <p className="text-sm text-muted-foreground"><a className="text-primary" href="https://github.com/blindtechnique/az-awg2" target="_blank" rel="noreferrer">az-awg2 ↗</a> · {health?.group ? health.group.group_name+' · '+(readonly?'реплика':'основной узел')+' · ':''}{activeNode?.name}</p></div>
  <div className="az-tools"><a href={DOCS.awg2} target="_blank" rel="noreferrer">Инструкция</a>`).replace(/<\/>\s*\}\s*\/>/,'</div></header>').replace('Обновить данные','Проверить статус')
+
+ const panels="import {Profile,Copies,Changes,Guide} from '../../../demo/relay/AwgPanels';\n"
  if(name==='ObfuscationTab'){
- const a=s.indexOf('      {CHANGE_CLOSED'),b=s.indexOf('      {reimportAlert',a),c=s.indexOf('      <Card>',b),d=s.indexOf('      <Card>',c+10)
- if(a<0||d<0)throw Error('AWG layout')
- return s.slice(0,a)+s.slice(b,c)+s.slice(d).replace('Активные параметры на узле после последнего применения или перегенерации','{[profile?.preset,profile?.template,profile?.fp].filter(Boolean).join(" · ")}')
- .replace('      </Card>\n    </div>',`      </Card>
- <details className="aw-example"><summary>Смена профиля временно недоступна</summary>
- <p>Панель блокирует смену параметров. Сервер сохранил бы прежний профиль, и клиенты потеряли бы подключение.</p>
- ${s.slice(c,d)}</details>
-    </div>`)
+  const alerts=s.slice(s.indexOf('      {reimportAlert'),s.indexOf('      <Card>',s.indexOf('      {reimportAlert')))
+  return panels+s.slice(0,s.indexOf('      {CHANGE_CLOSED'))+alerts+
+   '<Profile profile={profile} preview={preview} created={profile?.generated?formatDateTime(profile.generated):null} reload={()=>void load()} busy={busy||loading}/></div>)}'
  }
- if(name==='RoutesTab')return s.replace('const [result,','const [send,setSend]=useState([]);const [result,').replace('setAppliedSummary(data.summary)','setSend(data.clients.filter(x=>x.changed).map(x=>x.name));setAppliedSummary(data.summary)').replace('{appliedSummary && (','{send.length>0&&<div className="aw-pre"><strong>Передайте новые профили</strong><span>{send.join(" · ")}</span></div>}{appliedSummary && (').replace(/Overlay AZ-AWG2[^]*?QR\./,'Проверьте, где изменились сети AntiZapret. После обновления передайте клиентам новые файлы .vpn или QR-коды.').replace('{client.name}</TableCell>','{client.name}{client.changed && <details><summary className="text-xs text-primary cursor-pointer">Сети</summary>{[...client.added.map(x=>"＋ "+x),...client.removed.map(x=>"− "+x)].map(x=><div key={x} className="text-xs">{x}</div>)}</details>}</TableCell>')
- if(name==='BackupTab')return s.replace('Бэкап AWG 2.0 скачан','Пример скачан').replace('Бэкап AWG 2.0','Резервная копия AWG 2.0').replace('узкий слой','Только AWG 2.0').replace(/Экспорт только[^]*?<\/p>/,'В демо скачивается текстовый пример без ключей и данных для восстановления.</p>').replace('Скачать бэкап','Скачать пример').replace(/<SettingsAlert[^]*?<\/SettingsAlert>/,'<SettingsAlert variant="info" title="Восстановление">Откройте «Настройки → Резервные копии» и выберите архив панели с компонентом AWG 2.0. Для полного восстановления панели одного экспорта AWG недостаточно.</SettingsAlert>')
- if(name==='Awg2HelpStub')return s.replace('space-y-1.5 text-muted-foreground','aw-help text-muted-foreground').replace('Vs AZ-WARP:', 'Чем отличается AZ-WARP').replace('WARP точечно гонит','AZ-WARP направляет').replace('Vs стоковый AmneziaWG:', 'Отличия от AmneziaWG').replace('Backup:', 'Резервная копия').replace('«Бэкап»','«Резервная копия»').replace(/Вкладки: обфускация[^]*?SSH\./,'Для первичной настройки сервера и перезагрузки используйте SSH. На репликах HA установка выполняется отдельно.')
+ if(name==='RoutesTab'){
+  const alerts=s.slice(s.indexOf('      {haErrors.length'),s.indexOf('      {appliedSummary &&'))
+  return panels+s.slice(0,s.indexOf('      <Card>'))
+   .replace('const [result,','const [send,setSend]=useState(health?.reissue??[]);const [result,')
+   .replace('setAppliedSummary(data.summary)','setSend(data.clients.filter(x=>x.changed&&!x.error).map(x=>x.name));setAppliedSummary(data.summary)')
+   +alerts+'<Changes result={result} applied={appliedSummary} send={send} busy={loading||busy} readonly={readonly} refresh={()=>void runRefresh(true)} apply={askRefresh} error={loadError}/><ConfirmDialogHost dialogProps={dialogProps}/></div>)}'
+ }
+ if(name==='BackupTab')return panels+s.slice(0,s.indexOf('  return (\n    <div'))
+  .replace('function BackupTab()', 'function BackupTab({health})')
+  .replace('Бэкап AWG 2.0 скачан','Пример скачан')+
+  '  return <Copies health={health} busy={downloading} download={()=>void handleDownload()}/>}'
+ if(name==='Awg2HelpStub')return panels+s.slice(0,s.indexOf('  return ('))
+  .replace('Awg2HelpStub({ health }','Awg2HelpStub({ health,go,children }')+
+  '  return <Guide example={children} go={go} install={health?.install_command||AWG2_INSTALL_CMD} update={updateCmd}/>}'
  if(name==='Awg2InstallDialog')return "import {useNode as useAwNode} from '@/context/NodeContext';\n"+s
  .replace('Панель запускает обновление слоя на активном узле и показывает live-лог выполнения.','После обновления панель проверит оба интерфейса.')
  .replace('const streamRef =', 'const {activeNode:awNode}=useAwNode();const [ports,choose]=useState(["",""]);const custom=ports.some(Boolean);const invalid=mode==="install"&&custom&&(+ports[0]===+ports[1]||ports.some(p=>(!Number.isInteger(+p)||+p<1024||+p>65535)));const streamRef =')
