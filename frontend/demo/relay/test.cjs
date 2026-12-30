@@ -291,10 +291,23 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.deepEqual(await api(d),before)
   assert.equal((await api(d,{antizapret:5,vpn:1},'PUT')).applied_vpn_dns,'5')
   assert.equal((await api(d,{antizapret:1,vpn:1},'PUT')).applied_vpn_dns,'2')
+  const custom={antizapret:['192.0.2.1','2001:db8::1'],vpn:['192.0.2.2']}
+  const body={antizapret:'custom',vpn:'custom',custom}
+  const original=await api(d,body,'PUT')
+  assert.deepEqual(original.custom,custom)
+  for(const list of [[],[''],['10.1.1.256'],['http://dns.test'],['2001:db8::1','2001:db8:0::1']]){
+   await api(d,{...body,custom:{antizapret:['192.0.2.20'],vpn:list}},'PUT',400)
+  }
+  assert.deepEqual(await api(d),original)
+  assert.equal((await api(d,{...body,vpn:1},'PUT')).applied_vpn_dns,'custom')
+  await api(d,{antizapret:1,vpn:2},'PUT')
+  assert.deepEqual((await api(d)).custom,custom)
   await api(a,{target:'vpn',nodata:true},'PUT')
   assert.equal((await api(a)).vpn,'nodata')
+  assert.deepEqual((await api(d)).custom,custom)
   await api('/nodes/2/activate',{})
   assert.equal((await api(a)).vpn,'zero')
+  assert.deepEqual((await api(d)).custom.vpn,[])
   await api('/nodes/3/activate',{})
   assert.equal((await api(a)).vpn,'nodata')
   await api(d,{antizapret:2,vpn:1},'PUT',409)

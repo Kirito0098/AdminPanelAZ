@@ -25,7 +25,7 @@ const seed={
  '/settings/telegram':{bot_username:'relay_demo_bot',bot_token_set:true,chat_ids:['70000'],interactive_enabled:true,auth_max_age_seconds:86400},
  '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
  '/backups/settings':{auto_backup_days:7,retention_count:5},
- '/dns-servers':{supported:true,antizapret:'1',vpn:'2',antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
+ '/dns-servers':{supported:true,antizapret:'1',vpn:'2',custom:{antizapret:[],vpn:[]},antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
  '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
  '/openvpn-tuning':{logs:'on',duplicate_cn:'off',dco:'off'},
  '/openvpn-buffer-guard/settings':{threshold_count:10,window_seconds:60,cooldown_minutes:15,temp_ban_minutes:10},
@@ -75,8 +75,17 @@ function infrastructure(p,m,b,q,s,c){
   if(m==='GET')return data
   if(activeHa(node)?.role==='replica')return fault('Настройка доступна на основном узле',409)
   if(p==='/dns-servers'){
-   for(const k of ['antizapret','vpn'])if(!Number.isInteger(b[k])||!data[k+'_options'].some(x=>Number(x.value)===b[k]))return fault('Режим DNS недоступен на узле')
-   Object.assign(data,{antizapret:String(b.antizapret),vpn:String(b.vpn),applied_antizapret:String(b.antizapret),applied_vpn_dns:String(b.vpn===1&&b.antizapret!==1?b.antizapret:2),restarted:['kresd@1','kresd@2']})
+   const custom=structuredClone(data.custom)
+   for(const k of ['antizapret','vpn']){
+    if(b[k]==='custom'){
+     const list=b.custom?.[k]
+     const error=dnsAddressErrors(list).find(Boolean)
+     if(error)return fault(error)
+     custom[k]=list.map(x=>x.trim())
+    }else if(!Number.isInteger(b[k])||!data[k+'_options'].some(x=>Number(x.value)===b[k]))return fault('Режим DNS недоступен на узле')
+   }
+   const full=b.vpn==='custom'?'custom':b.vpn===1&&b.antizapret!==1?b.antizapret:2
+   Object.assign(data,{custom,antizapret:String(b.antizapret),vpn:String(b.vpn),applied_antizapret:String(b.antizapret),applied_vpn_dns:String(full),restarted:['kresd@1','kresd@2']})
   }else{
    if(!['antizapret','vpn'].includes(b.target)||typeof b.nodata!=='boolean'||data[b.target]==='custom')return fault('Проверьте режим AAAA')
    data[b.target]=b.nodata?'nodata':'zero'
