@@ -171,9 +171,18 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   for(const action of ['deploy/preview','deploy','rollback']){
    for(const ids of [[],[1,3],[4],[5]])await api(db+action,{target_node_ids:ids},'POST',400)
   }
-  await api(db+'deploy',{target_node_ids:[1,2]})
+  assert.equal((await api(db+'deploy',{target_node_ids:[1,2]})).skipped,true)
+  assert.equal((await api(db+'status')).runtime_backups.length,0)
+  await api('/routing/providers/amazon-ips.txt',{content:'192.0.2.0/25'},'PUT')
+  const diff=await api(db+'deploy/preview',{all_online:true})
+  assert.equal(diff.per_node[0].total_added,1)
+  assert.equal(diff.per_node[0].total_removed,1)
+  const sent=await api(db+'deploy',{target_node_ids:[1,2]})
+  assert.deepEqual([sent.sentNodes,sent.sentFiles],[1,1])
+  assert.equal((await api(db+'deploy',{target_node_ids:[1,2]})).skipped,true)
   const [backup]=(await api(db+'status')).runtime_backups
   await api(db+'rollback',{target_node_ids:[1,2],backup_stamp:backup.stamp})
+  await api('/routing/providers/amazon-ips.txt',{content:'198.51.100.0/24'},'PUT')
   const before=await api('/routing/overview')
   assert.deepEqual(Object.fromEntries(['cdn','cloud','hosting','custom'].map(k=>[k,before.providers.filter(p=>p.category===k).length])),{cdn:4,cloud:4,hosting:4,custom:1})
   assert.equal(before.active.length,2)
@@ -245,7 +254,13 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api(manual,{cidrs_text:'192.0.2.0/26',asns:['AS64512']})
   const existing=await api(manual)
   const active=(await api('/routing/overview')).active
+  const info=await api(db+'snapshot/check',{})
+  assert.notEqual(info.installed.version,info.latest.version)
+  await api(db+'snapshot/check',{simulate_failure:true},'POST',503)
+  assert.equal((await api(db+'snapshot/info')).installed.version,info.installed.version)
   await api(db+'snapshot/download',{})
+  assert.equal((await api(db+'snapshot/download',{})).skipped,true)
+  assert.equal((await api(db+'snapshot/info')).installed.version,info.latest.version)
   assert.equal((await api(db+'status')).last_refresh_triggered_by,'GitHub · демо')
   assert.deepEqual(await api(manual),existing)
   assert.deepEqual((await api('/routing/overview')).active,active)

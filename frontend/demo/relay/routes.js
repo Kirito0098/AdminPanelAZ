@@ -1,7 +1,8 @@
 const invalidDemoNetwork=c=>{const [ip,n,...rest]=c.split('/');return rest.length||!/^\d{1,2}$/.test(n)||+n>32||ip.split('.').length!==4||ip.split('.').some(v=>!/^\d{1,3}$/.test(v)||+v>255)}
 // Local IPv4 fixtures only. A deployment copies lists, apply updates the active snapshot.
 const routeLines=p=>p.content.split(/\r?\n/).map(x=>x.split('#')[0].trim()).filter(Boolean)
-const controllerSchedule={enabled:false,source:'github',retry:true,hour:6,minute:0,interval_days:1,refresh_time:'06:00',timezone:'UTC'}
+const routingController={}
+const controllerSchedule={notify:true,enabled:false,source:'github',retry:true,hour:6,minute:0,interval_days:1,refresh_time:'06:00',timezone:'UTC'}
 function routeDemo(p,m,b,local){
  if(!p.startsWith('/routing/'))return
  const db='/routing/cidr-db/',a=local.providers
@@ -9,7 +10,16 @@ function routeDemo(p,m,b,local){
  if(!local.routing){
   local.routing={active:[a[0].content,'203.0.113.128/25'],at:date(-1)}
  }
- const r=local.routing
+ const r=routingController
+ const applied=local.routing
+ if(!r.snapshot){
+  const created=new Date()
+  created.setUTCHours(4,15,0,0)
+  if(created>now)created.setUTCDate(created.getUTCDate()-1)
+  const release=ms=>({version:new Date(ms).toISOString().slice(0,10).replaceAll('-','.'),created_at:new Date(ms).toISOString()})
+  r.snapshot={installed:release(+created-86400000),latest:release(+created),checked_at:null}
+ }
+ const snapshotState=()=>({...r.snapshot,notify:controllerSchedule.notify,empty:r.empty.size>0})
  r.manual??={}
  r.empty??=new Set()
  r.source??=structuredClone(providers)
@@ -35,15 +45,28 @@ function routeDemo(p,m,b,local){
  if(p===db+'analyze-dpi')return readCheckerLog(b.dpi_log_text||'',a)
  if(p==='/routing/overview'){
   const total=nets().length,s=schema('GET',p)
-  return {...s,active:[...r.active],applied:r.at,node_name:node.name,timestamp:clock(),providers:a,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:r.active.length,result_route_ips_exists:!!r.active.length}}
+  return {...s,active:[...applied.active],applied:applied.at,node_name:node.name,timestamp:clock(),providers:a,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:applied.active.length,result_route_ips_exists:!!applied.active.length}}
  }
  if(p==='/routing/apply'||p==='/routing/sync'){
-  if(p.endsWith('apply')){r.active=nets();r.at=clock()}
+  if(p.endsWith('apply')){applied.active=nets();applied.at=clock()}
   return task('routing')
  }
  if(p.startsWith('/routing/providers/')&&typeof b.content==='string'){
   const bad=routeLines(b).find(invalidDemoNetwork)
   if(bad)return fault('Проверьте сеть IPv4 и длину префикса: '+bad,422)
+ }
+ if(p===db+'snapshot/info')return snapshotState()
+ if(p===db+'snapshot/check'||p===db+'snapshot/download'){
+  r.snapshot.checked_at=clock()
+  if(b.simulate_failure){
+   r.snapshot.error='GitHub недоступен. База и файлы на узлах не изменились.'
+   return fault(r.snapshot.error,503)
+  }
+  r.snapshot.error=null
+  if(p.endsWith('check'))return snapshotState()
+  if(r.snapshot.latest.version===r.snapshot.installed.version&&!r.empty.size)
+   return {...ok,skipped:true,message:'Установлена последняя версия. Повторная загрузка не нужна.'}
+  r.snapshot.installed=r.snapshot.latest
  }
  if(p===db+'schedule'){
   if(m==='PATCH'||m==='PUT'){
@@ -57,7 +80,7 @@ function routeDemo(p,m,b,local){
  }
  if(p===db+'status'||p===db+'status/summary'){
   const lists=source.filter(x=>x.cidr_count)
-  return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:r.origin||'GitHub · демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
+  return {...ok,snapshot_info:snapshotState(),runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:r.origin||'GitHub · демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
    providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,last_refreshed_at:r.loaded||date(-.1),refresh_status:'ok',name:x.name,tags:x.tags}])),
    compile_artifacts:Object.fromEntries(r.compiled.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
    last_compile_at:r.clear?null:{files_updated:r.compiled.length,finished_at:r.built||date(-.08),status:'completed'},last_deploy:{nodes_deployed:r.sentNodes??1,pushed_count:r.sentFiles??a.length,finished_at:r.deployed||date(-.07),status:'completed'}}
@@ -79,8 +102,7 @@ function routeDemo(p,m,b,local){
   const selected=x=>!b.selected_files?.length||b.selected_files.includes(x.filename)
   const lists=r.compiled.filter(selected)
   const lookup=n=>perNode.get(n.id)?.providers||providers
-  if(p.endsWith('preview')){
-   const per_node=targets.map(n=>{
+  const per_node=targets.map(n=>{
     const before=lookup(n).filter(selected)
     const total_controller_routes=sum(lists,x=>x.cidr_count),total_node_routes=sum(before,x=>x.cidr_count)
     const files=lists.map(x=>{
@@ -94,8 +116,10 @@ function routeDemo(p,m,b,local){
     const total_added=sum(files,x=>x.diff.added),total_removed=sum(files,x=>x.diff.removed)
     return {node_id:n.id,node_name:n.name,status:'ok',files,total_added,total_removed,total_controller_routes,total_node_routes,changed:!!(total_added+total_removed)}
    })
-   return {...ok,has_changes:per_node.some(n=>n.changed),message:'Демо · Сравнение файлов выбранных узлов. Правила применяются отдельно.',per_node}
-  }
+  const changes=per_node.filter(n=>n.changed)
+  const message=changes.length?'Изменятся файлы на узлах: '+changes.map(n=>n.node_name).join(', ')+'. Без изменений: '+(targets.length-changes.length)+'.':'Списки совпадают. Отправка и создание копии не требуются.'
+  if(p.endsWith('preview'))return {...ok,has_changes:!!changes.length,message,per_node}
+  let sentNodes=targets.length,sentFiles=targets.length*lists.length
   if(p.endsWith('rollback')){
    const snapshot=r.history?.find(h=>h.stamp===b.backup_stamp)
    if(!snapshot||lists.some(x=>!snapshot.files.includes(x.filename))||targets.some(n=>!snapshot.before[n.id]))return fault('Выберите узлы из сохранённой копии')
@@ -105,21 +129,27 @@ function routeDemo(p,m,b,local){
    }
   }else{
    if(r.clear)return fault('Сначала загрузите списки')
+   if(!changes.length)return {...ok,skipped:true,message}
+   const changedByNode=new Map(changes.map(n=>[n.node_id,new Set(n.files.filter(x=>x.diff.changed).map(x=>x.file))]))
+   sentNodes=changes.length
+   sentFiles=changes.reduce((total,n)=>total+changedByNode.get(n.node_id).size,0)
    const before=Object.fromEntries(targets.map(n=>[n.id,structuredClone(lookup(n))]))
    const stamp=clock().replace(/\D/g,'').slice(0,14)+'-'+(++counter)
    ;(r.history??=[]).unshift({stamp,mtime:Date.now()/1000,file_count:lists.length,files:lists.map(x=>x.filename),before})
    for(const n of targets){
+    if(!changedByNode.has(n.id))continue
     if(!perNode.has(n.id))perNode.set(n.id,{files:{...files},warp:true,providers:structuredClone(providers),az:{...local.az}})
     for(const x of lists){
+     if(!changedByNode.get(n.id).has(x.filename))continue
      const y=lookup(n).find(v=>v.filename===x.filename)
      if(y)Object.assign(y,{content:x.content,cidr_count:x.cidr_count})
     }
    }
   }
   r.deployed=clock()
-  r.sentNodes=targets.length
-  r.sentFiles=targets.length*lists.length
-  return {...task(p.endsWith('rollback')?'cidr_rollback':'cidr_deploy',{backup_stamp:b.backup_stamp}),success:true}
+  r.sentNodes=sentNodes
+  r.sentFiles=sentFiles
+  return {sentNodes,sentFiles,...task(p.endsWith('rollback')?'cidr_rollback':'cidr_deploy',{backup_stamp:b.backup_stamp}),success:true}
  }
  if(p.startsWith(db+'tasks/'))return tasks.get(p.split('/').pop())
  if(p.startsWith(db)&&['refresh','generate','antifilter/refresh','snapshot/download'].includes(p.slice(db.length))){

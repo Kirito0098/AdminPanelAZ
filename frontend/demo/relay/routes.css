@@ -280,3 +280,15 @@ body:has(.rt-modal) .fixed[aria-live=polite] *{pointer-events:none}
 .rt-git-actions button{gap:7px}
 .rt-schedule .rt-plan{border:0;padding:4px 0;background:none}
 @media(max-width:700px){.rt-git-actions button,.rt-reserve button{width:100%}.rt-source-tools{gap:6px}.rt-source-tools button{flex:auto}.rt-source{padding:13px}}
+
+.rt-versions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px;padding:14px 0;margin-top:12px;border-block:1px solid var(--e)}
+.rt-versions>div{display:grid;gap:4px}
+.rt-versions span,.rt-source .rt-versions small,.rt-sim{color:var(--m);font-size:12px;background:none;padding:0}
+.rt-versions strong{font-variant-numeric:tabular-nums}
+.rt-release-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.rt-release-buttons button{gap:7px}
+.rt-release .rt-sim{font-size:12px!important;margin-top:12px;text-decoration:underline;text-underline-offset:3px}
+.rt-release .rt-sim:hover{color:var(--a)}
+.rt-release p[role=alert]{color:hsl(var(--destructive));margin-block:12px}
+@media(max-width:700px){.rt-release-buttons button{flex:auto}.rt-versions{gap:16px}}
+body:has(.rt-schedule) .fixed[aria-live=polite]:has([data-toast-id]){top:68px;bottom:auto;max-width:min(380px,calc(100vw - 32px))}
