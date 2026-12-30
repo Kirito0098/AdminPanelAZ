@@ -28,17 +28,24 @@ module.exports=s=>{
   `).replace('    if (!section) return null;',`    if (!section) return null;
     if(title==='Другие параметры')section={...section,title:'Хостинги и CDN',description:'Списки могут устареть. Перед применением проверьте их в разделе «Маршрутизация».',icon:Globe}`).replace('const section = sectionsByTitle','let section = sectionsByTitle')
  cut('          <div className="relative overflow-hidden rounded-2xl','          {formStale &&',`
+
           <div className="az-head">
-            <div><h1>AntiZapret</h1><p>{nodeName} · {schema.length} параметров · Включено {enabledFlags} из {schema.filter(f=>["flag","choice"].includes(f.type)).length} опций</p></div>
+            <div><h1>AntiZapret <span>{schema.length} параметров</span></h1>
+             <div className="az-summary"><Server size={14}/>{nodeName}<i/><AzToggle size={15}/>Активных опций · {enabledFlags}</div>
+            </div>
             <div className="az-tools">
-              <input type="search" aria-label="Поиск параметров" placeholder="Название или ключ setup" value={query} onChange={e=>setQuery(e.target.value)}/>
-              <Button variant="outline" size="sm" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Обновить</Button>
-              <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer">Инструкция</a>
+              <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer"><AzBook size={15}/>Инструкция</a>
+              <Button variant="outline" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Обновить</Button>
             </div>
           </div>
-          <div className="az-nav">{groups.map(([name,...titles],i)=>
-            <button key={name} aria-pressed={!term&&panel===i} onClick={()=>{setPanel(i);setQuery('')}}>{name}
-             {sections.some(x=>titles.includes(x.title)&&x.fields.some(f=>dirtySet.has(f.key)))&&<span> •</span>}</button>)}</div>
+          <div className="az-bar">
+           <div className="az-nav">{groups.map(([name,...titles],i)=>{
+            const Icon=[AzRoute,AzShield,AzCable,AzCloud][i]
+            return <button key={name} aria-pressed={!term&&panel===i} onClick={()=>{setPanel(i);setQuery('')}}><Icon size={15}/>{name}
+             {sections.some(x=>titles.includes(x.title)&&x.fields.some(f=>dirtySet.has(f.key)))&&<span> •</span>}</button>})}</div>
+           <label className="az-search"><AzSearch size={16}/><input type="search" aria-label="Поиск параметров" placeholder="Поиск по всем параметрам" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+          </div>
+          {term&&<div className="az-results">Найдено параметров — {sections.reduce((n,x)=>n+x.fields.length,0)} <button onClick={()=>setQuery('')}>Очистить поиск</button></div>}
 `)
  cut('              <p className="w-full text-sm sm:min-w-0','                {dirty ? (\n                  <Button',`
               {dirty?<details className="az-review"><summary>Изменения ({dirtyKeys.length}) · {nodeName}</summary>
@@ -48,11 +55,17 @@ module.exports=s=>{
                 {dirty&&<Button size="sm" variant="outline" disabled={controlsDisabled} onClick={resetDraft}>Сбросить</Button>}
 `)
  cut('          <div className="grid gap-5 lg:grid-cols-2','        </>\n      )}',`
-          {term&&!visible.length&&<p role="status">Ничего не найдено. <button className="text-primary" onClick={()=>setQuery('')}>Очистить поиск</button></p>}
-          <div className={'az-grid '+(visible.length===1?'az-single':'')}>
-            {visible.map(title=><div key={title} className={title==='Cloudflare WARP'?'az-warp':''}>{renderSection(title)}</div>)}
+          {term&&!visible.length&&<p role="status">Ничего не найдено.</p>}
+          <div key={term?'search':panel} className={'az-grid '+(term?'az-filtered ':'')+(visible.length===1?'az-single':'')}>
+            {visible.map(title=><div key={title} className={title==='Cloudflare WARP'?'az-warp':title==='Адреса подключения'?'az-address':''}>{renderSection(title)}</div>)}
           </div>
 `)
- return s
+ return 'import {BookOpen as AzBook, Route as AzRoute, Shield as AzShield, Cable as AzCable, Cloud as AzCloud, Search as AzSearch, ToggleRight as AzToggle} from "lucide-react";'+s
+ .replace('sticky top-14','az-save sticky top-14')
+ .replace('Применить конфигурацию AntiZapret?', 'Применить настройки AntiZapret?')
+ .replace('description="Панель применит конфигурацию на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."','description={<>Узел «{nodeName}» обновит правила маршрутизации. В демо изменения действуют до перезагрузки страницы.</>}')
+ .replace('confirmLabel="Применить на узле"\n        destructive','confirmLabel="Применить на узле"')
+ .replace('Панель на 443','Риск потери доступа к панели')
 }
+
 

@@ -1,0 +1,89 @@
+import {useState} from "react"
+import {Link} from "react-router-dom"
+import {ChevronDown,Globe,Headphones,Cloud,Send,Phone,Gamepad2,ArrowUpRight,ShieldCheck,Waypoints,SlidersHorizontal} from "lucide-react"
+import {Switch} from "@/components/ui/switch"
+import ConfigFieldRow from "./ConfigFieldRow"
+import {sectionEnabledCount} from "./antizapretConfigSchema"
+
+const icons={route_all:Globe,discord_include:Headphones,cloudflare_include:Cloud,telegram_include:Send,whatsapp_include:Phone,roblox_include:Gamepad2}
+const hints={
+ route_all:'Кроме .ru, .рф и адресов из exclude-hosts.txt',
+ discord_include:'Список голосовых серверов устарел',
+ cloudflare_include:'Сайты и сервисы за Cloudflare',
+ telegram_include:'Сообщения, каналы и группы',
+ whatsapp_include:'Звонки, переписка и медиа',
+ roblox_include:'Игры, платежи и общение',
+ ssh_protection:'До 3 новых подключений в час с одного IP',
+ attack_protection:'Блокировать подозрительные подключения',
+ scan_protection:'Не отвечать на ping и запросы к закрытым портам',
+ flood_protection:'Ограничить число соединений от одного клиента',
+ torrent_guard:'При обнаружении торрентов отключать VPN на минуту',
+ restrict_forward:'Разрешать только адреса из списков маршрутизации',
+ client_isolation:'Ограничить доступ клиентов к серверу, кроме DNS',
+ ANTIZAPRET_ADBLOCK:'Для профилей antizapret-*',
+ VPN_ADBLOCK:'Для профилей vpn-*',
+ clear_hosts:'Фильтр затронет и ваш include-hosts.txt',
+ clear_dns_cache:'После обновления списков и по расписанию',
+ OPENVPN_BACKUP_TCP:'80, 443, 504, 508',
+ OPENVPN_BACKUP_UDP:'80, 443, 504, 508',
+ WIREGUARD_BACKUP:'540, 580',
+ alternative_client_ip:'172.29.8.x и 172.28.8.x вместо сетей 10.x',
+ alternative_fake_ip:'198.18.0.0/15 вместо 10.30.0.0/15',
+ WARP_PROTECTION:'Остановить трафик при потере связи с WARP',
+ DNS_WARP:'Отправлять DNS-запросы через туннель',
+ reconnect_warp:'Каждую ночь и при обновлении списков'
+}
+const headings={
+ 'Маршрутизация трафика':['Сервисы','Что направлять через AntiZapret'],
+ 'Хостинги и CDN':['Хостинги и CDN','Списки IP могут устареть'],
+ 'Безопасность сервера':['Защита сервера','Сохранение перезапустит службу AntiZapret'],
+ 'AdBlock':['Блокировка рекламы','Реклама, трекеры и фишинг'],
+ 'Очистка списков':['Очистка списков','При автоматическом обновлении'],
+ 'Резервные порты':['Резервные порты','Если основной порт недоступен'],
+ 'Подсети клиентов':['Подсети клиентов','После смены пересоберите профили и переподключите клиентов']
+}
+function Row({f,value,dirty,disabled,change,provider}){
+ const [open,setOpen]=useState(false)
+ const Icon=icons[f.key]
+ const hint=hints[f.key]||f.description.replace('Список ','')
+ const code=f.param_label||f.env||f.key
+ if(f.type!=='flag')return <div className="az-input">
+   <ConfigFieldRow field={{...f,description:''}} value={value} dirty={dirty} disabled={disabled} onChange={change}/>
+   <details><summary>{({ANTIZAPRET_WARP:'Домены и исключения',VPN_WARP:'Как работает полный VPN',warp_endpoint:'Адрес и порт сервера',WARP_MTU:'Диапазон от 1280 до 1420'})[f.key]||code}</summary>
+    <div className="az-explain"><code>{code}</code><p>{f.description}</p></div>
+   </details>
+  </div>
+ return <div className="az-line" data-changed={dirty}>
+   <button className="az-fold" aria-expanded={open} onClick={()=>setOpen(!open)} type="button">
+    {(provider||Icon)&&<span className="az-mark" data-key={f.key}>{Icon?<Icon size={17}/>:f.title.slice(0,2).toUpperCase()}</span>}
+    <span><strong>{f.title}<ChevronDown size={13}/></strong><small className={f.key==='discord_include'?'az-caution':''}>{hint}</small></span>
+   </button>
+   <Switch id={f.html_id} aria-label={f.title} disabled={disabled} checked={value==='y'} onCheckedChange={v=>change(v?'y':'n')}/>
+   {open&&<div className="az-explain"><code>{code}</code><p>{provider?'Направлять через AntiZapret сети из файла '+hint+'.':f.description}</p></div>}
+ </div>
+}
+export default function AzSection({section,draft,dirtySet,disabled,onDraftChange}){
+ const provider=section.title==='Хостинги и CDN'
+ const block=(fields,title,subtitle,Icon,link=null)=>{
+  if(!fields.length)return null
+  const {enabled,total}=sectionEnabledCount(fields,draft)
+  return <section className="az-panel">
+   <header><div><h2><Icon size={17}/>{title}</h2><p>{subtitle} {link}</p></div>
+   {total>0&&<span className="az-count" title="Включено"><b>{enabled}</b> / {total}</span>}</header>
+   {fields.map(f=><Row key={f.key} f={f} value={draft[f.key]??''} dirty={dirtySet.has(f.key)} disabled={disabled} provider={provider} change={v=>onDraftChange(f.key,v)}/>)}
+  </section>
+ }
+ if(section.title==='Cloudflare WARP'){
+  const modes=section.fields.filter(f=>f.type==='choice')
+  const flags=section.fields.filter(f=>f.type==='flag')
+  const inputs=section.fields.filter(f=>!['choice','flag'].includes(f.type))
+  return <div className="az-warp-grid">
+   {block(modes,'Режимы WARP','Встроенный WARP AntiZapret.',Waypoints,<Link to="/protocols/warper">Отдельный AZ-WARP <ArrowUpRight size={13}/></Link>)}
+   {block(flags,'Защита и DNS','При работе через WARP',ShieldCheck)}
+   {block(inputs,'Параметры туннеля','Оставьте поля пустыми для стандартных значений',SlidersHorizontal)}
+  </div>
+ }
+ const [name,subtitle]=headings[section.title]||[section.title,section.description]
+ return block(section.fields,name,subtitle,section.icon,provider?<Link to="/routing?tab=providers">Проверить <ArrowUpRight size={13}/></Link>:null)
+}
+

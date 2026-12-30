@@ -18,6 +18,14 @@ function font(name){
 ;(async()=>{
 let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){
 // Allow an empty manual selection until the administrator chooses a destination.
+b.onLoad({filter:/antizapret[\\/]ConfigSectionCard\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/AzSection.tsx')}))
+b.onLoad({filter:/antizapret[\\/]ConnectionAddressesCard\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
+ .replace('<ConfigSectionHeading section={section} />','<div className="az-host"><h2><section.icon size={17}/>Адреса подключения</h2><p>Адреса для клиентских профилей</p></div>')
+ .replace('Первый адрес списка remote при сохранении записывается в OPENVPN_HOST. Поле setup здесь только для просмотра.','Используется первый адрес из списка OpenVPN.')
+ .replace('Несколько remote — на странице','Управление списком в разделе')
+ .replace('Протоколы → OpenVPN →','OpenVPN →')
+ .replace('Несколько адресов пока только для OpenVPN. Для прокси GubernievS включите галочку на странице OpenVPN.','Чтобы использовать первый адрес OpenVPN, включите синхронизацию в разделе OpenVPN.')
+}))
 b.onLoad({filter:/AntizapretConfigTab\.tsx$/},args=>({loader:'tsx',contents:require('./az.cjs')(read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
 b.onLoad({filter:/routing[\\/]ProvidersTab\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/ProviderCatalog.tsx')}))
