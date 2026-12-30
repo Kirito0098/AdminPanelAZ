@@ -329,6 +329,26 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api('/nodes/1/activate',{})
   win.azScenario='normal'
  }
+ {
+  const path='/openvpn-tuning',mh='/nodes/1/openvpn-multihome',bg='/openvpn-buffer-guard/'
+  assert.equal((await api(path)).protocols.length,4)
+  assert.equal((await api(mh)).on_disk,false)
+  assert.equal((await api(mh,{enabled:true},'PUT')).on_disk,true)
+  await api(path+'/mtu',{openvpn:1421},'PUT',400)
+  assert.equal((await api(path+'/mtu',{openvpn:1360},'PUT')).mtu_openvpn,1360)
+  assert.equal((await api(path+'/dco',{enabled:true},'PUT')).dco,'on')
+  assert.equal((await api(path+'/patch',{algorithm:3})).patch.in_use,true)
+  assert.equal((await api(path+'/protocols',{units:{'openvpn-server@antizapret-tcp':true}},'PUT')).protocols[1].enabled,true)
+  assert.equal((await api(path,{duplicate:true,logs:true},'PUT')).restore_needed,false)
+  const g=await api(bg+'settings?node_id=1')
+  await api(bg+'settings',{...g,threshold_count:1},'PUT',400)
+  await api(bg+'settings',{...g,mode:'kill',threshold_count:80},'PUT')
+  assert.ok((await api(bg+'scan',{node_id:1})).every(x=>!x.threshold_exceeded&&!x.actions.length))
+  assert.equal((await api(bg+'events?node_id=1'))[0].manual,true)
+  await api('/nodes/2/activate',{})
+  assert.equal((await api(path)).dco,'unknown')
+  await api('/nodes/1/activate',{})
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 
