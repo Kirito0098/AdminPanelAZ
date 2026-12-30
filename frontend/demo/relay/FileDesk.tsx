@@ -136,10 +136,10 @@ export function TextDesk({value,onChange,readOnly,title,placeholder,stats,save})
  onScroll={e=>gutter.current.scrollTop=e.currentTarget.scrollTop} onSelect={e=>locate(value.slice(0,e.currentTarget.selectionStart).split('\n').length)}/></div>
  </div>
 }
-export function TransferSummary({result}){
+export function TransferSummary({result,sourceLabel}){
  return <div className="fe-results">
  <h3>{result.message}</h3>
- <p>Источник · {result.source_node_name} · Выбрано файлов · {result.files.length}</p>
+ <p>Источник · {sourceLabel||result.source_node_name} · Выбрано файлов · {result.files.length}</p>
  <div className="fe-totals"><span>Успешно <b>{result.nodes_success}</b></span><span>Ошибки <b>{result.nodes_failed}</b></span><span>Пропущено <b>{result.nodes_skipped}</b></span></div>
  {result.per_node.map(r=><section key={r.node_id}>
  <div><b>{r.node_name||'Узел '+r.node_id}</b><span data-state={r.status}>{{success:'Готово',failed:'Ошибка',skipped:'Пропущено'}[r.status]}</span></div>

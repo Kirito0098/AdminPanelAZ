@@ -3,6 +3,9 @@ module.exports=(name,s)=>{
  if(name==='TransferFilesDialog')return "import {TransferSummary} from '../../../demo/relay/FileDesk';\n"+s
  .replace(/<div className="flex items-center gap-3 rounded-lg border bg-muted\/30 p-3">[^]*?(?=<section className="space-y-3">)/,'<div className="fe-from"><Server size={16}/> <span>Источник</span><strong>{sourceNode?.name}</strong></div>')
  .replace(/<div className="space-y-4">\s*<SettingsAlert variant=\{result.success[^]*?(?=\n      \)\}\n    <\/AppDialog>)/,'<TransferSummary result={result}/>')
+ .replace('  sourceNode,','  sourceNode,sourceLabel,')
+ .replace('{sourceNode?.name}</strong>', '{sourceLabel}</strong>')
+ .replace('<TransferSummary result={result}/>','<TransferSummary result={result} sourceLabel={sourceLabel}/>')
  .replace('const handleClose =','useEffect(()=>{if(!open)simulate(false)},[open])\n const handleClose =')
  .replace('const [allOnline,','const [partial,simulate]=useState(false)\n  const [allOnline,')
  .replace('setTransferAllFiles(true)','setTransferAllFiles(!activeFileKey)')
@@ -26,7 +29,7 @@ module.exports=(name,s)=>{
   if(i<0||j<0)throw Error('Missing editor section '+a)
   s=s.slice(0,i)+value+s.slice(j)
  }
- part('<PageSectionHeader','{showTransferButton ? (',`<header className="fe-heading"><div><h1>Редактор файлов</h1><NodeBadge name={activeNode?.name} status={activeNode?.status}/></div>
+ part('<PageSectionHeader','{showTransferButton ? (',`<header className="fe-heading"><div><h1>Редактор файлов</h1>{activeNodeHa?<span className="fe-ha" title={fileTarget}><Layers size={14}/>{scopeLabel}</span>:<NodeBadge name={activeNode?.name} status={activeNode?.status}/>}</div>
  <div><Button size="sm" variant="outline" aria-expanded={helpOpen} onClick={()=>setHelpOpen(!helpOpen)}><HelpCircle size={15}/>Справка</Button>
  `)
  part('          </>\n        }\n      />\n\n      <SettingsCollapsible','<ol className=',`</div></header>
@@ -44,8 +47,18 @@ module.exports=(name,s)=>{
  part('<Textarea\n','\n              )}',`<TextDesk key={activeNodeId+':'+activeKey} value={content} onChange={setContent} title={active?.title} placeholder={activeMeta?.placeholder}
  readOnly={nodeReadonly||!isAdmin||saving||!editorInSync} stats={stats.lines+' '+pluralRu(stats.lines,['строка','строки','строк'])+' · '+formatBytes(stats.bytes)}
  save={()=>{if(hasUnsavedChanges){if(activeIsKresd)setConfirmApply(true);else void handleSaveOnly()}}}/>`)
- return "import {FileList,TextDesk,readHidden} from '../../demo/relay/FileDesk';\n"+s
+ return "import {Layers} from 'lucide-react';import {FileList,TextDesk,readHidden} from '../../demo/relay/FileDesk';\n"+s
  .replace('<div className="space-y-4">\n      <ConfirmDialogHost','<div className="fe-page">\n      <ConfirmDialogHost')
+ .replace('  const showTransferButton =',`  const groupLabel=activeNodeHa?.group_name?.trim()||String(activeNodeHa?.sync_group_id??'')
+  const scopeLabel=/^HA(?:$|[^a-z0-9])/i.test(groupLabel)?groupLabel:'HA · '+groupLabel
+  const serverLabel=activeNode?.name??'не выбран'
+  const fileTarget=activeNodeHa?scopeLabel+' · '+(isHaReplica?'реплика':'основной узел')+' «'+serverLabel+'»':serverLabel
+  const showTransferButton =`)
+ .replace('sourceNode={activeNode}', 'sourceNode={activeNode} sourceLabel={fileTarget}')
+ .replaceAll("на сервер{' '}","на{' '}")
+ .replaceAll("<strong>{activeNode?.name ?? 'активный'}</strong>", "<strong>{activeNodeHa?'основной узел «'+serverLabel+'» группы «'+groupLabel+'»':'узел «'+serverLabel+'»'}</strong>")
+ .replace("Работа идёт на сервере «{activeNode?.name ?? 'не выбран'}».","{fileTarget}.")
+ .replaceAll("{isHaAutoPrimary ? '; на резерв уйдёт автоматически' : ''}", "{isHaAutoPrimary ? '. Синхронизация HA включена' : activeNodeHa?.sync_mode==='manual_full'?'. Синхронизация HA вручную':''}")
  .replace('return validParam ?? list[0]?.key ?? null','const excluded=readHidden(user?.id);return validParam ?? list.find(f=>!excluded.includes(f.key))?.key ?? list[0]?.key ?? null')
  .replace('[doneGlobal, listRequests, notifyError, searchParams, startGlobal]', '[doneGlobal, listRequests, notifyError, searchParams, startGlobal,user?.id]')
  .replace('</SettingsCollapsible>','</section>}')

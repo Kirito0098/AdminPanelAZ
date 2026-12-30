@@ -102,3 +102,7 @@ body:has(.fe-page):has([role=alertdialog]) div[aria-live=polite].fixed.bottom-4{
 .fe-options footer small{margin-right:auto;color:#ffb342;font-size:12px}
 @media(max-width:1050px){.fe-mobile{display:flex;align-items:center;padding-right:6px}.fe-mobile .fe-picker{min-width:0;flex:1}.fe-mobile .fe-settings{border-left:var(--edge);border-radius:0;min-width:41px}}
 @media(max-width:550px){.fe-options code{display:none}.fe-options label{padding-left:24px;min-height:40px}.fe-options header{padding:15px 32px 8px 15px}.fe-options footer{padding:10px 14px}.fe-options footer small{width:100%}.fe-choice-bar{padding:0 15px 8px}}
+.fe-ha{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 9px;border:var(--edge);border-radius:8px;font-size:12px;line-height:1.35;font-weight:500;overflow-wrap:anywhere}
+.fe-ha svg{color:var(--accent);flex:none}
+.fe-from strong{overflow-wrap:anywhere}
+@media(max-width:500px){.fe-heading>div:first-child{width:100%;justify-content:space-between}.fe-ha{font-size:11px;padding:4px 6px}}
