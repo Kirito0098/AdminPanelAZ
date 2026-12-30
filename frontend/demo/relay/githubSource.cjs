@@ -6,22 +6,22 @@ module.exports=function githubSource(name,s){
    .replace('enabled: draft.enabled,','enabled: draft.enabled, retry: draft.retry, notify: draft.notify,')
    .replace('Расписание загрузки списков','Обновление базы провайдеров')
    .replace('Панель обновит базу провайдеров на контроллере. Сборку и отправку на узлы вы запускаете отдельно.','Расписание действует для контроллера. В демо запуск по времени не выполняется.')
-   .replace('<div className="rt-plan">',`<section className="rt-source">
-    <div><Github size={19}/><strong>Готовая база с GitHub</strong><small>Основной способ</small></div>
-    <SnapshotStatus/>
-    <p>Сборка на GitHub запланирована на 03:37 UTC каждый день. Оставьте время на её завершение.</p>
-    <p>Если загрузка не удалась, останется предыдущая база. Сбор данных на сервере можно запустить вручную на вкладке «Обновление».</p>
-   </section><div className="rt-plan">`)
+   .replace('<div className="rt-plan">',`<div className="rt-settings-grid"><div className="rt-settings-fields"><div className="rt-plan">`)
    .replace('Только ручная загрузка','По запросу с GitHub')
-   .replace('Включить автообновление','Скачивать с GitHub по расписанию')
-   .replace('Загружать свежие данные по расписанию','Загружается база для всех провайдеров. Отправка на узлы выполняется отдельно.')
+   .replace('Включить автообновление','Скачивать базу по расписанию')
+   .replace('Загружать свежие данные по расписанию','Обновятся все провайдеры. На узлы отправляются только изменённые файлы.')
    .replace('Время указано по UTC','{draft.refresh_time <= "03:37" ? "К этому времени новая база обычно ещё не готова." : "Время указано по UTC"}')
    .replace('<div className="flex flex-wrap items-center justify-between gap-3 border-t',`{draft.enabled&&<div className="rt-retry">
-    <div><Label htmlFor="rt-retry">Повторить через час при ошибке</Label><p>Одна повторная попытка скачать базу с GitHub. Без автоматического сбора на сервере.</p></div>
+    <div><Label htmlFor="rt-retry">Повторить через час при ошибке</Label><p>Панель повторит загрузку с GitHub один раз.</p></div>
     <Switch id="rt-retry" checked={Boolean(draft.retry)} onCheckedChange={retry=>patchDraft({retry})}/>
    </div>}
-   <div className="rt-retry"><div><Label htmlFor="rt-notify">Уведомлять об ошибках проверки GitHub</Label><p>Показать уведомление в панели. Причина ошибки всегда останется на вкладке «Обновление» до следующей проверки.</p></div><Switch id="rt-notify" checked={Boolean(draft.notify)} onCheckedChange={notify=>patchDraft({notify})}/></div>
-   <p className="rt-hint">При отправке панель сверит состав сетей. Файлы без изменений останутся на узлах.</p>
+   <div className="rt-retry"><div><Label htmlFor="rt-notify">Уведомлять об ошибках проверки GitHub</Label><p>Причина ошибки останется в «Обновлении», даже если отключить уведомления.</p></div><Switch id="rt-notify" checked={Boolean(draft.notify)} onCheckedChange={notify=>patchDraft({notify})}/></div>
+   </div><section className="rt-source">
+    <div><Github size={19}/><strong>Готовая база с GitHub</strong><small>Основной способ</small></div>
+    <SnapshotStatus/>
+    <p>Сборка начинается ежедневно в 03:37 UTC. Запланируйте загрузку с запасом на её завершение.</p>
+    <p>При сбое сохранится прежняя база. Ручной сбор на сервере доступен во вкладке «Обновление».</p>
+   </section></div>
    <div className="flex flex-wrap items-center justify-between gap-3 border-t`)
  }
  if(name!=='CidrPipelineTab')return s

@@ -74,7 +74,7 @@
 .rt-page [role=tabpanel] .flex{min-width:0}
 }
 .rt-hint{font-size:13px;color:var(--m);line-height:1.55}
-.rt-schedule>div{max-width:740px}
+.rt-schedule{container-type:inline-size}
 .rt-schedule>div>.h-1{display:none}
 .rt-schedule>div>div:has(>h3){padding-bottom:18px;border-bottom:1px solid var(--e);margin-bottom:16px}
 .rt-page [role=tabpanel] :is(button,input,textarea):not([role=switch],[role=checkbox]){border-radius:9px}
@@ -139,8 +139,8 @@
 .rt-plan{display:flex;align-items:center;gap:14px;background:hsl(var(--background)/.55)}
 .rt-plan svg,.rt-schedule h3 svg,.rt-modal h2 svg{color:hsl(var(--primary))}
 .rt-plan strong{display:block;margin-top:3px}
-.rt-schedule>div{max-width:820px}
-.rt-schedule>div>div:last-child>div:has(#cidr-auto-refresh){padding:6px 0;border:0;background:none}
+
+.rt-settings-fields>div:has(#cidr-auto-refresh){padding:6px 0;border:0;background:none}
 .rt-modal[role=dialog]{max-width:min(540px,calc(100vw - 28px));border-radius:17px;background:hsl(var(--card));box-shadow:0 24px 80px #0006;max-height:90dvh}
 .rt-modal.rt-editor,.rt-modal:has(.rt-wizard){max-width:min(650px,calc(100vw - 28px))}
 .rt-modal h2{font-size:18px;letter-spacing:-.03em}
@@ -292,3 +292,19 @@ body:has(.rt-modal) .fixed[aria-live=polite] *{pointer-events:none}
 .rt-release p[role=alert]{color:hsl(var(--destructive));margin-block:12px}
 @media(max-width:700px){.rt-release-buttons button{flex:auto}.rt-versions{gap:16px}}
 body:has(.rt-schedule) .fixed[aria-live=polite]:has([data-toast-id]){top:68px;bottom:auto;max-width:min(380px,calc(100vw - 32px))}
+
+.rt-settings-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr);gap:clamp(20px,3cqw,42px);align-items:start}
+.rt-settings-fields{display:grid;gap:18px;min-width:0}
+.rt-settings-fields>div{min-width:0}
+.rt-settings-fields .rt-retry{padding-top:16px;border-top:1px solid var(--e)}
+.rt-settings-grid .rt-source{padding:20px}
+.rt-settings-grid .rt-source>p{margin-top:13px;line-height:1.55}
+.rt-settings-grid .rt-source>div>small{margin-left:auto}
+.rt-settings-fields label{line-height:1.4}
+.rt-settings-fields>div:has(#cidr-refresh-time){grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+@container(max-width:820px){
+ .rt-settings-grid{grid-template-columns:minmax(0,1fr)}
+ .rt-settings-grid .rt-source{padding:15px}
+ .rt-settings-grid .rt-source>div>small{margin-left:0}
+ .rt-settings-fields{gap:12px}
+}
