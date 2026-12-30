@@ -174,7 +174,7 @@ function operate(p,m,b,q,s,c){
   }
   return a.length?{...ok,access_until:b.access_until}:fault('Клиент не найден',404)
  }
- if(p==='/users'&&m==='GET')return users.map(u=>({...u,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:new Set(owned(u).map(x=>x.client_name)).size,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
+ if(p==='/users'&&m==='GET')return users.map(u=>({...u,relay_config_count:owned(u).length,relay_has_plan:!!u.client_base_name,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:new Set(owned(u).map(x=>x.client_name)).size,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
  if(area==='users'&&m==='POST'&&[undefined,'provisioned','from-existing'].includes(key)){
   if(users.some(u=>u.username===b.username))return fault('Это имя уже занято',409)
   const a={role:'user',theme:'dark',is_active:true,created_at:clock(),panel_login_enabled:true,must_change_password:!!settings.get('/settings/self-service')?.require_password_change,...b,id:++counter}
@@ -213,7 +213,28 @@ function operate(p,m,b,q,s,c){
    if(u.role==='admin'&&(m==='DELETE'||b.role==='user')&&!users.some(x=>x.id!==id&&x.is_active&&x.role==='admin'))return fault('Нужен хотя бы один активный администратор',400)
    if(b.telegram_id&&users.some(x=>x.id!==id&&x.telegram_id===b.telegram_id))return fault('Этот Telegram ID уже используется',409)
   }
-  if(!sub)return m==='DELETE'?userAction(u,'delete',b):Object.assign(u,b)
+  if(!sub&&['PATCH','DELETE'].includes(m)){
+   const removing=m==='DELETE',transfer=q.get('delete_configs')==='false'
+   const planned=!!u.client_base_name
+   if(removing&&transfer&&planned)return fault('Передача доступна только без плана',409)
+   if(removing||b.panel_login_enabled===false||b.is_active===false){
+    for(let i=sessions.length-1;i>=0;i--)if(sessions[i].username===u.username&&!sessions[i].is_current)sessions.splice(i,1)
+   }
+   if(removing){
+    for(const config of owned(u)){
+     if(transfer)edit(config,blocked(config)?'block_perm':'',{owner_id:1})
+     else drop(config)
+    }
+    return userAction(u,'delete',b)
+   }
+   const fields={role:'Роль',telegram_id:'Привязка Telegram',is_active:'Активность',panel_login_enabled:'Вход в панель',must_change_password:'Сброс пароля'}
+   for(const [k,label] of Object.entries(fields)){
+    if(!Object.hasOwn(b,k)||k!=='must_change_password'&&u[k]===b[k])continue
+    const action=k==='role'?(b[k]==='admin'?'Администратор':'Пользователь'):k==='must_change_password'?'':b[k]?'Включено':'Выключено'
+    record('panel_update',label+(action?' · '+action:''),id)
+   }
+  }
+  if(!sub)return Object.assign(u,b)
   if(sub==='history')return logs.filter(l=>l.user_id===id)
   if(sub==='config-access'){if(b.config_groups)u.grants=b.config_groups;return {...ok,config_groups:u.grants||[]}}
   if(['resume','suspend','extend','traffic-counter'].includes(sub))return userAction(u,arg||sub,b)

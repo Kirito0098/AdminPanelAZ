@@ -337,6 +337,7 @@ function infrastructure(p,m,b,q,s,c){
   for(const field of ['theme','timezone','noc_daily_time','noc_weekly_time','noc_weekly_dow']){
    if(Object.hasOwn(b,field))users[0][field]=b[field]
   }
+  if(typeof b.relay_totp==='boolean')users[0].totp_enabled=b.relay_totp
   if(typeof b.relay_telegram==='boolean')users[0].telegram_id=b.relay_telegram?'69999':null
  }
  if(seed[p]||settings.has(prefix+p)||(['PATCH','PUT'].includes(m)&&schema('GET',p)&&!Array.isArray(schema('GET',p)))){

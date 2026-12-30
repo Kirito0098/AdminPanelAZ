@@ -180,12 +180,13 @@ module.exports=(name,s)=>{
       {detailId!=null&&<div className="ru-profile"><Back onBack={requestCloseDetail}/>
           `)
   swap(') : null}\n      </AppDialog>', '</div>}')
-  s="import {Dialog as ProfileDialog,DialogContent as ProfileContent,DialogTitle as ProfileTitle} from '@/components/ui/dialog'\n"+s
-  swap('const closeDetail = useCallback(() => {',`const [popupId,setPopupId]=useState<number|null>(null)
+  s="import {useLocation as useAccountLocation} from 'react-router-dom'; import {Dialog as ProfileDialog,DialogContent as ProfileContent,DialogTitle as ProfileTitle} from '@/components/ui/dialog'\n"+s
+  swap('const closeDetail = useCallback(() => {',`const returnAccount=useAccountLocation().state?.relayAccount
+  const [popupId,setPopupId]=useState<number|null>(returnAccount??null)
   const closeDetail = useCallback(() => {
     cardDirtyRef.current=false
-    if(popupId!=null){setPopupId(null);return}`)
-  swap("void navigate('/users', { replace: true })\n  }, [navigate])","void navigate('/users', { replace: true })\n  }, [navigate,popupId])")
+    if(popupId!=null){if(returnAccount){navigate(-1);return}setPopupId(null);return}`)
+  swap("void navigate('/users', { replace: true })\n  }, [navigate])","void navigate('/users', { replace: true })\n  }, [navigate,popupId,returnAccount])")
   range('const openDetail = useCallback(', 'const detailId = useMemo', 'const openDetail = setPopupId\n  ')
   swap('const detailId = useMemo', 'const pageId = useMemo')
   swap('useDirectoryPosition(detailId)', 'const detailId=pageId??popupId\n  useDirectoryPosition(pageId)')
@@ -284,16 +285,3 @@ function ProfileFrame({modal,close,children}){
  if(name==='UsersFilters')swap("'Не заходил: выбран'", "stale==='never'?'Не заходил ни разу':'Не заходил '+stale+' дн.'")
  return ['UsersPage','UsersTable','SubscriberCard'].includes(name)?"import {DirectoryHead,FilterSwitch,Avatar,Back,useDirectoryPosition} from '"+lib+"'\n"+s:s
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

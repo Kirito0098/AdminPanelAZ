@@ -50,7 +50,7 @@ export default function ProfileDesk({theme,onThemeChange}){
  },[telegram])
  const admin=user?.role==='admin',linked=!!user?.telegram_id
  const [profile,render]=useState(()=>profiles.get(user.id)||{two:false,keys:[{id:1,name:'Ноутбук',created:'Добавлен 24 декабря',last:'Последний вход 28 декабря'}],batch:0})
- function patch(data){const next={...profile,...data};profiles.set(user.id,next);render(next)}
+ function patch(data){if('two' in data)void updateSettings({relay_totp:data.two}).then(()=>refreshUser());const next={...profile,...data};profiles.set(user.id,next);render(next)}
  const [mode,setMode]=useState(''),[busy,wait]=useState(false),[issue,fail]=useState('')
  const [current,old]=useState(''),[next,change]=useState(''),[repeat,confirm]=useState(''),[code,verify]=useState('')
  const [target,pick]=useState(null),[name,rename]=useState('')

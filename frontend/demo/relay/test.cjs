@@ -546,5 +546,33 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal((await api(path)).dco,'on')
   await api('/nodes/1/activate',{})
  }
+ // Account actions use the same local sessions and ownership as the other screens.
+ {
+  const accountList=()=>api('/users')
+  const rows=await accountList()
+  const plan=rows.find(x=>x.relay_has_plan&&x.relay_config_count)
+  const free=rows.find(x=>x.role==='user'&&!x.relay_has_plan&&x.relay_config_count)
+  assert.ok(plan&&free)
+  const sessionRows=await api('/security/active-sessions')
+  const current=sessionRows.find(x=>x.is_current)
+  const other=sessionRows.find(x=>!x.is_current&&x.username!=='admin')
+  await api('/security/active-sessions/'+current.session_id,undefined,'DELETE',409)
+  await api('/security/active-sessions/'+other.session_id,undefined,'DELETE')
+  assert.ok(!(await api('/security/active-sessions')).some(x=>x.session_id===other.session_id))
+  const target=rows.find(x=>x.username===other.username)
+  assert.ok((await api('/users/'+target.id+'/history')).some(x=>x.action==='panel_revoke'))
+  await api('/users/'+target.id,{panel_login_enabled:false},'PATCH')
+  assert.equal((await accountList()).find(x=>x.id===target.id).panel_login_enabled,false)
+  await api('/users/'+target.id,{panel_login_enabled:true},'PATCH')
+  await api('/users/'+plan.id+'?delete_configs=false',undefined,'DELETE',409)
+  const before=rows.find(x=>x.id===1).relay_config_count
+  await api('/users/'+free.id+'?delete_configs=false',undefined,'DELETE')
+  const after=await accountList()
+  assert.equal(after.find(x=>x.id===1).relay_config_count,before+free.relay_config_count)
+  assert.ok(!after.some(x=>x.id===free.id))
+  const total=after.reduce((v,x)=>v+x.relay_config_count,0)
+  await api('/users/'+plan.id,undefined,'DELETE')
+  assert.equal((await accountList()).reduce((v,x)=>v+x.relay_config_count,0),total-plan.relay_config_count)
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})

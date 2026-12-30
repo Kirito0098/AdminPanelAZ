@@ -3,12 +3,21 @@ const inbox=['Узел снова в сети','Создана резервна�
 }))
 const admin={user_id:1,username:'admin',categories:{requests:true,security:true,nodes:true,services:true,tasks:true}}
 const sessions=[true,false].map((is_current,i)=>({is_current,session_id:'demo-'+i,username:'admin',remote_addr:'192.0.2.'+(i+1),user_agent:i?'Firefox':'Edge',created_at:date(-i-1),last_seen_at:date(-i/12)}))
+// Demo web sign-ins are independent of VPN last_seen_at.
+users.forEach((u,i)=>{
+ u.totp_enabled=i>0&&i%3===1
+ u.panel_last_login=i%11===9?null:date(i===0?-1:i===1?-.04:-(i*7%83)/4)
+ u.relay_signins=u.panel_last_login?[u.panel_last_login,date(-30-i%9)]:[]
+ if(i===6||i===12)u.panel_login_enabled=false
+ if(i===4)u.must_change_password=true
+ if([1,3,7].includes(i))sessions.push({session_id:'acct-'+i,username:u.username,is_current:false,user_agent:i===1?'Chrome · Android':'Firefox · Linux',remote_addr:'192.0.2.'+(25+i),created_at:u.panel_last_login,last_seen_at:date(-.02)})
+})
 nodes.forEach(n=>Object.assign(n,{last_seen_at:clock(),transport:'mtls',mtls_enabled:true}))
 users.forEach((u,i)=>{
  u.last_seen_at=i%17===13?null:date(i%9===8?-40:-(i%50)/24)
  if(!i)return
  u.provision_state=i%14===10?'unmanaged':i%21===16?'partial':'ok'
- u.client_base_name=owned(u)[0]?.client_name||u.username
+ u.client_base_name=u.provision_state==='unmanaged'?null:owned(u)[0]?.client_name||u.username
  if(i%18===6)u.suspended_at=date(-2)
  if(i%25===15)u.is_active=false
  if(i%4!==2)u.traffic_limit_bytes=(Math.ceil(sum(owned(u),x=>x.used)/(100*GiB))||1)*100*GiB
@@ -37,7 +46,10 @@ function extra(p,m,b,q,s,c,value,local){
   return {items,unread_count:unread,pending_requests_count:requests.filter(x=>x.status==='pending').length,counts:{by_category,unread,attention:0,snoozed:0,hidden:inbox.length-visible.length}}
  }
  if(p==='/security/active-sessions')return sessions
- if(key==='active-sessions'&&m==='DELETE'){const i=sessions.findIndex(a=>a.session_id===sub&&!a.is_current);if(i>=0)sessions.splice(i,1);return ok}
+ if(key==='active-sessions'&&m==='DELETE'){const i=sessions.findIndex(a=>a.session_id===sub&&!a.is_current);if(i<0)return fault('Сеанс уже завершён или является текущим',409)
+ const [ended]=sessions.splice(i,1)
+ record('panel_revoke','Завершён сеанс · '+ended.user_agent,users.find(u=>u.username===ended.username)?.id)
+ return ok}
  if(p==='/nodes/transports')return {items:['mtls','ssh','http'].map(id=>({id,label:id.toUpperCase(),available:true}))}
  const demoFingerprint='SHA256:RelayDemoOnly000000000000000000000000000000'
  if(p==='/nodes/ssh-host-key/discover')return {fingerprint:demoFingerprint}
@@ -79,4 +91,3 @@ function extra(p,m,b,q,s,c,value,local){
   return {...s,client_name:key,targets:items.length,synced:items.length,protocols:items.map(x=>x.vpn_type),access_until:items[0]?.access_until}
  }
 }
-
