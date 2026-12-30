@@ -7,7 +7,7 @@ import {useAuth} from '@/context/AuthContext'
 
 import {useLocation} from 'react-router-dom'
 import {LifeBuoy,HardDrive,Power,RefreshCw,Database,Settings2,Bell,Globe,FolderDown} from 'lucide-react'
-const targets={storage:'maintenance',services:'maintenance',reboot:'maintenance',nodeBackup:'backup',apps:'config_delivery',public:'config_delivery',routes:'config_delivery'}
+const targets={protection:'security',activity:'security',integrations:'security',secrets:'security',storage:'maintenance',services:'maintenance',reboot:'maintenance',nodeBackup:'backup',apps:'config_delivery',public:'config_delivery',routes:'config_delivery'}
 const aliases={panel_notify:'monitoring',panel_ops:'updates',config_delivery:'public'}
 export const readPart=(section,search)=>{
  const part=new URLSearchParams(search).get('part')
@@ -53,7 +53,7 @@ function organize(groups,term,area){
  return {scope,label:area==='both'?scope+' · '+label:label,Icon,items}
  }).filter(g=>area==='both'||g.scope===(area==='node'?'Узел':'Панель'))
  if(term.trim()||area==='both'){
- const extras=[['routes','Файлы маршрутов','Скачать для роутера',FolderDown],['public','Публичное скачивание','Разрешение на скачивание маршрутов без входа',Globe],['apps','Приложения портала','Ссылки на приложения VPN',Layers],['support','Поддержка проекта','Обратная связь и GitHub',LifeBuoy]]
+ const extras=[['activity','Сессии и блокировки','Входы, устройства и заблокированные адреса',ShieldCheck],['protection','Защита от сканирования','Лимиты и сроки блокировки',ShieldCheck],['integrations','Интеграции','Вебхук, Syslog и журнал аудита',Globe],['secrets','Замена секретов','Ротация ключей и токена',Settings2],['routes','Файлы маршрутов','Скачать для роутера',FolderDown],['public','Публичное скачивание','Разрешение на скачивание маршрутов без входа',Globe],['apps','Приложения портала','Ссылки на приложения VPN',Layers],['support','Поддержка проекта','Обратная связь и GitHub',LifeBuoy]]
  rows.push({label:'Связанные разделы',Icon:BookOpen,items:extras.filter(([id])=>available(groups,id)).map(([id,label,description,icon])=>({id,label,description,icon}))})
  }
  const words=normalize(term).split(/\s+/)
@@ -111,7 +111,7 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  const tabs=[
  [['monitoring','Пороги и правила'],['panel_notify','Получатели в панели']],
  [['updates','Обновление'],['panel_ops','Перезапуск и пересборка']],
- [['security','Защита входа'],['public','Публичное скачивание']],
+ [['security','Доступ по IP'],['protection','Защита'],['activity','Сессии и блокировки'],['integrations','Интеграции'],['secrets','Секреты'],['public','Скачивание']],
  [['backup','Копии панели'],['nodeBackup','Данные узла']],
  [['maintenance','Обслуживание VPN'],['services','Службы'],['reboot','Управление сервером']]
  ].find(entries=>entries.some(([id])=>id===part))?.filter(([id])=>available(groups,id))||[]
@@ -119,10 +119,10 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  const save={storage:'Нажмите «Сохранить сроки», чтобы применить изменения.',services:'Служба перезапустится после подтверждения.',reboot:'После подтверждения перезагрузку можно отменить до запуска.',maintenance:'Операции запускаются после подтверждения.',public:'Изменение применяется сразу.',apps:'Изменения применяются по кнопке сохранения.',routes:'Скачивание не меняет настройки.',tests:'Проверка запускается сразу. Изменения сервера применяются отдельной кнопкой.'}
  return <header className="sh-title">
  <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
- <div className="sh-top"><h1>{section==='users'?'Пользователи панели':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
- {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&<p>{desc[part]||meta.description}</p>}
- {section!=="personal"&&section!=="users"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
- {tabs.length>1&&<nav className="sh-sub">{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
+ <div className="sh-top"><h1>{section==='users'?'Пользователи панели':section==='security'?'Безопасность':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
+ {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&section!=='security'&&part!=='public'&&<p>{desc[part]||meta.description}</p>}
+ {section!=="personal"&&section!=="users"&&section!=="security"&&part!=="public"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
+ {tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
  {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
 }

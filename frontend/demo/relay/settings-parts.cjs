@@ -52,7 +52,7 @@ module.exports=(name,s)=>{
   if(!openvpnEnabled&&part!=='config_delivery')return <p>Для файлов маршрутов нужен модуль OpenVPN.</p>
   return (
     <div className="space-y-4">`)
-   .replace('Файлы активного узла — после настройки маршрутизации',"{part==='public'?'Настройка для всей панели':'Файлы активного узла — после настройки маршрутизации'}")
+   .replace('Файлы активного узла — после настройки маршрутизации',"{part==='public'?'Разрешение действует на всю панель. При скачивании используется файл активного VPN-узла.':'Файлы активного узла — после настройки маршрутизации'}")
    .replace('Любой с ссылкой','Любой со ссылкой')
    .replace('      <PortalAppLinksCard />',`      {part==='config_delivery'&&<PortalAppLinksCard/>}
       {part==='routes'&&<div className="sh-note"><Link to="/routing">← Маршрутизация</Link><Link to="/settings/config_delivery?part=public">Публичное скачивание →</Link></div>}`)

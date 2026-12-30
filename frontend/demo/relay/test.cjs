@@ -574,5 +574,32 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api('/users/'+plan.id,undefined,'DELETE')
   assert.equal((await accountList()).reduce((v,x)=>v+x.relay_config_count,0),total-plan.relay_config_count)
  }
+ // Offline security settings
+ {
+  const sc='/security',temp=sc+'/temp-whitelist',bans=sc+'/scanner-bans',rot=sc+'/secrets-rotation'
+  const own=(await api(sc+'/check-ip')).client_ip
+  const refused=await api(sc,{ip_restriction_enabled:true,allowed_ips:['198.51.100.8']},'PATCH',409)
+  assert.equal(refused.detail.client_ip,own)
+  assert.equal((await api(sc,{ip_restriction_enabled:true,allowed_ips:['192.0.2.0/24']},'PATCH')).ip_restriction_enabled,true)
+  assert((await api(sc+'/check-ip')).allowed)
+  const ip='203.0.113.19'
+  assert((await api(temp,{ip,hours:12})).temp_whitelist.some(t=>t.ip===ip))
+  assert(!(await api(temp+'/'+ip,null,'DELETE')).temp_whitelist.some(t=>t.ip===ip))
+  await api(bans+'/unban',{ip:(await api(bans)).active_bans[0].ip})
+  assert.equal((await api(bans)).active_bans.length,1)
+  await api(bans+'/clear',{})
+  assert.equal((await api(bans)).active_bans.length,0)
+  for(const path of [sc+'/event-webhooks',sc+'/audit-stream']){
+   await api(path,{...await api(path),enabled:true,secret:'demo-sentinel'},'PATCH')
+   const state=await api(path)
+   assert(state.enabled&&state.secret_configured)
+   assert(!JSON.stringify(state).includes('demo-sentinel'))
+  }
+  const input={secret_id:'secret_key',new_value:'demo-sentinel'}
+  assert.equal((await api(rot+'/preview',input)).new_value,'DEMO')
+  await api(rot+'/apply',input,'POST',400)
+  await api(rot+'/apply',{...input,confirm:'ROTATE'})
+  assert(!JSON.stringify(await api(rot)).includes('demo-sentinel'))
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})

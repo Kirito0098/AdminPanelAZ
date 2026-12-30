@@ -11,9 +11,13 @@ window.fetch=async(url,opt={})=>{
   try{b=JSON.parse(opt.body)??{}}catch{}
  }
  // Only the policy boolean and reset outcome may reach the local account model.
+ if(path.startsWith('/security/secrets-rotation/'))b={relay_item:b.secret_id,confirm:b.confirm}
+ if(['/security/event-webhooks','/security/audit-stream'].includes(path)&&b.secret)b.relay_configured=true
  const policy=path==='/settings/self-service'&&typeof b.require_password_change==='boolean'?b.require_password_change:null
  const reset=method==='PATCH'&&/^\/users\/\d+$/.test(path)&&!!b.password
  for(const k in b)if(/password|passphrase|secret|token|private_key|api_key/i.test(k))delete b[k]
+ if(b.relay_item)b.secret_id=b.relay_item
+ if(b.relay_configured)b.relay_secret_set=true
  if(policy!==null)b.require_password_change=policy
  if(reset)b.must_change_password=!!settings.get('/settings/self-service')?.require_password_change
  window.seen.add(method+' '+path)

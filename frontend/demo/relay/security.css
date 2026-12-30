@@ -1,0 +1,2 @@
+/* Keep transient feedback clear of the bottom action rows. */
+body:has(.sc-nav) [aria-live="polite"].fixed.bottom-4{top:10px;bottom:auto;max-height:24vh;max-width:min(24rem,calc(100vw - 32px));flex-direction:column;overflow-y:auto}

@@ -28,7 +28,7 @@ const seed={
  '/dns-servers':{supported:true,antizapret:'1',vpn:'2',custom:{antizapret:[],vpn:[]},antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
  '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
  '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
- '/security':{portal_link_ttl_days:30,allowed_ips:['192.0.2.1'],whitelist_firewall_applicable:true},
+ '/security':{portal_link_ttl_days:30,whitelist_firewall_applicable:true,firewall_tools_ready:true,ip_restriction_enabled:true,allowed_ips:['192.0.2.1','198.51.100.0/28'],temp_whitelist:[{ip:'203.0.113.8',hours:12,expires_at:date(.25)}],block_scanners:true,scanner_max_attempts:8,scanner_window_seconds:60,scanner_ban_seconds:1800,block_ip_blocked_dwell:false,ip_blocked_dwell_seconds:60},
  '/settings/monitor':{enabled:true,interval_seconds:60},
  '/auth/2fa/status':{enabled:false}
 }
@@ -83,6 +83,10 @@ function infrastructure(p,m,b,q,s,c){
   const k=prefix+path
   if(!settings.has(k))settings.set(k,structuredClone({...schema('GET',path),...seed[path]}))
   return settings.get(k)
+ }
+ if(area==='security'){
+  const preview=securityPreview(p,m,b,value)
+  if(preview!==undefined)return preview
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
  if(area==='settings'&&['telegram','admin-notify'].includes(key))return telegramDesk(p,m,b)
