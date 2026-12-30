@@ -38,6 +38,7 @@ b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/Ro
 b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
+b.onLoad({filter:/ConfigCardsSection\.tsx$/},args=>({loader:'tsx',contents:read(args.path).replace("useState<ListTab>('all')","useState<ListTab>(location.hash.includes('?protocol=amneziawg2')?'amneziawg2':'all')")}))
 b.onLoad({filter:/(awg2[\\/][^\\/]+|Awg2Page|[\\/]awg2)\.tsx?$/},args=>{
  const name=path.parse(args.path).name
  return {loader:args.path.endsWith('.ts')?'ts':'tsx',contents:require('./awg.cjs')(name,read(args.path).replaceAll('\r',''))}

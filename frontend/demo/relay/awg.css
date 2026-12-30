@@ -20,3 +20,38 @@
 @media(prefers-reduced-motion:reduce){.aw-page [role=tabpanel]{animation:none}}
 @media(max-width:1020px){.aw-nets,.aw-help{grid-template-columns:1fr}}
 @media(max-width:650px){.aw-page .az-tools{gap:5px}.aw-page .az-tools>*:is(a,button){padding:0 6px;font-size:11px}.aw-net{padding:10px}.aw-net span{font-size:11px}.aw-net code{font-size:12px}.aw-page .aw-tabs{gap:11px}.aw-tabs [role=tab]{font-size:12px}.aw-tabs svg{display:none}.aw-page td,.aw-page th{padding:6px;font-size:12px}}
+
+.aw-desk{display:grid;gap:14px;--soft:hsl(var(--muted-foreground));--accent:hsl(var(--primary))}
+.aw-tabs [role=tab]{gap:6px}
+.aw-desk svg{width:16px;height:16px}
+.aw-box,.aw-remind,.aw-pre{min-width:0;background:hsl(var(--card));border:1px solid hsl(var(--border));border-radius:13px;padding:15px 19px}
+.aw-desk :is(header,h2,.aw-row,.aw-line,.aw-vol,.aw-vol span,a,summary){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.aw-box header,.aw-row,.aw-line{justify-content:space-between}
+.aw-desk .aw-box h2,.aw-desk summary{font-size:14px;font-weight:600}
+.aw-desk summary{cursor:pointer}
+.aw-desk summary:after{content:'＋';margin-left:auto;color:var(--soft)}
+.aw-desk details[open] summary:after{content:'−'}
+.aw-desk :is(h2,summary) svg,.aw-desk a,.aw-desk .aw-row button,.aw-pre a{color:hsl(var(--primary))}
+.aw-desk :is(p,small),.aw-pre span,.aw-ports{display:block;color:hsl(var(--muted-foreground));font-size:12px;line-height:1.55}
+.aw-desk p{margin-top:4px}
+.aw-row{font-size:13px;padding-top:10px;overflow-wrap:anywhere}
+.aw-box header+.aw-row,.aw-row:has(h2){border-top:var(--aw-line);margin-top:12px}
+.aw-ok{color:#39c790;font-size:12px}
+.aw-ok:before{content:'';display:inline-block;width:6px;height:6px;margin:0 6px 2px 0;border-radius:50%;background:currentColor}
+.aw-line,.aw-box a{font-size:12px}
+.aw-line button{color:var(--soft)}
+.aw-remind button{color:var(--accent);border:var(--aw-line);border-radius:8px;padding:8px 12px}
+.aw-remind strong{font-size:14px}
+.aw-vol{margin:16px 0 8px;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.aw-vol span:first-child svg{color:var(--accent)}
+.aw-vol span+span svg{color:#84acf0}
+.aw-vol small{margin-left:auto;font-weight:400}
+.aw-plot{height:56px;display:flex;align-items:flex-end;gap:3px}
+.aw-plot button{position:relative;flex:1;background:linear-gradient(to top,#84acf0 17%,transparent 17% 21%,var(--accent) 21%);border-radius:3px 3px 0 0;opacity:.76}
+.aw-plot button[data-hot=true]{opacity:1;outline:1px solid currentColor}
+.aw-pre{display:grid;gap:5px;margin-bottom:12px;font-size:13px}
+.aw-ports label{display:inline-grid;width:48%;margin:4px 2% 0 0}
+.aw-ports input{width:100%;background:hsl(var(--background));border:1px solid hsl(var(--border));border-radius:7px;padding:8px}
+.aw-ports p{color:#ff826c}
+[data-aw-dialog]{max-height:90dvh;overflow-y:auto}
+@media(max-width:650px){.aw-box,.aw-remind{padding:13px}.aw-vol{font-size:13px}.aw-desk{gap:10px}.aw-tabs [role=tab]{padding:10px 0}.aw-page .aw-tabs{justify-content:flex-start}.aw-box header{gap:4px}}
