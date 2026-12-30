@@ -62,3 +62,28 @@ body:has(.tg-page) [data-toast-id]:has([data-relay-toast=success]):not(:last-chi
  .tg-page .tg-body [role=switch]{flex-shrink:0}
  .tg-page .tg-body .sticky button{line-height:1.3}
 }
+
+.tg-page [role=tabpanel][hidden]{display:none}
+.tg-page .tg-tabs [data-dirty=true]:after{content:"";width:6px;height:6px;border-radius:50%;background:#ffb342}
+.tg-connection,.tg-policies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.tg-connection{scroll-margin:80px}
+.tg-connection>div,.tg-policies>section{min-width:0;display:grid;gap:14px;align-content:start;border:var(--tg-border);padding:16px;border-radius:12px}
+.tg-connection h3{font-size:14px;font-weight:600}
+.tg-connection>div:first-child>.grid{display:flex;flex-direction:column;gap:9px}
+.tg-connection>div:first-child>.grid>div{display:flex;align-items:center;justify-content:space-between;padding:0;border:0;gap:8px;flex-wrap:wrap}
+.tg-connection>div:first-child>.grid>div>*{margin:0}
+.tg-connection>div:nth-child(2)>div>div:first-of-type{border:none;padding:0}
+.tg-policies section>div:first-child{padding:0;border:none;background:none}
+.tg-targets,.tg-checks{display:flex;align-items:center;flex-wrap:wrap;gap:10px 24px;font-size:13px;color:var(--tg-soft);overflow-wrap:anywhere}
+.tg-targets b,.tg-checks strong{color:hsl(var(--foreground));font-weight:550}
+.tg-checks{border:var(--tg-border);border-radius:11px;padding:14px}
+.tg-checks a{color:var(--tg-orange)}
+.tg-groups>.tg-find{margin-block:12px}
+.tg-save small{color:#ffb342;font-size:12px}
+@media(max-width:980px){.tg-connection,.tg-policies{grid-template-columns:1fr}}
+@media(max-width:500px){.tg-page .tg-tabs button{gap:3px}.tg-save small{width:100%}.tg-connection>div,.tg-policies>section{padding:12px}}
+
+.tg-facts div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:13px;border-bottom:var(--tg-border)}
+.tg-facts dt,.tg-connection>div>p{color:var(--tg-soft);font-size:12px}
+.tg-facts dd{overflow-wrap:anywhere}
+.tg-page .tg-tabs [data-dirty=true]{color:var(--tg-orange)}

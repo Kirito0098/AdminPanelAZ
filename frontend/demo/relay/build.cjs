@@ -40,7 +40,7 @@ b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(arg
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
 b.onLoad({filter:/ConfigCardsSection\.tsx$/},args=>({loader:'tsx',contents:read(args.path).replace("useState<ListTab>('all')","useState<ListTab>(location.hash.includes('?protocol=amneziawg2')?'amneziawg2':'all')")}))
 b.onLoad({filter:/(Telegram[A-Za-z]+|useTelegramSettings)\.tsx?$/},args=>({
- loader:args.path.endsWith('.ts')?'ts':'tsx',contents:require('./telegram.cjs')(path.parse(args.path).name,read(args.path).replaceAll('\r',''))
+ loader:args.path.endsWith('.ts')?'ts':'tsx',contents:require('./telegram-nav.cjs')(path.parse(args.path).name,require('./telegram.cjs')(path.parse(args.path).name,read(args.path).replaceAll('\r','')))
 }))
 b.onLoad({filter:/(awg2[\\/][^\\/]+|Awg2Page|[\\/]awg2)\.tsx?$/},args=>{
  const name=path.parse(args.path).name
@@ -81,7 +81,7 @@ b.onLoad({filter:/(MonitoringPage|MonitoringCharts|MonitoringConnectionsList|Pan
  loader:'tsx',contents:require('./observe.cjs')(read(args.path).replaceAll("\r\n","\n"))
 }))
 b.onLoad({filter:/(MessagesPage|ChatThread|[\\/]Layout)\.tsx$/},args=>({
- loader:'tsx',contents:require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n"))
+ loader:'tsx',contents:require('./telegram-nav.cjs')(path.parse(args.path).name,require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n")))
 }))
 b.onLoad({filter:/(SubscriptionPage|UserAccessSection|UserCard|UserConfigsSection|UserStatsSection|UserTrafficSection|UserAccountSection|UserRightsSection|UserAccessControlSection|CreateUserDialog|UsersPage|SubscriberCard|UsersTable|UsersFilters|UsersBulkBar|AppDialog|usersListPrefs)\.tsx?$/},args=>{
  const name=path.basename(args.path,path.extname(args.path))
