@@ -20,7 +20,7 @@ let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx
 // Allow an empty manual selection until the administrator chooses a destination.
 b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
 b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/RouteDesk.tsx')}))
-b.onLoad({filter:/(RoutingPage|routing[\\/](ConfirmActionDialog|ProvidersTab|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
+b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|ProvidersTab|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
 b.onLoad({filter:/sidebarNav\.ts$/},args=>({loader:'ts',contents:read(args.path)

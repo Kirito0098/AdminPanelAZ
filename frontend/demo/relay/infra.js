@@ -1,6 +1,6 @@
 // Display production metadata with synthetic networks only.
 const providers=Object.entries(routeCatalog).map(([filename,info],i)=>({
- ...info,filename,enabled:i<2,has_source:info.category!=='custom',cidr_count:1,
+ ...info,filename,enabled:i<2,has_source:true,cidr_count:1,
  content:info.category==='custom'?'203.0.113.0/24':(['192.0.2.0/24','198.51.100.0/24'][i]||'198.18.'+i+'.0/24')
 }))
 const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/unlock-codes':[]}
@@ -183,7 +183,7 @@ function infrastructure(p,m,b,q,s,c){
  if(key==='providers'&&area==='routing'){
   const item=local.providers.find(x=>x.filename===decodeURIComponent(sub))
   if(!item)return fault('Список не найден',404)
-  Object.assign(item,b);item.cidr_count=item.content.split('\n').filter(Boolean).length
+  Object.assign(item,b);item.cidr_count=routeLines(item).length
   return {...ok,...item}
  }
  if(p==='/routing/antizapret-settings'){

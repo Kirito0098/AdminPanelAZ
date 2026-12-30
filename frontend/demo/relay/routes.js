@@ -1,3 +1,4 @@
+const invalidDemoNetwork=c=>{const [ip,n,...rest]=c.split('/');return rest.length||!/^\d{1,2}$/.test(n)||+n>32||ip.split('.').length!==4||ip.split('.').some(v=>!/^\d{1,3}$/.test(v)||+v>255)}
 // Local IPv4 fixtures only. A deployment copies lists, apply updates the active snapshot.
 const routeLines=p=>p.content.split(/\r?\n/).map(x=>x.split('#')[0].trim()).filter(Boolean)
 function routeDemo(p,m,b,local){
@@ -8,6 +9,39 @@ function routeDemo(p,m,b,local){
   local.routing={active:[a[0].content,'203.0.113.128/25'],at:date(-1),schedule:{enabled:false,hour:3,minute:0,interval_days:1,refresh_time:'03:00',timezone:'UTC'}}
  }
  const r=local.routing
+ r.manual??={}
+ r.empty??=new Set()
+ r.source??=structuredClone(providers)
+ r.compiled??=structuredClone(providers)
+ const manual=p.match(/^\/routing\/cidr-db\/providers\/([^/]+)\/custom(\/remove)?$/)
+ if(manual){
+  const key=decodeURIComponent(manual[1])
+  if(!a.some(x=>x.filename===key))return fault('Выберите провайдера')
+  const rows=r.manual[key]??={provider_key:key,cidrs:[],asns:[]}
+  if(m==='GET')return rows
+  const cidrs=b.cidrs||routeLines({content:b.cidrs_text||''})
+  const asns=(b.asns||[]).map(x=>Number(String(x).replace(/^AS/i,'')))
+  if(!cidrs.length&&!asns.length)return fault('Добавьте хотя бы одну сеть или ASN')
+  if(cidrs.some(invalidDemoNetwork)||asns.some(x=>!Number.isInteger(x)||x<1||x>4294967295))return fault('Проверьте форматы IPv4 и ASN')
+  for(const [k,v] of Object.entries({cidrs,asns}))rows[k]=manual[2]?rows[k].filter(x=>!v.includes(x)):[...new Set([...rows[k],...v])]
+  if(!manual[2])r.empty.delete(key)
+  return {...ok,message:manual[2]?'Запись удалена':'Сохранено в демо. Соберите списки, чтобы обновить файлы.'}
+ }
+ const source=r.source.map(x=>{
+  const lines=[...new Set([...(r.empty.has(x.filename)?[]:routeLines(x)),...(r.manual[x.filename]?.cidrs||[])])]
+  return {...x,content:lines.join('\n'),cidr_count:lines.length}
+ })
+ if(p===db+'analyze-dpi'){
+  const lines=(b.dpi_log_text||'').trim().split(/\r?\n/)
+  const entries=lines.map((s,i)=>{
+   const [label,state]=s.split(' | '),provider=a.find(x=>x.name===label)
+   if(!provider||!['OK','?'].includes(state))return null
+   return {node_id:'DEMO-'+(i+1),file:provider.filename,host:'sample'+i+'.example.test',severity:state==='OK'?'not_detected':'unknown',severity_score:0,status_text:state==='OK'?'Без замечаний':'Не хватает данных',checker_provider:label}
+  })
+  if(entries.some(x=>!x))return fault('В демо доступен упрощённый формат. Нажмите «Вставить пример».')
+  const recommendations=entries.map(x=>({file:x.file,level:x.severity==='unknown'?'consider':'skip',confidence:x.severity==='unknown'?'inconclusive':'high',reason:x.status_text,trigger_nodes:[],all_nodes:[x],actionable:false}))
+  return {...ok,success:true,nodes:entries,summary:{total_nodes:entries.length,matched_nodes:entries.length,weak_signals:entries.filter(x=>x.severity==='unknown').length},recommendations,unknown_nodes:[],providers:[],actionable_files:[],caveats:[]}
+ }
  if(p==='/routing/overview'){
   const total=nets().length,s=schema('GET',p)
   return {...s,active:[...r.active],applied:r.at,node_name:node.name,timestamp:clock(),providers:a,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:r.active.length,result_route_ips_exists:!!r.active.length}}
@@ -17,18 +51,25 @@ function routeDemo(p,m,b,local){
   return task('routing')
  }
  if(p.startsWith('/routing/providers/')&&typeof b.content==='string'){
-  const bad=routeLines(b).find(c=>{const [ip,n,...rest]=c.split('/');return rest.length||!/^\d{1,2}$/.test(n)||+n>32||ip.split('.').length!==4||ip.split('.').some(v=>!/^\d{1,3}$/.test(v)||+v>255)})
+  const bad=routeLines(b).find(invalidDemoNetwork)
   if(bad)return fault('Проверьте сеть IPv4 и длину префикса: '+bad,422)
  }
  if(p===db+'schedule'){if(m==='PUT'||m==='PATCH')Object.assign(r.schedule,b);return r.schedule}
  if(p===db+'status'||p===db+'status/summary'){
-  const lists=r.clear?[]:a
-  return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
-   providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,refresh_status:'ok',name:x.name,tags:x.tags}])),
-   compile_artifacts:Object.fromEntries(lists.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
-   last_compile_at:r.clear?null:{finished_at:r.built||date(-.08),status:'completed'},last_deploy:{finished_at:r.deployed||date(-.07),status:'completed'}}
+  const lists=source.filter(x=>x.cidr_count)
+  return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:'Демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
+   providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,last_refreshed_at:r.loaded||date(-.1),refresh_status:'ok',name:x.name,tags:x.tags}])),
+   compile_artifacts:Object.fromEntries(r.compiled.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
+   last_compile_at:r.clear?null:{files_updated:r.compiled.length,finished_at:r.built||date(-.08),status:'completed'},last_deploy:{nodes_deployed:r.sentNodes??1,pushed_count:r.sentFiles??a.length,finished_at:r.deployed||date(-.07),status:'completed'}}
  }
- if(p===db+'clear'){r.clear=true;return ok}
+ if(p===db+'clear'){
+  for(const x of a)if(!b.selected_files?.length||b.selected_files.includes(x.filename)){
+   r.empty.add(x.filename)
+   delete r.manual[x.filename]
+  }
+  r.clear=r.empty.size===a.length
+  return {...ok,message:'Выбранные списки удалены из базы. Файлы на узлах сохранены.'}
+ }
  if(['deploy/preview','deploy','rollback'].includes(p.slice(db.length))&&p.startsWith(db)){
   const replicas=new Set(demoGroups.flatMap(g=>g.replica_node_ids||[]))
   const eligible=nodes.filter(n=>(n.node_kind||'vpn')==='vpn'&&n.status==='online'&&!replicas.has(n.id))
@@ -36,20 +77,28 @@ function routeDemo(p,m,b,local){
   if(!Array.isArray(ids)||!ids.length||ids.some(id=>!eligible.some(n=>n.id===id)))return fault('Выберите доступный основной или самостоятельный VPN-узел')
   const targets=eligible.filter(n=>ids.includes(n.id))
   const selected=x=>!b.selected_files?.length||b.selected_files.includes(x.filename)
-  const lists=a.filter(selected)
+  const lists=r.compiled.filter(selected)
   const lookup=n=>perNode.get(n.id)?.providers||providers
   if(p.endsWith('preview')){
    const per_node=targets.map(n=>{
     const before=lookup(n).filter(selected)
     const total_controller_routes=sum(lists,x=>x.cidr_count),total_node_routes=sum(before,x=>x.cidr_count)
-    const changed=lists.some(x=>x.content!==before.find(y=>y.filename===x.filename)?.content)
-    return {node_id:n.id,node_name:n.name,status:'ok',files:[],total_controller_routes,total_node_routes,changed}
+    const files=lists.map(x=>{
+     const prior=before.find(y=>y.filename===x.filename)
+     const old=new Set(prior?routeLines(prior):[]),next=new Set(routeLines(x))
+     const added=[...next].filter(v=>!old.has(v)).length,removed=[...old].filter(v=>!next.has(v)).length
+     return {file:x.filename,status:'ok',controller_cidr_count:next.size,node_cidr_count:old.size,
+      include_file:prior?.enabled?'AP-'+x.filename.replace('-ips.txt','-include-ips.txt'):null,
+      include_status:prior?.enabled?'in_sync':'not_enabled',include_cidr_count:old.size,diff:{changed:!!(added+removed),added,removed}}
+    }).sort((x,y)=>Number(y.diff.changed)-Number(x.diff.changed))
+    const total_added=sum(files,x=>x.diff.added),total_removed=sum(files,x=>x.diff.removed)
+    return {node_id:n.id,node_name:n.name,status:'ok',files,total_added,total_removed,total_controller_routes,total_node_routes,changed:!!(total_added+total_removed)}
    })
    return {...ok,has_changes:per_node.some(n=>n.changed),message:'Демо · Сравнение файлов выбранных узлов. Правила применяются отдельно.',per_node}
   }
   if(p.endsWith('rollback')){
    const snapshot=r.history?.find(h=>h.stamp===b.backup_stamp)
-   if(!snapshot||targets.some(n=>!snapshot.before[n.id]))return fault('Выберите узлы из сохранённой копии')
+   if(!snapshot||lists.some(x=>!snapshot.files.includes(x.filename))||targets.some(n=>!snapshot.before[n.id]))return fault('Выберите узлы из сохранённой копии')
    for(const n of targets)for(const x of lookup(n).filter(selected)){
     const old=snapshot.before[n.id].find(y=>y.filename===x.filename)
     if(old)Object.assign(x,{content:old.content,cidr_count:old.cidr_count})
@@ -58,7 +107,7 @@ function routeDemo(p,m,b,local){
    if(r.clear)return fault('Сначала загрузите списки')
    const before=Object.fromEntries(targets.map(n=>[n.id,structuredClone(lookup(n))]))
    const stamp=clock().replace(/\D/g,'').slice(0,14)+'-'+(++counter)
-   ;(r.history??=[]).unshift({stamp,mtime:Date.now()/1000,file_count:lists.length,before})
+   ;(r.history??=[]).unshift({stamp,mtime:Date.now()/1000,file_count:lists.length,files:lists.map(x=>x.filename),before})
    for(const n of targets){
     if(!perNode.has(n.id))perNode.set(n.id,{files:{...files},warp:true,providers:structuredClone(providers),az:{...local.az}})
     for(const x of lists){
@@ -66,14 +115,24 @@ function routeDemo(p,m,b,local){
      if(y)Object.assign(y,{content:x.content,cidr_count:x.cidr_count})
     }
    }
-   r.deployed=clock()
   }
-  return {...task('routing'),success:true}
+  r.deployed=clock()
+  r.sentNodes=targets.length
+  r.sentFiles=targets.length*lists.length
+  return {...task(p.endsWith('rollback')?'cidr_rollback':'cidr_deploy',{backup_stamp:b.backup_stamp}),success:true}
  }
  if(p.startsWith(db+'tasks/'))return tasks.get(p.split('/').pop())
  if(p.startsWith(db)&&['refresh','generate','antifilter/refresh','snapshot/download'].includes(p.slice(db.length))){
-  if(p.endsWith('refresh')||p.endsWith('download')){r.clear=false;r.loaded=clock()}
-  if(p.endsWith('generate')&&!b.dry_run)r.built=clock()
+  if((p===db+'refresh'||p.endsWith('download'))&&!b.dry_run){
+   for(const x of a)if(!b.selected_files?.length||b.selected_files.includes(x.filename))r.empty.delete(x.filename)
+   r.clear=r.empty.size===a.length
+   r.loaded=clock()
+  }
+  if(p.endsWith('generate')&&!b.dry_run&&b.action!=='estimate'){
+   if(source.some(x=>(!b.regions?.length||b.regions.includes(x.filename))&&!x.cidr_count))return fault('Загрузите пустые списки или снимите их выбор')
+   for(const x of source)if(!b.regions?.length||b.regions.includes(x.filename))Object.assign(r.compiled.find(y=>y.filename===x.filename),x)
+   r.built=clock()
+  }
   return {...task('routing'),success:true}
  }
 }

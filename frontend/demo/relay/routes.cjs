@@ -19,7 +19,7 @@ function adapt(name,s){
 }
 
 
-module.exports=(name,s)=>{
+function adaptPage(name,s){
  const cut=(start,end,newText)=>{
   const a=s.indexOf(start),b=s.indexOf(end,a)
   if(a<0||b<0)throw Error(name+' binding '+start)
@@ -38,6 +38,8 @@ module.exports=(name,s)=>{
  .replace('Выберите узлы для развёртывания:', 'В группе HA выберите основной узел. Реплики получат списки автоматически.')
  .replace('{nodeCheckboxLabel(node, replicaNodeIds)}','{groupLabels.has(node.id) ? groupLabels.get(node.id)+" · "+node.name+" (основной) — "+(node.status==="online"?"В сети":"Не в сети") : nodeCheckboxLabel(node, replicaNodeIds)}')
  .replace('(!deployAllOnline && deployTargetNodeIds.length === 0 && onlineNodes.length === 0)','(!deployTargetNodeIds.length || deployTargetNodeIds.some(id=>!onlineNodes.some(n=>n.id===id)))')
- return adapt(name,s)
+ return ['RoutingPage','ConfirmActionDialog'].includes(name)?adapt(name,s):s
 }
 
+
+module.exports=(name,s)=>require("./routeViews.cjs")(name,adaptPage(name,s))

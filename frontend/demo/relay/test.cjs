@@ -187,6 +187,42 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api('/routing/cidr-db/schedule',{hour:7},'PATCH')
   assert.equal((await api('/routing/cidr-db/schedule')).hour,7)
  }
+ {
+  const db='/routing/cidr-db/', file='custom-ips.txt', manual=db+'providers/'+file+'/custom'
+  const result=await api(db+'analyze-dpi',{dpi_log_text:'Amazon | OK\nGoogle | ?'})
+  assert.equal(result.summary.weak_signals,1)
+  await api(db+'analyze-dpi',{dpi_log_text:'invalid'},'POST',400)
+  await api(manual,{cidrs_text:'192.0.2.0/33'},'POST',400)
+  await api(manual,{cidrs_text:'192.0.2.0/26',asns:['AS64512']})
+  assert.deepEqual((await api(manual)).asns,[64512])
+  const status=()=>api(db+'status'), targets={target_node_ids:[1],selected_files:[file]}
+  assert.equal((await status()).providers[file].cidr_count,2)
+  await api(db+'generate',{regions:[file],action:'estimate'})
+  assert.equal((await status()).compile_artifacts[file].cidr_count,1)
+  await api(db+'generate',{regions:[file]})
+  assert.equal((await status()).compile_artifacts[file].cidr_count,2)
+  const files=(await api(db+'deploy/preview',targets)).per_node[0].files
+  assert.equal(files.length,1)
+  assert.equal(files[0].diff.added,1)
+  await api(db+'deploy',targets)
+  const current=()=>api('/routing/providers/'+file)
+  assert.equal((await current()).cidr_count,2)
+  const [backup]=(await status()).runtime_backups
+  assert.deepEqual(backup.files,[file])
+  await api(db+'rollback',{...targets,backup_stamp:backup.stamp})
+  assert.equal((await current()).cidr_count,1)
+  await api(manual+'/remove',{cidrs:['192.0.2.0/26'],asns:[64512]})
+  assert.deepEqual((await api(manual)).cidrs,[])
+  await api(db+'clear',{selected_files:[file]})
+  assert.equal((await status()).total_cidrs,12)
+  await api(db+'generate',{regions:[file]},'POST',400)
+  await api(db+'refresh',{selected_files:[file]})
+  assert.equal((await status()).total_cidrs,13)
+  await api(db+'clear',{})
+  assert.equal((await status()).total_cidrs,0)
+  await api(db+'refresh',{})
+  assert.equal((await status()).total_cidrs,13)
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 
