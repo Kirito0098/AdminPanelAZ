@@ -26,12 +26,12 @@ module.exports=s=>{
    return f?.type==='flag'?(v==='y'?'Вкл':'Выкл'):f?.options?.find(o=>o.value===v)?.label||v||'Авто'
   }
   `).replace('    if (!section) return null;',`    if (!section) return null;
-    if(title==='Другие параметры')section={...section,title:'Хостинги и CDN',description:'Разработчик AntiZapret больше не поддерживает эти списки.',icon:Globe}`).replace('const section = sectionsByTitle','let section = sectionsByTitle')
+    if(title==='Другие параметры')section={...section,title:'Хостинги и CDN',description:'Разработчик AntiZapret-VPN больше не поддерживает встроенные списки.',icon:Globe}`).replace('const section = sectionsByTitle','let section = sectionsByTitle')
  cut('          <div className="relative overflow-hidden rounded-2xl','          {formStale &&',`
 
           <div className="az-head">
             <div><h1>AntiZapret <span>{schema.length} параметров</span></h1>
-             <div className="az-summary"><Server size={14}/>{nodeName}<i/><AzToggle size={15}/>Активных опций · {enabledFlags}</div>
+             <div className="az-summary"><span>Управление <a href="https://github.com/GubernievS/AntiZapret-VPN" target="_blank" rel="noopener noreferrer" title="Открыть GubernievS/AntiZapret-VPN на GitHub">AntiZapret-VPN <AzExternal size={13}/></a> на узле «{nodeName}»</span><span className="az-active"><AzToggle size={15}/>Активных опций · {enabledFlags}</span></div>
             </div>
             <div className="az-tools">
               <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer"><AzBook size={15}/>Инструкция</a>
@@ -60,10 +60,10 @@ module.exports=s=>{
             {visible.map(title=><div key={title} className={title==='Cloudflare WARP'?'az-warp':title==='Адреса подключения'?'az-address':''}>{renderSection(title)}</div>)}
           </div>
 `)
- return 'import {BookOpen as AzBook, Route as AzRoute, Shield as AzShield, Cable as AzCable, Cloud as AzCloud, Search as AzSearch, ToggleRight as AzToggle} from "lucide-react";'+s
+ return 'import {ArrowUpRight as AzExternal, BookOpen as AzBook, Route as AzRoute, Shield as AzShield, Cable as AzCable, Cloud as AzCloud, Search as AzSearch, ToggleRight as AzToggle} from "lucide-react";'+s
  .replace('sticky top-14','az-save sticky top-14')
- .replace('Применить конфигурацию AntiZapret?', 'Применить настройки AntiZapret?')
- .replace('description="Панель применит конфигурацию на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."','description={<>Узел «{nodeName}» обновит правила маршрутизации. В демо изменения действуют до перезагрузки страницы.</>}')
+ .replace('Применить конфигурацию AntiZapret?', 'Применить настройки AntiZapret-VPN?')
+ .replace('description="Панель применит конфигурацию на активном узле. Это может занять несколько минут и перезагрузить правила маршрутизации."','description={<>На узле «{nodeName}» будут применены настройки AntiZapret-VPN. В демо изменения действуют до перезагрузки страницы.</>}')
  .replace('confirmLabel="Применить на узле"\n        destructive','confirmLabel="Применить на узле"')
  .replace('Панель на 443','Риск потери доступа к панели')
 }

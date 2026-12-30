@@ -3,8 +3,12 @@
 .az-head h1{font-size:28px;letter-spacing:-.045em;font-weight:650}
 .az-head h1 span,.az-count{display:inline-block;vertical-align:middle;border-radius:6px;background:hsl(var(--muted));padding:3px 8px;font-weight:600;font-size:12px;line-height:1.35;letter-spacing:0;font-variant-numeric:tabular-nums}
 .az-summary,.az-search,.az-nav,.az-count,.az-results{font-size:13px;color:hsl(var(--muted-foreground))}
-.az-summary i{width:3px;height:3px;border-radius:50%;background:currentColor;margin:0 3px}
-.az-summary svg:last-of-type{color:#2dc995}
+.az-summary{flex-wrap:wrap;gap:4px 16px;overflow-wrap:anywhere}
+.az-summary a{white-space:nowrap;color:hsl(var(--foreground));font-weight:500}
+.az-summary a svg{display:inline;vertical-align:-2px;color:hsl(var(--primary))}
+.az-summary a:hover{text-decoration:underline}
+.az-active{display:inline-flex;align-items:center;gap:6px}
+.az-active svg{color:#2dc995}
 .az-tools a,.az-tools button,.az-search{border:1px solid hsl(var(--border));border-radius:9px;padding:0 14px;height:39px;font-size:13px;font-weight:500;transition:background .16s}
 .az-bar{border-bottom:1px solid hsl(var(--border));margin-top:16px!important}
 .az-search{background:hsl(var(--card));margin-bottom:8px;gap:9px;height:36px;padding:0 11px}

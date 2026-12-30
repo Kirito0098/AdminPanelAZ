@@ -83,6 +83,6 @@ export default function AzSection({section,draft,dirtySet,disabled,onDraftChange
   </div>
  }
  const [name,subtitle]=headings[section.title]||[section.title,section.description]
- return block(section.fields,name,subtitle,section.icon,provider?<Link to="/routing?tab=providers">Настроить в разделе «Маршрутизация» <ArrowUpRight size={13}/></Link>:null)
+ return block(section.fields,name,subtitle,section.icon,provider?<Link to="/routing?tab=providers">Настроить списки панели в «Маршрутизации» <ArrowUpRight size={13}/></Link>:null)
 }
 

@@ -1,5 +1,7 @@
 # AntiZapret · автономное демо
 
+На странице «AntiZapret» администратор управляет настройками [AntiZapret-VPN](https://github.com/GubernievS/AntiZapret-VPN) на выбранном узле через AdminPanelAZ. Собственные списки провайдеров панели настраиваются в «Маршрутизации → Провайдеры».
+
 Вместо трёх тестовых значений используется снимок antizapret_params.py в az.json. При изменении схемы сверить ключи, варианты выбора и RUNTIME_RESTART_KEYS. Служебные OPENVPN_DUPLICATE и OPENVPN_LOG скрыты по правилам build_schema. Отдельного переключателя IPv6 в этой схеме нет.
 
 | Вкладка | Полей | Состав |
