@@ -13,6 +13,22 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ // Access controls and policy state are separate from passwords.
+ await api('/users/1',{panel_login_enabled:false},'PATCH',400)
+ await api('/users/1',{is_active:false},'PATCH',400)
+ await api('/users/1',{role:'user'},'PATCH',400)
+ await api('/users/1',undefined,'DELETE',400)
+ await api('/users/2',{telegram_id:'69999'},'PATCH',409)
+ await api('/settings/self-service',{require_password_change:true},'PATCH')
+ assert.equal((await api('/settings/self-service')).require_password_change,true)
+ const temporaryUser=await api('/users',{username:'relay_policy_preview',password:'example',role:'user'})
+ assert.equal(temporaryUser.must_change_password,true)
+ assert.ok(!('password' in temporaryUser))
+ await api('/settings/self-service',{require_password_change:false},'PATCH')
+ const changedUser=await api('/users/'+temporaryUser.id,{password:'example'},'PATCH')
+ assert.equal(changedUser.must_change_password,false)
+ assert.ok(!('password' in changedUser))
+ await api('/users/'+temporaryUser.id,undefined,'DELETE')
  const profileBefore=await api('/auth/me')
  await api('/settings',{timezone:'Asia/Tokyo',noc_daily_time:'08:15'},'PATCH')
  await api('/settings',{noc_weekly_dow:'1',noc_weekly_time:'14:20'},'PATCH')

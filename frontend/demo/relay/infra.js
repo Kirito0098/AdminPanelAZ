@@ -21,6 +21,7 @@ const dns=[
  ['GeoHide','Дополнительное проксирование для части сайтов']
 ].map(([label,hint],i)=>({value:String(i+1),label,hint}))
 const seed={
+ '/settings/self-service':{require_password_change:false},
  '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
  '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
  '/backups/settings':{auto_backup_days:7,retention_count:5},

@@ -177,7 +177,7 @@ function operate(p,m,b,q,s,c){
  if(p==='/users'&&m==='GET')return users.map(u=>({...u,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:new Set(owned(u).map(x=>x.client_name)).size,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
  if(area==='users'&&m==='POST'&&[undefined,'provisioned','from-existing'].includes(key)){
   if(users.some(u=>u.username===b.username))return fault('Это имя уже занято',409)
-  const a={role:'user',theme:'dark',is_active:true,created_at:clock(),panel_login_enabled:true,...b,id:++counter}
+  const a={role:'user',theme:'dark',is_active:true,created_at:clock(),panel_login_enabled:true,must_change_password:!!settings.get('/settings/self-service')?.require_password_change,...b,id:++counter}
   users.push(a)
   if(key==='provisioned')provision(a,b)
   for(const x of all().filter(x=>b.config_ids?.includes(x.id)))edit(x,'',{owner_id:a.id})
@@ -208,6 +208,11 @@ function operate(p,m,b,q,s,c){
   }
  }
  if(area==='users'&&u){
+  if(!sub&&['PATCH','DELETE'].includes(m)){
+   if(id===1&&(m==='DELETE'||b.is_active===false||b.panel_login_enabled===false))return fault('Нельзя удалить или отключить собственную запись',400)
+   if(u.role==='admin'&&(m==='DELETE'||b.role==='user')&&!users.some(x=>x.id!==id&&x.is_active&&x.role==='admin'))return fault('Нужен хотя бы один активный администратор',400)
+   if(b.telegram_id&&users.some(x=>x.id!==id&&x.telegram_id===b.telegram_id))return fault('Этот Telegram ID уже используется',409)
+  }
   if(!sub)return m==='DELETE'?userAction(u,'delete',b):Object.assign(u,b)
   if(sub==='history')return logs.filter(l=>l.user_id===id)
   if(sub==='config-access'){if(b.config_groups)u.grants=b.config_groups;return {...ok,config_groups:u.grants||[]}}
@@ -335,13 +340,3 @@ function operate(p,m,b,q,s,c){
  if(p==='/logs/actions')return watchJournal()
  return infrastructure(p,m,b,q,s,c)
 }
-
-
-
-
-
-
-
-
-
-

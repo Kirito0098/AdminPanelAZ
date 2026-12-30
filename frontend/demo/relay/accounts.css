@@ -1,0 +1,63 @@
+.pa{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;font-size:13px;--pa-line:1px solid hsl(var(--border));--pa-muted:hsl(var(--muted-foreground));--pa-hot:hsl(var(--primary))}
+.pa-top,.pa-top>span,.pa-actions,.pa-name,.pa-actions button,.pa footer,.pa footer button,.pa-link,.pa-link a,.pa-notice,.pa-switch,.pa-roles,.pa-roles button,.pa-warn{display:flex;align-items:center;gap:9px}
+.pa-top,.pa-link{flex-wrap:wrap}
+.pa-top>span,.pa footer span:first-child{margin-right:auto;color:var(--pa-muted)}
+.pa-top b{color:hsl(var(--foreground));font-weight:600}
+.pa-top i{height:13px;border-left:var(--pa-line);margin:0 4px}
+.pa-top button,.pa-tools [role=combobox]{font-size:13px;height:39px;border-radius:10px;gap:7px}
+.pa section{border:var(--pa-line);background:hsl(var(--card));border-radius:14px;overflow:hidden;container-type:inline-size}
+.pa-tools{display:grid;grid-template-columns:minmax(0,1fr) 175px 165px;gap:10px;padding:15px 18px}
+.pa-tools .sh-search,.pa-tools [role=combobox]{background:hsl(var(--background));width:100%;min-width:0}
+.pa-tools [role=combobox]>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pa-line{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(124px,1fr) minmax(95px,.9fr) 116px 76px;align-items:center;gap:12px;padding:9px 18px;border-top:var(--pa-line)}
+.pa-head{color:var(--pa-muted);font-size:12px;background:hsl(var(--muted)/.24)}
+.pa-account{transition:background .16s}
+.pa-account:hover{background:hsl(var(--muted)/.32)}
+.pa-name{text-align:left;gap:12px;min-width:0}
+.pa-name>span:last-child{min-width:0}
+.pa-name b{display:block;font-size:14px;font-weight:550;overflow-wrap:anywhere}
+.pa-name:hover b,.pa-link a,.pa-profile{color:hsl(var(--primary))}
+.pa-name small,.pa-link{color:var(--pa-muted);font-size:12px}
+.pa-avatar{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;font-weight:600;background:hsl(var(--muted));color:var(--pa-muted)}
+.pa-avatar[data-admin=true],.pa-roles button[aria-pressed=true]{color:hsl(var(--primary));background:hsl(var(--primary)/.12)}
+.pa-tg{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;color:var(--pa-muted)}
+.pa-badge{display:flex;align-items:center;gap:7px;font-size:12px}
+.pa-badge:before{content:'';width:6px;height:6px;border-radius:50%;background:#a1a1aa}
+.pa-badge[data-status=Активна]:before{background:#34c996}
+.pa-badge[data-status="Смена пароля"]:before,.pa-badge[data-status="Вход закрыт"]:before{background:#f59e0b}
+.pa-actions{gap:4px}
+.pa-actions button,.pa footer button{justify-content:center;height:35px;width:35px;border-radius:8px;color:var(--pa-muted)}
+.pa-actions button:hover,.pa footer button:hover:not(:disabled){background:hsl(var(--muted));color:var(--pa-hot)}
+.pa-actions .pa-remove:hover{color:#ef6464;background:#ef646416}
+.pa footer{border-top:var(--pa-line);padding:10px 18px;font-size:12px;font-variant-numeric:tabular-nums}
+.pa footer button{border:var(--pa-line)}
+.pa button:disabled,.pa-roles button:disabled{opacity:.42;cursor:not-allowed}
+.pa-notice{justify-content:space-between;border:var(--pa-line);border-radius:10px;padding:12px;background:hsl(var(--card))}
+.pa-empty{display:grid;justify-items:center;gap:14px;padding:44px 12px;color:var(--pa-muted)}
+.pa-dialog{width:min(480px,94vw);overflow-wrap:anywhere}
+.pa-dialog fieldset{min-width:0}
+.pa-dialog legend{font-size:13px;margin-bottom:7px;font-weight:550}
+.pa-roles{border:var(--pf-border);background:hsl(var(--background));padding:3px;border-radius:10px;gap:4px}
+.pa-roles button{justify-content:center;flex:1;padding:9px 3px;border-radius:7px;color:var(--pf-muted);font-weight:550;font-size:13px}
+.pa-switch{justify-content:space-between;border-top:var(--pf-border);padding-top:12px;font-size:14px}
+.pa-switch b{font-weight:550}
+.pa-switch small{display:block;margin-top:3px;color:var(--pf-muted);font-size:12px}
+.pa-dialog form label+p{margin-top:-9px;font-size:12px}
+.pa-profile{font-size:13px}
+.pa-warn{align-items:flex-start;padding:12px;background:hsl(var(--primary)/.08);border-radius:9px;font-size:13px}
+.pa-warn svg{flex-shrink:0;color:var(--pf-hot)}
+@container(max-width:700px){
+ .pa-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:12px}
+ .pa-tools .sh-search{grid-column:1/-1}
+ .pa-line{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:12px 14px}
+ .pa-head{display:none}
+ .pa-actions{grid-column:2;grid-row:1;justify-self:end}
+ .pa-role,.pa-tg{font-size:12px;color:var(--pa-muted)}
+ .pa-tg:before{content:'Telegram · '}
+ .pa-tg{grid-column:1/-1;grid-row:3}
+ .pa-badge{justify-self:end}
+ .pa-actions button{width:38px;height:38px}
+ .pa footer{padding:10px 12px}
+}
+@media(max-width:720px){.pa-top>span{width:100%;font-size:12px;gap:6px}.pa-top button{flex:1;padding:0 10px}.pa-top{gap:10px}}
+@media(max-width:400px){.pa-roles button svg,.pa-top button svg{display:none}.pa-roles button{font-size:12px}.pa-tools [role=combobox]{font-size:12px;padding-inline:8px}.pa-dialog{padding:14px}.pa-top>span{flex-wrap:wrap}}

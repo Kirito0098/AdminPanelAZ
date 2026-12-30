@@ -119,9 +119,9 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  const save={storage:'Нажмите «Сохранить сроки», чтобы применить изменения.',services:'Служба перезапустится после подтверждения.',reboot:'После подтверждения перезагрузку можно отменить до запуска.',maintenance:'Операции запускаются после подтверждения.',public:'Изменение применяется сразу.',apps:'Изменения применяются по кнопке сохранения.',routes:'Скачивание не меняет настройки.',tests:'Проверка запускается сразу. Изменения сервера применяются отдельной кнопкой.'}
  return <header className="sh-title">
  <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
- <div className="sh-top"><h1>{part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
- {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:<p>{desc[part]||meta.description}</p>}
- {section!=="personal"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
+ <div className="sh-top"><h1>{section==='users'?'Пользователи панели':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
+ {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&<p>{desc[part]||meta.description}</p>}
+ {section!=="personal"&&section!=="users"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
  {tabs.length>1&&<nav className="sh-sub">{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
  {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
