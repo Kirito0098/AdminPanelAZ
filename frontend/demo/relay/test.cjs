@@ -347,6 +347,8 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal((await api(bg+'events?node_id=1'))[0].manual,true)
   await api('/nodes/2/activate',{})
   assert.equal((await api(path)).dco,'unknown')
+  assert.equal((await api(path+'/dco',{enabled:true},'PUT')).dco,'on')
+  assert.equal((await api(path)).dco,'on')
   await api('/nodes/1/activate',{})
  }
  console.log('Passed',calls,'local requests')

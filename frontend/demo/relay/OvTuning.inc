@@ -34,9 +34,9 @@
        <p className="ov-note">При отключении службы её клиенты потеряют соединение. Профили сохранятся.</p>
        <footer><Button disabled={controlsDisabled||!protocolsDirty} onClick={askProtocols}>Применить службы</Button></footer>
       </section>
-      <section className="ov-card"><header><h2>Ускорение DCO</h2><ToggleStateBadge value={state.dco}/></header>
-       {toggle('Обработка трафика в ядре',state.dco==='unknown'?'Узел не подтвердил поддержку DCO.':'Проверьте совместимость клиентских профилей. CBC не поддерживается.','dco',dco,state.dco==='unknown')}
-       <footer><Button variant="outline" disabled={!dcoDirty||controlsDisabled} onClick={askDco}>Применить DCO</Button></footer>
+      <section className="ov-card"><header><h2>DCO в конфигурации</h2><ToggleStateBadge value={state.dco}/></header>
+       {toggle('Обработка трафика в ядре',state.dco==='unknown'?'По конфигурации нельзя определить режим DCO. Выберите нужное значение.':'Проверьте совместимость клиентских профилей. CBC не поддерживается.','dco',dco,false)}
+       <footer><Button variant="outline" disabled={!toggleChangeNeeded(dco,state.dco)||controlsDisabled} onClick={askDco}>Применить DCO</Button></footer>
       </section>
      </div>
      <div className="ov-stack">

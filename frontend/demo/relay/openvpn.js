@@ -54,7 +54,6 @@ function ovDemo(p,m,b,q){
   }
   if(!Object.keys(changes).length)return fault('Укажите MTU')
  }else if(part==='dco'){
-  if(t.dco==='unknown')return fault('Поддержка DCO не подтверждена')
   changes.dco=b.enabled?'on':'off'
  }else if(part==='protocols'){
   const units=Object.keys(b.units||{})
