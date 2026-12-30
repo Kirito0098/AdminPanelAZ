@@ -19,10 +19,10 @@ module.exports=(name,s)=>{
  .replace('className="space-y-6"','className="aw-page space-y-4" key={activeNodeId}')
  .replace(/\{ready && \(\s*<SettingsAlert[^]*?\n      \)\}/,'')
  .replace(/<TabsList className="[^"]+"/,'<TabsList className="aw-tabs"')
- .replace('Бэкап','Резервная копия')
+ .replace('Бэкап','<span aria-label="Резервная копия"><span className="aw-long">Резервная копия</span><span className="aw-short">Копия</span></span>')
  .replace('<Awg2HelpStub health={health} />',`<Awg2HelpStub health={health} go={setTab}>
  <details className="aw-example"><summary>Демо · как выглядит первая установка</summary>
- <Awg2InstallPrompt health={{...health,installed:false}} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={()=>void load()} /></details></Awg2HelpStub>`)
+ <Awg2InstallPrompt health={{...health,installed:false,example:true}} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={()=>void load()} /></details></Awg2HelpStub>`)
  if(name==='Awg2Hero')return s.replace(/<PageSectionHeader[^]*?actions=\{\s*<>/,`<header className="az-head">
  <div><div className="flex items-center gap-3"><h1>AWG 2.0</h1><Badge variant={status.variant}>{status.label}</Badge></div>
  <p className="text-sm text-muted-foreground"><a className="text-primary" href="https://github.com/blindtechnique/az-awg2" target="_blank" rel="noreferrer">az-awg2 ↗</a> · {health?.group ? health.group.group_name+' · '+(readonly?'реплика':'основной узел')+' · ':''}{activeNode?.name}</p></div>
@@ -35,6 +35,7 @@ module.exports=(name,s)=>{
    '<Profile profile={profile} preview={preview} created={profile?.generated?formatDateTime(profile.generated):null} reload={()=>void load()} busy={busy||loading}/></div>)}'
  }
  if(name==='RoutesTab'){
+  s=s.replace(/Панель перезапишет строку[^]*?не затрагиваются\./,'На узле «{health?.node_name}» изменятся маршруты в {changed} из {summary?.total ?? 0} профилей AntiZapret. Ключи и IP сохранятся. После обновления передайте владельцам новые профили.')
   const alerts=s.slice(s.indexOf('      {haErrors.length'),s.indexOf('      {appliedSummary &&'))
   return panels+s.slice(0,s.indexOf('      <Card>'))
    .replace('const [result,','const [send,setSend]=useState(health?.reissue??[]);const [result,')
@@ -48,8 +49,21 @@ module.exports=(name,s)=>{
  if(name==='Awg2HelpStub')return panels+s.slice(0,s.indexOf('  return ('))
   .replace('Awg2HelpStub({ health }','Awg2HelpStub({ health,go,children }')+
   '  return <Guide example={children} go={go} install={health?.install_command||AWG2_INSTALL_CMD} update={updateCmd}/>}'
+ if(name==='Awg2InstallPrompt')return s.slice(0,s.indexOf('  return ('))+
+  '  return <section className="aw-install"><strong><Server size={16}/>AWG 2.0 не установлен</strong><p>Узел · {nodeLabel}. Для установки нужна работающая база AntiZapret.</p>'+
+  '<div className="aw-buttons"><Awg2InstallDialog mode="install" triggerLabel="Установить из панели" disabled={readonly} onCompleted={onInstalled}/><Button asChild size="sm" variant="outline"><Link to="/nodes">К узлам</Link></Button></div>'+
+  '{!health?.example&&<details><summary>Установка через SSH</summary><pre>{installCmd}</pre></details>}</section>}'
  if(name==='Awg2InstallDialog')return "import {useNode as useAwNode} from '@/context/NodeContext';\n"+s
  .replace('Панель запускает обновление слоя на активном узле и показывает live-лог выполнения.','После обновления панель проверит оба интерфейса.')
+ .replace(/onClick=\{\(\) => \{\s*if \(running\) closeStream\(\)\s*setRunning\(false\)\s*setOpen\(false\)\s*\}\}/,'onClick={()=>handleOpenChange(false)}')
+ .replace(/<SettingsAlert variant="warning" title="Только через SSH">[^]*?<\/SettingsAlert>/,'{mode==="install"&&<p className="aw-ssh">Базовую установку AntiZapret и перезагрузку выполняйте через SSH.</p>}')
+ .replace('<DialogFooter>','<DialogFooter className="aw-foot">')
+ .replace('min-h-48 max-h-80','aw-log')
+ .replace('Поток молчит','Нет событий от узла')
+ .replace('Лог выполнения','Журнал операции')
+ .replace('Лог появится после запуска операции.','Здесь появится ход операции.')
+ .replace('Установка завершена успешно.','Демо · установка завершена.')
+ .replace('Обновление завершено успешно.','Демо · обновление завершено.')
  .replace('const streamRef =', 'const {activeNode:awNode}=useAwNode();const [ports,choose]=useState(["",""]);const custom=ports.some(Boolean);const invalid=mode==="install"&&custom&&(+ports[0]===+ports[1]||ports.some(p=>(!Number.isInteger(+p)||+p<1024||+p>65535)));const streamRef =')
  .replace('    closeStream()\n    setLastError(null)', '    if(invalid)return;closeStream()\n    setLastError(null)')
  .replace('            template,','            template,ports:custom?ports:null,')
