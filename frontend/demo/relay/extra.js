@@ -48,7 +48,6 @@ function extra(p,m,b,q,s,c,value,local){
  }
  if(p==='/alert-rules/metrics')return [{id:'cpu_percent',label:'Нагрузка CPU',requires_node:true},{id:'memory_percent',label:'Занято памяти',requires_node:true}]
  if(p==='/logs/openvpn-sockets')return {timestamp:clock(),sockets:['vpn','antizapret'].map(profile=>({profile,responsive:true,socket_exists:true,socket_path:'/demo/'+profile}))}
- if(p==='/warper/logs')return {lines:logs.slice(0,10).map(x=>x.created_at+' · '+x.action)}
  if(p==='/health')return {status:'ok'}
  if(p==='/telegram/bot-info')return {bot_username:'relay_demo_bot',bot_url:'https://demo.invalid/'}
  if(p.startsWith('/settings/telegram/webhook'))return Object.assign(value('/settings/telegram'),{webhook_registered:m==='POST'})

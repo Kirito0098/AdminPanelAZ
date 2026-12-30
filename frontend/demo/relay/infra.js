@@ -71,7 +71,7 @@ function azPublish(local,retryId){
 }
 function infrastructure(p,m,b,q,s,c){
  const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
- const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{
+ const local=perNode.get(node.id)??{files:{...files},providers:structuredClone(providers),az:{
   ...Object.fromEntries(azConfig.schema.map(f=>[f.key,f.default])),
   telegram_include:'y',cloudflare_include:'y',amazon_include:'y',google_include:'y',hetzner_include:node.id===1?'y':'n',
   ssh_protection:'y',attack_protection:'y',scan_protection:'y',flood_protection:'y',restrict_forward:'y',
@@ -88,6 +88,24 @@ function infrastructure(p,m,b,q,s,c){
   return settings.get(k)
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
+ if(area==='warper'){
+  if(node.node_kind==='proxy')return fault('Выберите VPN-узел',409)
+  const warp=value('/warper/relay-node')
+  if(warp.initialized!==true)Object.assign(warp,{initialized:true,active:node.id===1,installed:node.id!==2,log:[]})
+  const meta={node_id:node.id,node_name:node.name,node_host:node.host}
+  if(key!=='health'&&!warp.installed)return fault('AZ-WARP не установлен на этом узле',409)
+  if(key==='toggle'&&m==='POST'){
+   warp.active=b.enable??!warp.active
+   warp.log.unshift(clock()+' · '+node.name+' · AZ-WARP '+(warp.active?'включён':'выключен'))
+  }
+  if(['toggle','status','health'].includes(key))return {...ok,...meta,active:warp.active,installed:warp.installed,version:warp.installed?'1.0':null,conflict_antizapret_warp:false,missing_components:[],status:{active:warp.active,installed:warp.installed},message:node.name+' · AZ-WARP '+(warp.active?'включён':'выключен')}
+  if(key==='traffic'){
+   const period=q.get('period')||'today',factor=({today:1,week:6,month:24,all:75})[period]||1
+   const volume=node.id===1?factor:0
+   return {...meta,period,data:{period_rx:volume*2862612480,period_tx:volume*482344960}}
+  }
+  if(key==='logs')return {...meta,lines:warp.log}
+ }
  const ovResult=ovDemo(p,m,b,q)
  if(ovResult!==undefined)return ovResult
  if(p==='/dns-servers'||p==='/dns-aaaa'){
@@ -289,8 +307,6 @@ function infrastructure(p,m,b,q,s,c){
   return {items:toggles,groups:{panel:{label:'Панель',description:'Доступные разделы',badge:''}},total:toggles.length,enabled_count,disabled_count:toggles.length-enabled_count}
  }
  if(p==='/feature-modules')return {...s,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
- if(p==='/warper/toggle')local.warp=b.enable??!local.warp
- if(['/warper/toggle','/warper/status','/warper/health'].includes(p))return {...ok,active:local.warp,installed:true,version:'1.0',status:{active:local.warp,installed:true}}
  if(area==='warper'&&key==='domains'&&sub){
   const d=value('/warper/domains')
   if(sub==='text'){d.user_text=b.text;d.domains=b.text.split('\n').filter(Boolean).map(domain=>({domain}))}
