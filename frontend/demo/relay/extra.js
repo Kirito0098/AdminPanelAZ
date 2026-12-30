@@ -2,6 +2,8 @@ const inbox=['Узел снова в сети','Создана резервна�
  id:3-i,title,category:['nodes','tasks','requests'][i],level:'info',event_type:'demo',message:['Хельсинки','Тестовый снимок','alex · продление на 30 дней'][i],created_at:date(-i/24),details:[],state:{read:i===1,hidden:false,snoozed_until:null}
 }))
 const admin={user_id:1,username:'admin',categories:{requests:true,security:true,nodes:true,services:true,tasks:true}}
+const bellAdmins=new Map([[1,admin]])
+const panelThresholds={cpu_threshold:90,ram_threshold:90,interval_seconds:60,cooldown_minutes:30,sustained_seconds:180}
 const sessions=[true,false].map((is_current,i)=>({is_current,session_id:'demo-'+i,username:'admin',remote_addr:'192.0.2.'+(i+1),user_agent:i?'Firefox':'Edge',created_at:date(-i-1),last_seen_at:date(-i/12)}))
 // Demo web sign-ins are independent of VPN last_seen_at.
 users.forEach((u,i)=>{
@@ -25,8 +27,12 @@ users.forEach((u,i)=>{
 function extra(p,m,b,q,s,c,value,local){
  const [,area,key,sub,arg]=p.split('/')
  if(p==='/notifications/preferences')return admin
- if(p==='/notifications/admins')return {admins:[admin]}
- if(area==='notifications'&&key==='admins')return Object.assign(admin,b)
+ if(p==='/settings/monitor')return Object.assign(panelThresholds,m==='PATCH'?b:{})
+ if(p==='/notifications/admins')return {admins:users.filter(u=>u.role==='admin').map(u=>{
+  if(!bellAdmins.has(u.id))bellAdmins.set(u.id,{user_id:u.id,categories:{requests:true,security:true,nodes:true,services:true,tasks:true}})
+  return Object.assign(bellAdmins.get(u.id),{username:u.username})
+ })}
+ if(area==='notifications'&&key==='admins')return Object.assign(bellAdmins.get(Number(sub)),b)
  if(p==='/notifications/read'){
   for(const item of inbox)if(!b.category||item.category===b.category)item.state.read=true
   return ok
@@ -36,14 +42,14 @@ function extra(p,m,b,q,s,c,value,local){
   if(item)return {state:Object.assign(item.state,b)}
  }
  if(p==='/notifications'){
-  const visible=inbox.filter(x=>!x.state.hidden),unread=visible.filter(x=>!x.state.read).length
+  const subscribed=inbox.filter(x=>admin.categories[x.category]!==false),visible=subscribed.filter(x=>!x.state.hidden),unread=visible.filter(x=>!x.state.read).length
   const by_category={}
   for(const k in admin.categories){
    const a=visible.filter(x=>x.category===k)
    by_category[k]={total:a.length,unread:a.filter(x=>!x.state.read).length}
   }
-  const items=inbox.filter(x=>x.state.hidden===q.has('hidden_only')&&(!q.has('unread_only')||!x.state.read)&&(!q.has('category')||q.get('category')===x.category)&&(!q.has('level')||q.get('level')===x.level)&&(!q.has('before_id')||x.id<Number(q.get('before_id')))&&(x.title+x.message).toLowerCase().includes((q.get('q')||'').toLowerCase()))
-  return {items,unread_count:unread,pending_requests_count:requests.filter(x=>x.status==='pending').length,counts:{by_category,unread,attention:0,snoozed:0,hidden:inbox.length-visible.length}}
+  const items=subscribed.filter(x=>x.state.hidden===q.has('hidden_only')&&(!q.has('unread_only')||!x.state.read)&&(!q.has('category')||q.get('category')===x.category)&&(!q.has('level')||q.get('level')===x.level)&&(!q.has('before_id')||x.id<Number(q.get('before_id')))&&(x.title+x.message).toLowerCase().includes((q.get('q')||'').toLowerCase()))
+  return {items,unread_count:unread,pending_requests_count:requests.filter(x=>x.status==='pending').length,counts:{by_category,unread,attention:0,snoozed:0,hidden:subscribed.length-visible.length}}
  }
  if(p==='/security/active-sessions')return sessions
  if(key==='active-sessions'&&m==='DELETE'){const i=sessions.findIndex(a=>a.session_id===sub&&!a.is_current);if(i<0)return fault('Сеанс уже завершён или является текущим',409)
@@ -58,7 +64,12 @@ function extra(p,m,b,q,s,c,value,local){
   if(b.transport==='ssh'&&b.ssh_host_key_fingerprint!==demoFingerprint)return {ok:false,requires_host_key_confirmation:true,ssh_host_key_fingerprint:demoFingerprint}
   return {...ok,current:target?.transport,wanted:b.transport}
  }
- if(p==='/alert-rules/metrics')return [{id:'cpu_percent',label:'Нагрузка CPU',requires_node:true},{id:'memory_percent',label:'Занято памяти',requires_node:true}]
+ if(p==='/alert-rules/metrics')return Object.entries({
+  ovpn_online_total:'Подключения OpenVPN',wg_online_total:'Подключения WireGuard',awg2_online_total:'Подключения AmneziaWG 2.0',
+  nodes_online:'Узлы в сети',nodes_offline:'Недоступные узлы',node_offline_seconds:'Узел недоступен, с',traffic_collector_lag_seconds:'Нет данных о трафике, с'
+ }).map(([id,label])=>({id,label,requires_node:id==='node_offline_seconds'})).concat([
+ ['cpu_sustained','CPU за 5 минут, %',true],['disk_free','Свободно на диске, %',true],['ha_error','Ошибки синхронизации HA',true],['cert_days','До истечения сертификата, дней',false],['proxy_offline','Недоступные прокси',false],['connections_drop','Спад подключений, %',false],['backup_age','С последней копии, ч',false]
+ ].map(([id,label,requires_node])=>({id,label,requires_node,demo:true})))
  if(p==='/logs/openvpn-sockets')return {timestamp:clock(),sockets:['vpn','antizapret'].map(profile=>({profile,responsive:true,socket_exists:true,socket_path:'/demo/'+profile}))}
  if(p==='/health')return {status:'ok'}
  if(p==='/telegram/bot-info')return {bot_username:'relay_demo_bot',bot_url:'https://demo.invalid/'}

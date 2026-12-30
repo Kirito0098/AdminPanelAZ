@@ -120,9 +120,9 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  return <header className="sh-title">
  <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
  <div className="sh-top"><h1>{section==='users'?'Пользователи панели':section==='security'?'Безопасность':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
- {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&section!=='security'&&part!=='public'&&<p>{desc[part]||meta.description}</p>}
+ {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&section!=='security'&&part!=='public'&&<p>{['monitoring','panel_notify'].includes(section)?'Правила, каналы доставки и история оповещений':desc[part]||meta.description}</p>}
  {section!=="personal"&&section!=="users"&&section!=="security"&&part!=="public"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
- {tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={(part==='public'?'security':part)===id?'page':undefined}>{label}</Link>)}</nav>}
+ {!['monitoring','panel_notify'].includes(section)&&tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={(part==='public'?'security':part)===id?'page':undefined}>{label}</Link>)}</nav>}
  {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
 }

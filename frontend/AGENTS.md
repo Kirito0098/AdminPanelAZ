@@ -4,6 +4,12 @@
 **Commit:** f7acd28b
 **Branch:** release/2.27.2
 
+## Дизайн Relay
+
+Для редизайна AdminPanelAZ основной источник визуальных решений — [карта дизайна Relay](demo/Relay-map.html). Перед изменениями открой «Правила Relay», проверки и примеры нужного раздела. Если демо расходится с картой, следуй карте. Согласованные с пользователем изменения дизайна фиксируй в карте.
+
+Перед коммитом сверяй изменённые экраны и диалоги с картой на свежей сборке Relay.html в обеих темах на телефоне и компьютере. Обновляй затронутые примеры по результатам проверки.
+
 ## OVERVIEW
 React 18 + TypeScript + Vite panel for the AdminPanelAZ VPN backend; one Vite config produces two bundles: the admin panel (`index.html` → `src/main.tsx`) and the Telegram Mini App (`tg-mini.html` → `src/tg-mini/main.tsx`, mode `tg-mini`).
 

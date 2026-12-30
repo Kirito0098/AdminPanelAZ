@@ -90,3 +90,18 @@ article.group\/card > div:first-child > div:first-child > p.line-clamp-2 + div {
   max-width: 100%;
 }
 
+
+/* Shared settings dialogs and touch targets */
+[role=dialog]:is(.fm-dialog,.rnotify-dialog){
+  max-height:min(92dvh,100dvh - 24px);overflow:auto;border-radius:18px;
+  grid-template-columns:minmax(0,1fr);
+}
+:is(.fm-dialog,.rnotify-dialog)>div:first-child{text-align:left;padding-right:28px}
+:is(.fm-dialog,.rnotify-dialog) h2{font-size:20px;line-height:1.25;font-weight:600}
+@media(max-width:767px){
+  [role=dialog]:is(.fm-dialog,.rnotify-dialog){padding:16px}
+  :is(.fm,.rnotify,.fm-dialog,.rnotify-dialog) [role=switch]{position:relative}
+  :is(.fm,.rnotify,.fm-dialog,.rnotify-dialog) [role=switch]::after{
+    content:"";position:absolute;inset:50% 0 auto;transform:translateY(-50%);height:44px;
+  }
+}

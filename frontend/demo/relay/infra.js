@@ -4,14 +4,19 @@ const providers=Object.entries(routeCatalog).map(([filename,info],i)=>{
   Array.from({length:3+(i*37)%120},(_,j)=>'198.18.'+i+'.'+(2*j)+'/31')
  return {...info,filename,enabled:i<2,has_source:true,cidr_count:networks.length,content:networks.join('\n')}
 })
-const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/unlock-codes':[]}
+const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[
+ {id:811,name:'Узел не отвечает',last_triggered_at:date(-.05),resolved_at:date(-.04),metric:'node_offline_seconds',operator:'gte',threshold:180,node_id:2,cooldown_minutes:30,enabled:true},
+ {id:812,name:'Перерыв в сборе трафика',metric:'traffic_collector_lag_seconds',operator:'gt',threshold:300,node_id:null,cooldown_minutes:60,enabled:true},
+ {id:813,name:'Пик подключений OpenVPN',metric:'ovpn_online_total',operator:'gt',threshold:100,node_id:null,cooldown_minutes:15,enabled:false}
+],'/unlock-codes':[]}
 resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
  id:800+i,code:'DEMO-'+tag,created_at:date(-5-i),grant_days:[30,90,7,14][i],
  protocols:i===1?['openvpn','amneziawg2']:['openvpn'],mode:i===1?'multi':'single',max_redemptions:i===1?5:1,
  code_expires_at:date(15+i),target_user_id:i===0?2:null,target_user_name:i===0?'alex':null,allowed_client_names:i===2?['anna-macbook']:[],
  revoked_at:i===3?date(-1):null,redemptions:i===1||i===2?[{id:1,node_name:'Амстердам',client_name:i===1?'alex-router':'anna-macbook',redeemed_at:date(-2)}]:[]
 })))
-const toggles=Object.entries({routing:'Маршрутизация',openvpn:'OpenVPN',warper:'AZ-WARP',awg2:'AWG 2.0',telegram:'Telegram',proxy_nodes:'Прокси',edit_files:'Редактор файлов',client_portal:'Портал',unlock_codes:'Коды доступа'}).map(([key,label])=>({key,label,env_key:key.toUpperCase(),group:'panel',icon:'',description:label,default:true,enabled:true,resource_impact_level:'low',resource_impact_label:'Низкая',resource_savings:''}))
+const toggles=moduleCatalog.items.map(item=>({...item,enabled:!['telegram_widgets','node_ssh_transport','nightly_idle_restart'].includes(item.key)}))
+const moduleTabs=Object.fromEntries(toggles.flatMap(x=>(x.settings_tabs||[]).map(tab=>[tab,x.key])))
 const dns=[
  ['Для России','MSK-IX, NSDI, BI.ZONE, ТТК и международные DNS'],
  ['Международные DNS','Cloudflare, Quad9, Control D и UltraDNS'],
@@ -29,7 +34,7 @@ const seed={
  '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
  '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
  '/security':{portal_link_ttl_days:30,whitelist_firewall_applicable:true,firewall_tools_ready:true,ip_restriction_enabled:true,allowed_ips:['192.0.2.1','198.51.100.0/28'],temp_whitelist:[{ip:'203.0.113.8',hours:12,expires_at:date(.25)}],block_scanners:true,scanner_max_attempts:8,scanner_window_seconds:60,scanner_ban_seconds:1800,block_ip_blocked_dwell:false,ip_blocked_dwell_seconds:60},
- '/settings/monitor':{enabled:true,interval_seconds:60},
+
  '/auth/2fa/status':{enabled:false}
 }
 const perNode=new Map(),links=new Map(),snapshots=new Map()
@@ -322,9 +327,9 @@ function infrastructure(p,m,b,q,s,c){
  if(p==='/feature-toggles'){
   for(const item of toggles)item.enabled=b.toggles?.[item.key]??item.enabled
   const enabled_count=toggles.filter(x=>x.enabled).length
-  return {items:toggles,groups:{panel:{label:'Панель',description:'Доступные разделы',badge:''}},total:toggles.length,enabled_count,disabled_count:toggles.length-enabled_count}
+  return {items:toggles,context:{token:tgConfig.bot_token_set,remote:nodes.some(n=>!n.is_local),limits:users.some(u=>u.traffic_limit_bytes>0),proxy:!!window.relayProxyEnabled},presets:moduleCatalog.presets,groups:{panel:{label:'Панель',description:'Доступные разделы',badge:''}},total:toggles.length,enabled_count,disabled_count:toggles.length-enabled_count}
  }
- if(p==='/feature-modules')return {...s,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
+ if(p==='/feature-modules')return {...s,settings_tabs:moduleTabs,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
  if(area==='portal'&&['users','clients'].includes(key)){
   const token=key+'-'+sub
   if(arg==='revoke'){links.delete(token);return ok}

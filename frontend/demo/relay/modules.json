@@ -1,0 +1,745 @@
+{
+  "items": [
+    {
+      "key": "traffic_sync",
+      "env_key": "TRAFFIC_SYNC_ENABLED",
+      "label": "Синхронизация трафика",
+      "description": "Фоновый сбор статистики OpenVPN и WireGuard в БД. Нужен для «Трафик (БД)» и лимитов.",
+      "disable_hint": "Перестанут обновляться «Трафик (БД)» и автоматические лимиты трафика.",
+      "resource_impact_level": "high",
+      "resource_savings": "Cron/фоновый цикл, чтение status-логов и запись в SQLite.",
+      "default": true,
+      "group": "background",
+      "frontend_paths": [
+        "/monitoring"
+      ]
+    },
+    {
+      "key": "wg_policy_sync",
+      "env_key": "WG_POLICY_SYNC_ENABLED",
+      "label": "Синхронизация политик WG/AWG 1.5",
+      "description": "Периодическая сверка блокировок WG/AWG 1.5 с runtime (expiry, temp block, drift repair).",
+      "disable_hint": "Автоматическое применение WG-блокировок после перезапуска и по расписанию будет отключено.",
+      "resource_impact_level": "medium",
+      "resource_savings": "Фоновый цикл reconcile_all и wg set на узлах.",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "resource_monitor",
+      "env_key": "MONITOR_ENABLED",
+      "label": "Мониторинг нагрузки CPU/RAM",
+      "description": "Фоновый мониторинг загрузки сервера.",
+      "disable_hint": "Мониторинг нагрузки CPU/RAM будет отключён.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background",
+      "settings_tabs": [
+        "monitoring"
+      ]
+    },
+    {
+      "key": "openvpn",
+      "env_key": "FEATURE_OPENVPN_ENABLED",
+      "description": "Управление клиентами OpenVPN, блокировки и лимиты трафика.",
+      "disable_hint": "Действия OpenVPN на главной станут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/protocols/openvpn"
+      ],
+      "label": "OpenVPN"
+    },
+    {
+      "key": "wireguard",
+      "env_key": "FEATURE_WIREGUARD_ENABLED",
+      "description": "Вкладка WireGuard, политики доступа и лимиты трафика.",
+      "disable_hint": "Вкладка WireGuard и связанные действия станут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "label": "WireGuard"
+    },
+    {
+      "key": "amneziawg",
+      "env_key": "FEATURE_AMNEZIAWG_ENABLED",
+      "description": "Вкладка AmneziaWG 1.5 на главной и связанные операции с клиентами WG/AWG 1.5.",
+      "disable_hint": "Вкладка AmneziaWG 1.5 и связанные действия станут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "label": "AmneziaWG 1.5"
+    },
+    {
+      "key": "logs_dashboard",
+      "env_key": "FEATURE_LOGS_DASHBOARD_ENABLED",
+      "label": "Наблюдение",
+      "description": "Вкладки «Наблюдения»: подключения, службы, трафик, ресурсы и журналы.",
+      "disable_hint": "Разделы трафика и логов станут недоступны.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/monitoring"
+      ]
+    },
+    {
+      "key": "server_monitor",
+      "env_key": "FEATURE_SERVER_MONITOR_ENABLED",
+      "label": "Ресурсы хоста",
+      "description": "Чип «Хост» в «Наблюдении»: CPU/RAM, WebSocket и vnstat.",
+      "disable_hint": "Страница «Нагрузка сервера» будет недоступна.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/monitoring"
+      ]
+    },
+    {
+      "key": "routing",
+      "env_key": "FEATURE_ROUTING_ENABLED",
+      "label": "Маршрутизация",
+      "description": "Раздел «Маршрутизация / CIDR»: провайдеры, pipeline и развёртывание списков.",
+      "disable_hint": "Раздел маршрутизации / CIDR будет недоступен. «Конфиг AntiZapret» не затрагивается.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/routing"
+      ]
+    },
+    {
+      "key": "antizapret_config",
+      "env_key": "FEATURE_ANTIZAPRET_CONFIG_ENABLED",
+      "label": "AntiZapret",
+      "description": "Раздел «AntiZapret»: параметры setup (маршруты, порты, WARP, AdBlock).",
+      "disable_hint": "Раздел «Конфиг AntiZapret» и API настроек setup будут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/protocols/antizapret"
+      ]
+    },
+    {
+      "key": "warper",
+      "env_key": "FEATURE_WARPER_ENABLED",
+      "label": "AZ-WARP",
+      "description": "Точечная маршрутизация доменов и подсетей через Cloudflare WARP / AZ-WARP на VPN-узле.",
+      "disable_hint": "Раздел AZ-WARP и связанные API будут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/protocols/warper"
+      ]
+    },
+    {
+      "key": "awg2",
+      "env_key": "FEATURE_AWG2_ENABLED",
+      "description": "Слой AmneziaWG 2.0 рядом с обычным VPN: установка, клиенты и резервные копии.",
+      "disable_hint": "Раздел AWG 2.0 и связанные API станут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": false,
+      "group": "app_module",
+      "frontend_paths": [
+        "/protocols/awg2"
+      ],
+      "label": "AWG 2.0"
+    },
+    {
+      "key": "edit_files",
+      "env_key": "FEATURE_EDIT_FILES_ENABLED",
+      "label": "Редактор файлов",
+      "description": "Страница «Файлы AntiZapret»: редактирование файлов на сервере.",
+      "disable_hint": "Редактор файлов будет недоступен.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/edit-files"
+      ]
+    },
+    {
+      "key": "telegram",
+      "env_key": "FEATURE_TELEGRAM_ENABLED",
+      "label": "Telegram",
+      "description": "Полная интеграция: бот, webhook, Mini App, вход через Telegram, AdminNotify и доставка бэкапов.",
+      "disable_hint": "Раздел Telegram, webhook, Mini App и все вызовы Bot API будут отключены. Webhook снимается автоматически; перезапустите панель после сохранения.",
+      "resource_impact_level": "low",
+      "resource_savings": "Webhook, Bot API, Mini App auth и исходящие TG-уведомления/бэкапы.",
+      "default": false,
+      "group": "app_module",
+      "frontend_paths": [
+        "/telegram"
+      ]
+    },
+    {
+      "key": "telegram_widgets",
+      "env_key": "FEATURE_TELEGRAM_WIDGETS_ENABLED",
+      "label": "Telegram-виджеты",
+      "description": "Интерактивные карточки в сообщениях бота (Bot API 10.4): живой статус заявки на доступ обновляется без новых сообщений.",
+      "disable_hint": "Новые карточки не отправляются — бот вернётся к текстовым сообщениям. Уже отправленные карточки продолжают отвечать на нажатия.",
+      "resource_impact_level": "low",
+      "resource_savings": "Меньше сообщений в чате; запросы widget_query и правки состояния виджета.",
+      "default": false,
+      "group": "app_module"
+    },
+    {
+      "key": "proxy_nodes",
+      "env_key": "FEATURE_PROXY_NODES_ENABLED",
+      "label": "Прокси",
+      "description": "Подключение серверов с proxy.sh: статус и адрес назначения. Включайте, если уже используете прокси AntiZapret.",
+      "disable_hint": "Добавить и настроить прокси-узел будет нельзя. Существующие VPN-узлы не затрагиваются.",
+      "resource_impact_level": "minimal",
+      "default": false,
+      "group": "app_module"
+    },
+    {
+      "key": "backups",
+      "env_key": "FEATURE_BACKUPS_ENABLED",
+      "label": "Резервные копии",
+      "description": "Раздел бэкапов в настройках.",
+      "disable_hint": "Бэкапы и авто-бэкап будут отключены.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "backup"
+      ]
+    },
+    {
+      "key": "maintenance",
+      "env_key": "FEATURE_MAINTENANCE_ENABLED",
+      "label": "Обслуживание",
+      "description": "Вкладка «Обслуживание»: doall, пересоздание профилей и перезапуск VPN-служб.",
+      "disable_hint": "Вкладка «Обслуживание VPN» и связанные операции будут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "maintenance"
+      ]
+    },
+    {
+      "key": "security",
+      "env_key": "FEATURE_SECURITY_ENABLED",
+      "label": "Безопасность",
+      "description": "IP-ограничения, whitelist и защита от сканеров.",
+      "disable_hint": "Вкладка «Безопасность» будет недоступна.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "security"
+      ]
+    },
+    {
+      "key": "diagnostics_tests",
+      "env_key": "FEATURE_DIAGNOSTICS_TESTS_ENABLED",
+      "label": "Диагностика",
+      "description": "Runbook диагностики запуска панели и site-diagnostics.",
+      "disable_hint": "Вкладка диагностики будет недоступна.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "tests"
+      ]
+    },
+    {
+      "key": "user_management",
+      "env_key": "FEATURE_USER_MANAGEMENT_ENABLED",
+      "label": "Пользователи панели",
+      "description": "Раздел «Пользователи панели»: учётные записи, роли, квоты и доп. доступ к клиентам.",
+      "disable_hint": "Раздел «Пользователи панели» и API управления пользователями станут недоступны.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "users"
+      ]
+    },
+    {
+      "key": "clients_page",
+      "env_key": "FEATURE_CLIENTS_PAGE_ENABLED",
+      "label": "Клиенты",
+      "description": "Пункт «Клиенты» в меню. Маршрут остаётся доступен из карточки пользователя.",
+      "disable_hint": "Пункт «Клиенты» скроется из меню; маршрут карточки пользователя останется доступен.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": []
+    },
+    {
+      "key": "user_provisioning",
+      "env_key": "FEATURE_USER_PROVISIONING_ENABLED",
+      "label": "Абоненты",
+      "description": "Раздел «Абоненты», набор конфигов и provisioning API.",
+      "disable_hint": "Раздел «Абоненты» скроется: срок, лимиты и права абонентов будет негде менять.",
+      "resource_impact_level": "minimal",
+      "default": false,
+      "group": "app_module",
+      "frontend_paths": [
+        "/users"
+      ]
+    },
+    {
+      "key": "user_messaging",
+      "env_key": "FEATURE_USER_MESSAGING_ENABLED",
+      "label": "Обращения",
+      "description": "Чат абонент ↔ администратор через Telegram-бота и раздел «Обращения».",
+      "disable_hint": "Кнопки чата в боте скрыты, раздел «Обращения» и его API недоступны.",
+      "resource_impact_level": "minimal",
+      "default": false,
+      "group": "app_module",
+      "frontend_paths": [
+        "/messages"
+      ]
+    },
+    {
+      "key": "action_logs",
+      "env_key": "FEATURE_ACTION_LOGS_ENABLED",
+      "label": "Логи действий",
+      "description": "Журнал действий администраторов на странице «Журналы».",
+      "disable_hint": "Журнал действий администраторов станет недоступен.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/logs"
+      ]
+    },
+    {
+      "key": "system_updates",
+      "env_key": "FEATURE_SYSTEM_UPDATES_ENABLED",
+      "label": "Обновления системы",
+      "description": "Вкладка «Обновления»: проверка git-репозитория и обновление панели.",
+      "disable_hint": "Обновить панель из браузера будет нельзя, останется команда на сервере.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "updates"
+      ]
+    },
+    {
+      "key": "qr_downloads",
+      "env_key": "FEATURE_QR_DOWNLOADS_ENABLED",
+      "label": "Выдача VPN-профилей",
+      "description": "Скачивание файлов конфигов и выдача профилей.",
+      "disable_hint": "Скачивание файлов конфигов и выдача профилей станут недоступны.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "config_delivery"
+      ]
+    },
+    {
+      "key": "unlock_codes",
+      "env_key": "FEATURE_UNLOCK_CODES_ENABLED",
+      "label": "Ключи продления",
+      "description": "Ключи, которыми абонент сам продлевает доступ на заданный срок.",
+      "disable_hint": "Создать, отозвать и активировать ключ продления будет нельзя.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "app_module"
+    },
+    {
+      "key": "client_portal",
+      "env_key": "FEATURE_CLIENT_PORTAL_ENABLED",
+      "label": "Клиентский портал",
+      "description": "Постоянные ссылки на поддомене портала (страница установки, OpenVPN import, скачивание).",
+      "disable_hint": "Ссылки и страница клиентского портала станут недоступны.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "app_module"
+    },
+    {
+      "key": "vpn_network",
+      "env_key": "FEATURE_VPN_NETWORK_ENABLED",
+      "label": "Домен и HTTPS",
+      "description": "Вкладка «Домен и HTTPS»: публикация панели, домен, reverse-proxy и Cloudflare proxy-mode.",
+      "disable_hint": "Вкладка «Домен и HTTPS» будет недоступна.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "vpn_network"
+      ]
+    },
+    {
+      "key": "active_web_sessions",
+      "env_key": "ACTIVE_WEB_SESSION_TRACKING_ENABLED",
+      "label": "Учёт активных web-сессий",
+      "description": "Отмечает, кто сейчас работает в панели, чтобы ночной перезапуск не мешал.",
+      "disable_hint": "Панель не будет знать, кто в ней работает, и может перезапуститься ночью у вас на глазах.",
+      "resource_impact_level": "low",
+      "resource_savings": "Периодические записи в SQLite при heartbeat и API-запросах.",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "nightly_idle_restart",
+      "env_key": "NIGHTLY_IDLE_RESTART_ENABLED",
+      "label": "Ночной перезапуск при простое",
+      "description": "Перезапуск systemd-сервиса панели, если нет активных web-сессий (04:00 по часам сервера; другое время — NIGHTLY_IDLE_RESTART_CRON в backend/.env).",
+      "disable_hint": "Автоматический ночной перезапуск панели при отсутствии активных сессий будет отключён.",
+      "resource_impact_level": "low",
+      "resource_savings": "Один systemctl restart в сутки при простое.",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "runtime_backup_cleanup",
+      "env_key": "RUNTIME_BACKUP_CLEANUP_ENABLED",
+      "label": "Очистка runtime-бэкапов CIDR",
+      "description": "Удаление устаревших каталогов runtime_backups после pipeline CIDR (retention 12 ч).",
+      "disable_hint": "Старые runtime-бэкапы списков не будут удаляться автоматически.",
+      "resource_impact_level": "low",
+      "resource_savings": "Почасовая очистка каталогов в data/cidr/runtime_backups.",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "nodes",
+      "env_key": "FEATURE_NODES_ENABLED",
+      "label": "Инфраструктура",
+      "description": "Страница «Узлы»: список VPN/прокси-узлов, ключи, mTLS и обновления агента.",
+      "disable_hint": "Страница «Узлы» и операции создания/изменения узлов станут недоступны. Фоновый опрос и чтение узлов другими разделами сохраняются.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "frontend_paths": [
+        "/nodes"
+      ]
+    },
+    {
+      "key": "node_ssh_transport",
+      "env_key": "FEATURE_NODE_SSH_TRANSPORT_ENABLED",
+      "label": "Связь с узлами по SSH",
+      "description": "Ещё один способ связи на странице «Узлы»: через SSH-туннель. Нужен раздел «Узлы».",
+      "disable_hint": "Подключить узел по SSH будет нельзя, HTTP и mTLS продолжат работать.",
+      "resource_impact_level": "low",
+      "default": false,
+      "group": "app_module"
+    },
+    {
+      "key": "panel_ops",
+      "env_key": "FEATURE_PANEL_OPS_ENABLED",
+      "label": "Операции панели",
+      "description": "Вкладка «Операции панели»: пересборка фронтенда и связанные действия.",
+      "disable_hint": "Вкладка «Перезапуск и пересборка» и пересборка из неё станут недоступны. Перезапуск панели из баннера модулей останется доступен.",
+      "resource_impact_level": "minimal",
+      "default": true,
+      "group": "app_module",
+      "settings_tabs": [
+        "panel_ops"
+      ]
+    },
+    {
+      "key": "node_health",
+      "env_key": "NODE_HEALTH_SYNC_ENABLED",
+      "label": "Опрос узлов",
+      "description": "Фоновый опрос статуса VPN/прокси-узлов.",
+      "disable_hint": "Статусы узлов перестанут обновляться автоматически.",
+      "resource_impact_level": "medium",
+      "resource_savings": "Периодические HTTP-запросы к агентам узлов.",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "cert_sync",
+      "env_key": "CERT_SYNC_ENABLED",
+      "label": "Синхронизация сертификатов OpenVPN",
+      "description": "Фоновая подтяжка сроков сертификатов OpenVPN с узлов в БД.",
+      "disable_hint": "Сроки сертификатов в БД перестанут синхронизироваться с узлами.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "resource_metrics",
+      "env_key": "RESOURCE_METRICS_ENABLED",
+      "label": "Метрики ресурсов VPN-узлов",
+      "description": "Сбор CPU/RAM и связанных метрик с VPN-узлов.",
+      "disable_hint": "Графики и история нагрузки узлов перестанут обновляться.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "panel_resource_metrics",
+      "env_key": "PANEL_RESOURCE_METRICS_ENABLED",
+      "label": "Метрики ресурсов панели",
+      "description": "Сбор CPU/RAM процесса панели для карточек профилей и мониторинга.",
+      "disable_hint": "Живые замеры RAM панели на профилях перестанут обновляться.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "cidr_scheduler",
+      "env_key": "CIDR_DB_REFRESH_ENABLED",
+      "label": "Планировщик CIDR DB",
+      "description": "Ночное/периодическое автообновление CIDR DB.",
+      "disable_hint": "Автообновление CIDR DB по расписанию будет отключено (ручной pipeline останется при включённой маршрутизации).",
+      "resource_impact_level": "high",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "node_sync_reconcile",
+      "env_key": "NODE_SYNC_RECONCILE_ENABLED",
+      "label": "Сверка групп HA",
+      "description": "Фоновый reconcile групп синхронизации узлов.",
+      "disable_hint": "Автоматическая сверка Node Sync будет отключена.",
+      "resource_impact_level": "medium",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "retention",
+      "env_key": "RETENTION_ENABLED",
+      "label": "Очистка истории",
+      "description": "Удаление старых сэмплов трафика, логов и метрик по срокам из Обслуживания.",
+      "disable_hint": "Автоочистка таблиц истории будет остановлена.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "key_rotation",
+      "env_key": "FEATURE_KEY_ROTATION_ENABLED",
+      "label": "Ротация API-ключей узлов",
+      "description": "Фоновая ротация API-ключей узлов по сроку (если задан интервал в настройках).",
+      "disable_hint": "Авторотация API-ключей узлов будет отключена (ручная ротация на странице Узлы — при включённом модуле Узлы).",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "user_reminders",
+      "env_key": "SELF_SERVICE_REMINDER_ENABLED",
+      "label": "Напоминания абонентам",
+      "description": "Фоновые напоминания пользователям (сертификаты / трафик) через self-service каналы.",
+      "disable_hint": "Автонапоминания self-service будут отключены.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "alert_rules",
+      "env_key": "ALERT_RULES_ENABLED",
+      "label": "Правила оповещений",
+      "description": "Фоновая оценка правил алертов (доставка зависит от Telegram).",
+      "disable_hint": "Правила алертов не будут оцениваться; карточка в мониторинге скроется.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "noc_reports",
+      "env_key": "NOC_REPORT_ENABLED",
+      "label": "NOC-отчёты по расписанию",
+      "description": "Ежедневные/еженедельные NOC-отчёты (обычно в Telegram).",
+      "disable_hint": "Планировщик NOC-отчётов будет отключён.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "cloudflare_ips_update",
+      "env_key": "CLOUDFLARE_IPS_AUTO_UPDATE",
+      "label": "Автообновление Cloudflare IP",
+      "description": "Периодическое обновление списков IP Cloudflare для proxy-mode.",
+      "disable_hint": "Списки Cloudflare IP не будут обновляться автоматически.",
+      "resource_impact_level": "low",
+      "default": false,
+      "group": "background"
+    },
+    {
+      "key": "access_expiry",
+      "env_key": "FEATURE_ACCESS_EXPIRY_ENABLED",
+      "label": "Контроль срока доступа",
+      "description": "Фоновое применение блокировок по сроку доступа.",
+      "disable_hint": "Доступ с истёкшим сроком перестанет закрываться сам.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    },
+    {
+      "key": "connection_history",
+      "env_key": "FEATURE_CONNECTION_HISTORY_ENABLED",
+      "label": "История подключений (сэмплы)",
+      "description": "Фоновый сбор счётчиков подключений для NOC-графиков.",
+      "disable_hint": "Сэмплы числа подключений перестанут записываться.",
+      "resource_impact_level": "low",
+      "default": true,
+      "group": "background"
+    }
+  ],
+  "presets": {
+    "panel_only": {
+      "label": "Только панель",
+      "description": "Панель без локального AntiZapret-набора фоновых задач; минимум collectors.",
+      "recommended_ram_gb": 1,
+      "panel_mb_delta": -40,
+      "impact": {
+        "ram": "меньше фоновых процессов панели; VPN на хосте не меняется",
+        "cpu_disk": "нет traffic/CIDR/metrics collectors и опроса узлов",
+        "note": "Для VDS без AntiZapret на том же хосте — только AdminPanelAZ"
+      },
+      "workers_disabled": [
+        "traffic_collector",
+        "node_health",
+        "resource_metrics",
+        "panel_resource_metrics",
+        "cidr_scheduler",
+        "cert_sync",
+        "resource_monitor"
+      ],
+      "required": [],
+      "match": "full",
+      "settings": {
+        "inactive_user_grace_period_months": 0
+      },
+      "toggles": {
+        "clients_page": true,
+        "user_provisioning": false,
+        "unlock_codes": false,
+        "client_portal": false,
+        "traffic_sync": false,
+        "noc_reports": false,
+        "alert_rules": false,
+        "warper": false,
+        "server_monitor": false,
+        "telegram": false,
+        "node_sync_reconcile": false,
+        "cloudflare_ips_update": false,
+        "edit_files": true,
+        "node_ssh_transport": true,
+        "resource_monitor": false,
+        "resource_metrics": false,
+        "panel_resource_metrics": false,
+        "wg_policy_sync": false,
+        "logs_dashboard": false,
+        "routing": false,
+        "antizapret_config": false,
+        "diagnostics_tests": false,
+        "runtime_backup_cleanup": true,
+        "active_web_sessions": true,
+        "node_health": false,
+        "cert_sync": false,
+        "cidr_scheduler": false,
+        "retention": true,
+        "key_rotation": true,
+        "user_reminders": false,
+        "access_expiry": true,
+        "connection_history": false,
+        "nightly_idle_restart": false
+      }
+    },
+    "home": {
+      "label": "Домашнее",
+      "description": "Семейный/личный сервер: мониторинг и узлы без коммерческих модулей.",
+      "recommended_ram_gb": 1,
+      "panel_mb_delta": -20,
+      "impact": {
+        "ram": "чуть меньше RAM панели, чем Коммерческое; VPN на хосте тот же",
+        "cpu_disk": "без CIDR auto-scheduler и без commercial toggles",
+        "note": "Ориентир 1 GB+; замер стека — на карточке текущего пресета в UI"
+      },
+      "workers_disabled": [
+        "cidr_scheduler"
+      ],
+      "required": [],
+      "match": "on",
+      "settings": {
+        "inactive_user_grace_period_months": 0
+      },
+      "toggles": {
+        "clients_page": true,
+        "user_provisioning": false,
+        "unlock_codes": false,
+        "client_portal": false,
+        "traffic_sync": false,
+        "noc_reports": false,
+        "alert_rules": false,
+        "warper": false,
+        "server_monitor": true,
+        "telegram": true,
+        "node_sync_reconcile": true,
+        "cloudflare_ips_update": true,
+        "edit_files": true,
+        "node_ssh_transport": true,
+        "resource_monitor": true,
+        "resource_metrics": true,
+        "panel_resource_metrics": true,
+        "wg_policy_sync": true,
+        "logs_dashboard": true,
+        "routing": true,
+        "antizapret_config": true,
+        "diagnostics_tests": true,
+        "runtime_backup_cleanup": true,
+        "active_web_sessions": true,
+        "node_health": true,
+        "cert_sync": true,
+        "cidr_scheduler": false,
+        "retention": true,
+        "key_rotation": true,
+        "user_reminders": true,
+        "access_expiry": true,
+        "connection_history": true,
+        "nightly_idle_restart": false
+      }
+    },
+    "commercial": {
+      "label": "Коммерческое",
+      "description": "Все разделы для распространения доступа: абоненты, портал, ключи продления, отчёты.",
+      "recommended_ram_gb": 1,
+      "panel_mb_delta": 0,
+      "impact": {
+        "ram": "максимум фоновых задач панели; VPN на хосте тот же",
+        "cpu_disk": "полная фоновая нагрузка collectors",
+        "note": "Замер «панель + VPN на сервере»; лучше 2 GB с запасом под ОС"
+      },
+      "workers_disabled": [],
+      "required": [
+        "user_management",
+        "clients_page",
+        "user_provisioning",
+        "traffic_sync",
+        "unlock_codes",
+        "client_portal",
+        "access_expiry"
+      ],
+      "match": "required",
+      "settings": {
+        "inactive_user_grace_period_months": 3
+      },
+      "toggles": {
+        "user_reminders": true,
+        "qr_downloads": true,
+        "telegram": true,
+        "connection_history": true,
+        "noc_reports": true,
+        "alert_rules": true,
+        "server_monitor": true,
+        "logs_dashboard": true,
+        "resource_monitor": true,
+        "resource_metrics": true,
+        "panel_resource_metrics": true,
+        "node_health": true,
+        "cert_sync": true,
+        "wg_policy_sync": true,
+        "node_sync_reconcile": true,
+        "cidr_scheduler": true,
+        "nightly_idle_restart": false
+      }
+    }
+  }
+}

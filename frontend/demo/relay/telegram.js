@@ -23,7 +23,7 @@ function telegramDesk(p,m,b){
    if(b.events)for(const e of n.events)if(typeof b.events[e.key]==='boolean')e.enabled=b.events[e.key]
    for(const k of ['recipient_user_ids','recipient_user_ids_all','node_offline_grace_seconds'])if(k in b)n[k]=b[k]
   }
-  return {...n,notify_enabled:t.notify_enabled,bot_token_set:t.bot_token_set,telegram_id:users[0].telegram_id||''}
+  return {...n,demoRecipients:users.filter(u=>u.role==='admin'&&u.is_active&&u.telegram_id&&(n.recipient_user_ids_all||n.recipient_user_ids.includes(u.id))).map(u=>u.username),notify_enabled:t.notify_enabled,bot_token_set:t.bot_token_set,telegram_id:users[0].telegram_id||''}
  }
  t.relay_nodes=nodes.filter(x=>!x.is_local&&x.node_kind!=='proxy').map(x=>({id:x.id,name:x.name,unavailable_reason:x.status==='online'?null:'Нет связи'}))
  if(p.endsWith('/relay')){

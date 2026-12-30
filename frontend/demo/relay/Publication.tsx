@@ -160,6 +160,7 @@ export default function Publication(){
   if(tab==='publish')window.relayPublication={mode:saved.mode,domain:saved.domain,portal:saved.portal,portalHost:saved.portalHost,port:saved.mode==='nginx'?saved.https:saved.backend}
   if(tab==='publish'&&(scenario==='absent'&&nginx||!tls||p.ssl!==current.ssl||p.domain!==current.domain))mode('normal')
   state[tab]=saved
+  window.relayProxyEnabled=state.cloudflare.proxy
   set({...draft,[tab]:saved,...(tab==='publish'&&!nginx?{cloudflare:state.cloudflare}:{})})
   show('');tell('Сохранено в демо · '+(tab==='publish'?address(saved):tabs[tab]))
  }
