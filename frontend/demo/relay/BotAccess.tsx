@@ -46,10 +46,11 @@ export default function BotAccess({tg,domain,copyDomain,CopyField,submit}){
  <section>
  <h3><LogIn/>Вход через Telegram</h3>
  <div className="ba-fields">
- <div role="radiogroup" aria-label="Способ входа" className="ba-modes">
+ <div className="ba-field"><span id="ba-method">Способ входа</span>
+ <div role="radiogroup" aria-labelledby="ba-method" className="ba-modes">
  {methods.map(([key,title])=><label key={key} data-active={tg.authMethod===key}>
  <input type="radio" name="telegram-login" value={key} data-auth-method={key} checked={tg.authMethod===key} onChange={()=>tg.setAuthMethod(key)}/>{title}</label>)}
- </div>
+ </div></div>
  {tg.authMethod==='oidc'?<>
  <div className="ba-pair">
  <label className="ba-field" htmlFor="oidcClientId">ID клиента<Input id="oidcClientId" pattern="[0-9]+" title="Числовой ID из BotFather" inputMode="numeric" placeholder="Из BotFather" value={tg.oidcClientId} onChange={e=>tg.setOidcClientId(e.target.value)}/></label>
@@ -61,9 +62,12 @@ export default function BotAccess({tg,domain,copyDomain,CopyField,submit}){
  <CopyField id="oidcRedirectUri" label="Адрес возврата · Redirect URI" value={s.oidc_callback_url||''} hint="Сюда Telegram вернёт пользователя после входа."/>
  <CopyField id="oidcTrustedOrigin" label="Доверенный адрес · Trusted Origins" value={s.oidc_trusted_origin||''} hint="Только протокол и домен."/>
  </details></>:tg.authMethod==='legacy'?<>
- <p>Отправьте /setdomain в BotFather и укажите домен панели.</p>
- <Button type="button" size="sm" variant="outline" onClick={copyDomain} aria-label="Скопировать домен"><Copy size={14}/>{domain}</Button>
+ <div className="ba-pair">
+ <div className="ba-field"><span>Домен панели</span>
+ <Button type="button" className="ba-domain" variant="outline" onClick={copyDomain} aria-label={'Скопировать домен '+domain} title={domain}><span>{domain}</span><Copy size={15}/></Button></div>
  <label className="ba-field" htmlFor="authMaxAge">Срок действия входа, сек.<Input id="authMaxAge" type="number" min={30} max={86400} value={tg.authMaxAge} onChange={e=>tg.setAuthMaxAge(e.target.value)}/></label>
+ </div>
+ <p>Отправьте /setdomain в BotFather и укажите домен панели.</p>
  </>:<p>Для входа в панель останутся логин и пароль. Бот продолжит принимать команды и отправлять уведомления, если они включены.</p>}
  </div>
  {tg.loginConfigured&&<footer><Link to="/login" target="_blank" rel="noreferrer">{dirty?"Открыть вход с сохранёнными настройками":"Открыть страницу входа"}<ArrowUpRight size={15}/></Link></footer>}

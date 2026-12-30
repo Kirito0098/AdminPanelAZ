@@ -142,3 +142,7 @@ body:has(.tg-page) [data-toast-id]:has([data-relay-toast=success]):not(:last-chi
 .ba-grid .ba-field input{width:100%;min-width:0}
 .ba-grid a{overflow-wrap:anywhere}
 @media(max-width:500px){.tg-page:has([data-state=active] .ba) .az-head p{font-size:11px}.ba-grid h3{font-size:14px}.ba-fields{gap:12px}}
+.ba-grid .ba-domain{justify-content:space-between;gap:8px;min-width:0;height:40px;padding:0 12px;font-size:13px;font-weight:500}
+.ba-domain span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ba-domain svg{flex-shrink:0;color:var(--tg-soft)}
+.ba-grid footer a{min-height:36px}
