@@ -1,10 +1,5 @@
 // Relay only. Keep the existing URL values, including old links to ?tab=relay.
 module.exports=(name,s)=>{
- if(name==='Layout'){
-  const withScope=s.replace(/<div className="sm:hidden">\s*<NodeSelector compact \/>\s*<\/div>\s*<div className="hidden sm:block">\s*<NodeSelector \/>\s*<\/div>/,block=>'{pathname!=="/telegram" && pathname!=="/telegram/" && <>'+block+'</>}')
-  if(withScope===s)throw Error('Missing header node selectors')
-  return withScope
- }
  if(!name.startsWith('Telegram')&&name!=='useTelegramSettings')return s
  if(name==='TelegramHero')return s.replace('Демо без отправки сообщений. Используйте вымышленные данные.', 'Общие настройки панели · Демо без отправки. Используйте вымышленные данные.')
 

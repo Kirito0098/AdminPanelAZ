@@ -80,8 +80,9 @@ b.onLoad({filter:/NodesPage\.tsx$/},args=>({loader:'tsx',contents:require('./fle
 b.onLoad({filter:/(MonitoringPage|MonitoringCharts|MonitoringConnectionsList|PanelResourceHistoryCharts|ServiceMatrix|[\\/](TrafficPage|TrafficPeriodControls|TrafficUsersView|TrafficClientDetails|ServerMonitorPage|LogsPage))\.tsx$/},args=>({
  loader:'tsx',contents:require('./observe.cjs')(read(args.path).replaceAll("\r\n","\n"))
 }))
+b.onLoad({filter:/SettingsPage\.tsx$/},args=>({loader:'tsx',contents:require('./node-scope.cjs')('SettingsPage',read(args.path))}))
 b.onLoad({filter:/(MessagesPage|ChatThread|[\\/]Layout)\.tsx$/},args=>({
- loader:'tsx',contents:require('./telegram-nav.cjs')(path.parse(args.path).name,require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n")))
+ loader:'tsx',contents:require('./node-scope.cjs')(path.parse(args.path).name,require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n")))
 }))
 b.onLoad({filter:/(SubscriptionPage|UserAccessSection|UserCard|UserConfigsSection|UserStatsSection|UserTrafficSection|UserAccountSection|UserRightsSection|UserAccessControlSection|CreateUserDialog|UsersPage|SubscriberCard|UsersTable|UsersFilters|UsersBulkBar|AppDialog|usersListPrefs)\.tsx?$/},args=>{
  const name=path.basename(args.path,path.extname(args.path))
