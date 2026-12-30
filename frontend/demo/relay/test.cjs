@@ -253,6 +253,13 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await request('settings/ovpn/forget',{config_path:'office.ovpn'})
   assert.equal((await request('settings/options')).ovpn_configs[1].saved_user,'')
  }
+ const awPath='/awg2/clients/routes/refresh'
+ assert.equal((await api('/awg2/health')).installed,true)
+ await api('/awg2/obfuscation/apply',{},'POST',409)
+ await api('/awg2/obfuscation/regenerate',{},'POST',409)
+ assert.equal((await api(awPath,{dry_run:true})).summary.updated,2)
+ assert.equal((await api(awPath,{dry_run:false})).summary.updated,2)
+ assert.equal((await api(awPath,{dry_run:true})).summary.updated,0)
  const snap=await api('/backups/create',{})
  await api('/configs/'+x.id,null,'DELETE')
  assert.ok(!(await api('/configs')).some(i=>i.id===x.id))

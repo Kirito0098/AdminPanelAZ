@@ -27,7 +27,6 @@ const seed={
  '/backups/settings':{auto_backup_days:7,retention_count:5},
  '/dns-servers':{supported:true,antizapret:'1',vpn:'2',custom:{antizapret:[],vpn:[]},antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
  '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
- '/awg2/obfuscation':{preset:'default',template:'demo',mtu:1420,params:{Jc:'5',Jmin:'10',Jmax:'50'}},
  '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
  '/security':{portal_link_ttl_days:30,allowed_ips:['192.0.2.1'],whitelist_firewall_applicable:true},
  '/settings/monitor':{enabled:true,interval_seconds:60},
@@ -86,6 +85,7 @@ function infrastructure(p,m,b,q,s,c){
   return settings.get(k)
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
+ if(area==='awg2')return awgDesk(p,m,b,value)
  if(area==='warper')return warpDesk(p,m,b,q,value)
  const ovResult=ovDemo(p,m,b,q)
  if(ovResult!==undefined)return ovResult
@@ -288,11 +288,6 @@ function infrastructure(p,m,b,q,s,c){
   return {items:toggles,groups:{panel:{label:'Панель',description:'Доступные разделы',badge:''}},total:toggles.length,enabled_count,disabled_count:toggles.length-enabled_count}
  }
  if(p==='/feature-modules')return {...s,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
- if(area==='awg2'&&key==='obfuscation'&&sub){
-  const v=value('/awg2/obfuscation')
-  if(sub==='regenerate')v.params.Jc=String(2+counter++%7)
-  return Object.assign(v,b)
- }
  if(area==='portal'&&['users','clients'].includes(key)){
   const token=key+'-'+sub
   if(arg==='revoke'){links.delete(token);return ok}

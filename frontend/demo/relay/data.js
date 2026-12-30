@@ -22,8 +22,6 @@ if(result!==undefined)return result
 if(p==='/auth/me')return users[0]
 if(p==='/nodes')return nodes
 if(p==='/nodes/active'||p.endsWith('/activate'))return {node,active:true,ha:activeHa(node)}
-if(p==='/awg2/health')return {installed:true,active:true}
-if(p==='/awg2/status')return {installed:true,services_env:{VPN_IFACE:'vpn0',AZ_IFACE:'az0',VPN_PORT:'51820',AZ_PORT:'51821'},client_counts:{antizapret:8,vpn:16}}
 if(p==='/edit-files')return Object.keys(files).map(key=>({key,filename:key+'.txt',title:key==='domains'?'Домены':'Адреса'}))
 if(p==='/configs/visible-vpn-profiles')return {policy:{protocols:[...protocols,'amneziawg'],routes:['vpn','antizapret'],openvpn_groups:['udp','tcp']}}
 if(p==='/monitoring/overview')return {...s,...snapshot(q)}
