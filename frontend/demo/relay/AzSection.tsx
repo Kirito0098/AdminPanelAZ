@@ -35,7 +35,6 @@ const hints={
 }
 const headings={
  'Маршрутизация трафика':['Сервисы','Что направлять через AntiZapret'],
- 'Хостинги и CDN':['Хостинги и CDN','Списки IP могут устареть'],
  'Безопасность сервера':['Защита сервера','Сохранение перезапустит службу AntiZapret'],
  'AdBlock':['Блокировка рекламы','Реклама, трекеры и фишинг'],
  'Очистка списков':['Очистка списков','При автоматическом обновлении'],
@@ -67,7 +66,7 @@ export default function AzSection({section,draft,dirtySet,disabled,onDraftChange
  const block=(fields,title,subtitle,Icon,link=null)=>{
   if(!fields.length)return null
   const {enabled,total}=sectionEnabledCount(fields,draft)
-  return <section className="az-panel">
+  return <section className="az-panel" data-legacy={provider||undefined}>
    <header><div><h2><Icon size={17}/>{title}</h2><p>{subtitle} {link}</p></div>
    {total>0&&<span className="az-count" title="Включено"><b>{enabled}</b> / {total}</span>}</header>
    {fields.map(f=><Row key={f.key} f={f} value={draft[f.key]??''} dirty={dirtySet.has(f.key)} disabled={disabled} provider={provider} change={v=>onDraftChange(f.key,v)}/>)}
@@ -84,6 +83,6 @@ export default function AzSection({section,draft,dirtySet,disabled,onDraftChange
   </div>
  }
  const [name,subtitle]=headings[section.title]||[section.title,section.description]
- return block(section.fields,name,subtitle,section.icon,provider?<Link to="/routing?tab=providers">Проверить <ArrowUpRight size={13}/></Link>:null)
+ return block(section.fields,name,subtitle,section.icon,provider?<Link to="/routing?tab=providers">Настроить в разделе «Маршрутизация» <ArrowUpRight size={13}/></Link>:null)
 }
 

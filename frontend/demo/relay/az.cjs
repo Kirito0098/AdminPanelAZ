@@ -26,7 +26,7 @@ module.exports=s=>{
    return f?.type==='flag'?(v==='y'?'Вкл':'Выкл'):f?.options?.find(o=>o.value===v)?.label||v||'Авто'
   }
   `).replace('    if (!section) return null;',`    if (!section) return null;
-    if(title==='Другие параметры')section={...section,title:'Хостинги и CDN',description:'Списки могут устареть. Перед применением проверьте их в разделе «Маршрутизация».',icon:Globe}`).replace('const section = sectionsByTitle','let section = sectionsByTitle')
+    if(title==='Другие параметры')section={...section,title:'Хостинги и CDN',description:'Разработчик AntiZapret больше не поддерживает эти списки.',icon:Globe}`).replace('const section = sectionsByTitle','let section = sectionsByTitle')
  cut('          <div className="relative overflow-hidden rounded-2xl','          {formStale &&',`
 
           <div className="az-head">
