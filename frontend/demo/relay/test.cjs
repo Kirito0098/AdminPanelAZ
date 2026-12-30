@@ -331,7 +331,14 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  {
   const path='/openvpn-tuning',mh='/nodes/1/openvpn-multihome',bg='/openvpn-buffer-guard/'
-  assert.equal((await api(path)).protocols.length,4)
+  const initial=await api(path)
+  assert.equal(initial.protocols.length,4)
+  assert.equal(initial.review.peers[0].mtu_openvpn,1360)
+  const snapshot=(source,node=1,status=200)=>api(path+'/snapshot',{source,node},'PUT',status)
+  await snapshot('saved',2,409)
+  assert.equal((await snapshot('align')).review.peers[0].mtu_openvpn,1420)
+  assert.equal((await snapshot('saved')).mtu_openvpn,1360)
+  assert.equal((await snapshot('installed')).review.peers[0].mtu_openvpn,1400)
   assert.equal((await api(mh)).on_disk,false)
   assert.equal((await api(mh,{enabled:true},'PUT')).on_disk,true)
   await api(path+'/mtu',{openvpn:1421},'PUT',400)
@@ -353,4 +360,5 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
+
 

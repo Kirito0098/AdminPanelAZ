@@ -9,6 +9,8 @@ module.exports=(name,s)=>{
  s=s.replace(/description: .\$\{parts.join.*$/m, 'description:<div className="ov-review"><strong>{nodeName}</strong>{mtuChanges.openvpn!=null&&<p>OpenVPN · {mtuLabel(state.mtu_openvpn)} → {mtuChanges.openvpn} байт</p>}{mtuChanges.wireguard!=null&&<p>WireGuard · {mtuLabel(state.mtu_wireguard)} → {mtuChanges.wireguard} байт</p>}<small>Перезапустятся только изменённые службы. Клиенты переподключатся.</small></div>,')
  .replace(/'Панель поправит server conf.*$/m,'<div className="ov-review"><strong>{nodeName}</strong><p>Несколько устройств · {duplicate?"Вкл":"Выкл"}</p><p>Подробные логи · {logs?"Вкл":"Выкл"}</p><small>Службы OpenVPN перезапустятся. Клиенты переподключатся.</small></div>,')
  .replace('Клиенты, у которых остались старые CBC-шифры, не подключатся.','После перезапуска клиенты с устаревшими шифрами CBC не подключатся.')
+ s=s.replace(/\? 'DCO снижает.*$/m,"? compatText+' Службы OpenVPN перезапустятся. Клиенты переподключатся.'")
  if(!s.includes('const mtuLabel'))throw Error('OpenVPN handlers changed')
- return s.slice(0,s.indexOf('  return (\n    <Card className="overflow-hidden">')).replace('nodeName, disabled = false','nodeName, disabled = false, tab, onChange')+read('OvTuning.inc')
+ s=s.replace('syncFieldsForAction(label)',"label==='snapshot'?['mtu','dco']:syncFieldsForAction(label)")
+ return "import { apiFetch as ovFetch } from '@/api/http'\n"+s.slice(0,s.indexOf('  return (\n    <Card className="overflow-hidden">')).replace('nodeName, disabled = false','nodeName, disabled = false, tab, onChange')+read('OvTuning.inc')
 }

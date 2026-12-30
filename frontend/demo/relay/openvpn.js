@@ -6,9 +6,11 @@ function ovState(id){
  if(!ovNodes.has(id)){
   const event={id:1,node_id:id,created_at:date(-22/1440),unit:'vpn-udp',common_name:'office-router',real_address:'192.0.2.27',error_count:46,window_seconds:60,mode:'notify',actions:['notify'],manual:false,result:'notified'}
   ovNodes.set(id,{
+   saved:{mtu_openvpn:id===1?1360:1420,mtu_wireguard:1380,dco:'off'},
+   installed:id===1?{mtu_openvpn:1400,mtu_wireguard:1400,dco:'off'}:null,
    multi:{enabled:id===1,on_disk:false,warnings:[]},
    tuning:{duplicate_cn:'off',logs:'on',duplicate_cn_desired:false,logs_desired:id!==1,in_sync:id!==1,restore_needed:id===1,
-    mtu_openvpn:1420,mtu_wireguard:1380,dco:id===2?'unknown':'off',patch:{custom_binary:false,in_use:false,algorithm:1},
+    mtu_openvpn:id===3?1360:1420,mtu_wireguard:1380,dco:id===2?'unknown':'off',patch:{custom_binary:false,in_use:false,algorithm:1},
     protocols:ovUnits.map((n,i)=>({unit:'openvpn-server@'+n,enabled:i!==1})),update_timer:true,confs:ovUnits.map(n=>n+'.conf'),warnings:[],restarted:[]},
    guard:{node_id:id,enabled:id===1,mode:'notify',threshold_count:40,window_seconds:60,escalate_after_seconds:30,cooldown_minutes:5,temp_ban_minutes:15,watch_units:['antizapret-udp','vpn-udp'],recommended_threshold:40,recommended_by_mode:ovThresholds},
    events:id===1?[event,{...event,id:2,created_at:date(-1),unit:'antizapret-udp',error_count:12,manual:true,actions:[],result:'ok'}]:[]
@@ -25,7 +27,12 @@ function ovDemo(p,m,b,q){
  if(!n||n.node_kind==='proxy')return fault('Выберите VPN-узел')
  const state=ovState(id),t=state.tuning
  const part=p.split('/')[2]
- if(m==='GET')return multi?state.multi:guard?part==='events'?state.events:state.guard:t
+ const group=demoGroups.find(g=>g.primary_node_id===id&&g.sync_mode==='auto')
+ const keys=['mtu_openvpn','mtu_wireguard','dco']
+ const review=()=>({...t,review:{saved:state.saved,installed:state.installed,
+  peers:(group?.replica_node_ids||[]).map(r=>({name:nodes.find(x=>x.id===r)?.name||'Узел '+r,...ovState(r).tuning})),
+  compatibility:id===1?{version:'2.6.12',driver:true,legacy:['office-router']}:null}})
+ if(m==='GET')return multi?state.multi:guard?part==='events'?state.events:state.guard:review()
  if(id!==node.id&&!(guard&&demoGroups.some(g=>g.primary_node_id===node.id&&g.replica_node_ids.includes(id))))return fault('Активный узел изменился',409)
  if(guard){
   const g=state.guard
@@ -47,6 +54,12 @@ function ovDemo(p,m,b,q){
  if(multi)return Object.assign(state.multi,{enabled:!!b.enabled,on_disk:!!b.enabled})
  let changes={}
  if(!part)changes={duplicate_cn:b.duplicate?'on':'off',logs:b.logs?'on':'off',duplicate_cn_desired:b.duplicate,logs_desired:b.logs,in_sync:true,restore_needed:false}
+ else if(part==='snapshot'){
+  if(b.node!==id||!['saved','installed','align'].includes(b.source))return fault('Выбор узла или снимка изменился',409)
+  const target=b.source==='align'&&group?t:state[b.source]
+  if(!target||!['on','off'].includes(target.dco))return fault('Нет полного снимка',409)
+  for(const key of keys)changes[key]=target[key]
+ }
  else if(part==='mtu'){
   for(const k of ['openvpn','wireguard'])if(b[k]!=null){
    if(!Number.isInteger(b[k])||b[k]<1280||b[k]>1420)return fault('MTU от 1280 до 1420')
@@ -67,7 +80,12 @@ function ovDemo(p,m,b,q){
   changes.patch_output=custom?'Демо · выбранная сборка активна':'Демо · используется штатная сборка'
  }else return fault('Неизвестный параметр')
  Object.assign(t,changes)
- const group=demoGroups.find(g=>g.primary_node_id===id&&g.sync_mode==='auto')
- if(group)for(const replica of group.replica_node_ids)Object.assign(ovState(replica).tuning,structuredClone(changes))
- return t
+ if(part!=='snapshot'||b.source!=='align')for(const key of keys)if(key in changes)state.saved[key]=changes[key]
+ if(group)for(const replica of group.replica_node_ids){
+  const peer=ovState(replica)
+  Object.assign(peer.tuning,structuredClone(changes))
+  for(const key of keys)if(key in changes)peer.saved[key]=changes[key]
+ }
+ return review()
 }
+
