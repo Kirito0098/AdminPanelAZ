@@ -171,6 +171,21 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.equal((await api('/warper/status')).status.active,false)
  {
   const w=(p,b,m,status)=>api('/warper/'+p,b,m,status)
+  assert.equal((await w('status')).status.ip_ranges.synced,null)
+  await w('toggle',{enable:true})
+  const matches=(await w('domains')).domains.filter(r=>r.domain==='ai.example.test')
+  assert.deepEqual(matches.map(x=>x.enabled),[false,true])
+  await w('ip-ranges/export',{enable:false})
+  assert.equal((await w('status')).status.ip_ranges.export_to_antizapret,'n')
+  await w('settings/fullvpn',{enable:true})
+  assert.equal((await w('status')).status.kresd.fullvpn_patched,true)
+  await w('settings/subnet',{subnet:'10.1.0.0/16'},'PUT')
+  assert.equal((await w('status')).status.subnet.conflict,true)
+  await w('settings/subnet',{subnet:'198.18.0.0/15'},'PUT')
+  assert.equal((await w('status')).status.subnet.conflict,true)
+  await w('settings/subnet',{subnet:'10.224.0.0/16'},'PUT')
+  await w('settings/subnet',{subnet:'10.224.0.0/48'},'PUT',400)
+  assert.equal((await w('status')).status.subnet.conflict,false)
   await w('catalog/add',{name:'figma'})
   assert.ok((await w('catalog/installed')).items.some(x=>x.name==='figma'))
   assert.equal((await w('catalog/show/figma')).domains.length,3)
@@ -183,6 +198,11 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.ok((await w('ip-routes')).routes.length)
   await w('ip-routes/clear',{})
   assert.equal((await w('ip-routes')).routes.length,0)
+  assert.equal((await w('status')).status.ip_ranges.synced,false)
+  await w('resync',{})
+  const ips=(await w('status')).status.ip_ranges
+  assert.ok(ips.synced)
+  assert.equal(ips.routes_count,(await w('ip-routes')).routes.length)
   await w('settings/mtu',{mtu:1360},'PUT')
   assert.equal((await w('settings/mode')).mode.mtu,1360)
   assert.equal((await w('traffic?period=week')).data.chart.length,7)
@@ -417,4 +437,3 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
-

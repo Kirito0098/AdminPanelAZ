@@ -26,7 +26,24 @@ module.exports=(name,s)=>{
     void activate(id)`)
  .replace('    <Select\n      value={String(activeNode.id)}','    <><ConfirmDialogHost dialogProps={warpDialog}/><Select value={String(activeNode.id)}')
  .replace('    </Select>\n  )\n}', '    </Select></>\n  )\n}')
+ if(['WarperPage','DomainsTab','IpRangesTab','MonitoringTab','SettingsTab'].includes(name))s="import {UpdatedStatus,WarpFacts,Lookup,HealthChecks,RangeFacts,Conflict} from 'relay-warp-checks'\n"+s
+ if(name==='LogsTab')return s.replace("  const filtered =",`  const [auto,enable]=useState(false)
+  const [last,stamp]=useState('')
+  useEffect(()=>{
+   if(!auto||!health?.installed||loading)return
+   const t=setInterval(()=>{if(!document.hidden)void load()},5000)
+   return ()=>clearInterval(t)
+  },[auto,health?.installed,loading,load,last])
+  const filtered =`).replace("apply: (response) => setLines(response.lines ?? []),","apply: (response) => {setLines(response.lines ?? []);stamp(new Date().toLocaleTimeString('ru-RU'))},")
+ .replace('      {loading ? (',`      <div className="wp-live"><label><input type="checkbox" checked={auto} onChange={e=>enable(e.target.checked)}/> Обновлять каждые 5 с</label><span>{last&&'Обновлено в '+last}</span></div>
+      {loading&&!lines.length ? (`)
+ if(name==='DomainsTab')s=s.replace('<StatusPanel title="Встроенные списки"', '<div className="wp-side"><StatusPanel title="Встроенные списки"').replace('</StatusPanel>','</StatusPanel><Lookup dirty={dirty}/></div>')
+ if(name==='IpRangesTab')s=s.replace(/          <Button variant="outline"[^\n]*handleExport\(true\)[^]*?handleExport\(false\)[^]*?<\/Button>\s*<\/div>/,'</div><RangeFacts disabled={disabled||busy||saving} apply={handleExport}/>')
+ if(name==='MonitoringTab')s=s.replace('<StatusSection ','<UpdatedStatus ').replace('activeNode={activeNode} />','activeNode={activeNode} /><HealthChecks/>')
+ if(name==='SettingsTab')s=s.replace('<FieldError message={subnetError} />','<FieldError message={subnetError} /><Conflict draft={subnet}/>')
  if(name==='WarperPage')return s.replace('ov-page space-y-4','ov-page wp-page space-y-4')
+  .replace('<div className="ov-page wp-page space-y-4">','<div className="ov-page wp-page space-y-4"><WarpFacts status={status} health={health}>')
+ .replace(/<\/div>\s*\)\s*}\s*$/,'</WarpFacts></div>)}')
  .replaceAll('shrink-0 gap-1.5 rounded-none','wp-tab shrink-0 gap-1.5 rounded-none')
  .replace('Монит.','Мониторинг').replace('Настр.','Настройки')
  if(name==='WarperSection')return s.replace('rounded-lg border bg-card/50 p-4','wp-card').replace('mb-4 flex flex-wrap items-start justify-between gap-3','wp-heading').replace('flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary','flex shrink-0 items-center text-primary').replace('mt-1 pl-9','mt-1 pl-6')

@@ -39,3 +39,22 @@
 .wp-settings .wp-pair{align-items:start}
 @media(min-width:1200px){.wp-card dl.grid:has(.rounded-lg){grid-template-columns:1.75fr repeat(5,1fr)}}
 @media(max-width:640px){.wp-page [role=tablist]:has(.wp-tab){display:grid;grid-template-columns:repeat(6,1fr);gap:0}.wp-page .wp-tab{grid-column:span 2}.wp-page .wp-tab:nth-child(n+4){grid-column:span 3}.wp-card dl.grid:has(.rounded-lg),.wp-card .grid:has(>.rounded-lg.border.bg-muted\/20:nth-child(3):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}.wp-card dl.grid:has(.rounded-lg)>div:first-child{grid-column:1/-1}.wp-results>div>div:first-child{align-items:flex-start;flex-direction:column}}
+.wp-layout>.wp-side{grid-column:auto;display:grid;min-width:0;gap:16px}
+.wp-examples,.wp-line,.wp-ind,.wp-repair,.wp-live,.wp-live label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wp-line,.wp-live,.wp-repair{justify-content:space-between;font-size:13px;padding:10px 0}
+.wp-line{border-bottom:1px solid var(--wp-line);color:var(--wp-dim)}
+.wp-ind,.wp-line strong{font-weight:500;color:var(--wp-ink)}
+.wp-ind{gap:5px}.wp-ind:has(.lucide-minus-circle){color:var(--wp-dim)}
+.wp-ind.wp-good{color:#34d399}.wp-ind.wp-caution,.wp-checks p[role=alert]{color:#fbbf24}
+.wp-lookup p,.wp-repair p,.wp-line p,.wp-live span{font-size:12px;line-height:1.55;color:var(--wp-dim)}
+.wp-lookup p,.wp-examples{margin-top:10px}
+.wp-examples button{font-size:12px;border:1px solid var(--wp-line);border-radius:7px;padding:4px 8px}
+.wp-examples button:hover{border-color:var(--wp-mark);color:var(--wp-mark)}
+.wp-checkgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
+.wp-checks{margin-top:16px;border-top:1px solid var(--wp-line)}
+.wp-checks p[role=alert]{margin-top:12px;font-size:13px}
+.wp-repair{padding-bottom:0}.wp-ranges{margin:4px 0 16px}.wp-live input{accent-color:var(--wp-mark);width:16px;height:16px}.wp-live label{cursor:pointer}
+@media(max-width:850px){.wp-checkgrid{grid-template-columns:1fr}}
+@media(max-width:640px){.wp-line,.wp-ind{font-size:12px}.wp-line{gap:5px}.wp-page .wp-examples button{min-height:32px}}
+
+.wp-card p.wp-caution{color:#fbbf24;font-size:13px}.wp-page .wp-card:has(.wp-checks) dl.grid{grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:850px){.wp-page .wp-card:has(.wp-checks) dl.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wp-page .wp-card:has(.wp-checks) dl.grid>div:first-child{grid-column:auto}}

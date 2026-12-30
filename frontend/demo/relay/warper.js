@@ -8,19 +8,38 @@ function warpDesk(p,m,b,q,value){
  const sample=name=>[name+'.example.test','cdn.'+name+'.example.test','api.'+name+'.example.test']
  if(!w.initialized)Object.assign(w,{initialized:true,installed:node.id!==2,active:main,version:'1.0',installedLists:main?['github','notion']:[],
   log:main?['Запущена служба sing-box','Обновлены списки доменов','Проверены правила DNS'].map((l,i)=>date(-(i+1)/96)+' · '+l):[],
-  resolve:main,routes:main?['192.0.2.18','198.51.100.40']:[],ranges:main?'192.0.2.0/28\n198.51.100.0/26':'',route:'antizapret',
-  mode:{mode:'warp',outbound_mode:'warp',fullvpn:false,autopatch:main,subnet:'198.18.0.0/15',mtu:1380,log_level:'info',warp_keys_source:'system'},
+  applied:false,exported:main,resolve:main,routes:main?['192.0.2.18','198.51.100.40']:[],ranges:main?'192.0.2.0/28\n198.51.100.0/26':'',route:'antizapret',
+  mode:{mode:'warp',outbound_mode:'warp',fullvpn:false,autopatch:main,subnet:'10.224.0.0/16',mtu:1380,log_level:'info',warp_keys_source:'system'},
   service:{active:main,enabled:main,version:'1.12.0'},domains:{user_text:main?'# Рабочие сервисы\ndocs.example.test\nmedia.example.test':'',lists:{gemini:false,chatgpt:main}}})
  if(key!=='health'&&!w.installed)return fault('AZ-WARP не установлен на этом узле',409)
  const lines=text=>text.split(/\r?\n/).map(x=>x.split('#')[0].trim()).filter(Boolean)
- const ok=message=>{w.log.unshift(clock()+' · '+message);return {...meta,success:true,message}}
+ const expected=()=>[...new Set([...lines(w.ranges),...w.routes])]
+ const rules=()=>{w.applied=true;w.appliedRoutes=expected()}
+ const overlap=cidr=>{
+  const [addr,len]=cidr.split('/'),bits=Number(len)
+  const num=ip=>ip.split('.').reduce((n,x)=>n*256+Number(x),0)
+  return [['10.1.0.0',24],['10.2.0.0',24],['198.18.0.0',15],['172.16.0.0',12]].some(([ip,prefix])=>{
+   const block=2**(32-Math.min(prefix,bits))
+   return Math.floor(num(addr)/block)===Math.floor(num(ip)/block)
+  })
+ }
+ const ok=message=>{
+  if(typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('warp-changed',{detail:node.id}))
+  w.log.unshift(clock()+' · '+message);return {...meta,success:true,message}}
  if(key==='toggle'&&m==='POST'){
-  w.active=b.enable??!w.active;w.service.active=w.active;w.mode.autopatch=w.active
+  w.active=b.enable??!w.active;w.service.active=w.active;w.mode.autopatch=w.active;if(w.active)rules()
   return ok(node.name+' · AZ-WARP '+(w.active?'включён':'выключен'))
  }
- if(['health','status'].includes(key))return {...meta,active:w.active,installed:w.installed,version:w.installed?w.version:null,conflict_antizapret_warp:false,missing_components:[],dns_patch_orphaned:!w.active&&w.mode.autopatch,status:{...w.mode,active:w.active,installed:w.installed,singbox:{...w.service,log_level:w.mode.log_level},kresd:{patched:w.mode.autopatch}}}
+ if(['health','status'].includes(key))return {...meta,active:w.active,installed:w.installed,version:w.installed?w.version:null,conflict_antizapret_warp:false,missing_components:[],dns_patch_orphaned:!w.active&&w.mode.autopatch,status:{...w.mode,active:w.active,installed:w.installed,singbox:{...w.service,running:w.active,mtu:w.mode.mtu,log_level:w.mode.log_level},
+  domains:{synced:w.active?true:null},subnet:{fake:w.mode.subnet,conflict:overlap(w.mode.subnet)},
+  ip_ranges:{count:lines(w.ranges).length,routes_count:w.active?(w.appliedRoutes||w.routes).length:0,synced:w.active?w.applied:null,export_to_antizapret:w.exported?'y':'n'},
+  kresd:{patched:w.active,fullvpn_patched:w.active&&w.mode.fullvpn}}}
  if(key==='domains'){
-  if(!sub)return {...meta,...w.domains,domains:lines(w.domains.user_text).map(domain=>({domain,name:domain}))}
+  if(!sub)return {...meta,...w.domains,domains:[
+   ...lines(w.domains.user_text).map(domain=>({domain,name:domain,type:'user',enabled:true})),
+   ...['gemini','chatgpt'].flatMap(type=>[type+'.example.test','ai.example.test'].map(domain=>({domain,type,enabled:w.domains.lists[type]}))),
+   ...w.installedLists.flatMap(name=>sample(name).map(domain=>({domain,type:'catalog',source:'Каталог · '+name,enabled:true})))
+  ]}
   if(sub==='text'){
    if(lines(b.text).some(x=>!/^(\*\.)?([\w-]+\.)+[\w-]+$/i.test(x)))return fault('Проверьте домены. Введите по одному имени на строке без адреса страницы.')
    w.domains.user_text=b.text
@@ -44,7 +63,7 @@ function warpDesk(p,m,b,q,value){
   if(sub==='export'){w.exported=b.enable;return ok(b.enable?'Экспорт в AntiZapret включён':'Экспорт в AntiZapret выключен')}
   if(sub==='text'){
    if(lines(b.text).some(x=>!/^\d{1,3}(\.\d{1,3}){3}(\/(\d|[12]\d|3[0-2]))?$/.test(x)||x.split('/')[0].split('.').some(v=>+v>255)))return fault('Проверьте адрес IPv4 и длину префикса')
-   w.ranges=b.text
+   w.ranges=b.text;if(w.active)rules()
   }
   return ok('Настройки подсетей сохранены')
  }
@@ -54,9 +73,10 @@ function warpDesk(p,m,b,q,value){
   if(!sub)w.resolve=b.enable
   if(sub==='sync')w.routes=lines(w.domains.user_text).map((_,i)=>'192.0.2.'+(10+i%240))
   if(sub==='clean')w.routes=b.domain?w.routes.filter((_,i)=>lines(w.domains.user_text)[i]!==b.domain):[]
+  if(w.active&&sub)rules()
   return ok('Данные DNS обновлены')
  }
- if(key==='ip-routes'){if(!sub)return {...meta,routes:w.routes};w.routes=[];return ok('Маршруты очищены')}
+ if(key==='ip-routes'){if(!sub)return {...meta,routes:w.active?w.appliedRoutes||w.routes:[]};w.routes=[];w.appliedRoutes=[];w.applied=!lines(w.ranges).length;return ok('Маршруты очищены')}
  if(key==='traffic'){
   const period=q.get('period')||'today',factor=({today:1,week:6,month:24,all:75})[period]||1
   const size=({today:12,week:7,month:15,all:10})[period]||12
@@ -72,7 +92,10 @@ function warpDesk(p,m,b,q,value){
   if(sub==='mode'){w.mode.mode=w.mode.outbound_mode=arg;if(arg==='warp')w.mode.warp_keys_source=b.key_source||'auto'}
   if(sub==='mtu')w.mode.mtu=b.mtu
   if(sub==='log-level')w.mode.log_level=b.level
-  if(sub==='subnet')w.mode.subnet=b.subnet
+  if(sub==='subnet'){
+   if(!/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(b.subnet)||b.subnet.split('/')[0].split('.').some(x=>Number(x)>255)||Number(b.subnet.split('/')[1])>32)return fault('Проверьте подсеть IPv4')
+   w.mode.subnet=b.subnet
+  }
   if(['autopatch','fullvpn'].includes(sub))w.mode[sub]=b.enable
   return ok('Настройки сохранены для узла «'+node.name+'»')
  }
@@ -87,6 +110,7 @@ function warpDesk(p,m,b,q,value){
   if(sub==='demo'){if(b.id!==node.id)return fault('Выбран другой узел',409);w.version='1.1';return ok('Демо · AZ-WARP обновлён')}
   return {...meta,current:w.version,remote:'1.1',update_available:w.version!=='1.1'}
  }
+ if(key==='resync'&&w.active)rules()
  if(key==='resync'||key==='kresd')return ok(key==='resync'?'Правила восстановлены':'DNS перезапущен')
  return fault('Действие отсутствует в демо',404)
 }

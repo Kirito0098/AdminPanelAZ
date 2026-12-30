@@ -38,7 +38,7 @@ b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/Ro
 b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
-b.onLoad({filter:/(warper[\\/](OverviewCards|WarperSection|DomainsTab|CatalogTab|IpRangesTab|MonitoringTab|SettingsTab|AutoResolveSection)|WarperPage|WarperHero|WarperInstallPrompt|NodeSelector|[\\/]warper)\.tsx?$/},args=>{
+b.onLoad({filter:/(warper[\\/](OverviewCards|WarperSection|DomainsTab|CatalogTab|IpRangesTab|MonitoringTab|SettingsTab|LogsTab|AutoResolveSection)|WarperPage|WarperHero|WarperInstallPrompt|NodeSelector|[\\/]warper)\.tsx?$/},args=>{
  const name=path.parse(args.path).name,s=read(args.path).replaceAll('\r','')
  const base=['OverviewCards','WarperPage','WarperHero','WarperInstallPrompt','NodeSelector'].includes(name)?require('./warp.cjs')(name,s):s
  return {loader:name==='warper'?'ts':'tsx',contents:require('./warp-tabs.cjs')(name,base)}
@@ -49,6 +49,7 @@ b.onLoad({filter:/AppShell\.tsx$/},args=>({loader:'tsx',contents:'import DnsPage
 b.onLoad({filter:/(OpenVpnPanelTab|OpenVpnPanelPage|OpenVpnTuningCard)\.tsx$/},args=>({loader:'tsx',contents:require('./ov.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onResolve({filter:/^relay-ov-addresses$/},()=>({path:'ov-addresses',namespace:'ov'}))
 b.onLoad({filter:/^ov-addresses$/,namespace:'ov'},()=>({loader:'tsx',resolveDir:path.resolve('src'),contents:require('./ov.cjs')('RemoteHostsCard',read(path.resolve('src/components/proxy/RemoteHostsCard.tsx')))}))
+b.onResolve({filter:/^relay-warp-checks$/},()=>({path:path.resolve('demo/relay/WarpChecks.tsx')}))
 b.onResolve({filter:/^relay-ov-guard$/},()=>({path:path.resolve('demo/relay/OvGuard.tsx')}))
 b.onLoad({filter:/sidebarNav\.ts$/},args=>({loader:'ts',contents:read(args.path)
  .replace(/.*to: '\/routing'.*/, "$&\n      { to: '/dns', label: 'DNS', icon: Globe, end: true, adminOnly: true, featureKey: 'openvpn' },")
@@ -102,22 +103,3 @@ const checkerNames=Object.fromEntries(Object.entries(JSON.parse(suite[1].replace
 let script='(()=>{const defaults='+require('../generate.cjs')+';const routeCatalog='+JSON.stringify(catalog)+';const checkerNames='+JSON.stringify(checkerNames)+';const azConfig='+read('demo/relay/az.json')+';'+read('demo/relay/dnsAddresses.js').replace('export function','function')+'\n'+['dpi','data','model','openvpn','warper','infra','routes','extra','observe','signals','care','incidents','fleet','ha','transport','desk','guide'].map(x=>read('demo/relay/'+x+'.js')).join('\n')+'})();'+out.outputFiles[0].text
 fs.writeFileSync(process.argv[2]||'demo/Relay.html',`<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'"><title>AntiZapret · Демо</title><style>${css}\n${read('demo/relay/base.css')+read('demo/relay/relay.css')+read('demo/relay/actions.css')+read('demo/relay/create.css')+read('demo/relay/device.css')+read('demo/relay/overlays.css')+read('demo/relay/people.css')+read('demo/relay/messages.css')+read('demo/relay/observe.css')+read('demo/relay/traffic.css')+read('demo/relay/care.css')+read('demo/relay/incidents.css')+read('demo/relay/fleet.css')+read('demo/relay/topology.css')+read('demo/relay/node-tools.css')+read('demo/relay/routes.css')+read('demo/relay/az.css')+read('demo/relay/dns.css')+read('demo/relay/ov.css')+read('demo/relay/warp.css')}</style></head><body><div id="root"></div><script>${script.replace(/<\/script/gi,'<\\/script')}</script></body></html>${read("demo/Clients.html").split("</html>")[1]||""}`)
 })()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
