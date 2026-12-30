@@ -1,0 +1,15 @@
+module.exports=s=>{
+ const start=s.indexOf('  if (!sectionParam) {')
+ const end=s.indexOf('  const section = activeSection',start)
+ const nav=s.indexOf('<div className="flex items-center justify-between gap-3 lg:hidden">',end)
+ const render=s.indexOf('{renderSection()}',nav)
+ if(start<0||end<0||nav<0||render<0)throw Error('Settings layout changed')
+ return "import {SettingsDesk,SettingsTitle} from '../../demo/relay/SettingsDesk';\n"+
+ s.slice(0,start).replace('  const { section: sectionParam }','  const [settingsTerm,setSettingsTerm]=useState("")\n  const { section: sectionParam }')+
+ `  if(!sectionParam)return <SettingsDesk key={user?.id} groups={visibleGroups} admin={isAdmin} docs={isAdmin?DOCS.settings:DOCS.profile} term={settingsTerm} set={setSettingsTerm}/>
+ `+s.slice(end,nav)+
+ `<div className="sh-detail">
+ <SettingsTitle key={section} groups={visibleGroups} section={section} meta={sectionMeta} scoped={showNodeSelector('/settings/'+section)}/>
+ <div className="min-w-0 space-y-4 orientation-compact-settings-section">
+ `+s.slice(render)
+}
